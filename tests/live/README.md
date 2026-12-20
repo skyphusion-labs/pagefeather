@@ -74,6 +74,14 @@ The rule is deny by default. The driver never trusts what a case says about itse
 - Version (#3496). The tables read CLI 0.7.1 (`GRAMMAR_VERSION`); `run --version` with another value is refused, and `render` refuses rows of more than one version. `--preflight` makes a command a read only on `site`, `worker` and `wfp site` (cloudflare and cloudflare-wfp), on `edge` with `cloudflare-wfp`, and on `db create|attach planetscale|azure`; elsewhere it is refused. `--dry-run` is accepted only by `db` and `onboard`, and `--check` only by `onboard planetscale|azure`.
 - Record (SM-19). Before the driver starts a write, it writes a row with status `started` and flushes it. The final row follows, with the same id. `--out` must be a new file for each run (the driver refuses an existing file and never truncates it), and so must `<out>.logs`. `render` and `--record` read the last row of each id.
 
+## Scrub and scan
+
+Credential files are always scrubbed, including short values. An `env_files` entry may set `"config": true` to expose only explicitly allowed settings. The current allowed pairs are `EDGE` with a supported edge name and `OBJECT_CACHE_L2` with `on` or `off`. Other values remain scrubbed.
+
+A capture is public by default. Use `{"path": "result.field", "secret": true}` as its value to mark a secret capture. Secret captures must have at least eight characters. The driver suppresses both logs if it cannot read a requested secret.
+
+Use `scan --in FILE_OR_DIR --cases CASES` to include every credential file named by the cases. You can also use `--needles-from FILE...`. The scan prints a count per file and exits 2 if any file yields no needles. URL passwords and hosts and common JSON and URL encodings are included in the scrub and scan.
+
 ## Before you push
 
 Run the scan on the rendered doc, the run file, the logs and the diff of the pull request, with every credential file the run used:

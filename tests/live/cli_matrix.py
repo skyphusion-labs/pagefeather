@@ -197,16 +197,41 @@ def eprint(*a):
 # ---- secrets: needles and scrubbing -------------------------------------------------------------------------
 
 def needles_for(value):
-    """The value, its base64 (padded, unpadded, urlsafe). Empty values are no needle."""
+    """Return secret values, URL components and common encoded forms."""
     if not value:
         return []
-    raw = value.encode()
-    out = {value}
-    for enc in (base64.b64encode, base64.urlsafe_b64encode):
-        b = enc(raw).decode()
-        out.add(b)
-        out.add(b.rstrip("="))
+    values = {value}
+    if "://" in value:
+        try:
+            u = urllib.parse.urlsplit(value)
+            for part in (u.password, u.hostname):
+                if part:
+                    values.add(part)
+                    values.add(urllib.parse.unquote(part))
+        except ValueError:
+            pass
+    out = set()
+    for v in values:
+        escaped = json.dumps(v, ensure_ascii=True)[1:-1]
+        out.update((v, escaped, escaped.replace("/", r"\/"), urllib.parse.quote(v, safe=""),
+                    urllib.parse.quote_plus(v, safe="")))
+        raw = v.encode()
+        for enc in (base64.b64encode, base64.urlsafe_b64encode):
+            encoded = enc(raw).decode()
+            out.add(encoded)
+            out.add(encoded.rstrip("="))
     return [x for x in out if x]
+
+
+# Config files opt in explicitly. Every other file is treated as a credential file.
+SAFE_FILE_SETTINGS = {"EDGE": frozenset(("bunny", "wasmer", "azion", "cloudflare", "cloudflare-wfp", "fastedge")),
+                      "OBJECT_CACHE_L2": frozenset(("on", "off"))}
+
+
+def scrub_file_value(spec, name, value, scrub):
+    config = isinstance(spec, dict) and spec.get("config") is True
+    if not config or value not in SAFE_FILE_SETTINGS.get(name, ()):
+        scrub.add_value(value)
 
 
 def parse_env_file(path, env_name=None):
@@ -234,22 +259,41 @@ def parse_env_file(path, env_name=None):
 
 
 def bare_needles(path):
-    """For scan: a file with one non-comment line and no NAME= prefix is a bare token."""
+    """Read a credential file for scan without printing any of its values."""
     with open(path, "r", encoding="utf-8") as f:
-        lines = [ln.strip() for ln in f.read().splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    out = []
-    for ln in lines:
-        if ln.startswith("export "):
-            ln = ln[7:].strip()
-        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", ln)
-        if m:
-            v = m.group(2).strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                v = v[1:-1]
-            out.extend(needles_for(v))
-        elif len(lines) == 1:
-            out.extend(needles_for(ln))
-    return out
+        text = f.read()
+    values = []
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if isinstance(doc, (dict, list)):
+        def strings(obj):
+            if isinstance(obj, str):
+                yield obj
+            elif isinstance(obj, dict):
+                for value in obj.values():
+                    yield from strings(value)
+            elif isinstance(obj, list):
+                for value in obj:
+                    yield from strings(value)
+        values.extend(strings(doc))
+    else:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        for ln in lines:
+            if ln.startswith("export "):
+                ln = ln[7:].strip()
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", ln)
+            if m:
+                v = m.group(2).strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                    v = v[1:-1]
+                values.append(v)
+            elif not (ln.startswith("-----BEGIN ") or ln.startswith("-----END ")):
+                values.append(ln)
+        if any(ln.startswith("-----BEGIN ") for ln in lines):
+            values.append(text.strip())
+    return [n for value in values for n in needles_for(value)]
 
 
 class Scrubber:
@@ -1347,6 +1391,14 @@ def validate_cases(accounts, cases, header):
                 raise FileRefused("case %s passes a Cloudflare variable and has no account" % cid)
         if not isinstance(c.get("argv"), list) or not c["argv"] or c["argv"][0] != "pagefeather":
             raise FileRefused("case %s argv must be a list that starts with the word pagefeather" % cid)
+        captures = c.get("capture") or {}
+        if not isinstance(captures, dict):
+            raise FileRefused("case %s has an invalid capture" % cid)
+        for var, spec in captures.items():
+            path = spec.get("path") if isinstance(spec, dict) else spec
+            secret = spec.get("secret", False) if isinstance(spec, dict) else False
+            if not NAME_RE.fullmatch(var) or not isinstance(path, str) or not path or not isinstance(secret, bool):
+                raise FileRefused("case %s has an invalid capture" % cid)
         if c.get("not_run"):
             continue
         if "scratch_root" not in header:
@@ -1676,7 +1728,7 @@ def child_env(case, accounts, scrub):
         try:
             for k, v in parse_env_file(os.path.expanduser(path), name):
                 env[k] = v
-                scrub.add_value(v)
+                scrub_file_value(spec, k, v, scrub)
         except OSError:
             raise CaseRefused("env file could not be read")
     env.pop("CLOUDFLARE_ACCOUNT_ID", None)
@@ -1696,8 +1748,8 @@ def preload_needles(cases, scrub):
         for spec in c.get("env_files", []) or []:
             path, name = (spec, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"))
             try:
-                for _, v in parse_env_file(os.path.expanduser(path), name):
-                    scrub.add_value(v)
+                for k, v in parse_env_file(os.path.expanduser(path), name):
+                    scrub_file_value(spec, k, v, scrub)
             except (OSError, TypeError, FileNotFoundError, FileRefused):
                 pass
         for k in c.get("env_pass", []) or []:
@@ -1789,8 +1841,33 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     row["duration_s"] = round(dur, 3)
     row["exit"] = rc
     row["exit_ok"] = rc is not None and rc in want_exits(case)
-    write_log(logdir, case["id"], "out", scrub(so))
-    write_log(logdir, case["id"], "err", scrub(se))
+    capture_error = None
+    secret_capture = any(isinstance(spec, dict) and spec.get("secret") for spec in (case.get("capture") or {}).values())
+    resolved_secrets = set()
+    if not err and jflag and case.get("capture"):
+        _, _, capture_obj = check_envelope(so, rc)
+        if capture_obj is not None:
+            for var, spec in case["capture"].items():
+                path = spec["path"] if isinstance(spec, dict) else spec
+                secret = isinstance(spec, dict) and spec.get("secret", False)
+                val = dotted(capture_obj, path)
+                if val is None:
+                    continue
+                value = str(val)
+                if secret:
+                    resolved_secrets.add(var)
+                    scrub.add_value(value)
+                    if len(value) < 8:
+                        capture_error = "secret capture %s is shorter than 8 characters" % var
+                        continue
+                run.captures[var] = value
+    unresolved = [var for var, spec in (case.get("capture") or {}).items()
+                  if isinstance(spec, dict) and spec.get("secret") and var not in resolved_secrets]
+    if unresolved:
+        capture_error = "secret capture %s could not be read" % unresolved[0]
+    # An unresolved secret cannot be scrubbed from either stream.
+    write_log(logdir, case["id"], "out", "[REDACTED]" if secret_capture and capture_error else scrub(so))
+    write_log(logdir, case["id"], "err", "[REDACTED]" if secret_capture and capture_error else scrub(se))
     if err:
         row["envelope_ok"] = False
         row["envelope_reason"] = err
@@ -1804,12 +1881,11 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             e = obj["error"]
             row["error_kind"] = scrub(str(e.get("kind")))[:80] if "kind" in e else None
             row["error_message"] = scrub(str(e.get("message")))[:200] if "message" in e else None
-        for var, path in (case.get("capture") or {}).items():
-            if obj is not None and NAME_RE.fullmatch(var):
-                val = dotted(obj, path)
-                if val is not None:
-                    run.captures[var] = str(val)
-                    scrub.add_value(str(val), secret=False)
+    if capture_error:
+        row["error_kind"] = "refused"
+        row["error_message"] = capture_error
+        row["status"] = "fail"
+        return row
     rb = case.get("readback")
     if rb is not None:
         if row["exit_ok"]:
@@ -2136,13 +2212,31 @@ def cmd_render(a):
 # ---- scan (N7) ----------------------------------------------------------------------------------------------
 
 def cmd_scan(a):
-    needles = []
-    for p in a.needles_from:
+    sources = list(a.needles_from or [])
+    if a.cases:
         try:
-            needles.extend(bare_needles(p))
-        except OSError:
+            _, cases, _ = load_cases(a.cases)
+            for case in cases:
+                for spec in case.get("env_files", []) or []:
+                    path = spec if isinstance(spec, str) else spec.get("path") if isinstance(spec, dict) else None
+                    if not isinstance(path, str):
+                        raise ValueError()
+                    sources.append(os.path.expanduser(path))
+        except (OSError, ValueError, FileRefused, AttributeError, TypeError):
+            eprint("could not read the cases file or its env_files")
+            return 2
+    needles = []
+    for p in dict.fromkeys(sources):
+        try:
+            found = set(bare_needles(os.path.expanduser(p)))
+        except (OSError, UnicodeError):
             eprint("could not read a needles file")
             return 2
+        print("needles file %s: %d needle(s)" % (p, len(found)))
+        if not found:
+            eprint("a needles file yielded no needles")
+            return 2
+        needles.extend(found)
     needles = sorted({n for n in needles if n})
     if not needles:
         eprint("no needle found in the needles files; a scan with no needle proves nothing")
@@ -2192,7 +2286,8 @@ def main(argv=None):
     d.add_argument("--out", required=True)
     s = sub.add_parser("scan")
     s.add_argument("--in", dest="inputs", nargs="+", required=True)
-    s.add_argument("--needles-from", dest="needles_from", nargs="+", required=True)
+    s.add_argument("--needles-from", dest="needles_from", nargs="+")
+    s.add_argument("--cases", help="read env_files from a cases file")
     a = ap.parse_args(argv)
     return {"run": cmd_run, "render": cmd_render, "scan": cmd_scan}[a.cmd](a)
 
