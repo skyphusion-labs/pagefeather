@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { copyPackage, repoRoot, harness } from './lib.mjs';
+import { replaceUnique } from './mutation-anchor.mjs';
 
 const { ok, done } = harness();
 // PF_MUTANTS_STATIC=1 (set by tests/package/mutants-static-check.mjs): import this file to read the mutant list, run nothing, exit nothing.
@@ -24,8 +25,9 @@ function mutant(label, file, edits, extra) {
     copyPackage(repoRoot, copy);
     for (const [f, from, to] of edits) {
       const p = join(copy, f); const s = readFileSync(p, 'utf8');
-      if (!s.includes(from)) { ok(`${label}: the edit matched (the mutation loaded)`, false, `${f} has no ${JSON.stringify(from)}`); return; }
-      writeFileSync(p, s.replace(from, to));
+      const replacement = replaceUnique(s, from, to);
+      if (replacement.count !== 1) { ok(`${label}: the edit matched once (the mutation loaded)`, false, `${f} has ${replacement.count} matches for ${JSON.stringify(from)}`); return; }
+      writeFileSync(p, replacement.text);
     }
     if (extra) extra(copy);
     const r = testRun(file, copy, file === 'standalone-test.mjs' ? ['--fail-fast'] : []);
@@ -169,7 +171,8 @@ mutant('worker remove: the entitlement code is not checked, only the status and 
 mutant('worker remove: the 10121 answer with another status reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) &&", "Array.isArray(r.errors) &&"]]);
 mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
 mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : `another script could not be read, so sharing is not ruled out: ${others.unread.join('; ')}`;", "return null;"]]);
-mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "refuseAdoption('kv', title, kv.created !== true, retry);", "refuseAdoption('kv', title, false, retry);"]]);
+mutant('worker add --kind wp: an existing KV namespace is adopted (R2)', SA, [[SF, "        refuseAdoption('kv', title, kv.created !== true, retry);\n        made.push(`KV namespace ${title} (${kv.id})`);\n        const ocKv = bindings.find", "        refuseAdoption('kv', title, false, retry);\n        made.push(`KV namespace ${title} (${kv.id})`);\n        const ocKv = bindings.find"]]);
+mutant('worker add --kind a: an existing KV namespace is adopted (R2)', SA, [[SF, "      refuseAdoption('kv', title, kv.created !== true, retry);\n      made.push(`KV namespace ${title} (${kv.id})`);\n      bindings = aBindings", "      refuseAdoption('kv', title, false, retry);\n      made.push(`KV namespace ${title} (${kv.id})`);\n      bindings = aBindings"]]);
 mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
 mutant('worker: the list filter disagreement is not a refusal (settings cross-check)', SA, [[SF, ".some((s) => s && s.id === name) !== tags.includes(TAG)) {", ".some((s) => s && s.id === name) !== tags.includes(TAG) && false) {"]]);
 mutant('worker update: the other tags are dropped (ernst note 5)', SA, [[SF, "const keepTags = [...new Set([...own1.tags, TAG])];", "const keepTags = [TAG];"]]);

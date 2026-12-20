@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { repoRoot } from './lib.mjs';
+import { anchorCount } from './mutation-anchor.mjs';
 
 export async function loadMutants() {
   process.env.PF_MUTANTS_STATIC = '1';
@@ -20,7 +21,9 @@ export function findStale(mutants, root = repoRoot) {
     m.edits.forEach(([file, from], i) => {
       let text;
       try { text = readFileSync(join(root, file), 'utf8'); } catch { bad.push(`MISSING FILE: ${m.label} | edit ${i + 1} | ${file}`); return; }
-      if (typeof from !== 'string' || !text.includes(from)) bad.push(`STALE: ${m.label} | edit ${i + 1} | ${file} | ${JSON.stringify(from).slice(0, 100)}`);
+      const count = anchorCount(text, from);
+      if (count === 0) bad.push(`STALE: ${m.label} | edit ${i + 1} | ${file} | ${JSON.stringify(from).slice(0, 100)}`);
+      else if (count !== 1) bad.push(`AMBIGUOUS: ${m.label} | edit ${i + 1} | ${file} | matches=${count}`);
     });
   }
   return bad;
