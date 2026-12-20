@@ -1,8 +1,12 @@
-# ls1220: live CLI smoke matrix of pagefeather 0.7.1 (#3469)
+## ls1220: live CLI smoke matrix of pagefeather 0.7.1 (#3469)
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #3469 ls1220 CLI matrix, 0.7.1 | eight lanes: Cloudflare Free, Paid and Workers for Platforms reads, Azion, Bunny, Wasmer, FastEdge (not run), auth and refusals | 2026-12-19 to 2026-12-20 | n/a (published CLI) | `npx -y pagefeather` 0.7.1 through `tests/live/cli_matrix.py` | 221 rows: 192 ran, 141 pass, 51 fail, 29 not run. See the tables below. |
 
 This file records the live smoke matrix of the published `pagefeather` CLI, version 0.7.1, run in sprint ls1220 (epic #3458). It is a record of what was measured. The 0.7.1 failures below are recorded as measured, not as fixed.
 
-## What was run
+### What was run
 
 - **Artifact.** The published npm package `pagefeather`, version 0.7.1 (run through `npx -y` with the version pinned). Tarball sha256 `0140f727b340a12a1d75c04660b4a563a145e73a5d8bd47445fab7b253289678`. Tag `v0.7.1` is commit `bc3a6543`. The driver checked the tarball hash before the first case; the rows of every lane except Free and FastEdge carry it in their `tarball` field. The rows of the Free lane and the FastEdge lane have no `tarball` field (the `version` field reads 0.7.1 on every row).
 - **Driver.** `tests/live/cli_matrix.py` (see `tests/live/README.md`). One row is one run of one command. The driver used at each lane was the driver of `main` at that time; the rows do not record a driver commit. The driver grammar and refusals were changed during the sprint (see the driver issues below), so a lane that ran early used an earlier driver.
@@ -15,7 +19,7 @@ This file records the live smoke matrix of the published `pagefeather` CLI, vers
   - Bunny, Upstash, QStash (region eu-central-1), Wasmer, Azion: test accounts. FastEdge: no account (not run).
 - No account id, zone id, token id, email address or prod host name is in this file. A command that named the prod SaaS zone shows `<the prod SaaS zone>`. Home paths are shown as `~/`.
 
-## How to re-run
+### How to re-run
 
 The cases file names real account ids, so it stays out of the repository (the ids are checked by hash). Build one from `tests/live/cases/example.json`.
 
@@ -27,7 +31,7 @@ python3 -I tests/live/cli_matrix.py scan --in <matrix>.md <run>.jsonl <run>.json
 
 `tests/live/README.md` has the cases file format, the safety rules and the scan. The driver exits 0 when every executed case passes, 1 when one fails, and 2 when it refuses the file.
 
-## How to read the tables
+### How to read the tables
 
 - Each table is the output of the `render` command of the driver, one lane at a time. Home paths and member seat names were replaced after the render (see above).
 - `render` keeps the last row of an id inside one run file. This file has more than one run file per lane, so an id can appear more than once: a later row of the same id is a re-run. Rows are in the order of the run files, which is time order. The last row of an id is its state at the end of the lane.
@@ -35,7 +39,7 @@ python3 -I tests/live/cli_matrix.py scan --in <matrix>.md <run>.jsonl <run>.json
 - `Read-back` is `pass` or `fail` only where the case asked for a read-back. `none` means the case had no read-back. `[REDACTED]` inside a command cell is the scrub of the driver (it hides a short value, see #3518).
 - Exit 3 with kind `partial` means the CLI finished part of the work and left a rest.
 
-## Totals
+### Totals
 
 | Lane | Rows | Ran | Pass | Fail | Not run | Distinct ids, last row: pass / fail / not run |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -51,7 +55,7 @@ python3 -I tests/live/cli_matrix.py scan --in <matrix>.md <run>.jsonl <run>.json
 
 "Rows" counts every row of the lane, a re-run included, after the first-pass rows that a later pass replaced were dropped (Wasmer) and the not-run rows of ids that later ran were dropped (for example Workers for Platforms). The Bunny table shows only the last row of each id; the Bunny row count (36) still counts the earlier tries.
 
-## Auth, preflight, db, onboard and refusals
+### Auth, preflight, db, onboard and refusals
 
 Vantage: lead laptop, one Free test account label, a token in the environment.
 
@@ -85,7 +89,7 @@ Measured:
 
 Last-row failures: `x-auth-status`, `x-r-pf-wfp-nozone`.
 
-## Cloudflare Workers Free
+### Cloudflare Workers Free
 
 Vantage: member laptop seat. Two Free test accounts (rows with the prefix `A-` and the prefix `B-`). Plain b-dosql sites on SQLite.
 
@@ -153,7 +157,7 @@ Measured:
 
 Last-row failures: `A-auth-status`, `B-auth-status`, `B-site-add-f4-oc-kv`, `A-site-remove-f1-keep`.
 
-## Cloudflare Workers Paid on prod
+### Cloudflare Workers Paid on prod
 
 Vantage: member laptop seat. Prod account, throwaway `ls1220-` names, per-run tokens. "PlanetScale" rows here mean PlanetScale through Cloudflare billing and Hyperdrive on Workers Paid. They do not measure PlanetScale on its own (#3527).
 
@@ -220,7 +224,7 @@ Measured:
 
 Last-row failures: `db-create-preflight`, `onboard-check`, `p1-remove`, `p1r-remove`, `p3-site-add-attach`, `p3-remove`, `p3-remove-keepdata`, `p4-remove-keepdata`, `p2-remove`.
 
-## Workers for Platforms on prod
+### Workers for Platforms on prod
 
 Vantage: lead laptop. Reads and refusals only. No write ran (see Scope).
 
@@ -264,7 +268,7 @@ Measured:
 
 Last-row failures: `f-list`, `f-status-none`, `f-check-none`.
 
-## Azion
+### Azion
 
 Vantage: member laptop seat. Azion test account and a Cloudflare test account (the Azion gateway Worker lives there). SQLite only.
 
@@ -324,7 +328,7 @@ Measured:
 
 Last-row failures: none.
 
-## Bunny
+### Bunny
 
 Vantage: member laptop seat. The table shows only the last row of each id across the lane; the earlier exits are in the Measured list. Bunny, Upstash and QStash test accounts. SQLite only. Upstash Redis object cache through the Terraform root; QStash in eu-central-1.
 
@@ -373,7 +377,7 @@ Measured:
 
 Last-row failures: `r-region-us-east-1`, `c2-add`.
 
-## Wasmer
+### Wasmer
 
 Vantage: member laptop seat. Wasmer test account, managed MySQL. The table shows the second pass; a first-pass row is kept only where the id is not in the second pass.
 
@@ -422,7 +426,7 @@ Measured:
 
 Last-row failures: `c2-rollback`, `r-remove-wrong-confirm`, `r-remove-keep-managed`, `c3-restore-w2`.
 
-## FastEdge
+### FastEdge
 
 All seven cells are `not_run`.
 
@@ -444,11 +448,11 @@ All seven cells are `not_run`.
 
 Measured: nothing. FastEdge needs `--bridge-config` and an existing dedicated MySQL relay and database. The estate runs no relay host, and the account is on hold (#3465). Refusals of FastEdge verbs print the `fastedge add` usage (#3480, measured without credentials by the lead).
 
-## Defects
+### Defects
 
 "Closed" and "open" are the state of the issue when this file was written (2026-12-20). A closed CLI issue records a fix on `main` after 0.7.1; the 0.7.1 tarball still shows the failure in the rows above.
 
-### 0.7.1 CLI findings
+#### 0.7.1 CLI findings
 
 | Issue | Finding | Lane | State |
 | --- | --- | --- | --- |
@@ -477,7 +481,7 @@ Measured: nothing. FastEdge needs `--bridge-config` and an existing dedicated My
 | #3480 | bunny, fastedge, azion and wasmer refusals print the add or setup usage, not the asked verb | Bunny, Azion, Wasmer, FastEdge | open |
 | #3527 | scope: PlanetScale is not its own provider; it runs through Cloudflare billing and Hyperdrive | Paid | open |
 
-### Driver findings (live matrix)
+#### Driver findings (live matrix)
 
 | Issue | Finding | Lane | State |
 | --- | --- | --- | --- |
@@ -497,7 +501,7 @@ Measured: nothing. FastEdge needs `--bridge-config` and an existing dedicated My
 | #3518 | the driver scrubs short non-secret env values (the `[REDACTED]` cells above) | Free, Paid | open |
 | #3519 | a wrong `--confirm` refusal case the driver can run | Free, Paid | open |
 
-## Scope
+### Scope
 
 - These claims hold for what was run: the published `pagefeather` 0.7.1, the rows above, one run per cell (a re-run is shown as its own row), one vantage per lane, one region per account. They are not rates.
 - The PlanetScale rows are "PlanetScale through Cloudflare billing and Hyperdrive on Workers Paid". They do not measure PlanetScale on its own (#3527).
@@ -506,7 +510,7 @@ Measured: nothing. FastEdge needs `--bridge-config` and an existing dedicated My
 - Not measured on Free and Paid: the Upstash Redis object cache (no CLI spelling, #3478), a wrong `--confirm` (#3519), and a `site remove` with neither data flag (#3552).
 - The 0.7.1 failures are recorded as measured, not as fixed. A closed issue means a fix on `main`, not a change to the published 0.7.1 tarball.
 
-## Teardown
+### Teardown
 
 Read back by the lead on 2026-12-20, after the run.
 
