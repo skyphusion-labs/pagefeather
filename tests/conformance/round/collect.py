@@ -317,7 +317,7 @@ def round_proof(rec, cs, ops):
 
 def _abort_cause(rec, cs, ent):
     """#3376: (stem, code) of the first defect of a canary, or None. Read again from the state on every pass: an `aborted` end names it; else the first stem (sorted) whose end is a
-    defect. OPS_ERROR is COLLECT's own failure, not a box end, and aborts nothing. A round never aborts."""
+    defect. OPS_ERROR is COLLECT's own failure, not a box end, and aborts nothing; a FAILED box that COLLECT could not read ends FAILED_UNREAD, which aborts (#3391). A round never aborts."""
     if rec["mode"] != "canary":
         return None
     for s in sorted(ent):
@@ -398,12 +398,19 @@ def _end_box(stem, e, c, v, status, td, ops, store, run_id):
     with _step("mark"):
         if hasattr(ops, "mark_revoked"):
             ops.mark_revoked(stem)   # the fetch gate of the broker takes the list read-back from this process (MUST 18)
-    with _step("fetch_scan"):
-        r = ops.fetch_scan(stem, v["kindkey"], v["azure_host"])
-    with _step("classify"):
-        end = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
-    with _step("names"):   # the names are stored BEFORE teardown purges the box prefix, and never in the collect state (ernst F1): a failed write leaves no end, the box is KEPT and the pass goes on
-        c["end"] = _counted(end, store, run_id, stem)
+    try:
+        with _step("fetch_scan"):
+            r = ops.fetch_scan(stem, v["kindkey"], v["azure_host"])
+        with _step("classify"):
+            end = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
+        with _step("names"):   # the names are stored BEFORE teardown purges the box prefix, and never in the collect state (ernst F1): a failed write leaves no end, the box is KEPT and the pass goes on
+            c["end"] = _counted(end, store, run_id, stem)
+    except Exception:
+        # #3391: the box itself said FAILED; a reader that raises after the revoke does not change that. Its end is FAILED_UNREAD, a defect of the box (a canary aborts on it),
+        # not COLLECT's own OPS_ERROR, which _one_failed would store and _abort_cause skips. The pass still records OPS_ERROR and keeps the box; the box is never read again.
+        if status == "FAILED" and not c["end"]:
+            c["end"] = {"end": "defect", "code": "FAILED_UNREAD", "line": "", "arms": {}, "rc": None}
+        raise
     with _step("scan"):
         if r["decision"] != "release":
             c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}

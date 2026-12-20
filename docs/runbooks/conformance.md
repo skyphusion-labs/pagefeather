@@ -301,6 +301,7 @@ Why: GitHub counts the last push. The approver must be someone other than the la
 | KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
 | scan hit | broker `scan_outputs` | `SCAN_HIT` | the outputs are NOT held: teardown purges the box prefix in R2 like any box (the files may hold the very value that hit, and a round closes only when nothing of ours is left). The issue lists each family and its count (names and counts only); to find the file and line, re-run the box. |
 | token not proven 404 | `teardown.revoke` | `REVOKE_NOT_PROVEN` | nothing fetched; box KEPT |
+| a FAILED box that COLLECT could not read | `collect._end_box`: the box status read `FAILED`, then the fetch, scan, classify or names step raised (pagefeather#3391) | `FAILED_UNREAD` | defect: issue, no row; the box is KEPT and never read again; in a canary it is a first defect and aborts the round. Limit: a FAILED box is not always a defect (`ARM_CUT` and the transient codes come from FAILED boxes too), so one reader failure on such a box stops the canary with no rerun |
 | Cloudflare sweep not clean (for example D1 unreadable) | broker sweep read | `CF_NOT_CLEAN`, with `detail=<words>` on the kept line | KEPT |
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
@@ -313,7 +314,7 @@ Limits: the fakes prove the decision path, not the shipped artifact; the first c
 
 Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word, never an API text):
 
-- `OPS_ERROR`: one call for one box raised (an unreadable list, a transport error). That item is KEPT (`kept:OPS_ERROR`), the other boxes are still torn down in the same pass, the next pass tries again. It never stops the pass, also past the deadline.
+- `OPS_ERROR`: one call for one box raised (an unreadable list, a transport error). That item is KEPT (`kept:OPS_ERROR`), the other boxes are still torn down in the same pass, the next pass tries again. It never stops the pass, also past the deadline. It is COLLECT's own failure, so a canary does not abort on it, with one exception: when the box status read `FAILED` and the read of its outputs raised, the box end is `FAILED_UNREAD` (pagefeather#3391), not `OPS_ERROR`, and a canary aborts on it. The pass still logs `OPS_ERROR`. Its limit: an `ARM_CUT` or transient box also reads FAILED, so a reader failure on such a box stops the canary without its rerun.
 - `RERUN_NOT_WIRED`, `RERUN_START_FAILED`: the one re-run could not start; the transient end becomes a defect with that code and the pass goes on.
 - `CSTATE_UNREADABLE`: `run/<id>/collect.json` answered anything but 200 or 404. COLLECT refuses and saves nothing; only a 404 means no state yet.
 - A pass that raises ends with status `stopped`: the run is red, the issue is titled `conformance COLLECT stopped: <CODE>` (one open issue per code), and job `again` still dispatches the next pass (pagefeather#3259). A refusal on loading the record or state (`record_bad`) still ends the chain.

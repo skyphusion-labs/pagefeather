@@ -464,7 +464,7 @@ canary_defect() {  # prints the first jobfail line that is a defect, not the cut
   while IFS= read -r l; do
     case $l in "arm "*" summarize exit 3") echo "$l"; return 0;; esac   # a STOP of summarize (global setup, no test ran) is a defect also on a cut arm; the cut items match round/classify.py _CUT_ITEM
     a=$(printf '%s\n' "$l" | sed -nE 's/^arm (wp|wc|wc-api)(: test total [0-9]{1,7} is not the expected [0-9]{1,7} for tier [a-z-]{1,20}: not measured| run exit 124| summarize exit [1-9][0-9]{0,2}|: no report)$/\1/p')
-    [ -n "$a" ] && grep -qF "arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue
+    [ -n "$a" ] && grep -qxE "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue   # the whole log() line (ernst nit, #3391): the same text inside step output is no cut
     echo "$l"; return 0
   done < "$ROOT/jobfail.txt"
   return 1

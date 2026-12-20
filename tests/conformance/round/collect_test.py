@@ -558,6 +558,34 @@ class CanaryAbort(unittest.TestCase):
         self.assertIn("NODE_V18", [i["code"] for i in o["issues"]])
         R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
 
+    def test_a_failed_box_that_cannot_be_read_still_aborts_the_canary(self):   # #3391: red when the reader failure of a FAILED box ends OPS_ERROR
+        st, ops, rec = self.two()
+
+        def boom(stem, kindkey, azure_host):
+            ops.log.append(("fetch_scan", stem, azure_host))
+            raise RuntimeError("reader down")
+        ops.fetch_scan = boom   # it raises on every pass
+        o = run(st, ops)
+        self.assertEqual(st.cstate()["boxes"][self.W]["end"]["code"], "FAILED_UNREAD")
+        self.assertIn("OPS_ERROR", o["codes"])   # the pass still names its own failure
+        self.assertIn(self.W + ":FAILED_UNREAD", o["codes"])   # round-wait sees the first defect
+        self.assertIn("CANARY_ABORT", o["codes"])
+        self.assertEqual(st.cstate()["boxes"][self.P]["end"]["line"], self.W + " FAILED_UNREAD")
+        self.assertNotIn(self.P + "-cf", list(ops.td.tokens.values()))   # the other box is torn down in the same pass
+        run(st, ops)   # a second pass
+        self.assertFalse([c for c in ops.log if c[0] == "fetch_scan" and c[1] == self.P])   # nothing is read from the aborted box
+
+    def test_a_done_box_whose_reader_fails_keeps_ops_error(self):   # #3391: only a box that said FAILED gets FAILED_UNREAD
+        st, ops, rec = self.two(mode="round")
+        ops.status[self.W] = "done"
+
+        def boom(stem, kindkey, azure_host):
+            raise RuntimeError("reader down")
+        ops.fetch_scan = boom
+        o = run(st, ops)
+        self.assertEqual(st.cstate()["boxes"][self.W]["end"]["code"], "OPS_ERROR")
+        self.assertNotIn("CANARY_ABORT", o["codes"])
+
     def test_a_round_does_not_abort_the_other_box_keeps_running(self):
         st, ops, rec = self.two(mode="round")
         o = run(st, ops)
