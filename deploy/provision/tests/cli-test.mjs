@@ -132,5 +132,16 @@ ok('a custom WP_HOSTNAME WITH a SaaS zone is the core path', operatorSiteRefusal
   ok('1766: resolveCliProvider alone never needs a placement (the #1722 callers)', await resolveCliProvider(ctxFor('db.example.com'), parsed(), {}) === undefined);
 }
 
+// pagefeather#3207: the 0/1/2/3 contract. A refusal before any write is exit code 2, never 1 (the API reads the code).
+{
+  const codeOf = (argv) => { try { parseArgs(argv); return null; } catch (e) { return e.exitCode; } };
+  ok('3207: a switch with = (--delete-data=) is a refusal, exit 2', codeOf(['remove', 'blog', '--delete-data=', '--confirm', 'blog']) === 2 && codeOf(['remove', 'x', '--no-entry=1']) === 2);
+  ok('3207: an unknown flag is a refusal, exit 2', codeOf(['remove', 'blog', '--bogus']) === 2 && codeOf(['add', '--kind', 'wp', 'blog', '--bogus']) === 2);
+  ok('3207: a bad or missing name is a refusal, exit 2', codeOf(['remove', 'Bad_Name']) === 2 && codeOf(['remove']) === 2 && codeOf(['add', '--kind', 'wp', 'Bad_Name']) === 2 && codeOf(['update', 'Bad_Name']) === 2);
+  ok('3207: a bad usage (unknown command, list with an argument, bad hostname use) is exit 2', codeOf(['frobnicate']) === 2 && codeOf(['list', 'x']) === 2 && codeOf(['hostname', 'add', 'blog']) === 2);
+  ok('3207: a bad value (--placement, --compat-date, --compat-flags, --kind) is exit 2', codeOf(['update', 'acme', '--placement', 'mars']) === 2 && codeOf(['update', 'acme', '--compat-date', '2025-02-31']) === 2 && codeOf(['update', 'acme', '--compat-flags', '']) === 2 && codeOf(['add', '--kind', 'db', 'x']) === 2);
+  ok('3207: --keep-data still parses (the refusal is the remove, with the plan)', parseArgs(['remove', 'blog', '--keep-data']).keepData === true);
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

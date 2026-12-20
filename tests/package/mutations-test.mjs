@@ -383,6 +383,9 @@ mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/she
 mutant('a thrown error without --json keeps the file token', SG_T, [[SC, "const out = Object.assign(new Error(scrubError(e, eff())), { exitCode: e?.exitCode });", "const out = e;"]]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
+// pagefeather#3207: a usage or parse refusal of wfp site is exit 2, not 1. shell-test.mjs reads the exit code of the real site code.
+mutant('a wfp parse refusal exits 1 again', 'shell-test.mjs', [['deploy/provision/cli.mjs', 'e.constructor === Error && e.exitCode === undefined) e.exitCode = 2;', 'e.constructor === Error && e.exitCode === undefined) e.exitCode = 1;']]);
+
 // pagefeather#3250: the review nits of #3241. Each edit removes one guard; the named test goes red.
 mutant('a reused pid counts as the lock holder', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return false;']]);
 mutant('a start time that cannot be read counts as stale', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return Number.isNaN(now) || Math.abs(now - recorded) > SAME_START_MS;']]);

@@ -96,10 +96,10 @@ export async function deriveAccount({ token, fetchImpl }) {
   if (!cfTokenShapeOk(token)) return { stop: BAD_TOKEN_SHAPE };
   let r;
   try { r = await cfFetch(token, 'GET', '/accounts?per_page=50', { fetchImpl }); }
-  catch (e) { return { stop: `the Cloudflare account could not be listed (the request failed, ${safeErrCode(e)}); set CLOUDFLARE_ACCOUNT_ID` }; }
+  catch (e) { return { failed: true, stop: `the Cloudflare account could not be listed (the request failed, ${safeErrCode(e)}); set CLOUDFLARE_ACCOUNT_ID` }; }
   if (!r.ok || !Array.isArray(r.result)) {
     const why = r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`;
-    return { stop: `the Cloudflare account could not be listed (${why}); set CLOUDFLARE_ACCOUNT_ID` };
+    return { failed: true, stop: `the Cloudflare account could not be listed (${why}); set CLOUDFLARE_ACCOUNT_ID` };
   }
   const accts = r.result.filter((a) => a && typeof a.id === 'string' && /^[0-9a-f]{32}$/.test(a.id));
   if (accts.length === 0) return { stop: 'the Cloudflare API token can see no account; set CLOUDFLARE_ACCOUNT_ID to the account to use' };
