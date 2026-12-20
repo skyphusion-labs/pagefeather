@@ -643,15 +643,21 @@ def azion_problem(case, p, header):
             return "an Azion run is SQLite only; %s is refused (N5)" % f
     if p.first("--mysql-config") is not None:
         return "an Azion run is SQLite only; --mysql-config is refused (N5)"
-    url = p.first("--woocommerce-url")
-    if url is not None:
+    for f in ("--woocommerce-url", "--site-url"):
+        url = p.first(f)
+        if url is None:
+            continue
+        if re.search(r"[\\\s\x00-\x1f\x7f?#]", url):
+            return "%s may not hold a backslash, whitespace, a control character, ? or # (#3531)" % f
         try:
             u = urllib.parse.urlsplit(url)
-            host, bad_port = u.hostname or "", u.port
+            host, port = u.hostname or "", u.port
         except ValueError:
-            return "--woocommerce-url is not a URL"
-        if u.scheme != "https" or u.username is not None or u.password is not None or bad_port is not None or \
-                not any(host.endswith(sfx) and len(host) > len(sfx) for sfx in (".workers.dev", ".azionedge.net")):
+            return "%s is not a URL" % f
+        if u.scheme != "https" or u.username is not None or u.password is not None or port is not None or \
+                not re.fullmatch(r"[a-z0-9.-]+", u.netloc):
+            return "%s must be https with a plain host, no user, password or port (#3531)" % f
+        if f == "--woocommerce-url" and not any(host.endswith(sfx) and len(host) > len(sfx) for sfx in (".workers.dev", ".azionedge.net")):
             return "--woocommerce-url must be https on a .workers.dev or .azionedge.net host (#3526)"
     root = header.get("scratch_root")
     creds = os.path.join(root, "creds") if isinstance(root, str) else None
@@ -665,9 +671,11 @@ def azion_problem(case, p, header):
         if creds is None or not (_real(v) == creds or _real(v).startswith(creds + os.sep)):
             return "%s must resolve under <scratch_root>/creds (credential files, #3523)" % f
         if f == "--azion-token-file":
-            ok_ = [_real(x) for x in labelled_paths(case, "azion")]
+            ok_ = [_real(spec["path"]) for spec in (case.get("env_files") or []) if isinstance(spec, dict) and spec.get("label") == "azion"
+                   and isinstance(spec.get("path"), str) and isinstance(spec.get("env_name"), str) and spec["env_name"] != "CLOUDFLARE_API_TOKEN"]
         else:
-            ok_ = [_real(x) for x, spec in env_carriers(case, "CLOUDFLARE_API_TOKEN") if isinstance(spec, dict) and x]
+            ok_ = [_real(x) for x, spec in env_carriers(case, "CLOUDFLARE_API_TOKEN")
+                   if isinstance(spec, dict) and x and spec.get("env_name") == "CLOUDFLARE_API_TOKEN" and spec.get("label") != "azion"]
         if _real(v) not in ok_:
             return "%s must be the env_files entry with %s (M1, M2)" % (f, entry)
     a, c = p.first("--azion-token-file"), p.first("--cloudflare-token-file")
@@ -1096,13 +1104,21 @@ class Run:
     def command(self, argv):
         return self.npx + argv[1:]
 
+    @staticmethod
+    def child_view(p, env):
+        """#3532: an azion child reads the Cloudflare token from --cloudflare-token-file only. The entry serves the account
+        check; it is not exported, so the CLI never sees two credential sources."""
+        if p.edge == "azion":
+            return {k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}
+        return env
+
     def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
         """Run a read or an add. A delete-class command is refused here and runs only in execute_delete."""
         p = classify(argv[1:])
         if p.kind not in allow:
             raise CaseRefused("refused: this command is not allowed in this place")
         self.guard(case or {}, p, env)
-        return run_child(self.command(argv + (["--json"] if json_flag else [])), env, cwd, timeout)
+        return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
         """The one function that runs any delete-class write (SM-18, N2). It checks everything itself."""
@@ -1118,7 +1134,7 @@ class Run:
             raise CaseRefused("refused: the account group of this delete was not checked")
         if case["site"] not in self.added:
             raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
-        return run_child(self.command(argv + (["--json"] if json_flag else [])), env, cwd, timeout)
+        return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
 def check_envelope(stdout, exit_code):
