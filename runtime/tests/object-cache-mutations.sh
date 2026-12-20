@@ -1,0 +1,139 @@
+#!/bin/bash
+# Mutation runs of the persistent object cache's site namespace and options drop (pagefeather#3357, #3358; ernst TM-CC1219 N1 to N9).
+# Each mutant breaks one part in a copy of the tree; the named TEST (by its title) must then be `not ok`. A red file for another
+# reason (an import, a syntax error) is not a pass: the title is matched, never the exit code. A mutant whose text is not found
+# exactly once is itself a failure (the edit did not load). The unmutated copy must be green first. GitHub CI runs this; a laptop
+# runs only the test files.
+#   bash runtime/tests/object-cache-mutations.sh
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+RT=$(cd "$HERE/.." && pwd)
+ROOT=$(cd "$RT/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fails=0
+
+# A copy of the repo layout the runtime tests import: runtime/ (node_modules, build and vendor linked) and deploy/ (the N9 test
+# reads it; runtime/versions-guard.mjs imports ../deploy/provision/provider-caps.mjs).
+copy() {
+  rm -rf "$T/repo" && mkdir -p "$T/repo/runtime"
+  for e in "$RT"/* "$RT"/.[!.]*; do
+    [ -e "$e" ] || continue
+    case "$(basename "$e")" in node_modules|build|vendor) ln -s "$e" "$T/repo/runtime/$(basename "$e")" ;; *) cp -R "$e" "$T/repo/runtime/" ;; esac
+  done
+  cp -R "$ROOT/deploy" "$T/repo/deploy"
+}
+# TAP on purpose: the default reporter is not TAP on every Node, and a mutant is judged by its `not ok <n> - <title>` line.
+run() { (cd "$T/repo/runtime" && node --test --test-reporter=tap "$1") > "$T/out" 2>&1; }
+
+copy
+for f in tests/object-cache-namespace.test.mjs tests/object-cache.test.mjs tests/oc-l2-writer.test.mjs tests/perf-line.test.mjs tests/pure.test.mjs; do
+  if run "$f" && ! grep -q '^ *not ok' "$T/out"; then echo "PASS base $f: green"; else echo "FAIL base $f: red before any mutant"; grep -E '^ *not ok|Error' "$T/out" | head -5; fails=$((fails + 1)); fi
+done
+
+mutant() { # mutant <label> <file in runtime/> <test file> <words of the test title that must be not ok> <old> <new>
+  copy
+  python3 -I - "$T/repo/runtime/$2" "$5" "$6" <<'PY' || { echo "FAIL $1: the mutation text is not in $2 exactly once"; fails=$((fails + 1)); return; }
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, "w").write(s.replace(old, new))
+PY
+  run "$3"
+  if grep -F -- "$4" "$T/out" | grep -q '^ *not ok [0-9]* - '; then
+    echo "PASS $1: not ok -- $4"
+  else
+    echo "FAIL $1: \"$4\" is not a failing test of $3"; grep -E '^ *not ok|Error' "$T/out" | head -3; fails=$((fails + 1))
+  fi
+}
+NS=tests/object-cache-namespace.test.mjs
+
+# #3357: the namespace is dropped from the key (the defect itself).
+mutant "the key has no namespace" index/pure.mjs $NS 'two sites on one store see none of each other' \
+  "'oc:' + ns + ':' + encodeURIComponent(k); }" "'oc:' + encodeURIComponent(k); }"
+# N4: the origin host is left out of the namespace.
+mutant "the namespace is the name alone" index/pure.mjs $NS 'the same SITE_NAME on a different SITE_ORIGIN host shares nothing' \
+  "ns = n + '@' + host;" "ns = n;"
+# N1: the name comes from a request header.
+mutant "the namespace comes from a header" index/object-cache.mjs $NS 'a request header cannot choose the namespace' \
+  "const env0 = getEnv();" "const env0 = { ...getEnv(), SITE_NAME: (oc.ocCtx && oc.ocCtx.headers && oc.ocCtx.headers['x-site-name']) || getEnv().SITE_NAME };"
+# N2: the name is not validated.
+mutant "the name is not validated" index/pure.mjs $NS 'a bad or absent SITE_NAME gives zero L2 calls' \
+  "typeof o === 'string' && OC_NAME_RE.test(n)) {" "typeof o === 'string') {"
+# N2: the origin host is not validated.
+mutant "the host is not validated" index/pure.mjs $NS 'a bad or absent SITE_ORIGIN host gives zero L2 calls' \
+  "if (OC_HOST_RE.test(host)) ns = n + '@' + host;" "ns = n + '@' + host;"
+# #3358: the Redis drop is skipped.
+mutant "the Redis drop is skipped" index/db-bridge.mjs $NS 'an options write drops this site' \
+  "if (bound.redis) {" "if (false) {"
+# #3358: the KV drop is skipped.
+mutant "the KV drop is skipped" index/db-bridge.mjs $NS 'an options write drops this site' \
+  "if (bound.kv) {" "if (false) {"
+# #3358: the drop forgets nothing in the writer: the same value is not written again.
+mutant "the writer keeps dropped keys" index/db-bridge.mjs $NS 'an options write drops this site' \
+  "ocL2Writer(oc, getEnv).forgetPrefix(prefix);" ""
+# SM-18: the KV drop deletes a key outside this site's prefix.
+mutant "the KV drop deletes a foreign key" index/db-bridge.mjs $NS 'the drop deletes only keys under this site prefix' \
+  "if (typeof k.name !== 'string' || !k.name.startsWith(prefix)) continue;" "if (typeof k.name !== 'string') continue;"
+# N6: no TTL ceiling.
+mutant "no TTL ceiling" index/object-cache.mjs $NS 'the TTL of every persistent set is capped' \
+  "Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0)))" "Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0))"
+# N8: the backend value is not a closed set.
+mutant "an unknown backend value is not off" index/object-cache.mjs $NS 'OBJECT_CACHE_BACKEND is a closed set' \
+  "if (b !== undefined && b !== 'kv' && b !== 'redis') {" "if (false) {"
+# N8: a reply that is not a string under the cap is a hit.
+mutant "a Redis reply is not type checked" index/redis-object-cache.mjs $NS 'oversize reply is a miss' \
+  "return typeof r === 'string' && r.length <= REDIS_MAX_REPLY_CHARS ? r : null;" "return r;"
+# N8: a redirect is followed with the token.
+mutant "a redirect is followed" index/redis-object-cache.mjs $NS 'the endpoint is a full match' \
+  "redirect: 'manual'," "redirect: 'follow',"
+# N8: the endpoint is not a full match.
+mutant "the endpoint is a prefix match" index/redis-object-cache.mjs $NS 'the endpoint is a full match' \
+  'REDIS_ENDPOINT_RE = /^https:\/\/[a-z0-9-]+\.upstash\.io\/?$/;' 'REDIS_ENDPOINT_RE = /^https:\/\/[a-z0-9-]+\.upstash\.io\/?/;'
+# SM-22: Redis is called again after a failure in the same request.
+mutant "Redis is retried after a failure" index/object-cache.mjs $NS 'after one failure no more Redis call in that request' \
+  "if (oc.redisDown) return undefined;" ""
+# SM-22: the failure flag outlives the request.
+mutant "the failure flag is never reset" index/object-cache.mjs $NS 'after one failure no more Redis call in that request' \
+  "oc.redisDown = false; oc.redisReads = 0;" "oc.redisReads = 0;"
+# N8, SM-11: a Redis error message reaches the log.
+mutant "the log carries the error text" index/object-cache.mjs $NS 'a failure logs a fixed code only' \
+  "{ m: 'oc-redis-failed', code }" "{ m: 'oc-redis-failed', code, error: String(e && e.message) }"
+# N5: the cause of L2 off is not logged.
+mutant "L2 off is silent" index/object-cache.mjs $NS 'a bad or absent SITE_NAME gives zero L2 calls' \
+  "if (ocNamespace(env) === null) { l2OffLog('namespace'); return none; }" "if (ocNamespace(env) === null) { return none; }"
+# N3: a literal oc: key built outside the key function.
+mutant "a key is built by hand" index/db-bridge.mjs $NS 'no oc: key literal' \
+  "const prefix = ocL2GroupPrefix(env, 'options');" "const prefix = 'oc:' + encodeURIComponent('options\\u0000');"
+
+# SM-22: the number of Redis reads in one request is not bounded (PHP sets the key count).
+mutant "Redis reads have no call bound" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \
+  "(oc.redisReads || 0) >= REDIS_READS_PER_REQUEST || " ""
+# SM-22: the read time of one request is not bounded (a slow Redis costs N x the timeout).
+mutant "Redis reads have no time budget" index/object-cache.mjs $NS 'a slow Redis spends at most the read time budget' \
+  "|| (oc.redisReadMs || 0) >= REDIS_READ_BUDGET_MS" ""
+# SM-22: the read bound is not reset for the next request.
+mutant "the read bound is never reset" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \
+  "oc.redisReads = 0; oc.redisReadMs = 0; }" "}"
+# The failure flag gates sets and deletes too (a deleted value would stay readable elsewhere until its TTL).
+mutant "the failure flag also gates sets and deletes" index/object-cache.mjs $NS 'after one failure no more Redis call in that request' \
+  "let t0 = 0;" "let t0 = 0; if (oc.redisDown) return undefined;"
+# SM-18: the own-key check is gone from l2Get.
+mutant "l2Get has no own-key check" index/object-cache.mjs $NS 'a get whose key is not of the env at the store call never reaches the store' \
+  "if (b === null || !ocOwnKey(env, key)) return null;" "if (b === null) return null;"
+# SM-18: the own-key check is gone from l2Put.
+mutant "l2Put has no own-key check" index/object-cache.mjs $NS 'a set whose key is not of the env at the store call never reaches the store' \
+  "if (b === null || !ocOwnKey(env, key)) return;" "if (b === null) return;"
+# SM-18: the own-key check is gone from l2Del.
+mutant "l2Del has no own-key check" index/object-cache.mjs $NS 'a del whose key is not of the env at the store call never reaches the store' \
+  "if (!ocOwnKey(env, key) || b === null) return;" "if (b === null) return;"
+# The reply body is read whole before it is parsed.
+mutant "the reply body is not capped" index/redis-object-cache.mjs $NS 'a reply body over the cap is cut off while it is read' \
+  "JSON.parse(await readCapped(response))" "JSON.parse(await response.text())"
+# N6: a fractional TTL reaches HSETEX EX and the KV put.
+mutant "a fractional TTL is not floored" index/object-cache.mjs $NS 'a fractional TTL is floored' \
+  "Math.floor(ttlS > 0 ? ttlS : 0)" "(ttlS > 0 ? ttlS : 0)"
+
+echo "mutants failed: $fails"
+[ "$fails" -eq 0 ]

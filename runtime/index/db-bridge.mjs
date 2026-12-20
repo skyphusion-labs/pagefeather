@@ -12,8 +12,9 @@
 //   stats    the isolate counters object (mutated, never rebound).
 import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
-import { objectCacheDrop, ocL2Writer, ocL2On } from './object-cache.mjs';
-import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
+import { objectCacheDrop, ocL2Writer, ocL2Bound } from './object-cache.mjs';
+import { RedisCacheError, redisDropHash } from './redis-object-cache.mjs';
+import { ocGroupOf, ocL2GroupHash, ocL2GroupPrefix, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -95,19 +96,32 @@ export async function dropOptionsGroup(getEnv, oc) {
 	// #954: the options group holds alloptions, which carries active_plugins. Drop the Map now.
 	// Drop L2 too, so a new isolate does not read a list a commit point already published.
 	for (const k of [...oc.objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k, oc);
-	if (!ocL2On(getEnv())) return;
-	const prefix = 'oc:' + encodeURIComponent('options\u0000');
-	let cursor;
-	try {
-		do {
-			const page = await getEnv().OC_KV.list({ prefix, cursor });
-			for (const k of page.keys || []) {
-				try { await ocL2Writer(oc, getEnv).del(k.name); } catch { /* the next restore lists again */ }
-			}
-			cursor = page.list_complete ? undefined : page.cursor;
-		} while (cursor);
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) }));
+	// pagefeather#3358: drop it on EVERY bound store, this site's namespace only. One store failing is logged (a fixed code, no
+	// key, URL or token) and does not skip the other. KV: list and delete by this site's prefix. Redis: one DEL of the group hash.
+	const env = getEnv();
+	const bound = ocL2Bound(env);
+	if (!bound.kv && !bound.redis) return;
+	const prefix = ocL2GroupPrefix(env, 'options');
+	ocL2Writer(oc, getEnv).forgetPrefix(prefix);
+	if (bound.kv) {
+		let cursor;
+		try {
+			do {
+				const page = await env.OC_KV.list({ prefix, cursor });
+				for (const k of page.keys || []) {
+					if (typeof k.name !== 'string' || !k.name.startsWith(prefix)) continue; // never a key of another site
+					try { await env.OC_KV.delete(k.name); } catch { /* the next restore lists again */ }
+				}
+				cursor = page.list_complete ? undefined : page.cursor;
+			} while (cursor);
+		} catch {
+			console.log(JSON.stringify({ m: 'options-cache-drop-failed', store: 'kv' }));
+		}
+	}
+	if (bound.redis) {
+		try { await redisDropHash(env, ocL2GroupHash(env, 'options')); } catch (e) {
+			console.log(JSON.stringify({ m: 'options-cache-drop-failed', store: 'redis', code: e instanceof RedisCacheError ? e.code : 'internal' }));
+		}
 	}
 }
 export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {

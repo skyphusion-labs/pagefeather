@@ -4,6 +4,9 @@ This experiment asks whether switching the persistent object cache from Workers 
 
 [adapter.patch](adapter.patch) contains the runtime changes used in those measurements. Redis uses the same selected object-cache groups as KV. The patch adds token-gated cache counters and a request header that clears the in-isolate object cache. [bench.py](bench.py) contains the Store API checkout and query driver. [bench.sh](bench.sh) loads credentials from the test site's Terraform workspace and resolves the site's `workers.dev` URL. The launcher refuses the production account. Use a disposable test site because the driver changes store settings, creates products, and places orders.
 
+> **Historical (pagefeather#3357).** `adapter.patch` is the measurement-only patch used for these runs. Do not apply it to a deployed site: it builds un-namespaced cache keys (every site sharing one KV namespace or one Redis database reads and writes the same keys) and it carries test hooks (`x-pf-test-clear-local-cache`, `x-pf-test-cache`) that a request header can trigger. The Redis backend now lives in `runtime/index/redis-object-cache.mjs`, behind `OBJECT_CACHE_BACKEND=redis`, with a per-site namespace; see `runtime/README.md`. The numbers below stay valid as measurements of the patched code at that date.
+
+
 ## Prepare the measured revision
 
 From this repository, set `bench` to the directory with these artifacts. Set `checkout` to a new directory for the measured code.
