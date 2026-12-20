@@ -47,6 +47,7 @@ import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-f
 import { loadLocalPacks, emptyZipModules } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
+import { providerFromHost } from './provider-caps.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
@@ -690,6 +691,18 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   if (claimed) claimed = requireClaim(claimed, retry);
   if (retry?.workerId && !claimed) refuse('The original Worker reservation is missing. No Worker was changed.');
   if (!claimed) requireAbsent(own, a);
+  let provider = env.HYPERDRIVE_PROVIDER || undefined;
+  if (a.kind === 'a' && a.hyperdrive) {
+    // An attached PlanetScale config needs the same Vitess defaults as a new one.
+    const { origin } = await readHyperdriveOrigin(ctx, a.hyperdrive);
+    if (typeof origin?.host !== 'string' || !origin.host.trim() || (origin.scheme && origin.scheme !== 'mysql')) {
+      refuse('Cannot confirm the Hyperdrive MySQL origin. Check the config ID, account and Hyperdrive read access before adding the site.');
+    }
+    if (providerFromHost(origin.host) === 'planetscale') {
+      if (provider && provider !== 'planetscale') refuse('HYPERDRIVE_PROVIDER conflicts with the PlanetScale Hyperdrive origin.');
+      provider = 'planetscale';
+    }
+  }
   if (a.kind === 'a') { // P1: the first WRITE of the command, before any bucket, namespace or script
     const plan = await planProbe(ctx, io, err);
     if (plan.state === 'free') refuse(FREE_TEXT);
@@ -712,7 +725,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
   const made = [];
   let uploadStarted = false;
-  let hyperdriveId = a.hyperdrive; let provider = env.HYPERDRIVE_PROVIDER || undefined; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
+  let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
   try {
     if (a.kind === 'a' && a.planetscale) { // O2: after the plan probe above, before the first create
       onboarded = await onboardFor(ctx, a, env, io, err, made);
@@ -1106,8 +1119,10 @@ async function doctorCmd(ctx, a, env, io) {
     const url = `https://${a.name}.${subdomain}.workers.dev/`;
     const homepageStatus = await readHomepage(url, io);
     healthy = homepageStatus >= 200 && homepageStatus < 300;
+    io.err('This checks the public homepage only. It does not run the post-install checks for database errors, cache versions or admin login.');
     site = {
       url, version: version.id, homepageStatus,
+      checkScope: 'public-homepage', postInstallCheck: 'not-run',
       bindings: version.bindings.map(({ name, type }) => ({ name, type })),
     };
   }
@@ -1528,13 +1543,18 @@ function liveHyperdrive(live, kind) {
   return kind === 'a' ? live.find((b) => b.type === 'hyperdrive')?.id : null;
 }
 
+async function readHyperdriveOrigin(ctx, id) {
+  const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/hyperdrive/configs/${id}`);
+  const origin = r.ok && r.json?.success !== false && r.result?.id === id ? r.result.origin : null;
+  return { origin, status: r.status };
+}
+
 async function previewDatabase(ctx, name, kind, id, action) {
   if (kind === 'wp') return { type: 'Durable Object SQLite', id: `${name}/PhpRuntime`, action };
   if (!HYPERDRIVE_ID_RE.test(id || '')) refuse('worker preview: the site has no readable Hyperdrive config ID.');
   const db = { type: 'MySQL through Hyperdrive', id, action };
-  const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/hyperdrive/configs/${id}`);
-  const origin = r.ok && r.result?.id === id ? r.result.origin : null;
-  // add does not read the Hyperdrive config (#2898), so preview reports what it could read and refuses nothing here.
+  const r = await readHyperdriveOrigin(ctx, id);
+  const { origin } = r;
   if (!origin) return { ...db, configRead: 'unverified', readStatus: r.status };
   const scheme = typeof origin.scheme === 'string' ? origin.scheme : null;
   // Use only the host field. The origin can also include database and credential fields.
@@ -1592,7 +1612,7 @@ async function previewCmd(ctx, a, env, io) {
     for (const r of [database, ...resources]) {
       io.out(`  ${r.action} ${r.type} ${r.id}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
     }
-    if (database.configRead === 'unverified') io.out(`  Hyperdrive config ${database.id} could not be read (HTTP ${database.readStatus}). worker add does not read it either; check the ID and account.`);
+    if (database.configRead === 'unverified') io.out(`  Hyperdrive config ${database.id} could not be read (HTTP ${database.readStatus}). Check the ID, account and read access before adding the site.`);
     if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${database.scheme}, not MySQL. WordPress approach A needs MySQL.`);
     io.out(`  Write permissions are unverified.${report.checks.workersPaid ? ' Workers Paid and the MySQL connection are unverified.' : ''}`);
   }
