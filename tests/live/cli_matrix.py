@@ -95,11 +95,13 @@ VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile",
                "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours",
                "--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
                "--restore-bundle", "--smtp-plugin-relay", "--mail-allowed-to", "--alert-url-file", "--quiesce-script",
-               "--admin-user", "--admin-app-password-file", "--region", "--cron", "--max-age-seconds")
+               "--admin-user", "--admin-app-password-file", "--region", "--cron", "--max-age-seconds",
+               "--uploads-dir", "--uploads-out", "--from-origin")
 BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
               "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
               "--dcv-delegation", "--managed-mysql", "--public", "--woocommerce", "--guest-cache", "--prepare-only",
-              "--qstash-external-schedules", "--verify-admin")
+              "--qstash-external-schedules", "--verify-admin", "--diagnose", "--wasmer-volume", "--stage-only", "--verify-only",
+              "--persistent-uploads")
 DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-database", "--discard-uploads")
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
@@ -107,7 +109,7 @@ READ, ADD, DELETE = "read", "add", "delete"
 PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger",
               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
               "--archive-dir", "--assets", "--public-assets", "--bunny-key-file", "--terraform-upstash", "--restore-bundle",
-              "--alert-url-file", "--quiesce-script", "--qstash-token-file", "--admin-app-password-file")
+              "--alert-url-file", "--quiesce-script", "--qstash-token-file", "--admin-app-password-file", "--uploads-dir", "--uploads-out")
 # Flags that only the bunny edge reads (0.7.1 deploy/bunny/cli.mjs and bunny-jobs.mjs). --snapshot is a path on azion and a
 # switch on bunny; --archive-dir and --backup-max-age-hours are read by both edges.
 BUNNY_FLAGS = ("--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
@@ -121,6 +123,19 @@ BUNNY_NAME_RE = re.compile(r"pf-edge-[a-f0-9]{16}")
 HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 RELAY_RE = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
 MAIL_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
+# Wasmer verbs (0.7.1 deploy/wasmer/cli.mjs): the flags each verb takes among the ones the driver scopes (#3606). A scoped flag on
+# any other Wasmer verb is refused by the CLI ("Unknown option"), and the driver refuses it too. --confirm is a remove flag only.
+WASMER_SCOPED = ("--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
+                 "--uploads-out", "--from-origin", "--confirm", "--out", "--from")
+WASMER_VERB_FLAGS = {"add": ("--persistent-uploads",), "resume": ("--stage-only",), "check": ("--diagnose",),
+                     "backup": ("--out", "--uploads-dir", "--wasmer-volume"),
+                     "restore": ("--from", "--uploads-out", "--from-origin"), "restore-uploads": ("--verify-only",),
+                     "remove": ("--confirm",)}
+# Flags that only the wasmer edge reads (0.7.1 deploy/wasmer/cli.mjs); anywhere else the driver refuses them.
+WASMER_ONLY_FLAGS = ("--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
+                     "--uploads-out", "--from-origin")
+# Wasmer verbs that change or read back a deployed app: delete-class, so only an app this run added (N2).
+WASMER_DELETE_VERBS = ("update", "rollback", "backup", "restore", "resume", "restore-uploads", "remove")
 # Words that only a Cloudflare edge has (0.7.1 grammar.mjs): refused on an account-free edge (#3599).
 CF_ONLY_FLAGS = ("--hyperdrive", "--cust-zone", "--placement", "--dcv-delegation", "--domain", "--mode", "--zone-name")
 CF_NAME_RE = re.compile(r"(?i)(cloudflare|cf_)")
@@ -375,6 +390,8 @@ def _scope_check(p):
                 raise ParseError("an Azion flag needs the azion edge")
     if "--snapshot" in fl and (fl["--snapshot"][0] is True) != (p.edge == "bunny"):
         raise ParseError("--snapshot is a switch on bunny and a path on azion")
+    if any(f in fl for f in WASMER_ONLY_FLAGS) and p.edge != "wasmer":
+        raise ParseError("a Wasmer flag needs the wasmer edge")
     if any(f in fl for f in BUNNY_FLAGS) and p.edge != "bunny":
         raise ParseError("a Bunny flag needs the bunny edge")
     if "--dry-run" in fl and cmd not in ("db", "onboard"):
@@ -424,8 +441,14 @@ def _classify(words):
                 kind = READ
             elif verb in ("status", "check"):
                 kind, target = READ, _one(a)
+            elif verb == "restore" and edge == "wasmer":
+                kind, target = DELETE, _one(a)
             elif verb in ("add", "restore"):
                 kind, target = ADD, _one(a)
+            elif verb == "update" and edge == "wasmer":
+                if len(a) != 2:
+                    raise ParseError("site update --edge wasmer needs a site and the candidate directory")
+                kind, target = DELETE, a[0]
             elif verb in ("update", "rollback", "backup", "remove"):
                 kind, target = DELETE, _one(a)
             elif verb == "jobs":
@@ -451,7 +474,8 @@ def _classify(words):
         if helping or pre:
             kind = READ
         else:
-            if not rest or len(rest) > 2:
+            limit = 3 if cmd == "wasmer" and rest and rest[0] in ("update", "restore", "restore-uploads") else 2
+            if not rest or len(rest) > limit:
                 raise ParseError("%s needs a verb and at most a run directory" % cmd)
             verb = rest[0]
             d = rest[1] if len(rest) > 1 else state
@@ -461,6 +485,8 @@ def _classify(words):
                     raise ParseError("azion verb %r is not in the table" % verb[:20])
                 kind = {"add": ADD, "delete": DELETE, "read": READ}[AZION_VERBS[verb]]
             elif cmd == "bunny" and verb in ("update", "rollback", "backup"):
+                kind = DELETE
+            elif cmd == "wasmer" and verb in WASMER_DELETE_VERBS:
                 kind = DELETE
             elif verb in ("add", "setup"):
                 kind = ADD
@@ -698,6 +724,76 @@ def account_free(p):
     return p.edge in NOCF_EDGES and not p.cf and p.cmd in NOCF_CMDS
 
 
+def wasmer_verb(p):
+    """The Wasmer verb of `wasmer <verb>` or `site <verb> --edge wasmer`, else None."""
+    if p.edge == "wasmer" and p.cmd in ("wasmer", "site") and len(p.pos) > 1:
+        return p.pos[1]
+    return None
+
+
+WRONG_CONFIRM = "ls1220-wrong-confirm"  # outside the N2 site grammar: no run can have an app of this name (#3606, ernst M1)
+PROBE_REMOVE_REFUSED = ("--delete-data", "--discard-database", "--discard-uploads", "--yes")
+
+
+def wasmer_rundir(p):
+    """The run directory a Wasmer command works on: the third word of `wasmer <verb> <run>`, or --state of the site form."""
+    if p.edge != "wasmer":
+        return None
+    if p.cmd == "wasmer":
+        return p.pos[2] if len(p.pos) > 2 else p.first("--state")
+    if p.cmd == "site":
+        return p.first("--state")
+    return None
+
+
+def probe_ok(case):
+    """#3606: a refusal probe is a case that says so and expects exit 2. Only a probe may send a Wasmer remove with no or a wrong
+    --confirm, or an add with --db sqlite. 0.7.1 refuses a bare remove, a remove with no --confirm and --db sqlite at parse, and a
+    wrong --confirm in the installer (which compares it with the app of the run directory)."""
+    e = case.get("expect_exit")
+    return case.get("refusal_probe") is True and type(e) is int and e == 2
+
+
+def wasmer_problem(case, p, header):
+    """#3606: the Wasmer verb tables. A scoped flag outside its verbs is refused, --from-origin is an https URL, and
+    --create wasmer is a Wasmer flag."""
+    if p.edge != "wasmer":
+        if p.first("--create") == "wasmer":
+            return "--create wasmer needs the wasmer edge"
+        return None
+    verb = wasmer_verb(p)
+    if verb is None:
+        return None
+    for f in WASMER_SCOPED:
+        if f not in p.flags:
+            continue
+        allowed = WASMER_VERB_FLAGS.get(verb, ())
+        if f == "--from" and p.cmd != "site":
+            allowed = ()
+        if f not in allowed:
+            return "%s is not a flag of wasmer %s in 0.7.1 (the CLI refuses it); the driver refuses it too (#3606)" % (f, verb)
+    if verb == "remove" and case.get("refusal_probe") is True:
+        for f in PROBE_REMOVE_REFUSED:
+            if f in p.flags:
+                return "a refusal probe remove takes --keep-data or no mode flag, never %s (#3606)" % f
+    url = p.first("--from-origin")
+    if url is not None:
+        if re.search(r"[\\\s\x00-\x1f\x7f?#]", url):
+            return "--from-origin may not hold a backslash, whitespace, a control character, ? or #"
+        try:
+            u = urllib.parse.urlsplit(url)
+            host = u.hostname or ""
+            u.port
+        except ValueError:
+            return "--from-origin is not a URL"
+        if u.scheme != "https" or u.username is not None or u.password is not None or not host or "${" in url:
+            return "--from-origin must be an https URL with a host and no credentials"
+        h = host.rstrip(".")
+        if h == "localhost" or h.endswith(".localhost") or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*", h):
+            return "--from-origin must be a DNS name, not an IP literal, a number or localhost (#3614)"
+    return None
+
+
 def labelled_paths(case, label):
     out = []
     for spec in case.get("env_files", []) or []:
@@ -875,6 +971,12 @@ def path_problem(case, p, header):
             items.append((f, p.first(f)))
     if p.cmd in RUNDIR_EDGES and len(p.pos) > 2:
         items.append(("run directory", p.pos[2]))
+    if p.edge == "wasmer":
+        if (p.cmd == "wasmer" or (p.cmd == "site" and wasmer_verb(p) == "update")) and len(p.pos) > 3:
+            items.append(("argument path", p.pos[3]))
+        for f in ("--from",):
+            if p.first(f) is not None and p.first(f) is not True:
+                items.append((f, p.first(f)))
     for what, raw in items:
         bad = under_problem(header, raw)
         if bad:
@@ -1013,10 +1115,17 @@ def cell_problem(case, p, accounts, header):
     bad = zone_problem(p, header, prod) or account_free_problem(p)
     if bad:
         return bad
+    bad = wasmer_problem(case, p, header)
+    if bad:
+        return bad
     if p.edge == "wasmer" and p.kind == ADD and p.first("--managed-mysql") is None:
         cfg = p.first("--mysql-config")
-        if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
-            return "a Wasmer add needs --managed-mysql, or a --mysql-config file labelled %s in env_files (N5)" % LABEL_PS
+        created = p.first("--db") == "mysql" and p.first("--create") == "wasmer" and cfg is None and p.first("--attach") is None
+        sqlite = p.first("--db") == "sqlite" and cfg is None and p.first("--create") is None and p.first("--attach") is None \
+            and probe_ok(case)
+        if not created and not sqlite and (cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS)):
+            return ("a Wasmer add needs --managed-mysql, --db mysql --create wasmer, or a --mysql-config file labelled %s in "
+                    "env_files (N5); --db sqlite is sent only by a refusal_probe case that expects exit 2" % LABEL_PS)
     if p.edge == "azion":
         bad = azion_problem(case, p, header)
         if bad:
@@ -1138,15 +1247,20 @@ def check_write(case, p, raw_argv, header=None):
             if owner is None:
                 raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
             want = owner + "/" + site
+            if v is not None and v != want and probe_ok(case) and v == owner + "/" + WRONG_CONFIRM:
+                continue  # #3606: a wrong --confirm of a refusal probe is a fixed word that is no app of any run
         if v is not None and v != want:
             raise CaseRefused("case %s: %s is not its %s" % (cid, flag, "owner/site" if want != site else "site"))
     if p.edge == "wasmer":
         if owner is None:
             raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
-        if p.kind == DELETE and p.first("--confirm") is None:
+        if p.kind == DELETE and wasmer_verb(p) == "remove" and p.first("--confirm") is None and not probe_ok(case):
             raise CaseRefused("case %s: wasmer remove needs --confirm <owner>/<site>" % cid)
         if p.kind == ADD and p.first("--owner") != owner:
             raise CaseRefused("case %s: wasmer add needs --owner equal to wasmer_owner" % cid)
+        rd = wasmer_rundir(p)
+        if rd is not None and os.path.basename(os.path.realpath(os.path.expanduser(rd))) != site:
+            raise CaseRefused("case %s: the Wasmer run directory is not the site's (symlinks resolved; #3614)" % cid)
     if p.first("--owner") is not None and p.edge != "wasmer":
         raise CaseRefused("case %s: --owner is a Wasmer flag" % cid)
     if p.first("--owner") is not None and p.first("--owner") != owner:
@@ -1248,6 +1362,7 @@ class Run:
         self.npx = shlex.split(npx_cmd)
         self.scrub = scrub
         self.added = set(record_sites)
+        self.rundirs = {}  # site -> realpath of the Wasmer run directory its add used (#3614)
         self.captures = {}
         self.version = version
         self.accounts = accounts
@@ -1289,6 +1404,13 @@ class Run:
             return {k: v for k, v in env.items() if not is_cf_name(k)}
         return env
 
+    def note_add(self, case, p):
+        """An add of this run: its site may now be deleted, and its Wasmer run directory is the one later cases must use."""
+        self.added.add(case["site"])
+        rd = wasmer_rundir(p)
+        if rd is not None:
+            self.rundirs[case["site"]] = os.path.realpath(os.path.expanduser(rd))
+
     def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
         """Run a read or an add. A delete-class command is refused here and runs only in execute_delete."""
         p = classify(argv[1:])
@@ -1315,6 +1437,10 @@ class Run:
                 raise CaseRefused("refused: the account group of this delete was not checked")
         if case["site"] not in self.added:
             raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
+        rd = wasmer_rundir(p)
+        want = self.rundirs.get(case["site"])
+        if rd is not None and want is not None and os.path.realpath(os.path.expanduser(rd)) != want:
+            raise CaseRefused("refused: the Wasmer run directory is not the one the add of this site used (#3614)")
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
@@ -1465,6 +1591,7 @@ def write_log(logdir, cid, suffix, text):
 
 
 def run_case(case, run, cf_api, vantage, logdir, emit):
+    defer = False
     row = base_row(case, vantage, run.version)
     row["tarball"] = run.tarball
     row["cr_issue"] = run.cr_issue
@@ -1511,8 +1638,9 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             started = dict(row)
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
-            if p.kind == ADD:
-                run.added.add(case["site"])
+            defer = p.kind == ADD and probe_ok(case)  # #3606: a probe add makes nothing unless its exit says it did
+            if p.kind == ADD and not defer:
+                run.note_add(case, p)
                 if row["database"]:
                     run.databases.add(row["database"])
         if p.kind == DELETE:
@@ -1524,6 +1652,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         row["error_message"] = scrub(str(e))[:200]
         row["status"] = "fail"
         return row
+    if defer and rc != 2:
+        run.note_add(case, p)
     row["duration_s"] = round(dur, 3)
     row["exit"] = rc
     row["exit_ok"] = rc is not None and rc in want_exits(case)
