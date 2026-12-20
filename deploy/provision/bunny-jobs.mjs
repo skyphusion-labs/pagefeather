@@ -1,6 +1,11 @@
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
+export const JOB_OPTIONS = {
+	ledger: { type: 'string' }, region: { type: 'string' }, cron: { type: 'string' }, snapshot: { type: 'boolean' },
+	'max-age-seconds': { type: 'string', default: '900' },
+};
+
 export const USAGE = 'usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]';
 const regions = new Set(['us-east-1', 'eu-central-1']);
 // pagefeather#3307: 2 is a refusal before any write; 3 is a run that stopped after a schedule request was sent (it may have made one).
@@ -95,10 +100,7 @@ export async function main(argv, env, { out }) {
 	const [action, ...flags] = argv;
 	let values;
 	try {
-		({ values } = parseArgs({ args: flags, options: {
-			ledger: { type: 'string' }, region: { type: 'string' }, cron: { type: 'string' }, snapshot: { type: 'boolean' },
-			'max-age-seconds': { type: 'string', default: '900' },
-		} }));
+		({ values } = parseArgs({ args: flags, options: JOB_OPTIONS }));
 	} catch (error) { throw refuse(error.message); } // a flag it does not know: nothing was run
 	if (!['start', 'check', 'stop'].includes(action) || !values.ledger || !/^\d{1,6}$/.test(values['max-age-seconds'])) throw refuse(USAGE);
 	let ledger;

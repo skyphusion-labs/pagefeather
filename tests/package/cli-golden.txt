@@ -436,28 +436,8 @@ code: 2
 
 --- err
 note: "pagefeather worker add my-blog --unknown-flag" is now "pagefeather site add my-blog --edge cloudflare --unknown-flag"; the old spelling is removed in 0.8.0
-error: an argument is not understood (an unknown flag, or a second name).
-usage: pagefeather site add <name>   (built-in SQLite with a saved site token)
-       pagefeather site add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
-       pagefeather site update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather site remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
-       pagefeather worker remove-status <name> --report <file>
-       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
-       pagefeather site list
-       pagefeather site status <name>
-       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
-       pagefeather site backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather site restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
-       pagefeather site rollback <name> --version <id> --keep-data
-A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
-To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
-A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
-  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
-  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
-env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+error: unknown option --unknown-flag. Nothing was run.
+usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]
 
 === ["worker","add","my-blog","--hyperdrive"]
 code: 2
@@ -2605,7 +2585,8 @@ code: 2
 --- out
 
 --- err
-error: unknown option --bogus. Run pagefeather site add --help.
+error: unknown option --bogus. Nothing was run.
+usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]
 
 === ["site","sit","x"]
 code: 2

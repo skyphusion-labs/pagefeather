@@ -42,6 +42,13 @@ export function supportTable() {
       `| ${edge} | ${db} | ${verb} | ${status} | ${reason || 'Available'} |`)].join('\n');
 }
 
+// The adapter parser and site usage checks must recognize the same flags.
+export function siteOptionsFor(edge, verb) {
+  const adapter = byEdge.get(edge);
+  const name = edge === 'cloudflare-wfp' ? 'site' : siteVerbFor(edge, verb);
+  return adapter?.verbs[name]?.options ?? {};
+}
+
 export function siteVerbFor(edge, verb) {
   return byEdge.get(edge)?.siteVerbs?.[verb];
 }

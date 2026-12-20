@@ -5,8 +5,9 @@
 //   toLegacy     turns `site <verb> <site> ...` for one edge into the argv that edge already understands.
 //   ALIASES      the 0.x spellings, each a pure function from old argv to new argv (null when it cannot translate faithfully,
 //                so the old spelling then runs exactly as it did).
+import { JOB_OPTIONS } from './bunny-jobs.mjs';
 import { basename } from 'node:path';
-import { CAPABILITY_DBS, CAPABILITY_EDGES, CAPABILITY_VERBS, capabilityFor, databaseChoicesFor, databaseRouteFor, siteVerbFor } from './capabilities.mjs';
+import { CAPABILITY_DBS, CAPABILITY_EDGES, CAPABILITY_VERBS, capabilityFor, databaseChoicesFor, databaseRouteFor, siteOptionsFor, siteVerbFor } from './capabilities.mjs';
 import { EDGES, RUN_DIR_EDGES, fail, isSiteName } from './site-state.mjs';
 
 export const ALIAS_REMOVE_IN = '0.8.0';
@@ -227,6 +228,24 @@ export function parseShell(argv, usage) {
   return { shell, rest };
 }
 
+function unknownSiteOption(verb, flag) {
+  fail('usage', `unknown option ${show(flag.split('=')[0])}. Nothing was run.\nusage: pagefeather site ${verb} ${VERB_HELP[verb].args}`);
+}
+
+// Check spelling before credentials or preflight. The adapter still validates
+// values, repeated options and combinations after the shell translates them.
+export function checkSiteOptions(edge, verb, rest) {
+  const options = verb === 'jobs' ? JOB_OPTIONS : siteOptionsFor(edge, verb);
+  for (const word of rest) {
+    if (word === '--') break;
+    if (!word.startsWith('-') || word === '-') continue;
+    const name = word.split('=')[0].slice(2);
+    if (word.startsWith('--') && (Object.hasOwn(options, name) ||
+        (verb === 'restore' && name === 'from' && edge === 'wasmer'))) continue;
+    unknownSiteOption(verb, word);
+  }
+}
+
 // `site <verb> [<sub>] [<site>] ...`: the verb, the jobs sub-verb and the site come first, in that order; the rest is the edge's.
 export function parseSite(argv) {
   const { shell, rest } = parseShell(argv, SITE_HINT);
@@ -242,6 +261,7 @@ export function parseSite(argv) {
   let tail = after;
   if (verb === 'jobs') {
     sub = tail[0];
+    if (sub?.startsWith('-')) unknownSiteOption(verb, sub);
     if (!JOB_VERBS.includes(sub)) fail('usage', `site jobs takes ${JOB_VERBS.join(', ')}. Run pagefeather site jobs --help.`);
     tail = tail.slice(1);
   }
@@ -252,7 +272,8 @@ export function parseSite(argv) {
     if (tail[0].startsWith('-')) {
       const f = tail[0].split('=')[0];
       const known = Object.keys(SHELL_VALUE).includes(f) || Object.keys(SHELL_BOOL).includes(f) || VERB_HELP[verb].flags.some(([x]) => x.split(' ')[0] === f);
-      fail('usage', known ? `site ${verb} needs a <site> name first, before ${show(f)}. Run pagefeather site ${verb} --help.` : `unknown option ${show(f)}. Run pagefeather site ${verb} --help.`);
+      if (!known) unknownSiteOption(verb, f);
+      fail('usage', `site ${verb} needs a <site> name first, before ${show(f)}. Run pagefeather site ${verb} --help.`);
     }
     [site, ...tail] = tail;
   }
@@ -309,6 +330,7 @@ function dbFlags(edge, shell) {
 // the first word is not one. A site named add or status is read as the action, as before (pagefeather#3399).
 const HOSTNAME_ACTIONS = ['add', 'status'];
 export function hostnameOrder(site, rest) {
+  if (rest[0]?.startsWith('-')) checkSiteOptions('cloudflare-wfp', 'hostname', rest);
   if (!HOSTNAME_ACTIONS.includes(site) && HOSTNAME_ACTIONS.includes(rest[0])) return [rest[0], site, ...rest.slice(1)];
   if (HOSTNAME_ACTIONS.includes(site)) return [site, ...rest];
   return fail('usage', `site hostname needs add or status after the site name: pagefeather site hostname ${site ? JSON.stringify(String(site).slice(0, 40)) : '<site>'} add|status --edge cloudflare-wfp ... Nothing was run.`);
