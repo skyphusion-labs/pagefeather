@@ -23,6 +23,9 @@ isolation.
 
 Run the component tests with `deno test -A management/*test.mjs`.
 
+See [controller state transfer](../docs/engineering/management-state.md)
+for the logical snapshot format, local migration procedure and activation limits.
+
 ## Operation retention
 
 Idempotency keys and request digests remain valid for the lifetime of the
