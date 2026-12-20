@@ -2622,10 +2622,26 @@ ok "BL13: load_creds never sources BOXLOG_*: the bearer is not in any child proc
 mutate "$here/box-job.sh" "$T/bl-nospool.sh" 'printf '"'"'%s\n'"'"' "$l" >> "$SPOOL" 2>/dev/null; return 0; }' 'return 0; }'
 R=$T/bl-mut1; bl_serve mut1; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nospool.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
 ok "MUTANT log() does not fill the spool: BL3 goes red (nothing on the wire)" "$(bl_lines "$BLWIRE" | grep -q 'arm wp run start' && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/bl-nostop.sh" '  boxlog_stop
-  exit "$rc"' '  exit "$rc"'
-R=$T/bl-mut2; bl_serve mut2; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nostop.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
-ok "MUTANT finalize does not flush at exit: BL8 goes red (finalize start is not on the wire when the job exits)" "$(bl_lines "$BLWIRE" | grep -q 'finalize start' && echo 1 || echo 0)"
+# pf#3392: a read of the wire after the job exits races the orphan shipper (no boxlog_stop: it sees its parent gone and posts its own final flush about
+# 1.5 s later). So the job itself copies the wire to wire.at-exit while it is still alive, just before it exits, and the check reads that copy. The
+# key is the counters line "boxlog: sent=", which only final() writes. Control: boxlog_stop kept, the copy holds it. Mutant: boxlog_stop removed, the
+# copy must not. The copy is taken before the parent dies, so nothing can race it.
+bl_exitcopy() {  # bl_exitcopy <name> <keep|drop> <wire>: a box-job.sh that copies <wire> to $ROOT/wire.at-exit right before exit, with boxlog_stop kept or dropped
+  local keep=''
+  [ "$2" = keep ] && keep='  boxlog_stop
+'
+  mutate "$here/box-job.sh" "$T/$1.sh" '  boxlog_stop
+  exit "$rc"' "${keep}  cp \"$3\" \"\$ROOT/wire.at-exit\"
+  exit \"\$rc\""
+}
+bl_killorphan() { pkill -9 -f "boxlog_ship.py --root $1" 2>/dev/null; sleep 0.3; }   # the orphan, by the exact root of this check
+R=$T/bl-ctl; bl_serve ctl; bl_exitcopy bl-withstop keep "$BLWIRE"; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-withstop.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
+BLCTL=$(bl_lines "$R/wire.at-exit" 2>/dev/null | grep -q '^boxlog: sent=' && echo 0 || echo 1); bl_killorphan "$R"
+ok "BL8 control: with boxlog_stop kept, the wire copied at exit holds the counters line (the check can see an exit flush)" "$BLCTL"
+R=$T/bl-mut2; bl_serve mut2; bl_exitcopy bl-nostop drop "$BLWIRE"; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nostop.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
+BLMUT2=$([ -f "$R/wire.at-exit" ] && ! bl_lines "$R/wire.at-exit" | grep -q '^boxlog: sent=' && echo 0 || echo 1); bl_killorphan "$R"
+ok "MUTANT finalize does not flush at exit: BL8 goes red (the counters line is not on the wire copied at exit)" "$BLMUT2"
+ok "MUTANT finalize does not flush at exit: no shipper for the mutant root outlives the check" "$(pgrep -f "boxlog_ship.py --root $R" >/dev/null 2>&1 && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/bl-nomask.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)'" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)'"
 ok "MUTANT load_creds sources BOXLOG_*: BL13 goes red" "$(grep -qF 'MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$T/bl-nomask.sh" && echo 1 || echo 0)"
 # ernst B2: a shipper that ignores stream.stop (a hung socket) must not hold the job: boxlog_stop waits its 10 s, kills it, and the job exits with its real rc
