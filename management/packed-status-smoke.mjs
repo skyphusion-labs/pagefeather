@@ -1,5 +1,8 @@
 import { siteStatusService } from './site-status.mjs';
-import { managementHandler, openapi } from './http.mjs';
+import { managementHandler } from './http.mjs';
+import { statusExecutor } from './edge.mjs';
+import worker from './worker.mjs';
+import { serveBunny } from './bunny.mjs';
 import { sqliteStore } from './sqlite.mjs';
 import { operationStore } from './operations.mjs';
 import { issueToken } from './auth.mjs';
@@ -39,11 +42,19 @@ auth.db.exec("INSERT INTO tenants VALUES ('tenant'); INSERT INTO principals VALU
 const token = issueToken();
 auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(token.digest, 'tenant', 'operator', Date.now() + 60000);
 const packageRoot = root + '/install/node_modules/pagefeather';
-const config = { packageRoot, version: '0.6.0', node: wrapper, environment: { TOKEN: 'offline-test-token' },
+const config = { packageRoot, version: (await Deno.readTextFile(new URL('../VERSION', import.meta.url))).trim(), node: wrapper, environment: { TOKEN: 'offline-test-token' },
   sites: ['blogalpha','missing','denied'].map(id => ({ tenant: 'tenant', id, name: id, edge: 'cloudflare', stateDir: scratch + '/state',
     tokenEnv: 'TOKEN', accountId: 'a'.repeat(32) })) };
 const siteStatus = await siteStatusService(config);
-const handler = managementHandler({ auth, operations: operationStore(auth.db), siteStatus });
+const operations = operationStore(auth.db);
+const revision = 'a'.repeat(40); // Offline binding fixture only.
+const executor = statusExecutor({ auth, revision, siteStatus });
+const controller = { auth, operations, executor, revision };
+const runtime = Deno.args[2] ?? 'local';
+assert.ok(['local', 'worker', 'bunny'].includes(runtime));
+const handler = runtime === 'worker' ? request => worker.fetch(request, { CONTROLLER: controller })
+  : runtime === 'bunny' ? serveBunny({ net: { http: { serve: handle => handle } } }, controller)
+  : managementHandler({ auth, operations, siteStatus });
 const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, handler);
 try {
   const port = server.addr.port;

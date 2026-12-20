@@ -259,3 +259,29 @@ test('the published state is read from result.report and nothing else of the rep
     await Deno.remove(f.dir, { recursive: true });
   }
 });
+
+test('local status rejects inconsistent CLI results and strips unlisted report state', async () => {
+  const f = await fixture();
+  try {
+    await Deno.writeTextFile(f.gate, '');
+    const call = async fields => {
+      await Deno.writeTextFile(join(f.dir, 'response.json'), JSON.stringify({
+        schema: 1, command: 'site status', code: 0, ok: true, error: null, ...fields,
+      }));
+      const response = await f.request();
+      return [response.status, await response.json()];
+    };
+    for (const fields of [
+      { code: 1, ok: false, error: { kind: 'private-detail' } },
+      { error: { kind: 'provider' } },
+      { command: null, code: 2, ok: false, error: { kind: 'usage' } },
+    ]) assert.deepEqual(await call(fields), [503, { error: { kind: 'unknown' } }]);
+    const [code, body] = await call({ result: { report: { state: 'private-detail' } } });
+    assert.equal(code, 200);
+    assert.equal(Object.hasOwn(body.cli, 'state'), false);
+    const refusal = { schema: 1, command: null, code: 2, ok: false, error: { kind: 'refused' } };
+    assert.deepEqual(await call(refusal), [200, { kind: 'status', siteId: 's', outcome: 'refused', cli: refusal }]);
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});

@@ -1,6 +1,6 @@
 import { actions } from './actions.mjs';
 import { publicResult } from './public-result.mjs';
-import { authorize } from './auth.mjs';
+import { authorize } from './authorize.mjs';
 
 const routes = [
   { method: 'GET', path: '/api/v1/health', public: true },
@@ -82,7 +82,9 @@ export function managementHandler({ auth, operations, siteStatus }) {
       if (new URL(request.url).search || request.body) return json(400, { error: { kind: 'invalid_query' } });
       if (!siteStatus) return json(503, { error: { kind: 'unavailable' } });
       try {
-        const result = await siteStatus(tenant, site, { signal: request.signal });
+        const result = await siteStatus(tenant, site, {
+          signal: request.signal, principal: decision.principal, digest: decision.digest,
+        });
         if (result.kind === 'not_found') return json(404, { error: { kind: 'not_found' } });
         if (result.kind !== 'status') return json(503, { error: { kind: result.kind } });
         return json(200, result);
@@ -101,7 +103,7 @@ export function managementHandler({ auth, operations, siteStatus }) {
     }
     try {
       if (id) {
-        const operation = operations.get(tenant, site, id);
+        const operation = await operations.get(tenant, site, id);
         return operation ? json(200, publicOperation(operation, true)) : json(404, { error: { kind: 'not_found' } });
       }
       const query = new URL(request.url).searchParams;
@@ -112,7 +114,7 @@ export function managementHandler({ auth, operations, siteStatus }) {
       }
       let page;
       try {
-        page = operations.historyPage(tenant, site, {
+        page = await operations.historyPage(tenant, site, {
           limit: rawLimit === null ? 50 : Number(rawLimit), cursor: query.get('cursor'),
         });
       } catch (error) {
