@@ -1017,6 +1017,8 @@ R=$T/arn3; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" "RESJSON
 ok "pagefeather#3646: an unreadable results file says so on the result line, never a guessed count" "$(resline "$R" | grep -qF 'result: results not read' && echo 0 || echo 1)"
 R=$T/arn4; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" 'RESJSON=[{"title": "a", "status": "expected"}]'
 ok "pagefeather#3646: an arm with no failing test logs no failed line" "$([ -z "$(failline "$R")" ] && resline "$R" | grep -qF '1/118 pass, 0 fail, 0 skip' && echo 0 || echo 1)"
+R=$T/arn5; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" 'RESJSON=[1, 2]'
+ok "pagefeather#3646: a rows list with no dict says results not read, never 0/118 pass" "$(resline "$R" | grep -qF 'result: results not read' && ! resline "$R" | grep -qF '0/118' && echo 0 || echo 1)"
 ok "pagefeather#3646: wp, wc and wc-api all reach the note (the arm runner calls it once, after a clean summarize)" "$([ "$(grep -cF 'arm_result_note "$label" "$(expected_total "$label" "$SITE_KIND")"' "$here/box-job.sh")" = 1 ] && grep -qF '[ $sm != 0 ] || arm_result_note' "$here/box-job.sh" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/arn1.sh" '  [ $sm != 0 ] || arm_result_note "$label" "$(expected_total "$label" "$SITE_KIND")"
 ' ''
@@ -1027,6 +1029,11 @@ ok "MUTANT fail and skip counts swapped: the line shows a wrong count (the count
 mutate "$here/box-job.sh" "$T/m/arn3.sh" 'n("expected") + flaky' 'n("expected")'
 R=$T/m-arn3; mkroot "$R" "$here"; abody "$R" "$T/m/arn3.sh"; run "$R" "$T/m/arn3.sh" 'RESJSON=[{"title": "a", "status": "expected"}, {"title": "b", "status": "flaky"}]'
 ok "MUTANT flaky tests are not counted as passed: the line loses a pass (the flaky rule can go red)" "$(resline "$R" | grep -qF '2/118 pass, 0 fail, 0 skip, 1 flaky' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/arn5.sh" '    if not any(isinstance(r, dict) for r in rows):
+        raise ValueError("no row is a dict")
+' ''
+R=$T/m-arn5; mkroot "$R" "$here"; abody "$R" "$T/m/arn5.sh"; run "$R" "$T/m/arn5.sh" 'RESJSON=[1, 2]'
+ok "MUTANT a rows list with no dict is not refused: the line shows 0/118 pass (the no-dict test can go red)" "$(resline "$R" | grep -qF '0/118 pass, 0 fail, 0 skip' && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/arn4.sh" '([-A-Za-z0-9_]{24})' '([-A-Za-z0-9_]{44})'
 R=$T/m-arn4; mkroot "$R" "$here"; abody "$R" "$T/m/arn4.sh"; run "$R" "$T/m/arn4.sh" "RESJSON=$RES2"
 ok "MUTANT names are not split every 24 characters: the failed line is withheld by line_ok (the long-name test can go red)" "$(l=$(failline "$R"); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"

@@ -649,6 +649,8 @@ try:
     rows = json.load(open(sys.argv[2]))
     if not isinstance(rows, list) or not rows:
         raise ValueError("no rows")
+    if not any(isinstance(r, dict) for r in rows):
+        raise ValueError("no row is a dict")
     st = [r.get("status") if isinstance(r, dict) else None for r in rows]
 except Exception:
     print("arm %s result: results not read" % arm); sys.exit(0)
