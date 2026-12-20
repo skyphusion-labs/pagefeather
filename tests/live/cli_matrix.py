@@ -1422,6 +1422,21 @@ class Run:
             return {k: v for k, v in env.items() if not is_cf_name(k)}
         return env
 
+    def check_wasmer_identity(self, case, p):
+        """Bind Wasmer commands to the explicit directory recorded by the add."""
+        verb = wasmer_verb(p)
+        if verb is None or (p.kind not in (ADD, DELETE) and verb != "check"):
+            return
+        rd = wasmer_rundir(p)
+        if not rd:
+            raise CaseRefused("refused: a Wasmer site command needs an explicit --state run directory (#3616)")
+        actual = os.path.realpath(os.path.expanduser(rd))
+        want = self.rundirs.get(case.get("site"))
+        if want is not None and actual != want:
+            raise CaseRefused("refused: the Wasmer run directory is not the one the add of this site used (#3616)")
+        if verb != "add" and want is None:
+            raise CaseRefused("refused: no Wasmer add records this run directory (#3616)")
+
     def note_add(self, case, p):
         """An add of this run: its site may now be deleted, and its Wasmer run directory is the one later cases must use."""
         if p.edge == "bunny":
@@ -1439,6 +1454,7 @@ class Run:
         if p.kind not in allow:
             raise CaseRefused("refused: this command is not allowed in this place")
         self.guard(case or {}, p, env)
+        self.check_wasmer_identity(case or {}, p)
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
@@ -1448,6 +1464,7 @@ class Run:
             raise CaseRefused("refused: not a delete-class command")
         check_write(case, p, argv, self.header)
         self.guard(case, p, env)
+        self.check_wasmer_identity(case, p)
         acct = case.get("account")
         if account_free(p) and acct is None:
             if any(is_cf_name(k) for k in env):
@@ -1642,6 +1659,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             raise CaseRefused("refused: the expanded argv is not in the grammar (%s)" % e)
         if p.key() != static.key():
             raise CaseRefused("refused: the expanded argv reads differently from the file")
+        run.check_wasmer_identity(case, p)
         if p.kind != READ:
             check_write(case, p, argv, run.header)
         acct = case.get("account")
@@ -1660,6 +1678,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             row["database"] = created_database(p)
             if wasmer_prepare(p):
                 row["prepared_only"] = True
+            if p.edge == "wasmer" and p.kind == ADD:
+                row["wasmer_run_dir"] = os.path.realpath(os.path.expanduser(wasmer_rundir(p)))
             started = dict(row)
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
@@ -1679,6 +1699,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         return row
     if defer and rc != 2:
         run.note_add(case, p)
+        if row.get("database"):
+            run.databases.add(row["database"])
     row["duration_s"] = round(dur, 3)
     row["exit"] = rc
     row["exit_ok"] = rc is not None and rc in want_exits(case)
@@ -1731,6 +1753,25 @@ def load_record(path):
                         and SITE_RE.fullmatch(r["site"]):
                     sites.add(r["site"])
     return sites
+
+
+def record_wasmer_dirs(path):
+    """Restore explicit Wasmer identities from add rows. Conflicts cannot authorize a delete."""
+    out = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for ln in f:
+            if not ln.strip():
+                continue
+            r = json.loads(ln)
+            site, rd = r.get("site"), r.get("wasmer_run_dir")
+            if r.get("kind") != ADD or r.get("status") not in ("started", "pass", "fail") or not isinstance(site, str):
+                continue
+            if not SITE_RE.fullmatch(site) or not isinstance(rd, str) or not os.path.isabs(rd):
+                continue
+            if os.path.basename(rd) != site or os.path.realpath(rd) != rd or (site in out and out[site] != rd):
+                raise FileRefused("conflicting or invalid Wasmer run directory in record (#3616)")
+            out[site] = rd
+    return out
 
 
 def record_databases(path):
@@ -1905,6 +1946,8 @@ def execute_cases(a, accounts, cases, header, private_env):
     run.tarball = tarball
     run.cr_issue = cr_issue
     run.databases = record_dbs
+    if a.record:
+        run.rundirs = record_wasmer_dirs(a.record)
     run.overrides = [n for n, v in (("npx-cmd", a.npx_cmd), ("pack-cmd", a.pack_cmd), ("gh-cmd", a.gh_cmd),
                                     ("cf-api", a.cf_api if a.cf_api != CF_API_DEFAULT else None)) if v] or None
     logdir = a.out + ".logs"
