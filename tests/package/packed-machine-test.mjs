@@ -211,3 +211,70 @@ test('packed credential file accepts private input and refuses unsafe input', as
   assert.ok(!(refused.stdout + refused.stderr).includes(sentinel));
   assert.throws(() => readTokenFile(token), { kind: 'auth' });
 });
+
+test('every published site capability has a noninteractive packed outcome', async () => {
+  const pkg = join(scratch, 'install/node_modules/pagefeather');
+  const capabilities = await import(pathToFileURL(join(pkg, 'deploy/provision/capabilities.mjs')).href);
+  const rows = capabilities.capabilityRows();
+  assert.equal(rows.length, capabilities.CAPABILITY_EDGES.length * capabilities.CAPABILITY_DBS.length * capabilities.CAPABILITY_VERBS.length);
+  assert.ok(rows.some(row => row.status === 'no'));
+  assert.ok(rows.some(row => row.status === 'supported'));
+  const runDir = join(scratch, 'matrix-run');
+  const explicitState = join(scratch, 'matrix-state');
+  const project = join(scratch, '.pagefeather');
+  mkdirSync(runDir);
+  for (const [index, row] of rows.entries()) {
+    const { edge, db, verb, status } = row;
+    const label = [edge, db, verb, status].join('/');
+    assert.ok(['supported', 'preview', 'research', 'no'].includes(status), label);
+    const name = 'fixture-' + index;
+    const runDirectoryEdge = stateApi.RUN_DIR_EDGES.includes(edge);
+    const state = runDirectoryEdge ? runDir : explicitState;
+    if (!['add', 'list'].includes(verb)) {
+      stateApi.writeRecord(runDirectoryEdge ? project : explicitState, {
+        schema: 1, site: name, edge, db: { engine: db }, credentials: {},
+        ...(runDirectoryEdge ? { runDir } : {}),
+      });
+    }
+    const args = ['site', verb];
+    if (verb === 'jobs') args.push('check', name);
+    else if (verb === 'hostname') args.push(name, 'status');
+    else if (verb !== 'list') args.push(name);
+    args.push('--edge', edge, '--state', state);
+    if (verb === 'add' && db === 'mysql') args.push('--db', 'mysql', '--attach', 'a'.repeat(32));
+    const { envelope } = run(args);
+    assert.equal(envelope.command, 'site ' + verb + (verb === 'jobs' ? ' check' : ''), label);
+    assert.equal(envelope.site, verb === 'list' ? null : name, label);
+    if (status === 'no') {
+      assert.equal(envelope.code, 2, label);
+      assert.equal(envelope.error?.kind, 'unsupported', label);
+    } else {
+      assert.notEqual(envelope.error?.kind, 'unsupported', label);
+    }
+  }
+});
+
+test('an explicit state miss cannot use a Cloudflare record from the project', () => {
+  const project = join(scratch, '.pagefeather');
+  stateApi.writeRecord(project, { schema: 1, site: 'other-tenant', edge: 'cloudflare-wfp',
+    db: { engine: 'sqlite' }, credentials: {} });
+  try {
+    const result = run(['site', 'hostname', 'other-tenant', 'status', '--state', join(scratch, 'other-state')]);
+    assert.equal(result.envelope.code, 2);
+    assert.equal(result.envelope.error.kind, 'unsupported');
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('both hostname argument orders lock and report the actual site', () => {
+  const state = join(scratch, 'hostname-state');
+  mkdirSync(join(state, 'sites'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(state, 'sites/fixture-site.lock'), process.pid + '\n\nfixture', { mode: 0o600 });
+  for (const words of [['fixture-site', 'status'], ['status', 'fixture-site']]) {
+    const { envelope } = run(['site', 'hostname', ...words, '--edge', 'cloudflare-wfp', '--state', state]);
+    assert.equal(envelope.site, 'fixture-site', words.join(' '));
+    assert.equal(envelope.code, 2, words.join(' '));
+    assert.equal(envelope.error.kind, 'locked', words.join(' '));
+  }
+});
