@@ -60,6 +60,9 @@ def render_jobs(plan, conformance_dir=None):
         # the header must carry PF_SHA exactly (a box without it dies at exit 9)
         if ("PF_SHA='%s'" % j["inputs"]["PF_SHA"]) not in t.splitlines():
             raise Refused("RENDER_NO_PF_SHA", "the rendered text lacks the PF_SHA header line", j["name"])
+        # and MODE exactly (#3376): a box without it takes the default round and a canary would never fail fast
+        if ("MODE='%s'" % j["inputs"]["MODE"]) not in t.splitlines():
+            raise Refused("RENDER_NO_MODE", "the rendered text lacks the MODE header line", j["name"])
         out[j["name"]] = (t, hashlib.sha256(t.encode()).hexdigest())
     return out
 

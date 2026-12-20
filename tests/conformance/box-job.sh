@@ -133,6 +133,7 @@ MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (def
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""; IMPORT_WIN_START=""; IMPORT_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
+MODE=${MODE:-round}   # #3376: canary or round, a job input (round/plan.py); a canary ends at its first defect (canary_gate), a round runs every arm
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
@@ -454,6 +455,33 @@ mysql_need_tags() { local t; mysql_tier || return 0; for t in $(arm_tags); do { 
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; ! az_box || out="$out${out:+,}AZ_MYSQL_ADMIN_PASSWORD"; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
 jobfail() { echo "$*" >> "$ROOT/jobfail.txt"; }
+# #3376 canary fail-fast. The box knows its mode by the MODE job input (round/plan.py writes it on every job; never by ARM_SECS, whose canary value moves). In a canary the first failed install, site add, summarize exit 3 or suite arm ends the job at once by the jobfail path (exit 22, JOB_FAILED); a round runs every arm as before.
+# A suite arm cut by the time cap is no defect: the canary cuts every suite arm on purpose (round/classify.py arm_cut_only), so the cut items of an arm whose run logged the cap signature pass.
+canary_mode() { [ "$MODE" = canary ]; }
+canary_defect() {  # prints the first jobfail line that is a defect, not the cut of an arm the time cap stopped (its `arm <a>_run_exit:124 end` line is in the job log); 1 = none
+  local l a
+  [ -s "$ROOT/jobfail.txt" ] || return 1
+  while IFS= read -r l; do
+    case $l in "arm "*" summarize exit 3") echo "$l"; return 0;; esac   # a STOP of summarize (global setup, no test ran) is a defect also on a cut arm; the cut items match round/classify.py _CUT_ITEM
+    a=$(printf '%s\n' "$l" | sed -nE 's/^arm (wp|wc|wc-api)(: test total [0-9]{1,7} is not the expected [0-9]{1,7} for tier [a-z-]{1,20}: not measured| run exit 124| summarize exit [1-9][0-9]{0,2}|: no report)$/\1/p')
+    [ -n "$a" ] && grep -qF "arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue
+    echo "$l"; return 0
+  done < "$ROOT/jobfail.txt"
+  return 1
+}
+canary_gate() {  # canary_gate: in a canary, the first defect ends the job here, by the jobfail path; the remaining arms (the latency arm too) do not run. A no-op in a round
+  local d
+  canary_mode || return 0
+  d=$(canary_defect) || return 0
+  log "canary fail-fast (#3376): the first defect ends the job, the remaining arms do not run: $d"
+  log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22
+}
+canary_install() {  # canary_install <suite> <rc> <arms that need it>: an install that failed is a jobfail line in a canary only, and only when ARMS names an arm that needs it (a round keeps today's log line and goes on)
+  local a need=""
+  for a in $3; do want_arm "$a" && need=1; done
+  [ "$2" = 0 ] || [ -z "$need" ] || ! canary_mode || jobfail "install $1 exit $2"
+  canary_gate
+}
 site_url() { case $SITE_KIND in approach-a|paid-dosql) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
 # wp is 118 since the suite moved to WordPress 7.2 (#2498; 22 at the 7.1.5 pin): playwright test --list on wordpress-develop WP_DEVELOP_SHA, run through the config runner.py writes. Count it again whenever that pin moves (pins.env), here AND in tests/conformance/round/classify.py.
 expected_total() {  # expected_total <arm> <kind>: the test total a README cell needs (MUST 11; BL1681-ANSWER: wc-api is 214 on the Hyperdrive tiers and stock, 244 on b-dosql)
@@ -650,6 +678,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ "$WP_STORE" != preloaded ] || mysql_tier || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: $SITE_KIND loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
+  case $MODE in canary|round) ;; *) echo "MODE must be canary or round: refused (its value is not printed)"; bad=1;; esac   # #3376
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade|latency) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import, upgrade and latency, not $a"; bad=1;; esac; done
   case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it needs the wp site up (a job that names wc measures SITE_WC, every other job SITE_WP), so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
   case " $ARMS " in *" import "*)
@@ -1344,19 +1373,22 @@ az_provision || { log "azure databases could not be made: job FAILED (what was m
 if want_arm upgrade; then upgrade_arm_run; job_verdict; exit 0; fi   # mr1214 #2547: the upgrade row runs no suite
 if want_arm import; then import_arm_run; else
 # ---- wp on $SITE_WP (sample store) ----
-bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; log "install_wp_exit:$?"
+bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; rc=$?; log "install_wp_exit:$rc"; canary_install wp $rc wp
 wp_arm_run
+canary_gate
 # ---- wc on $SITE_WC (fresh store) ----
-bash $C/vps-run.sh install wc "$ROOT/work-wc" > $O/install-wc.log 2>&1; log "install_wc_exit:$?"
+bash $C/vps-run.sh install wc "$ROOT/work-wc" > $O/install-wc.log 2>&1; rc=$?; log "install_wc_exit:$rc"; canary_install wc $rc "wc wc-api"
 if addsite "$SITE_WC" wc; then
   preseed "$SITE_WC" twentytwentythree
   runarm wc "$SITE_WC" wc "SEED_RESET_STORE=1" twentytwentythree
 fi
+canary_gate
 # ---- wc-api on $SITE_WCAPI (its own fresh store, no reset: a reset after an hour of wc cost the row, #1676) ----
 if addsite "$SITE_WCAPI" wc; then
   preseed "$SITE_WCAPI" twentytwentythree
   runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
 fi
+canary_gate
 fi
 want_arm latency && latency_arm_run   # lt1218: after the last suite arm, before the verdict; its own state, never a job failure
 job_verdict

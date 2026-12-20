@@ -48,7 +48,8 @@ _N = r"[0-9]{1,7}"
 _RESULT = (r"\*\*%s expected, %s unexpected of %s\*\*, skipped %s\." % (_N, _N, _N, _N),
            r"\*\*NOT RUN, deadline: the box was removed at its deadline without being read\.\*\*",
            r"\*\*NOT RUN, arm cut by the [0-9]{1,6} s time cap(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N),
-           r"\*\*done, the box job exited 0\.\*\*")
+           r"\*\*done, the box job exited 0\.\*\*",
+           r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*")   # #3376: a canary box torn down at another box's first defect
 # A row is built from integers, the record's own sha and stem, and fixed words. The PR job accepts nothing else (a row is box-derived data until proven otherwise).
 _ROW = re.compile(r"^\| (#2548|ca1216-cq[a-z0-9]{4})(-arms)? [A-Za-z0-9 -]{1,40} (wp|wc|wc-api|job|serial|cache|import|upgrade) \| [A-Za-z0-9 (),-]{1,100} \| [0-9]{4}-[0-9]{2}-[0-9]{2} \| n/a \| "
                   r"Main `[0-9a-f]{8}`, box `cq[a-z0-9]{4}[pw]-b[0-9]{2}`, mode (canary|round), SITE_KIND [a-z-]{1,20}, ARMS [a-z -]{1,40} \| (%s) \|$" % "|".join(_RESULT))
@@ -116,7 +117,7 @@ def _stream_text(e):
 def build_rows(rec):
     """(rows, issues). One row per requested suite arm of each kind's latest attempt; a non-suite kind (upgrade, import) gets one row whose Id does not start with the
     run tag, so the README never reads it. A kind that ended in a defect (or a re-run that failed) gets an issue naming the code, not a row (item 8)."""
-    rows, issues, tag = [], [], id_tag(rec)
+    rows, issues, tag, aborts = [], [], id_tag(rec), []
     latest = {}
     for stem, b in sorted(rec["boxes"].items()):
         if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
@@ -133,6 +134,16 @@ def build_rows(rec):
             line = ("```\n%s\n```" % e["line"]) if e.get("line") else ""
             issues.append({"title": "conformance round %s: %s ended in %s" % (rec["tag"], job, e["code"]), "code": e["code"],
                            "body": "Round %s, box %s, class %s, code %s.\n%s%s%s\n" % (rec["tag"], stem, e["end"], e["code"], _scan_text(b.get("scan")), _arms_text(e.get("arms")), _stream_text(e) + line)})
+            continue
+        if e["end"] == "aborted":   # #3376: the row names the first defect; a line of any other shape is an issue, never a row
+            m = K.ABORT_LINE_RE.fullmatch(e.get("line") or "")
+            if m is None:
+                issues.append({"title": "conformance round %s: %s aborted with no cause" % (rec["tag"], job), "code": "ABORTED", "body": "Round %s, box %s, class aborted.\n" % (rec["tag"], stem)})
+                continue
+            if m.groups() not in aborts:
+                aborts.append(m.groups())
+            for a in suite or ["job"]:
+                rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, "**NOT RUN, aborted: %s %s.**" % m.groups()))
             continue
         if e["end"] == "deadline":
             res = "**NOT RUN, deadline: the box was removed at its deadline without being read.**"
@@ -153,6 +164,9 @@ def build_rows(rec):
             else:   # the cap cut this arm: whatever it counted is named, and the cell reads not measured
                 seen = ("; %d expected, %d unexpected of %d seen" % (r["expected"], r["unexpected"], r["total"])) if r.get("total") is not None else ""
                 rows.append(_row("%s %s %s" % (tag, tier, a), plan, date, cmd, "**NOT RUN, arm cut by the %d s time cap%s.**" % (b.get("arm_secs") or 0, seen)))
+    for s, code in aborts:   # #3376: the stop issue names the first defect (the defect box keeps its own issue too)
+        issues.insert(0, {"title": "conformance canary %s stopped at the first defect: %s %s" % (rec["tag"], s, code), "code": "CANARY_ABORT",
+                          "body": "Canary %s stopped at its first defect: box %s, code %s. COLLECT tore down every other box and revoked its token in the pass that read that end; their rows read NOT RUN, aborted.\n" % (rec["tag"], s, code)})
     return rows, issues
 
 

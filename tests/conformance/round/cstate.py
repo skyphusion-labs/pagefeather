@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import failures as FL  # noqa: E402
 import latency as LAT  # noqa: E402
-from kinds import Refused, STEM_RE  # noqa: E402
+from kinds import ABORT_LINE_RE, Refused, STEM_RE  # noqa: E402
 import record as REC  # noqa: E402
 
 COLLECT_DOMAIN = b"pf-conformance-collect-v1"
@@ -38,6 +38,7 @@ CODE_RE = re.compile(r"^[A-Z0-9_]{1,40}$")
 ITEM_RE = re.compile(r"^(gone|kept:[A-Z0-9_]{1,40})$")
 ITEM_KEYS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf", "boxlog")
 _STATS = ("expected", "unexpected", "skipped", "flaky", "duration_ms", "total", "want")
+ENDS += ("aborted",)   # #3376: a canary box torn down at the first defect of another box (its own line, clear of the stream ends of #3379)
 
 
 def key_for(run_id):
@@ -76,6 +77,8 @@ def _end_bad(e):
         return "END_CODE"
     if not isinstance(e["line"], str) or e["line"] != C.safe_line(e["line"]):   # already clean: a state cannot carry a line safe_line would change
         return "END_LINE"
+    if e["end"] == "aborted" and ABORT_LINE_RE.fullmatch(e["line"]) is None:   # #3376: the line names the first defect, in a fixed shape
+        return "END_ABORT"
     if e["rc"] is not None and not _int(e["rc"], 999):
         return "END_RC"
     if not isinstance(e["arms"], dict) or any(a not in C.SUITE_ARMS for a in e["arms"]):

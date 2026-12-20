@@ -35,7 +35,7 @@ LATENCY_ARM = "latency"
 # A test computes it from FIXED and the profile and compares: a larger number is a reviewed change to this line.
 LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 # The only keys a job input may hold (MUST 1): the planner writes these and nothing else, so no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE can reach a box job.
-INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA"})
+INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary used to give 1800 s, the smallest value box-job.sh accepts
@@ -55,6 +55,9 @@ MEASURED_ARM_S = {
     "w-b-dosql": {"wp": 314},
 }
 CANARY_MARGIN = 1.25   # the canary cap must stay at least this far above the longest measured suite arm (a test pins it)
+# #3376: the box knows its mode by the MODE job input (plan._job writes it on every job), never by ARM_SECS: the cap moves (#3320 raised it from 1800 to 9000).
+# A canary aborts at its first defect: every other box ends `aborted`, and its stored line is "<first stem> <its CODE>" in exactly this shape (cstate, collect, results).
+ABORT_LINE_RE = re.compile(r"(cq[a-z0-9]{4}[pw]-b[0-9]{2}) ([A-Z0-9_]{1,40})")
 
 # Caps (MUST 26): boxes per round are the planned boxes plus retries, one automatic re-run per box, and never more than these numbers.
 RERUNS_PER_BOX = 1
