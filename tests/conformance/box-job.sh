@@ -1229,7 +1229,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
     export "$seedenv"
     cd "$PFD" && python3 -I $C/seed.py "$D" ${theme:+--theme $theme} ) > $O/seed-$label.log 2>&1
   local sx=$?; log "arm ${label}_seed_exit:$sx"
-  [ -s "$D/creds.env" ] && [ $sx = 0 ] || { log "arm $label: SEED FAILED, STOP (no suite run)"; jobfail "arm $label seed failed"; return 1; }
+  [ -s "$D/creds.env" ] && [ $sx = 0 ] || { [ $sx = 0 ] || seed_failed_note "$label" "$D" $sx; log "arm $label: SEED FAILED, STOP (no suite run)"; jobfail "arm $label seed failed"; return 1; }
   ( set -a; . "$D/creds.env"; set +a; python3 -I $C/runner.py prepare --suite $suite --base-url "$base" --cache on --run-dir "$R" ) > $O/prepare-$label.log 2>&1
   local px=$?; log "arm ${label}_prepare_exit:$px"; [ $px = 0 ] || { log "arm $label: prepare refused: STOP"; jobfail "arm $label prepare refused"; return 1; }
   log "arm $label BUILD CHECK: live site config for $site read at $(date -u +%FT%TZ)"
@@ -1248,13 +1248,32 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   [ ! -s "$O/report-$label.json" ] || total_ok "$label" "$O/report-$label.json" || jobfail "arm $label: test total $(report_total "$O/report-$label.json") is not the expected $(expected_total "$label" "$SITE_KIND") for tier $SITE_KIND: not measured"
 }
 
+seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
+  local names
+  names=$(python3 -I -c 'import sys, json, re
+try:
+    failed_l = json.load(open(sys.argv[1])).get("failed")
+except Exception:
+    print("no readable seed.json"); sys.exit(0)
+if not isinstance(failed_l, list) or not failed_l:
+    print("seed.json lists no failed check"); sys.exit(0)
+names_l = [re.sub(r"([A-Za-z0-9_-]{24})(?=[A-Za-z0-9_-])", r"\1 ", re.sub(r"::+", ":", re.sub(r"[^A-Za-z0-9 ._=:()/-]", "_", str(item))[:60])) for item in failed_l]
+kept = []
+for nm in names_l:
+    if len(",".join(kept + [nm])) > 150:
+        break
+    kept.append(nm)
+dropped = len(names_l) - len(kept)
+print(",".join(kept) + (" (+%d more)" % dropped if dropped else ""))' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
+  log "seed $1 exit $3, failed checks: $names"
+}
 preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test plugins are active before the reset route is called
   local site=$1 theme=$2 D=$ROOT/seed-pre-$1
   mkdir -p "$D"; chmod 700 "$D"
   local APW STOK; site_secrets "$site"; PRESEED_RAN="${PRESEED_RAN:+$PRESEED_RAN,}$site"
   ( ADMIN_PASSWORD="$APW" B="$(site_url "$site")" SPIKE_TOKEN="$STOK"; export ADMIN_PASSWORD B SPIKE_TOKEN
     cd "$PFD" && python3 -I $C/seed.py "$D" --theme $theme ) > $O/seed-pre-$site.log 2>&1
-  local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ $px = 0 ] || jobfail "preseed $site exit $px"
+  local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ $px = 0 ] || { seed_failed_note "pre-$site" "$D" $px; jobfail "preseed $site exit $px"; }
 }
 preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded store installed ("already"), so the admin password is still the dump's: set the site's own (/_admin-password, #1375), then read the product count back. Non-zero = the arm does not run
   local s=$1 origin try r n want APW STOK

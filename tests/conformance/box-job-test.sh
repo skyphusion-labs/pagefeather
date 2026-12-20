@@ -950,12 +950,13 @@ ok "m7, MUST 10 on approach A: MYSQL_PASSWORD_WP missing from the creds: the job
 R=$T/m-pw-aa; mkroot "$R" "$here"; mkaa "$R"; grep -v '^MYSQL_PASSWORD_WP=' "$R/creds.env" > "$R/c2" && mv "$R/c2" "$R/creds.env"; plant_body "$R"; echo 404 > "$R/state.code"; aarun "$R" "$T/m/aa-need.sh"
 ok "MUTANT approach A has no MySQL --need: the run with no WP password SHIPS (the test can go red)" "$([ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
 pbody() {  # pbody <root>: the real preseed in a subshell, python3 stubbed to answer PYRC, then job_verdict
-  fn "${2:-$here/box-job.sh}" preseed > "$1/preseed.src"
+  { fn "${2:-$here/box-job.sh}" preseed; fn "${2:-$here/box-job.sh}" seed_failed_note; } > "$1/preseed.src"
   cat > "$1/body.sh" <<'EOT'
 ADDED=""; ARMS=""
 . "$BOX_ROOT/preseed.src"
 SUB=s
-( site_secrets() { APW=x; STOK=x; }; python3() { return "$PYRC"; }; preseed sitex twentytwentythree )
+# python3 answers PYRC for seed.py only (and writes the seed.json SEEDJSON when given); the note's own python3 -c is the real one
+( site_secrets() { APW=x; STOK=x; }; python3() { case "$*" in *seed.py*) [ -z "${SEEDJSON:-}" ] || printf '%s' "$SEEDJSON" > "$ROOT/seed-pre-sitex/seed.json"; return "$PYRC";; esac; command python3 "$@"; }; preseed sitex twentytwentythree )
 job_verdict
 EOT
 }
@@ -963,9 +964,33 @@ R=$T/ps-fail; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=
 ok "m7: a preseed that fails (seed.py exit 1) fails the job: rc 22, and conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'preseed sitex exit 1' "$R/out/conditions.txt" && echo 0 || echo 1)"
 R=$T/ps-ok; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=0
 ok "m7 positive control: a preseed that works ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ps.sh" '[ $px = 0 ] || jobfail "preseed $site exit $px"' '[ $px = 0 ] || :'
+mutate "$here/box-job.sh" "$T/m/ps.sh" '[ $px = 0 ] || { seed_failed_note "pre-$site" "$D" $px; jobfail "preseed $site exit $px"; }' '[ $px = 0 ] || :'
 R=$T/m-ps; mkroot "$R" "$here"; pbody "$R" "$T/m/ps.sh"; run "$R" "$T/m/ps.sh" PYRC=1
 ok "MUTANT a failed preseed is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+
+# pagefeather#3600: a failed seed or preseed names its failed checks in the stream (COLLECT deletes seed.json at teardown)
+seedline() { grep -aF "seed pre-sitex exit 1, failed checks: " "$1/out/job.log" | head -1; }
+R=$T/ps-note; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok", "reset: store (x)"]}'
+ok "pagefeather#3600: a failed preseed logs ONE line naming the failed checks of seed.json (characters outside a safe set become _), and the line passes line_ok" "$(l=$(seedline "$R"); [ -n "$l" ] && [ "$(grep -ac 'seed pre-sitex exit 1' "$R/out/job.log")" = 1 ] && printf %s "$l" | grep -qF 'failed checks: login-ok,reset: store (x)' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/ps-note-none; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1
+ok "pagefeather#3600: a preseed that left no seed.json says so, never a guessed check" "$(l=$(seedline "$R"); printf %s "$l" | grep -qF 'failed checks: no readable seed.json' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+LONGJSON=$(python3 -c 'import json; print(json.dumps({"failed": ["x" * 45] + ["check-%02d-with-a-long-name-here" % i for i in range(30)]}))')
+R=$T/ps-note-long; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$LONGJSON"
+ok "pagefeather#3600: 31 long failed checks give a line that passes line_ok (a 45 character name is split, the list cut with a count)" "$(l=$(seedline "$R"); printf %s "$l" | grep -q 'more)$' && printf %s "$l" | grep -qF "$(printf 'x%.0s' $(seq 1 24)) x" && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/ps-note-ok; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=0
+ok "pagefeather#3600: a preseed that works logs no failed-checks line" "$([ -z "$(seedline "$R")" ] && ! grep -aq 'failed checks:' "$R/out/job.log" && echo 0 || echo 1)"
+ok "pagefeather#3600: the arm seed failure path calls the same note" "$(grep -qF 'seed_failed_note "$label" "$D" $sx' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn1.sh" '{ seed_failed_note "pre-$site" "$D" $px; jobfail' '{ jobfail'
+R=$T/m-sn1; mkroot "$R" "$here"; pbody "$R" "$T/m/sn1.sh"; run "$R" "$T/m/sn1.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok"]}'
+ok "MUTANT the preseed no longer logs the failed checks: no line (the test above can go red)" "$([ -z "$(seedline "$R")" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn2.sh" '[:60]' '[:0]'
+R=$T/m-sn2; mkroot "$R" "$here"; pbody "$R" "$T/m/sn2.sh"; run "$R" "$T/m/sn2.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok"]}'
+ok "MUTANT the names are emptied: the line names no check (the test above can go red)" "$(seedline "$R" | grep -qF 'failed checks: login-ok' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/sn3.sh" '{24}' '{44}'
+R=$T/m-sn3; mkroot "$R" "$here"; pbody "$R" "$T/m/sn3.sh"; run "$R" "$T/m/sn3.sh" PYRC=1 "SEEDJSON=$LONGJSON"
+ok "MUTANT names are not split every 24 characters: a 45 character name makes a line that line_ok withholds (the long-name test can go red)" "$(l=$(seedline "$R"); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn4.sh" 'seed_failed_note "$label" "$D" $sx; ' ''
+ok "MUTANT the arm seed failure path no longer calls the note (the structural test above can go red)" "$(grep -qF 'seed_failed_note "$label" "$D" $sx' "$T/m/sn4.sh" && echo 1 || echo 0)"
 
 echo "-- approach A wp arm on a store the lead preloaded (WP_STORE=preloaded; the default stays refused)"
 R=$T/p-pre; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded
