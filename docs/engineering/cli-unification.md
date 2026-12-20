@@ -91,7 +91,7 @@ pagefeather site backup  <site> --out <new path>
 pagefeather site restore <new site> --from <path>
 pagefeather site remove  <site> (--keep-data | --delete-data) [--confirm <site>]
 pagefeather site jobs    <start|check|stop> <site>
-pagefeather site hostname <add|status> <site> ...
+pagefeather site hostname <site> <add|status> ...
 
 pagefeather db create <provider> --name <n>      (today's onboard, when it makes a database)
 pagefeather db attach <provider> --name <n>      (today's onboard, when it points Hyperdrive at your MySQL)
