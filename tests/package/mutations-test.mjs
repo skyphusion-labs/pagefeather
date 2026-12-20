@@ -36,7 +36,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['site-grammar-test.mjs', 'exit-gaps-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -360,6 +360,7 @@ mutant('worker add wp: the PACK_STORE choice is not said in the notice (pagefeat
 mutant('worker add wp: the early check is gone, so a bad PACK_STORE is refused only after the plan probe wrote (pagefeather#3258)', SA, [[SF, "objectCacheDefaults('paid', env); // a bad OBJECT_CACHE value is refused before the probe writes anything\n    const plan", "const plan"]]);
 // pagefeather#3157: the site grammar, the record, the lock and the envelope. Each edit removes one check; site-grammar-test.mjs goes red.
 const SG_T = 'site-grammar-test.mjs';
+mutant('a recorded database is ignored before the adapter runs (pagefeather#3513)', 'recorded-db-test.mjs', [['deploy/provision/grammar.mjs', "if (verb !== 'add' && verb !== 'list' && db) {", 'if (false) {']]);
 const SS = 'deploy/provision/site-state.mjs';
 const SC = 'deploy/provision/site-command.mjs';
 const GR = 'deploy/provision/grammar.mjs';
