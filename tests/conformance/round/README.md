@@ -26,7 +26,7 @@ Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 
 
 Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
 
-Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.
+Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `rotation_test.py`, `rotation_mutants_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.
 
 ## The box log reader (`boxlog.py`, pf#3325)
 
@@ -38,3 +38,7 @@ Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `cla
 - COLLECT (`collect._stream_fill`, pf#3325 part 2) uses a streamed line for one thing: the end `line` of a box that ended with none, marked with fixed words. It reads only after the box token is proven revoked and the log key reads 404 in the same pass; the KV-404 check needs `CF_BOXLOG_KV_TOKEN`, wired by #3362; until then it is unproven and the stream is withheld (`STREAM_WITHHELD`). It never decides a verdict.
 - Limits: 20 s timeout, 4 MiB answer, 2000 rows, 7 days of window. A row that does not match the strict schema (exactly `k`, `stem`, `run`, `seq`, `line`; `line_ok`) is dropped and counted.
 - The field names the Worker logs (`k`, `stem`, `run`, `seq`, `line`) and their place in the query answer (`source`) are proven by live reads of the four boxes of canary `cqm5vm` (2026-12-20, pf#3326), one of them after the box was destroyed. The constants are at the top of `boxlog.py`. How the lead uses the reader in a round is in `docs/runbooks/conformance.md`, "Reading a box's own lines".
+
+## The rotation release input (pagefeather#3604)
+
+`rotation.py` reads `rotations/<run_id>.json` and its `.sig` (an `ssh-keygen -Y sign -n pf-conformance-rotation` signature by a key in `rotation_signers`) and hands the broker the verified bytes as the plan input `rotation.json`; `broker.apply_token_rotation` then accepts the one `{old_id, new_id}` pair of the `tokens` kind only against the live account. `rotation_guard.py` refuses a resident-token rotation while `run/LOCK` exists. The procedure and its limits are in `docs/runbooks/conformance.md`, "Rotating a resident conformance token". Tests: `rotation_test.py`, `broker/tests/test_3604.py`; the mutants run in CI only (`rotation_mutants_test.py`).

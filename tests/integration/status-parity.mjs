@@ -1,5 +1,8 @@
 import { siteStatusService } from '../../management/site-status.mjs';
 import { managementHandler } from '../../management/http.mjs';
+import { statusExecutor } from '../../management/edge.mjs';
+import worker from '../../management/worker.mjs';
+import { serveBunny } from '../../management/bunny.mjs';
 import { sqliteStore } from '../../management/sqlite.mjs';
 import { operationStore } from '../../management/operations.mjs';
 import { issueToken } from '../../management/auth.mjs';
@@ -45,7 +48,19 @@ const config = { packageRoot, version: packed.version, node: wrapper, environmen
   sites: ['blogalpha','missing','denied'].map(id => ({ tenant: 'tenant', id, name: id, edge: 'cloudflare', stateDir: scratch + '/state',
     tokenEnv: 'TOKEN', accountId: 'a'.repeat(32) })) };
 const siteStatus = await siteStatusService(config);
-const handler = managementHandler({ auth, operations: operationStore(auth.db), siteStatus });
+const operations = operationStore(auth.db);
+const revision = 'a'.repeat(40); // Synthetic pinned revision for the offline executor.
+const executor = statusExecutor({ auth, revision, siteStatus });
+const controller = { auth, operations, executor, revision };
+const host = Deno.args[2] ?? 'local';
+const handlers = {
+  local: () => managementHandler({ auth, operations, siteStatus }),
+  container: () => managementHandler({ auth, operations, siteStatus }),
+  worker: () => request => worker.fetch(request, { CONTROLLER: controller }),
+  bunny: () => serveBunny({ net: { http: { serve: handler => handler } } }, controller),
+};
+if (!Object.hasOwn(handlers, host)) throw new Error('Unknown controller fixture host');
+const handler = handlers[host]();
 const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, handler);
 try {
   const port = server.addr.port;
@@ -111,5 +126,5 @@ try {
   const calls = (await Deno.readTextFile(scratch + '/provider.log')).trim().split('\n');
   assert.ok(calls.length > 0 && calls.every(call => call.startsWith('GET ')));
   assert.equal((await Deno.readTextFile(scratch + '/process.log')).trim().split('\n').length, 4);
-  console.log('HTTP parity passed; denials started no process; GET-only provider calls', calls.length);
+  console.log(JSON.stringify({ host, parity: 'passed', deniedProcesses: 0, simulatedGetCalls: calls.length }));
 } finally { await server.shutdown(); auth.close(); }

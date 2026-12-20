@@ -31,7 +31,7 @@ The measured read-back was 2,609 published products, 900 orders and 1 user.
 
 ## 4. `load.py` needs a product you can buy
 
-`tests/load/load.py` with `SETUP=0` stops with "no purchasable products without a stock limit". The sample store has none. Run it once with `SETUP=1`. That makes 5 "Load Mug" products, turns on cash on delivery and turns coming soon off. The published product count is then 2,614 (2,609 plus 5). Record that count, because it is not the pin. Run it once only. `SETUP=1 LEVELS=1 SECONDS=8 BUYERS=1 CLEANUP=1` was the call on 2026-12-06; `CLEANUP=1` removes the test order and leaves the mugs.
+`tests/load/load.py` with `SETUP=0` stops with "no purchasable products without a stock limit". The sample store has none. Run it once with `SETUP=1`. That makes 5 "Load Mug" products, turns on cash on delivery and turns coming soon off. The published product count is then 2,614 (2,609 plus 5). Record that count, because it is not the pin. Run it once only. A conformance job whose ARMS name `wc` and `latency` does this itself, once, on the store site, before the latency arm (`latency_store_prep` in `tests/conformance/box-job.sh`, pagefeather#3555): the same `SETUP=1` run with `LEVELS=1 SECONDS=2 BUYERS=0 CLEANUP=0`, then a readback that `products()` finds at least one product. A failure there is a store failure (exit 26) and the latency arm does not run. A job without `wc` in ARMS measures plain pages and runs no prep. `SETUP=1 LEVELS=1 SECONDS=8 BUYERS=1 CLEANUP=1` was the call on 2026-12-06; `CLEANUP=1` removes the test order and leaves the mugs.
 
 ## 5. Notes on the box tools
 

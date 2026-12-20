@@ -470,8 +470,8 @@ ok "MUTANT the tier check removed: an unknown tier gets through" "$(wentOn "$R")
 R=$T/p-aawp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a
 ok "pagefeather#3512: approach-a with the wp arm and no WP_STORE passes the preflight (the clean wp site needs no sample store, so no loader)" "$(wentOn "$R")"
 R=$T/p-aalat; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a ARMS="wp latency"
-ok "approach-a with a latency arm and no wc (it measures the store site) and no WP_STORE is refused" "$(refused "$R" && grep -q 'unless WP_STORE=preloaded' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/p-aawp.sh" 'a latency with no wc unless WP_STORE=preloaded"; bad=1; fi' 'a latency with no wc unless WP_STORE=preloaded"; fi'
+ok "approach-a with a latency arm (it measures the store site) and no WP_STORE is refused" "$(refused "$R" && grep -q 'unless WP_STORE=preloaded' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/p-aawp.sh" 'or latency unless WP_STORE=preloaded"; bad=1; fi' 'or latency unless WP_STORE=preloaded"; fi'
 R=$T/m-p-aalat; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-aawp.sh" $MYSITES SITE_KIND=approach-a ARMS="wp latency"
 ok "MUTANT the approach-a store refusal removed: wp latency without WP_STORE gets through" "$(wentOn "$R")"
 R=$T/p-lat-nowp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded ARMS=latency
@@ -718,9 +718,14 @@ echo ran > "\$BOX_ROOT/next.ran"   # the step after the gate (a marker, not a re
 job_verdict
 EOT
 }
+line_ok_of() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from boxlog.contract import line_ok; sys.exit(0 if line_ok(sys.stdin.read().rstrip("\n")) else 1)' "$here"; }
 c() { local R=$1; shift; mkroot "$R" "$here"; mysql_creds "$R"; cbody "$R" "$@"; vrun "$R" "${CSCRIPT:-}" SITE_KIND=a; }
 R=$T/c-seed; c "$R" canary 0 0 0 229
-ok "#3376: a canary whose wc seed fails ends rc 22 at the gate, the next arm does not run, the log names the fail-fast" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && grep -rqF 'canary fail-fast (#3376)' "$R" && echo 0 || echo 1)"
+ok "#3376: a canary whose wc seed fails ends rc 22 at the gate, the next arm does not run, the log names the fail-fast" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && grep -rqF 'canary fail-fast (pagefeather 3376)' "$R" && echo 0 || echo 1)"
+ok "pagefeather#3554: the canary fail-fast job log line passes the stream contract (line_ok), so it reaches the live stream" "$(l=$(grep -aF 'canary fail-fast (pagefeather 3376)' "$R/out/job.log" | head -1); [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cff.sh" 'canary fail-fast (pagefeather 3376)' 'canary fail-fast (#3376)'
+R=$T/m-c-ff; CSCRIPT=$T/m/cff.sh c "$R" canary 0 0 0 229
+ok "MUTANT pagefeather#3554: the fail-fast line carries a # again: line_ok withholds it from the stream (the test can go red)" "$(l=$(grep -aF 'canary fail-fast (#3376)' "$R/out/job.log" | head -1); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
 R=$T/c-run3; c "$R" canary 1 3 0 229
 ok "#3376: a canary whose wc run exits 3 does not run the next arm" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/c-round; c "$R" round 0 0 0 229
@@ -792,7 +797,7 @@ EOT
   cat > "$r/body.sh" <<'EOT'
 . "$BOX_ROOT/latrun.src"
 . "$BOX_ROOT/jv.src"
-ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDED=" $SITE_STORE"; ADDOK=" $SITE_STORE"; LATENCY_SITE_READY=1   # the store site was added (latency with no wc measures it, pagefeather#3512): the trap reads its 5 outputs (the tfvals of mkroot) and removes it
+ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDED=" $SITE_STORE"; ADDOK=" $SITE_STORE"; LATENCY_SITE_READY=1   # the store site was added (the latency arm always measures it, pagefeather#3555): the trap reads its 5 outputs (the tfvals of mkroot) and removes it
 tmo() { if [ "$1" = -k ]; then shift 3; timeout -k 1 2 "$@"; else timeout "$@"; fi; }   # the box tmo, but the arm call (tmo -k 30 900) is cut to 2 s; every other call (the finalize reads) is the real one
 latency_arm_run
 job_verdict
@@ -809,6 +814,76 @@ mutate "$here/box-job.sh" "$T/m/latjf.sh" '  log "arm latency_exit:$rc window en
   [ $rc = 0 ] || jobfail "arm latency: exit $rc"'
 R=$T/m-lat-fail; latrun "$R" fail "$T/m/latjf.sh"
 ok "MUTANT the arm calls jobfail on a failed run: the job ends rc 22 (the MUST 22 check can go red)" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm latency: exit 3' "$R/jobfail.txt" && echo 0 || echo 1)"
+latwc() {  # latwc <root> <script>: the latency arm of a WC job (ARMS names wc), with the wc site AND the store site added: only the arm runs (no verdict), so the job log names the site it measured
+  local R=$1 sc=$2; mkroot "$R" "$here"; latbody "$R" ok; fn "$sc" latency_arm_run > "$R/latrun.src"; fn "$sc" job_verdict > "$R/jv.src"
+  sed -e 's/^ARMS=latency;/ARMS="wp wc latency";/' -e 's/ADDED=" $SITE_STORE"; ADDOK=" $SITE_STORE"/ADDED=" $SITE_WC $SITE_STORE"; ADDOK=" $SITE_WC $SITE_STORE"/' -e '/^job_verdict$/d' "$R/body.sh" > "$R/body.new" && mv "$R/body.new" "$R/body.sh"
+  run "$R" "$sc"
+}
+R=$T/lat-wc; latwc "$R" "$here/box-job.sh"
+ok "pagefeather#3555: the latency arm of a WC job measures the STORE site (WOO=1 pages), never the wc site: the job log names a site ending in d" "$(grep -aq 'arm latency window start .* (site [a-z0-9]*d, WOO=1)' "$R/out/job.log" && ! grep -aq 'arm latency window start .* (site [a-z0-9]*b,' "$R/out/job.log" && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/lw1.sh" 'site=$SITE_STORE; woo=0; ! want_arm wc || woo=1' 'site=$SITE_STORE; woo=0; ! want_arm wc || { woo=1; site=$SITE_WC; }'
+R=$T/m-lat-wc; latwc "$R" "$T/m/lw1.sh"
+ok "MUTANT pagefeather#3555: latency points back at the wc site on a wc job: the job log names the wc site (the test above can go red)" "$(grep -aq 'arm latency window start .* (site [a-z0-9]*b, WOO=1)' "$R/out/job.log" && echo 0 || echo 1)"
+latprep() {  # latprep <root> <script> [VAR=val ...]: the REAL store_site_arms and latency_arm_run of a WC job, the prep stubbed to make the product marker, and a stand-in arm that can measure ONLY when the marker exists (as WOO=1 can only run when a product can be bought)
+  local R=$1 sc=$2 f; shift 2; mkroot "$R" "$here"; latbody "$R" ok
+  { for f in latency_arm_run store_site_arms store_stop jobfail store_verdict job_verdict; do fn "$sc" $f; done; } > "$R/latrun.src"
+  cat > "$R/fakec/latency_arm.py" <<'EOT'
+import os, sys
+a = sys.argv[1:]
+out = a[a.index("--out") + 1]
+if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "products")):
+    sys.exit(3)
+open(out, "w").write("cell browse 1 note x\nstate MEASURED\n")
+EOT
+  cat > "$R/body.sh" <<'EOT'
+. "$BOX_ROOT/latrun.src"
+ARMS="wp wc latency"; SUB=s; C=$BOX_ROOT/fakec; MODE=round; ADDED=" $SITE_WC $SITE_STORE"; ADDOK=" $SITE_WC $SITE_STORE"; STORE_CTX=1
+tmo() { if [ "$1" = -k ]; then shift 3; timeout -k 1 2 "$@"; else timeout "$@"; fi; }
+store_db_update() { :; }
+latency_store_prep() { [ "${PREP_RC:-0}" = 0 ] || { jobfail "latency prep: SETUP=1 exit $PREP_RC"; return 1; }; : > "$BOX_ROOT/products"; return 0; }
+store_site_arms; STORE_CTX=""
+latency_arm_run
+echo "{}" > "$O/report-wp.json"; echo "{}" > "$O/report-wc.json"   # the wp and wc suites are not under test here
+job_verdict
+EOT
+  run "$R" "$sc" "$@"
+}
+R=$T/lp-ok; latprep "$R" "$here/box-job.sh"
+ok "pagefeather#3555: with the prep done, the WOO=1 arm has a product and its cells read MEASURED (rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && grep -q 'state MEASURED' "$R/out/latency.txt" && echo 0 || echo 1)"
+R=$T/lp-fail; latprep "$R" "$here/box-job.sh" PREP_RC=1
+ok "pagefeather#3555: a failed prep is rc 26, the arm does not run (no MEASURED), the wp and wc rows are not in jobfail.txt" "$([ "$(cat "$R/rc")" = 26 ] && [ ! -s "$R/jobfail.txt" ] && [ -s "$R/storefail.txt" ] && ! grep -aq 'state MEASURED' "$R/out/latency.txt" 2>/dev/null && grep -aq 'arm latency: the store was not ready' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/lp1.sh" 'latency_store_prep && LATENCY_SITE_READY=1; }' 'LATENCY_SITE_READY=1; }'
+R=$T/m-lp1; latprep "$R" "$T/m/lp1.sh"
+ok "MUTANT pagefeather#3555: the prep is skipped: the arm finds no product and must NOT report MEASURED (it reads ARM_FAILED), so every WOO=1 cell would not be a number" "$(! grep -aq 'state MEASURED' "$R/out/latency.txt" && grep -aq 'state ARM_FAILED' "$R/out/latency.txt" && echo 0 || echo 1)"
+prepunit() {  # prepunit <root> <script> [VAR=val ...]: the REAL latency_store_prep, the load tool and the readback stubbed at tmo (the calls and the env they got land in tmo.calls)
+  local R=$1 sc=$2 f; shift 2; mkroot "$R" "$here"; mysql_creds "$R"; mkdir -p "$R/pfd"
+  { for f in latency_store_prep jobfail store_verdict job_verdict; do fn "$sc" $f; done; } > "$R/lps.src"
+  cat > "$R/body.sh" <<'EOT'
+. "$BOX_ROOT/lps.src"
+ARMS="wc latency"; SUB=s; SITE_STORE=bl1203d; SITE_KIND=approach-a; MODE=round; STORE_CTX=1; PFD=$BOX_ROOT/pfd
+site_secrets() { APW=PWplanted99xyz; STOK=x; addval "$APW"; }
+tmo() { echo "tmo $* | SETUP=${SETUP:-} WOO=${WOO:-} CLEANUP=${CLEANUP:-} BUYERS=${BUYERS:-}" >> "$BOX_ROOT/tmo.calls"; case "$*" in *tests/load/load.py*) return "${SETUP_RC:-0}";; *) printf '%s\n' "${COUNT-5}"; return 0;; esac; }
+latency_store_prep; echo $? > "$BOX_ROOT/prep.rc"
+STORE_CTX=""
+echo "{}" > "$O/report-wp.json"; echo "{}" > "$O/report-wc.json"
+job_verdict
+EOT
+  run "$R" "$sc" "$@"
+}
+R=$T/pu-ok; prepunit "$R" "$here/box-job.sh"
+ok "pagefeather#3555: the prep runs the load tool ONCE with SETUP=1 WOO=1 and no buyers, admins or cleanup, then reads back the products; its log line passes line_ok" "$([ "$(cat "$R/prep.rc")" = 0 ] && [ "$(grep -c 'tests/load/load.py' "$R/tmo.calls")" = 1 ] && grep -q 'env SECONDS=2 python3 -I tests/load/load.py | SETUP=1 WOO=1 CLEANUP=0 BUYERS=0' "$R/tmo.calls" && [ "$(wc -l < "$R/tmo.calls" | tr -d ' ')" = 2 ] && l=$(grep -aF 'latency prep: SETUP=1 done, 5 products qualify' "$R/out/job.log" | head -1) && [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/pu-setup; prepunit "$R" "$here/box-job.sh" SETUP_RC=1
+ok "pagefeather#3555: a failed SETUP=1 run is a STORE failure with its own short line, and there is no readback" "$([ "$(cat "$R/prep.rc")" = 1 ] && grep -q 'latency prep: SETUP=1 exit 1' "$R/storefail.txt" && [ ! -s "$R/jobfail.txt" ] && [ "$(wc -l < "$R/tmo.calls" | tr -d ' ')" = 1 ] && l=$(grep -aF 'latency prep: the SETUP=1 run exit 1' "$R/out/job.log" | head -1) && [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+for cn in 0 ""; do
+  R=$T/pu-count-${cn:-empty}; prepunit "$R" "$here/box-job.sh" COUNT="$cn"
+  ok "pagefeather#3555: a readback of '${cn:-nothing}' products is a STORE failure (no product qualifies), with a line that passes line_ok" "$([ "$(cat "$R/prep.rc")" = 1 ] && grep -q 'latency prep: no purchasable product after SETUP=1' "$R/storefail.txt" && l=$(grep -aF 'latency prep: no product qualifies' "$R/out/job.log" | head -1) && [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/pu1.sh" '*[!0-9]*|0) log "latency prep' '*[!0-9]*) log "latency prep'
+R=$T/m-pu1; prepunit "$R" "$T/m/pu1.sh" COUNT=0
+ok "MUTANT pagefeather#3555: a readback of 0 products passes: the prep reports success on a store with nothing to buy (the check above can go red)" "$([ "$(cat "$R/prep.rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pu2.sh" 'SETUP=1 WOO=1 LEVELS=1 BUYERS=0' 'SETUP=0 WOO=1 LEVELS=1 BUYERS=0'
+R=$T/m-pu2; prepunit "$R" "$T/m/pu2.sh"
+ok "MUTANT pagefeather#3555: the prep runs the load tool with SETUP=0, so it makes no product (the SETUP=1 check above can go red)" "$(grep -q '| SETUP=0 WOO=1' "$R/tmo.calls" && echo 0 || echo 1)"
 
 echo "-- RV-1685 m1, m4: ANY failed or refused MySQL add stops the tier and takes the site down at once (real deploy/wfp/site exits: 2 after its own refusal, 1 when its remove did not finish)"
 removed_once() { [ "$(grep -cx bl1203a "$1/removes" 2>/dev/null)" = 1 ]; }
@@ -875,12 +950,13 @@ ok "m7, MUST 10 on approach A: MYSQL_PASSWORD_WP missing from the creds: the job
 R=$T/m-pw-aa; mkroot "$R" "$here"; mkaa "$R"; grep -v '^MYSQL_PASSWORD_WP=' "$R/creds.env" > "$R/c2" && mv "$R/c2" "$R/creds.env"; plant_body "$R"; echo 404 > "$R/state.code"; aarun "$R" "$T/m/aa-need.sh"
 ok "MUTANT approach A has no MySQL --need: the run with no WP password SHIPS (the test can go red)" "$([ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
 pbody() {  # pbody <root>: the real preseed in a subshell, python3 stubbed to answer PYRC, then job_verdict
-  fn "${2:-$here/box-job.sh}" preseed > "$1/preseed.src"
+  { fn "${2:-$here/box-job.sh}" preseed; fn "${2:-$here/box-job.sh}" seed_failed_note; } > "$1/preseed.src"
   cat > "$1/body.sh" <<'EOT'
 ADDED=""; ARMS=""
 . "$BOX_ROOT/preseed.src"
 SUB=s
-( site_secrets() { APW=x; STOK=x; }; python3() { return "$PYRC"; }; preseed sitex twentytwentythree )
+# python3 answers PYRC for seed.py only (and writes the seed.json SEEDJSON when given); the note's own python3 -c is the real one
+( site_secrets() { APW=x; STOK=x; }; python3() { case "$*" in *seed.py*) [ -z "${SEEDJSON:-}" ] || printf '%s' "$SEEDJSON" > "$ROOT/seed-pre-sitex/seed.json"; return "$PYRC";; esac; command python3 "$@"; }; preseed sitex twentytwentythree )
 job_verdict
 EOT
 }
@@ -888,9 +964,33 @@ R=$T/ps-fail; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=
 ok "m7: a preseed that fails (seed.py exit 1) fails the job: rc 22, and conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'preseed sitex exit 1' "$R/out/conditions.txt" && echo 0 || echo 1)"
 R=$T/ps-ok; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=0
 ok "m7 positive control: a preseed that works ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ps.sh" '[ $px = 0 ] || jobfail "preseed $site exit $px"' '[ $px = 0 ] || :'
+mutate "$here/box-job.sh" "$T/m/ps.sh" '[ $px = 0 ] || { seed_failed_note "pre-$site" "$D" $px; jobfail "preseed $site exit $px"; }' '[ $px = 0 ] || :'
 R=$T/m-ps; mkroot "$R" "$here"; pbody "$R" "$T/m/ps.sh"; run "$R" "$T/m/ps.sh" PYRC=1
 ok "MUTANT a failed preseed is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+
+# pagefeather#3600: a failed seed or preseed names its failed checks in the stream (COLLECT deletes seed.json at teardown)
+seedline() { grep -aF "seed pre-sitex exit 1, failed checks: " "$1/out/job.log" | head -1; }
+R=$T/ps-note; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok", "reset: store (x)"]}'
+ok "pagefeather#3600: a failed preseed logs ONE line naming the failed checks of seed.json (characters outside a safe set become _), and the line passes line_ok" "$(l=$(seedline "$R"); [ -n "$l" ] && [ "$(grep -ac 'seed pre-sitex exit 1' "$R/out/job.log")" = 1 ] && printf %s "$l" | grep -qF 'failed checks: login-ok,reset: store (x)' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/ps-note-none; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1
+ok "pagefeather#3600: a preseed that left no seed.json says so, never a guessed check" "$(l=$(seedline "$R"); printf %s "$l" | grep -qF 'failed checks: no readable seed.json' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+LONGJSON=$(python3 -c 'import json; print(json.dumps({"failed": ["x" * 45] + ["check-%02d-with-a-long-name-here" % i for i in range(30)]}))')
+R=$T/ps-note-long; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$LONGJSON"
+ok "pagefeather#3600: 31 long failed checks give a line that passes line_ok (a 45 character name is split, the list cut with a count)" "$(l=$(seedline "$R"); printf %s "$l" | grep -q 'more)$' && printf %s "$l" | grep -qF "$(printf 'x%.0s' $(seq 1 24)) x" && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/ps-note-ok; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=0
+ok "pagefeather#3600: a preseed that works logs no failed-checks line" "$([ -z "$(seedline "$R")" ] && ! grep -aq 'failed checks:' "$R/out/job.log" && echo 0 || echo 1)"
+ok "pagefeather#3600: the arm seed failure path calls the same note" "$(grep -qF 'seed_failed_note "$label" "$D" $sx' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn1.sh" '{ seed_failed_note "pre-$site" "$D" $px; jobfail' '{ jobfail'
+R=$T/m-sn1; mkroot "$R" "$here"; pbody "$R" "$T/m/sn1.sh"; run "$R" "$T/m/sn1.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok"]}'
+ok "MUTANT the preseed no longer logs the failed checks: no line (the test above can go red)" "$([ -z "$(seedline "$R")" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn2.sh" '[:60]' '[:0]'
+R=$T/m-sn2; mkroot "$R" "$here"; pbody "$R" "$T/m/sn2.sh"; run "$R" "$T/m/sn2.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok"]}'
+ok "MUTANT the names are emptied: the line names no check (the test above can go red)" "$(seedline "$R" | grep -qF 'failed checks: login-ok' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/sn3.sh" '{24}' '{44}'
+R=$T/m-sn3; mkroot "$R" "$here"; pbody "$R" "$T/m/sn3.sh"; run "$R" "$T/m/sn3.sh" PYRC=1 "SEEDJSON=$LONGJSON"
+ok "MUTANT names are not split every 24 characters: a 45 character name makes a line that line_ok withholds (the long-name test can go red)" "$(l=$(seedline "$R"); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn4.sh" 'seed_failed_note "$label" "$D" $sx; ' ''
+ok "MUTANT the arm seed failure path no longer calls the note (the structural test above can go red)" "$(grep -qF 'seed_failed_note "$label" "$D" $sx' "$T/m/sn4.sh" && echo 1 || echo 0)"
 
 echo "-- approach A wp arm on a store the lead preloaded (WP_STORE=preloaded; the default stays refused)"
 R=$T/p-pre; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded
@@ -932,9 +1032,12 @@ store_db_update() { callrec dbu; [ "${DBU_RC:-0}" = 0 ] || { jobfail "store db u
 serial_arm_run() { callrec serial; [ -n "${SER_NOCSV:-}" ] || echo csv > "$O/serial.csv.txt"; [ "${SER_RC:-0}" = 0 ] || { jobfail "arm serial exit $SER_RC"; return 1; }; return 0; }
 cache_arm_run() { callrec cache; echo log > "$O/cache-check.log.txt"; echo '{}' > "$O/oc-evidence.json"; [ "${CACHE_RC:-0}" = 0 ] || { jobfail "arm cache exit $CACHE_RC"; return 1; }; return 0; }
 runarm() { callrec "runarm $1 $2 $3 ${4-}"; [ "${WP_RC:-0}" = 0 ] || { jobfail "arm $1 exit $WP_RC"; return 1; }; echo '{}' > "$O/report-$1.json"; : > "$BOX_ROOT/wp.reported"; }
+latency_store_prep() { callrec latprep; [ "${PREP_RC:-0}" = 0 ] || { jobfail "latency prep: SETUP=1 exit $PREP_RC"; return 1; }; return 0; }
 wp_arm_run
 canary_gate
 store_arm_run
+echo "${LATENCY_SITE_READY:-0}" > "$BOX_ROOT/latready"
+for a in wc wc-api; do case " $ARMS " in *" $a "*) echo "{}" > "$O/report-$a.json";; esac; done   # the wc suites are not under test here
 job_verdict
 EOT
 }
@@ -961,6 +1064,27 @@ R=$T/s-cache; st "$R" "cache" round
 ok "pagefeather#3447: ARMS=cache alone runs the DB update first, on the store site" "$([ "$(calls_of "$R")" = "${STC}dbu cache " ] && echo 0 || echo 1)"
 R=$T/s-lat; st "$R" "wp latency" round
 ok "ARMS=wp latency (no wc): the store site is added and its store checked (the latency arm measures it); no db update, no serial or cache" "$([ "$(calls_of "$R")" = "${WPC}${STC}" ] && echo 0 || echo 1)"
+R=$T/s-latwc; st "$R" "wp wc wc-api latency" round
+ok "pagefeather#3555: ARMS=wp wc wc-api latency (a wc job): the store site is added and its store checked too, because latency ALWAYS measures it" "$(grep -q 'addsite bl1203d' "$R/calls" && grep -q 'ready bl1203d' "$R/calls" && echo 0 || echo 1)"
+LPC="${WPC}${STC}dbu latprep "
+ok "pagefeather#3555: a wc job's latency arm gets the store prepared: the db update, then the load tool's SETUP=1 prep ONCE, and the arm is told the store is ready" "$([ "$(calls_of "$R")" = "$LPC" ] && [ "$(cat "$R/latready")" = 1 ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pm1.sh" 'latency_store_prep && LATENCY_SITE_READY=1; }' 'LATENCY_SITE_READY=1; }'
+SC=$T/m/pm1.sh st "$T/m-pm1" "wp wc wc-api latency" round
+ok "MUTANT pagefeather#3555: the prep is skipped and the arm is still told the store is ready: no latprep call (the test above can go red)" "$(! grep -q latprep "$T/m-pm1/calls" && [ "$(cat "$T/m-pm1/latready")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pm3.sh" ' || [ $lw = 1 ]; then store_db_update' '; then store_db_update'
+SC=$T/m/pm3.sh st "$T/m-pm3" "wp wc wc-api latency" round
+ok "MUTANT pagefeather#3555: no db update for a latency-only wc job: the prep would log in to a store that sends wp-admin to upgrade.php (the test above can go red)" "$([ "$(calls_of "$T/m-pm3")" = "${WPC}${STC}latprep " ] && echo 0 || echo 1)"
+R=$T/s-latwc-all; st "$R" "serial cache wc latency" round
+ok "pagefeather#3555: the prep runs LAST, after serial and cache (serial needs a store no arm has touched)" "$([ "$(calls_of "$R")" = "${STC}dbu serial cache latprep " ] && echo 0 || echo 1)"
+R=$T/s-lat-nowc-ready; st "$R" "wp latency" round
+ok "pagefeather#3555: a latency job with no wc (plain pages) runs NO prep and the arm is ready" "$([ "$(cat "$R/latready")" = 1 ] && ! grep -q latprep "$R/calls" && echo 0 || echo 1)"
+for md in round canary; do
+  R=$T/s-latprep-$md; st "$R" "wp wc wc-api latency" $md PREP_RC=1
+  ok "pagefeather#3555: a failed prep ($md) is a STORE failure (rc 26, storefail.txt only, the wp row stands) and the latency arm is NOT told the store is ready" "$(store_isolated "$R" && [ "$(cat "$R/latready")" = 0 ] && grep -q 'latency prep: SETUP=1 exit 1' "$R/storefail.txt" && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/pm2.sh" 'latency_store_prep && LATENCY_SITE_READY=1; }' 'latency_store_prep; LATENCY_SITE_READY=1; }'
+SC=$T/m/pm2.sh st "$T/m-pm2" "wp wc wc-api latency" round PREP_RC=1
+ok "MUTANT pagefeather#3555: the arm is told the store is ready after a failed prep (the test above can go red)" "$([ "$(cat "$T/m-pm2/latready")" = 1 ] && echo 0 || echo 1)"
 R=$T/s-a-load; st "$R" "serial cache wp" round SITE_KIND=a WP_STORE=
 ok "kind a, no WP_STORE: the loader runs on the STORE site, after the clean wp suite; the wp site is never loaded and no preloaded check runs" "$([ "$(calls_of "$R")" = "${WPC}addsite bl1203d wp wc woo=unset loader bl1203d dbu serial cache " ] && echo 0 || echo 1)"
 # rule 2: a store-site failure never marks the wp row failed and never blocks the wp suite
@@ -1048,20 +1172,28 @@ ok "MUTANT the store site is added whatever ARMS name: ARMS=wp alone adds it (th
 mutate "$here/box-job.sh" "$T/m/s14.sh" '  store_needed || return 0' '  want_arm serial || return 0'
 SC=$T/m/s14.sh st "$T/m-s14" "wp latency" round
 ok "MUTANT the store site is not added for a latency with no wc: the latency arm has no site (the latency test goes red)" "$(grep -q 'addsite bl1203d' "$T/m-s14/calls" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/s15.sh" 'want_arm cache || want_arm latency; }' 'want_arm cache || { want_arm latency && ! want_arm wc; }; }'
+SC=$T/m/s15.sh st "$T/m-s15" "wp wc wc-api latency" round
+ok "MUTANT pagefeather#3555: the store site is not added for a latency on a wc job (the old rule): the wc-job test goes red" "$(grep -q 'addsite bl1203d' "$T/m-s15/calls" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/s16.sh" ' exit 26; fi' ' :; fi'
+SC=$T/m/s16.sh st "$T/m-s16" "serial cache wp" round SER_RC=1
+ok "MUTANT pagefeather#3554: job_verdict never exits 26: a failed store arm ends rc 0 (the rule 2 rc assertions go red)" "$([ "$(cat "$T/m-s16/rc")" = 0 ] && [ -s "$T/m-s16/storefail.txt" ] && echo 0 || echo 1)"
 
 echo "-- pagefeather#3512: which database login each arm takes (arm_tags): the wp suite and the store site never share one"
 armtags() { ( ARMS=$1; eval "$(fn "${2:-$here/box-job.sh}" want_arm)"; eval "$(fn "${2:-$here/box-job.sh}" arm_tags)"; arm_tags | tr '\n' ' ' ); }
 ok "arm_tags: wp wc wc-api serial cache latency takes WP WC WCAPI and ONE store login" "$([ "$(armtags 'wp wc wc-api serial cache latency')" = 'WP WC WCAPI STORE ' ] && echo 0 || echo 1)"
 ok "arm_tags: wp latency (no wc) takes WP and the store login (the latency arm measures the store site)" "$([ "$(armtags 'wp latency')" = 'WP STORE ' ] && echo 0 || echo 1)"
-ok "arm_tags: wp wc latency takes WP and WC only (latency measures the wc site)" "$([ "$(armtags 'wp wc latency')" = 'WP WC ' ] && echo 0 || echo 1)"
+ok "arm_tags: wp wc latency takes WP, WC and the store login (pagefeather#3555: latency measures the store site on a wc job too)" "$([ "$(armtags 'wp wc latency')" = 'WP WC STORE ' ] && echo 0 || echo 1)"
 ok "arm_tags: cache alone takes the store login, never the wp login" "$([ "$(armtags cache)" = 'STORE ' ] && echo 0 || echo 1)"
 ok "arm_tags: serial cache takes the store login ONCE" "$([ "$(armtags 'serial cache')" = 'STORE ' ] && echo 0 || echo 1)"
 ok "arm_tags: wp serial takes WP and STORE (two databases)" "$([ "$(armtags 'wp serial')" = 'WP STORE ' ] && echo 0 || echo 1)"
 ok "arm_tags: import takes WP" "$([ "$(armtags import)" = 'WP ' ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/at1.sh" 'serial) echo STORE;;' 'serial) echo WP;;'
 ok "MUTANT serial takes the wp login: the arm_tags test for serial goes red" "$([ "$(armtags 'serial cache' "$T/m/at1.sh")" = 'STORE ' ] && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/at2.sh" 'latency) want_arm wc ||' 'latency) true ||'
+mutate "$here/box-job.sh" "$T/m/at2.sh" 'latency) case " $ARMS " in' 'latency) true || case " $ARMS " in'
 ok "MUTANT latency takes no login: the arm_tags test for wp latency goes red" "$([ "$(armtags 'wp latency' "$T/m/at2.sh")" = 'WP STORE ' ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/at3.sh" 'latency) case " $ARMS " in' 'latency) want_arm wc || case " $ARMS " in'
+ok "MUTANT pagefeather#3555: latency on a wc job takes no store login (the old rule): the arm_tags test for wp wc latency goes red" "$([ "$(armtags 'wp wc latency' "$T/m/at3.sh")" = 'WP WC STORE ' ] && echo 1 || echo 0)"
 
 
 echo "-- preloaded_ready: the admin password and the product count (stub curl; the password goes by stdin, never argv)"
@@ -1368,15 +1500,15 @@ EOT
 ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; O=$BOX_ROOT/stage; SITE_KIND=$KIND; SAMPLE_STATUS=""; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788
 . "$BOX_ROOT/ls.src"
 log() { :; }
-load_sample bl1203a; echo $? > "$BOX_ROOT/lrc"; echo "$SAMPLE_STATUS" > "$BOX_ROOT/lstatus"; env | cut -d= -f1 | grep -c '^MYSQL_PASSWORD' > "$BOX_ROOT/jobpw"
+load_sample bl1203d; echo $? > "$BOX_ROOT/lrc"; echo "$SAMPLE_STATUS" > "$BOX_ROOT/lstatus"; env | cut -d= -f1 | grep -c '^MYSQL_PASSWORD' > "$BOX_ROOT/jobpw"
 EOT
   ( cd "$r" && env BOX_ROOT="$r" KIND=$kind bash "$r/body.sh" > "$r/box.log" 2>&1 )
 }
 R=$T/ls-a; lsrun "$R" "$here/box-job.sh" a
-ok "kind a: the loader got the site's login (password, database, provider, host) and loaded bl1203d, and the status names the mysql client" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw=SET db=bl1203d provider=planetscale host=us-east.connect.psdb.cloud site=bl1203a' "$R/loader.env" && grep -q 'through the mysql client, kind a' "$R/lstatus" && echo 0 || echo 1)"
+ok "kind a: the loader got the site's login (password, database, provider, host) and loaded bl1203d, and the status names the mysql client" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw=SET db=bl1203d provider=planetscale host=us-east.connect.psdb.cloud site=bl1203d' "$R/loader.env" && grep -q 'through the mysql client, kind a' "$R/lstatus" && echo 0 || echo 1)"
 ok "kind a: no MYSQL_PASSWORD name is in the job env after the load (MUST 7)" "$([ "$(cat "$R/jobpw")" = 0 ] && echo 0 || echo 1)"
 R=$T/ls-b; lsrun "$R" "$here/box-job.sh" b-dosql
-ok "positive control, b-dosql: the loader gets no database login and no provider" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw= db= provider= host= site=bl1203a' "$R/loader.env" && echo 0 || echo 1)"
+ok "positive control, b-dosql: the loader gets no database login and no provider" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw= db= provider= host= site=bl1203d' "$R/loader.env" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ls0.sh" '( if mysql_tier; then mysql_env STORE; fi' '( if false; then mysql_env STORE; fi'
 mutate "$T/m/ls0.sh" "$T/m/ls1.sh" 'unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample' 'unset SITE_ORIGIN; fi && if [ "$SITE_KIND" = a ]; then mysql_env STORE; fi && SAMPLE_STORE=$sample'
 R=$T/m-ls; lsrun "$R" "$T/m/ls1.sh" a
@@ -1632,7 +1764,6 @@ PADX=$(printf 'word %.0s' $(seq 1 40))
 dun_line() {  # dun_line <log> [script]: the log line store_db_update writes, with its timestamp, from the real db_update_note
   ( eval "$(fn "${2:-$here/box-job.sh}" db_update_note)"; echo "$(date -u +%FT%TZ) store db update exit:0 (expected db_version 64486): $(db_update_note "$1")" )
 }
-line_ok_of() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from boxlog.contract import line_ok; sys.exit(0 if line_ok(sys.stdin.read().rstrip("\n")) else 1)' "$here"; }
 LP=$(awk 'length > 240 {n++} END {print n+0}' "$T/dun/pass.log"); LF=$(awk 'length > 240 {n++} END {print n+0}' "$T/dun/fail.log")
 ok "pagefeather#3447: the check's own outcome lines are over 240 characters (the fixture is the real shape: each would be withheld whole)" "$([ "$LP" -ge 2 ] && [ "$LF" -ge 2 ] && echo 0 || echo 1)"
 ok "pagefeather#3447: a normal outcome logs a note whose whole log line passes line_ok, and names each check" "$(l=$(dun_line "$T/dun/pass.log"); printf %s "$l" | line_ok_of && printf %s "$l" | grep -q 'wp-admin-load=ok wp-admin-settled=ok db-version=ok db-update=PASS' && echo 0 || echo 1)"

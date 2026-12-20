@@ -28,6 +28,7 @@ Every line ends in one newline. The file has no CR, no tab, no blank line and no
 | p-approach-a | browse | 100 | not measured | not measured | not measured | not measured | not measured | not measured | ARM_TIMEOUT |
 ```
 
+- Every latency number in the file is a number of the STORE site (`<SITE_TAG>d`, the sample store), on every tier (pagefeather#3555). The wp, wc and wc-api sites are compatibility sites and are never measured. The header and the rows do not repeat the site; this rule names it.
 - Header: tag; date `YYYY-MM-DD` (a real calendar date); build sha (40 lowercase hex); mode `round` or `canary`;
   seconds per step (an integer from 1 to 60).
 - Tier, in this order: `p-approach-a`, `p-paid-dosql`, `w-kind-a`, `w-b-dosql`.

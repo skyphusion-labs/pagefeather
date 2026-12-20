@@ -537,19 +537,32 @@ class BoxFunction(unittest.TestCase):
         for secret in ("CLOUDFLARE_API_TOKEN", "ADMIN_PASSWORD", "MYSQL_PASSWORD", "SPIKE_TOKEN"):
             self.assertNotIn(secret, r["args"])
 
-    def test_must_1_a_job_with_a_wc_site_is_measured_on_it_with_woo_1_and_every_other_job_on_the_wp_site_with_woo_0(self):
-        r = self.run_fn(0, arms="wp wc wc-api latency")
-        self.assertIn("--site cq7k2mpb01b --woo 1 --sub s", r["args"])
-        r = self.run_fn(0, arms="serial wp wc wc-api latency")
-        self.assertIn("--site cq7k2mpb01b --woo 1 --sub s", r["args"])
-        r = self.run_fn(0, arms="wp latency")
-        self.assertIn("--site cq7k2mpb01d --woo 0 --sub s", r["args"])
+    def test_pagefeather_3555_latency_always_measures_the_store_site_never_a_compatibility_site(self):   # Conrad: baseline compatibility checks are not latency checks
+        for arms, woo in (("wp wc wc-api latency", 1), ("serial wp wc wc-api latency", 1), ("wp latency", 0)):
+            r = self.run_fn(0, arms=arms)
+            self.assertIn("--site cq7k2mpb01d --woo %d --sub s" % woo, r["args"], arms)
+            for other in ("cq7k2mpb01a", "cq7k2mpb01b", "cq7k2mpb01c"):
+                self.assertNotIn("--site %s " % other, r["args"], arms)
         import kinds as K
         for k in K.FIXED:
             if "latency" in k.arms.split():
-                self.assertEqual(" --woo 1 " in self.run_fn(0, arms=k.arms)["args"], "wc" in k.arms.split(), k.name)
+                r = self.run_fn(0, arms=k.arms)
+                self.assertIn("--site cq7k2mpb01d ", r["args"], k.name)
+                self.assertEqual(" --woo 1 " in r["args"], "wc" in k.arms.split(), k.name)
 
-    def test_a_wc_job_whose_wc_site_was_not_added_runs_nothing_and_never_falls_back_to_the_wp_site(self):   # other pages under the same tier name
+    def test_pagefeather_3555_the_test_goes_red_when_latency_points_back_at_the_wc_site(self):   # mutant: the old branch, SITE_WC on a wc job
+        mutant = BOX_JOB.replace("site=$SITE_STORE; woo=0; ! want_arm wc || woo=1", "site=$SITE_STORE; woo=0; ! want_arm wc || { woo=1; site=$SITE_WC; }")
+        self.assertNotEqual(mutant, BOX_JOB)
+        saved = globals()["BOX_JOB"]
+        globals()["BOX_JOB"] = mutant
+        try:
+            r = self.run_fn(0, arms="wp wc wc-api latency")
+        finally:
+            globals()["BOX_JOB"] = saved
+        self.assertNotIn("--site cq7k2mpb01d ", r["args"])   # the mutant measures the wc site, so the test above would fail
+        self.assertIn("--site cq7k2mpb01b ", r["args"])
+
+    def test_a_wc_job_whose_store_site_was_not_added_runs_nothing_and_never_falls_back_to_a_compatibility_site(self):   # other pages under the same tier name
         r = self.run_fn(0, arms="wp wc latency", added=False)
         self.assertIsNone(r["file"])
         self.assertIsNone(r["args"])

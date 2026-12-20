@@ -990,6 +990,8 @@ jobs:
           python3 -I tests/conformance/round/main_test.py
           python3 -I tests/conformance/round/collect_io_mutants_test.py
           python3 -I tests/conformance/round/workflow_collect_test.py
+          python3 -I tests/conformance/round/rotation_test.py
+          python3 -I tests/conformance/round/rotation_mutants_test.py
           python3 -I tests/conformance/round/store_test.py
           python3 -I tests/conformance/round/fw_test.py
           python3 -I tests/conformance/round/logsafe_test.py
@@ -2393,6 +2395,11 @@ jobs:
           unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
           export PATH="$deno_dir:$PATH"
           bash management/run-tests.sh
+      - name: Controller state transfer guards, named mutants (#3592)
+        run: |
+          set -euo pipefail
+          node tests/management/state-mutations.mjs --check
+          node tests/management/state-mutations.mjs
       - name: Independent integration checks on merged components
         run: |
           set -euo pipefail
@@ -2405,6 +2412,8 @@ jobs:
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
           node --test tests/integration/controller-portability-test.mjs
+          node --test tests/integration/migration-portability-test.mjs tests/integration/backup-portability-test.mjs
+          deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or

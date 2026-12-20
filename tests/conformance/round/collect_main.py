@@ -124,7 +124,15 @@ def _plan_inputs(store, rec):
     except Exception:
         raise CO.RecordBad("BASELINE_BAD")
     names = sorted({n for v in K.PERMISSIONS.values() for n in v})
-    return {"baseline.json": json.dumps(base, sort_keys=True), "perm_allow.json": json.dumps({"names": names})}
+    out = {"baseline.json": json.dumps(base, sort_keys=True), "perm_allow.json": json.dumps({"names": names})}
+    import rotation   # pagefeather#3604: the lead-signed release of a round whose baseline went stale when a resident token was rotated
+    rot, why = rotation.read_for_run(rec["run_id"])
+    if why:
+        print("COLLECT rotation input refused %s" % why)   # a fixed code: the round holds as if there were no input
+    elif rot is not None:
+        out["rotation.json"] = rot.decode("ascii")
+        print("COLLECT rotation input signed and read for this run")
+    return out
 
 
 def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results.md", pins_path=None):
