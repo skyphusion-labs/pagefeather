@@ -10,7 +10,8 @@ import { copyPackage, repoRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
 // PF_MUTANTS_STATIC=1 (set by tests/package/mutants-static-check.mjs): import this file to read the mutant list, run nothing, exit nothing.
-const STATIC = process.env.PF_MUTANTS_STATIC === '1';
+const ANCHORS_ONLY = process.argv.includes('--anchors-only');
+const STATIC = ANCHORS_ONLY || process.env.PF_MUTANTS_STATIC === '1';
 export const mutants = [];
 const T = (f) => join(repoRoot, 'tests', 'package', f);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
@@ -549,4 +550,9 @@ mutant('onboard azure with no host exits 1 again (pagefeather#3402)', XG, [[OB, 
 mutant('onboard azure with a host that has the wrong suffix exits 1 again (pagefeather#3402)', XG, [[OB, "(exact suffix); refused'), { exitCode: 2 });", "(exact suffix); refused'), { exitCode: 1 });"]]);
 mutant('the db create azure no-host envelope loses its usage kind (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 3 }); // a refusal: nothing was run (pagefeather#3402)"]]);
 
-if (!STATIC) done();
+if (ANCHORS_ONLY) {
+  const { checkAnchors, anchorsPassed, reportAnchors } = await import('./mutants-anchors.mjs');
+  const result = checkAnchors(mutants, repoRoot);
+  reportAnchors(result);
+  process.exitCode = anchorsPassed(result) ? 0 : 1;
+} else if (!STATIC) done();
