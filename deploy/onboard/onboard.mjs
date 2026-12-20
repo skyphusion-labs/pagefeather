@@ -141,11 +141,11 @@ export function makeRunner() {
 // refused by the same exact-suffix table that refuses `planetscale` on an Azure host (provider-caps.mjs, ernst F11).
 export function azureHost(env) {
   const raw = env.AZ_MYSQL_HOST;
-  if (!raw) throw new Error('azure provider needs the server host: set AZ_MYSQL_HOST (or pass --host) to <server>.mysql.database.azure.com. There is no default server.');
+  if (!raw) throw Object.assign(new Error('azure provider needs the server host: set AZ_MYSQL_HOST (or pass --host) to <server>.mysql.database.azure.com. There is no default server.'), { exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)
   const host = String(raw).trim().toLowerCase();
-  if (!AZ_HOST_RE.test(host)) throw new Error('AZ_MYSQL_HOST is not <server>.mysql.database.azure.com (exact suffix); refused');
+  if (!AZ_HOST_RE.test(host)) throw Object.assign(new Error('AZ_MYSQL_HOST is not <server>.mysql.database.azure.com (exact suffix); refused'), { exitCode: 2 });
   resolveProvider('azure', host); // throws when the host belongs to another provider
-  if (providerFromHost(host) !== 'azure') throw new Error('AZ_MYSQL_HOST is not an Azure MySQL host; refused');
+  if (providerFromHost(host) !== 'azure') throw Object.assign(new Error('AZ_MYSQL_HOST is not an Azure MySQL host; refused'), { exitCode: 2 });
   return host;
 }
 // The database name of a site: the config name with only lower case letters and digits, a letter first, 3 to 32 characters.
@@ -517,7 +517,7 @@ export async function onboard(provider, io) {
   if (!CONFIG_NAME_RE.test(name)) throw Object.assign(new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`), { exitCode: 2 });
   const sqlMode = providerSqlMode(provider);
   // #2367: the Azure placement, before anything else: no request, no secret, no database is made without it.
-  if (provider === 'azure' && !io.env.HYPERDRIVE_ID) azureHost(io.env); // a missing host is reported first (exit 1), as before
+  if (provider === 'azure' && !io.env.HYPERDRIVE_ID) azureHost(io.env); // a missing host is reported first (a refusal, exit 2; pagefeather#3402)
   const azPlacement = provider === 'azure' ? azurePlacement(io.env) : null;
   // #2583: the connection limit of a new Azure config, checked before any request (a reused config is not changed).
   const azLimit = provider === 'azure' && !io.env.HYPERDRIVE_ID ? azureConnectionLimit(io.env) : null;

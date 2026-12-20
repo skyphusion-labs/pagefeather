@@ -45,7 +45,10 @@ const table = [
   ['4 site list with a stray word', ['site', 'list', 'extra', '--edge', 'bunny'], {}, 2, true],
   ['4 site list --edge bunny stays 0', ['site', 'list', '--edge', 'bunny'], {}, 0, true],
   ['5 db create planetscale with no --name', ['db', 'create', 'planetscale'], {}, 2, true],
-  ['5 db create azure with no server host is a failure (1), and --json says so, never ok:true', ['db', 'create', 'azure', '--name', 'x'], {}, 1, true],
+  ['5 db create azure with no server host is a refusal (2), and --json says so, never ok:true (pagefeather#3402)', ['db', 'create', 'azure', '--name', 'x'], {}, 2, true],
+  ['5 onboard azure with no server host is a refusal (2) (pagefeather#3402)', ['onboard', 'azure', '--name', 'x'], {}, 2, true],
+  ['5 db create azure with a host that is not an Azure MySQL host is a refusal (2)', ['db', 'create', 'azure', '--name', 'x', '--host', 'db.example.com'], {}, 2, true],
+  ['5 db create azure past the refusal checks, with an empty environment, throws a plain error (no token, or no admin login in the package, which has no site_db.py): a failure (1), never ok:true under --json', ['db', 'create', 'azure', '--name', 'x', '--host', 'srv1.mysql.database.azure.com', '--placement', 'azure:eastus'], {}, 1, true],
   ['5 db create with no provider', ['db', 'create'], {}, 2, true],
   ['5 db create planetscale with a bad --name', ['db', 'create', 'planetscale', '--name', 'Bad_Name'], {}, 2, true],
   ['6 wfp site list with no SaaS zone', ['wfp', 'site', 'list'], FAKE, 2, true],
@@ -77,6 +80,15 @@ for (const t of table) {
   ok('4 the refusal names the flag', /--bogus/.test(s.err), s.err);
   const z = await go(['wfp', 'site', 'list'], FAKE);
   ok('6 the no-zone refusal points to --zone-name', /--zone-name/.test(z.err), z.err);
+  const az = await go(['db', 'create', 'azure', '--name', 'x', '--json']);
+  let env = null;
+  try { env = JSON.parse(az.out); } catch { /* reported by the next check */ }
+  ok('5 db create azure with no host says ok:false, code 2, kind refused (the kind of every exit 2) in the envelope', env && env.ok === false && env.code === 2 && env.error && env.error.kind === 'refused', az.out.slice(0, 200));
+  // Which missing input stops it first depends on whether deploy/azure-mysql/site_db.py is in the tree (the package has none); both stops are before any request.
+  const pe = await go(['db', 'create', 'azure', '--name', 'x', '--host', 'srv1.mysql.database.azure.com', '--placement', 'azure:eastus', '--json']);
+  let penv = null;
+  try { penv = JSON.parse(pe.out); } catch { /* reported by the next check */ }
+  ok('5 an error with no exit code says ok:false, code 1 in the envelope, never ok:true', penv && penv.ok === false && penv.code === 1 && penv.error && /CLOUDFLARE_API_TOKEN|AZ_MYSQL_ADMIN_USER/.test(penv.error.message), pe.out.slice(0, 200));
   const n = await go(['db', 'create', 'planetscale']);
   ok('5 the no-name refusal still says to set --name', /--name/.test(n.err) && n.out === '', n.err);
 }

@@ -535,4 +535,10 @@ mutant('bunny-jobs: a start that stopped after a create was sent is exit 1', XG,
 mutant('bunny-jobs: the create is not marked as sent', XG, [[BJ, "sent = true;\n\t\t\tconst response = await request('POST'", "const response = await request('POST'"]]);
 mutant('bunny-jobs: the delete is not marked as sent', XG, [[BJ, "sent = true;\n\t\t\t\tconst response = await request('DELETE'", "const response = await request('DELETE'"]]);
 
+// pagefeather#3402: a missing or malformed Azure server host is a refusal (2), not a failure (1)
+const OB = 'deploy/onboard/onboard.mjs';
+mutant('onboard azure with no host exits 1 again (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 1 }); // a refusal: nothing was run (pagefeather#3402)"]]);
+mutant('onboard azure with a host that has the wrong suffix exits 1 again (pagefeather#3402)', XG, [[OB, "(exact suffix); refused'), { exitCode: 2 });", "(exact suffix); refused'), { exitCode: 1 });"]]);
+mutant('the db create azure no-host envelope loses its usage kind (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 3 }); // a refusal: nothing was run (pagefeather#3402)"]]);
+
 if (!STATIC) done();

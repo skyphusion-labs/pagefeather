@@ -174,7 +174,7 @@ const go = async (argv, env = {}, subcommands) => {
     ok(`onboard ${p} is refused by name, exit 2, and no plan is printed`, r.code === 2 && new RegExp(`onboard ${p} is not available`).test(r.err) && r.out === '', `${r.code} ${r.err} ${r.out}`);
   }
   const noHost = await go(['onboard', 'azure', '--name', 'shop-db', '--dry-run'], {});
-  ok('onboard azure with no host exits 1 and says there is no default server; no plan is printed', noHost.code === 1 && /needs the server host/.test(noHost.err) && noHost.out === '', `${noHost.code} ${noHost.err}`);
+  ok('onboard azure with no host exits 2 (a refusal) and says there is no default server; no plan is printed', noHost.code === 2 && /needs the server host/.test(noHost.err) && noHost.out === '', `${noHost.code} ${noHost.err}`);
   const az = await go(['onboard', 'azure', '--name', 'shop-db', '--host', 'srv1.mysql.database.azure.com', '--placement', 'azure:eastus', '--dry-run'], {});
   ok('onboard azure --host --dry-run runs the real main and prints a plan (no network, no admin value)', az.code === 0 && /"dryRun": true/.test(az.out) && /"database": "shopdb"/.test(az.out) && /site_db\.py create/.test(az.out) && /azure:eastus/.test(az.out), `${az.code} ${az.err}`);
   const bad = await go(['onboard', 'mystery', '--dry-run'], {});
