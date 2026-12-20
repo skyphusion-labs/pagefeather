@@ -1476,7 +1476,7 @@ R=$T/sr-fail; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 1 1; run "$R" "
 ok "a failing driver (exit 1) fails the job: rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm serial exit 1' "$R/out/conditions.txt" && echo 0 || echo 1)"
 R=$T/sr-nocsv; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
 ok "a driver that exits 0 and wrote no CSV fails the job: rc 22" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm serial: no serial.csv' "$R/out/conditions.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ser9.sh" '  [ $rc = 0 ] || jobfail "arm serial exit $rc"' '  :'
+mutate "$here/box-job.sh" "$T/m/ser9.sh" '    jobfail "arm serial exit $rc${why:+: $why}"' '    :'
 R=$T/m-sr-fail; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 1 1 "$T/m/ser9.sh"; run "$R" "$T/m/ser9.sh" SITE_KIND=approach-a
 ok "MUTANT a failed driver is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ser10.sh" '  ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"' ':'
@@ -1487,6 +1487,56 @@ ok "MUTANT neither CSV check: a serial arm with no CSV ends rc 0" "$([ "$(cat "$
 mutate "$here/box-job.sh" "$T/m/ser12.sh" '--out "$O/serial.csv.txt"' '--out "$O/serial.csv"'
 R=$T/m-sr-ext; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1 "$T/m/ser12.sh"; run "$R" "$T/m/ser12.sh" SITE_KIND=approach-a
 ok "MUTANT the CSV named serial.csv: the output allowlist DROPS it (why it ships as serial.csv.txt)" "$([ ! -e "$R/out/serial.csv" ] && [ ! -e "$R/out/serial.csv.txt" ] && echo 0 || echo 1)"
+# ---- #3164, canary cqtwl5 (2026-12-20): the gate after serial and cache in wp_site_arms; the serial reason line reaches the job log and the jobfail text ----
+swrun() {  # swrun <root> <mode> <serial rc> <cache rc> [script]: the real wp_site_arms, serial_arm_run, serial_reason, with python3 and the wp and cache arms stubbed; markers: wp.ran, cache.ran, next.ran
+  local r=$1 script=${5:-$here/box-job.sh}
+  { fn "$script" serial_arm_run; fn "$script" serial_reason; fn "$script" wp_site_arms; } > "$r/swarm.src"
+  cat > "$r/body.sh" <<EOT
+. "\$BOX_ROOT/swarm.src"
+ADDED=""; ARMS="serial cache wp"; SUB=s; SERIAL_ROUNDS=3; SITE_WP=bl1203a; SITE_KIND=approach-a; MODE=$2
+site_secrets() { APW=PWplanted99xyz; STOK=x; addval "\$APW"; }
+tmo() { shift; "\$@"; }
+python3() {
+  out=""; while [ \$# -gt 0 ]; do [ "\$1" = --out ] && out=\$2; shift; done
+  [ -z "\$out" ] || printf 'round,step,method,path,status,wall_ms\n0,login,POST,/wp-login.php,302,1.0\n' > "\$out"
+  [ $3 = 0 ] || printf 'warn\nserial-flow: FAILED: old line\nserial-flow: FAILED: round 1 step dashboard: HTTP 500, expected 200 @x #3 \`y\`; ::z\nnot serial-flow: FAILED: ignored line\n' >&2
+  return $3
+}
+cache_arm_run() { echo ran > "\$BOX_ROOT/cache.ran"; [ $4 = 0 ] || jobfail "arm cache exit $4"; return $4; }
+runarm() { echo ran > "\$BOX_ROOT/wp.ran"; }
+wp_site_arms
+echo ran > "\$BOX_ROOT/next.ran"
+job_verdict
+EOT
+}
+sw() { local R=$1; shift; mkroot "$R" "$here"; mysql_creds "$R"; swrun "$R" "$@"; run "$R" "${4:-$here/box-job.sh}" SITE_KIND=approach-a; }
+R=$T/sw-canary; sw "$R" canary 1 0
+ok "#3164: a canary whose serial arm fails ends rc 22 before the cache and wp arms start" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/wp.ran" ] && [ ! -e "$R/cache.ran" ] && [ ! -e "$R/next.ran" ] && grep -qF 'canary fail-fast (#3376)' "$R/out/job.log" && echo 0 || echo 1)"
+ok "#3164: the serial reason (last anchored line, safe characters only) is in the job log and in the job FAILED line" "$(grep -qF 'arm serial reason: round 1 step dashboard: HTTP 500, expected 200 x 3 y :z' "$R/out/job.log" && grep -qF 'job FAILED: arm serial exit 1: round 1 step dashboard: HTTP 500, expected 200 x 3 y :z' "$R/out/job.log" && ! grep -qF 'ignored line' "$R/out/job.log" && ! grep -qF 'old line' "$R/out/job.log" && echo 0 || echo 1)"
+ok "#3164: no mention, issue reference, backtick, double colon or semicolon of the serial stderr reaches the job log reason lines" "$(grep -F 'serial reason:' "$R/out/job.log" | grep -qE '[@#`;]|::' && echo 1 || echo 0)"
+R=$T/sw-cache; sw "$R" canary 0 1
+ok "#3164: a canary whose cache arm fails ends rc 22 before the wp arm starts" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/cache.ran" ] && [ ! -e "$R/wp.ran" ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/sw-round; sw "$R" round 1 1
+ok "#3164: a round runs every arm after a serial failure (wp and cache run, the verdict is rc 22)" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/cache.ran" ] && [ -e "$R/wp.ran" ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/sw-good; sw "$R" canary 0 0
+ok "#3164: a clean canary runs serial, cache and wp, in that order" "$([ -e "$R/cache.ran" ] && [ -e "$R/wp.ran" ] && [ -e "$R/next.ran" ] && ! grep -qF 'serial reason' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/swg1.sh" '  want_arm serial && serial_arm_run
+  canary_gate' '  want_arm serial && serial_arm_run'
+R=$T/m-sw-g1; sw "$R" canary 1 0 "$T/m/swg1.sh"
+ok "MUTANT no gate after the serial arm: the canary runs the cache and wp arms after a serial failure (the test can go red)" "$([ -e "$R/cache.ran" ] && [ -e "$R/wp.ran" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/swg2.sh" '  want_arm cache && cache_arm_run
+  canary_gate' '  want_arm cache && cache_arm_run'
+R=$T/m-sw-g2; sw "$R" canary 0 1 "$T/m/swg2.sh"
+ok "MUTANT no gate after the cache arm: the canary runs the wp arm after a cache failure (the test can go red)" "$([ -e "$R/wp.ran" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/swr.sh" '    [ -z "$why" ] || log "arm serial reason: $why"' '    :'
+R=$T/m-sw-reason; sw "$R" canary 1 0 "$T/m/swr.sh"
+ok "MUTANT the reason is not logged: the job log has no serial reason line (the test can go red)" "$(grep -qF 'arm serial reason:' "$R/out/job.log" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/swa.sh" "grep -a '^serial-flow: FAILED: '" "grep -a 'serial-flow: FAILED: '"
+R=$T/m-sw-anchor; sw "$R" canary 1 0 "$T/m/swa.sh"
+ok "MUTANT the grep is not anchored: a line that only contains the text is taken as the reason (the test can go red)" "$(grep -qF 'arm serial reason: ignored line' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/sw-long; mkroot "$R" "$here"; mysql_creds "$R"; swrun "$R" canary 1 0; sed -i.bak "s/round 1 step dashboard: HTTP 500, expected 200/$(printf 'W%.0s' $(seq 1 300))/" "$R/body.sh" && run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "#3164: a long reason is cut, so the job log line passes the stream line rule (at most 240 characters, no run of 32 or more)" "$(grep -F 'arm serial reason:' "$R/out/job.log" | awk '{ if (length($0) > 240 || $0 ~ /[A-Za-z0-9_-]{32}/) bad=1 } END { exit bad ? 1 : 0 }' && grep -qF 'arm serial reason:' "$R/out/job.log" && echo 0 || echo 1)"
+
 
 
 echo "-- ab1210 (#2154, #2152): OBJECT_CACHE_L2, PLACEMENT smart and the cache arm; OBJECT_CACHE_SEQLOCK was removed (#2307); refused before any API call"
