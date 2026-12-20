@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { sqliteStore } from './sqlite.mjs';
+import { execute } from './execution.mjs';
+
+async function nodePath() {
+  const result = await new Deno.Command('node', { args: ['-p', 'process.execPath'] }).output();
+  assert.equal(result.success, true);
+  return new TextDecoder().decode(result.stdout).trim();
+}
+
+Deno.test('only server-approved names reach a CLI entry', async () => {
+  const cwd = await Deno.makeTempDir();
+  try {
+    const node = await nodePath();
+    const entry = join(cwd, 'entry.mjs');
+    const config = { node, entry, cwd, args: [], env: {} };
+    await Deno.writeTextFile(entry, `
+      console.log(JSON.stringify({schema:1, code:0, ok:true, command:'status',
+        result: [process.env.CLOUDFLARE_ACCOUNT_ID, process.env.CLOUDFLARE_API_TOKEN, process.env.PATH]}));
+    `);
+    for (const key of ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY',
+      'HTTPS_PROXY', 'NODE_DEBUG', 'ARBITRARY', 'cloudflare_account_id']) {
+      const result = await execute({ ...config, env: { [key]: 'x' }, allowedEnv: [key] });
+      assert.equal(result.kind, 'invalid_configuration', key);
+    }
+    const env = { CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_API_TOKEN: 'fixture' };
+    assert.deepEqual((await execute({ ...config, env })).result.result, ['account', 'fixture', null]);
+  } finally {
+    await Deno.remove(cwd, { recursive: true });
+  }
+});
+
+Deno.test('missing entry fails before starting Node', async () => {
+  const cwd = Deno.cwd();
+  const node = await nodePath();
+  const entry = join(cwd, 'missing-' + crypto.randomUUID());
+  assert.equal((await execute({ node, entry, cwd, args: [], env: {} })).kind, 'spawn_failed');
+});
+
+Deno.test('startup requires exactly one supported database version before operations initialization', async () => {
+  const dir = await Deno.makeTempDir();
+  const path = join(dir, 'auth.db');
+  const store = sqliteStore(path);
+  try {
+    for (const [sql, valid] of [
+      ['', false],
+      ['CREATE TABLE schema_version(version INTEGER PRIMARY KEY)', false],
+      ['INSERT INTO schema_version VALUES (2)', false],
+      ['INSERT INTO schema_version VALUES (1)', false],
+      ['DELETE FROM schema_version WHERE version = 2', true],
+    ]) {
+      if (sql) store.db.exec(sql);
+      const { code, stderr } = await new Deno.Command(Deno.execPath(), {
+        args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG',
+          '--allow-read=' + dir, '--allow-write=' + dir, 'management/serve.mjs'],
+        clearEnv: true, env: { PF_MANAGEMENT_SQLITE: path },
+      }).output();
+      // No network grant. Only a supported schema may reach the bind attempt.
+      assert.notEqual(code, 0);
+      assert.match(new TextDecoder().decode(stderr), valid ? /Requires net access/ : /Unsupported management schema/);
+      assert.equal(!!store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='operations'").get(), valid);
+    }
+  } finally {
+    store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});

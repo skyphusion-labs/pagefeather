@@ -41,7 +41,17 @@ authority and has no hosted authorization guarantee.
 
 The runner uses a separate POSIX process group and bounds output and
 wall time. It accepts only server-supplied configuration and an explicit
-environment allowlist. The HTTP service exposes only the configured
+environment allowlist. The runner clears the inherited environment and
+accepts only `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
+A missing CLI entry returns `spawn_failed` before launch. This file check
+cannot detect a replacement between the check and execution.
+
+Cleanup targets the process group. A descendant that calls `setsid()`
+can leave that group and survive cleanup. A timeout returns `unknown`
+and does not prove that all descendants stopped. Use a container or PID
+namespace with independent teardown to contain detached processes.
+
+The HTTP service exposes only the configured
 read-only site status command. It selects the package, executable, state
 directory, site name, edge and provider credentials from operator
 configuration. Callers cannot supply arguments, paths or credentials.

@@ -54,7 +54,7 @@ export async function siteStatusService({ packageRoot, version, node, sites, env
         const execution = await execute({
           node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: packageRoot,
           args: ['site', 'status', site.name, '--edge', site.edge, '--state', site.stateDir, '--json'],
-          env, allowedEnv: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+          env,
           timeout: 10000, maxBytes: 65536, signal: controller.signal,
         });
         if (execution.kind !== 'result') return { kind: 'unknown' };
