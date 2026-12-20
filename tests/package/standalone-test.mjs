@@ -694,6 +694,33 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add --kind a with a KV namespace pf-sa-mystore-oc that already exists: refused, no script, not adopted', r.code === 2 && !st.scripts.has('mystore') && /not adopted/.test(r.err), `${r.code} ${r.err}`);
 }
 
+// The Free alternative printed by site add must itself parse as SQLite.
+{
+  const { siteMain } = await imp('deploy/provision/site-command.mjs');
+  const free = makeCf({ plan: 'free' });
+  const result = await go(['add', 'free-demo', '--edge', 'cloudflare', '--db', 'mysql', '--attach', HD,
+    '--placement', 'none', '--json'], free, {
+    main: (args, env, io) => siteMain(args, env, io, {
+      load: () => (argv, vars, streams) => sa.main(argv, vars, { ...io, ...streams }),
+    }),
+  });
+  const body = jp(result.out, 'Free site add');
+  const suggestion = body.error?.message.match(/On Workers Free use:\s+pagefeather site (.+?)\s+\(/)?.[1];
+  let parsed;
+  if (suggestion) {
+    const { parseSite, toLegacy } = await imp('deploy/provision/grammar.mjs');
+    try {
+      const request = parseSite(suggestion.split(/\s+/));
+      const legacy = toLegacy({ ...request, edge: request.shell.edge ?? 'cloudflare' });
+      parsed = sa.parseArgs(legacy.argv);
+    } catch (error) { parsed = { error: error.message }; }
+  }
+  ok('Free MySQL refusal gives a runnable site add for the same name with SQLite',
+    result.code === 2 && body.code === 2 && result.err.includes('pagefeather site ' + suggestion)
+      && parsed?.name === 'free-demo' && parsed.kind === 'wp' && !parsed.hyperdrive && !parsed.planetscale
+      && free.scripts.size === 0, result.err);
+}
+
 // ---- P1 to P3: the Free refusal of kind a comes before any create
 {
   const free = makeCf({ plan: 'free' });
