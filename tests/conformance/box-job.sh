@@ -1255,7 +1255,7 @@ serial_reason() {  # serial_reason <serial-run.log>: the text of the LAST line t
   local l
   l=$(grep -a '^serial-flow: FAILED: ' "$1" 2>/dev/null | tail -n 1 | cut -c1-400) || l=""
   l=${l#serial-flow: FAILED: }
-  printf '%s\n' "$l" | tr -c 'A-Za-z0-9 ._,:()=/\n-' ' ' | sed -E 's/:{2,}/:/g; s/([A-Za-z0-9_-]{24})/\1 /g; s/ +/ /g; s/^ //; s/ $//' | cut -c1-140
+  printf '%s\n' "$l" | tr -c 'A-Za-z0-9 ._,:()=/\n-' ' ' | sed -E 's/:{2,}/:/g; s/[A-Za-z0-9_-]{32,}/(long)/g; s/ +/ /g; s/^ //; s/ $//' | cut -c1-140
 }
 serial_arm_run() {  # pq1210 #2101: the serial arm on the wp site (the preloaded store is ready, the admin password is the site's own); non-zero = it failed, and the job fails
   local APW STOK base rc why
@@ -1311,10 +1311,10 @@ latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile,
   fi
   return 0
 }
-wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the wp suite; each logs its UTC window (pq1210 #2101)
+wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the cache arm, then the wp suite; each logs its UTC window (pq1210 #2101). A canary gate follows serial and cache: a canary ends at its first defect, not after the wp suite (#3376; canary cqtwl5, 2026-12-20: a serial failure at 03:30Z waited 38 minutes)
   LATENCY_SITE_READY=1
   want_arm serial && serial_arm_run
-  canary_gate   # #3376: a canary ends at its first defect, here, not after the wp suite (canary cqtwl5, 2026-12-20: a serial failure at 03:30Z waited 38 minutes)
+  canary_gate
   want_arm cache && cache_arm_run
   canary_gate
   if want_arm wp; then
