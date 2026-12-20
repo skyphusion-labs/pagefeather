@@ -1,6 +1,6 @@
 #!/bin/bash
 # The package works as a stranger gets it (pagefeather#2003): `npm pack`, then, from an EMPTY folder outside the repository and
-# with an empty npm cache, `npx --yes <tarball> ...`. Checks: --help, --version equal to VERSION, `site` (usage, exit 1, not
+# with an empty npm cache, `npx --yes <tarball> ...`. Checks: --help, --version equal to VERSION, `site` (usage, exit 2, not
 # silence), `site --help`, `onboard --help`, `onboard azure` refused, an onboard dry run (no network), and that the npx copy of
 # the package holds exactly the golden file list after all that ran (nothing was written inside the package folder).
 set -u
@@ -45,7 +45,7 @@ case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo 
 if node -e 'const [major,minor] = process.argv[1].split(".").map(Number); process.exit(major > 0 || minor >= 6 ? 0 : 1)' "$want"; then
   for legacy in setup teardown; do
     out=$(npx --yes "$spec" "$legacy" --help 2>&1); rc=$?
-    check "compiled release refuses bare $legacy" 1 "$rc"
+    check "compiled release refuses bare $legacy (exit 2, a refusal, pagefeather#3307)" 2 "$rc"
     case "$out" in *"pagefeather edge $legacy --edge cloudflare-wfp"*) echo "PASS bare $legacy gives its replacement";; *) echo "FAIL bare $legacy missed its replacement"; fail=1;; esac
   done
 fi

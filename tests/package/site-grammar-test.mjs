@@ -398,7 +398,7 @@ try {
   g = await go(['site', 'add', 'blog', '--edge', 'nowhere']);
   ok('site through the dispatcher: a usage refusal is exit 2', g.code === 2);
   g = await go(['setup', '--zone-name', 'z']);
-  ok('bare setup names the new spelling', g.code === 1 && g.err.includes('pagefeather edge setup --edge cloudflare-wfp'));
+  ok('bare setup is refused (exit 2) and names the new spelling', g.code === 2 && g.err.includes('pagefeather edge setup --edge cloudflare-wfp'));
   g = await go(['--json', 'frobnicate']);
   ok('S6 a shell-level refusal under --json is ONE envelope, exit 2, kind refused, no argv copied', g.code === 2 && (() => { let j; try { j = JSON.parse(g.out); } catch { return false; } return j.ok === false && j.code === 2 && j.error.kind === 'refused' && !g.out.includes('frobnicate'); })(), g.out);
   const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');

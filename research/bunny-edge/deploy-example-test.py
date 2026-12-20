@@ -747,6 +747,25 @@ class ExampleTest(unittest.TestCase):
         self.run.save(script_id=3)
         self.assertEqual(example.failure_code(example.Refused('no'), 'up', self.directory), 2)
 
+    # pagefeather#3307: an error of a kind the installer did not list (a KeyError from a changed API answer) still leaves exit 3 when resources exist.
+    def test_an_unexpected_error_after_resources_exist_exits_3_through_main(self):
+        key = self.directory / 'bunny.key'
+        example.private_write(key, 'test-account-key')
+        self.run.save(script_id=3, install_intent='x')
+        assets = self.directory / 'assets'
+        assets.mkdir()
+        for name in ('php.wasm', 'site.zip'):
+            (assets / name).write_bytes(b'x')
+        err = io.StringIO()
+        with (patch.object(sys, 'argv', ['deploy-example.py', 'up', str(self.directory), '--bunny-key-file', str(key), '--sqlite', '--resume', '--assets', str(assets)]),
+              patch.object(example.shutil, 'which', return_value='/usr/bin/stub'),
+              patch.object(example, 'install_intent', return_value='x'),
+              patch.object(example.Deployment, 'up', side_effect=KeyError('Id')),
+              patch('sys.stderr', err)):
+            code = example.main()
+        self.assertEqual(code, 3, err.getvalue())
+        self.assertIn('up stopped', err.getvalue())
+
     def test_a_failed_check_with_a_ledger_is_not_a_partial_install(self):
         self.run.save(script_id=3)
         self.assertEqual(example.failure_code(RuntimeError('check'), 'check', self.directory), 1)

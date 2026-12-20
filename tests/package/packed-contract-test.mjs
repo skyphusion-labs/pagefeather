@@ -27,7 +27,7 @@ try {
   const cases = [
     { args: ['--version'], code: 0, stream: 'stdout', expected: version },
     { args: ['--help'], code: 0, stream: 'stdout', expected: 'pagefeather' },
-    { args: ['unknown'], code: 1, stream: 'stderr', expected: 'unknown' },
+    { args: ['unknown'], code: 2, stream: 'stderr', expected: 'unknown' },
   ];
   for (const test of cases) {
     const result = run(test.args);

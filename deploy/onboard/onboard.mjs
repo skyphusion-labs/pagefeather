@@ -512,8 +512,9 @@ export async function onboard(provider, io) {
     // pagefeather#3123: the first advice is the one for every door (worker add --planetscale has no --tls-upgrade flag).
     throw Object.assign(new Error('planetscale with HYPERDRIVE_ID set: refused, nothing was made. To make a new database (it bills from creation), unset HYPERDRIVE_ID. To upgrade the TLS of that existing config instead, run onboard planetscale with --tls-upgrade.'), { exitCode: 2 });
   }
-  if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
-  if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
+  // A missing or malformed name is a refusal before any request: exit 2 (pagefeather#3307).
+  if (!name) throw Object.assign(new Error('set --name <config-name> (or ONBOARD_NAME)'), { exitCode: 2 });
+  if (!CONFIG_NAME_RE.test(name)) throw Object.assign(new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`), { exitCode: 2 });
   const sqlMode = providerSqlMode(provider);
   // #2367: the Azure placement, before anything else: no request, no secret, no database is made without it.
   if (provider === 'azure' && !io.env.HYPERDRIVE_ID) azureHost(io.env); // a missing host is reported first (exit 1), as before

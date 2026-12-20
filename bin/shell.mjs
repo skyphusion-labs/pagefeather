@@ -219,7 +219,7 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     let rest = restArgs;
     const words = [cmd]; // the command name an envelope reports
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
-    if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
+    if (cmd === undefined || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return 0; } // bare `pagefeather` is help, done like --help (pagefeather#3307)
     let sub = Object.hasOwn(subcommands, cmd) ? subcommands[cmd] : undefined; // an own name only: __proto__ and constructor are not commands (#3250 N-d)
     if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
       throw Object.assign(new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`), { [REFUSAL]: true, [JSON_REASON]: `"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".` });
@@ -229,7 +229,9 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {
       const [g, ...inner] = rest;
-      if (!g || g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return g ? 0 : 1; }
+      // A group with no verb is a refusal like every other group: the usage on stderr, exit 2 (pagefeather#3307).
+      if (!g) throw Object.assign(new Error(groupHelpText(cmd, sub)), { [REFUSAL]: true });
+      if (g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return 0; }
       const next = Object.hasOwn(sub.subcommands, g) ? sub.subcommands[g] : undefined;
       if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}.${nearMiss(g, Object.keys(sub.subcommands))} Run pagefeather ${cmd} --help.`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_SUBCOMMAND_MSG });
       sub = next; rest = inner; words.push(g);
@@ -259,9 +261,9 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
     // With --json a shell-level refusal is still ONE envelope: fixed text, no argv field copied (a value on argv may be a secret).
-    // A shell-level refusal (unknown command, secret on argv) is code 2 under --json; any other error keeps its own code.
+    // A shell-level refusal (unknown command, a group with no verb) is code 2, with or without --json; any other error keeps its own code.
     const refused = Boolean(e && e[REFUSAL] === true);
-    const code = refused && argv.includes('--json') ? 2 : exitCodeOf(e && e.exitCode) || 1;
+    const code = refused ? 2 : exitCodeOf(e && e.exitCode) || 1;
     if (argv.includes('--json') && !printedObject) {
       const kind = code === 2 ? 'refused' : code === 3 ? 'partial' : 'provider';
       out(JSON.stringify({ schema: 1, ok: false, code, command: null, site: null, result: null, error: { kind, message: (e && e[JSON_REASON]) || (code === 2 ? JSON_REFUSED_MSG : JSON_FAILED_MSG) } }));

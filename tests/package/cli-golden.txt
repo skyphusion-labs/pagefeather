@@ -4,7 +4,7 @@
 # A regenerated diff is a change of what users type and read. Review every line of it before you commit it.
 # <VERSION>, <HOME> and <REPO> stand for the package version, the empty test HOME and the checkout.
 === []
-code: 1
+code: 0
 --- out
 pagefeather <VERSION>
 
@@ -166,55 +166,25 @@ code: 0
 
 
 === ["frobnicate"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: unknown command "frobnicate". Run pagefeather --help.
 
 === ["-x"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: unknown option -x. Run pagefeather --help.
 
 === ["","x"]
-code: 1
+code: 2
 --- out
-pagefeather <VERSION>
 
-usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
-
-One WordPress site with built-in SQLite: npx pagefeather site add my-blog
-Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
-Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
-
-commands:
-  site        add, list, check, update, back up, restore and remove a site on any edge
-  db          create or attach the MySQL database of a site
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
-  preflight   check the Cloudflare account and target of a command before it writes
-  edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-
-Preview and Research edges (not the supported path):
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  wasmer      operate a private experimental Wasmer Edge site
-
-Old spellings (they still work; use the command each one names):
-  worker      old spelling of "site" (one Worker per site; pagefeather worker --help)
-  onboard     old spelling of "db create" and "db attach" (pagefeather onboard --help)
-  wfp         old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)
-
-  --version  print the version
-  --json     belongs to each command: <command> ... --json prints one JSON envelope
-
-Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.
 --- err
-
+error: unknown command "". Run pagefeather --help.
 
 === ["worker","add","my-blog","--token","<KEY-SHAPED>"]
 code: 2
@@ -642,16 +612,16 @@ note: "pagefeather auth login --profile bad name" is now "pagefeather auth cloud
 error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
 
 === ["wfp"]
-code: 1
+code: 2
 --- out
-usage: pagefeather wfp <command> [args]   (pagefeather wfp <command> --help shows that command)
+
+--- err
+error: usage: pagefeather wfp <command> [args]   (pagefeather wfp <command> --help shows that command)
 
 commands:
   site      add, remove, update, hostname and list sites (a SaaS-zone site)
   setup     make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)
   teardown  remove what setup made (a dry run unless --yes)
---- err
-
 
 === ["wfp","--help"]
 code: 0
@@ -666,7 +636,7 @@ commands:
 
 
 === ["wfp","bogus"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -734,7 +704,7 @@ code: 2
 
 --- err
 note: "pagefeather wfp site list" is now "pagefeather site list --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
-error: site list: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
+error: site list: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed. To make a SaaS zone, run: pagefeather edge setup --edge cloudflare-wfp --zone-name <zone>.
 
 === ["wfp","site","remove"]
 code: 2
@@ -923,28 +893,28 @@ code: 2
 error: site add needs a <site> name first. Run pagefeather site add --help.
 
 === ["setup"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["setup","--help"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["teardown"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
 
 === ["teardown","--help"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1015,7 +985,7 @@ The Cloudflare token and the PlanetScale service token are read from the environ
 vultr is not available through the package: it needs a clone of the repository.
 
 === ["onboard","aws"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1023,7 +993,7 @@ note: "pagefeather onboard aws" is now "pagefeather db attach aws"; the old spel
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","gcp"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1031,7 +1001,7 @@ note: "pagefeather onboard gcp" is now "pagefeather db attach gcp"; the old spel
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","azure"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1039,7 +1009,7 @@ note: "pagefeather onboard azure" is now "pagefeather db create azure"; the old 
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","external"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1047,7 +1017,7 @@ note: "pagefeather onboard external" is now "pagefeather db attach external"; th
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","planetscale"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1079,7 +1049,7 @@ note: "pagefeather onboard azure --name" is now "pagefeather db create azure --n
 error: --name needs a value: <config-name>; nothing was run
 
 === ["onboard","external","--name","bad name"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1362,7 +1332,7 @@ code: 2
 error: Bunny remove requires exactly one of --keep-data or --delete-data.
 
 === ["bunny-jobs"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -1376,35 +1346,35 @@ usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east
 
 
 === ["bunny-jobs","bogus"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
 
 === ["bunny-jobs","start"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
 
 === ["bunny-jobs","check"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
 
 === ["bunny-jobs","stop"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
 
 === ["bunny-jobs","start","--ledger"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -2641,14 +2611,14 @@ code: 2
 error: "chek" is not a site command. Did you mean "check"? Run pagefeather site --help.
 
 === ["sit"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: unknown command "sit". Did you mean "site"? Run pagefeather --help.
 
 === ["--bogus"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -2690,7 +2660,7 @@ code: 2
 error: db attach external has no read-only check. Nothing was run.
 
 === ["db","create","planetscale"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -2790,14 +2760,14 @@ code: 2
 error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
 
 === ["setup","--zone-name","z"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["teardown","--zone-name","z"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -2893,12 +2863,12 @@ Add installs WordPress by default. Use a fresh private run path and keep it for 
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny-jobs","start","--ledger","my-blog/run.json"]
-code: 1
+code: 2
 --- out
 
 --- err
 note: "pagefeather bunny-jobs start --ledger my-blog/run.json" is now "pagefeather site jobs start my-blog --edge bunny --state my-blog"; the old spelling is removed in 0.8.0
-error: ENOENT: no such file or directory, open '<HOME>/my-blog/run.json'
+error: the ledger <HOME>/my-blog/run.json cannot be read as JSON (ENOENT). Nothing was changed.
 
 === ["wasmer","remove","my-blog","--confirm","o/a","--discard-database"]
 code: 2

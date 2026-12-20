@@ -67,9 +67,9 @@ const go = async (argv, env = {}, subcommands) => {
   ok('--version prints the version in package.json, which equals VERSION', v.code === 0 && v.out === readFileSync(join(pkgRoot, 'VERSION'), 'utf8').trim(), v.out);
   const h = await go(['--help']);
   ok('--help lists site and onboard and exits 0', h.code === 0 && /\bsite\b/.test(h.out) && /\bonboard\b/.test(h.out));
-  ok('no arguments prints the help and exits 1', (await go([])).code === 1);
+  ok('no arguments prints the help and is done, exit 0 like --help (pagefeather#3307)', (await go([])).code === 0);
   const u = await go(['frobnicate']);
-  ok('an unknown command exits 1, is at most 3 lines and does not print the command table (pagefeather#3305)', u.code === 1 && /unknown command/.test(u.err) && u.err.split('\n').length <= 3 && !/onboard/.test(u.err), u.err);
+  ok('an unknown command is refused, exit 2, in at most 3 lines and does not print the command table (pagefeather#3305, #3307)', u.code === 2 && /unknown command/.test(u.err) && u.err.split('\n').length <= 3 && !/onboard/.test(u.err), u.err);
   const sh = await go(['wfp', 'site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
@@ -659,7 +659,7 @@ const go = async (argv, env = {}, subcommands) => {
     for (const name of ['setup', 'teardown']) {
       const old = run(name, '--help');
       const current = run('wfp', name, '--help');
-      ok(`0.6.0 refuses bare ${name} and shows the replacement command`, old.status === 1 &&
+      ok(`0.6.0 refuses bare ${name} (exit 2) and shows the replacement command`, old.status === 2 &&
         old.stdout === '' && old.stderr.includes(`pagefeather edge ${name} --edge cloudflare-wfp`) && current.status === 0);
     }
   } finally {
@@ -704,9 +704,9 @@ if (/^0\.[0-5]\./.test(shell.version())) {
   const gh = await go(['wfp', '--help']);
   ok('wfp --help lists site, setup and teardown and exits 0', gh.code === 0 && /^\s+site\s/m.test(gh.out) && /^\s+setup\s/m.test(gh.out) && /^\s+teardown\s/m.test(gh.out) && /usage: pagefeather wfp/.test(gh.out), gh.out);
   const g0 = await go(['wfp']);
-  ok('wfp with no command prints the group help and exits 1', g0.code === 1 && /usage: pagefeather wfp/.test(g0.out));
+  ok('wfp with no command puts the group help on stderr and exits 2 (pagefeather#3307)', g0.code === 2 && /usage: pagefeather wfp/.test(g0.err) && g0.out === '');
   const gb = await go(['wfp', 'frobnicate']);
-  ok('wfp with an unknown command exits 1 and points at wfp --help in at most 3 lines', gb.code === 1 && /unknown wfp command/.test(gb.err) && /pagefeather wfp --help/.test(gb.err) && gb.err.split('\n').length <= 3, gb.err);
+  ok('wfp with an unknown command exits 2 and points at wfp --help in at most 3 lines (pagefeather#3305, #3307)', gb.code === 2 && /unknown wfp command/.test(gb.err) && /pagefeather wfp --help/.test(gb.err) && gb.err.split('\n').length <= 3, gb.err);
 }
 
 // ernst #2020: the sinks the bin hands a subcommand scrub every line themselves (the edge commands scrub a second time, so only a

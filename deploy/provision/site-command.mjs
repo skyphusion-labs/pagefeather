@@ -170,6 +170,8 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     edge ??= DEFAULT_EDGE;
     const dir = recDir(edge);
     if (verb === 'list' && !CLOUDFLARE_EDGES.includes(edge)) {
+      // A list reads the records and takes no other word or flag: one that is left over is a typo, refused like any other (pagefeather#3307).
+      if (p.rest.length) fail('usage', `site list --edge ${edge} takes no ${p.rest[0].startsWith('-') ? 'flag' : 'argument'} ${JSON.stringify(p.rest[0].slice(0, 40))}. Nothing was run.`);
       for (const r of listRecords(dir).filter((x) => x.edge === edge)) cio.out(`${r.site}\t${r.db?.engine ?? '?'}`);
       return 0;
     }
