@@ -725,13 +725,17 @@ R=$T/c-cut3; c "$R" canary 1 124 3 100
 ok "#3376: a summarize STOP (exit 3) is a defect also on a cut canary arm: the next arm does not run" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/c-total; c "$R" canary 1 0 0 100
 ok "#3376: a short total on an arm the cap did not cut is a defect: the next arm does not run" "$([ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+# #3391 (ernst F1): the cut text inside other output, not on its own log() line, is no cut. The body writes it into the raw log before the gate; the arm's run exited 0, so no real cut line exists
+R=$T/c-noise; mkroot "$R" "$here"; mysql_creds "$R"; cbody "$R" canary 1 0 0 100
+noise='echo "npm notice: arm wc_run_exit:124 end" >> "$RAW"'; awk -v l="$noise" '/^canary_gate$/{print l}1' "$R/body.sh" > "$R/body.sh.n" && mv "$R/body.sh.n" "$R/body.sh"
+vrun "$R" "" SITE_KIND=a
+ok "#3391: the cut text inside step output is no cut: a short total stays a defect, the next arm does not run" "$(grep -qF 'npm notice: arm wc_run_exit:124 end' "$R/body.sh" && [ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cgate.sh" '  canary_mode || return 0
   d=$(canary_defect) || return 0' '  return 0
   d=$(canary_defect) || return 0'
 R=$T/m-cgate; CSCRIPT=$T/m/cgate.sh c "$R" canary 0 0 0 229
 ok "MUTANT canary_gate is a no-op: the canary runs the next arm after a failed seed (the test can go red)" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ccut.sh" '    [ -n "$a" ] && grep -qF "arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue
-' ''
+mutate "$here/box-job.sh" "$T/m/ccut.sh" '    [ -n "$a" ] && grep -qxE "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue' '    :'
 R=$T/m-ccut; CSCRIPT=$T/m/ccut.sh c "$R" canary 1 124 1 100
 ok "MUTANT no cut exception: a capped canary arm stops the job (the test can go red)" "$([ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
 for x in 'canary_install wp $rc wp' 'canary_install wc $rc "wc wc-api"'; do
