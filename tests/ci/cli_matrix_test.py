@@ -1733,7 +1733,7 @@ ok("env_pass copies a named parent variable", r2["e-3"]["exit"] == 3 and r2["e-3
 
 wasmer_prepare_tests = runpy.run_path(os.path.join(HERE, "wasmer_prepare_test.py"))["run_tests"]
 ok("Wasmer prepare-only controls", wasmer_prepare_tests())
-from wasmer_run_identity_test import run_tests as wasmer_identity_tests
+wasmer_identity_tests = runpy.run_path(os.path.join(HERE, "wasmer_run_identity_test.py"))["run_tests"]
 ok("Wasmer run identity controls", wasmer_identity_tests())
 
 print("%s" % ("FAILED %d" % fails if fails else "all ok"))
