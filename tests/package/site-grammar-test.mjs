@@ -196,6 +196,28 @@ try {
   s = await site(['remove', 'shop', '--state', state, '--keep-data']);
   ok('a second done remove deletes its record too', !existsSync(join(state, 'sites', 'shop.json')));
 
+  // Both hostname spellings must identify the same record and lock (#3489).
+  {
+    const dir = join(tmp, 'hostname-state');
+    S.writeRecord(dir, { schema: 1, site: 'demo', edge: 'cloudflare-wfp', db: { engine: 'sqlite' }, credentials: {} });
+    for (const action of ['add', 'status']) {
+      const flags = action === 'add' ? ['--domain', 'shop.example.com', '--mode', 'delegated'] : ['--read-only'];
+      for (const words of [['demo', action], [action, 'demo']]) {
+        const argv = ['hostname', ...words, ...flags, '--state', dir, '--json'];
+        const label = argv.slice(0, 3).join(' ');
+        const free = await site(argv);
+        ok(label + ' infers the target record and reports its site', free.r === 0 && free.ran === 1 &&
+          free.last.command === 'cloudflare-wfp' && same(free.last.argv, ['site', 'hostname', action, 'demo', ...flags]) &&
+          JSON.parse(free.io.outL[0]).site === 'demo');
+        await S.withLock(dir, 'demo', async () => {
+          const held = await site([...argv, '--edge', 'cloudflare-wfp']);
+          const result = JSON.parse(held.io.outL[0]);
+          ok(label + ' respects the target lock', held.r === 2 && held.ran === 0 && result.site === 'demo' && result.error?.kind === 'locked');
+        });
+      }
+    }
+  }
+
   // the lock
   await S.withLock(state, 'held', async () => {
     s = await site(['update', 'held', '--state', state]);

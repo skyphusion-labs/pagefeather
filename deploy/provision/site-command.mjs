@@ -12,7 +12,7 @@ import {
   DEFAULT_STATE, SiteError, checkSiteName, fail, kindOfExit, listRecords, readRecord, removeRecord, stateDirOf, withLock, writeRecord,
 } from './site-state.mjs';
 import {
-  DEFAULT_DB, DEFAULT_EDGE, RUN_DIR_EDGES, WRITE_VERBS, parseDb, parseEdge, parseSite, toLegacy, toLegacyEdge,
+  DEFAULT_DB, DEFAULT_EDGE, RUN_DIR_EDGES, WRITE_VERBS, hostnameOrder, parseDb, parseEdge, parseSite, toLegacy, toLegacyEdge,
 } from './grammar.mjs';
 
 const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1);
@@ -156,15 +156,19 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     const p = parseSite(argv);
     const { shell, verb, sub, site } = p;
     ctx.command = `site ${verb}${sub ? ` ${sub}` : ''}`;
-    ctx.site = site ?? null;
-    if (site) checkSiteName(site);
+    // Keep the original words for toLegacy. Both hostname orders use the
+    // adapter's target for validation, record selection, locking and JSON.
+    const target = verb === 'hostname' ? hostnameOrder(site, p.rest)[1] : site;
+    if (verb === 'hostname' && !target) fail('usage', 'site hostname needs a site name. Nothing was run.');
+    ctx.site = target ?? null;
+    if (target) checkSiteName(target);
     const recDir = (e) => (RUN_DIR_EDGES.includes(e) ? stateDirOf(undefined) : stateDirOf(shell.state));
     let edge = shell.edge;
     let rec = null;
-    if (site) {
-      rec = edge ? readRecord(recDir(edge), site) : recordWithoutEdge(site, shell.state);
-      if (rec && edge && rec.edge !== edge) fail('refused', `${site} is a ${rec.edge} site (its record says so), not ${edge}. Nothing was run.`);
-      if (rec?.runDir && shell.state !== undefined && resolve(shell.state) !== rec.runDir) fail('refused', `${site} has its run directory recorded as ${rec.runDir}; --state names ${resolve(shell.state)}. Nothing was run.`);
+    if (target) {
+      rec = edge ? readRecord(recDir(edge), target) : recordWithoutEdge(target, shell.state);
+      if (rec && edge && rec.edge !== edge) fail('refused', `${target} is a ${rec.edge} site (its record says so), not ${edge}. Nothing was run.`);
+      if (rec?.runDir && shell.state !== undefined && resolve(shell.state) !== rec.runDir) fail('refused', `${target} has its run directory recorded as ${rec.runDir}; --state names ${resolve(shell.state)}. Nothing was run.`);
       edge ??= rec?.edge;
     }
     edge ??= DEFAULT_EDGE;
@@ -213,7 +217,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       } else if (verb === 'remove' && code === 0) removeRecord(dir, site);
       return code;
     };
-    return WRITE_VERBS.includes(verb) && site && !shell.preflight ? withLock(dir, site, exec) : exec();
+    return WRITE_VERBS.includes(verb) && target && !shell.preflight ? withLock(dir, target, exec) : exec();
   });
 }
 
