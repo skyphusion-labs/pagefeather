@@ -48,6 +48,11 @@ jobs:
           set -uo pipefail
           # Failing tests make Playwright exit non-zero. That is the result, not a fault: the next step
           # judges the report (runner.py summarize refuses a missing report or one with top-level errors).
+          # wp-env's containers run PHP as PHP_FPM_UID/GID (default 1000) and write wp-config.php into the bind-mounted
+          # checkout. The hosted runner is uid 1001, so wp-cli failed with "Could not create new wp-config.php file" (run 50628550213).
+          PHP_FPM_UID=$(id -u)
+          PHP_FPM_GID=$(id -g)
+          export PHP_FPM_UID PHP_FPM_GID
           rc=0
           # TEMP-DIAG: container logs survive the baseline's stop trap
           ( while :; do for c in $(docker ps -aq); do docker logs --tail 40 "$c" > "$RUNNER_TEMP/diag-$c.log" 2>&1; done; docker ps -a > "$RUNNER_TEMP/diag-ps.log" 2>&1; sleep 5; done ) &
