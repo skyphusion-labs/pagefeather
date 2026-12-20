@@ -3,6 +3,7 @@
 
     B=<site origin> ADMIN_PASSWORD=<admin> python3 -I tests/conformance/upgrade-check.py seed  <before.json>
     B=<site origin> ADMIN_PASSWORD=<admin> EXPECT_DB_VERSION=64486 EXPECT_DB_MODE=moved|same python3 -I tests/conformance/upgrade-check.py check <before.json> <after.json>
+    B=<site origin> ADMIN_PASSWORD=<admin> EXPECT_DB_VERSION=64486 python3 -I tests/conformance/upgrade-check.py update
 
 `seed` runs on the site the OLD release built. It logs in through the form, adds content over REST (posts, pages, users, media, and a
 WooCommerce product; a site where WooCommerce does not answer FAILS), then READS BACK what it wrote: the counts of posts, pages, users and media (and products),
@@ -70,16 +71,51 @@ def req(o, path, data=None, headers=None, method=None, timeout=180):
         time.sleep(float(os.environ.get("UPGRADE_RETRY_S", "5")))
 
 
+OTHER = "(other host)"
+
+
+def _origin(url):
+    """(scheme, hostname, port) of an http(s) URL, or None when it has userinfo, no host, or cannot be parsed. The port is the default of the scheme when absent."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or u.password is not None or "@" in u.netloc:
+            return None
+        return u.scheme, u.hostname.lower(), u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _tokenish(word):
+    """A word that may be a value: over 24 characters, or 12 or more with both a letter and a digit (a reset key, a nonce, a token). The rule of serial-flow.py (#3432)."""
+    return len(word) > 24 or (len(word) >= 12 and re.search(r"[A-Za-z]", word) is not None and re.search(r"[0-9]", word) is not None)
+
+
+def where(path):
+    """A path for a log line: the rule of serial-flow.py redirect_where (pagefeather#3432). The path only (no query, no fragment, no userinfo), numeric ids as {id}, a segment that may be a value as {x}, plain characters or '/?', cut at 80."""
+    if path == OTHER:
+        return OTHER
+    try:
+        p = urllib.parse.urlsplit(path).path or "/"
+    except ValueError:
+        return "/?"
+    p = re.sub(r"/[0-9]+(?=/|$)", "/{id}", p)
+    if not re.fullmatch(r"/[A-Za-z0-9._/{}-]*", p):
+        return "/?"
+    return "/".join("{x}" if _tokenish(seg) else seg for seg in p.split("/"))[:80]
+
+
 def follow(o, path, limit=6):
-    """GET with redirects followed by hand (the opener never follows): (final status, final path, body)."""
+    """GET with redirects followed by hand (the opener never follows): (final status, final path, body). A Location is the site's choice: it is requested only when its scheme, host and port equal B's exactly and it has no userinfo; any other is not requested and the path reads OTHER."""
+    mine = _origin(B)
     for _ in range(limit):
         c, b, h = req(o, path)
         loc = h.get("Location") if h else None
         if c in (301, 302, 303, 307, 308) and loc:
-            path = urllib.parse.urljoin(B + "/", loc)
-            if not path.startswith(B):
-                return c, path, b
-            path = path[len(B):] or "/"
+            full = urllib.parse.urljoin(B + "/", loc)
+            if mine is None or _origin(full) != mine:
+                return c, OTHER, b
+            u = urllib.parse.urlsplit(full)
+            path = (u.path or "/") + ("?" + u.query if u.query else "")
             continue
         return c, path, b
     return 0, path, b"too many redirects"
@@ -206,7 +242,7 @@ def seed(out):
 def run_upgrade(o):
     """An administrator's first wp-admin load after the deploy: follow the redirect to upgrade.php and run step 1."""
     c, path, b = follow(o, "/wp-admin/")
-    note = "wp-admin/ settled at %s (HTTP %s)" % (path.split("?")[0], c)
+    note = "wp-admin/ settled at %s (HTTP %s)" % (where(path), c)
     if "upgrade.php" in path:
         c2, p2, b2 = follow(o, "/wp-admin/upgrade.php?step=1&backto=%2Fwp-admin%2F")
         note += "; upgrade.php step 1 answered HTTP %s" % c2
@@ -253,6 +289,31 @@ def check_after(before_path, out):
     finish(out, st)
 
 
+def update_store():
+    """`update`: the operator step after a store dumped on an older WordPress is loaded (docs/guide/adopt-existing-site.md, "Update the database if
+    WordPress asks"): log in, load wp-admin, run upgrade.php step 1 when WordPress offers it, then PIN the result: wp-admin/ answers 200 and the
+    stored db_version equals EXPECT_DB_VERSION (the wp_db_version of the WordPress this build ships). Exit 0 only when both hold."""
+    pw = os.environ.get("ADMIN_PASSWORD", "")
+    if not B or not pw:
+        sys.exit("upgrade-check: B and ADMIN_PASSWORD are required")
+    if not re.fullmatch(r"[1-9][0-9]{4,6}", os.environ.get("EXPECT_DB_VERSION", "")):
+        sys.exit("upgrade-check: EXPECT_DB_VERSION (a whole number) is required")
+    expect = int(os.environ["EXPECT_DB_VERSION"])
+    o, why = login(pw)
+    if not o:
+        check("login", False, why)
+        sys.exit(1)
+    ok, note = run_upgrade(o)
+    check("wp-admin-load", ok, note)
+    c, path, _ = follow(o, "/wp-admin/")
+    check("wp-admin-settled", c == 200 and "upgrade.php" not in path, "HTTP %s at %s" % (c, where(path)))
+    v = db_version(o)
+    check("db-version", v == expect, "stored %s, expected %d" % (v if v is not None else "unreadable", expect))
+    ok_all = all(x["ok"] for x in checks.values())
+    say("db-update: %s" % ("PASS" if ok_all else "FAIL"))
+    sys.exit(0 if ok_all else 1)
+
+
 def finish(out, state):
     ok = bool(checks) and all(c["ok"] for c in checks.values())
     doc = dict(state, ok=ok, checks=checks, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
@@ -267,5 +328,7 @@ if __name__ == "__main__":
         seed(a[1])
     elif len(a) == 3 and a[0] == "check":
         check_after(a[1], a[2])
+    elif len(a) == 1 and a[0] == "update":
+        update_store()
     else:
-        sys.exit("usage: upgrade-check.py seed <before.json> | check <before.json> <after.json>")
+        sys.exit("usage: upgrade-check.py seed <before.json> | check <before.json> <after.json> | update")

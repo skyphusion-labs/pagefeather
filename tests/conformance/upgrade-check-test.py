@@ -15,6 +15,8 @@ CHECK = os.path.join(HERE, "upgrade-check.py")
 class Site:
     def __init__(self):
         self.no_woo = False
+        self.loc = None   # when set, /wp-admin/ answers 302 to this Location (a hostile or odd redirect target)
+        self.hits = []    # every path the stub was asked for
         self.db, self.code, self.lose, self.product_status, self.hide_db, self.counts = 61833, 64486, 0, 200, False, {"posts": 1, "pages": 1, "users": 1, "media": 0, "products": 0}
 
 
@@ -35,6 +37,9 @@ def handler(site):
             u = urlsplit(self.path)
             q = parse_qs(u.query)
             route = (q.get("rest_route") or [""])[0]
+            site.hits.append(self.path)
+            if u.path.startswith("/ok/"):
+                return self.send(200, b"settled")
             if u.path == "/":
                 if route:
                     key = {"/wp/v2/posts": "posts", "/wp/v2/pages": "pages", "/wp/v2/users": "users", "/wp/v2/media": "media", "/wc/v3/products": "products"}.get(route)
@@ -47,6 +52,8 @@ def handler(site):
             if u.path == "/wp-admin/admin-ajax.php":
                 return self.send(200, b"0123456789")
             if u.path == "/wp-admin/":
+                if site.loc:
+                    return self.send(302, b"", {"Location": site.loc.replace("{B}", "http://127.0.0.1:%d" % self.server.server_port).replace("{PORT}", str(self.server.server_port))})
                 if site.db != site.code:
                     return self.send(302, b"", {"Location": "/wp-admin/upgrade.php?_wp_http_referer=%2Fwp-admin%2F"})
                 return self.send(200, b"dashboard")
@@ -128,7 +135,108 @@ def case_no_woo():
     print("ok   WooCommerce missing is red in the seed and in the check, never a skip")
 
 
+def update_run(site, check=None, env=None):
+    global CHECK
+    old = CHECK
+    CHECK = check or old
+    try:
+        return run(site, "update", env=env)
+    finally:
+        CHECK = old
+
+
+def case_update():
+    r = update_run(Site())
+    assert r.returncode == 0 and "db-update: PASS" in r.stdout and "pw-for-the-stub" not in r.stdout + r.stderr, "update: a store at the old db_version must pass after step 1: %s" % r.stdout[-500:]
+    print("ok   update: a store dumped on the previous WordPress is updated, wp-admin answers 200 and db_version is the code's")
+    s = Site(); s.db = s.code
+    r = update_run(s)
+    assert r.returncode == 0 and "no upgrade page was offered" in r.stdout, "update: a current store passes with no upgrade step: %s" % r.stdout[-400:]
+    print("ok   update: a store already at the code's db_version passes, no upgrade page offered")
+    s = Site(); s.code = 61833; s.db = 61833
+    r = update_run(s)
+    assert r.returncode == 1 and "FAIL db-version" in r.stdout, "update: a db_version that is not the expected number must fail: %s" % r.stdout[-400:]
+    print("ok   update: a store whose db_version is not the build's fails (db-version pinned)")
+    s = Site(); s.hide_db = True
+    r = update_run(s)
+    assert r.returncode == 1 and "FAIL db-version" in r.stdout and "unreadable" in r.stdout, "update: an options page that hides db_version is could-not-measure: %s" % r.stdout[-400:]
+    print("ok   update: an options page that hides db_version is a failure, never a pass")
+    r = update_run(Site(), env={"EXPECT_DB_VERSION": ""})
+    assert r.returncode != 0 and "EXPECT_DB_VERSION" in r.stdout + r.stderr and "PASS" not in r.stdout, "update: no expected number must refuse: %s" % r.stdout[-300:]
+    print("ok   update: refuses to run with no expected db_version")
+    src = open(CHECK).read()
+    old = 'check("db-version", v == expect, "stored'
+    assert src.count(old) == 1
+    with tempfile.TemporaryDirectory() as d:
+        m = os.path.join(d, "mut.py")
+        open(m, "w").write(src.replace(old, 'check("db-version", True, "stored'))
+        s = Site(); s.code = 61833; s.db = 61833
+        r = update_run(s, check=m)
+        assert r.returncode == 0, "MUTANT the db_version pin removed must pass the wrong store (the test can go red): %s" % r.stdout[-300:]
+        m2 = os.path.join(d, "mut2.py")
+        open(m2, "w").write(src.replace("    ok, note = run_upgrade(o)\n    check(\"wp-admin-load\", ok, note)\n    c, path, _ = follow", "    ok, note = True, \"skipped\"\n    check(\"wp-admin-load\", ok, note)\n    c, path, _ = follow"))
+        r = update_run(Site(), check=m2)
+        assert r.returncode == 1, "MUTANT the update step skipped must leave the store at the old db_version and fail: %s" % r.stdout[-300:]
+    print("ok   update mutants: the db_version pin and the update step each turn the test red")
+
+
+def case_hostile():
+    """pagefeather#3447 (ernst): the Location is the site's choice. It is requested only on B's exact origin without userinfo, and a printed path never carries a value or text. {B} and {PORT} stand for the stub's own origin and port."""
+    src = open(CHECK).read()
+
+    def go(loc, check=None):
+        s = Site()
+        s.loc = loc
+        r = update_run(s, check=check)
+        return r, s, r.stdout + r.stderr
+
+    evil = Site()
+    esrv = HTTPServer(("127.0.0.1", 0), handler(evil))
+    threading.Thread(target=esrv.serve_forever, daemon=True).start()
+    try:
+        r, s, out = go("http://127.0.0.1:%d/ok/x" % esrv.server_port)
+        assert r.returncode == 1 and "FAIL wp-admin-settled: HTTP 302 at (other host)" in out and not evil.hits, "other host: not requested, not settled: %s" % out[-500:]
+        print("ok   update: a Location on another host is not requested and is not settled")
+    finally:
+        esrv.shutdown()
+    r, s, out = go("{B}.evil.invalid/ok/x")
+    assert r.returncode == 1 and "FAIL wp-admin-settled: HTTP 302 at (other host)" in out and "evil.invalid" not in out and not any(h.startswith("/ok/") for h in s.hits), "look-alike host: %s" % out[-500:]
+    print("ok   update: a look-alike host (B plus a suffix) is not requested and its name is not printed")
+    r, s, out = go("{B}@evil.invalid/ok/x")
+    assert r.returncode == 1 and "at (other host)" in out and "evil.invalid" not in out, "userinfo to another host: %s" % out[-500:]
+    r, s, out = go("http://user:pw@127.0.0.1:{PORT}/ok/x")
+    assert r.returncode == 1 and "at (other host)" in out and not any(h.startswith("/ok/") for h in s.hits) and "user:pw" not in out, "userinfo on the own host: %s" % out[-500:]
+    print("ok   update: a Location with userinfo is refused, on the own host too, and is not requested")
+    r, s, out = go("/ok/AbCdEf123456789aBcDeF012")
+    assert "AbCdEf123456789aBcDeF012" not in out and "FAIL wp-admin-settled" not in out and "at /ok/{x}" in out, "value segment: %s" % out[-500:]
+    print("ok   update: a value-like segment in the settled path prints as {x}")
+    r, s, out = go("/ok/a%20finalize%20start%20(job%20rc%200)")
+    assert "finalize start" not in out and "%20" not in out and "at /?" in out, "text in the path: %s" % out[-500:]
+    print("ok   update: text in the settled path never reaches the output (the path reads /?)")
+    r, s, out = go("/ok/x?k=secretval#frag")
+    assert "secretval" not in out and "frag" not in out and "at /ok/x" in out, "query: %s" % out[-400:]
+    print("ok   update: the query and the fragment are not printed")
+    with tempfile.TemporaryDirectory() as d:
+        def mut(name, old, new, loc, expect_red):
+            text = src
+            for o, n in zip(old if isinstance(old, tuple) else (old,), new if isinstance(new, tuple) else (new,)):
+                assert text.count(o) == 1, name
+                text = text.replace(o, n)
+            m = os.path.join(d, name + ".py")
+            open(m, "w").write(text)
+            r, s, out = go(loc, check=m)
+            assert expect_red(s, out), "MUTANT %s stayed green (the test cannot go red): %s" % (name, out[-400:])
+        mut("host", "if mine is None or _origin(full) != mine:", "if not full.startswith(B):", "{B}.evil.invalid/ok/x", lambda s, out: "at (other host)" not in out)
+        mut("userinfo", " or u.username is not None or u.password is not None or \"@\" in u.netloc", "", "http://user:pw@127.0.0.1:{PORT}/ok/x", lambda s, out: any(h.startswith("/ok/") for h in s.hits))
+        mut("where", "    p = re.sub(r\"/[0-9]+(?=/|$)\", \"/{id}\", p)\n    if not re.fullmatch", "    return p\n    if not re.fullmatch", "/ok/a%20finalize%20start%20(job%20rc%200)", lambda s, out: "%20" in out)
+        mut("token", "\"{x}\" if _tokenish(seg) else seg", "seg", "/ok/AbCdEf123456789aBcDeF012", lambda s, out: "AbCdEf123456789aBcDeF012" in out)
+        mut("query", ("    try:\n        p = urllib.parse.urlsplit(path).path or \"/\"", "[A-Za-z0-9._/{}-]*\", p)"), ("    try:\n        p = path or \"/\"", "[A-Za-z0-9._/{}?=_-]*\", p)"), "/ok/x?k=secretval", lambda s, out: "secretval" in out)
+    print("ok   update mutants: the origin check, the userinfo refusal, the path rule, the value mask and the query strip each turn the test red")
+
+
 def main():
+    case_update()
+    case_hostile()
     case("upgrade runs and every row is equal", lambda s: None)
     case("a db_version that did not move fails", lambda s: setattr(s, "code", 61833), "db-version-moved")
     case("a db_version that is not the expected one fails", lambda s: setattr(s, "code", 64000), "db-version")

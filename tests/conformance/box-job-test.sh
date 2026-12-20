@@ -908,6 +908,7 @@ wpbody() {  # wpbody <root>: the real wp_arm_run with the edges stubbed; records
   cat > "$1/body.sh" <<'EOT'
 ADDED=""
 serial_arm_run() { echo serial >> "$BOX_ROOT/calls"; }
+store_db_update() { :; }
 . "$BOX_ROOT/wparm.src"
 addsite() { return 0; }; preloaded_ready() { echo "ready $1" >> "$BOX_ROOT/calls"; return "${READY_RC:-0}"; }; load_sample() { echo loader >> "$BOX_ROOT/calls"; SAMPLE_STATUS="loaded into $1 (stub)"; return 0; }
 runarm() { echo "runarm $1 $2" >> "$BOX_ROOT/calls"; }
@@ -1249,6 +1250,7 @@ wp_kind_a() {  # the real wp_arm_run on kind a with no WP_STORE: the loader runs
   cat > "$r/body.sh" <<'EOT'
 ADDED=""
 serial_arm_run() { echo serial >> "$BOX_ROOT/calls"; }
+store_db_update() { :; }
 . "$BOX_ROOT/wparm.src"
 addsite() { return 0; }; preloaded_ready() { echo "ready $1" >> "$BOX_ROOT/calls"; return 0; }; load_sample() { echo loader >> "$BOX_ROOT/calls"; SAMPLE_STATUS="loaded into $1 (stub)"; return 0; }
 runarm() { echo "runarm $1 $2" >> "$BOX_ROOT/calls"; }
@@ -1406,6 +1408,7 @@ serbody() {  # serbody <root> <arms>: the real wp_arm_run, wp_site_arms and the 
   cat > "$1/body.sh" <<EOT
 ADDED=""; ARMS="$2"
 serial_arm_run() { echo serial >> "\$BOX_ROOT/calls"; }
+store_db_update() { :; }
 cache_arm_run() { echo cache >> "\$BOX_ROOT/calls"; }
 . "\$BOX_ROOT/wparm.src"
 addsite() { return 0; }; preloaded_ready() { echo "ready \$1" >> "\$BOX_ROOT/calls"; return 0; }; load_sample() { echo loader >> "\$BOX_ROOT/calls"; return 0; }
@@ -1502,6 +1505,7 @@ swrun() {  # swrun <root> <mode> <serial rc> <cache rc> [script]: the real wp_si
 ADDED=""; ARMS="serial cache wp"; SUB=s; SERIAL_ROUNDS=3; SITE_WP=bl1203a; SITE_KIND=approach-a; MODE=$2
 site_secrets() { APW=PWplanted99xyz; STOK=x; addval "\$APW"; }
 tmo() { shift; "\$@"; }
+store_db_update() { :; }
 python3() {
   case "\$*" in *serial-flow.py*) ;; *) command python3 "\$@"; return;; esac
   out=""; while [ \$# -gt 0 ]; do [ "\$1" = --out ] && out=\$2; shift; done
@@ -1547,6 +1551,65 @@ R=$T/m-sw-anchor; sw "$R" canary 1 0 "$T/m/swa.sh"
 ok "MUTANT the grep is not anchored: a line that only contains the text is taken as the reason (the test can go red)" "$(grep -qF 'arm serial reason: not serial-flow: FAILED: ignored line' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/sw-long; mkroot "$R" "$here"; mysql_creds "$R"; swrun "$R" canary 1 0; sed -i.bak "s/round 1 step dashboard: HTTP 500, expected 200/$(printf 'W%.0s' $(seq 1 300))/" "$R/body.sh" && run "$R" "$here/box-job.sh" SITE_KIND=approach-a
 ok "#3164: a 300-character token in the reason is replaced by (long), not split: the job log line passes the stream line rule (at most 240 characters, no run of 32 or more)" "$(grep -F 'arm serial reason:' "$R/out/job.log" | awk '{ if (length($0) > 240 || $0 ~ /[A-Za-z0-9_-]{32}/) bad=1 } END { exit bad ? 1 : 0 }' && grep -qF 'arm serial reason: (long)' "$R/out/job.log" && ! grep -qF WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW "$R/out/job.log" && echo 0 || echo 1)"
+
+# pagefeather#3447: the preloaded store keeps the db_version of the WordPress that dumped it; the DB update runs ONCE, first, before serial and cache
+dbu() {  # dbu <root> <arms> <mode> <update rc> [script]: the real wp_site_arms, the update step and the arms stubbed, calls in <root>/calls
+  local r=$1 script=${5:-$here/box-job.sh}
+  { fn "$script" wp_site_arms; } > "$r/dbu.src"
+  cat > "$r/body.sh" <<EOT
+. "\$BOX_ROOT/dbu.src"
+ADDED=""; ARMS="$2"; MODE=$3
+store_db_update() { echo dbu >> "\$BOX_ROOT/calls"; [ $4 = 0 ] || jobfail "store db update exit $4"; return $4; }
+serial_arm_run() { echo serial >> "\$BOX_ROOT/calls"; }
+cache_arm_run() { echo cache >> "\$BOX_ROOT/calls"; }
+runarm() { echo "runarm \$1" >> "\$BOX_ROOT/calls"; }
+wp_site_arms
+job_verdict
+EOT
+  run "$r" "$script" SITE_KIND=approach-a
+}
+dbu_new() { mkroot "$1" "$here"; mysql_creds "$1"; dbu "$@"; }
+R=$T/dbu-all; dbu_new "$R" "serial cache wp" round 0
+ok "pagefeather#3447: the DB update runs first, then serial, cache and the wp suite" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial cache runarm wp ' ] && echo 0 || echo 1)"
+R=$T/dbu-wp; dbu_new "$R" "wp" round 0
+ok "pagefeather#3447: ARMS=wp alone runs no DB update step (the seed does it)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'runarm wp ' ] && echo 0 || echo 1)"
+R=$T/dbu-cache; dbu_new "$R" "cache" round 0
+ok "pagefeather#3447: ARMS=cache alone runs the DB update first" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu cache ' ] && echo 0 || echo 1)"
+R=$T/dbu-fail; dbu_new "$R" "serial cache wp" canary 1
+ok "pagefeather#3447: a canary whose DB update fails ends rc 22 before any arm starts, naming the step" "$([ "$(cat "$R/rc")" = 22 ] && [ "$(tr '\n' ' ' < "$R/calls")" = 'dbu ' ] && grep -qF 'store db update exit 1' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/dbu1.sh" '  if want_arm serial || want_arm cache; then store_db_update; canary_gate; fi' '  :'
+R=$T/m-dbu1; dbu_new "$R" "serial cache wp" round 0 "$T/m/dbu1.sh"
+ok "MUTANT no DB update step: the order assertion goes red (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial cache runarm wp ' ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/dbu2.sh" 'store_db_update; canary_gate; fi' 'canary_gate; fi'
+R=$T/m-dbu2; dbu_new "$R" "serial cache wp" canary 1 "$T/m/dbu2.sh"
+ok "MUTANT no gate after the DB update: a failed update lets the arms run (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu ' ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/dbu3.sh" '  want_arm serial && serial_arm_run
+  canary_gate' '  want_arm serial && serial_arm_run
+  want_arm serial && store_db_update
+  canary_gate'
+R=$T/m-dbu3; dbu_new "$R" "serial" round 0 "$T/m/dbu3.sh"
+ok "MUTANT the update runs a second time after serial: the run-once assertion goes red (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial dbu ' ] && echo 0 || echo 1)"
+
+# pagefeather#3447 (ernst): the job-log note of the DB update is short; the whole log line (timestamp, text, note) must pass the stream's line_ok, or the stream sends [withheld: long token]
+mkdir -p "$T/dun"
+PADX=$(printf 'word %.0s' $(seq 1 40))
+{ echo "ok   wp-admin-load: wp-admin/ settled at /wp-admin/upgrade.php (HTTP 200); upgrade.php step 1 answered HTTP 200; $PADX"
+  echo "ok   wp-admin-settled: HTTP 200 at /wp-admin/ $PADX"; echo "ok   db-version: stored 64486, expected 64486 $PADX"; echo "db-update: PASS"; } > "$T/dun/pass.log"
+{ echo "FAIL wp-admin-load: AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd settled at (other host) (HTTP 302) $PADX"
+  echo "FAIL wp-admin-settled: HTTP 302 at (other host) $PADX"
+  echo "FAIL db-version: stored AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd, expected 64486 $PADX"; echo "db-update: FAIL"; } > "$T/dun/fail.log"
+dun_line() {  # dun_line <log> [script]: the log line store_db_update writes, with its timestamp, from the real db_update_note
+  ( eval "$(fn "${2:-$here/box-job.sh}" db_update_note)"; echo "$(date -u +%FT%TZ) store db update exit:0 (expected db_version 64486): $(db_update_note "$1")" )
+}
+line_ok_of() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from boxlog.contract import line_ok; sys.exit(0 if line_ok(sys.stdin.read().rstrip("\n")) else 1)' "$here"; }
+LP=$(awk 'length > 240 {n++} END {print n+0}' "$T/dun/pass.log"); LF=$(awk 'length > 240 {n++} END {print n+0}' "$T/dun/fail.log")
+ok "pagefeather#3447: the check's own outcome lines are over 240 characters (the fixture is the real shape: each would be withheld whole)" "$([ "$LP" -ge 2 ] && [ "$LF" -ge 2 ] && echo 0 || echo 1)"
+ok "pagefeather#3447: a normal outcome logs a note whose whole log line passes line_ok, and names each check" "$(l=$(dun_line "$T/dun/pass.log"); printf %s "$l" | line_ok_of && printf %s "$l" | grep -q 'wp-admin-load=ok wp-admin-settled=ok db-version=ok db-update=PASS' && echo 0 || echo 1)"
+ok "pagefeather#3447: a failing outcome (long details, a 40 character value) logs a note whose whole log line passes line_ok, and names the failure" "$(l=$(dun_line "$T/dun/fail.log"); printf %s "$l" | line_ok_of && printf %s "$l" | grep -q 'wp-admin-load=FAIL' && ! printf %s "$l" | grep -q AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/dun1.sh" "s/ +\$//' | cut -c1-120" "s/ +\$//'"
+ok "MUTANT no cut on the note: the failing line is withheld by line_ok (the test can go red)" "$(l=$(dun_line "$T/dun/fail.log" "$T/m/dun1.sh"); printf %s "$l" | line_ok_of && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/dun2.sh" "sed -E 's/[A-Za-z0-9_-]{32,}/(long)/g; s/ +\$//'" "sed -E 's/ +\$//'"
+ok "MUTANT no (long) mask on the note: a 40 character value ships (the test can go red)" "$(l=$(dun_line "$T/dun/fail.log" "$T/m/dun2.sh"); printf %s "$l" | grep -q AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 && echo 0 || echo 1)"
 
 
 
