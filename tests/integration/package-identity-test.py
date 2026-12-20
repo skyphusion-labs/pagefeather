@@ -40,9 +40,10 @@ class IdentityTest(unittest.TestCase):
         changed[0]["sha256"] = "d" * 64
         second = planner.plan(restored, revision, changed)
         self.assertNotEqual(first["revision"], second["revision"])
-        self.assertNotEqual(first["revision"], changed[0]["sha256"])
+        self.assertEqual(second["changes"], first["changes"])
+        self.assertEqual(second["manifest"]["packages"][0]["sha256"], changed[0]["sha256"])
         stale = copy.deepcopy(restored)
-        stale["settings"]["PHP_INI"] = "changed"
+        stale["settings"]["settings"]["PHP_INI"] = "changed"
         with self.assertRaisesRegex(ValueError, "stale manifest revision"):
             planner.plan(stale, revision, fixture["changes"])
 
