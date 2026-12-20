@@ -1373,7 +1373,7 @@ EOT
   ( cd "$r" && env BOX_ROOT="$r" KIND=$kind bash "$r/body.sh" > "$r/box.log" 2>&1 )
 }
 R=$T/ls-a; lsrun "$R" "$here/box-job.sh" a
-ok "kind a: the loader got the site's login (password, database, provider, host) and loaded bl1203a, and the status names the mysql client" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw=SET db=bl1203d provider=planetscale host=us-east.connect.psdb.cloud site=bl1203a' "$R/loader.env" && grep -q 'through the mysql client, kind a' "$R/lstatus" && echo 0 || echo 1)"
+ok "kind a: the loader got the site's login (password, database, provider, host) and loaded bl1203d, and the status names the mysql client" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw=SET db=bl1203d provider=planetscale host=us-east.connect.psdb.cloud site=bl1203a' "$R/loader.env" && grep -q 'through the mysql client, kind a' "$R/lstatus" && echo 0 || echo 1)"
 ok "kind a: no MYSQL_PASSWORD name is in the job env after the load (MUST 7)" "$([ "$(cat "$R/jobpw")" = 0 ] && echo 0 || echo 1)"
 R=$T/ls-b; lsrun "$R" "$here/box-job.sh" b-dosql
 ok "positive control, b-dosql: the loader gets no database login and no provider" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw= db= provider= host= site=bl1203a' "$R/loader.env" && echo 0 || echo 1)"
