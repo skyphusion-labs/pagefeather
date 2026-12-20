@@ -1363,6 +1363,7 @@ class Run:
         self.scrub = scrub
         self.added = set(record_sites)
         self.rundirs = {}  # site -> realpath of the Wasmer run directory its add used (#3614)
+        self.bunny_dirs = {}  # site -> exact directory of the Bunny add in this run
         self.captures = {}
         self.version = version
         self.accounts = accounts
@@ -1384,6 +1385,11 @@ class Run:
                 or zone_problem(p, self.header, prod) or account_free_problem(p)
         if bad is None and env is not None:
             bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases)
+        if bad is None and p.edge == "bunny" and p.kind != READ:
+            directory = self.bunny_dirs.get(case.get("site"))
+            path = ledger_file(p)
+            if directory and (not path or _real(os.path.dirname(path)) != directory):
+                bad = "the Bunny run directory differs from the add of this site (#3511)"
         if bad is None and is_upstash_delete(case, p, env):
             bad = ledger_problem(case, p, self.header)
         if bad is None:
@@ -1406,6 +1412,10 @@ class Run:
 
     def note_add(self, case, p):
         """An add of this run: its site may now be deleted, and its Wasmer run directory is the one later cases must use."""
+        if p.edge == "bunny":
+            path = ledger_file(p)
+            if path:
+                self.bunny_dirs.setdefault(case["site"], _real(os.path.dirname(path)))
         self.added.add(case["site"])
         rd = wasmer_rundir(p)
         if rd is not None:

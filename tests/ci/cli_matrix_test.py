@@ -1417,6 +1417,29 @@ ok("--snapshot is a switch on bunny and a path on azion", cm.classify(["bunny", 
 ok("--snapshot as a switch on azion or wasmer is refused", refused_file([azc("bf-az", ["azion", "add", DD + "ls1220-az", "--snapshot"])]) and refused_file(
     [wcase("bf-w", ["wasmer", "add", DD + "ls1220-bf", "--snapshot"], "ls1220-bf", account=None, env_files=[])]))
 
+print("Bunny state follows the add directory (#3511)")
+other_dir = SCR + "/other/ls1220-bn"
+os.makedirs(other_dir)
+with open(other_dir + "/run.json", "w") as f:
+    json.dump({"name": BNH["bunny_names"]["ls1220-bn"]}, f)
+for verb in ("stop", "remove"):
+    words = ["site", "jobs", "stop"] if verb == "stop" else ["site", "remove"]
+    tail = [] if verb == "stop" else ["--keep-data"] + BKEY
+    options = {"upstash_id": "pf-edge-aaaaaaaaaaaaaaaa-wp-cron"} if verb == "stop" else {}
+    for equal in (True, False):
+        for directory in (BDIR, MDIR, other_dir):
+            state = ["--state=" + directory] if equal else ["--state", directory]
+            reset_log()
+            code, rows, _, _ = drive([
+                bc("state-add", S_ADD, "ls1220-bn"),
+                bc("state-target", words + ["ls1220-bn", "--edge", "bunny"] + state + tail, "ls1220-bn", **options),
+            ], header=BNH)
+            if directory == BDIR:
+                passed = code == 0 and rows["state-target"]["status"] == "pass" and verb in stub_calls()
+            else:
+                passed = code != 0 and verb not in stub_calls()
+            ok("Bunny state %s equals=%s %s" % (verb, equal, {BDIR: "own", MDIR: "foreign", other_dir: "same basename"}[directory]), passed)
+
 print("bunny run names (#3584)")
 ok("a bunny remove --confirm that is the site name is refused", refused_file([bc(
     "bnm1", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "ls1220-bn"] + BKEY, "ls1220-bn")]))
