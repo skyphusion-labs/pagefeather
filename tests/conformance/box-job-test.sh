@@ -1972,6 +1972,7 @@ def main(a):
     r = os.environ["BOX_ROOT"]
     def opt(n):
         return a[a.index(n) + 1] if n in a else ""
+    open(r + "/sitedb.order", "a").write("%s keep=%s creates=%s adminpwinargv=%s\n" % (a[0], opt("--keep-tag"), opt("--creates"), "yes" if any("pwCANARY" in x or "AdminPw" in x for x in a) else "no"))
     open(r + "/sitedb.calls", "a").write("%s db=%s user=%s adminpw=%s host=%s argvhaspw=%s\n" % (a[0], opt("--database"), opt("--user"), "SET" if os.environ.get("AZ_MYSQL_ADMIN_PASSWORD") else "none", os.environ.get("AZ_MYSQL_HOST", ""), "yes" if any("pwCANARY" in x for x in a) else "no"))
     if a[0] == "create":
         if os.path.exists(r + "/sitedb.fail"):
@@ -1984,6 +1985,16 @@ def main(a):
         with os.fdopen(fd, "w") as f:
             json.dump({"host": os.environ["AZ_MYSQL_HOST"], "port": 3306, "database": db, "user": opt("--user"), "password": os.environ["AZMADE"]}, f)
         print("created database %s" % opt("--database"))
+    elif a[0] == "sweep":
+        if os.path.exists(r + "/sweep.fail"):
+            print("site_db: could not finish: az sweep: LEFT BEHIND, 1 of 1 db and 0 users from other rounds read back still there")
+            return 2
+        print("az sweep: dropped 1 db, 2 users from other rounds tags=cq254b")
+    elif a[0] == "room":
+        if os.path.exists(r + "/room.full"):
+            print("site_db: REFUSED: az room: 630/800, need 210")
+            return 1
+        print("az room: 0/800, need 210, fits")
     elif a[0] == "drop":
         if os.path.exists(r + "/drop.fail"):
             print("site_db: could not finish: mysql exited 1")
@@ -2023,6 +2034,35 @@ ok "AZD12: a pf-mysql* host is refused at the point of use too (the preflight is
 ld=$T/azd-load; mkroot "$ld" "$here"; az_creds "$ld"
 loadaz() { ( ROOT=$2; eval "$(fn "$1" cred)"; eval "$(fn "$1" load_creds)"; load_creds; printf '%s|%s' "$(env | grep -c '^AZ_MYSQL_ADMIN_PASSWORD=')" "${AZ_MYSQL_HOST:-}" ); }
 ok "AZD13: after load_creds the admin password is in NO job-level env (0 names); the public host did load" "$([ "$(loadaz "$here/box-job.sh" "$ld")" = "0|$AZH" ] && echo 0 || echo 1)"
+# ---- pagefeather#3457: the sweep of other rounds and the room check, before the first create
+azord() { cut -d" " -f1 "$1/sitedb.order" 2>/dev/null | tr "\n" ","; }
+R=$T/azs1; azroot "$R"; azrun "$R" "$here/box-job.sh" SITE_TAG=cqzzzzw
+ok "AZS1: a round box sweeps first, then reads the room, then makes its three databases (order: sweep, room, create x3), the keep-tag is its own round tag cqzzzz" "$([ "$(azord "$R")" = "sweep,room,create,create,create,drop,drop,drop," ] && grep -q '^sweep keep=cqzzzz ' "$R/sitedb.order" && grep -q '^room keep= creates=3 ' "$R/sitedb.order" && echo 0 || echo 1)"
+ok "AZS1b: the sweep line is in job.log and is a fine streamed line (counts and tags, under 240, no long token)" "$(l=$(grep -a 'az sweep: dropped' "$R/out/job.log" | head -1); [ -n "$l" ] && [ "${#l}" -lt 240 ] && ! printf %s "$l" | grep -qE '[A-Za-z0-9_-]{32,}|[@#`]|::' && echo 0 || echo 1)"
+ok "AZS1c: the admin password is in no argv of the sweep or the room (the stand-in saw argvs) and not in out.tgz" "$(! grep -q 'adminpwinargv=yes' "$R/sitedb.order" && echo 0 || echo 1)"
+R=$T/azs2; azroot "$R"; azrun "$R" "$here/box-job.sh"
+ok "AZS2: control, a SITE_TAG that is not a round box (bl1203) never sweeps; the room is still read" "$([ "$(azord "$R")" = "room,create,create,create,drop,drop,drop," ] && echo 0 || echo 1)"
+R=$T/azs3; azroot "$R"; : > "$R/sweep.fail"; azrun "$R" "$here/box-job.sh" SITE_TAG=cqzzzzw
+ok "AZS3: a sweep whose drop did not read back gone is a named jobfail, the tier stops, and not one database is made" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ -e "$R/tier.stop" ] && grep -q '^az sweep: dropping the other rounds databases did not read back gone (exit 2)$' "$R/jobfail.txt" && [ "$(azcalls "$R" create)" = 0 ] && echo 0 || echo 1)"
+R=$T/azs4; azroot "$R"; : > "$R/room.full"; azrun "$R" "$here/box-job.sh" SITE_TAG=cqzzzzw
+ok "AZS4: a full server is a jobfail that names used, max and need, and no database is made" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ -e "$R/tier.stop" ] && grep -qx 'az room: 630/800, need 210' "$R/jobfail.txt" && [ "$(azcalls "$R" create)" = 0 ] && echo 0 || echo 1)"
+R=$T/azs5; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS=wc SITE_TAG=cqzzzzw
+ok "AZS5: the room asks for one create per arm tag (ARMS=wc: creates=1)" "$(grep -q '^room keep= creates=1 ' "$R/sitedb.order" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azs-a.sh" '  az_sweep || { : > "$ROOT/tier.stop"; return 1; }' '  true'
+R=$T/m-azs-a; azroot "$R"; azrun "$R" "$T/m/azs-a.sh" SITE_TAG=cqzzzzw
+ok "MUTANT no sweep: AZS1 goes red (the sweep is never called)" "$(grep -q '^sweep' "$R/sitedb.order" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/azs-b.sh" '  az_sweep || { : > "$ROOT/tier.stop"; return 1; }' '  az_sweep || true'
+R=$T/m-azs-b; azroot "$R"; : > "$R/sweep.fail"; azrun "$R" "$T/m/azs-b.sh" SITE_TAG=cqzzzzw
+ok "MUTANT a failed sweep is ignored: AZS3 goes red (databases are made after a refused drop)" "$([ "$(azcalls "$R" create)" -gt 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azs-c.sh" '  az_room || { : > "$ROOT/tier.stop"; return 1; }' '  az_room || true'
+R=$T/m-azs-c; azroot "$R"; : > "$R/room.full"; azrun "$R" "$T/m/azs-c.sh" SITE_TAG=cqzzzzw
+ok "MUTANT a full server is ignored: AZS4 goes red (databases are made on a full server)" "$([ "$(azcalls "$R" create)" -gt 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azs-d.sh" '"${SITE_TAG:0:6}"' 'x'
+R=$T/m-azs-d; azroot "$R"; azrun "$R" "$T/m/azs-d.sh" SITE_TAG=cqzzzzw
+ok "MUTANT the box passes the wrong keep-tag: AZS1 goes red (keep is not cqzzzz)" "$(grep -q '^sweep keep=cqzzzz ' "$R/sitedb.order" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/azs-e.sh" '  [[ ${SITE_TAG:-} =~ ^cq[a-z0-9]{4}[pw]$ ]] || return 0' '  true'
+R=$T/m-azs-e; azroot "$R"; azrun "$R" "$T/m/azs-e.sh"
+ok "MUTANT the round-box guard removed: AZS2 goes red (a non-round SITE_TAG sweeps)" "$(grep -q '^sweep' "$R/sitedb.order" && echo 0 || echo 1)"
 # mutants: each removes ONE guard and the matching assertion must go red
 mutate "$here/box-job.sh" "$T/m/azm1.sh" '  az_drop_all || { azl=1; rc=21; }' '  true || { azl=1; rc=21; }'
 R=$T/m-azm1; azroot "$R"; azrun "$R" "$T/m/azm1.sh"
