@@ -3,7 +3,7 @@
 # Same harness and method as the #1558 rows (ev1130): vps-run.sh run, Browser Run, 1 worker, WfP b-dosql.
 #   site $SITE_WP (default hb1202c): a CLEAN WordPress (the build installs its own empty database: no dump, no WooCommerce data, no store step), the wp suite and nothing else (pagefeather#3512)
 #   site $SITE_WC (default hb1202d): conformance build, fresh store, wc
-#   site $SITE_STORE (default <SITE_TAG>d): the sample store (big store), added only when an arm needs it: serial, cache, or latency on a job with no wc site. Its failures are STORE failures: they never touch the wp row (exit 26)
+#   site $SITE_STORE (default <SITE_TAG>d): the sample store (big store), added only when an arm needs it: serial, cache, or latency (the latency arm ALWAYS measures it, never a compatibility site: pagefeather#3555). Its failures are STORE failures: they never touch the wp row (exit 26)
 #   site $SITE_WCAPI (default hb1202e): conformance build (wc suite), fresh store, wc-api; its own site, so no store reset (#1676)
 # /root/creds.env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and BROWSER_RUN_TOKEN (optional: absent, the job uses CLOUDFLARE_API_TOKEN for Browser Run,
 # which is how the mr1214 broker runs it; that token then needs Browser Run Write). The broker also writes its box names (NAMESPACE, WFP_OUTBOUND,
@@ -38,7 +38,7 @@
 #   prepare-content.sh (a source of this job's own, not a stock site). Steps: dry run of the import (rc recorded), `site update` with IMPORT_* and
 #   REPLACE_INPUTS=1 (the #2511 step: rc 0 and no "NOT recorded" line), `site import` with A_LOAD_VIA=mysql, the Store API product count and the
 #   home page, then a plain `site update` (accepted only when the inputs were recorded). The verdict lines are in import-result.txt.
-#   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses serial, cache and a latency with no wc unless WP_STORE=preloaded (no loader is wired for it here);
+#   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses serial, cache and latency unless WP_STORE=preloaded (no loader is wired for it here);
 #   kind a loads the sample store itself through the mysql client (#1478 is fixed), unless WP_STORE=preloaded.
 # The MySQL tiers need these creds.env keys (the LEAD makes every PlanetScale database and login before the box; the admin login never
 # leaves the laptop). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T (must be <SITE_TAG><x>), MYSQL_USER_T (the generated PlanetScale
@@ -131,7 +131,7 @@ exec >> "$RAW" 2>&1
 SITE_TAG=${SITE_TAG:-bl1203}; NAMESPACE=${NAMESPACE:-}
 SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack names on the test account; none has a default that is production's
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
-SITE_STORE=${SITE_STORE:-${SITE_TAG}d}   # pagefeather#3512: the sample-store site (serial, cache, and latency on a job with no wc site); the wp site above is a CLEAN WordPress
+SITE_STORE=${SITE_STORE:-${SITE_TAG}d}   # pagefeather#3512: the sample-store site (serial, cache and latency); the wp site above is a CLEAN WordPress
 MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (default) or azure; a job input, never a secret
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""; IMPORT_WIN_START=""; IMPORT_WIN_END=""   # ab1210 #2154
@@ -474,8 +474,8 @@ box_stack_drop() {  # finalize: what box_stack_make recorded, removed in the rev
   fi
   [ $bad = 0 ]
 }
-store_needed() { want_arm serial || want_arm cache || { want_arm latency && ! want_arm wc; }; }   # pagefeather#3512: a job needs the sample-store site when an arm measures a real store; the wp suite never does
-arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade|wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) echo STORE;; cache) case " $ARMS " in *" serial "*) ;; *) echo STORE;; esac;; latency) want_arm wc || case " $ARMS " in *" serial "*|*" cache "*) ;; *) echo STORE;; esac;; esac; done; }
+store_needed() { want_arm serial || want_arm cache || want_arm latency; }   # pagefeather#3512: a job needs the sample-store site when an arm measures a real store; the wp suite never does
+arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade|wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) echo STORE;; cache) case " $ARMS " in *" serial "*) ;; *) echo STORE;; esac;; latency) case " $ARMS " in *" serial "*|*" cache "*) ;; *) echo STORE;; esac;; esac; done; }
 mysql_need_tags() { local t; mysql_tier || return 0; for t in $(arm_tags); do { ! az_box || [ -n "$(mysql_pw "$t")" ]; } && echo "$t"; done; }   # azure: a password exists once az_make_db derived it
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; ! az_box || out="$out${out:+,}AZ_MYSQL_ADMIN_PASSWORD"; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -498,7 +498,7 @@ canary_gate() {  # canary_gate: in a canary, the first defect ends the job here,
   local d
   canary_mode || return 0
   d=$(canary_defect) || return 0
-  log "canary fail-fast (#3376): the first defect ends the job, the remaining arms do not run: $d"
+  log "canary fail-fast (pagefeather 3376): the first defect ends the job, the remaining arms do not run: $d"
   log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22
 }
 canary_install() {  # canary_install <suite> <rc> <arms that need it>: an install that failed is a jobfail line in a canary only, and only when ARMS names an arm that needs it (a round keeps today's log line and goes on)
@@ -710,7 +710,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
   case $MODE in canary|round) ;; *) echo "MODE must be canary or round: refused (its value is not printed)"; bad=1;; esac   # #3376
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade|latency) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import, upgrade and latency, not $a"; bad=1;; esac; done
-  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it measures SITE_WC when ARMS names wc, else the store site, and the clean wp suite is the verdict of the job, so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
+  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it measures the store site, never a compatibility site, and the clean wp suite is the verdict of the job, so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
   case " $ARMS " in *" import "*)
     [ "$SITE_KIND" = a ] || { echo "ARMS names import: it is for tier a (WfP kind a) only: refused"; bad=1; }
     [ "$ARMS" = import ] || { echo "ARMS names import: import is the only arm of its job: refused"; bad=1; }
@@ -746,7 +746,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ] && [ "$SITE_STORE" != "$SITE_WP" ] && [ "$SITE_STORE" != "$SITE_WC" ] && [ "$SITE_STORE" != "$SITE_WCAPI" ]; } || { echo "the four site names must differ"; bad=1; }
   if mysql_tier; then
     # kind a loads the store itself (the mysql client, #1478 is fixed); approach-a has no loader wired here, so its store site needs the lead's preload. The wp site is a clean WordPress and needs no store (pagefeather#3512)
-    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ] && store_needed; then echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name serial, cache or a latency with no wc unless WP_STORE=preloaded"; bad=1; fi
+    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ] && store_needed; then echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name serial, cache or latency unless WP_STORE=preloaded"; bad=1; fi
     case $MYSQL_PROVIDER in
       planetscale) d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; } ;;
       azure) az_admin_check || bad=1
@@ -1334,19 +1334,14 @@ cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to 
   CACHE_WIN_END=$(date -u +%FT%TZ); log "arm cache window end $CACHE_WIN_END"
   return $rc
 }
-LATENCY_SITE_READY=""   # set by store_site_arms: the store site is up and its store is ready, so a latency number would be a number of a real store (used by the jobs with no wc site)
-latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile, once, after the last suite arm: on SITE_WC when ARMS names wc, else on the store site SITE_STORE (never the clean wp site, pagefeather#3512). NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
+LATENCY_SITE_READY=""   # set by store_site_arms: the store site is up and its store is ready, so a latency number would be a number of a real store (the latency arm measures the store site on every job, pagefeather#3555)
+latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile, once, after the last suite arm: ALWAYS on the store site SITE_STORE, never on a compatibility site (wp, wc, wc-api; pagefeather#3555, Conrad: baseline compatibility checks are not latency checks). NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
   local rc=0 f=$O/latency.txt st site woo
   rm -f "$f"
-  # WOO is always set, never left to the site: a job that has a wc site is measured on it (WooCommerce pages, WOO=1); every other job on the wp site (plain pages, WOO=0)
-  if want_arm wc; then
-    site=$SITE_WC; woo=1
-    case " $ADDOK " in *" $SITE_WC "*) ;; *) log "arm latency: the wc site was not added, the arm does not run"; return 0;; esac
-  else
-    site=$SITE_STORE; woo=0
-    case " $ADDOK " in *" $SITE_STORE "*) ;; *) log "arm latency: the store site was not added, the arm does not run"; return 0;; esac
-    [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the store was not ready, the arm does not run"; return 0; }
-  fi
+  # the site is ALWAYS the store site; WOO is always set, never left to the site: a tier that runs a wc suite (WooCommerce supported) is measured on its WooCommerce pages (WOO=1), every other tier on plain pages (WOO=0). The ARMS word picks the page set only, never the site
+  site=$SITE_STORE; woo=0; ! want_arm wc || woo=1
+  case " $ADDOK " in *" $SITE_STORE "*) ;; *) log "arm latency: the store site was not added, the arm does not run"; return 0;; esac
+  [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the store was not ready, the arm does not run"; return 0; }
   LATENCY_WIN_START=$(date -u +%FT%TZ); log "arm latency window start $LATENCY_WIN_START (site $site, WOO=$woo)"
   tmo -k 30 900 env -i PATH="$PATH" python3 -I "$C/latency_arm.py" --kind "$SITE_KIND" --site "$site" --woo "$woo" --sub "$SUB" --out "$f" > "$O/latency-run.log" 2>&1
   rc=$?
@@ -1357,12 +1352,26 @@ latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile,
   fi
   return 0
 }
-store_site_arms() {  # the arms on the store site once its store is ready: the db update, serial (a site no arm has touched), then the cache arm; each logs its UTC window (pq1210 #2101). A store failure ends the store arms in a canary (#3376 per site) and is never a wp failure (pagefeather#3512)
-  LATENCY_SITE_READY=1
-  if want_arm serial || want_arm cache; then store_db_update; store_stop && return 0; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php
+store_site_arms() {  # the arms on the store site once its store is ready: the db update, serial (a site no arm has touched), then the cache arm, then the latency prep; each logs its UTC window (pq1210 #2101). A store failure ends the store arms in a canary (#3376 per site) and is never a wp failure (pagefeather#3512)
+  local lw=0   # a WC job's latency arm measures WOO=1 pages: the store needs a product to buy first (pagefeather#3555)
+  ! { want_arm latency && want_arm wc; } || lw=1
+  LATENCY_SITE_READY=1; [ $lw = 0 ] || LATENCY_SITE_READY=""
+  if want_arm serial || want_arm cache || [ $lw = 1 ]; then store_db_update; store_stop && return 0; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php (the prep logs in to wp-admin too)
   want_arm serial && serial_arm_run
   store_stop && return 0
   want_arm cache && cache_arm_run
+  [ $lw = 0 ] || { store_stop && return 0; latency_store_prep && LATENCY_SITE_READY=1; }   # LAST: the prep makes products, so serial (a site no arm has touched) and cache run before it
+  return 0
+}
+latency_store_prep() {  # pagefeather#3555: the latency tiers with WOO=1 need a purchasable, in-stock product with no stock limit, and the pinned sample store has none (docs/engineering/sample-store-into-throwaway-mysql.md, section 4). Run the load tool's own SETUP=1 prep ONCE on the store site (5 Load Mug products), then read back that products() finds one. A failure is a STORE failure (the store arms end in a canary, the wp and wc rows stand) and the latency arm does not run; the arm itself stays SETUP=0
+  local APW STOK base rc n
+  base=$(site_url "$SITE_STORE"); site_secrets "$SITE_STORE"
+  ( ADMIN_PASSWORD="$APW" B="$base" SETUP=1 WOO=1 LEVELS=1 BUYERS=0 ADMINS=0 CLEANUP=0 LOAD_MODE=nocache; export ADMIN_PASSWORD B SETUP WOO LEVELS BUYERS ADMINS CLEANUP LOAD_MODE; cd "$PFD" && tmo 600 env SECONDS=2 python3 -I tests/load/load.py ) > "$O/latency-prep.log" 2>&1
+  rc=$?
+  if [ $rc != 0 ]; then log "latency prep: the SETUP=1 run exit $rc, no latency arm"; jobfail "latency prep: SETUP=1 exit $rc"; return 1; fi
+  n=$( ( B="$base"; export B; cd "$PFD" && tmo 120 python3 -I -c 'import sys; sys.path.insert(0, "tests/load"); import load; print(len(load.products()))' ) 2>/dev/null | tail -n 1)
+  case $n in ''|*[!0-9]*|0) log "latency prep: no product qualifies after SETUP=1, no latency arm"; jobfail "latency prep: no purchasable product after SETUP=1"; return 1;; esac
+  log "latency prep: SETUP=1 done, $n products qualify"
   return 0
 }
 store_stop() {  # a canary ends the STORE arms at the first store failure (the per-site form of #3376); a round runs them all. The wp suite is never behind it (pagefeather#3512)
@@ -1370,7 +1379,7 @@ store_stop() {  # a canary ends the STORE arms at the first store failure (the p
   log "canary fail-fast, the store arms end: $(tr '\n' ';' < "$ROOT/storefail.txt")"
   return 0
 }
-store_arm_run() {  # pagefeather#3512: the store site, ONE place for every arm that needs the real sample store (serial, cache, latency with no wc). Every failure in it goes to storefail.txt (STORE_CTX), so it never changes the wp row
+store_arm_run() {  # pagefeather#3512: the store site, ONE place for every arm that needs the real sample store (serial, cache, latency). Every failure in it goes to storefail.txt (STORE_CTX), so it never changes the wp row
   store_needed || return 0
   STORE_CTX=1
   if addsite "$SITE_STORE" "wp wc"; then
@@ -1459,7 +1468,7 @@ if addsite "$SITE_WCAPI" wc; then
   runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
 fi
 canary_gate
-# ---- the store site: serial, cache, and the latency of a job with no wc site; LAST, so a store failure can never stand in front of a suite row (pagefeather#3512) ----
+# ---- the store site: serial, cache and latency; LAST, so a store failure can never stand in front of a suite row (pagefeather#3512) ----
 store_arm_run
 fi
 want_arm latency && latency_arm_run   # lt1218: after the last suite arm, before the verdict; its own state, never a job failure
