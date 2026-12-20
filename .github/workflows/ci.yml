@@ -2198,6 +2198,12 @@ jobs:
         run: |
           python3 -I tests/ci/latency_block_test.py
           python3 -I tests/ci/latency_block.py --check
+      - name: The live CLI matrix driver, offline against a stub CLI and a stub account API (#3459)
+        # tests/ci/cli_matrix_test.py runs tests/live/cli_matrix.py with a stub pagefeather and a stub Cloudflare API.
+        # Each check plants a defect (a wrong exit, a bad envelope, a leaked secret, a wrong account, a bad site
+        # name, a delete of a site never added) and demands a failure. No account, no credential.
+        run: |
+          python3 -I tests/ci/cli_matrix_test.py
       - name: Secret scan
         run: bash tests/ci/secret-scan.sh
       - name: deploy/tests/precheck.sh lists only checks that are ci steps (#1845)

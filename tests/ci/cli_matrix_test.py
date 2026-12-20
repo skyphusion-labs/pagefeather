@@ -142,7 +142,10 @@ n = [0]
 
 def case(cid, mode, **kw):
     c = {"id": cid, "edge": "e", "plan": "p", "family": "site", "verb": "stub", "argv": ["pagefeather", "stub", mode],
-         "expect_exit": 0}
+         "expect_exit": 0, "env_pass": ["STUB_LOG"]}
+    if kw.get("writes") and "account" not in kw:
+        kw["account"] = "A"
+        kw.setdefault("env_files", [cred])
     c.update(kw)
     return c
 
@@ -352,6 +355,9 @@ reset_log()
 rc, r, _, _ = drive([case("w-notinargv", "ok", writes=True, site="ls1220-abc1", argv=["pagefeather", "stub", "ok", "other"])])
 ok("a write whose argv lacks the site refuses the file", rc == 2 and stub_calls() == "")
 reset_log()
+rc, r, _, _ = drive([case("w-noacct", "ok", writes=True, account=None, site="ls1220-abc1", argv=["pagefeather", "stub", "ok", "ls1220-abc1"])])
+ok("a write with no account refuses the file", rc == 2 and stub_calls() == "")
+reset_log()
 rc, r, _, _ = drive([case("w-dup", "ok"), case("w-dup", "ok")])
 ok("a duplicate id refuses the file", rc == 2 and stub_calls() == "")
 reset_log()
@@ -399,7 +405,7 @@ reset_log()
 rc, r, out, _ = drive([case("e-1", "ok")])
 rc, r2, _, _ = drive([case("e-2", "noleak", json=False)])
 ok("the parent env is not passed to the child", r2["e-2"]["exit"] == 0)
-rc, r2, _, _ = drive([case("e-3", "noleak", json=False, env_pass=["LEAK_PARENT"])])
+rc, r2, _, _ = drive([case("e-3", "noleak", json=False, env_pass=["STUB_LOG", "LEAK_PARENT"])])
 ok("env_pass copies a named parent variable", r2["e-3"]["exit"] == 3 and r2["e-3"]["status"] == "fail")
 ok("row has the fields", all(k in r["e-1"] for k in (
     "id", "edge", "plan", "family", "verb", "command", "expect_exit", "exit", "exit_ok", "envelope_ok", "envelope_reason",
