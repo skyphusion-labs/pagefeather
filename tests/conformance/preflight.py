@@ -249,7 +249,7 @@ def job_inputs(text):
         if "$" not in m.group(2):   # a default that is itself an expansion (SITE_WP=${SITE_TAG}a) is derived below
             vals.setdefault(m.group(1), m.group(2))
     tag = vals.get("SITE_TAG", "bl1203")
-    for k, x in (("SITE_WP", "a"), ("SITE_WC", "b"), ("SITE_WCAPI", "c")):
+    for k, x in (("SITE_WP", "a"), ("SITE_WC", "b"), ("SITE_WCAPI", "c"), ("SITE_STORE", "d")):
         vals.setdefault(k, tag + x)
     return vals
 
@@ -558,8 +558,13 @@ def check_dry_run(res, inp):
         gone = len(re.findall(r"az_drop_[a-z0-9]+_exit:0", res["raw"]))
         if made < 1 or made != gone or "STILL THERE" in res["raw"]:
             probs.append("azure databases: %d made and %d dropped and read back gone (the box makes its own, and finalize drops every one)" % (made, gone))
-        if any(a in inp.get("ARMS", "wp wc wc-api").split() for a in ("wp", "serial", "cache")) and not re.search(r"sample store \(wp arm, site \S+\): loaded into", res["out"].get("conditions.txt", "")):
-            probs.append("azure wp arm: conditions.txt does not say the job loaded the sample store (no lead can preload a database the box makes itself)")
+        arms = inp.get("ARMS", "wp wc wc-api").split()
+        store = any(a in arms for a in ("serial", "cache")) or ("latency" in arms and "wc" not in arms)   # box-job.sh store_needed (pagefeather#3512)
+        cond = res["out"].get("conditions.txt", "")
+        if store and not re.search(r"sample store \(store site [^ ;]+; the wp site [^ ]+ is a clean WordPress with no store\): loaded into", cond):
+            probs.append("azure store site: conditions.txt does not say the job loaded the sample store into the store site (no lead can preload a database the box makes itself)")
+        if not store and re.search(r"sample store .*: loaded into", cond):
+            probs.append("azure: no arm needs the store, yet conditions.txt says the job loaded a sample store (the clean wp site must never carry one)")
     if not stop and res["out"]:
         lost = [f for f in expected_evidence(inp) if not res["out"].get(f, "").strip()]
         if lost:
@@ -609,7 +614,7 @@ def created_names(inp, res, job):
     """Every name the job makes, from its inputs, from the resources file it ships and from the fakes' own record of every
     create and delete call (MUST 21). (kind, name) pairs."""
     names = []
-    for k in ("SITE_WP", "SITE_WC", "SITE_WCAPI", "NAMESPACE", "SITEMAP_TITLE", "OUTBOUND_NAME", "STATE_BUCKET_NAME"):
+    for k in ("SITE_WP", "SITE_WC", "SITE_WCAPI", "SITE_STORE", "NAMESPACE", "SITEMAP_TITLE", "OUTBOUND_NAME", "STATE_BUCKET_NAME"):
         if inp.get(k):
             names.append((k, inp[k]))
     names.append(("box", job["box"]))

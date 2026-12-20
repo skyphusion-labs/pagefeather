@@ -483,8 +483,8 @@ class BoxFunction(unittest.TestCase):
             os.makedirs(o)
             open(os.path.join(o, "report-wp.json"), "w").write("{}")
             script = "\n".join([
-                "set -u", "O=%s; ROOT=%s; C=%s; SUB=s; SITE_WP=cq7k2mpb01a; SITE_WC=cq7k2mpb01b; SITE_KIND=approach-a; ARMS='%s'" % (o, d, HERE, arms),
-                "ADDOK='%s'; LATENCY_SITE_READY='%s'" % (" cq7k2mpb01a cq7k2mpb01b" if added else "", "1" if ready else ""),
+                "set -u", "O=%s; ROOT=%s; C=%s; SUB=s; SITE_WP=cq7k2mpb01a; SITE_WC=cq7k2mpb01b; SITE_STORE=cq7k2mpb01d; SITE_KIND=approach-a; ARMS='%s'" % (o, d, HERE, arms),
+                "ADDOK='%s'; LATENCY_SITE_READY='%s'" % (" cq7k2mpb01a cq7k2mpb01b cq7k2mpb01d" if added else "", "1" if ready else ""),
                 "log() { echo \"$*\" >> $ROOT/log; }; jobfail() { echo \"$*\" >> \"$ROOT/jobfail.txt\"; }",
                 "want_arm() { [ -z \"$1\" ] || case \" $ARMS \" in *\" $1 \"*) return 0;; *) return 1;; esac; }",
                 "tmo() { echo \"$*\" > $ROOT/tmo.args; %s return %d; }" % (wrapper, tmo_rc),
@@ -533,7 +533,7 @@ class BoxFunction(unittest.TestCase):
         r = self.run_fn(0)
         self.assertEqual(r["args"].split()[:4], ["-k", "30", "900", "env"])
         self.assertIn("-i PATH=", r["args"])
-        self.assertIn("python3 -I %s/latency_arm.py --kind approach-a --site cq7k2mpb01a --woo 0 --sub s --out" % HERE, r["args"])
+        self.assertIn("python3 -I %s/latency_arm.py --kind approach-a --site cq7k2mpb01d --woo 0 --sub s --out" % HERE, r["args"])
         for secret in ("CLOUDFLARE_API_TOKEN", "ADMIN_PASSWORD", "MYSQL_PASSWORD", "SPIKE_TOKEN"):
             self.assertNotIn(secret, r["args"])
 
@@ -543,7 +543,7 @@ class BoxFunction(unittest.TestCase):
         r = self.run_fn(0, arms="serial wp wc wc-api latency")
         self.assertIn("--site cq7k2mpb01b --woo 1 --sub s", r["args"])
         r = self.run_fn(0, arms="wp latency")
-        self.assertIn("--site cq7k2mpb01a --woo 0 --sub s", r["args"])
+        self.assertIn("--site cq7k2mpb01d --woo 0 --sub s", r["args"])
         import kinds as K
         for k in K.FIXED:
             if "latency" in k.arms.split():

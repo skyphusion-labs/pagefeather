@@ -40,6 +40,7 @@
         "SITE_WP": "mr1214pb01a",
         "SITE_WC": "mr1214pb01b",
         "SITE_WCAPI": "mr1214pb01c",
+        "SITE_STORE": "mr1214pb01d",
         "MYSQL_PROVIDER": "azure",
         "WP_STORE": "preloaded",
         "ARMS": "wp wc wc-api",
@@ -57,6 +58,7 @@
         "SITE_WP": "mr1214wb01a",
         "SITE_WC": "mr1214wb01b",
         "SITE_WCAPI": "mr1214wb01c",
+        "SITE_STORE": "mr1214wb01d",
         "ARMS": "wp wc wc-api",
         "ARM_SECS": "14400"
       }

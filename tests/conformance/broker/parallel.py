@@ -95,7 +95,7 @@ LEADS = ("", "site-", "wp-", "wp-wfp-", "wp-wfp-probe-", "pf-sa-")   # the six l
 
 
 def _compact(s):
-    """mr1214p-b07 -> mr1214pb07: box-job.sh builds SITE_WP/SITE_WC/SITE_WCAPI inputs like mr1214pb01a (its SITE_TAG pattern has no hyphen), so a name carries the stem either way."""
+    """mr1214p-b07 -> mr1214pb07: box-job.sh builds SITE_WP/SITE_WC/SITE_WCAPI/SITE_STORE inputs like mr1214pb01a (its SITE_TAG pattern has no hyphen), so a name carries the stem either way."""
     return s.replace("-", "")
 
 

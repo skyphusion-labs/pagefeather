@@ -21,7 +21,7 @@ backup_retention_days = 1
 geo_redundant_backup  = false
 ha_mode               = "Disabled"
 
-# One box makes 3 sites, each site user has MAX_USER_CONNECTIONS 70 (#2597): 3 x 70 + 10 = 220 at most, and each
+# One box makes 3 sites, 4 when an arm needs the store site (pagefeather#3512), each site user has MAX_USER_CONNECTIONS 70 (#2597): 4 x 70 + 10 = 290 at most, and each
 # Hyperdrive config opens at most origin_connection_limit 60. 800 leaves wide margin and is below the GP D2ds
 # range (the allowed range is read with az mysql flexible-server parameter show at plan time; not measured here).
 max_connections = 800

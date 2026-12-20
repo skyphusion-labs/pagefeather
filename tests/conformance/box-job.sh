@@ -1,8 +1,9 @@
 #!/bin/bash
 # hb1202 conformance at the sprint head (#1593), strummer-hb1202c. One Vultr box, no inbound, creds by one-shot handoff.
 # Same harness and method as the #1558 rows (ev1130): vps-run.sh run, Browser Run, 1 worker, WfP b-dosql.
-#   site $SITE_WP (default hb1202c): conformance build, sample store (big store), wp suite
+#   site $SITE_WP (default hb1202c): a CLEAN WordPress (the build installs its own empty database: no dump, no WooCommerce data, no store step), the wp suite and nothing else (pagefeather#3512)
 #   site $SITE_WC (default hb1202d): conformance build, fresh store, wc
+#   site $SITE_STORE (default <SITE_TAG>d): the sample store (big store), added only when an arm needs it: serial, cache, or latency on a job with no wc site. Its failures are STORE failures: they never touch the wp row (exit 26)
 #   site $SITE_WCAPI (default hb1202e): conformance build (wc suite), fresh store, wc-api; its own site, so no store reset (#1676)
 # /root/creds.env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and BROWSER_RUN_TOKEN (optional: absent, the job uses CLOUDFLARE_API_TOKEN for Browser Run,
 # which is how the mr1214 broker runs it; that token then needs Browser Run Write). The broker also writes its box names (NAMESPACE, WFP_OUTBOUND,
@@ -31,23 +32,23 @@
 #            | approach-a (deploy/deploy.sh VARIANT=a, a standalone Worker, PF_TIER=Hyperdrive; BL1681-ANSWER)
 #            | paid-dosql (deploy/deploy.sh VARIANT=b-dosql, a standalone Worker with the built-in Durable Object SQLite on Workers
 #              Paid, PF_TIER="Paid DO", no MySQL; mr1214 lane P b-dosql, a different tier from WfP b-dosql). State in R2 like approach-a;
-#              the wp arm loads the sample store itself (load-sample-store.sh SITE_SOURCE=deploy); WP_STORE=preloaded is refused (no MySQL)
+#              the store site loads the sample store itself (load-sample-store.sh SITE_SOURCE=deploy); WP_STORE=preloaded is refused (no MySQL)
 #   ARMS=import (mr1214, pagefeather#2511; tier a only, and the only arm of its job): the WfP kind a `site import` route of deploy/wfp/README.md
 #   steps 1 to 4 on ONE plain kind a site (SITE_WP, made without IMPORT_*). The source is the sample store dump and the wp-content of
 #   prepare-content.sh (a source of this job's own, not a stock site). Steps: dry run of the import (rc recorded), `site update` with IMPORT_* and
 #   REPLACE_INPUTS=1 (the #2511 step: rc 0 and no "NOT recorded" line), `site import` with A_LOAD_VIA=mysql, the Store API product count and the
 #   home page, then a plain `site update` (accepted only when the inputs were recorded). The verdict lines are in import-result.txt.
-#   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses wp unless WP_STORE=preloaded (no loader is wired for it here);
+#   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses serial, cache and a latency with no wc unless WP_STORE=preloaded (no loader is wired for it here);
 #   kind a loads the sample store itself through the mysql client (#1478 is fixed), unless WP_STORE=preloaded.
 # The MySQL tiers need these creds.env keys (the LEAD makes every PlanetScale database and login before the box; the admin login never
 # leaves the laptop). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T (must be <SITE_TAG><x>), MYSQL_USER_T (the generated PlanetScale
 # login) and MYSQL_PASSWORD_T; and MYSQL_HOST (<region>.connect.psdb.cloud), PLACEMENT (e.g. aws:us-east-1), optional MYSQL_PORT. Every site
 # name must carry SITE_TAG; none may carry pc1202. A password is read by mysql_pw into ONE deploy subshell, never the job env (MUST 7).
-#   WP_STORE=preloaded (a and approach-a; refused on b-dosql): the lead loaded the sample store into the wp database BEFORE the box;
-#   the wp arm runs on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
+#   WP_STORE=preloaded (a and approach-a; refused on b-dosql): the lead loaded the sample store into the STORE site database BEFORE the box;
+#   the store arms run on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
 #   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
 #   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
-#   Unset (the default) refuses the wp arm on approach-a and loads the store on kind a.
+#   Unset (the default) refuses the store arms on approach-a and loads the store on kind a.
 # mr1214 UPGRADE ROW (#2547 for #2548), ARMS="upgrade" alone, any SITE_KIND (b-dosql, a, approach-a): one site ($SITE_WP). A second clone at
 #   UPGRADE_FROM_SHA (default: the newest stable v* tag below PF_SHA, read in the clone, pagefeather#3165; or 40 hex named by the job, never PF_SHA) builds the site with the same inputs as any arm (the wc content, so WooCommerce is
 #   in), tests/conformance/upgrade-check.py seed adds content and reads back counts, db_version and the pages, then PF_SHA is deployed OVER the site
@@ -58,8 +59,8 @@
 # pq1210 (#2101 for #2100, #2083), approach-a only, both set at the top of the job script text (never a secret):
 #   DB_CLOCK_TICK (the DB wait timing mode, #2112: per-statement wait, histogram and in-flight counts; unset, on, off; anything else is refused in the preflight, before any API call): exported into the environment of
 #   deploy/deploy.sh for every site this job adds, recorded in conditions.txt. The deploy-side gate that reads it is #2099.
-#   ARMS may name serial (needs WP_STORE=preloaded): on the wp site, after the preloaded store is ready and BEFORE the wp arm, tests/conformance/serial-flow.py
-#   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp arm's slow flows, one request at a time, 300 ms before each. Its CSV ships as
+#   ARMS may name serial (needs WP_STORE=preloaded): on the store site, after the preloaded store is ready (the store arms run LAST, after every suite arm, so a store failure never stands in front of a suite row), tests/conformance/serial-flow.py
+#   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp suite's slow flows (on the store site), one request at a time, 300 ms before each. Its CSV ships as
 #   serial.csv.txt (the output allowlist takes .log, .json and .txt only; serial-flow.py writes no nonce, cookie, body, password or query).
 #   The job log and conditions.txt carry the UTC window of the serial arm and of the wp arm (Workers Logs are joined by these).
 # ab1210 (#2154, #2152), approach-a only, set at the top of the job script text (never a secret). Each is validated in the preflight before any API call
@@ -70,7 +71,7 @@
 #   deploy/ reads it once #2246 lands; until then it is exported but has no effect on the site. Approach-a only, same as the two above.
 #   PLACEMENT stays a creds.env key (the database region for the Worker [placement]); on approach-a the preflight now holds it to the rule of deploy/render-conf.sh
 #   placement_check (host, smart, or <aws|gcp|azure>:<region>), so smart is accepted and a value deploy would refuse is refused before the paid box. conditions.txt records it.
-#   ARMS may name cache (approach-a, WP_STORE=preloaded, MYSQL_PROVIDER=azure: the versions cache is the cross-request signal, and PlanetScale has no triggers): on the wp site, after the serial arm and BEFORE the wp suite, runtime/tests/cache_check.py
+#   ARMS may name cache (approach-a, WP_STORE=preloaded, MYSQL_PROVIDER=azure: the versions cache is the cross-request signal, and PlanetScale has no triggers): on the store site, after the serial arm, runtime/tests/cache_check.py
 #   runs its approach A part alone (CACHE_CHECK_ONLY_A=1, assertions A1 to A11 of cache_check_a.py, #2157) with STRICT_SKIPS=1 and CACHE_ARM_L2=on or off as OBJECT_CACHE_L2 says
 #   (the label is the deployed setting, never a separate claim). Its log ships as cache-check.log.txt. tests/conformance/oc-evidence.py then keeps ONE x-oc-stats header of a
 #   draft save and the GET /_ocversions answer in oc-evidence.json. The A11 red run (the bump off) needs a deploy switch that does not exist yet: this job does not make one.
@@ -81,6 +82,7 @@
 # A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
 # Exit codes added: 24 (azure: no firewall rule for this box on the host, or the admin login was refused, before any API call), 19 the tier preflight refused (before any API call), 23 the stack guard refused (before any site is added), 22 a step failed or an arm has no report or no
 # expected total (the box then marks FAILED; whatever was measured still ships, redacted).
+# Exit 26: the STORE site arms failed (load, db update, serial, cache, output files) while every suite arm passed: its own code, the wp and wc verdicts are not affected (pagefeather#3512).
 # Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state), and, with MYSQL_PROVIDER=azure, the databases and users THIS job made
 # (below). It never drops a database or user that a lead made.
 # MYSQL_PROVIDER=azure on a MySQL tier: THE BOX MAKES ITS OWN DATABASES AND USERS (mr1214, pagefeather#2548). The broker hands the box three keys only:
@@ -89,8 +91,8 @@
 # once per arm tag: database = the site name (<SITE_TAG><x>), a random user, a 40 character password made by python secrets, grants read back and judged. The
 # credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus, MYSQL_DATABASE_T, MYSQL_USER_T,
 # MYSQL_PASSWORD_T) and into the mask list, never into a log or argv. The admin password is read by az_make_db and az_drop_all into ONE subshell each, never the job env.
-# WP_STORE=preloaded with azure: no lead can preload a database that does not exist yet, so the job loads the sample store itself into the fresh wp database
-# (tests/fixtures/load-sample-store.sh, SITE_SOURCE=deploy on approach-a, the mysql client with the vendored CA) after the wp site is added.
+# WP_STORE=preloaded with azure: no lead can preload a database that does not exist yet, so the job loads the sample store itself into the fresh STORE site database
+# (tests/fixtures/load-sample-store.sh, SITE_SOURCE=deploy on approach-a, the mysql client with the vendored CA) after the store site is added (the wp site is a clean WordPress and never gets it).
 # Finalize (az_drop_all) runs site_db.py drop for each made database and user AFTER the sites are removed; a drop that does not read back gone is exit 21 and is named.
 # TEST ACCOUNT ONLY (cf1209, pagefeather#2069). The job never reads deploy/wfp/reference.env (that file is the PRODUCTION account
 # and its stack). The account is CLOUDFLARE_ACCOUNT_ID in creds.env: it must be a listed test account (TEST_ACCOUNT_PREFIXES) and
@@ -117,7 +119,7 @@
 # MYSQL_DATABASE_T is <SITE_TAG><x>.
 # Set EXPECT_DB_WP, EXPECT_DB_WC or EXPECT_DB_WCAPI to require an exact database
 # name for that arm before the job contacts a site.
-# Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
+# Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_STORE login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
 ulimit -c 0   # no core dump: the admin password of the server is in the memory of the processes of this job
@@ -129,6 +131,7 @@ exec >> "$RAW" 2>&1
 SITE_TAG=${SITE_TAG:-bl1203}; NAMESPACE=${NAMESPACE:-}
 SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack names on the test account; none has a default that is production's
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
+SITE_STORE=${SITE_STORE:-${SITE_TAG}d}   # pagefeather#3512: the sample-store site (serial, cache, and latency on a job with no wc site); the wp site above is a CLEAN WordPress
 MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (default) or azure; a job input, never a secret
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""; IMPORT_WIN_START=""; IMPORT_WIN_END=""   # ab1210 #2154
@@ -166,7 +169,7 @@ addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learne
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
 regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # distinct outputs of <site> registered so far
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
-start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
+start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/storefail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
 
 acct_check() {  # acct_check <id>: the ONE account check (RV-2072 B1), used by the preflight on the creds.env value AND by stack_env on the value it exports. Prints the refusal, never more than 8 characters of the id
   local a=$1 n ok=""
@@ -230,7 +233,7 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
 az_box() { [ "${MYSQL_PROVIDER:-planetscale}" = azure ] && mysql_tier; }   # the azure MySQL tiers: the job makes its own databases and users
-az_db_name() { case $1 in WP) echo "$SITE_WP";; WC) echo "$SITE_WC";; WCAPI) echo "$SITE_WCAPI";; esac; }   # the database of an arm tag is the site name (<SITE_TAG><x>)
+az_db_name() { case $1 in WP) echo "$SITE_WP";; WC) echo "$SITE_WC";; WCAPI) echo "$SITE_WCAPI";; STORE) echo "$SITE_STORE";; esac; }   # the database of an arm tag is the site name (<SITE_TAG><x>)
 az_admin_check() {  # prints one line per refusal of the AZ admin triple in creds.env; names only, never a value. Used by the preflight AND again where the triple is used
   local h u w r=0
   h=$(cred AZ_MYSQL_HOST); u=$(cred AZ_MYSQL_ADMIN_USER); w=$(cred AZ_MYSQL_ADMIN_PASSWORD)
@@ -471,11 +474,12 @@ box_stack_drop() {  # finalize: what box_stack_make recorded, removed in the rev
   fi
   [ $bad = 0 ]
 }
-arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
+store_needed() { want_arm serial || want_arm cache || { want_arm latency && ! want_arm wc; }; }   # pagefeather#3512: a job needs the sample-store site when an arm measures a real store; the wp suite never does
+arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade|wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) echo STORE;; cache) case " $ARMS " in *" serial "*) ;; *) echo STORE;; esac;; latency) want_arm wc || case " $ARMS " in *" serial "*|*" cache "*) ;; *) echo STORE;; esac;; esac; done; }
 mysql_need_tags() { local t; mysql_tier || return 0; for t in $(arm_tags); do { ! az_box || [ -n "$(mysql_pw "$t")" ]; } && echo "$t"; done; }   # azure: a password exists once az_make_db derived it
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; ! az_box || out="$out${out:+,}AZ_MYSQL_ADMIN_PASSWORD"; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
-jobfail() { echo "$*" >> "$ROOT/jobfail.txt"; }
+jobfail() { if [ -n "${STORE_CTX:-}" ]; then echo "$*" >> "$ROOT/storefail.txt"; else echo "$*" >> "$ROOT/jobfail.txt"; fi; }   # pagefeather#3512: a store-site failure (STORE_CTX=1) is its own channel, storefail.txt; the wp suite verdict reads only jobfail.txt
 # #3376 canary fail-fast. The box knows its mode by the MODE job input (round/plan.py writes it on every job; never by ARM_SECS, whose canary value moves). In a canary the first failed install, site add, summarize exit 3 or suite arm ends the job at once by the jobfail path (exit 22, JOB_FAILED); a round runs every arm as before.
 # A suite arm cut by the time cap is no defect: the canary cuts every suite arm on purpose (round/classify.py arm_cut_only), so the cut items of an arm whose run logged the cap signature pass.
 canary_mode() { [ "$MODE" = canary ]; }
@@ -510,15 +514,20 @@ expected_total() {  # expected_total <arm> <kind>: the test total a README cell 
 }
 report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
+store_verdict() {  # the store arms' own output checks: a missing file is a STORE failure, never a wp failure (pagefeather#3512)
+  local STORE_CTX=1
+  ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
+  ! want_arm cache || [ -s "$O/cache-check.log.txt" ] || jobfail "arm cache: no cache-check.log"
+  ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"
+}
 job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
   local a
   for a in $ARMS; do case $a in serial|cache|import|upgrade|latency) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done   # latency is no verdict arm: its failure is its own state in latency.txt (TM-LT1218 MUST 22)
   ! want_arm import || [ -s "$O/import-result.txt" ] || jobfail "arm import: no import-result.txt"
-  ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
-  ! want_arm cache || [ -s "$O/cache-check.log.txt" ] || jobfail "arm cache: no cache-check.log"
-  ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"
   ! want_arm upgrade || [ -s "$O/upgrade-after.json" ] || jobfail "arm upgrade: no upgrade-after.json"
-  if [ -s "$ROOT/jobfail.txt" ]; then log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
+  store_verdict
+  if [ -s "$ROOT/jobfail.txt" ]; then [ ! -s "$ROOT/storefail.txt" ] || log "store failures also: $(tr '\n' ';' < "$ROOT/storefail.txt")"; log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
+  if [ -s "$ROOT/storefail.txt" ]; then log "job STORE FAILED (wp and wc rows stand): $(tr '\n' ';' < "$ROOT/storefail.txt")"; exit 26; fi
   log "job end"
 }
 resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the first create of this site (MUST 14); finalize ships the file
@@ -654,7 +663,7 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
       WFP_SAAS_ZONE_ID) ;;   # a broker public key (kinds.json "public"); stack_env unsets it (phase A, workers.dev), so it changes nothing here
       AZ_MYSQL_HOST|AZ_MYSQL_ADMIN_USER|AZ_MYSQL_ADMIN_PASSWORD)
         az_box || { echo "creds.env key $k is for MYSQL_PROVIDER=azure on a MySQL tier only: refused"; bad=1; } ;;
-      MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
+      MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_DATABASE_STORE|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_USER_STORE|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI|MYSQL_PASSWORD_STORE)
         mysql_tier || { echo "creds.env key $k is not allowed on tier $SITE_KIND (no MySQL): refused"; bad=1; }
         case $k in HYPERDRIVE_SQL_MODE) ;; *) ! az_box || { echo "creds.env key $k: with MYSQL_PROVIDER=azure the job makes its own databases and users and derives this key from AZ_MYSQL_*: refused"; bad=1; } ;; esac ;;
       *) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;
@@ -701,7 +710,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
   case $MODE in canary|round) ;; *) echo "MODE must be canary or round: refused (its value is not printed)"; bad=1;; esac   # #3376
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade|latency) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import, upgrade and latency, not $a"; bad=1;; esac; done
-  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it needs the wp site up (a job that names wc measures SITE_WC, every other job SITE_WP), so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
+  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it measures SITE_WC when ARMS names wc, else the store site, and the clean wp suite is the verdict of the job, so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
   case " $ARMS " in *" import "*)
     [ "$SITE_KIND" = a ] || { echo "ARMS names import: it is for tier a (WfP kind a) only: refused"; bad=1; }
     [ "$ARMS" = import ] || { echo "ARMS names import: import is the only arm of its job: refused"; bad=1; }
@@ -723,21 +732,21 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ -z "${OBJECT_CACHE_L2:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_L2 is for tier approach-a only: refused"; bad=1; }
   case " $ARMS " in *" cache "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names cache: it is for tier approach-a only: refused"; bad=1; }
-    [ "$WP_STORE" = preloaded ] || { echo "ARMS names cache: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; }
+    [ "$WP_STORE" = preloaded ] || { echo "ARMS names cache: it runs on the preloaded sample store (the store site, never the clean wp site), so WP_STORE must be preloaded: refused"; bad=1; }
     [ "$MYSQL_PROVIDER" = azure ] || { echo "ARMS names cache: its checks need the cross-request cache, which is the versions cache (it needs triggers), so MYSQL_PROVIDER must be azure: refused"; bad=1; } ;; esac
   case " $ARMS " in *" serial "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }
-    [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; } ;; esac
+    [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded sample store (the store site, never the clean wp site), so WP_STORE must be preloaded: refused"; bad=1; } ;; esac
   { [[ $SERIAL_ROUNDS =~ ^[0-9]{1,2}$ ]] && [ "$SERIAL_ROUNDS" -ge 1 ] && [ "$SERIAL_ROUNDS" -le 50 ]; } || { echo "SERIAL_ROUNDS must be a whole number from 1 to 50: refused"; bad=1; }
-  for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do
+  for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI" "$SITE_STORE"; do
     case $s in *"$FORBID_TAG"*) echo "site name $s contains $FORBID_TAG: refused"; bad=1;; esac
     [[ $s =~ $SITE_RE ]] || { echo "site name must be 3 to 24 characters of a-z and 0-9: $s"; bad=1; }
     case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused"; bad=1;; esac
   done
-  { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ]; } || { echo "the three site names must differ"; bad=1; }
+  { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ] && [ "$SITE_STORE" != "$SITE_WP" ] && [ "$SITE_STORE" != "$SITE_WC" ] && [ "$SITE_STORE" != "$SITE_WCAPI" ]; } || { echo "the four site names must differ"; bad=1; }
   if mysql_tier; then
-    # kind a loads the store itself (the mysql client, #1478 is fixed); approach-a has no loader wired here, so its wp arm needs the lead's preload
-    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
+    # kind a loads the store itself (the mysql client, #1478 is fixed); approach-a has no loader wired here, so its store site needs the lead's preload. The wp site is a clean WordPress and needs no store (pagefeather#3512)
+    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ] && store_needed; then echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name serial, cache or a latency with no wc unless WP_STORE=preloaded"; bad=1; fi
     case $MYSQL_PROVIDER in
       planetscale) d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; } ;;
       azure) az_admin_check || bad=1
@@ -804,7 +813,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "recorded $(date -u +%FT%TZ) (a row compares these with hb1202c: fewer tests, a longer cron interval, a preseed, a renamed event or 4 login tries can each lower a count with no fix)"
     echo "pagefeather_sha=$(git -C "$PFD" rev-parse HEAD 2>/dev/null) requested=${PF_SHA:-unset}"
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
-    echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
+    echo "sites: wp=$SITE_WP (clean WordPress, wp suite only) wc=$SITE_WC wc-api=$SITE_WCAPI store=$SITE_STORE; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
     echo "arm time limit: ARM_SECS=$ARM_SECS s per suite arm (rc1212 #2232)"
     echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; paid-dosql: Paid DO; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
@@ -820,12 +829,13 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "arm wp window: ${WP_WIN_START:-not started} .. ${WP_WIN_END:-not ended} (UTC, from the first seed request to the end of the run)"
     [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
     echo "job failures: $( [ -s "$ROOT/jobfail.txt" ] && tr '\n' ';' < "$ROOT/jobfail.txt" || echo none)"
+    echo "store failures: $( [ -s "$ROOT/storefail.txt" ] && tr '\n' ';' < "$ROOT/storefail.txt" || echo none) (the store site arms only; they never change the wp suite verdict, pagefeather#3512)"
     echo "files changed since v0.3.0 (15a39f0) at this sha: $(git -C "$PFD" diff --name-only 15a39f0 HEAD 2>/dev/null | tr '\n' ' ' | grep . || echo 'none, or the diff could not be read')"
     echo "cron_interval_ms: engine default $(cron_default | grep . || echo unreadable) (index.js at this sha)"
     for s in $ADDED; do echo "cron_interval_ms site $s (read back from the deploy record): $(cron_readback "$s")"; done
     [ -n "$ADDED" ] || echo "cron_interval_ms: no site was added, nothing to read back"
     if [ -n "$PRESEED_RAN" ]; then echo "preseed: ran on $PRESEED_RAN, a seed with NO store reset first"; else echo "preseed: none ran"; fi
-    echo "sample store (wp arm, site $SITE_WP): $SAMPLE_STATUS"
+    echo "sample store (store site $SITE_STORE; the wp site $SITE_WP is a clean WordPress with no store): $SAMPLE_STATUS"
     [ ! -f "$O/sample-store-c.log" ] || grep -a '^  \(ok\|FAIL\) ' "$O/sample-store-c.log" | sed 's/^/  sample readback:/'
     if want_arm import; then echo "arm import window: ${IMPORT_WIN_START:-not started} .. ${IMPORT_WIN_END:-not ended} (UTC); $(tr '\n' ' ' < "$O/import-result.txt" 2>/dev/null | grep . || echo 'no import-result.txt')"; else echo "arm import: not requested"; fi
     for arm in wp wc wc-api; do
@@ -937,7 +947,7 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   # $ROOT written after the source pointed at a file that is not there, so the load never ran on the fixture.
   local sample=$ROOT/sample-store.sql.gz
   # kind a (#1478): the loader reads the login from the environment (the password stays in this one subshell, MUST 7); mysql_env runs BEFORE lib.sh, which resets ROOT
-  ( if mysql_tier; then mysql_env WP; fi
+  ( if mysql_tier; then mysql_env STORE; fi
     if [ "$SITE_KIND" = approach-a ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" MYSQL_SSL_CA=$ROOT/azure-ca.pem; fi   # approach A only runs here with MYSQL_PROVIDER=azure (the job made the wp database); the loader reads the deploy.sh state
     stack_env && cd "$PFD" && . deploy/wfp/lib.sh && if [ "$SITE_KIND" = paid-dosql ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"; unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
   local rc=$?
@@ -1162,8 +1172,9 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
 }
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line="" t="" arm=""
-  case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
-  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
+  case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; "$SITE_STORE") t=STORE; arm="store";; esac
+  if [ "$arm" = store ]; then store_needed || { log "no arm needs the store site: site $s is not added"; return 1; }
+  else want_arm "$arm" || { [ "$arm" = wp ] && { want_arm import || want_arm upgrade; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }; fi
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
   case " $ADDED " in *" $s "*) ;; *) ADDED="$ADDED $s";; esac   # once: a retried add of the same site must not list it twice
@@ -1174,7 +1185,7 @@ addsite() {  # addsite <site> <suite>
   fi
   log "site add $s start ($suite, tier $SITE_KIND)"
   ( cd "${DEPLOY_TREE:-$PFD}" && eval "export $line $TS"   # DEPLOY_TREE: the upgrade row builds the site from the OLD release's clone
-    if [ -n "${ADD_PLAIN:-}" ]; then export THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=0; else export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1; fi
+    if [ -n "${ADD_PLAIN:-}" ]; then export THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=0; else export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=${ADD_WOO:-1}; fi   # ADD_WOO=0: the clean wp site has no WooCommerce in its build (pagefeather#3512)
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
     [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
     [ -z "${BOOT_SQL_PREFETCH:-}" ] || export BOOT_SQL_PREFETCH   # bq1211 #2201: the flag runtime/boot-prefetch.mjs reads; deploy/ passes it on once #2246 lands
@@ -1280,7 +1291,7 @@ store_db_update() {  # pagefeather#3447: a preloaded sample store keeps the db_v
   wv=$(sed -n 's/^WP_VERSION=\([0-9.]*\).*$/\1/p' "$PFD/runtime/build.sh" 2>/dev/null | head -1)
   dbv=$([ -n "$wv" ] && [ -f "$tbl" ] && awk -v v="$wv" '$1 == v && $2 ~ /^[1-9][0-9]+$/ {print $2; exit}' "$tbl")
   [ -n "$dbv" ] || { log "store db update: the wp_db_version of WordPress ${wv:-unreadable} is not in tests/conformance/wp-db-versions.txt"; jobfail "store db update: no wp_db_version for this WordPress"; return 1; }
-  base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
+  base=$(site_url "$SITE_STORE"); site_secrets "$SITE_STORE"
   ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$dbv"; export ADMIN_PASSWORD B EXPECT_DB_VERSION; cd "$PFD" && tmo 900 python3 -I $C/upgrade-check.py update ) > "$O/db-update.log" 2>&1
   rc=$?; log "store db update exit:$rc (expected db_version $dbv): $(db_update_note "$O/db-update.log")"
   [ $rc = 0 ] || jobfail "store db update exit $rc"
@@ -1294,8 +1305,8 @@ serial_reason() {  # serial_reason <serial-run.log>: the text of the LAST line t
 }
 serial_arm_run() {  # pq1210 #2101: the serial arm on the wp site (the preloaded store is ready, the admin password is the site's own); non-zero = it failed, and the job fails
   local APW STOK base rc why
-  base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
-  SERIAL_WIN_START=$(date -u +%FT%TZ); log "arm serial window start $SERIAL_WIN_START (site $SITE_WP, $SERIAL_ROUNDS rounds)"
+  base=$(site_url "$SITE_STORE"); site_secrets "$SITE_STORE"
+  SERIAL_WIN_START=$(date -u +%FT%TZ); log "arm serial window start $SERIAL_WIN_START (site $SITE_STORE, $SERIAL_ROUNDS rounds)"
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/serial-flow.py --rounds "$SERIAL_ROUNDS" --out "$O/serial.csv.txt" ) > "$O/serial-run.log" 2>&1
   rc=$?; SERIAL_WIN_END=$(date -u +%FT%TZ); log "arm serial_exit:$rc window end $SERIAL_WIN_END"
   if [ $rc != 0 ]; then
@@ -1310,8 +1321,8 @@ cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to 
   local APW STOK base rc=0 l2=off lg=$O/cache-check.log.txt
   [ "${OBJECT_CACHE_L2:-}" != 1 ] || l2=on
   [ -f "$PFD/runtime/tests/cache_check_a.py" ] || { log "arm cache: $PF_SHA has no runtime/tests/cache_check_a.py (#2157 is not in this sha): the arm does not run"; jobfail "arm cache: no cache_check_a.py at this sha"; return 1; }
-  base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
-  CACHE_WIN_START=$(date -u +%FT%TZ); log "arm cache window start $CACHE_WIN_START (site $SITE_WP, L2 $l2)"
+  base=$(site_url "$SITE_STORE"); site_secrets "$SITE_STORE"
+  CACHE_WIN_START=$(date -u +%FT%TZ); log "arm cache window start $CACHE_WIN_START (site $SITE_STORE, L2 $l2)"
   ( ADMIN_PASSWORD="$APW" B="$base" SPIKE_TOKEN="$STOK" STRICT_SKIPS=1 CACHE_ARM_L2=$l2 CACHE_CHECK_ONLY_A=1; export ADMIN_PASSWORD B SPIKE_TOKEN STRICT_SKIPS CACHE_ARM_L2 CACHE_CHECK_ONLY_A
     cd "$PFD" && tmo 2400 python3 -I runtime/tests/cache_check.py ) > "$lg" 2>&1
   rc=$?; log "arm cache_check_exit:$rc"
@@ -1323,8 +1334,8 @@ cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to 
   CACHE_WIN_END=$(date -u +%FT%TZ); log "arm cache window end $CACHE_WIN_END"
   return $rc
 }
-LATENCY_SITE_READY=""   # set by wp_site_arms: the wp site is up and its store is ready, so a latency number would be a number of a real store (used by the jobs with no wc site)
-latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile, once, after the last suite arm: on SITE_WC when ARMS names wc, else on SITE_WP. NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
+LATENCY_SITE_READY=""   # set by store_site_arms: the store site is up and its store is ready, so a latency number would be a number of a real store (used by the jobs with no wc site)
+latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile, once, after the last suite arm: on SITE_WC when ARMS names wc, else on the store site SITE_STORE (never the clean wp site, pagefeather#3512). NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
   local rc=0 f=$O/latency.txt st site woo
   rm -f "$f"
   # WOO is always set, never left to the site: a job that has a wc site is measured on it (WooCommerce pages, WOO=1); every other job on the wp site (plain pages, WOO=0)
@@ -1332,9 +1343,9 @@ latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile,
     site=$SITE_WC; woo=1
     case " $ADDOK " in *" $SITE_WC "*) ;; *) log "arm latency: the wc site was not added, the arm does not run"; return 0;; esac
   else
-    site=$SITE_WP; woo=0
-    case " $ADDOK " in *" $SITE_WP "*) ;; *) log "arm latency: the wp site was not added, the arm does not run"; return 0;; esac
-    [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the wp store was not ready, the arm does not run"; return 0; }
+    site=$SITE_STORE; woo=0
+    case " $ADDOK " in *" $SITE_STORE "*) ;; *) log "arm latency: the store site was not added, the arm does not run"; return 0;; esac
+    [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the store was not ready, the arm does not run"; return 0; }
   fi
   LATENCY_WIN_START=$(date -u +%FT%TZ); log "arm latency window start $LATENCY_WIN_START (site $site, WOO=$woo)"
   tmo -k 30 900 env -i PATH="$PATH" python3 -I "$C/latency_arm.py" --kind "$SITE_KIND" --site "$site" --woo "$woo" --sub "$SUB" --out "$f" > "$O/latency-run.log" 2>&1
@@ -1346,33 +1357,44 @@ latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile,
   fi
   return 0
 }
-wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the cache arm, then the wp suite; each logs its UTC window (pq1210 #2101). A canary gate follows serial and cache: a canary ends at its first defect, not after the wp suite (#3376; canary cqtwl5, 2026-12-20: a serial failure at 03:30Z waited 38 minutes)
+store_site_arms() {  # the arms on the store site once its store is ready: the db update, serial (a site no arm has touched), then the cache arm; each logs its UTC window (pq1210 #2101). A store failure ends the store arms in a canary (#3376 per site) and is never a wp failure (pagefeather#3512)
   LATENCY_SITE_READY=1
-  if want_arm serial || want_arm cache; then store_db_update; canary_gate; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php
+  if want_arm serial || want_arm cache; then store_db_update; store_stop && return 0; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php
   want_arm serial && serial_arm_run
-  canary_gate
+  store_stop && return 0
   want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp; then
-    WP_WIN_START=$(date -u +%FT%TZ); log "arm wp window start $WP_WIN_START"
-    runarm wp "$SITE_WP" wp "SEED_X=1"
-    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
-  fi
+  return 0
 }
-wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store the lead preloaded into the wp database), then the suite
-  if addsite "$SITE_WP" "wp wc"; then
-    if [ "$WP_STORE" = preloaded ] && az_box; then   # azure: the job made the wp database itself, so no lead could preload it; the job loads the store here
-      if load_sample "$SITE_WP"; then wp_site_arms; else log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"; fi
+store_stop() {  # a canary ends the STORE arms at the first store failure (the per-site form of #3376); a round runs them all. The wp suite is never behind it (pagefeather#3512)
+  canary_mode && [ -s "$ROOT/storefail.txt" ] || return 1
+  log "canary fail-fast, the store arms end: $(tr '\n' ';' < "$ROOT/storefail.txt")"
+  return 0
+}
+store_arm_run() {  # pagefeather#3512: the store site, ONE place for every arm that needs the real sample store (serial, cache, latency with no wc). Every failure in it goes to storefail.txt (STORE_CTX), so it never changes the wp row
+  store_needed || return 0
+  STORE_CTX=1
+  if addsite "$SITE_STORE" "wp wc"; then
+    if [ "$WP_STORE" = preloaded ] && az_box; then   # azure: the job made the store database itself, so no lead could preload it; the job loads the store here
+      if load_sample "$SITE_STORE"; then store_site_arms; else log "store site: SAMPLE STORE NOT LOADED, STOP (no store arm on an empty store)"; fi
     elif [ "$WP_STORE" = preloaded ]; then   # a MySQL tier has no working loader at v0.3.0; the lead loaded the store on the laptop before the box (BL1203-LEAD, D-K1)
-      SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load it)"
-      log "arm wp: $SAMPLE_STATUS"
-      if preloaded_ready "$SITE_WP"; then wp_site_arms
-      else log "arm wp: the preloaded store is not ready, STOP (no suite run)"; fi
-    elif load_sample "$SITE_WP"; then
-      wp_site_arms
+      SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_STORE) (no loader ran; this job did not load it)"
+      log "store site: $SAMPLE_STATUS"
+      if preloaded_ready "$SITE_STORE"; then store_site_arms
+      else log "store site: the preloaded store is not ready, STOP (no store arm)"; fi
+    elif load_sample "$SITE_STORE"; then
+      store_site_arms
     else
-      log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
+      log "store site: SAMPLE STORE NOT LOADED, STOP (no store arm on an empty store)"
     fi
+  fi
+  STORE_CTX=""
+}
+wp_arm_run() {  # pagefeather#3512: the wp suite on a CLEAN WordPress: a database the build installed itself, no dump, no WooCommerce, no store step, no other arm. Its verdict is its own: nothing on the store site can reach it
+  want_arm wp || return 0
+  if ADD_WOO=0 addsite "$SITE_WP" wp; then
+    WP_WIN_START=$(date -u +%FT%TZ); log "arm wp window start $WP_WIN_START"
+    runarm wp "$SITE_WP" wp "SEED_NO_WOO=1"
+    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
   fi
 }
 import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` route (deploy/wfp/README.md steps 1 to 4) on one plain kind a site; the verdict lines go to import-result.txt, names and codes only
@@ -1420,7 +1442,7 @@ import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` rou
 az_provision || { log "azure databases could not be made: job FAILED (what was made is dropped by finalize)"; exit 22; }   # before any site is added; a no-op unless MYSQL_PROVIDER=azure on a MySQL tier
 if want_arm upgrade; then upgrade_arm_run; job_verdict; exit 0; fi   # mr1214 #2547: the upgrade row runs no suite
 if want_arm import; then import_arm_run; else
-# ---- wp on $SITE_WP (sample store) ----
+# ---- wp on $SITE_WP (a CLEAN WordPress, pagefeather#3512) ----
 bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; rc=$?; log "install_wp_exit:$rc"; canary_install wp $rc wp
 wp_arm_run
 canary_gate
@@ -1437,6 +1459,8 @@ if addsite "$SITE_WCAPI" wc; then
   runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
 fi
 canary_gate
+# ---- the store site: serial, cache, and the latency of a job with no wc site; LAST, so a store failure can never stand in front of a suite row (pagefeather#3512) ----
+store_arm_run
 fi
 want_arm latency && latency_arm_run   # lt1218: after the last suite arm, before the verdict; its own state, never a job failure
 job_verdict

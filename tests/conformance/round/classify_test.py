@@ -165,6 +165,13 @@ class End(unittest.TestCase):
             r = C.classify_end(ctx({"STOP.txt": "STOPPED: job exit code %d" % rc, "job.log": ""}, status="FAILED"))
             self.assertEqual((r["end"], r["code"]), ("defect", code))
 
+    def test_a_store_site_failure_is_its_own_code_and_the_wp_row_stands_on_its_own_report(self):   # pagefeather#3512: box-job.sh exit 26, the store arms failed, every suite arm matched
+        r = C.classify_end(ctx({"conditions.txt": cond(GOOD, "none"), "job.log": "finalize start (job rc 26)\njob STORE FAILED (wp and wc rows stand): arm serial exit 1;\n"}, status="FAILED"))
+        self.assertEqual((r["end"], r["code"], r["rc"]), ("defect", "STORE_FAILED", 26))
+        self.assertTrue(r["arms"]["wp"]["match"] is True and r["arms"]["wc"]["match"] is True)   # the suite rows are read as the box measured them
+        r = C.classify_end(ctx({"conditions.txt": cond(GOOD, "none"), "job.log": "finalize start (job rc 22)\njob FAILED: arm cache exit 1;\n"}, status="FAILED"))
+        self.assertEqual(r["code"], "JOB_FAILED")   # 22 stays what it was: a suite or job failure
+
     def test_a_scan_hit_is_a_defect_that_reads_nothing_from_the_box(self):
         r = C.classify_end(ctx({"conditions.txt": cond(GOOD), "STOP.txt": "SECRET sk-live-abcdef"}, scan="hold", status="done"))
         self.assertEqual((r["end"], r["code"], r["line"], r["arms"]), ("defect", "SCAN_HIT", "", {}))

@@ -35,7 +35,7 @@ LATENCY_ARM = "latency"
 # A test computes it from FIXED and the profile and compares: a larger number is a reviewed change to this line.
 LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 # The only keys a job input may hold (MUST 1): the planner writes these and nothing else, so no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE can reach a box job.
-INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
+INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "SITE_STORE", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary used to give 1800 s, the smallest value box-job.sh accepts
@@ -102,7 +102,7 @@ FIXED = (
     Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp latency", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
     Kind("p-upgrade-a", "p", 3, "approach-a", "upgrade", "upg", "approach-a-az-upg", P_MYSQL_2, (), "deploy/README.md:130"),
     Kind("p-upgrade-paid-dosql", "p", 4, "paid-dosql", "upgrade", "upg", "paid-dosql-upg", None, (), "docs/guide/start-here.md:58"),
-    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api latency", "conf", "kind-a-az", W_MYSQL_1, _PRE, "deploy/wfp/README.md:80"),
+    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api latency", "conf", "kind-a-az", W_MYSQL_1, (), "deploy/wfp/README.md:80"),
     Kind("w-b-dosql", "w", 2, "b-dosql", "wp latency", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
     Kind("w-site-import", "w", 3, "a", "import", "imp", "kind-a-az-imp", W_MYSQL_2, (), "deploy/wfp/README.md:80"),
     Kind("w-upgrade-kind-a", "w", 4, "a", "upgrade", "upg", "kind-a-az-upg", W_MYSQL_3, (), "deploy/wfp/README.md:80"),

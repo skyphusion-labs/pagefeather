@@ -29,7 +29,7 @@ EARLY_LINE = "no arm report"
 
 # the exit codes of box-job.sh, and what a recurrence means (#2763): transient = a retry can fix it, defect = a human must
 TRANSIENT_RC = {10: "APT_LOCK", 12: "TF_DOWNLOAD", 13: "CLONE", 14: "TOKEN_VERIFY", 15: "FIXTURE_PRESIGN", 24: "AZURE_HOST_WAIT", 25: "BOX_STACK"}
-DEFECT_RC = {11: "NODE_INSTALL", 19: "PREFLIGHT_REFUSED", 20: "BOX_JOB", 21: "SITE_STILL_UP", 22: "JOB_FAILED", 23: "BOX_JOB"}
+DEFECT_RC = {11: "NODE_INSTALL", 19: "PREFLIGHT_REFUSED", 20: "BOX_JOB", 21: "SITE_STILL_UP", 22: "JOB_FAILED", 23: "BOX_JOB", 26: "STORE_FAILED"}   # 26 (pagefeather#3512): only the store site arms failed; the suite arms in `arms` are read as they are, so the wp row stands on its own report
 GRANTS_404 = re.compile(r"grants?[^\n]{0,80}404|404[^\n]{0,80}grants?", re.I)   # v0.5.0 grants 404 (#2755): a transient if it recurs
 NODE_OLD = re.compile(r"node(\.js)? v?18\b|reads \[v18", re.I)                      # node v18 on the box (#2755): a recurrence is a defect
 

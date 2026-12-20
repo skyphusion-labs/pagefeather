@@ -482,12 +482,12 @@ def seed(st, dbs, users):
     json.dump({"dbs": base + dbs, "users": {u: {"grants": [], "ssl": True, "max": 70} for u in users}}, open(os.path.join(st, "server.json"), "w"))
 
 
-_OTHER_DB = ["cq254bwb01a", "cq254bwb01b", "cq254bwb01c", "cqtwl5pb01a"]
-_OTHER_US = ["cq254bwb01au1a2b3c", "cq254bwb01bu1a2b3d", "cq254bwb01cu1a2b3e", "cqtwl5pb01au000001", "cqk9k9wb02cu00ff00"]
-_OWN_DB = ["cqm5vmwb01a", "cqm5vmwb01b", "cqm5vmpb02a"]
-_OWN_US = ["cqm5vmwb01au0a0a0a", "cqm5vmwb01bu0a0a0b"]
-_OUT_DB = ["pfsite1", "cq254bwb01d", "cq254bxb01a", "cq254bwb1a", "cqtwl5wb01aa", "cq254bwb01a1"]
-_OUT_US = ["upfsite1", "cq254bwb01au12345", "cq254bwb01auABCDEF", "cq254bwb01du1a2b3c", "pfadmin", "cq254bwb01au1a2b3cd"]
+_OTHER_DB = ["cq254bwb01a", "cq254bwb01b", "cq254bwb01c", "cq254bwb01d", "cqtwl5pb01a"]   # d: the store site (pagefeather#3512)
+_OTHER_US = ["cq254bwb01au1a2b3c", "cq254bwb01bu1a2b3d", "cq254bwb01cu1a2b3e", "cq254bwb01du1a2b3f", "cqtwl5pb01au000001", "cqk9k9wb02cu00ff00"]
+_OWN_DB = ["cqm5vmwb01a", "cqm5vmwb01b", "cqm5vmwb01d", "cqm5vmpb02a"]
+_OWN_US = ["cqm5vmwb01au0a0a0a", "cqm5vmwb01bu0a0a0b", "cqm5vmwb01du0a0a0c"]
+_OUT_DB = ["pfsite1", "cq254bwb01e", "cq254bxb01a", "cq254bwb1a", "cqtwl5wb01aa", "cq254bwb01a1"]
+_OUT_US = ["upfsite1", "cq254bwb01au12345", "cq254bwb01auABCDEF", "cq254bwb01eu1a2b3c", "pfadmin", "cq254bwb01au1a2b3cd"]
 
 
 def sweep_state(name):
@@ -500,7 +500,7 @@ EXTRA = {"FAKE_LIST_EXTRA": ",".join(_OUT_DB + _OUT_US)}   # a looser server reg
 st = sweep_state("sweep")
 r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra=EXTRA)
 ok("#3457 sweep: exit 0 (%s)" % (r.stderr.strip()[:80] or r.stdout.strip()[:80]), r.returncode == 0)
-ok("#3457 sweep: the one line names counts and tags only", r.stdout.strip() == "az sweep: dropped 4 db, 5 users from other rounds tags=cq254b,cqk9k9,cqtwl5")
+ok("#3457 sweep: the one line names counts and tags only", r.stdout.strip() == "az sweep: dropped 5 db, 6 users from other rounds tags=cq254b,cqk9k9,cqtwl5")
 S_ = srv(st)
 ok("#3457 sweep: another round's databases and users are gone", not set(_OTHER_DB) & set(S_["dbs"]) and not set(_OTHER_US) & set(S_["users"]))
 ok("#3457 sweep: the box's own tag survives (databases and users, both lanes of its tag)", set(_OWN_DB) <= set(S_["dbs"]) and set(_OWN_US) <= set(S_["users"]))
@@ -508,7 +508,7 @@ ok("#3457 sweep: a name outside the pattern survives (database and user)", set(_
 log = sqllog(st)
 drops = [l for l in log.splitlines() if l.startswith("DROP")]
 ok("#3457 sweep: the only writes are DROP USER and DROP DATABASE of the other rounds, none IF EXISTS, none of an outside or own name",
-   len(drops) == 9 and all(("IF EXISTS" not in l) and any(n in l for n in _OTHER_DB + _OTHER_US) for l in drops)
+   len(drops) == 11 and all(("IF EXISTS" not in l) and any(n in l for n in _OTHER_DB + _OTHER_US) for l in drops)
    and not any(("'%s'" % n in l) or ("`%s`" % n in l) for l in drops for n in _OWN_DB + _OWN_US + _OUT_DB + _OUT_US))
 calls = open(os.path.join(st, "calls.log")).read()
 ok("#3457 sweep: the admin password is in no argv, no output; every client call had MYSQL_PWD", APW not in calls + r.stdout + r.stderr + log and "pwd=none" not in calls)
@@ -519,7 +519,7 @@ r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra=EXTRA)
 ok("#3457 sweep control: only the box's own tag and outside names there: nothing dropped, 0 and 0", r.returncode == 0 and "dropped 0 db, 0 users from other rounds" in r.stdout and "DROP" not in sqllog(st))
 st = sweep_state("sweep-stick")
 r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra={"FAKE_DROP_STICKS": "1"})
-ok("#3457 sweep: a drop that does not read back gone is exit 2 and says LEFT BEHIND with counts", r.returncode == 2 and "LEFT BEHIND" in r.stderr and "4 of 4 db" in r.stderr)
+ok("#3457 sweep: a drop that does not read back gone is exit 2 and says LEFT BEHIND with counts", r.returncode == 2 and "LEFT BEHIND" in r.stderr and "5 of 5 db" in r.stderr)
 st = sweep_state("sweep-fail")
 r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra={"FAKE_FAIL_ON": "DROP USER"})
 ok("#3457 sweep: a refused DROP USER is exit 2 (never a pass), no password in the output", r.returncode == 2 and APW not in r.stdout + r.stderr)
@@ -532,7 +532,9 @@ _sw = _txt3 = open(SRC).read()
 for label, old, new in (
         ("shape check off", "        if rx.fullmatch(n) and n[:6] != keep_tag:\n", "        if n[:6] != keep_tag:\n"),
         ("own tag dropped", "        if rx.fullmatch(n) and n[:6] != keep_tag:\n", "        if rx.fullmatch(n):\n"),
-        ("no read back", "    left = sum(1 for u in users if count_user(run, u) != 0) + sum(1 for d in dbs if count_schema(run, d) != 0)\n", "    left = 0\n")):
+        ("no read back", "    left = sum(1 for u in users if count_user(run, u) != 0) + sum(1 for d in dbs if count_schema(run, d) != 0)\n", "    left = 0\n"),
+        ("store letter d out of the database shape", 'SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]")', 'SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]")'),
+        ("store letter d out of the user shape", 'SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]u[0-9a-f]{6}")', 'SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}")')):
     src = _sw.replace(old, new) if _sw.count(old) == 1 else _sw
     ok("#3457 sweep mutant %s: its target is in the source once" % label, src != _sw)
     try:
@@ -547,6 +549,10 @@ for label, old, new in (
             hit = any(("'%s'" % n in l or "`%s`" % n in l) for l in sqllog(st).splitlines() if l.startswith("DROP") for n in _OUT_DB + _OUT_US)
         elif label == "own tag dropped":
             hit = not set(_OWN_DB) <= set(S_["dbs"])
+        elif label == "store letter d out of the database shape":
+            hit = "cq254bwb01d" in S_["dbs"]   # the store site database of another round would be left on the server (pagefeather#3512)
+        elif label == "store letter d out of the user shape":
+            hit = "cq254bwb01du1a2b3f" in S_["users"]
         else:
             hit = r.returncode == 0
         ok("#3457 sweep mutant %s: the tests above would go red" % label, hit)
