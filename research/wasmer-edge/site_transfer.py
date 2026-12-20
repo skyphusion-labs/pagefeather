@@ -10,7 +10,7 @@ import sys
 import tarfile
 import tempfile
 
-from bundle import digest, private_json, save_private, site_origin
+from bundle import BeforeWriteRefusal, digest, private_json, save_private, site_origin
 from volume import upload_files
 
 RECOVERY = 'recovery.json'
@@ -208,7 +208,7 @@ def restore(args, run, config, env):
     if (run / 'progress.json').exists():
         state = private_json(run / 'progress.json')
         if state.get('public') or state.get('current') or state.get('pending'):
-            raise ValueError('Restore into a fresh prepared or stage-only deployment')
+            raise BeforeWriteRefusal('Restore into a fresh prepared or stage-only deployment')
     canonical = None
     if args.from_origin:
         if not state.get('app') or state.get('public') is not False:

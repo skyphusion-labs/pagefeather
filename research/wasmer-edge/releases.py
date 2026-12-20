@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from urllib.error import URLError
 
-from bundle import configuration, digest, package_digest, private_json, save_private
+from bundle import BeforeWriteRefusal, configuration, digest, package_digest, private_json, save_private
 
 RELEASE = re.compile(r'[a-f0-9]{24}')
 UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin', 'cron', 'smtp', 'cache_paths', 'managed_mysql')
@@ -107,7 +107,7 @@ class Releases:
         current = self.current()
         previous = self.state.get('previous')
         if not previous:
-            raise ValueError('This run has no previous verified Wasmer release')
+            raise BeforeWriteRefusal('This run has no previous verified Wasmer release')
         versions = self.provider.versions(self.app)
         if previous['version'] not in versions:
             raise RuntimeError('Wasmer no longer lists the previous release')
