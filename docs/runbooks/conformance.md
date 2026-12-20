@@ -323,6 +323,7 @@ Why: GitHub counts the last push. The approver must be someone other than the la
 | Cloudflare sweep not clean (for example D1 unreadable) | broker sweep read | `CF_NOT_CLEAN`, with `detail=<words>` on the kept line | KEPT |
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
+| box lost | `collect.run_collect`: a released box with no `done` or `FAILED` status object whose Vultr instance reads a clean 404 on two reads 5 s apart (a 200, a wrong label or a read error ends nothing; the stream is never read for this) | `BOX_LOST` | nothing read from the box (MUST 27); end saved, then the normal teardown; a canary aborts in the same pass; defect: issue, no row |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
 | lock release failed after close | lock read, delete or read-back failed | `LOCK_RELEASE_FAILED` | keeps the closing pass's rows and opens an issue with the step and code. A later pass releases a lock still owned by the closed round, verifies it is gone and emits zero rows. |
 

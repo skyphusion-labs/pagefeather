@@ -700,6 +700,75 @@ class KeptGuards(unittest.TestCase):
         self.assertTrue(kept[0].startswith("COLLECT kept %s item0=R2_NOT_EMPTY" % STEM))
 
 
+class BoxLost(unittest.TestCase):
+    """pf#3521: a released box with no done/FAILED status object whose Vultr instance reads a clean 404 twice ends BOX_LOST in that pass. Anything else ends nothing."""
+    P, W = "cq7k2mp-b01", "cq7k2mw-b02"
+
+    def setUp(self):
+        self.sleeps = []
+        self.real = CO.SLEEP
+        CO.SLEEP = self.sleeps.append   # no real sleep in a test
+        self.addCleanup(setattr, CO, "SLEEP", self.real)
+
+    def vid(self, rec, stem):
+        return next(e["instance_id"] for e in rec["stems"] if e["stem"] == stem)
+
+    def test_a_404_twice_ends_BOX_LOST_tears_it_down_and_a_canary_closes_in_one_pass(self):
+        st, ops, rec = F.build(kinds=("p-approach-a", "w-b-dosql"))
+        ops.td.vultr["instance"].pop(self.vid(rec, self.W))   # the w box was killed mid-arm: no status object, no instance
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["closed"]), ("closed", True))
+        self.assertIn("BOX_LOST", o["codes"])
+        self.assertIn("CANARY_ABORT", o["codes"])
+        self.assertIn(self.W + ":BOX_LOST", o["codes"])
+        self.assertEqual(st.cstate()["boxes"][self.W]["end"], {"end": "defect", "code": "BOX_LOST", "line": "", "arms": {}, "rc": None})
+        self.assertEqual(self.sleeps, [CO.BOX_LOST_GAP])   # two reads, one gap, between them
+        self.assertEqual([c for c in ops.log if c[0] == "fetch_scan" and c[1] == self.W], [])   # MUST 27: nothing read from the box
+        self.assertNotIn(self.W + "-cf", list(ops.td.tokens.values()))
+        self.assertEqual((ops.td.tokens, ops.td.vultr["instance"]), ({}, {}))
+        self.assertIn("BOX_LOST", [i["code"] for i in o["issues"]])
+
+    def one_open(self, mutate):
+        st, ops, rec = F.build()
+        mutate(ops, self.vid(rec, STEM))
+        o = run(st, ops)
+        self.assertEqual(o["status"], "open")
+        self.assertNotIn("BOX_LOST", o["codes"])
+        self.assertEqual((st.saves, ops.td.deletes()), (0, []))   # nothing saved, nothing torn down: the box stays open
+        return ops
+
+    def test_a_200_ends_nothing(self):
+        ops = self.one_open(lambda ops, vid: None)
+        self.assertEqual(len([c for c in ops.td.calls if c[0] == "vultr_get"]), 1)   # one read, no second
+
+    def test_a_wrong_label_ends_nothing(self):
+        self.one_open(lambda ops, vid: ops.td.vultr["instance"].__setitem__(vid, "postern-mail"))
+
+    def test_a_read_error_ends_nothing(self):
+        self.one_open(lambda ops, vid: ops.td.unreadable.add(vid))
+
+    def test_a_404_then_a_200_ends_nothing(self):
+        def flip(ops, vid):
+            real = ops.td.vultr_get
+            seen = []
+
+            def get(what, v):
+                seen.append(v)
+                if len(seen) == 1:
+                    return 404, None
+                return 200, "pfbox-" + STEM
+            ops.td.vultr_get = get
+        self.one_open(flip)
+
+    def test_the_deadline_path_is_unchanged(self):
+        st, ops, rec = F.build()
+        ops.td.vultr["instance"].pop(self.vid(rec, STEM))   # even a gone instance: past the deadline the end is DEADLINE, and no instance read happens first
+        o = run(st, ops, now=F.CREATED + F.DEADLINE_OFF + 1)
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"]["code"], "DEADLINE")
+        self.assertNotIn("BOX_LOST", o["codes"])
+        self.assertEqual(self.sleeps, [])
+
+
 if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
