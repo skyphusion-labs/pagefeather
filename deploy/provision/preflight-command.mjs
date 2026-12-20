@@ -33,7 +33,7 @@ async function getOperation([scope, command, ...args]) {
   throw Object.assign(new Error(USAGE), { exitCode: 2 });
 }
 
-export async function main(args, env, { out = console.log, fetchImpl = globalThis.fetch } = {}) {
+export async function main(args, env, { out = console.log, err = console.error, fetchImpl = globalThis.fetch } = {}) {
   const { scope, operation, parsed } = await getOperation(args);
   const checks = [];
   const target = { site: parsed.name || null };
@@ -43,7 +43,9 @@ export async function main(args, env, { out = console.log, fetchImpl = globalThi
       state, scope, operation, account, credential: env.CLOUDFLARE_API_TOKEN ? 'CLOUDFLARE_API_TOKEN' : null,
       target, checks, writes,
     }, null, 2));
-    return state === 'read-checks-passed' ? 0 : 2;
+    if (state === 'read-checks-passed') return 0;
+    err(`preflight ${scope} ${operation}: ${state}${checks.filter((c) => c.state !== 'verified').map((c) => `; ${c.check}: ${c.state}`).join('')}. The report is above. Nothing was run.`); // pagefeather#3304: the reason, for the --json envelope
+    return 2;
   };
   function mark(check, state, httpStatus) {
     checks.push({ check, state, ...(httpStatus ? { httpStatus } : {}) });

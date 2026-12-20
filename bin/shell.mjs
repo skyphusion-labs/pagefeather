@@ -23,6 +23,9 @@ import { DB_USAGE, EDGE_USAGE, SITE_USAGE, rewriteAlias } from '../deploy/provis
 
 const JSON_FAILED_MSG = 'the command failed or was partly done; the reason is on stderr';
 const JSON_REFUSED_MSG = 'the command was refused before it ran; the reason is on stderr';
+// A fixed reason for a refusal that echoes argv in its stderr text (no argv value is copied into the envelope, #3250).
+const UNKNOWN_COMMAND_MSG = 'the first word is not a pagefeather command. Run pagefeather --help for the list. Nothing was run.';
+const UNKNOWN_SUBCOMMAND_MSG = 'the second word is not a command of this group. Run pagefeather <group> --help for the list. Nothing was run.';
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
 // A subcommand main's return, or a thrown exitCode, as a process exit code: 0 or nothing is 0, an integer 1 to 255 is itself,
@@ -69,6 +72,8 @@ const adapterOf = (path) => async () => (await import(path)).default;
 // `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling stays for one MINOR as an alias (REMOVE_IN).
 // A refusal made by the shell itself carries this module-private symbol, so no error from a subcommand can claim to be one (#3250 N-b).
 const REFUSAL = Symbol('pagefeather.refusal');
+// The fixed reason a shell-level refusal gives under --json. Private, so no error from a subcommand can set the envelope text (#3304).
+const JSON_REASON = Symbol('pagefeather.json-reason');
 // Did the command print its own JSON object (so the envelope would be a second one)? A real parse, not a brace test (#3250 N-c).
 const isJsonObject = (m) => { try { const v = JSON.parse(String(m)); return v !== null && typeof v === 'object' && !Array.isArray(v); } catch { return false; } };
 export const REMOVE_IN = '0.6.0';
@@ -92,6 +97,7 @@ const onboardRun = async (argv, env, io) => {
 export const SUBCOMMANDS = {
   auth: {
     about: 'sign in to a provider from this machine (auth cloudflare login|status)',
+    json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => (await import('./cloudflare-auth.mjs')).AUTH_USAGE,
     run: async (argv, env, io) => {
       const { machine } = await import('../deploy/provision/site-command.mjs');
@@ -104,16 +110,19 @@ export const SUBCOMMANDS = {
   },
   site: {
     about: 'add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)',
+    json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => SITE_USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).siteMain(argv, env, io),
   },
   db: {
     about: 'create or attach the MySQL database of a site (db create planetscale, db attach external)',
+    json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => DB_USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).dbMain(argv, env, io, { onboard: onboardRun }),
   },
   edge: {
     about: 'set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)',
+    json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => EDGE_USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).edgeMain(argv, env, io),
   },
@@ -163,6 +172,7 @@ export function helpText(subcommands = SUBCOMMANDS) {
     ...Object.entries(subcommands).map(([k, v]) => `  ${k.padEnd(w)}  ${v.about}`),
     '',
     '  --version  print the version',
+    '  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag',
     '',
     'Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.',
   ].join('\n');
@@ -185,34 +195,50 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
   let printedObject = false; // a command that printed its own JSON object has said what it had to
   try {
     // The guard runs FIRST: before the version, the help, the unknown-command text or any echo of an argument.
-    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2 }); // a refusal: nothing was run
+    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2, [JSON_REASON]: SECRET_ARGV_MSG }); // a refusal: nothing was run
     // An old spelling that has a faithful new spelling runs as the new one, with one stderr note (design section 4). A --help
     // keeps the old text; an old spelling with no faithful translation (rewriteAlias returns null) runs exactly as it did.
     const alias = subcommands.site && !argv.includes('--help') && !argv.includes('-h') ? rewriteAlias(argv) : null;
     if (alias) { err(scrubText(alias.note, env)); argv = alias.argv; }
     const [cmd, ...restArgs] = argv;
     let rest = restArgs;
+    const words = [cmd]; // the command name an envelope reports
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     let sub = Object.hasOwn(subcommands, cmd) ? subcommands[cmd] : undefined; // an own name only: __proto__ and constructor are not commands (#3250 N-d)
     if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
-      throw Object.assign(new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`), { [REFUSAL]: true });
+      throw Object.assign(new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`), { [REFUSAL]: true, [JSON_REASON]: `"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".` });
     }
-    if (!sub) throw Object.assign(new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`), { [REFUSAL]: true });
+    if (!sub) throw Object.assign(new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_COMMAND_MSG });
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {
       const [g, ...inner] = rest;
       if (!g || g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return g ? 0 : 1; }
       const next = Object.hasOwn(sub.subcommands, g) ? sub.subcommands[g] : undefined;
-      if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`), { [REFUSAL]: true });
-      sub = next; rest = inner;
+      if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_SUBCOMMAND_MSG });
+      sub = next; rest = inner; words.push(g);
     }
     const endOfOptions = rest.indexOf('--');
     const options = endOfOptions === -1 ? rest : rest.slice(0, endOfOptions);
     if (options.includes('--help') || options.includes('-h')) { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
-    const code = await sub.run(rest, env, { out: (m) => { if (isJsonObject(m)) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) });
+    const subIo = { out: (m) => { if (isJsonObject(m)) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) };
+    // pagefeather#3304: --json is one envelope on EVERY command. A command marked json: 'own' (site, db, edge, auth) makes its own; any other command
+    // (worker, onboard, preflight, the edge commands) runs here inside the same machine(), with --json taken off its argv.
+    // worker preview is wrapped too (the #3203 contract is one envelope per command): its report lands in result.report. Preview
+    // prints that report only when --json is on its own argv, so it alone keeps the flag.
+    if (options.includes('--json') && sub.json !== 'own') {
+      const { machine } = await import('../deploy/provision/site-command.mjs');
+      const keepJson = cmd === 'worker' && rest[0] === 'preview';
+      const args = keepJson ? rest : rest.filter((a, i) => !(a === '--json' && (endOfOptions === -1 || i < endOfOptions)));
+      const named = args.filter((a) => !a.startsWith('-')).slice(0, cmd === 'preflight' ? 2 : 1);
+      return exitCodeOf(await machine(words.join(' '), options, env, subIo, async (cio, ctx) => {
+        ctx.command = [...words, ...named].join(' ');
+        return sub.run(args, env, cio);
+      }));
+    }
+    const code = await sub.run(rest, env, subIo);
     return exitCodeOf(code);
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
@@ -222,7 +248,7 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     const code = refused && argv.includes('--json') ? 2 : exitCodeOf(e && e.exitCode) || 1;
     if (argv.includes('--json') && !printedObject) {
       const kind = code === 2 ? 'refused' : code === 3 ? 'partial' : 'provider';
-      out(JSON.stringify({ schema: 1, ok: false, code, command: null, site: null, result: null, error: { kind, message: code === 2 ? JSON_REFUSED_MSG : JSON_FAILED_MSG } }));
+      out(JSON.stringify({ schema: 1, ok: false, code, command: null, site: null, result: null, error: { kind, message: (e && e[JSON_REASON]) || (code === 2 ? JSON_REFUSED_MSG : JSON_FAILED_MSG) } }));
     }
     return code;
   }

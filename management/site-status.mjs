@@ -66,12 +66,9 @@ export async function siteStatusService({ packageRoot, version, node, sites, env
         const result = { schema: cli.schema, command: cli.command, code: cli.code, ok: cli.ok,
           error: cli.error ? { kind: cli.error.kind } : null };
         // CLI output can contain account details. Publish only the defined state.
-        if (Array.isArray(cli.result?.output) && cli.result.output.length === 1) {
-          try {
-            const report = JSON.parse(cli.result.output[0]);
-            if (['present', 'absent', 'unowned', 'unreadable'].includes(report.state)) result.state = report.state;
-          } catch { /* no structured status report */ }
-        }
+        // The CLI puts the report object it printed in result.report (pagefeather#3304), already parsed.
+        const report = cli.result?.report;
+        if (report !== null && typeof report === 'object' && ['present', 'absent', 'unowned', 'unreadable'].includes(report.state)) result.state = report.state;
         return { kind: 'status', siteId: id, outcome: ['completed', 'failed', 'refused', 'partial'][cli.code], cli: result };
       }).finally(() => flights.delete(key));
       flight = { controller, promise, callers: 0 };

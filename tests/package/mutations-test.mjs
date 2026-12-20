@@ -53,7 +53,7 @@ mutant('a dropped subcommand (golden record)', 'cli-golden-test.mjs', [['bin/she
 mutant('a renamed subcommand that the docs name (docs command lines)', 'cli-docs-test.mjs', [['bin/shell.mjs', "  edge: {\n    about:", "  edge2: {\n    about:"]]);
 
 // ernst #2020: the bin hands setup and teardown scrubbed sinks
-mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) });', 'out(m); }, err: (m) => err(m) });']]);
+mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) };', 'out(m); }, err: (m) => err(m) };']]);
 
 // TM-NP1209-8: the exact list
 mutant('an injected .env', 'pack-files-test.mjs', [addFile('.env')], plant('.env'));
@@ -84,7 +84,7 @@ mutant('MYSQL_PASSWORD is dropped from the list (and the pattern is off)', 'shel
 mutant('the URL password decode is not guarded (a bad escape throws)', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'try { add(decodeURIComponent(m[2]), classMinLen); } catch { /* a bad percent escape: the raw form is already added */ }', 'add(decodeURIComponent(m[2]), classMinLen);']]);
 mutant('the password inside a URL with userinfo is not scrubbed', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'add(m[2], classMinLen); try { add(decodeURIComponent(m[2]), classMinLen); } catch { /* a bad percent escape: the raw form is already added */ }', '']]);
 mutant('the pscale token shape is dropped from the argv guard', 'shell-test.mjs', [['bin/shell.mjs', '|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;', '/;']]);
-mutant('the argv guard runs after the unknown-command text', 'shell-test.mjs', [['bin/shell.mjs', '    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2 }); // a refusal: nothing was run\n', ''], ['bin/shell.mjs', '    if (!sub) throw Object.assign(new Error(`unknown command', '    if (!sub && !secretOnArgv(argv, env)) throw Object.assign(new Error(`unknown command']]);
+mutant('the argv guard runs after the unknown-command text', 'shell-test.mjs', [['bin/shell.mjs', '    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2, [JSON_REASON]: SECRET_ARGV_MSG }); // a refusal: nothing was run\n', ''], ['bin/shell.mjs', '    if (!sub) throw Object.assign(new Error(`unknown command', '    if (!sub && !secretOnArgv(argv, env)) throw Object.assign(new Error(`unknown command']]);
 mutant('exit codes outside 1 to 255 become 0 again', 'shell-test.mjs', [['bin/shell.mjs', 'Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1', 'Number.isInteger(v) && v > 0 ? v : 0']]);
 mutant('the Node 22 check is removed from the bin', 'shell-test.mjs', [['bin/pagefeather.mjs', 'if (!(major >= 22)) {', 'if (false) {']]);
 mutant('the onboard block loses PS_DIRECT_HOST', 'shell-test.mjs', [['deploy/onboard/onboard.mjs', "'PS_DIRECT_HOST', ", '']]);
@@ -425,5 +425,19 @@ mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)
 
 mutant('worker remove: the kind is not read again before the DELETE (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (false) refuse(']]);
 mutant('worker remove: the second kind read only checks that it is some kind (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (!kindNow) refuse(']]);
+
+// pagefeather#3304: --json is one truthful envelope on every command. Each edit removes one fix; json-envelope-test.mjs goes red.
+const JE_T = 'json-envelope-test.mjs';
+const SH = 'bin/shell.mjs';
+mutant('a thrown error with no exit code is ok:true, code 0 under --json (pagefeather#3304)', JE_T, [[SC, "code = exitOf(e?.exitCode) || 1;", "code = exitOf(e?.exitCode);"]]);
+mutant('a failed command carries only its exit code in error.message, not its reason (pagefeather#3304)', JE_T, [[SC, "message: reasonOf(errLines, code) };", "message: `the command ended with exit code ${code}` };"]]);
+mutant('worker, onboard and the edge commands are not wrapped in an envelope under --json (pagefeather#3304)', JE_T, [[SH, "if (options.includes('--json') && sub.json !== 'own') {", "if (false && options.includes('--json') && sub.json !== 'own') {"]]);
+mutant('worker preview is not wrapped in an envelope under --json (pagefeather#3304)', JE_T, [[SH, "if (options.includes('--json') && sub.json !== 'own') {", "if (options.includes('--json') && sub.json !== 'own' && !(cmd === 'worker' && rest[0] === 'preview')) {"]]);
+mutant('worker preview loses --json from its argv, so it prints no report (pagefeather#3304)', JE_T, [[SH, "const keepJson = cmd === 'worker' && rest[0] === 'preview';", "const keepJson = false;"]]);
+mutant('a printed report object is a text line, not result.report (pagefeather#3304)', JE_T, [[SC, "const at = lines.findIndex(", "const at = -1; void lines.findIndex("]]);
+mutant('--json is not taken off the argv of a wrapped command (pagefeather#3304)', JE_T, [[SH, "!(a === '--json' && (endOfOptions === -1 || i < endOfOptions))", "true"]]);
+mutant('a shell-level refusal under --json gives the placeholder, not its fixed reason (pagefeather#3304)', JE_T, [[SH, "message: (e && e[JSON_REASON]) || (code === 2", "message: (code === 2"]]);
+mutant('a failed preflight says nothing on stderr, so its envelope has no reason (pagefeather#3304)', JE_T, [['deploy/provision/preflight-command.mjs', "    err(`preflight ${scope} ${operation}: ${state}", "    void (`preflight ${scope} ${operation}: ${state}"]]);
+mutant('the help does not say --json belongs to each command (pagefeather#3304)', JE_T, [[SH, "'  --json     belongs to each command", "'  --json     goes with every command"]]);
 
 if (!STATIC) done();

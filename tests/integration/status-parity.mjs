@@ -94,6 +94,9 @@ try {
     }).output();
     const cli = JSON.parse(new TextDecoder().decode(direct.stdout));
     assert.equal(direct.code, cli.code);
+    // pagefeather#3304: the real bin puts the status report in result.report; no report line is left in result.output.
+    assert.equal(cli.result.report.state, state);
+    assert.deepEqual(cli.result.output, []);
     assert.equal(body.kind, 'status');
     assert.equal(body.siteId, site);
     assert.deepEqual(body.cli, { schema: cli.schema, command: cli.command, code: cli.code,
