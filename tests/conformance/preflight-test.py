@@ -154,6 +154,22 @@ assert lost != text
 red_on("b05 evidence lost", plan, "dry-run", "b05b", files={"job.sh": mk(lost)})
 rc, out, _ = run(plan, "b05c", "p-approach-a", {"job.sh": mk(text)})
 ok("b05 control: the unmodified job text is green", rc == 0, out[-800:])
+print("pagefeather#3555: a job with wc and latency runs the load tool's SETUP=1 prep in the dry run, and a prep that fails is red")
+lat_inputs = dict(base()["jobs"][0]["inputs"], ARMS="wp wc wc-api latency")
+lat_plan = base()
+lat_plan["jobs"][0]["inputs"] = lat_inputs
+rc, out, _ = run(lat_plan, "latprep-green", "p-approach-a")
+ok("pagefeather#3555: a wc and latency job is green in the dry run (the fake load tool makes the products, the readback finds them)", rc == 0, out[-800:])
+lat_hdr = "\n".join("%s='%s'" % kv for kv in sorted(lat_inputs.items())) + "\n"
+mk_lat = lambda t: t.split("\n", 1)[0] + "\n" + lat_hdr + t.split("\n", 1)[1]
+lat_script_plan = base()
+lat_script_plan["jobs"][0]["script"] = "job.sh"
+lat_script_plan["jobs"][0].pop("inputs")
+noprep = text.replace("SETUP=1 WOO=1 LEVELS=1 BUYERS=0", "SETUP=0 WOO=1 LEVELS=1 BUYERS=0", 1)
+assert noprep != text
+rc, out, _ = run(lat_script_plan, "latprep-control", "p-approach-a", {"job.sh": mk_lat(text)})
+ok("pagefeather#3555: control: the unmodified job text with a wc and latency input is green", rc == 0, out[-800:])
+red_on("pagefeather#3555: the latency prep runs the load tool with SETUP=0 (no product is made, the readback finds none)", lat_script_plan, "dry-run", "noprep", files={"job.sh": mk_lat(noprep)})
 
 print("mr1214 RC1: a job over the broker's MAX_JOB_BYTES is refused offline, not at the queue")
 cap = int(re.search(r"^MAX_JOB_BYTES = (\d+)", open(os.path.join(HERE, "broker", "broker.py")).read(), re.M).group(1))
