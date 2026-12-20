@@ -70,5 +70,9 @@ check("limits are the contract", (C.MAX_LINES, C.MAX_LINE, C.MAX_BODY, C.SEQ_MAX
       == (50, 240, 16384, 999999, 12, 60, 86400, 5, 10, 32))
 check("50 lines of 240 fit in the body cap with the JSON envelope", C.MAX_LINES * (C.MAX_LINE + 3) + 64 <= C.MAX_BODY)
 
+check("the live key prefix is box:", C.KV_KEY_PREFIX == "box:")
+_cio = open(os.path.join(HERE, "..", "round", "collect_io.py")).read()
+check("COLLECT's key proof names the contract prefix and holds no literal of its own", "BL.C.KV_KEY_PREFIX" in _cio and "values/box:" not in _cio and '"box:"' not in _cio)
+
 print("FAIL %d" % len(FAILS) if FAILS else "contract_test: all ok")
 sys.exit(1 if FAILS else 0)

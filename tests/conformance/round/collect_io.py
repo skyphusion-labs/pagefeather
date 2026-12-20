@@ -234,7 +234,7 @@ class BrokerOps:
             code, ns = self.b.cf(tok, "GET", base)
             if code != 200 or not isinstance(ns, dict) or not isinstance(ns.get("result"), dict) or ns["result"].get("id") != BL.C.KV_NAMESPACE_ID or ns["result"].get("title") != KV_TITLE:
                 return False
-            code = self.b.cf(tok, "GET", base + "/values/box:" + stem)[0]
+            code = self.b.cf(tok, "GET", base + "/values/" + BL.C.KV_KEY_PREFIX + stem)[0]
         except Exception:   # noqa: BLE001
             return False
         return code == 404
