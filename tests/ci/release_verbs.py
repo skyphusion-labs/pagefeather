@@ -21,6 +21,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "pagefeather-release-verbs.json")
 FLAG = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
 CMD = re.compile(r"^  ([a-z][a-z0-9-]*)\s{2,}\S", re.M)
+SUBVERB = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def usage_subverbs(text, verb):
+    """The sub-verbs a verb names in its own `usage:` lines, for a help with no `commands:` section (0.7.0 `site --help`).
+
+    The word that follows `pagefeather <verb>` is a sub-verb when it is an alternation `<a|b|c>` (each name) or a plain word
+    (`db create`, `auth cloudflare`). A placeholder with no `|` (`<name>`) and a flag are not.
+    """
+    subs = set()
+    usage = re.compile(r"^(?:usage:|\s)\s*pagefeather\s+" + re.escape(verb) + r"\s+(\S+)", re.M)
+    for m in usage.finditer(text):
+        word = m.group(1).rstrip(",;")
+        if word.startswith("<") and word.endswith(">") and "|" in word:
+            subs.update(x for x in word[1:-1].split("|") if SUBVERB.fullmatch(x))
+        elif SUBVERB.fullmatch(word):
+            subs.add(word)
+    return sorted(subs)
 
 
 def run(node, entry, args, env, cwd):
@@ -56,7 +74,7 @@ def main(version):
         for v in verbs:
             rc, text = run(node, entry, [v, "--help"], env, work)
             found = set(FLAG.findall(text))
-            for sub in sorted(set(CMD.findall(text.split("commands:", 1)[1] if "commands:" in text else ""))):
+            for sub in sorted(set(CMD.findall(text.split("commands:", 1)[1] if "commands:" in text else "")) | set(usage_subverbs(text, v))):
                 subtext = run(node, entry, [v, sub, "--help"], env, work)[1]
                 found |= set(FLAG.findall(subtext))
                 text += subtext
