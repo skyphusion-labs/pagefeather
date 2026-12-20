@@ -278,3 +278,39 @@ test('both hostname argument orders lock and report the actual site', () => {
     assert.equal(envelope.error.kind, 'locked', words.join(' '));
   }
 });
+
+test('installed discovery agrees with the packed capability table and fails closed', async () => {
+  const pkg = join(scratch, 'install/node_modules/pagefeather');
+  const capabilities = await import(pathToFileURL(join(pkg, 'deploy/provision/capabilities.mjs')).href);
+  const result = spawnSync(process.execPath, [join(pkg, 'bin/command-metadata.mjs'), '--json'], {
+    cwd: scratch, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0);
+  const doc = JSON.parse(result.stdout);
+  assert.equal(doc.metadataVersion, 1);
+  assert.equal(new Set(doc.commands.map(command => command.id)).size, doc.commands.length);
+  for (const row of capabilities.capabilityRows()) {
+    const command = doc.commands.find(c => c.id === 'site ' + row.verb);
+    assert.ok(command, row.verb);
+    const variants = command.capability.variants.filter(v => v.edge === row.edge && v.db === row.db);
+    assert.equal(variants.length, 1, [row.edge, row.db, row.verb].join('/'));
+    const variant = variants[0];
+    assert.equal(variant.status, row.status);
+    assert.equal(variant.reason, row.reason);
+    if (variant.exposure === 'remote') {
+      assert.equal(row.status, 'supported');
+      assert.equal(row.edge, 'cloudflare');
+      assert.equal(row.verb, 'status');
+      assert.equal(variant.inputSchema, 'declared');
+    }
+    if (row.status === 'no') assert.equal(variant.exposure, 'local');
+  }
+  assert.equal(doc.commands.find(c => c.id === 'auth').exposure, 'local');
+  const invalid = spawnSync(process.execPath, [join(pkg, 'bin/command-metadata.mjs'), '--unknown'], {
+    cwd: scratch, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000,
+  });
+  assert.ifError(invalid.error);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, '');
+});
