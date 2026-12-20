@@ -243,3 +243,17 @@ test('a cancelling flight holds its slot until the supervisor exits', async () =
     await Deno.remove(f.dir, { recursive: true });
   }
 });
+
+test('the published state is read from result.report and nothing else of the report is published', async () => {
+  const f = await fixture();
+  try {
+    await Deno.writeTextFile(f.gate, '');
+    const response = await f.request();
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.equal(JSON.parse(text).cli.state, 'present');
+    assert.ok(!text.includes('private-account-detail'));
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});

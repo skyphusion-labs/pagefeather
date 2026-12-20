@@ -253,7 +253,8 @@ An application that drives the CLI as a library of operations (a hosting panel, 
 machine contract, shipped with #3157:
 
 - `--json` prints ONE object on stdout, `{schema:1, ok, code, command, site, result, error:{kind,message}}`; all human
-  text goes to stderr.
+  text goes to stderr. `result.output` holds the printed lines; a single JSON object line a command printed (a status or
+  preview report) is parsed into `result.report` and is not in `output` (pagefeather#3304).
 - Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
 - No prompt without a TTY: a command that would ask refuses with `usage`.
 - Credentials come from an env var, a mode 600 `--x-file`, or an `auth` profile; the record stores the reference, never the value.
