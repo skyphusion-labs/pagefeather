@@ -23,12 +23,13 @@ about itself (`writes`, `verb`), and it never finds a delete by a list of spelli
       base64 and 32-hex strings in files.
   N3  On the prod account (read from the frozen hash) edge setup and edge teardown --yes are refused.
   N4  A cloudflare-wfp write on prod needs the header cr_zone, an OPEN CR issue, the zone id in WFP_SAAS_ZONE_ID, and an
-      allowlisted environment; a prod site write names its --edge; --domain is a subdomain of cr_zone.zone.
+      allowlisted environment; a prod site write names its --edge; --domain is a subdomain of cr_zone.zone and
+      --cust-zone hashes to the cr_zone (cr_zone.repo is in skyphusion-labs).
   N5  A Bunny add needs sqlite, or a planetscale-test labelled MySQL config. An --azure* flag is refused.
   N6  --source is a clean git checkout at the header source_sha; the pagefeather tarball matches tarball_shasum.
   N8  The case cwd and every path flag resolve (realpath) under the header scratch_root.
-  N10 An upstash-management credential runs only with --vantage lead; a QStash delete needs a schedule id of its own site
-      that the run ledger names; PlanetScale delete variables need header hashes and a database of this run.
+  N10 An upstash-management credential runs only with --vantage lead; a QStash delete needs a schedule id of the ledger name
+      in its own run directory; PlanetScale delete variables need header hashes and a database that an add row of this run made.
   SM-19  The driver writes a `started` row for a write before it starts the child, and never truncates the out file.
 No environment value is ever written to the out file, the logs or the rendered table."""
 import argparse
@@ -103,12 +104,13 @@ ZONE_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 OWNER_RE = re.compile(r"[a-z0-9-]{1,39}")
 LABEL_PS = "planetscale-test"
 LABEL_UPSTASH = "upstash-management"
-REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+REPO_RE = re.compile(r"skyphusion-labs/[A-Za-z0-9_.-]{1,100}")
 CR_REPO_DEFAULT = "skyphusion-labs/pagefeather"
-# The QStash schedule ids that `bunny-jobs` makes in 0.7.1 are <ledger name>-wp-cron and <ledger name>-snapshot.
-SCHED_RE = re.compile(r"(ls1220-[a-z0-9]{1,16})-(wp-cron|snapshot)")
+# The QStash schedule ids that `bunny-jobs` makes in 0.7.1 are <ledger name>-wp-cron and <ledger name>-snapshot, and a
+# ledger name is pf-edge- and 16 hex characters (the CLI refuses any other ledger).
+SCHED_RE = re.compile(r"(pf-edge-[a-f0-9]{16})-(wp-cron|snapshot)")
+UPSTASH_MEMBER_OK = ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN")
 PS_VAR_RE = re.compile(r"DELETE_DATABASE|PSCALE_ORG|(PSCALE|PLANETSCALE)_[A-Z0-9_]*(DELETE|CONFIRM|ORG)[A-Z0-9_]*")
-MGMT_RE = re.compile(r"UPSTASH_[A-Z0-9_]*")
 WFP_VAR_RE = re.compile(r"WFP_[A-Z0-9_]*|WP_HOSTNAME")
 # The only names a prod WfP write may carry in its environment, besides the names that the header hashes (prod_env_sha256).
 PROD_ENV_OK = BASE_ENV + ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WFP_SAAS_ZONE_ID")
@@ -658,6 +660,17 @@ def edge_problem(p, prod):
     return None
 
 
+def cust_problem(p, header, prod):
+    """N4 (ernst M5): on prod, --cust-zone is the zone of the cr_zone, shown by its hash (a literal value; no variable)."""
+    v = p.first("--cust-zone")
+    if not prod or v is None:
+        return None
+    cz = header.get("cr_zone")
+    if not cz or sha(v) != cz["zone_id_sha256"]:
+        return "--cust-zone on prod must hash to cr_zone.zone_id_sha256 (N4)"
+    return None
+
+
 def domain_problem(p, header, prod):
     """N4 (ernst M3): on prod, --domain is a subdomain of the cr_zone, and a hostname write has one."""
     if not prod or p.kind == READ:
@@ -696,8 +709,25 @@ def env_problem(p, env, prod, header):
     return None
 
 
-def ps_problem(p, env, header):
-    """N10 (ernst M4): the PlanetScale delete confirmation variables."""
+def created_database(p):
+    """The database a PlanetScale create or add of this run makes: --name of `db create planetscale` and `onboard
+    planetscale`, and the site of `site add --create planetscale` (the 0.7.1 teardown wants a database named like the site)."""
+    if p.kind != ADD:
+        return None
+    if p.cmd == "db" and len(p.pos) > 2 and p.pos[1] == "create" and p.pos[2] == "planetscale":
+        name = p.first("--name")
+    elif p.cmd == "onboard" and len(p.pos) > 1 and p.pos[1] == "planetscale":
+        name = p.first("--name")
+    elif p.first("--create") == "planetscale":
+        name = p.target
+    else:
+        return None
+    return name if isinstance(name, str) and name and "${" not in name else None
+
+
+def ps_problem(p, env, header, databases):
+    """N10 (ernst M4, #3508): the PlanetScale delete confirmation variables. DELETE_DATABASE must equal a database that the
+    driver rows of this run recorded as made by its own db create or site add --create planetscale."""
     names = [k for k in env if PS_VAR_RE.fullmatch(k)]
     if not names:
         return None
@@ -707,12 +737,8 @@ def ps_problem(p, env, header):
     want = header.get("planetscale_org_sha256")
     if want is None or "PSCALE_ORG" not in env or sha(env["PSCALE_ORG"]) != want:
         return "PSCALE_ORG must be set and hash to planetscale_org_sha256 in the cases header (N10)"
-    if "DELETE_DATABASE" in env:
-        ledger, bad = load_ledger(p, header)
-        if bad:
-            return bad
-        if not deep_has(ledger, env["DELETE_DATABASE"]):
-            return "DELETE_DATABASE is not a database that the run record shows this run created (N10)"
+    if "DELETE_DATABASE" in env and env["DELETE_DATABASE"] not in databases:
+        return "DELETE_DATABASE is not a database that an add row of this run created (N10)"
     return None
 
 
@@ -724,7 +750,7 @@ def cell_problem(case, p, accounts, header):
     if prod and p.kind != READ and p.edge == "cloudflare-wfp":
         if not header.get("cr_zone"):
             return "a WfP write on prod needs a cr_zone in the cases header (N4)"
-    bad = edge_problem(p, prod) or domain_problem(p, header, prod)
+    bad = edge_problem(p, prod) or cust_problem(p, header, prod) or domain_problem(p, header, prod)
     if bad:
         return bad
     if p.tag is None and p.first("--zone-name") is not None:
@@ -752,9 +778,8 @@ def cell_problem(case, p, accounts, header):
         return "--qstash-token-file must be one of the case env_files (N10)"
     if is_upstash_delete(case, p):
         uid = case.get("upstash_id")
-        m = SCHED_RE.fullmatch(uid) if isinstance(uid, str) else None
-        if not m or m.group(1) != case.get("site"):
-            return "a QStash delete needs an upstash_id of the form <site>-wp-cron or <site>-snapshot for its own site (N10)"
+        if not isinstance(uid, str) or not SCHED_RE.fullmatch(uid):
+            return "a QStash delete needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
     return None
 
 
@@ -812,17 +837,17 @@ def load_ledger(p, header):
 
 
 def ledger_problem(case, p, header):
-    """N10: a QStash delete names a schedule id of the form <ledger name>-wp-cron or -snapshot (what 0.7.1 bunny-jobs makes),
-    its own site, and that name is the name in the ledger."""
+    """N10: a QStash delete names a schedule id <ledger name>-wp-cron or -snapshot, and that name is the `name` field of the
+    ledger in the run directory of the case itself (N8 pins that directory; the add row of the site ties it to this run)."""
     uid = case.get("upstash_id")
     m = SCHED_RE.fullmatch(uid) if isinstance(uid, str) else None
-    if not m or m.group(1) != case.get("site"):
-        return "a QStash delete needs an upstash_id of the form <site>-wp-cron or <site>-snapshot for its own site (N10)"
+    if not m:
+        return "a QStash delete needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
     ledger, bad = load_ledger(p, header)
     if bad:
         return bad
     if not isinstance(ledger, dict) or ledger.get("name") != m.group(1):
-        return "the name in the run ledger is not the site of the QStash id (N10)"
+        return "the name in the run ledger is not the name in the QStash id (N10)"
     return None
 
 
@@ -959,6 +984,8 @@ class Run:
         self.header = header or {}
         self.tarball = None
         self.cr_issue = None
+        self.databases = set()
+        self.overrides = None
 
     def guard(self, case, p, env=None):
         """N4, N6, N8 and N10 at the moment of the spawn: the disk and the environment may differ from the file."""
@@ -967,9 +994,9 @@ class Run:
         if bad is None and p.first("--source") is not None:
             bad = source_problem(p.first("--source"), self.header.get("source_sha"))
         if bad is None:
-            bad = edge_problem(p, prod) or domain_problem(p, self.header, prod)
+            bad = edge_problem(p, prod) or cust_problem(p, self.header, prod) or domain_problem(p, self.header, prod)
         if bad is None and env is not None:
-            bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header)
+            bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases)
         if bad is None and is_upstash_delete(case, p, env):
             bad = ledger_problem(case, p, self.header)
         if bad:
@@ -1061,7 +1088,7 @@ def base_row(case, vantage, version):
         "exit_ok": False, "envelope_ok": None, "envelope_reason": "", "error_kind": None, "error_message": None,
         "readback": "none", "readback_note": None, "vantage": vantage, "version": version,
         "started_utc": utc_now(), "duration_s": 0.0, "status": "fail", "site": case.get("site"), "not_run_reason": None,
-        "kind": None, "tarball": None, "cr_issue": None,
+        "kind": None, "tarball": None, "cr_issue": None, "database": None, "overrides": None,
     }
 
 
@@ -1153,6 +1180,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     row = base_row(case, vantage, run.version)
     row["tarball"] = run.tarball
     row["cr_issue"] = run.cr_issue
+    row["overrides"] = run.overrides
     scrub = run.scrub
     accounts = run.accounts
     if case.get("not_run"):
@@ -1191,11 +1219,14 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if p.kind != READ:
             if p.kind == DELETE and case["site"] not in run.added:
                 raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
+            row["database"] = created_database(p)
             started = dict(row)
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
             if p.kind == ADD:
                 run.added.add(case["site"])
+                if row["database"]:
+                    run.databases.add(row["database"])
         if p.kind == DELETE:
             rc, so, se, dur, err = run.execute_delete(case, argv, jflag, env, cwd, timeout)
         else:
@@ -1259,6 +1290,18 @@ def load_record(path):
     return sites
 
 
+def record_databases(path):
+    """Databases from rows of an ADD (by the driver own `database` field), with status started, pass or fail."""
+    out = set()
+    with open(path, "r", encoding="utf-8") as f:
+        for ln in f:
+            if ln.strip():
+                r = json.loads(ln)
+                if r.get("kind") == ADD and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
+                    out.add(r["database"])
+    return out
+
+
 def pack_sha(version, words, root):
     """N6: sha256 of the tarball that `npm pack pagefeather@<version>` fetches into a new temp directory. Returns None
     when the pack failed (the caller compares it with the header and so refuses)."""
@@ -1297,17 +1340,27 @@ def cr_issue_check(cz, ghwords, root):
     return "%s#%d" % (repo, cz["issue"]), None
 
 
-def unlabelled_management(cases):
-    """N10 (#3507): an env file that holds an UPSTASH_* name and does not carry the label upstash-management."""
+def is_mgmt_name(k):
+    """Any name that holds `upstash` (any case, so TF_VAR_upstash_* too), except the two Redis REST names members may hold."""
+    return isinstance(k, str) and "upstash" in k.lower() and k not in UPSTASH_MEMBER_OK
+
+
+def management_problem(cases, vantage):
+    """N10 (#3507, #3508). A name that is a management credential needs the label upstash-management on its env file and
+    --vantage lead; in env_pass it needs --vantage lead. A bare token under a free env_name cannot be found by a name rule:
+    custody of the file is the control, and this is a second net."""
     for c in cases:
+        for k in c.get("env_pass") or []:
+            if is_mgmt_name(k) and vantage != "lead":
+                return "case %s passes %s; a management credential runs only with --vantage lead (N10)" % (c["id"], k)
         for spec in c.get("env_files") or []:
             path, name, label = (spec, None, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"), spec.get("label"))
             try:
                 names = [k for k, _ in parse_env_file(os.path.expanduser(path), name)]
             except (OSError, TypeError, FileRefused):
                 continue
-            if label != LABEL_UPSTASH and any(MGMT_RE.fullmatch(k) for k in names):
-                return c["id"]
+            if any(is_mgmt_name(k) for k in names) and label != LABEL_UPSTASH:
+                return "case %s has an env file with an upstash name and no label %s (N10)" % (c["id"], LABEL_UPSTASH)
     return None
 
 
@@ -1333,9 +1386,11 @@ def cmd_run(a):
         eprint("cases file refused: %s" % (e if isinstance(e, FileRefused) else type(e).__name__))
         return 2
     record_sites = set()
+    record_dbs = set()
     if a.record:
         try:
             record_sites = load_record(a.record)
+            record_dbs = record_databases(a.record)
         except (OSError, ValueError):
             eprint("record file could not be read")
             return 2
@@ -1350,15 +1405,15 @@ def cmd_run(a):
                                                       if isinstance(s, dict)] for c in chosen):
         eprint("a case holds an Upstash management credential (label %s); it runs only with --vantage lead (N10)" % LABEL_UPSTASH)
         return 2
-    bad_case = unlabelled_management(chosen)
-    if bad_case is not None:
-        eprint("case %s has an env file with an UPSTASH_ variable and no label %s (N10)" % (bad_case, LABEL_UPSTASH))
+    why = management_problem(chosen, a.vantage)
+    if why is not None:
+        eprint(why)
         return 2
     cr_issue = None
     cz = header.get("cr_zone")
     if cz and any(is_prod(accounts, c.get("account")) and c["_p"].kind != READ
                   and (c["_p"].edge == "cloudflare-wfp" or c["_p"].first("--domain") is not None) for c in chosen):
-        cr_issue, why = cr_issue_check(cz, shlex.split(a.gh_cmd), header.get("scratch_root"))
+        cr_issue, why = cr_issue_check(cz, shlex.split(a.gh_cmd or "gh"), header.get("scratch_root"))
         if why:
             eprint("cr_zone: %s; nothing ran (N4)" % why)
             return 2
@@ -1378,6 +1433,9 @@ def cmd_run(a):
     run = Run(npx, scrub, record_sites, a.version, accounts, header)
     run.tarball = tarball
     run.cr_issue = cr_issue
+    run.databases = record_dbs
+    run.overrides = [n for n, v in (("npx-cmd", a.npx_cmd), ("pack-cmd", a.pack_cmd), ("gh-cmd", a.gh_cmd),
+                                    ("cf-api", a.cf_api if a.cf_api != CF_API_DEFAULT else None)) if v] or None
     logdir = a.out + ".logs"
     try:
         fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never truncate an earlier run
@@ -1515,7 +1573,7 @@ def main(argv=None):
     r.add_argument("--npx-cmd", dest="npx_cmd")
     r.add_argument("--record")
     r.add_argument("--pack-cmd", dest="pack_cmd")
-    r.add_argument("--gh-cmd", dest="gh_cmd", default="gh")
+    r.add_argument("--gh-cmd", dest="gh_cmd")
     r.add_argument("--cf-api", dest="cf_api", default=CF_API_DEFAULT)
     d = sub.add_parser("render")
     d.add_argument("--in", dest="inputs", nargs="+", required=True)
