@@ -253,6 +253,8 @@ check("only the CI token in the environment: refused, no call", rc == B.EX_REFUS
 f = Fake(body=answer([row(0, "hello")]))
 rc, text = run_main(["read", "--stem", STEM], f, env={B.TOKEN_NAME: TOKEN, CI_NAME: "x"})
 check("the lead token alone is enough; the CI name is not needed", rc == 0 and len(f.calls) == 1)
+REAL0 = P.read_pins()
+check("the real pin file pins the lead name once", len(REAL0[B.TOKEN_NAME]) == 1)
 f = Fake(body=answer([row(0, "hello")]))
 only_ci = os.path.join(tempfile.mkdtemp(prefix="boxlog-test."), "pins.json")
 json.dump({CI_NAME: [P.pin_of(CI_NAME, TOKEN)]}, open(only_ci, "w"))
