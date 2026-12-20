@@ -1498,6 +1498,98 @@ ok("an env_pass name cf_token on an account-free case is refused at the file", r
 ok("a name that only contains cf (CFG_X) is not a Cloudflare name", not cm.is_cf_name("CFG_X") and not cm.is_cf_name("MY_CF_TOKEN")
    and cm.is_cf_name("CF_X") and cm.is_cf_name("cloudflare"))
 
+print("wasmer verbs and flags (#3606)")
+WV, WC, WSQ = DD + "ls1220-wv", DD + "ls1220-wc", DD + "ls1220-ws"
+CAND, BUNDLE = SCR + "/cand", SCR + "/b.zip"
+W3_ADD = ["wasmer", "add", WV, "--owner", "own", "--name", "ls1220-wv", "--admin-email", "a@example.invalid", "--managed-mysql"]
+S3_ADD = lambda site, d, db: ["site", "add", site, "--edge", "wasmer"] + db + ["--state", d, "--owner", "own", "--name", site,
+                                                                          "--admin-email", "a@example.invalid"]
+S3 = ["--edge", "wasmer", "--state", WV]
+PROBE = {"refusal_probe": True, "expect_exit": 2}
+w3 = lambda cid, argv, site="ls1220-wv", **kw: wcase(cid, argv, site, **kw)
+sent = lambda row: row.get("error_kind") != "refused" and row.get("exit") is not None
+reset_log()
+rc, r, _, _ = drive([
+    w3("v-add", W3_ADD),
+    w3("v-add-c", S3_ADD("ls1220-wc", WC, ["--db", "mysql", "--create", "wasmer"]), "ls1220-wc"),
+    w3("v-upd", ["wasmer", "update", WV, CAND]),
+    w3("v-upd-s", ["site", "update", "ls1220-wv", CAND] + S3),
+    w3("v-rb", ["wasmer", "rollback", WV]),
+    w3("v-rb-s", ["site", "rollback", "ls1220-wv"] + S3),
+    w3("v-bk", ["wasmer", "backup", WV, "--out", SCR + "/o.zip"]),
+    w3("v-bk-u", ["wasmer", "backup", WV, "--out", SCR + "/o.zip", "--uploads-dir", SCR + "/up"]),
+    w3("v-bk-v", ["wasmer", "backup", WV, "--out", SCR + "/o.zip", "--wasmer-volume"]),
+    w3("v-bk-s", ["site", "backup", "ls1220-wv", "--out", SCR + "/o.zip"] + S3),
+    w3("v-rs", ["wasmer", "restore", WV, BUNDLE, "--uploads-out", SCR + "/uo", "--from-origin", "https://example.invalid/x"]),
+    w3("v-rs-s", ["site", "restore", "ls1220-wv", "--from", BUNDLE] + S3),
+    w3("v-res", ["wasmer", "resume", WV, "--stage-only"]),
+    w3("v-ru", ["wasmer", "restore-uploads", WV, SCR + "/up", "--verify-only"]),
+    w3("v-chk", ["wasmer", "check", WV, "--diagnose"]),
+    w3("v-chk-s", ["site", "check", "ls1220-wv", "--diagnose"] + S3),
+    w3("p-bare", ["wasmer", "remove", WV], **PROBE),
+    w3("p-noc", ["wasmer", "remove", WV, "--keep-data"], **PROBE),
+    w3("p-nocd", ["site", "remove", "ls1220-wv", "--delete-data"] + S3, **PROBE),
+    w3("p-wrong", ["wasmer", "remove", WV, "--keep-data", "--confirm", "own/ls1220-other"], **PROBE),
+    w3("p-sql", S3_ADD("ls1220-ws", WSQ, ["--db", "sqlite"]), "ls1220-ws", **PROBE),
+])
+ok("wasmer add --db mysql --create wasmer and the verbs update, rollback, backup, restore, resume, restore-uploads and check --diagnose run",
+   all(r[k]["status"] == "pass" for k in ("v-add", "v-add-c", "v-upd", "v-upd-s", "v-rb", "v-rb-s", "v-bk", "v-bk-u", "v-bk-v",
+                                                    "v-bk-s", "v-rs", "v-rs-s", "v-res", "v-ru", "v-chk", "v-chk-s")))
+ok("a refusal probe (bare remove, no --confirm, a wrong --confirm, --db sqlite) reaches the CLI",
+   all(sent(r[k]) for k in ("p-bare", "p-noc", "p-nocd", "p-wrong", "p-sql")))
+calls = stub_calls()
+ok("the child saw the --diagnose, --stage-only and --wasmer-volume words", all(w in calls for w in ("--diagnose", "--stage-only", "--wasmer-volume")))
+ok("the Wasmer verbs are delete-class, check is a read", [cm.classify(["wasmer", v, WV]).kind for v in (
+    "update", "rollback", "backup", "restore", "resume", "restore-uploads", "remove", "check")] ==
+   ["delete"] * 7 + ["read"] and cm.classify(["site", "update", "s", CAND, "--edge", "wasmer"]).kind == "delete" and cm.classify(
+    ["site", "restore", "s", "--edge", "wasmer", "--from", BUNDLE]).kind == "delete" and cm.classify(
+    ["site", "restore", "s", "--edge", "bunny"]).kind == "add")
+for why, av, kw in (
+        ("--confirm on update", ["wasmer", "update", WV, CAND, "--confirm", "own/ls1220-wv"], {}),
+        ("--confirm on rollback", ["wasmer", "rollback", WV, "--confirm", "own/ls1220-wv"], {}),
+        ("--confirm on site rollback", ["site", "rollback", "ls1220-wv", "--confirm", "own/ls1220-wv"] + S3, {}),
+        ("--confirm on backup", ["wasmer", "backup", WV, "--out", SCR + "/o.zip", "--confirm", "own/ls1220-wv"], {}),
+        ("--confirm on restore", ["wasmer", "restore", WV, BUNDLE, "--confirm", "own/ls1220-wv"], {}),
+        ("--confirm on check", ["wasmer", "check", WV, "--confirm", "own/ls1220-wv"], {}),
+        ("--confirm on site update", ["site", "update", "ls1220-wv", CAND, "--confirm", "own/ls1220-wv"] + S3, {}),
+        ("--diagnose on update", ["wasmer", "update", WV, CAND, "--diagnose"], {}),
+        ("--stage-only on check", ["wasmer", "check", WV, "--stage-only"], {}),
+        ("--wasmer-volume on restore", ["wasmer", "restore", WV, BUNDLE, "--wasmer-volume"], {}),
+        ("--verify-only on resume", ["wasmer", "resume", WV, "--verify-only"], {}),
+        ("--uploads-dir on update", ["wasmer", "update", WV, CAND, "--uploads-dir", SCR + "/up"], {}),
+        ("--from on the wasmer restore verb", ["wasmer", "restore", WV, BUNDLE, "--from", BUNDLE], {}),
+        ("site resume", ["site", "resume", "ls1220-wv"] + S3, {}),
+        ("site restore-uploads", ["site", "restore-uploads", "ls1220-wv"] + S3, {}),
+        ("site update with no candidate", ["site", "update", "ls1220-wv"] + S3, {}),
+        ("a fourth word on wasmer rollback", ["wasmer", "rollback", WV, CAND], {}),
+        ("--diagnose on bunny", ["bunny", "check", DD + "ls1220-bn", "--diagnose"], {}),
+        ("--wasmer-volume on site backup of cloudflare", ["site", "backup", "ls1220-wv", "--edge", "cloudflare", "--wasmer-volume"], {}),
+        ("--create wasmer on bunny", ["site", "add", "ls1220-wv", "--edge", "bunny", "--db", "mysql", "--create", "wasmer"], {}),
+        ("--create wasmer with no --db mysql", S3_ADD("ls1220-wc", WC, ["--create", "wasmer"]), {}),
+        ("--db sqlite with no probe", S3_ADD("ls1220-ws", WSQ, ["--db", "sqlite"]), {}),
+        ("--db sqlite with a probe that expects exit 0", S3_ADD("ls1220-ws", WSQ, ["--db", "sqlite"]), {"refusal_probe": True}),
+        ("a bare remove with no probe", ["wasmer", "remove", WV], {}),
+        ("a wrong --confirm with no probe", ["wasmer", "remove", WV, "--keep-data", "--confirm", "own/ls1220-other"], {}),
+        ("a probe with expect_exit 0 and no --confirm", ["wasmer", "remove", WV, "--keep-data"], {"refusal_probe": True}),
+        ("a probe --confirm of another owner", ["wasmer", "remove", WV, "--keep-data", "--confirm", "other/ls1220-x"], dict(PROBE)),
+        ("a probe --confirm of an app that is not ls1220-", ["wasmer", "remove", WV, "--keep-data", "--confirm", "own/ggc"], dict(PROBE)),
+        ("a probe --confirm that is a variable", ["wasmer", "remove", WV, "--keep-data", "--confirm", "own/ls1220-${X}"], dict(PROBE)),
+        ("a candidate outside the scratch_root", ["wasmer", "update", WV, "/etc"], {}),
+        ("a site update candidate outside the scratch_root", ["site", "update", "ls1220-wv", "/etc"] + S3, {}),
+        ("a restore bundle outside the scratch_root", ["site", "restore", "ls1220-wv", "--from", "/etc/hosts"] + S3, {}),
+        ("--uploads-dir outside the scratch_root", ["wasmer", "backup", WV, "--out", SCR + "/o.zip", "--uploads-dir", "/etc"], {}),
+        ("--uploads-out outside the scratch_root", ["wasmer", "restore", WV, BUNDLE, "--uploads-out", "/etc"], {}),
+        ("--from-origin over http", ["wasmer", "restore", WV, BUNDLE, "--from-origin", "http://example.invalid/x"], {}),
+        ("--from-origin with credentials", ["wasmer", "restore", WV, BUNDLE, "--from-origin", "https://u:p@example.invalid/x"], {}),
+        ("--from-origin with a query", ["wasmer", "restore", WV, BUNDLE, "--from-origin", "https://example.invalid/x?a=b"], {})):
+    ok("wasmer: %s is refused" % why, refused_file([w3("v-bad", av, **kw)], {"--db sqlite with no probe": "refusal_probe",
+       "--db sqlite with a probe that expects exit 0": "refusal_probe", "--create wasmer on bunny": "needs the wasmer edge"}.get(why)))
+ok("a wasmer update of a site this run did not add is refused at the spawn", refused_row(
+    [w3("v-na", ["wasmer", "update", DD + "ls1220-wz", CAND], "ls1220-wz")], "v-na"))
+ok("a wasmer remove with its owner/app and --keep-data still needs --confirm with no probe", refused_file(
+    [w3("v-nc", ["site", "remove", "ls1220-wv", "--keep-data"] + S3)]))
+
+
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"
 reset_log()
