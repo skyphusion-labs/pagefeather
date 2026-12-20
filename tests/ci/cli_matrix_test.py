@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIVE = os.path.abspath(os.path.join(HERE, "..", "live"))
@@ -107,6 +109,10 @@ if mode == "env-paths":
 if mode == "cwd":
     out(env(0, True, None, {"cwd": os.getcwd()})); sys.exit(0)
 if mode == "exit1":
+    value = os.environ["PF_SECRET"]
+    print("state: present")
+    print("health failed", value)
+    print("diagnostic", base64.b64encode(value.encode()).decode(), file=sys.stderr)
     sys.exit(1)
 if mode == "exit0":
     print("live state matches and more text that goes on and on"); sys.exit(0)
@@ -343,6 +349,7 @@ reset_log()
 rc, r, out, _ = drive([
     case("b-pass", "ok", readback=["pagefeather", "site", "status", "exit0"]),
     case("b-fail", "ok", readback=["pagefeather", "site", "status", "exit1"]),
+    case("b-refused", "ok", readback=["pagefeather", "site", "status", "${MISSING_READBACK_SITE}"]),
     case("b-none", "ok"),
     case("n-skip", "ok", not_run="needs a paid plan", argv=["pagefeather", "site", "status", "NOT-RUN-MARKER"]),
 ])
@@ -352,6 +359,39 @@ ok("read-back exit 1 fails the case", r["b-fail"]["readback"] == "fail" and r["b
 ok("no read-back is none", r["b-none"]["readback"] == "none")
 ok("not_run is recorded as not_run", r["n-skip"]["status"] == "not_run" and r["n-skip"]["readback"] == "not_run")
 ok("not_run never calls the stub", "NOT-RUN-MARKER" not in stub_calls())
+logs = Path(out + ".logs")
+expected_sha = subprocess.check_output(["git", "-C", LIVE, "rev-parse", "HEAD"], text=True).strip()[:12]
+ok("every row identifies the driver checkout", all(row.get("driver_sha") == expected_sha for row in raw_rows(out)))
+ok("read-back exits are separate from the primary exit", r["b-pass"].get("readback_exit") == 0
+   and r["b-fail"].get("readback_exit") == 1 and r["b-fail"]["exit"] == 0 and r["b-fail"].get("readback_error") is None)
+ok("no read-back has no exit or log", r["b-none"].get("readback_exit") is None and not (logs / "b-none.readback.out").exists())
+ok("read-back refusal has a driver error and no child exit", r["b-refused"].get("readback_exit") is None
+   and "unknown variable" in (r["b-refused"].get("readback_error") or "") and r["b-refused"]["status"] == "fail")
+for suffix, expected in [("out", "state: present\nhealth failed [REDACTED]\n"), ("err", "diagnostic [REDACTED]\n")]:
+    path = logs / ("b-fail.readback." + suffix)
+    ok("failed read-back keeps scrubbed " + suffix, path.is_file() and path.read_text() == expected
+       and (path.stat().st_mode & 0o777) == 0o600)
+    ok("successful read-back keeps " + suffix, (logs / ("b-pass.readback." + suffix)).is_file())
+ok("read-back logs pass the scanner", cm.main(["scan", "--in", out, str(logs), "--needles-from", cred]) == 0)
+ok("a read-back cannot overwrite another case log", refused_file([
+    case("b.readback", "ok"), case("b", "ok", readback=["pagefeather", "site", "status", "exit0"])], "log"))
+real_child = cm.run_child
+
+
+def timed_child(cmd, *args):
+    if "slow-read" in cmd:
+        return None, "partial " + SECRET, "diagnostic " + SECRET_B64, 1, "timeout"
+    return real_child(cmd, *args)
+
+
+with patch.object(cm, "run_child", timed_child):
+    _, timed, output, _ = drive([case("slow", "ok", readback=["pagefeather", "site", "status", "slow-read"])])
+slow = timed["slow"]
+ok("timeout is distinct from a CLI failure", slow.get("readback_error") == "timeout"
+   and slow.get("readback_exit") is None and slow["status"] == "fail")
+partial = Path(output + ".logs/slow.readback.out")
+ok("timeout keeps scrubbed partial streams", partial.is_file() and partial.read_text() == "partial [REDACTED]"
+   and partial.with_suffix(".err").read_text() == "diagnostic [REDACTED]")
 ok("a read-back that is not read-only refuses the file", refused_file([
     case("v-rb", "ok", readback=["pagefeather", "site", "remove", "x", "--keep-data"])], "read-back"))
 reset_log()

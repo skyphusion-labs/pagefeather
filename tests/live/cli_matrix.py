@@ -1316,6 +1316,7 @@ def validate_argv(case, argv, what, accounts, header):
 
 def validate_cases(accounts, cases, header):
     seen = set()
+    log_names = set()
     for c in cases:
         if not isinstance(c, dict):
             raise FileRefused("a case is not an object")
@@ -1325,6 +1326,14 @@ def validate_cases(accounts, cases, header):
         if cid in seen:
             raise FileRefused("duplicate case id %s" % cid)
         seen.add(cid)
+        # IDs may contain dots. Reserve both stems before any case runs,
+        # including on case-insensitive filesystems.
+        stems = {cid.lower()}
+        if c.get("readback") is not None:
+            stems.add(cid.lower() + ".readback")
+        if stems & log_names:
+            raise FileRefused("case %s has a conflicting log name" % cid)
+        log_names.update(stems)
         if c.get("family") is not None and c["family"] not in FAMILIES:
             raise FileRefused("case %s has an unknown family" % cid)
         acct = c.get("account")
@@ -1375,6 +1384,9 @@ def run_child(cmd, env, cwd, timeout):
 
 class Run:
     def __init__(self, npx_cmd, scrub, record_sites, version, accounts, header=None):
+        # Resolve once from the driver, independent of cwd and the CLI source checkout.
+        head = run_git(os.path.dirname(os.path.realpath(__file__)), ["rev-parse", "HEAD"])
+        self.driver_sha = head[:12] if head and SRC_SHA_RE.fullmatch(head) else None
         self.npx = shlex.split(npx_cmd)
         self.scrub = scrub
         self.added = set(record_sites)
@@ -1527,6 +1539,7 @@ def base_row(case, vantage, version):
         "id": case["id"], "edge": case.get("edge"), "plan": case.get("plan"), "family": case.get("family"),
         "verb": case.get("verb"), "command": None, "expect_exit": case.get("expect_exit", 0), "exit": None,
         "exit_ok": False, "envelope_ok": None, "envelope_reason": "", "error_kind": None, "error_message": None,
+        "readback_exit": None, "readback_error": None,
         "readback": "none", "readback_note": None, "vantage": vantage, "version": version,
         "started_utc": utc_now(), "duration_s": 0.0, "status": "fail", "site": case.get("site"), "not_run_reason": None,
         "kind": None, "tarball": None, "cr_issue": None, "database": None, "overrides": None,
@@ -1627,6 +1640,7 @@ def write_log(logdir, cid, suffix, text):
 def run_case(case, run, cf_api, vantage, logdir, emit):
     defer = False
     row = base_row(case, vantage, run.version)
+    row["driver_sha"] = run.driver_sha
     row["tarball"] = run.tarball
     row["cr_issue"] = run.cr_issue
     row["overrides"] = run.overrides
@@ -1718,12 +1732,15 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             try:
                 rbargv = expand(rb, lookup, scrub)
                 rrc, rso, rse, _, rerr = run.execute(rbargv, False, env, cwd, timeout, allow=(READ,), case=case)
-                row["readback"] = "pass" if rrc == 0 and not rerr else "fail"
-                first = (rso.splitlines() or [""])[0]
-                row["readback_note"] = scrub(first)[:200]
             except (CaseRefused, ParseError) as e:
-                row["readback"] = "fail"
-                row["readback_note"] = scrub(str(e))[:200]
+                rrc, rso, rse, rerr = None, "", "", str(e)
+            row["readback_exit"] = rrc
+            row["readback_error"] = scrub(rerr)[:200] if rerr else None
+            row["readback"] = "pass" if rrc == 0 and not rerr else "fail"
+            stdout = scrub(rso)
+            row["readback_note"] = (stdout.splitlines() or [row["readback_error"] or ""])[0][:200]
+            write_log(logdir, case["id"], "readback.out", stdout)
+            write_log(logdir, case["id"], "readback.err", scrub(rse))
         else:
             row["readback"] = "not_run"
     good = row["exit_ok"] and row["envelope_ok"] is not False and row["readback"] in ("pass", "none")
