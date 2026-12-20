@@ -247,6 +247,15 @@ Put no credentials in the repository or the shell command line.
 | `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`, `QSTASH_WAKE_TOKEN`, `QSTASH_REGION` | Both signing keys enable the QStash receiver. Add the optional publish token for immediate wakes. Use `us-east-1` (default) or `eu-central-1`. See the [background jobs guide](BACKGROUND-JOBS.md#deploy-and-monitor) for schedules and monitoring. |
 | `SMTP_PLUGIN_RELAY` | Optional relay DNS name and port for a [WordPress SMTP plugin](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin). |
 
+The installer records a fresh `BUNNY_CACHE_NAMESPACE` with the site name
+and a random suffix. Under `pagefeather:bunny:<namespace>:` it uses one
+theme hash, one guest epoch and 32 guest slots. After taking the site
+offline, `site remove --delete-data` deletes those exact keys and checks
+each with EXISTS. Keep the local run files for retries. Retaining data
+also retains the cache. Legacy deployments without this namespace keep
+their old keys. Removal never scans for them. Expiry applies to theme
+fields and guest pages, but a legacy guest epoch can persist.
+
 Redis starts with fingerprinted WordPress theme data. Entries expire
 within five minutes and are scoped to the site and WordPress archive.
 WordPress unserializes cache values. Protect the write-capable Redis REST

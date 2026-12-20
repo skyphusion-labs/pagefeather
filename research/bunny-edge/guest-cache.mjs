@@ -48,7 +48,8 @@ export function guestResponse(response, result) {
 
 export async function guestCache({ origin, salt, redis, cacheRelease }, request = fetch) {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([origin, salt])));
-	const name = 'pagefeather:guest:v2:' + new Uint8Array(digest).toHex();
+	const name = redis.namespace ? 'pagefeather:bunny:' + redis.namespace + ':guest'
+		: 'pagefeather:guest:v2:' + new Uint8Array(digest).toHex();
 	const command = redisCommands(redis, request);
 	return {
 		async lookup(url, headers) {
@@ -62,7 +63,7 @@ export async function guestCache({ origin, salt, redis, cacheRelease }, request 
 			}
 			if (!epochPattern.test(epoch ?? '')) throw new Error('Invalid guest cache epoch');
 			const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',
-				new TextEncoder().encode(JSON.stringify([cacheRelease, epoch, url.pathname, representation]))));
+				new TextEncoder().encode(JSON.stringify([...(redis.namespace ? [origin, salt] : []), cacheRelease, epoch, url.pathname, representation]))));
 			const variant = hash.toHex();
 			// Bound Redis usage across all request variants, releases and generations.
 			const key = name + ':' + (hash[0] % 32);

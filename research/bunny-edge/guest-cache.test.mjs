@@ -66,7 +66,16 @@ test('publishing invalidates shared HTML and prevents an in-flight miss restorin
 	const cold = await cache.lookup(url, request.headers);
 	await cold.store(headers, encode('before'));
 	assert.equal(await (await another.lookup(url, request.headers)).response.text(), 'before');
+	const namespace = 'pf-edge-' + '1'.repeat(16) + ':' + 'a'.repeat(32);
+	const isolated = await guestCache({ ...config, redis: { ...config.redis, namespace } }, redis);
+	const miss = await isolated.lookup(url, request.headers);
+	assert.equal(miss.response, undefined);
+	await miss.store(headers, encode('isolated'));
+	const prefix = 'pagefeather:bunny:' + namespace + ':guest';
+	assert.ok(values.has(prefix));
+	assert.ok([...values.keys()].some(key => key.startsWith(prefix + ':')));
 	await another.invalidate();
+	assert.equal(await (await isolated.lookup(url, request.headers)).response.text(), 'isolated');
 	await cold.store(headers, encode('late old response'));
 	for (const instance of [cache, another]) assert.equal((await instance.lookup(url, request.headers)).response, undefined);
 });

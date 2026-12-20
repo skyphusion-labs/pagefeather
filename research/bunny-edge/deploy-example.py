@@ -995,6 +995,36 @@ class Deployment:
             self.az('group', 'wait', '--name', self.group, '--deleted', '--timeout', '600', timeout=620)
         if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') != 'false':
             raise RuntimeError('The Azure group still exists')
+
+    def down_cache(self):
+        namespace = self.state.get('cache_namespace')
+        endpoint = self.state.get('cache_endpoint')
+        if namespace is None and endpoint is None:
+            return  # No managed namespace. Never guess keys from a legacy installation.
+        config = dict(line.split('=', 1) for line in (self.directory / 'site.env').read_text().splitlines())
+        token = config.get('UPSTASH_REDIS_REST_TOKEN', '')
+        if (not isinstance(namespace, str) or not re.fullmatch(self.name + r':[a-f0-9]{32}', namespace)
+                or namespace != config.get('BUNNY_CACHE_NAMESPACE')
+                or not isinstance(endpoint, str) or not re.fullmatch(r'https://[a-z0-9-]+\.upstash\.io/?', endpoint)
+                or endpoint != config.get('UPSTASH_REDIS_REST_URL')
+                or not re.fullmatch(r'[A-Za-z0-9_+=/.-]+', token)):
+            raise RuntimeError('Cannot verify Bunny cache ownership')
+        prefix = 'pagefeather:bunny:' + namespace
+        keys = [prefix + ':theme-json', prefix + ':guest'] + [f'{prefix}:guest:{i}' for i in range(32)]
+        for operation in ('DEL', 'EXISTS'):
+            try:
+                _, body = http('POST', endpoint.rstrip('/') + '/pipeline',
+                               headers={'Authorization': 'Bearer ' + token},
+                               body=[[operation, key] for key in keys])
+                replies = json.loads(body)
+            except (RuntimeError, OSError, ValueError):
+                raise RuntimeError('Redis cleanup request failed') from None
+            allowed = (0, 1) if operation == 'DEL' else (0,)
+            if (not isinstance(replies, list) or len(replies) != len(keys)
+                    or any(not isinstance(row, dict) or 'error' in row or type(row.get('result')) is not int
+                           or row['result'] not in allowed for row in replies)):
+                raise RuntimeError('Redis cleanup could not be verified')
+
     def down(self, qstash_token=None, keep_data=False):
         if self.state.get('removed') and (keep_data or not self.state.get('retained_data')):
             print('This run is already marked deleted', flush=True)
@@ -1014,6 +1044,11 @@ class Deployment:
                 clean()
             except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
                 errors.append(f'{label}: {error}')
+        if not errors and not keep_data:
+            try:
+                self.down_cache()
+            except (RuntimeError, OSError, ValueError):
+                errors.append('Redis cleanup incomplete. Check the recorded site settings and retry')
         if errors:
             raise PartialTeardown('Teardown incomplete. ' + '. '.join(errors))
         for name in (() if keep_data else ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json',
@@ -1076,6 +1111,8 @@ class Deployment:
             configuration['BUNNY_CUSTOM_HOSTNAME'] = self.state['hostname']
         configuration.update(getattr(args, 'optimizer', {}))
         configuration.update(getattr(args, 'redis', {}))
+        if 'UPSTASH_REDIS_REST_URL' in configuration:
+            configuration['BUNNY_CACHE_NAMESPACE'] = self.name + ':' + secrets.token_hex(16)
         if getattr(args, 'guest_cache', False):
             configuration['BUNNY_GUEST_CACHE'] = '1'
         if sqlite:
@@ -1117,7 +1154,11 @@ class Deployment:
         if any('\r' in value or '\n' in value for value in configuration.values()):
             raise ValueError('An environment value contains a newline')
         private_write(envfile, ''.join(f'{name}={value}\n' for name, value in configuration.items()))
-        self.save(install_prepared=True, script_id=script['id'], origin=configuration['PROBE_ORIGIN'])
+        cache = {}
+        if 'BUNNY_CACHE_NAMESPACE' in configuration:
+            cache = dict(cache_namespace=configuration['BUNNY_CACHE_NAMESPACE'],
+                         cache_endpoint=configuration['UPSTASH_REDIS_REST_URL'])
+        self.save(install_prepared=True, **cache, script_id=script['id'], origin=configuration['PROBE_ORIGIN'])
 
     def prepare_hostname(self):
         hostname = self.state.get('hostname')

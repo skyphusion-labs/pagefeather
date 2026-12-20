@@ -14,7 +14,11 @@ export function redisCacheConfig(env) {
 	if (!match || !token || !/^[A-Za-z0-9_+=/.-]+$/.test(token)) {
 		throw new Error('Bunny Redis cache requires an Upstash HTTPS REST URL and token');
 	}
-	return { endpoint: endpoint.replace(/\/$/, ''), token };
+	const namespace = env.get('BUNNY_CACHE_NAMESPACE');
+	if (namespace !== undefined && !/^pf-edge-[a-f0-9]{16}:[a-f0-9]{32}$/.test(namespace)) {
+		throw new Error('Invalid Bunny cache namespace');
+	}
+	return { ...(namespace && { namespace }), endpoint: endpoint.replace(/\/$/, ''), token };
 }
 
 export function redisCommands({ endpoint, token }, request = fetch) {
@@ -36,7 +40,11 @@ export function redisCommands({ endpoint, token }, request = fetch) {
 
 export async function createRedisObjectCache(config, site, request = fetch) {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(site)));
-	const key = 'pagefeather:theme-json:v1:' + new Uint8Array(digest).toHex();
+	const fingerprint = new Uint8Array(digest).toHex();
+	// Keep release isolation inside one removable hash. Legacy scripts keep their original keys.
+	const key = config.namespace ? 'pagefeather:bunny:' + config.namespace + ':theme-json'
+		: 'pagefeather:theme-json:v1:' + fingerprint;
+	const fieldName = field => config.namespace ? fingerprint + ':' + field : field;
 	const send = redisCommands(config, request);
 	const command = (op, ...args) => send(op, key, ...args);
 
@@ -50,7 +58,7 @@ export async function createRedisObjectCache(config, site, request = fetch) {
 				? op.k.filter((field) => typeof field === 'string' && saltedKey.test(field)) : [];
 			try {
 				if (!failed && op.op === 'get' && batch.length) {
-					const result = await command('HMGET', ...batch);
+					const result = await command('HMGET', ...batch.map(fieldName));
 					if (!Array.isArray(result) || result.length !== batch.length) throw new Error('Invalid Redis cache response');
 					const values = new Map(batch.map((field, i) => [field, result[i]]));
 					return { v: op.k.map((field) => {
@@ -60,13 +68,13 @@ export async function createRedisObjectCache(config, site, request = fetch) {
 				}
 				if (!failed && op.op === 'set' && typeof op.k === 'string' && saltedKey.test(op.k)) {
 					if (typeof op.v !== 'string' || op.v.length > maxValueBytes) {
-						await command('HDEL', op.k);
+						await command('HDEL', fieldName(op.k));
 						return { ok: false };
 					}
 					const ttl = Number.isSafeInteger(op.ttl) && op.ttl > 0 ? Math.min(op.ttl, maxTtlSeconds) : maxTtlSeconds;
-					return { ok: await command('HSETEX', 'EX', ttl, 'FIELDS', 1, op.k, op.v) === 1 };
+					return { ok: await command('HSETEX', 'EX', ttl, 'FIELDS', 1, fieldName(op.k), op.v) === 1 };
 				}
-				if (op.op === 'del' && batch.length) return { n: await command('HDEL', ...batch) };
+				if (op.op === 'del' && batch.length) return { n: await command('HDEL', ...batch.map(fieldName)) };
 				if (op.op === 'flush' || op.op === 'flush_group') {
 					if (op.op === 'flush' || op.g === group) await command('DEL');
 					return { ok: true };
