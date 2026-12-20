@@ -992,6 +992,45 @@ ok "MUTANT names are not split every 24 characters: a 45 character name makes a 
 mutate "$here/box-job.sh" "$T/m/sn4.sh" 'seed_failed_note "$label" "$D" $sx; ' ''
 ok "MUTANT the arm seed failure path no longer calls the note (the structural test above can go red)" "$(grep -qF 'seed_failed_note "$label" "$D" $sx' "$T/m/sn4.sh" && echo 1 || echo 0)"
 
+# pagefeather#3646: the moment an arm ends, its counts and failing names reach the stream (COLLECT is an hour or more later)
+abody() {  # abody <root> [script]: the real arm_result_note in a subshell, over a results-wp.json the test wrote
+  { fn "${2:-$here/box-job.sh}" arm_result_note; } > "$1/arn.src"
+  cat > "$1/body.sh" <<'EOT'
+ADDED=""; ARMS=""
+. "$BOX_ROOT/arn.src"
+O=$BOX_ROOT/out; mkdir -p "$O"
+printf '%s' "$RESJSON" > "$O/results-wp.json"
+arm_result_note wp 118
+job_verdict
+EOT
+}
+resline() { grep -aF "arm wp result: " "$1/job.raw" | head -1; }
+failline() { grep -aF "arm wp failed: " "$1/job.raw" | head -1; }
+RES1=$(python3 -c 'import json; print(json.dumps([{"title": "t%d" % i, "status": "expected"} for i in range(100)] + [{"title": "a > p-b02 login: x", "status": "unexpected"}, {"title": "w-b02 <b>bad</b>", "status": "unexpected"}] + [{"title": "s", "status": "skipped"}] * 3))')
+R=$T/arn1; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" "RESJSON=$RES1"
+ok "pagefeather#3646: the arm result line carries pass/expected, fail and skip counts of the summarize rows, and passes line_ok" "$(l=$(resline "$R"); printf %s "$l" | grep -qF 'arm wp result: 100/118 pass, 2 fail, 3 skip' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+ok "pagefeather#3646: the failing names are on their own line in the safe alphabet (p-b02 and w-b02 named, no angle bracket), and it passes line_ok" "$(l=$(failline "$R"); printf %s "$l" | grep -qF 'p-b02 login: x' && printf %s "$l" | grep -qF 'w-b02 _b_bad' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+RES2=$(python3 -c 'import json; print(json.dumps([{"title": "check-%02d-with-a-long-name-here-%s" % (i, "x" * 45), "status": "unexpected"} for i in range(40)]))')
+R=$T/arn2; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" "RESJSON=$RES2"
+ok "pagefeather#3646: 40 long failing names give a capped line with a (+k more) count that passes line_ok" "$(l=$(failline "$R"); printf %s "$l" | grep -q 'more)$' && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/arn3; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" "RESJSON=not json"
+ok "pagefeather#3646: an unreadable results file says so on the result line, never a guessed count" "$(resline "$R" | grep -qF 'result: results not read' && echo 0 || echo 1)"
+R=$T/arn4; mkroot "$R" "$here"; abody "$R"; run "$R" "$here/box-job.sh" 'RESJSON=[{"title": "a", "status": "expected"}]'
+ok "pagefeather#3646: an arm with no failing test logs no failed line" "$([ -z "$(failline "$R")" ] && resline "$R" | grep -qF '1/118 pass, 0 fail, 0 skip' && echo 0 || echo 1)"
+ok "pagefeather#3646: wp, wc and wc-api all reach the note (the arm runner calls it once, after a clean summarize)" "$([ "$(grep -cF 'arm_result_note "$label" "$(expected_total "$label" "$SITE_KIND")"' "$here/box-job.sh")" = 1 ] && grep -qF '[ $sm != 0 ] || arm_result_note' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/arn1.sh" '  [ $sm != 0 ] || arm_result_note "$label" "$(expected_total "$label" "$SITE_KIND")"
+' ''
+ok "MUTANT the arm runner no longer logs the result line (the structural test above can go red)" "$(grep -qF 'arm_result_note "$label"' "$T/m/arn1.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/arn2.sh" 'n("unexpected"), n("skipped")' 'n("skipped"), n("unexpected")'
+R=$T/m-arn2; mkroot "$R" "$here"; abody "$R" "$T/m/arn2.sh"; run "$R" "$T/m/arn2.sh" "RESJSON=$RES1"
+ok "MUTANT fail and skip counts swapped: the line shows a wrong count (the count test can go red)" "$(resline "$R" | grep -qF '100/118 pass, 2 fail, 3 skip' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/arn3.sh" 'n("expected") + flaky' 'n("expected")'
+R=$T/m-arn3; mkroot "$R" "$here"; abody "$R" "$T/m/arn3.sh"; run "$R" "$T/m/arn3.sh" 'RESJSON=[{"title": "a", "status": "expected"}, {"title": "b", "status": "flaky"}]'
+ok "MUTANT flaky tests are not counted as passed: the line loses a pass (the flaky rule can go red)" "$(resline "$R" | grep -qF '2/118 pass, 0 fail, 0 skip, 1 flaky' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/arn4.sh" '([-A-Za-z0-9_]{24})' '([-A-Za-z0-9_]{44})'
+R=$T/m-arn4; mkroot "$R" "$here"; abody "$R" "$T/m/arn4.sh"; run "$R" "$T/m/arn4.sh" "RESJSON=$RES2"
+ok "MUTANT names are not split every 24 characters: the failed line is withheld by line_ok (the long-name test can go red)" "$(l=$(failline "$R"); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+
 echo "-- approach A wp arm on a store the lead preloaded (WP_STORE=preloaded; the default stays refused)"
 R=$T/p-pre; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded
 ok "approach-a with the wp arm and WP_STORE=preloaded passes the preflight (reaches apt-get) and logs its tier" "$([ "$(cat "$R/rc")" = 10 ] && [ -s "$R/apicalls" ] && grep -q 'tier approach-a, PF_TIER=Hyperdrive, arms: wp wc wc-api' "$R/out/job.log" && echo 0 || echo 1)"
