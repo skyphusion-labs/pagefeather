@@ -2381,6 +2381,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          bash tests/integration/run-process-control.sh
           node --test tests/integration/operation-history-test.mjs
           python3 -I tests/integration/package-preview-test.py
           python3 -I tests/integration/package-identity-test.py

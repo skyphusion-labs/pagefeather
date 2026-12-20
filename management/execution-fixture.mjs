@@ -1,6 +1,20 @@
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
 const mode = process.argv[2];
-if (mode === 'grandchild') {
+if (mode === 'tracked-timeout' || mode === 'tracked-volume') {
+  const entry = fileURLToPath(new URL('./fixtures/execution-grandchild.mjs', import.meta.url));
+  const child = spawn(process.execPath, [entry, process.argv[3]], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  child.once('message', () => {
+    if (mode === 'tracked-volume') {
+      writeFileSync(process.argv[3] + '.volume', 'ready');
+      process.stderr.write('x'.repeat(100000));
+    }
+  });
+  setTimeout(() => {}, 15000);
+} else if (mode === 'grandchild') {
   spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'inherit' });
   setTimeout(() => {}, 5000);
 } else if (mode === 'volume') {
