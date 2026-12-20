@@ -12,7 +12,7 @@ import {
   DEFAULT_STATE, SiteError, checkSiteName, fail, kindOfExit, listRecords, readRecord, removeRecord, stateDirOf, withLock, writeRecord,
 } from './site-state.mjs';
 import {
-  DEFAULT_DB, DEFAULT_EDGE, RUN_DIR_EDGES, WRITE_VERBS, checkSiteOptions, hostnameOrder, parseDb, parseEdge, parseSite, toLegacy, toLegacyEdge,
+  DEFAULT_DB, DEFAULT_EDGE, REDIS_HELP, RUN_DIR_EDGES, WRITE_VERBS, checkSiteOptions, hostnameOrder, parseDb, parseEdge, parseSite, toLegacy, toLegacyEdge,
 } from './grammar.mjs';
 
 const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1);
@@ -173,6 +173,14 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       edge ??= rec?.edge;
     }
     edge ??= DEFAULT_EDGE;
+    if (verb === 'add' || verb === 'update') {
+      const managed = edge === 'bunny' && verb === 'add';
+      const unsupported = p.rest.some(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)
+        || (!managed && /^--terraform-upstash(?:=|$)/.test(arg)));
+      if (unsupported || env.OBJECT_CACHE_BACKEND === 'redis') {
+        fail('unsupported', `site ${verb} on ${edge} cannot use that Redis setting. ${REDIS_HELP} Nothing was run.`);
+      }
+    }
     const dir = recDir(edge);
     if (verb === 'list' && !CLOUDFLARE_EDGES.includes(edge)) {
       // A list reads the records and takes no other word or flag: one that is left over is a typo, refused like any other (pagefeather#3307).

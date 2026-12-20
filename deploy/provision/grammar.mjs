@@ -10,6 +10,10 @@ import { basename } from 'node:path';
 import { CAPABILITY_DBS, CAPABILITY_EDGES, CAPABILITY_VERBS, capabilityFor, databaseChoicesFor, databaseRouteFor, siteOptionsFor, siteVerbFor } from './capabilities.mjs';
 import { EDGES, RUN_DIR_EDGES, fail, isSiteName } from './site-state.mjs';
 
+export const REDIS_HELP = 'Only site add --edge bunny --terraform-upstash <dir> can configure the Upstash Redis object cache. '
+  + 'The CLI cannot supply Redis settings to other edges or change the backend on update. '
+  + 'https://github.com/skyphusion-labs/pagefeather/issues/3478';
+
 export const ALIAS_REMOVE_IN = '0.8.0';
 export { EDGES, RUN_DIR_EDGES };
 export const DEFAULT_EDGE = 'cloudflare';
@@ -34,6 +38,7 @@ export const SITE_USAGE = `usage: pagefeather site <add|list|status|check|update
   --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
   --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
   --create <provider> make one using a provider supported by the edge
+  ${REDIS_HELP}
   --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
   --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
   --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
@@ -156,6 +161,7 @@ export function siteVerbUsage(verb, edge) {
       ? ` --db mysql --create ${mysql.create[0]}` : ' --db mysql --attach <ref>';
     return [
       `usage: pagefeather site add <site> --edge ${edge} [options]`,
+      '', REDIS_HELP,
       '', 'Available databases:', ...choices.map(c => `  ${edge}  ${c.db}`),
       ...(mysql?.attach ? ['', '  --attach <ref>  use an existing MySQL database'] : []),
       ...(mysql?.create.length ? [`  --create <provider>  ${mysql.create.join(', ')}`] : []),
@@ -168,6 +174,7 @@ export function siteVerbUsage(verb, edge) {
   const h = VERB_HELP[verb];
   const w = Math.max(0, ...h.flags.map(([f]) => f.length));
   return [`usage: pagefeather site ${verb} ${h.args}`, ...h.about,
+    ...(['add', 'update'].includes(verb) ? ['', REDIS_HELP] : []),
     ...(verb === 'add' ? ['', 'Available edges and databases:', ...CAPABILITY_EDGES.filter(e => !edge || e === edge).map(e => {
       const dbs = CAPABILITY_DBS.filter(db => capabilityFor(e, db, verb).status !== 'no');
       return `  ${e}  ${dbs.join(', ') || 'unavailable'}`;
