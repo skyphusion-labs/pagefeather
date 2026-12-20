@@ -2235,7 +2235,7 @@ code: 2
 
 --- err
 note: "pagefeather wasmer remove run-dir --keep-data --discard-uploads --confirm a/b" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data --discard-uploads --confirm a/b"; the old spelling is removed in 0.8.0
-error: Set WASMER_TOKEN in the environment.
+error: Wasmer remove needs a valid private deployment.json for this run. Nothing was changed.
 
 === ["fastedge","remove","run-dir"]
 code: 2
@@ -2887,4 +2887,4 @@ code: 2
 
 --- err
 note: "pagefeather wasmer remove my-blog --confirm o/a --discard-database" is now "pagefeather site remove my-blog --edge wasmer --state my-blog --delete-data --confirm o/a"; the old spelling is removed in 0.8.0
-error: Set WASMER_TOKEN in the environment.
+error: Wasmer remove needs a valid private deployment.json for this run. Nothing was changed.

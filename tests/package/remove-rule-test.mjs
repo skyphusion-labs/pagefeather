@@ -160,28 +160,54 @@ rmSync(argLog, { force: true });
 r = await runReal(['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--delete-data', '--source', src]);
 ok('bunny delete without --confirm never runs the installer', r.code === 2 && argsSeen() === null, `${r.code} ${r.text}`);
 
+// A valid private run lets the direct Wasmer command reach the package pin check.
+const wasmerRun = join(tmp, 'wasmer-run');
+mkdirSync(wasmerRun);
+writeFileSync(join(wasmerRun, 'deployment.json'), JSON.stringify({ owner: 'a', name: 'b', managed_mysql: true }), { mode: 0o600 });
 // wasmer: a pass gets PAST the rule to the next stage (a dev tree has no operator pin, so that stage refuses by name); a rule refusal never says that
 // The alias note (stderr) names the new spelling and so carries the data flags; the rule's own text is what this looks for.
 const pastRule = (r) => /no Wasmer operator pin/.test(r.text) && !/--keep-data|--delete-data|--confirm/.test(r.text.split('\n').filter((l) => !l.startsWith('note:')).join('\n'));
-r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--discard-database', '--confirm', 'a/b']);
+r = await runReal(['wasmer', 'remove', wasmerRun, '--discard-database', '--confirm', 'a/b']);
 ok('wasmer old --discard-database WITH --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
-r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--keep-data', '--confirm', 'a/b']);
+writeFileSync(join(wasmerRun, 'deployment.json'), JSON.stringify({ owner: 'a', name: 'b', external_mysql: true }));
+r = await runReal(['wasmer', 'remove', wasmerRun, '--keep-data', '--confirm', 'a/b']);
 ok('wasmer --keep-data --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
-r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--delete-data', '--confirm', 'a/b', '--discard-uploads']);
+writeFileSync(join(wasmerRun, 'deployment.json'), JSON.stringify({ owner: 'a', name: 'b', managed_mysql: true }));
+r = await runReal(['wasmer', 'remove', wasmerRun, '--delete-data', '--confirm', 'a/b', '--discard-uploads']);
 ok('wasmer --delete-data --confirm --discard-uploads passes the rule', pastRule(r), `${r.code} ${r.text}`);
 // S1: an external-MySQL site with persistent uploads: --keep-data --discard-uploads is allowed and forwards --discard-uploads, never --discard-database
 const wasmer = (await imp('deploy/wasmer/cli.mjs')).default;
 // a refusal thrown by the check is returned as a marker, so the named check below fails by name instead of crashing the file
-const wcheck = (flags) => { const values = { confirm: 'o/a', ...flags }; try { wasmer.verbs.remove.check(values); } catch (e) { return { refused: String(e && e.message) }; } return values; };
+const wcheck = (flags) => { const values = { confirm: 'a/b', ...flags }; try { wasmer.verbs.remove.check(values); } catch (e) { return { refused: String(e && e.message) }; } return values; };
 let wv = wcheck({ 'keep-data': true, 'discard-uploads': true });
 ok('wasmer --keep-data --discard-uploads keeps --discard-uploads and sets no --discard-database', !wv.refused && wv['discard-uploads'] === true && !wv['discard-database'], JSON.stringify(wv));
-r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--keep-data', '--discard-uploads', '--confirm', 'o/a']);
+writeFileSync(join(wasmerRun, 'deployment.json'), JSON.stringify({ owner: 'a', name: 'b', external_mysql: true }));
+r = await runReal(['wasmer', 'remove', wasmerRun, '--keep-data', '--discard-uploads', '--confirm', 'a/b']);
 ok('wasmer --keep-data --discard-uploads --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
 wv = wcheck({ 'keep-data': true });
 ok('wasmer --keep-data sets no --discard-database', !wv.refused && !wv['discard-database'], JSON.stringify(wv));
 wv = wcheck({ 'discard-database': true });
 ok('wasmer old --discard-database with --confirm becomes --discard-database for the installer', wv['discard-database'] === true, JSON.stringify(wv));
 
+const { checkRemovalData } = await imp('deploy/wasmer/cli.mjs');
+const record = join(wasmerRun, 'deployment.json');
+const expectRefusal = async (flags, pattern) => {
+  try { await checkRemovalData(wasmerRun, flags); return false; }
+  catch (e) { return e.exitCode === 2 && pattern.test(e.message); }
+};
+writeFileSync(record, JSON.stringify({ owner: 'a', name: 'b', managed_mysql: true }));
+ok('managed MySQL cannot be kept before installer dispatch', await expectRefusal({ confirm: 'a/b' }, /cannot be kept.*--delete-data.*Nothing was changed/));
+await checkRemovalData(wasmerRun, { confirm: 'a/b', 'discard-database': true });
+r = await runReal(['wasmer', 'remove', wasmerRun, '--keep-data', '--confirm', 'a/b']);
+ok('managed refusal exits 2 before package download or installer', r.code === 2 && /cannot be kept/.test(r.text), r.text);
+
+writeFileSync(record, JSON.stringify({ owner: 'a', name: 'b', external_mysql: true }));
+ok('external MySQL cannot be deleted', await expectRefusal({ confirm: 'a/b', 'discard-database': true }, /--keep-data/));
+ok('wrong confirmation is refused before dispatch', await expectRefusal({ confirm: 'other/app' }, /--confirm a\/b/));
+await checkRemovalData(wasmerRun, { confirm: 'a/b' });
+writeFileSync(record, '{broken');
+ok('invalid run record is refused', await expectRefusal({ confirm: 'a/b' }, /valid private deployment/));
+writeFileSync(record, JSON.stringify({ owner: 'a', name: 'b' }));
 // the inline --confirm=<name> and the no-flag note: past the rule means a request was reached (the stub refuses it), never a rule message
 const fetched = [];
 globalThis.fetch = async (u) => { fetched.push(String(u)); throw new Error('stop at the first request'); };
