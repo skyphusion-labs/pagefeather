@@ -1,21 +1,29 @@
 import { adapterInputMetadata, sharedInputDeclarations } from './adapter-input-metadata.mjs';
-import { capabilityRows, siteVerbFor } from './capabilities.mjs';
+import { CAPABILITY_DBS, capabilityRows, siteVerbFor } from './capabilities.mjs';
 import { SUBCOMMANDS } from '../../bin/shell.mjs';
-import { VERB_HELP, SHELL_VALUE, SHELL_BOOL } from './grammar.mjs';
+import { VERB_HELP, SITE_USAGE, SHELL_VALUE, SHELL_BOOL } from './grammar.mjs';
 import { METADATA_VERSION, RESULT_SCHEMA, SITE_POSITIONAL, ARGV_RULE, projectCommand } from './command-metadata.mjs';
 
 // Public site flags are declared in the grammar. Adapter flags may have
 // different names and must not be presented as public inputs.
 function publicOptions(help, verb) {
-  return { ...Object.fromEntries(help.flags.map(([flag, description]) => {
+  const options = Object.fromEntries(help.flags.map(([flag, description]) => {
     const name = flag.split(' ')[0].slice(2);
     const choices = flag.match(/<([^<>]*\|[^<>]*)>/)?.[1]?.split('|');
     return [name, { type: flag.includes('<') || flag.includes('|') ? 'string' : 'boolean',
       description, required: /^required:/i.test(description), ...(choices ? { choices } : {}) }];
-  })),
-    ...Object.fromEntries(Object.keys(SHELL_VALUE).filter(flag => verb === 'add' || !['--db', '--attach', '--create'].includes(flag)).map(flag => [flag.slice(2), { type: 'string', kind: ['--edge', '--db'].includes(flag) ? 'value' : 'path' }])),
-    ...Object.fromEntries(Object.keys(SHELL_BOOL).map(flag => [flag.slice(2), { type: 'boolean', kind: 'value' }])),
-  };
+  }));
+  for (const flag of [...Object.keys(SHELL_VALUE), ...Object.keys(SHELL_BOOL)]) {
+    if (verb !== 'add' && ['--db', '--attach', '--create'].includes(flag)) continue;
+    const name = flag.slice(2);
+    const boolean = Object.hasOwn(SHELL_BOOL, flag);
+    const line = SITE_USAGE.split('\n').find(line => line.startsWith('  ' + flag + ' '));
+    const description = options[name]?.description ?? line?.trim().split(/\s+/).slice(boolean ? 1 : 2).join(' ');
+    options[name] = { ...options[name], description, type: boolean ? 'boolean' : 'string',
+      kind: boolean || name === 'edge' || name === 'db' ? 'value' : 'path' };
+    if (name === 'db') options[name].choices = [...CAPABILITY_DBS];
+  }
+  return options;
 }
 
 // Resolve only edge names emitted by the capability table.

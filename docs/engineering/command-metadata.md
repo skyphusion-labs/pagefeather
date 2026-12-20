@@ -33,7 +33,7 @@ against the published pattern. The CLI also checks reserved names.
 Applicable shell flags appear alongside public options. For remote site
 status, supply the required edge from the published choices. These choices
 come from the remote variants. The site record determines the database.
-The CLI accepts --db, --attach and --create only for site add. Only explicitly classified
+The CLI accepts --db, --attach and --create only for site add. Remote string options require a nonempty list of choices. Only explicitly classified
 value inputs can be remote. Adapter input classes are maintained in
 `adapter-input-metadata.mjs`. Unknown classes remain local. Server inputs
 must never be supplied by a remote caller. Other command groups remain local until classified.

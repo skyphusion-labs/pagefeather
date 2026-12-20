@@ -60,6 +60,9 @@ export function projectCommand({ id, description, declaration, capability, expos
     const item = option(name, value);
     if (inputs[name] === 'remote') {
       if (value.kind !== 'value' || item.exposure === 'server') throw new TypeError('Unclassified remote input');
+      if (item.type === 'string' && (!item.choices?.length || item.choices.some(choice => !choice.trim()))) {
+        throw new TypeError('Remote string input requires choices: ' + name);
+      }
       item.exposure = 'remote';
     } else if (inputs[name] === 'server') item.exposure = 'server';
     if (item.exposure === 'server') delete item.default;

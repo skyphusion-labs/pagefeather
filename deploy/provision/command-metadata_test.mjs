@@ -83,7 +83,7 @@ test('controlled and unclassified inputs cannot be promoted or emit defaults', (
     assert.equal(Object.hasOwn(projectCommand({ ...base, declaration }).options[0], 'default'), false);
     assert.throws(() => projectCommand({ ...base, declaration, inputs: { [name]: 'remote' } }));
   }
-  const value = projectCommand({ ...base, declaration: { options: { count: { type: 'string', kind: 'value', default: '2' } } }, inputs: { count: 'remote' } });
+  const value = projectCommand({ ...base, declaration: { options: { count: { type: 'string', kind: 'value', choices: ['1', '2'], default: '2' } } }, inputs: { count: 'remote' } });
   assert.equal(value.options[0].exposure, 'remote');
   assert.equal(value.options[0].default, '2');
 });
@@ -167,7 +167,7 @@ test('installed adapter options have explicit input classifications', async () =
 });
 
 test('invalid command exposure is refused', () => {
-  for (const exposure of ['public', 'server', '', null]) {
+  for (const exposure of ['server', 'REMOTE', 'public', true, '', null]) {
     assert.throws(() => projectCommand({ id: 'site status', description: 'Status',
       declaration: {}, capability: {}, exposure }), /Invalid exposure/);
   }
@@ -189,4 +189,27 @@ test('remote status choices follow eligible variants and exclude add-only flags'
   assert.equal(toLegacy({ ...parsed, edge: remoteEdges[0] }, undefined).command, 'cloudflare');
   const withDb = parseSite(['status', 'example', '--db', 'sqlite']);
   assert.throws(() => toLegacy({ ...withDb, edge: remoteEdges[0] }, undefined), /belong to site add/);
+});
+
+test('remote strings require a nonempty list of valid choices', () => {
+  for (const choices of [undefined, [], [''], ['  '], [true], ['yes', null]]) {
+    assert.throws(() => projectCommand({ id: 'site status', description: 'Status', exposure: 'remote',
+      declaration: { options: { selector: { type: 'string', kind: 'value', choices } } },
+      capability: {}, inputs: { selector: 'remote' } }), /choices/);
+  }
+});
+
+test('shell options preserve the help descriptions and database choices', async () => {
+  const { VERB_HELP, SITE_USAGE } = await import('./grammar.mjs');
+  const { commands } = await metadataDocument();
+  const add = commands.find(c => c.id === 'site add');
+  const status = commands.find(c => c.id === 'site status');
+  for (const [flag, description] of VERB_HELP.add.flags) {
+    const name = flag.split(' ')[0];
+    assert.equal(add.options.find(o => o.name === name).description, description, name);
+  }
+  assert.deepEqual(add.options.find(o => o.name === '--db').choices, ['sqlite', 'mysql']);
+  for (const option of status.options) {
+    assert.ok(option.description && SITE_USAGE.includes(option.description), option.name);
+  }
 });
