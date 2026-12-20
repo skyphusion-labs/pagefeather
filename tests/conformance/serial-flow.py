@@ -121,22 +121,31 @@ def scrub_path(target):
     return p if re.fullmatch(r"/[A-Za-z0-9._/{}-]*", p) else "/?"
 
 
+def _tokenish(word):
+    """A word that may be a value: over 24 characters, or 12 or more with both a letter and a digit (a reset key, a nonce, a token)."""
+    return len(word) > 24 or (len(word) >= 12 and re.search(r"[A-Za-z]", word) is not None and re.search(r"[0-9]", word) is not None)
+
+
 def redirect_where(location, own_host):
-    """Where a 3xx goes, for the failure line: the path, then the NAMES of the query keys (never a value, #2116/#2382). Plain characters only,
-    bounded: at most 6 keys of 24 characters. A Location on another host is named 'other host' and nothing else of it."""
+    """Where a 3xx goes, for the failure line: the path, then the NAMES of the query keys (never a value, #2116/#2382). A Location is chosen by the
+    site, so nothing of it is trusted: a path segment that may be a value becomes {x}, the path is cut at 80 characters, a query part without a raw
+    '=' is skipped, a key with any character outside A-Za-z0-9_.- after decoding is skipped (not stripped), and a key that may be a value is skipped.
+    At most 6 keys. A Location on another host is named 'other host' and nothing else of it."""
     try:
         u = urllib.parse.urlsplit(location or "")
     except ValueError:
         return "an unreadable Location"
     if u.hostname and u.hostname.lower() != (own_host or "").lower():
         return "other host"
-    out = scrub_path(u.path or "/")
+    out = "/".join("{x}" if _tokenish(seg) else seg for seg in scrub_path(u.path or "/").split("/"))[:80]
     keys = []
     for part in u.query.split("&"):
+        if "=" not in part:
+            continue
         k = urllib.parse.unquote_plus(part.split("=", 1)[0])
-        k = re.sub(r"[^A-Za-z0-9_.-]", "", k)[:24]
-        if k and k not in keys:
-            keys.append(k)
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", k) or _tokenish(k) or k in keys:
+            continue
+        keys.append(k)
     return out + (" keys=" + ",".join(keys[:6]) if keys else "")
 
 

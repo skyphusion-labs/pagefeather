@@ -232,6 +232,8 @@ for brk in ("rest_save", "dashboard", "trash"):
     ok("%s: the row of the failed request is in the CSV, with status 500" % brk, rows[-1].split(",")[1] == brk and rows[-1].split(",")[4] == "500")
 print("-- a 3xx names WHERE it goes: the path and the NAMES of the query keys, never a value (#2116, #2382)")
 PLANT = "PLANTEDvalue9Zk3"
+PLANT2 = "Zk3PLANTEDvalue9"
+PLANT3 = "resetvalue"   # no digit, under 12 characters: only the no-= and the strict-key guards can stop it
 LOC = "/wp-admin/upgrade.php?_wp_http_referer=%s&step=1&redirect_to=http%%3A%%2F%%2Fx.invalid%%2F%s" % (PLANT, PLANT)
 out = os.path.join(tmp, "r1.csv")
 p = drive(SRC, Stub(dash_loc=LOC), 1, 0, out)
@@ -244,6 +246,18 @@ p = drive(SRC, Stub(dash_loc="https://evil.invalid/%s?k=%s" % (PLANT, PLANT)), 1
 ok("a Location on another host says only 'other host'", "redirect to other host" in p.stderr and PLANT not in p.stderr and "evil" not in p.stderr)
 p = drive(SRC, Stub(dash_loc="/wp-admin/x.php?" + "&".join("k%d=v" % i for i in range(20)) + "&" + "L" * 300 + "=v"), 1, 0, os.path.join(tmp, "r4.csv"))
 ok("at most 6 key names, each cut at 24 characters", "keys=k0,k1,k2,k3,k4,k5" in p.stderr and "k6" not in p.stderr and "L" * 25 not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/reset/%s/x.php" % PLANT2), 1, 0, os.path.join(tmp, "r5.csv"))
+ok("a token-like path segment prints as {x}, the value never", "redirect to /reset/{x}/x.php" in p.stderr and PLANT2 not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/a/" + "b" * 200), 1, 0, os.path.join(tmp, "r6.csv"))
+ok("an over-long path segment prints as {x}", "redirect to /a/{x}" in p.stderr and "b" * 25 not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/" + "/".join(["abc"] * 40)), 1, 0, os.path.join(tmp, "r7.csv"))
+ok("the path is cut at 80 characters", p.stderr.split("redirect to ", 1)[1].split(" keys=")[0].strip().__len__() <= 80)
+p = drive(SRC, Stub(dash_loc="/p?%s&ok=1" % PLANT3), 1, 0, os.path.join(tmp, "r8.csv"))
+ok("a query part with no raw = is skipped (a bare ?value)", "keys=ok" in p.stderr and PLANT3 not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/p?kx%%3D%s=1&ok=1" % PLANT3), 1, 0, os.path.join(tmp, "r9.csv"))
+ok("an encoded = in a key name skips the key, never strips it into the name", "keys=ok" in p.stderr and PLANT3 not in p.stderr and "kxreset" not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/p?%s=1&ok=1" % PLANT2), 1, 0, os.path.join(tmp, "r10.csv"))
+ok("a key that looks like a token is skipped", "keys=ok" in p.stderr and PLANT2 not in p.stderr)
 p = drive(SRC, Stub(), 1, 0, os.path.join(tmp, "bad-pw.csv"), password="notThePassword")
 ok("a wrong password: exit 1, step login, the password is not in the output", p.returncode == 1 and "login" in p.stderr and "notThePassword" not in p.stdout + p.stderr)
 
@@ -340,6 +354,26 @@ m = mutant("loc-nokey", 'out + (" keys=" + ",".join(keys[:6]) if keys else "")',
 if m:
     p = drive(m, Stub(dash_loc=LOC), 1, 0, os.path.join(tmp, "m7.csv"))
     ok("MUTANT the key names dropped: the key-name assertion goes red", "keys=_wp_http_referer" not in p.stderr)
+m = mutant("loc-seg", '"{x}" if _tokenish(seg) else seg', 'seg')
+if m:
+    p = drive(m, Stub(dash_loc="/reset/%s/x.php" % PLANT2), 1, 0, os.path.join(tmp, "m8.csv"))
+    ok("MUTANT no segment mark: the planted path segment LEAKS (the segment test can go red)", PLANT2 in p.stderr)
+m = mutant("loc-cut", ".split(\"/\"))[:80]", ".split(\"/\"))")
+if m:
+    p = drive(m, Stub(dash_loc="/" + "/".join(["abc"] * 40)), 1, 0, os.path.join(tmp, "m9.csv"))
+    ok("MUTANT no 80 cut: a long path prints whole (the cut test can go red)", len(p.stderr.split("redirect to ", 1)[1].split(" keys=")[0].strip()) > 80)
+m = mutant("loc-noeq", '        if "=" not in part:\n            continue\n', "")
+if m:
+    p = drive(m, Stub(dash_loc="/p?%s&ok=1" % PLANT3), 1, 0, os.path.join(tmp, "m10.csv"))
+    ok("MUTANT a part without = is kept: the bare value LEAKS as a key name", PLANT3 in p.stderr)
+m = mutant("loc-strip", 'if not re.fullmatch(r"[A-Za-z0-9_.-]+", k) or _tokenish(k) or k in keys:', 'k = re.sub(r"[^A-Za-z0-9_.-]", "", k)\n        if _tokenish(k) or k in keys:')
+if m:
+    p = drive(m, Stub(dash_loc="/p?kx%%3D%s=1&ok=1" % PLANT3), 1, 0, os.path.join(tmp, "m11.csv"))
+    ok("MUTANT a bad key is stripped, not skipped: the value LEAKS through the encoded =", "kxreset" in p.stderr)
+m = mutant("loc-keytoken", "or _tokenish(k) or k in keys:", "or k in keys:")
+if m:
+    p = drive(m, Stub(dash_loc="/p?%s=1&ok=1" % PLANT2), 1, 0, os.path.join(tmp, "m12.csv"))
+    ok("MUTANT no token rule on keys: a token-like key LEAKS", PLANT2 in p.stderr)
 m = mutant("cookie", 'self.writer.writerow([rnd, step, method, scrub_path(target), status, "%.1f" % ms])',
            'self.writer.writerow([rnd, step, method, scrub_path(target), status, "%.1f" % ms, h.get("Cookie")])')
 if m:
