@@ -30,6 +30,9 @@ FAIL_DOMAIN = b"pf-conformance-failures-v1"
 # One box: at most 3 arms, MAX_NAMES names an arm, each at most MAX_NAME escaped characters. In canonical JSON every backslash of an escape is doubled, so a name takes at most 2 * MAX_NAME + 3 bytes
 # (two quotes and a comma). 3 * 400 * 1203 = 1,443,600 bytes; the rest (keys, counts, the mac, the ids) is under 4 KiB.
 FAIL_MAX_BYTES = len(FL.SUITE_ARMS) * FL.FR.MAX_NAMES * (2 * FL.FR.MAX_NAME + 3) + 4096
+# pf#3325 part 2 (ernst TM-BS1219 N3, SM-11): where the end `line` came from, and why a box that ended with no line has none. Both are closed sets; neither is ever a verdict input.
+LINE_SRC = ("box", "stream")
+STREAM_CODES = ("STREAM_LOST", "STREAM_WITHHELD", "STREAM_READ_FAILED")
 ENDS = ("done", "arm_cut", "transient", "defect", "deadline")
 CODE_RE = re.compile(r"^[A-Z0-9_]{1,40}$")
 ITEM_RE = re.compile(r"^(gone|kept:[A-Z0-9_]{1,40})$")
@@ -57,12 +60,16 @@ def _end_bad(e):
     """None when the end is well formed, else a FIXED word naming the first check that failed (#3256): never a value of the end."""
     if e is None:
         return None
-    if not isinstance(e, dict) or set(e) - {"latency", "failures"} != {"end", "code", "line", "arms", "rc"}:   # "latency" and "failures" are optional: a state written before them has none
+    if not isinstance(e, dict) or set(e) - {"latency", "failures", "line_src", "stream"} != {"end", "code", "line", "arms", "rc"}:   # "latency", "failures", "line_src" and "stream" are optional: a state written before them has none
         return "END_KEYS"
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
         return "END_LATENCY"
     if "failures" in e and not FL.counts_ok(e["failures"]):
         return "END_FAILURES"
+    if "line_src" in e and (e["line_src"] not in LINE_SRC or (e["line_src"] == "stream" and not e["line"])):
+        return "END_LINE_SRC"
+    if "stream" in e and (e["stream"] not in STREAM_CODES or e["line"]):
+        return "END_STREAM"
     if e["end"] not in ENDS:
         return "END_END"
     if not isinstance(e["code"], str) or not CODE_RE.fullmatch(e["code"]):

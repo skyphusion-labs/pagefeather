@@ -183,17 +183,59 @@ check("zero lines is exit 3 and a header with lines=0", rc == B.EX_NONE and "lin
 rc, text = run_main(["read", "--stem", STEM], Fake(body=answer([bad_rows[0][1]])))
 check("only dropped rows is also exit 3", rc == B.EX_NONE and "dropped=1" in text)
 
-# 10. --public: needs the round closed; prints only lines with zero redact_text hits
+# 10. --public: the command line cannot prove a round state, so it is always refused; public_render takes a proof COLLECT built from the record (ernst, #3360)
 leak = "login password=hunter22 done"
 evs = [row(1, "a clean public line", ts=T0 + 1), row(2, leak, ts=T0 + 2), row(3, "Authorization: Bearer abc.def.ghi1234", ts=T0 + 3)]
 f = Fake(body=answer(evs))
 rc, text = run_main(["read", "--stem", STEM, "--public"], f)
-check("--public on a round not said to be closed is refused with no call", rc == B.EX_NOT_CLOSED and not f.calls and "PUBLIC_NEEDS_CLOSED_ROUND" in text)
+check("--public from the command line is refused with no call", rc == B.EX_NOT_CLOSED and not f.calls and "PUBLIC_NEEDS_ROUND_PROOF" in text)
 rc, text = run_main(["read", "--stem", STEM, "--public", "--closed"], Fake(body=answer(evs)))
-check("--public --closed prints the clean line only", rc == 0 and "a clean public line" in text and "hunter22" not in text and "abc.def" not in text)
-check("--public counts what it held back", "held_back=2" in text)
+check("--closed is no option any more: usage", rc == B.EX_USAGE)
+rows10, counts10 = B.read(STEM, TOKEN, RUN, opener=Fake(body=answer(evs)), now=lambda: 1_800_000_100)
+good = {"closed": True, "torn_down": [STEM], "sha_on_main": True}
+lines10, n10 = B.public_render(STEM, RUN, rows10, counts10, good)
+txt10 = "\n".join(lines10)
+check("public_render with a round proof prints the clean line only", n10 == 1 and "a clean public line" in txt10 and "hunter22" not in txt10 and "abc.def" not in txt10)
+check("public_render counts what it held back", "held_back=2" in txt10)
+for label, proof in (("no proof", None), ("an open round", dict(good, closed=False)), ("the sha not on main", dict(good, sha_on_main=False)),
+                     ("this stem not torn down", dict(good, torn_down=["cq7k2mp-b02"])), ("a truthy flag, not a proof", True), ("an extra key", dict(good, x=1)),
+                     ("closed as a string", dict(good, closed="yes"))):
+    try:
+        B.public_render(STEM, RUN, rows10, counts10, proof)
+        check("public_render refuses %s" % label, False)
+    except B.ApiError as e:
+        check("public_render refuses %s" % label, e.code == "PUBLIC_NEEDS_ROUND_PROOF")
 rc, text = run_main(["read", "--stem", STEM], Fake(body=answer(evs)))
 check("without --public the same lines print as they are (the lead's own read)", "hunter22" in text or "password=" in text)
+
+# 10b. pf#3364 item 2: no answer, no timestamp and no exception gives a traceback; one bad row never loses the read
+big_ts = 2 ** 53
+rc, text = run_main(["read", "--stem", STEM], Fake(body=answer([row(1, "fine", ts=T0 + 1), row(2, "far future", ts=big_ts)])))
+check("a timestamp of 2**53 is a dropped row, not a traceback, and the good row prints", rc == 0 and "fine" in text and "dropped=1" in text and "far future" not in text)
+rc, text = run_main(["read", "--stem", STEM], Fake(body=answer([row(1, "old", ts=1_000_000)])))
+check("a timestamp outside the asked window is dropped and counted", rc == B.EX_NONE and "dropped=1" in text)
+rc, text = run_main(["read", "--stem", STEM], Fake(body=b"[" * 200000))
+check("a body of 200000 [ is BAD_JSON, not a RecursionError", rc == B.EX_API and "code=BAD_JSON" in text and "Traceback" not in text)
+rc, text = run_main(["read", "--stem", STEM], Fake(body=b'{"success":true,"result":' + b"[" * 100000))
+check("a deeply nested body inside a valid prefix is BAD_JSON too", rc == B.EX_API and "code=BAD_JSON" in text)
+
+
+def raises(*a):
+    raise KeyError(PLANT)
+
+
+rc, text = run_main(["read", "--stem", STEM], raises)
+check("any other exception is one fixed line, exit 4, and no text of it", rc == B.EX_API and "http=0 code=INTERNAL" in text and PLANT not in text)
+try:
+    B.read(STEM, TOKEN, RUN, opener=raises, now=lambda: 1_800_000_100)
+    check("read() gives ApiError INTERNAL to COLLECT", False)
+except B.ApiError as e:
+    check("read() gives ApiError INTERNAL to COLLECT", e.code == "INTERNAL" and PLANT not in str(e))
+full = [row(i, "line %d" % i, ts=T0 + i) for i in range(B.MAX_ROWS)]
+rows, counts = B.read(STEM, TOKEN, RUN, opener=Fake(body=answer(full)), now=lambda: 1_800_000_100)
+check("a read that reached the row cap says so (capped=1)", counts["capped"] == 1)
+rows, counts = B.read(STEM, TOKEN, RUN, opener=Fake(body=answer(full[:10])), now=lambda: 1_800_000_100)
+check("a short read is not capped", counts["capped"] == 0)
 
 # 11. the real opener: one url, no other
 try:
@@ -202,9 +244,17 @@ try:
 except B.ApiError as e:
     check("the real opener refuses any other url", e.code == "BAD_URL")
 
-# 12. the module returns no verdict and has no handle to a store: its imports and names
-src = open(os.path.join(HERE, "boxlog.py")).read()
-check("boxlog.py imports no store, collect, teardown, results or broker client", not any(("import " + m) in src for m in ("store", "collect", "teardown", "results", "r2", "start", "failures")))
+# 12. the module returns no verdict and has no handle to a store: its imports, parsed (ernst #3360 item 6)
+import ast
+tree = ast.parse(open(os.path.join(HERE, "boxlog.py")).read())
+imported = set()
+for n in ast.walk(tree):
+    if isinstance(n, ast.Import):
+        imported |= {a.name.split(".")[0] for a in n.names}
+    elif isinstance(n, ast.ImportFrom):
+        imported.add((n.module or "").split(".")[0])
+ALLOWED = {"json", "os", "re", "sys", "urllib", "classify", "contract", "kinds", "record", "redact", "pins", "datetime", "time"}
+check("boxlog.py imports only the closed list (no store, collect, teardown, results, r2, start, failures, broker)", imported <= ALLOWED)
 
 print("FAIL %d: %s" % (len(FAILS), FAILS) if FAILS else "boxlog_test: all ok")
 sys.exit(1 if FAILS else 0)

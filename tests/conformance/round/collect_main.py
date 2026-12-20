@@ -23,7 +23,8 @@ GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CON
 CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "CF_BOXLOG_KV_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
                  "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
                  "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1", "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1",
-                 "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3")
+                 "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3", "CF_OBS_READ_TOKEN")
+STREAM_ONLY = ("CF_OBS_READ_TOKEN",)   # in CLOUD_SECRETS because the collect job is the only job that holds it and a bad pin must refuse the pass like any other (SM-09: one pin list, one workflow env); never in the results-pr job, never given to the broker (ernst #3379, pf#3384)
 PR_SECRETS = ("GH_APP_PRIVATE_KEY",)
 ALL_SECRET_NAMES = CLOUD_SECRETS + PR_SECRETS
 
@@ -96,13 +97,14 @@ def _ops(sec, store):
         return None   # run_collect needs no box operations
     rec, _cs = loaded
     tag = rec["stems"][0]["stem"][:6]
-    inputs = broker.inputs_from_env({n: sec[n] for n in CLOUD_SECRETS})
+    inputs = broker.inputs_from_env({n: sec[n] for n in CLOUD_SECRETS if n not in STREAM_ONLY})   # the log reader token is for boxlog.read alone: the broker library never holds it
     inputs.update(_plan_inputs(store, rec))
     arm = IO.ArmClient(IO.oidc_arm_token(os.environ, sec["AZURE_TENANT_ID"], sec["AZURE_CLIENT_ID"]), sec["AZURE_SUBSCRIPTION_ID"])
     root = os.environ.get("RUNNER_TEMP") or "/tmp"
     ops = IO.BrokerOps(broker, tag, inputs, os.path.join(root, "pf-collect"), arm)
     ops.arm = arm
     broker.configure_boxlog(None, rec["run_id"], sec["CF_BOXLOG_KV_TOKEN"])   # teardown deletes the registry key of every stem (pf#3323)
+    ops.obs_token = sec["CF_OBS_READ_TOKEN"]   # pf#3325 part 2: the log reader. ops.kv_token (CF_BOXLOG_KV_TOKEN) is wired by #3362; until then the KV-404 proof is unproven and the stream is withheld
     return ops.prime()
 
 
