@@ -24,17 +24,19 @@ test('management HTTP: retry identity and site-scoped history beyond 50', async 
   const db = new DatabaseSync(':memory:');
   const operations = operationStore(db);
   let claim;
+  let requesterDigest = null;
   if (approvalStore) {
     db.exec(readFileSync(resolve(dir, 'schema.sql'), 'utf8'));
     db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'),('t','approver'); INSERT INTO sites VALUES ('t','s'); INSERT INTO grants VALUES ('t','approver','s','operations.approve'),('t','p','s','sites.restore')");
     const requester = issueToken();
+    requesterDigest = requester.digest;
     db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(requester.digest, 't', 'p', 1000);
     const approver = issueToken();
     db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(approver.digest, 't', 'approver', 1000);
     const approvals = approvalStore(db);
     claim = id => {
       const scope = { tenant: 't', site: 's', operationId: id, configRevision: 'fixture-revision' };
-      const approval = approvals.issue({ ...scope, token: approver.token, requesterToken: requester.token, action: 'sites.restore', expiresAt: 500 }, 100);
+      const approval = approvals.issue({ ...scope, token: approver.token, expiresAt: 500 }, 100);
       // A repeated claim must not issue or consume another approval.
       if (approval.kind !== 'approved') return false;
       const first = approvals.claim({ ...scope, ...approval }, 200);
@@ -59,14 +61,14 @@ test('management HTTP: retry identity and site-scoped history beyond 50', async 
     let dispatches = 0;
     const ids = new Set();
     for (let i = 0; i < fixture.workflow_cases.history_count; i++) {
-      const input = { tenant: 't', principal: 'p', site: 's', key: 'k' + i, request: JSON.stringify(fixture.changes) };
+      const input = { tenant: 't', principal: 'p', site: 's', key: 'k' + i, request: JSON.stringify({ command: 'restore', changes: fixture.changes }), requesterDigest };
       const id = operations.submit(input, 1).operation.id;
       ids.add(id);
       if (claim(id)) dispatches++;
       operations.finish(id, 'partial', { code: 3, ok: false, error: { kind: 'partial' } }, 3);
       assert.equal(operations.submit(input).operation.id, id);
       assert.equal(claim(id), false);
-      assert.equal(operations.submit({ ...input, request: '{}' }).kind, 'conflict');
+      assert.equal(operations.submit({ ...input, request: '{"command":"remove"}' }).kind, 'conflict');
     }
     assert.equal(dispatches, fixture.workflow_cases.history_count);
     operations.submit({ tenant: 't', principal: 'p', site: 'other', key: 'other', request: '{}' });

@@ -98,3 +98,13 @@ This component has no HTTP route or executor integration. The caller must
 validate and canonicalize the request before storing it, and must derive
 the revision from the actual execution configuration. Keep submission
 disabled until the transport and recovery contracts are complete.
+
+For an authorized submission the transport authenticates the requester,
+validates the complete request and passes its credential digest as
+`requesterDigest` to submit. The store maps the validated command to its
+required action and records both bindings. Supported command names here
+are write, restore, remove and delete_data. An unbound operation cannot
+be approved. Approval issuance accepts the separate approver token and
+server configuration revision, and reads requester authority from the
+operation. A retry with a different credential conflicts with the original
+submission. No HTTP submission route is enabled.

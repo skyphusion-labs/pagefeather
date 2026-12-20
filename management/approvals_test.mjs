@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { sqliteStore } from './sqlite.mjs';
 import { issueToken } from './auth.mjs';
 import { operationStore } from './operations.mjs';
-import { approvalStore } from './approvals.mjs';
+import { approvalStore, approvalDigest } from './approvals.mjs';
 
 function fixture(path = ':memory:') {
   const store = sqliteStore(path);
@@ -19,10 +19,10 @@ function fixture(path = ':memory:') {
   token.run(approver.digest, 't', 'q', 1000);
   token.run(other.digest, 'u', 'q', 1000);
   const operations = operationStore(store.db);
-  const request = { tenant: 't', principal: 'p', site: 's', key: 'k', request: '{"command":"restore"}' };
+  const request = { tenant: 't', principal: 'p', site: 's', key: 'k', request: '{"command":"restore"}', requesterDigest: requester.digest };
   const operation = operations.submit(request, 10).operation;
   const approvals = approvalStore(store.db);
-  const input = { tenant: 't', site: 's', operationId: operation.id, configRevision: 'revision-1', action: 'sites.restore', requesterToken: requester.token };
+  const input = { tenant: 't', site: 's', operationId: operation.id, configRevision: 'revision-1' };
   return { ...store, operations, approvals, request, input, requester, approver, other };
 }
 
@@ -188,4 +188,49 @@ test('claim refuses inconsistent approval records without changing state', () =>
         field === 'consumed_at' ? 150 : null);
     } finally { f.close(); }
   }
+});
+
+test('submission derives action and approval cannot substitute authority', () => {
+  const f = fixture();
+  try {
+    const input = { ...f.request, key: 'remove', request: '{"command":"remove"}' };
+    const op = f.operations.submit(input, 100).operation;
+    assert.equal(op.required_action, 'sites.remove');
+    assert.equal(op.requester_token, f.requester.digest);
+    const issue = () => f.approvals.issue({ ...f.input, operationId: op.id, token: f.approver.token,
+      action: 'sites.write', requesterToken: f.approver.token, expiresAt: 500 }, 100);
+    f.db.exec("INSERT INTO grants VALUES ('t','p','s','sites.write')");
+    assert.equal(issue().kind, 'refused');
+    f.db.exec("INSERT INTO grants VALUES ('t','p','s','sites.remove')");
+    assert.equal(issue().kind, 'approved');
+    f.db.prepare("UPDATE operations SET required_action='sites.write' WHERE id=?").run(op.id);
+    assert.equal(issue().kind, 'refused');
+    assert.throws(() => f.operations.submit({ ...input, key: 'bad', request: '{}' }), /Invalid authorized/);
+  } finally { f.close(); }
+});
+
+test('requester credential must belong to the operation principal', () => {
+  const f = fixture();
+  try {
+    f.db.exec("INSERT INTO grants VALUES ('t','q','s','sites.restore')");
+    f.db.prepare('UPDATE operations SET requester_token=? WHERE id=?').run(f.approver.digest, f.input.operationId);
+    assert.equal(f.approvals.issue({ ...f.input, token: f.approver.token, expiresAt: 500 }, 100).kind, 'refused');
+  } finally { f.close(); }
+});
+
+test('legacy approval schema migrates without authorizing old records', () => {
+  const f = fixture();
+  try {
+    f.db.exec("DROP TABLE approvals; CREATE TABLE approvals (id TEXT PRIMARY KEY, approver TEXT NOT NULL, requester TEXT NOT NULL, tenant TEXT NOT NULL, site TEXT NOT NULL, operation_id TEXT NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER, digest TEXT NOT NULL, config_revision TEXT NOT NULL)");
+    const store = approvalStore(f.db);
+    const columns = f.db.prepare('PRAGMA table_info(approvals)').all().map(c => c.name);
+    for (const column of ['action', 'requester_token', 'approver_token']) assert.ok(columns.includes(column));
+    assert.equal(store.issue({ ...f.input, token: f.approver.token, expiresAt: 500 }, 100).kind, 'approved');
+  } finally { f.close(); }
+});
+
+test('approval digest includes the required action', () => {
+  const fields = { tenant: 't', requester: 'p', site: 's', operationId: 'id',
+    expiresAt: 500, request: '{}', configRevision: 'r', action: 'sites.restore' };
+  assert.notEqual(approvalDigest(fields), approvalDigest({ ...fields, action: 'sites.remove' }));
 });

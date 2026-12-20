@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { tokenDigest } from './auth.mjs';
 import { actions } from './actions.mjs';
+import { requiredAction } from './operations.mjs';
 
 const refused = () => ({ kind: 'refused' });
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
 export const MAX_APPROVAL_MS = 300000;
-const writeActions = new Set([actions.write, actions.restore, actions.remove, actions.deleteData]);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0;
 
 // Versioned tuple. request is the exact validated canonical JSON stored by submit.
@@ -63,8 +63,7 @@ export function approvalStore(db) {
     issue(input, now = Date.now()) {
       if (!validScope(input) || !timestamp(now) || !timestamp(input.expiresAt) ||
           input.expiresAt <= now || input.expiresAt - now > MAX_APPROVAL_MS ||
-          !writeActions.has(input.action) || typeof input.requesterToken !== 'string' ||
-          !/^[A-Za-z0-9_-]{43}$/.test(input.requesterToken) || typeof input.token !== 'string' ||
+          typeof input.token !== 'string' ||
           !/^[A-Za-z0-9_-]{43}$/.test(input.token)) return refused();
       return transaction(() => {
         const identity = token.get(tokenDigest(input.token));
@@ -73,14 +72,16 @@ export function approvalStore(db) {
             !timestamp(identity.expires_at) || identity.expires_at <= now ||
             !row || row.state !== 'queued' || !row.request || identity.principal === row.principal ||
             !grant.get(input.tenant, identity.principal, input.site, actions.approve)) return refused();
-        const requesterToken = tokenDigest(input.requesterToken);
-        if (!current(requesterToken, input.tenant, row.principal, input.site, input.action, now)) return refused();
+        const requesterToken = row.requester_token;
+        const action = row.required_action;
+        // requiredAction maps only supported writes. Reject unbound legacy rows.
+        if (!action || requiredAction(row.request) !== action || !current(requesterToken, input.tenant, row.principal, input.site, action, now)) return refused();
         const approverToken = tokenDigest(input.token);
         const approvalId = randomUUID();
-        const digest = approvalDigest({ ...input, requester: row.principal, request: row.request });
+        const digest = approvalDigest({ ...input, requester: row.principal, request: row.request, action });
         db.prepare('INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at, consumed_at, digest, config_revision, action, requester_token, approver_token) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)')
           .run(approvalId, identity.principal, row.principal, input.tenant, input.site,
-            input.operationId, input.expiresAt, digest, input.configRevision, input.action, requesterToken, approverToken);
+            input.operationId, input.expiresAt, digest, input.configRevision, action, requesterToken, approverToken);
         return { kind: 'approved', approvalId, approvalDigest: digest };
       });
     },
@@ -94,7 +95,7 @@ export function approvalStore(db) {
         if (!a || !row || row.state !== 'queued' || !row.request || a.consumed_at !== null ||
             a.expires_at <= now || a.requester !== row.principal || a.approver === row.principal ||
             a.config_revision !== input.configRevision || a.digest !== input.approvalDigest ||
-            !writeActions.has(a.action) ||
+            !a.action || requiredAction(row.request) !== a.action || a.action !== row.required_action || a.requester_token !== row.requester_token ||
             !current(a.approver_token, input.tenant, a.approver, input.site, actions.approve, now) ||
             !current(a.requester_token, input.tenant, row.principal, input.site, a.action, now)) return refused();
         const digest = approvalDigest({ ...input, requester: row.principal,
