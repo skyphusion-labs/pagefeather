@@ -288,6 +288,25 @@ def http(method, url, *, headers=None, body=None, statuses=(200,), read_error_bo
     return status, result
 
 
+def qstash_preflight(args):
+    if not args.qstash_token:
+        return
+    base = f'https://qstash-{args.qstash_region}.upstash.io/v2/'
+    headers = {'Authorization': 'Bearer ' + args.qstash_token}
+    try:
+        http('GET', base + 'schedules', headers=headers)
+        _, raw = http('GET', base + 'keys', headers=headers)
+        keys = json.loads(raw)
+        if not isinstance(keys, dict) or not all(isinstance(keys.get(k), str) and re.fullmatch(r'\S+', keys[k])
+                                                 for k in ('current', 'next')):
+            raise ValueError('Missing signing keys')
+    except (OSError, RuntimeError, ValueError):
+        raise Refused(f'Cannot read QStash schedules and signing keys in {args.qstash_region}. '
+                      'Check --qstash-region and the token file.') from None
+    # Keep the keys in memory only, outside the install intent and ledger.
+    args.qstash_keys = keys
+
+
 def firewall_ranges(feed, networks):
     """Group adjacent addresses from the full feed or selected networks."""
     prefixes = [ipaddress.IPv4Network(value) for value in networks]
@@ -1092,9 +1111,7 @@ class Deployment:
                 configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
         qstash_token = getattr(args, 'qstash_token', None)
         if qstash_token:
-            _, raw = http('GET', f'https://qstash-{args.qstash_region}.upstash.io/v2/keys',
-                          headers={'Authorization': 'Bearer ' + qstash_token})
-            keys = json.loads(raw)
+            keys = args.qstash_keys
             configuration.update(QSTASH_CURRENT_SIGNING_KEY=keys['current'], QSTASH_NEXT_SIGNING_KEY=keys['next'],
                                  QSTASH_WAKE_TOKEN=qstash_token, QSTASH_REGION=args.qstash_region)
             if args.snapshot:
@@ -1400,6 +1417,9 @@ def main():
                 name = upstash_name
             intent = install_intent(args)
             if not args.resume:
+                if path.exists():
+                    raise Refused('Choose a new Bunny run path that does not exist or use --resume with the original ledger')
+                qstash_preflight(args)
                 path.mkdir(mode=0o700)
             with lock_run(path):
                 if args.resume:
@@ -1409,6 +1429,7 @@ def main():
                     if state.get('install_complete'):
                         print(f"WordPress is already installed at {state['origin']}", flush=True)
                         return 0
+                    qstash_preflight(args)
                 else:
                     state.update(name=name, subscription=args.subscription, hostname=args.hostname,
                                  backend='sqlite' if args.sqlite else 'mysql',
