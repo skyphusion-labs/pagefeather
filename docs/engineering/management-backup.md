@@ -95,13 +95,30 @@ next due tick takes one current snapshot. It cannot recover missed
 history. A failed upload does not advance the schedule. A completed
 upload with a failed prune may require a separate prune retry.
 
+An unreadable completion stops scheduled writes and pruning. A denied
+inventory read also stops both operations. Monitor failures externally.
+There is no automatic quarantine. Preserve the objects and independent
+inventory. Check access, prefix and key before investigating individual
+failed IDs. If those checks pass, a manual backup can still create a
+verified point without pruning. Verify it independently. Resolve damaged
+objects through an authorized recovery procedure before resuming retention.
+
 The default retention count is three. Scheduled backup calls prune after
 verification. For manual retention use `await backups.prune()` separately.
 The minimum is one. Retention orders by writer generation, cutoff time,
-creation time and ID. It refuses pruning on verification failure, checks
+creation time and ID. Within one generation this relies on a reliable
+clock. A future creation time can delay the schedule. A regressed
+generation or clock can put a new upload outside the retained set.
+Check the returned removed IDs and verify the retained point before
+recording it in the external inventory.
+
+Retention refuses pruning on verification failure, checks
 the newest retained copy again before each removal, and deletes an old
-completion before its payload. An interruption may leave encrypted
-orphans. There is no broad prefix sweep. Preserve them until an authorized
+completion before its payload. A crash after payload upload but before
+completion leaves an encrypted orphan. The same happens if deleting
+the payload fails after the completion was removed. Neither listing
+nor pruning discovers these unmarked objects. They can incur storage
+charges. There is no broad prefix sweep. Preserve them until an authorized
 operator matches exact IDs to the inventory and verifies a retained copy.
 Versioned buckets can retain noncurrent objects after a delete.
 
@@ -139,7 +156,10 @@ const plan = await reader.preview(id);
 
 Compare the chosen ID, source identity, schema, revision, counts,
 generation and cutoff with the external inventory. Inspect exclusions
-and required reconciliation. Preview does no import. For a drill, stop
+and required reconciliation. The revision comes from the authenticated
+completion. The snapshot has no independent revision field.
+Use `preview(id)` for a dry run. It does no import. Calling `restore(id)`
+without a destination fails with `authority`. For a drill, stop
 here or stage into a disposable inactive destination only.
 
 ```js
