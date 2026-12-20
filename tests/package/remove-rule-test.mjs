@@ -202,6 +202,15 @@ ok('worker --keep-data prints no note', !r.text.includes(NOTE) && r.fetched > 0,
 r = await runCf(['wfp', 'site', 'remove', 'blog', '--keep-data']);
 ok('wfp --keep-data prints no note', !r.text.includes(NOTE), `${r.code} ${r.text.slice(0, 200)}`);
 
+// The direct standalone entry still accepts a missing flag for MySQL.
+{
+  const standalone = await imp('deploy/provision/standalone.mjs');
+  const out = [], err = [];
+  await standalone.main(['remove', 'blog'], { HOME: tmp }, { out: m => out.push(m), err: m => err.push(m) });
+  const text = err.join('\n');
+  ok('direct worker: remove with no flag prints the no-flag note once', text.split(NOTE).length === 2, text);
+}
+
 // pagefeather#3250: the direct door of deploy/provision/cli.mjs (main). The shell rewrites the old spellings before cli.mjs sees
 // them, so the shell tests never reach the old --keep-database handling or the no-flag note in cli.mjs; these call main itself.
 const cliMain = (await imp('deploy/provision/cli.mjs')).main;
