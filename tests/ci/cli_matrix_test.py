@@ -13,9 +13,9 @@ import json
 import os
 import subprocess
 import sys
+from time import sleep
 import tempfile
 import threading
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIVE = os.path.abspath(os.path.join(HERE, "..", "live"))
@@ -1665,7 +1665,7 @@ parent = ("import subprocess,sys,time,os; "
           "print('partial out', flush=True); print('partial err', file=sys.stderr, flush=True); "
           "time.sleep(10)") % grandchild
 rc, so, se, _, error = cm.run_child([sys.executable, "-c", parent], {}, SCR, 0.6)
-time.sleep(1)
+sleep(1)
 ok("timeout stops the owned grandchild before it can write", os.path.exists(ready) and not os.path.exists(late))
 ok("timeout preserves partial output and the timeout result", rc is None and error == "timeout" and
    "partial out" in so and "partial err" in se)
