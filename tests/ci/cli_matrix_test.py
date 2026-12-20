@@ -1123,13 +1123,18 @@ ok("render takes rows of one version", cm.main(["render", "--in", mix1, "--out",
 
 print("azion verbs and flags (#3523)")
 AZ = DD + "ls1220-az"
-aztok = os.path.join(SCR, "az.token")
-with open(aztok, "w") as f_:
-    f_.write("azion-token-value-0123456789\n")
-az_files = [cred, {"path": aztok, "env_name": "AZION_TOKEN", "label": "azion"}]
+os.makedirs(os.path.join(SCR, "creds"), exist_ok=True)
+aztok = os.path.join(SCR, "creds", "az.token")
+cftok = os.path.join(SCR, "creds", "cf.token")
+for f_, v_ in ((aztok, "azion-token-value-0123456789\n"), (cftok, "tokgood\n")):
+    with open(f_, "w") as fh_:
+        fh_.write(v_)
+AZE = {"path": aztok, "env_name": "AZION_TOKEN", "label": "azion"}
+CFE = {"path": cftok, "env_name": "CLOUDFLARE_API_TOKEN"}
+az_files = [CFE, AZE]
 az = lambda verb, *rest, d=AZ: ["azion", verb, d] + list(rest)
-azc = lambda cid, argv, site="ls1220-az", **kw: wcase(cid, argv, site, env_files=az_files, **kw)
-CFT = ["--cloudflare-token-file", cred]
+azc = lambda cid, argv, site="ls1220-az", **kw: wcase(cid, argv, site, **dict({"env_files": az_files}, **kw))
+CFT = ["--cloudflare-token-file", cftok]
 AZT = ["--azion-token-file", aztok]
 reset_log()
 rc, r, _, _ = drive([
@@ -1160,7 +1165,52 @@ ok("an azion flag on another edge is refused", refused_file([
 ok("an azion flag on a cloudflare site verb is refused", refused_file([
     wcase("az-c", ["site", "update", "ls1220-az", "--azion-token-file", aztok], "ls1220-az", env_files=az_files)]))
 ok("--azion-token-file that is not an env_files entry is refused", refused_file([
-    wcase("az-t", az("rollback", "--azion-token-file", SCR + "/other.token"), "ls1220-az", env_files=[cred])], "env_files"))
+    wcase("az-t", az("rollback", "--azion-token-file", SCR + "/creds/other.token"), "ls1220-az", env_files=az_files)], "M1, M2"))
+print("azion token binding, creds location and the SQLite and URL rules (#3523, #3526, ernst M1 M2)")
+other = os.path.join(SCR, "creds", "other.token")
+with open(other, "w") as f_:
+    f_.write("tokgood\n")
+ok("M1: --cloudflare-token-file that is not the CLOUDFLARE_API_TOKEN entry is refused", refused_file([
+    azc("az-m1", az("remove", "--keep-data", *(AZT + ["--cloudflare-token-file", other])), env_files=az_files + [
+        {"path": other, "env_name": "OTHER_TOKEN"}])], "M1"))
+ok("M1: a second entry carrying CLOUDFLARE_API_TOKEN (bare) is refused", refused_file([
+    azc("az-m1b", az("remove", "--keep-data", *(AZT + CFT)), env_files=az_files + [
+        {"path": other, "env_name": "CLOUDFLARE_API_TOKEN"}])], "exactly one"))
+ok("M1: a second entry carrying CLOUDFLARE_API_TOKEN (NAME=VALUE file) is refused", refused_file([
+    azc("az-m1c", az("remove", "--keep-data", *(AZT + CFT)), env_files=az_files + [cred])], "exactly one"))
+ok("M1: CLOUDFLARE_API_TOKEN in env_pass as well as the entry is refused", refused_file([
+    azc("az-m1d", az("remove", "--keep-data", *(AZT + CFT)), env_pass=["STUB_LOG", "CLOUDFLARE_API_TOKEN"])], "exactly one"))
+cfenv = os.path.join(SCR, "creds", "cf.env")
+with open(cfenv, "w") as f_:
+    f_.write("CLOUDFLARE_API_TOKEN=tokgood\n")
+ok("M1: --cloudflare-token-file naming a NAME=VALUE file (not a bare-token entry) is refused", refused_file([
+    azc("az-m1e", az("remove", "--keep-data", *(AZT + ["--cloudflare-token-file", cfenv])), env_files=[cfenv, AZE])], "M1, M2"))
+ok("M2: --azion-token-file bound to the CLOUDFLARE_API_TOKEN entry is refused", refused_file([
+    azc("az-m2", az("rollback", "--azion-token-file", cftok))], "M1, M2"))
+ok("M2: --azion-token-file bound to an entry without the azion label is refused", refused_file([
+    azc("az-m2b", az("rollback", *AZT), env_files=[CFE, {"path": aztok, "env_name": "AZION_TOKEN"}])], "M1, M2"))
+ok("M2: the same file for both flags is refused", refused_file([
+    azc("az-m2c", az("remove", "--keep-data", "--azion-token-file", cftok, *CFT), env_files=[{"path": cftok, "env_name": "CLOUDFLARE_API_TOKEN", "label": "azion"}])]))
+link = os.path.join(SCR, "creds", "link.token")
+os.symlink(cftok, link)
+ok("M2: two names for one file (a symlink) are refused", refused_file([
+    azc("az-m2d", az("remove", "--keep-data", "--azion-token-file", link, *CFT), env_files=[
+        CFE, {"path": link, "env_name": "AZION_TOKEN", "label": "azion"}])], "different"))
+ok("a secret file outside <scratch_root>/creds is refused", refused_file([
+    azc("az-c1", az("rollback", "--azion-token-file", SCR + "/az2.token"), env_files=[CFE, {"path": SCR + "/az2.token", "env_name": "AZION_TOKEN", "label": "azion"}])], "creds"))
+for flag, val in (("--db", "mysql"), ("--attach", SCR + "/x.json"), ("--hyperdrive", "abc"), ("--create", "planetscale")):
+    ok("#3526: %s on azion is refused" % flag, refused_file([azc("az-db", ["site", "add", "ls1220-az", "--edge", "azion", flag, val])], "SQLite"))
+ok("#3526: --db sqlite on azion stays allowed", drive([azc("az-sq", ["site", "add", "ls1220-az", "--edge", "azion", "--db", "sqlite"])])[1]["az-sq"]["status"] == "pass")
+for why, u in (("http", "http://a.workers.dev"), ("another host", "https://shop.example.invalid"), ("a suffix trick", "https://evilworkers.dev"),
+               ("the bare suffix", "https://workers.dev"), ("userinfo", "https://u:p@a.workers.dev"), ("a port", "https://a.workers.dev:8443"),
+               ("a variable", "${U}")):
+    ok("#3526: --woocommerce-url with %s is refused" % why, refused_file([azc("az-u", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--woocommerce-archive", SCR + "/w.zip", "--woocommerce-url", u))]))
+for u in ("https://shop.ls1220-az.workers.dev", "https://x.map.azionedge.net"):
+    ok("#3526: --woocommerce-url %s runs" % u, drive([azc("az-u2", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--woocommerce-archive", SCR + "/w.zip", "--woocommerce-url", u))])[1]["az-u2"]["status"] == "pass")
+for flag in ("--wordpress-archive", "--woocommerce-archive"):
+    for av in (["bunny", "add", "--kind", "sqlite", DD + "ls1220-az", flag, SCR + "/a.zip"], ["wasmer", "setup", DD + "ls1220-az", flag, SCR + "/a.zip"],
+               ["site", "add", "ls1220-az", flag, SCR + "/a.zip"]):
+        ok("%s on %s is refused" % (flag, av[0] + " " + av[1]), refused_file([wcase("az-x", av, "ls1220-az")]))
 ok("an azion path flag outside scratch_root is refused", refused_file([azc("az-p", az("build", "--wordpress-archive", "/etc/wp.zip",
                                                                                 "--out", SCR + "/n.mjs"))], "scratch_root"))
 ok("an azion path flag with a variable is refused", refused_file([azc("az-p2", az("add", "--bundle", "${X}/b.mjs", *(AZT + CFT)))]))
