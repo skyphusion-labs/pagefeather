@@ -203,12 +203,6 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
         const runner = await load(command);
         const lines = [];
         const sio = edge === 'cloudflare' ? { ...cio, err: (m) => cio.err(asSiteWords(m)) } : cio;
-        if (edge === 'cloudflare' && verb === 'restore') {
-          const report = sio.err;
-          sio.err = (m) => report(String(m).replace(
-            /worker add: (.+ already exists and is a Pagefeather site) \(use worker update, or worker remove first\)/,
-            'worker restore: $1. Restore into a new site name with worker restore <new name> --from <directory> --keep-source --token-file <new file>'));
-        }
         const rio = verb === 'list' && edge === 'cloudflare' ? { ...sio, out: (m) => { lines.push(String(m)); cio.out(m); } } : sio;
         code = exitOf(await runner(shell.profile !== undefined ? ['--profile', shell.profile, ...legacy] : legacy, cenv, rio));
         if (code === 0 && verb === 'list' && edge === 'cloudflare') await rebuild(dir, lines);
