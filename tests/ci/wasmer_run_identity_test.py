@@ -32,6 +32,14 @@ class WasmerIdentity(unittest.TestCase):
         with self.assertRaises(cm.CaseRefused):
             self.run.check_wasmer_identity(self.case, self.parsed("check", self.b))
 
+    def test_prepared_candidate_does_not_replace_deployed_identity(self):
+        self.run.note_add(self.case, self.parsed("add", self.a))
+        candidate = self.parsed("add", self.b)
+        # The separate prepare-only change enables this flag in the grammar.
+        candidate.flags["--prepare-only"] = [True]
+        self.run.check_wasmer_identity(self.case, candidate)
+        self.assertEqual(self.run.rundirs[self.site], self.a)
+
     def test_site_form_requires_explicit_state(self):
         p = cm.classify(["site", "add", self.site, "--edge", "wasmer"])
         with self.assertRaises(cm.CaseRefused):

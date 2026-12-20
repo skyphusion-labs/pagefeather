@@ -1430,6 +1430,9 @@ class Run:
         rd = wasmer_rundir(p)
         if not rd:
             raise CaseRefused("refused: a Wasmer site command needs an explicit --state run directory (#3616)")
+        # A prepare-only candidate is local and cannot replace the deployed identity.
+        if verb == "add" and p.first("--prepare-only") is not None:
+            return
         actual = os.path.realpath(os.path.expanduser(rd))
         want = self.rundirs.get(case.get("site"))
         if want is not None and actual != want:
