@@ -166,7 +166,7 @@ def build_rows(rec):
                 rows.append(_row("%s %s %s" % (tag, tier, a), plan, date, cmd, "**NOT RUN, arm cut by the %d s time cap%s.**" % (b.get("arm_secs") or 0, seen)))
     for s, code in aborts:   # #3376: the stop issue names the first defect (the defect box keeps its own issue too)
         issues.insert(0, {"title": "conformance canary %s stopped at the first defect: %s %s" % (rec["tag"], s, code), "code": "CANARY_ABORT",
-                          "body": "Canary %s stopped at its first defect: box %s, code %s. COLLECT tore down every other box and revoked its token in the pass that read that end; their rows read NOT RUN, aborted.\n" % (rec["tag"], s, code)})
+                          "body": "Canary %s stopped at its first defect: box %s, code %s. COLLECT began the teardown of every other box, token revoke first, in the pass that read that end; an item kept by that pass is retried by the next ones, and the round closes only when every item reads gone. Their rows read NOT RUN, aborted.\n" % (rec["tag"], s, code)})
     return rows, issues
 
 
