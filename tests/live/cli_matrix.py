@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """tests/live/cli_matrix.py (#3459): a re-runnable driver for the published pagefeather CLI.
 
-  run    --cases FILE --out FILE.jsonl --vantage LABEL [--only ID,...] [--version 0.7.1] [--npx-cmd CMD] [--record FILE]
+  run    --cases FILE --out NEWFILE.jsonl --vantage LABEL [--only ID,...] [--version 0.7.1] [--npx-cmd CMD] [--record FILE]
   render --in A.jsonl [B.jsonl ...] --out FILE.md
   scan   --in FILE_OR_DIR... --needles-from ENVFILE...
 
 Python 3 standard library only. Run it as `python3 -I tests/live/cli_matrix.py`.
 tests/live/README.md says how to use it. tests/ci/cli_matrix_test.py proves it offline.
 
-Safety controls (ernst threat model on #3458):
+Safety controls (ernst threat model on #3458). The design rule is DENY BY DEFAULT: the driver never trusts what a case says
+about itself (`writes`, `verb`), and it never finds a delete by a list of spellings.
   N1  Every Cloudflare account id in a cases file is hashed and checked against the frozen lists below. No id is in
       this repository. Before the first case of an account group, the driver asks the API which accounts the group's
-      token can see, and it refuses the group unless the answer is exactly the expected id.
-  N2  A case that writes names a site that matches SITE_RE, and that name is in its argv. A delete runs only on a
-      site that an earlier case of the same run added, or that a --record file lists. One function runs every delete.
-  N7  Render reads a closed set of fields. Scan looks for staged secret values and their base64 in files.
+      token can see, and it refuses the group unless the answer is exactly the expected id. A case with a Cloudflare
+      command, a Cloudflare variable, or any write needs an account. A case with no account gets no CLOUDFLARE_ variable.
+  N2  classify() reads argv as the CLI does, from closed tables. A command or flag that no table lists refuses the file.
+      Only the READ table is read-only. A write that is not in the ADD table is delete-class. A write needs an ls1220-
+      site, and the parsed target, --confirm and --name must equal that site exactly. A delete-class write runs only on a
+      site that an earlier case of the same run added, or that a --record file lists as an add. One function
+      (execute_delete) runs every delete-class write.
+  N7  Render reads a closed set of fields and refuses a 32-hex string. Scan looks for staged secret values, their
+      base64 and 32-hex strings in files.
+  SM-19  The driver writes a `started` row for a write before it starts the child, and never truncates the out file.
 No environment value is ever written to the out file, the logs or the rendered table."""
 import argparse
 import base64
@@ -45,22 +52,34 @@ ALLOWED_HASHES = dict(FROZEN_ALLOWED)
 DENY_HASHES = dict(FROZEN_DENY)
 
 CF_API_DEFAULT = "https://api.cloudflare.com/client/v4"
-SITE_RE = re.compile(r"^ls1220-[a-z0-9]{1,16}$")
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-VANTAGE_RE = re.compile(r"^[A-Za-z0-9 _.:-]{1,64}$")
-VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$")
-ACCT_RE = re.compile(r"^[0-9a-f]{32}$")
-NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SITE_RE = re.compile(r"ls1220-[a-z0-9]{1,16}")
+ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+VANTAGE_RE = re.compile(r"[A-Za-z0-9 _.:-]{1,64}")
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?")
+ACCT_RE = re.compile(r"[0-9a-f]{32}")
+NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+HEX_RUN = re.compile(r"[0-9a-fA-F]{32,}")
+HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
 FAMILIES = ("site", "db", "auth", "preflight", "edge", "onboard", "upstash")
 BASE_ENV = ("PATH", "HOME", "TMPDIR", "LANG")
-DELETE_PAIRS = (("site", "remove"), ("edge", "teardown"), ("db", "delete"))
-DELETE_FLAGS = ("--yes", "--delete-data")
 ENVELOPE_KEYS = {"schema", "ok", "code", "command", "site", "result", "error"}
 DASHES = ("\u2013", "\u2014")
-ROW_FIELDS = ("id", "edge", "plan", "family", "verb", "command", "expect_exit", "exit", "exit_ok", "envelope_ok",
-              "envelope_reason", "error_kind", "error_message", "readback", "readback_note", "vantage", "version",
-              "started_utc", "duration_s", "status", "site", "not_run_reason")
+ROW_STATUS_WORDS = ("pass", "fail", "not_run", "started")
+
+# ---- the closed grammar of the published CLI (0.7.1; pagefeather deploy/provision/grammar.mjs and bin/shell.mjs) ----
+EDGE_NAMES = ("cloudflare", "cloudflare-wfp", "bunny", "azion", "fastedge", "wasmer")
+RUNDIR_EDGES = ("bunny", "azion", "fastedge", "wasmer")
+CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Cloudflare credential
+VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile", "--cloudflare-token-file", "--confirm",
+               "--name", "--report", "--zone-name", "--ledger", "--out", "--version", "--from", "--token-file",
+               "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone")
+BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
+              "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
+              "--dcv-delegation")
+DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-database", "--discard-uploads")
+SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
+READ, ADD, DELETE = "read", "add", "delete"
 
 
 class FileRefused(Exception):
@@ -69,6 +88,10 @@ class FileRefused(Exception):
 
 class CaseRefused(Exception):
     """One case is refused and recorded as a failure."""
+
+
+class ParseError(FileRefused):
+    """argv is not in the closed grammar."""
 
 
 def sha(s):
@@ -99,7 +122,7 @@ def parse_env_file(path, env_name=None):
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     if env_name is not None:
-        if not NAME_RE.match(env_name):
+        if not NAME_RE.fullmatch(env_name):
             raise FileRefused("env_name is not a variable name")
         val = text.strip()
         return [(env_name, val)] if val else []
@@ -138,12 +161,20 @@ def bare_needles(path):
 
 
 class Scrubber:
+    """Replaces every needle with [REDACTED] and every run of 32 or more hex characters with its first 8 (N7)."""
+
     def __init__(self):
         self.needles = set()
+        self.secrets = set()
 
-    def add_value(self, value):
+    def add_value(self, value, secret=True):
         for n in needles_for(value):
             self.needles.add(n)
+        if secret and value:
+            self.secrets.add(value)
+
+    def is_secret(self, value):
+        return value in self.secrets
 
     def __call__(self, text):
         if not isinstance(text, str):
@@ -151,7 +182,222 @@ class Scrubber:
         for n in sorted(self.needles, key=len, reverse=True):
             if n in text:
                 text = text.replace(n, "[REDACTED]")
-        return text
+        return HEX_RUN.sub(lambda m: m.group(0)[:8], text)
+
+
+# ---- the grammar reader -------------------------------------------------------------------------------------
+
+class Parsed:
+    def __init__(self, kind, target, edge, cf, flags, sens):
+        self.kind = kind
+        self.target = target
+        self.edge = edge
+        self.cf = cf
+        self.flags = flags
+        self.sens = sens
+
+    def first(self, flag):
+        v = self.flags.get(flag)
+        return v[0] if v else None
+
+    def key(self):
+        return (self.kind, self.target if self.kind != READ else None, self.edge, self.cf)
+
+
+def scan_words(words):
+    """Split argv into flags and positionals with the closed flag tables. Unknown flags and duplicates are refused."""
+    flags = {}
+    pos = []
+    sens = []
+    i = 0
+    while i < len(words):
+        a = words[i]
+        if a == "--" or (a.startswith("-") and not a.startswith("--")):
+            raise ParseError("argv has a bare -- or a short flag; no table lists it")
+        if a.startswith("--"):
+            name, eq, inline = a.partition("=")
+            if name in flags:
+                raise ParseError("flag %s is given twice" % name)
+            if name in VALUE_FLAGS:
+                if eq:
+                    v = inline
+                else:
+                    i += 1
+                    if i >= len(words) or words[i].startswith("--"):
+                        raise ParseError("flag %s needs a value" % name)
+                    v = words[i]
+                if v == "":
+                    raise ParseError("flag %s has an empty value" % name)
+                flags[name] = [v]
+                if name in SENSITIVE_VALUE_FLAGS:
+                    sens.append(v)
+            elif name in BOOL_FLAGS and not eq:
+                flags[name] = [True]
+            else:
+                raise ParseError("flag %s is not in the table" % name)
+        else:
+            pos.append(a)
+            sens.append(a)
+        i += 1
+    return flags, pos, sens
+
+
+def base_of(path):
+    return os.path.basename(path.rstrip("/")) if path else None
+
+
+def classify(words):
+    """Read argv (without the leading word `pagefeather`) as the CLI does. Returns Parsed. Raises ParseError when argv is
+    not in the closed grammar. Only the READ cases below are read-only; everything else is a write."""
+    flags, pos, sens = scan_words(words)
+    if "--profile" in flags:
+        raise ParseError("--profile is refused")
+    edge_flag = flags["--edge"][0] if "--edge" in flags else None
+    if edge_flag is not None and edge_flag not in EDGE_NAMES:
+        raise ParseError("--edge is not an edge")
+    if not pos:
+        raise ParseError("no command")
+    cmd = pos[0]
+    helping = "--help" in flags
+    pre = "--preflight" in flags
+    state = flags["--state"][0] if "--state" in flags else None
+    kind, target, edge = None, None, edge_flag
+
+    if cmd in ("site", "worker", "wfp"):
+        rest = pos[1:]
+        if cmd == "worker":
+            edge = edge or "cloudflare"
+        elif cmd == "wfp":
+            if rest and rest[0] in ("setup", "teardown"):
+                return _edge_cmd(rest[0], rest[1:], flags, sens, "cloudflare-wfp", state, helping, pre)
+            if not rest or rest[0] != "site":
+                raise ParseError("wfp takes site, setup or teardown")
+            rest = rest[1:]
+            edge = edge or "cloudflare-wfp"
+        edge = edge or "cloudflare"
+        if helping or pre:
+            kind = READ
+        else:
+            if not rest:
+                raise ParseError("site needs a verb")
+            verb, a = rest[0], rest[1:]
+            if verb == "list":
+                if a:
+                    raise ParseError("site list takes no site")
+                kind = READ
+            elif verb in ("status", "check"):
+                kind, target = READ, _one(a)
+            elif verb in ("add", "restore"):
+                kind, target = ADD, _one(a)
+            elif verb in ("update", "rollback", "backup", "remove"):
+                kind, target = DELETE, _one(a)
+            elif verb == "jobs":
+                if len(a) != 2 or a[0] not in ("start", "check", "stop"):
+                    raise ParseError("site jobs needs start, check or stop, and a site")
+                kind, target = (READ if a[0] == "check" else DELETE), a[1]
+            elif verb == "hostname":
+                if len(a) != 2:
+                    raise ParseError("site hostname needs a site and add or status")
+                if a[1] in ("add", "status"):
+                    name, sub = a[0], a[1]
+                elif a[0] in ("add", "status"):
+                    name, sub = a[1], a[0]
+                else:
+                    raise ParseError("site hostname needs add or status")
+                kind = READ if sub == "status" and "--read-only" in flags else DELETE
+                target = name
+            else:
+                raise ParseError("site verb %r is not in the table" % verb[:20])
+    elif cmd in RUNDIR_EDGES:
+        edge = cmd
+        rest = pos[1:]
+        if helping or pre:
+            kind = READ
+        else:
+            if not rest or len(rest) > 2:
+                raise ParseError("%s needs a verb and at most a run directory" % cmd)
+            verb = rest[0]
+            d = rest[1] if len(rest) > 1 else state
+            target = base_of(d)
+            if verb in ("add", "setup"):
+                kind = ADD
+            elif verb == "remove":
+                kind = DELETE
+            elif verb in ("status", "check"):
+                kind = READ
+            else:
+                raise ParseError("%s verb %r is not in the table" % (cmd, verb[:20]))
+    elif cmd == "bunny-jobs":
+        edge = "bunny"
+        if helping or pre:
+            kind = READ
+        else:
+            if len(pos) != 2 or pos[1] not in ("start", "check", "stop"):
+                raise ParseError("bunny-jobs needs start, check or stop")
+            ledger = flags["--ledger"][0] if "--ledger" in flags else None
+            target = base_of(os.path.dirname(ledger)) if ledger else None
+            kind = READ if pos[1] == "check" else DELETE
+    elif cmd == "edge":
+        return _edge_cmd(pos[1] if len(pos) > 1 else None, pos[2:], flags, sens, edge_flag, state, helping, pre)
+    elif cmd == "db":
+        edge = edge or "none"
+        if helping or pre or "--dry-run" in flags:
+            kind = READ
+        else:
+            if len(pos) != 3 or pos[1] not in ("create", "attach"):
+                raise ParseError("db needs create or attach and a provider")
+            kind = ADD
+            target = flags["--name"][0] if "--name" in flags else None
+    elif cmd == "onboard":
+        edge = edge or "cloudflare"
+        if helping or pre or "--dry-run" in flags or "--check" in flags:
+            kind = READ
+        else:
+            if len(pos) != 2:
+                raise ParseError("onboard needs a provider")
+            kind = ADD
+            target = flags["--name"][0] if "--name" in flags else None
+    elif cmd == "preflight":
+        edge = edge or "cloudflare"
+        kind = READ
+    elif cmd == "auth":
+        if pos != ["auth", "cloudflare", "status"]:
+            raise ParseError("only auth cloudflare status is in the table")
+        edge = "cloudflare"
+        kind = READ
+    else:
+        raise ParseError("command %r is not in the table" % cmd[:20])
+    if helping or pre:
+        kind = READ
+    if kind == READ and not (helping or pre) and any(f in flags for f in DESTRUCTIVE_FLAGS):
+        raise ParseError("a destructive flag on a read-only command is refused")
+    cf = (edge in CF_EDGES) or ("--cloudflare-token-file" in flags) or cmd in ("auth", "onboard")
+    return Parsed(kind, target, edge, cf, flags, sens)
+
+
+def _one(a):
+    if len(a) != 1:
+        raise ParseError("the verb needs exactly one site")
+    return a[0]
+
+
+def _edge_cmd(verb, rest, flags, sens, edge_flag, state, helping, pre):
+    if rest and not (helping or pre):
+        raise ParseError("edge takes no further word")
+    edge = edge_flag
+    if helping or pre:
+        return Parsed(READ, None, edge, edge in CF_EDGES or "--cloudflare-token-file" in flags, flags, sens)
+    if verb not in ("setup", "teardown"):
+        raise ParseError("edge needs setup or teardown")
+    if edge not in ("cloudflare-wfp", "azion", "fastedge"):
+        raise ParseError("edge needs --edge cloudflare-wfp, azion or fastedge")
+    if verb == "teardown" and "--yes" not in flags:
+        kind = READ  # a dry run
+    else:
+        kind = ADD if verb == "setup" else DELETE
+    target = base_of(state) if kind != READ else None
+    cf = edge in CF_EDGES or "--cloudflare-token-file" in flags
+    return Parsed(kind, target, edge, cf, flags, sens)
 
 
 # ---- the cases file ------------------------------------------------------------------------------------------
@@ -169,7 +415,7 @@ def load_cases(path):
 
 def check_accounts(accounts):
     for label, aid in accounts.items():
-        if not isinstance(aid, str) or not ACCT_RE.match(aid):
+        if not isinstance(aid, str) or not ACCT_RE.fullmatch(aid):
             raise FileRefused("account %r is not a 32-hex id" % label)
         h = sha(aid)
         for dl, dh in DENY_HASHES.items():
@@ -179,21 +425,53 @@ def check_accounts(accounts):
             raise FileRefused("account %r is not on the allowlist" % label)
 
 
-def delete_kind(argv, verb=""):
-    """True when argv or the verb field is a delete. This is the one test for 'is a delete'."""
-    words = [str(a) for a in argv[1:]] if argv else []
-    for a in words:
-        if a in DELETE_FLAGS or a.startswith("--delete-data="):
-            return True
-    for first, second in DELETE_PAIRS:
-        for i in range(len(words) - 1):
-            if words[i] == first and words[i + 1] == second:
-                return True
-    v = str(verb).split()
-    for first, second in DELETE_PAIRS:
-        if len(v) >= 2 and v[0] == first and v[1] == second:
-            return True
-    return False
+def env_file_paths(case):
+    out = []
+    for spec in case.get("env_files", []) or []:
+        out.append(spec if isinstance(spec, str) else spec.get("path"))
+    return out
+
+
+def check_write(case, p, raw_argv):
+    """N2: a write names an account and an ls1220 site, and the parsed target, --confirm and --name equal it."""
+    cid = case["id"]
+    site = case.get("site")
+    if not isinstance(site, str) or not SITE_RE.fullmatch(site):
+        raise CaseRefused("case %s is a write and needs a site named ls1220-<1 to 16 of a-z0-9>" % cid)
+    if p.target != site:
+        raise CaseRefused("case %s: the target the CLI reads is not its site" % cid)
+    for flag in ("--confirm", "--name"):
+        v = p.first(flag)
+        if v is not None and v != site:
+            raise CaseRefused("case %s: %s is not its site" % (cid, flag))
+    if case.get("account") is None:
+        raise CaseRefused("case %s is a write and needs an account" % cid)
+    for t in p.sens:
+        if "${" in t:
+            raise CaseRefused("case %s: a write may not take its target from a variable" % cid)
+
+
+def validate_argv(case, argv, what, accounts):
+    cid = case["id"]
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or argv[0] != "pagefeather":
+        raise FileRefused("case %s %s must be a list that starts with the word pagefeather" % (cid, what))
+    p = classify(argv[1:])
+    if what == "argv" and case.get("json", True) and "--json" in p.flags:
+        raise FileRefused("case %s: the driver adds --json; remove it from argv" % cid)
+    if "--cloudflare-token-file" in p.flags:
+        paths = [os.path.expanduser(x) for x in env_file_paths(case) if isinstance(x, str)]
+        if os.path.expanduser(p.first("--cloudflare-token-file")) not in paths:
+            raise FileRefused("case %s: --cloudflare-token-file must be one of the case env_files" % cid)
+    if (p.cf or p.kind != READ) and case.get("account") is None:
+        raise FileRefused("case %s: a Cloudflare command or a write needs an account" % cid)
+    if what == "readback" and p.kind != READ:
+        raise FileRefused("case %s: a read-back must be read-only" % cid)
+    if p.kind != READ:
+        try:
+            check_write(case, p, argv)
+        except CaseRefused as e:
+            raise FileRefused(str(e))
+    return p
 
 
 def validate_cases(accounts, cases):
@@ -202,48 +480,45 @@ def validate_cases(accounts, cases):
         if not isinstance(c, dict):
             raise FileRefused("a case is not an object")
         cid = c.get("id")
-        if not isinstance(cid, str) or not ID_RE.match(cid):
+        if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
             raise FileRefused("a case id is missing or has bad characters")
         if cid in seen:
             raise FileRefused("duplicate case id %s" % cid)
         seen.add(cid)
         if c.get("family") is not None and c["family"] not in FAMILIES:
             raise FileRefused("case %s has an unknown family" % cid)
-        argv = c.get("argv")
-        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or argv[0] != "pagefeather":
-            raise FileRefused("case %s argv must be a list that starts with the word pagefeather" % cid)
-        rb = c.get("readback")
-        if rb is not None and (not isinstance(rb, list) or not rb or rb[0] != "pagefeather"
-                               or not all(isinstance(a, str) for a in rb)):
-            raise FileRefused("case %s readback must be an argv list that starts with pagefeather" % cid)
         acct = c.get("account")
         if acct is not None and acct not in accounts:
             raise FileRefused("case %s names an account that the header does not list" % cid)
+        for n in c.get("env_pass", []) or []:
+            if not isinstance(n, str) or not NAME_RE.fullmatch(n):
+                raise FileRefused("case %s env_pass has a bad name" % cid)
+            if n.startswith("CLOUDFLARE_") and acct is None:
+                raise FileRefused("case %s passes a Cloudflare variable and has no account" % cid)
+        if not isinstance(c.get("argv"), list) or not c["argv"] or c["argv"][0] != "pagefeather":
+            raise FileRefused("case %s argv must be a list that starts with the word pagefeather" % cid)
         if c.get("not_run"):
             continue
-        if c.get("writes") or delete_kind(argv, c.get("verb", "")):
-            site = c.get("site")
-            if not isinstance(site, str) or not SITE_RE.match(site):
-                raise FileRefused("case %s writes or deletes and needs a site named ls1220-<1 to 16 of a-z0-9>" % cid)
-            if not any(site in a for a in argv):
-                raise FileRefused("case %s argv does not contain its site name" % cid)
-            if acct is None:
-                raise FileRefused("case %s writes and needs an account" % cid)
+        c["_p"] = validate_argv(c, c.get("argv"), "argv", accounts)
+        if c.get("readback") is not None:
+            validate_argv(c, c["readback"], "readback", accounts)
 
 
 # ---- running one command -------------------------------------------------------------------------------------
 
-def expand(argv, lookup):
+def expand(argv, lookup, scrub):
     def rep(m):
         name = m.group(1)
         if name not in lookup:
             raise CaseRefused("unknown variable %s" % name)
+        if scrub.is_secret(lookup[name]):
+            raise CaseRefused("variable %s holds a secret and may not go in argv" % name)
         return lookup[name]
     return [VAR_RE.sub(rep, a) for a in argv]
 
 
 def run_child(cmd, env, cwd, timeout):
-    """The ONLY place that starts a child. A delete reaches it only through execute_delete."""
+    """The ONLY place that starts a child."""
     t0 = time.time()
     try:
         p = subprocess.run(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
@@ -257,31 +532,39 @@ def run_child(cmd, env, cwd, timeout):
 
 
 class Run:
-    def __init__(self, npx_cmd, scrub, record_sites, version):
+    def __init__(self, npx_cmd, scrub, record_sites, version, accounts):
         self.npx = shlex.split(npx_cmd)
         self.scrub = scrub
         self.added = set(record_sites)
         self.captures = {}
         self.version = version
+        self.accounts = accounts
+        self.checked = set()
 
     def command(self, argv):
         return self.npx + argv[1:]
 
-    def execute(self, argv, env, cwd, timeout):
-        if delete_kind(argv):
-            raise CaseRefused("a delete may run only through execute_delete")
-        return run_child(self.command(argv), env, cwd, timeout)
+    def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD)):
+        """Run a read or an add. A delete-class command is refused here and runs only in execute_delete."""
+        p = classify(argv[1:])
+        if p.kind not in allow:
+            raise CaseRefused("refused: this command is not allowed in this place")
+        return run_child(self.command(argv + (["--json"] if json_flag else [])), env, cwd, timeout)
 
-    def execute_delete(self, case, argv, env, cwd, timeout):
-        """The one function that runs any delete (SM-18, N2). The site must be one this run added or a record lists."""
-        site = case.get("site")
-        if not isinstance(site, str) or not SITE_RE.match(site):
-            raise CaseRefused("refused: delete without an ls1220 site name")
-        if not any(site in a for a in argv):
-            raise CaseRefused("refused: delete argv does not contain the site name")
-        if site not in self.added:
+    def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
+        """The one function that runs any delete-class write (SM-18, N2). It checks everything itself."""
+        p = classify(argv[1:])
+        if p.kind != DELETE:
+            raise CaseRefused("refused: not a delete-class command")
+        check_write(case, p, argv)
+        acct = case.get("account")
+        if acct not in self.accounts or env.get("CLOUDFLARE_ACCOUNT_ID") != self.accounts[acct]:
+            raise CaseRefused("refused: the delete has no checked account")
+        if (acct, env.get("CLOUDFLARE_API_TOKEN", "")) not in self.checked:
+            raise CaseRefused("refused: the account group of this delete was not checked")
+        if case["site"] not in self.added:
             raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
-        return run_child(self.command(argv), env, cwd, timeout)
+        return run_child(self.command(argv + (["--json"] if json_flag else [])), env, cwd, timeout)
 
 
 def check_envelope(stdout, exit_code):
@@ -342,6 +625,7 @@ def base_row(case, vantage, version):
         "exit_ok": False, "envelope_ok": None, "envelope_reason": "", "error_kind": None, "error_message": None,
         "readback": "none", "readback_note": None, "vantage": vantage, "version": version,
         "started_utc": utc_now(), "duration_s": 0.0, "status": "fail", "site": case.get("site"), "not_run_reason": None,
+        "kind": None,
     }
 
 
@@ -369,21 +653,23 @@ def check_group(cf_api, token, expected_id):
 
 
 def cf_api_ok(url):
-    return url == CF_API_DEFAULT or re.match(r"^http://127\.0\.0\.1:[0-9]+$", url) is not None
+    return url == CF_API_DEFAULT or re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", url) is not None
 
 
 # ---- run ----------------------------------------------------------------------------------------------------
 
-def child_env(case, accounts, scrub, captures_env):
+def child_env(case, accounts, scrub):
     env = {}
     for k in BASE_ENV:
         if k in os.environ:
             env[k] = os.environ[k]
     for k in case.get("env_pass", []) or []:
-        if not NAME_RE.match(str(k)):
+        if not NAME_RE.fullmatch(str(k)):
             raise CaseRefused("env_pass has a bad name")
         if k in os.environ:
             env[k] = os.environ[k]
+            if k not in BASE_ENV:
+                scrub.add_value(os.environ[k])
     for spec in case.get("env_files", []) or []:
         path, name = (spec, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"))
         if not isinstance(path, str):
@@ -398,6 +684,8 @@ def child_env(case, accounts, scrub, captures_env):
     acct = case.get("account")
     if acct is not None:
         env["CLOUDFLARE_ACCOUNT_ID"] = accounts[acct]
+    elif any(k.startswith("CLOUDFLARE_") for k in env):
+        raise CaseRefused("refused: the case has no account and a Cloudflare variable in its environment")
     return env
 
 
@@ -413,6 +701,9 @@ def preload_needles(cases, scrub):
                     scrub.add_value(v)
             except (OSError, TypeError, FileNotFoundError, FileRefused):
                 pass
+        for k in c.get("env_pass", []) or []:
+            if isinstance(k, str) and k not in BASE_ENV and k in os.environ:
+                scrub.add_value(os.environ[k])
 
 
 def write_log(logdir, cid, suffix, text):
@@ -422,39 +713,56 @@ def write_log(logdir, cid, suffix, text):
         f.write(text)
 
 
-def run_case(case, run, accounts, cf_api, checked, vantage, logdir):
+def run_case(case, run, cf_api, vantage, logdir, emit):
     row = base_row(case, vantage, run.version)
     scrub = run.scrub
+    accounts = run.accounts
     if case.get("not_run"):
         row["status"] = "not_run"
         row["readback"] = "not_run"
         row["not_run_reason"] = scrub(str(case["not_run"]))[:200]
         row["command"] = scrub(" ".join(case["argv"]))
         return row
+    static = case["_p"]
+    row["kind"] = static.kind
     try:
-        env = child_env(case, accounts, scrub, run.captures)
+        env = child_env(case, accounts, scrub)
         lookup = dict(env)
         lookup.update(run.captures)
-        argv = expand(case["argv"], lookup)
-        row["command"] = scrub(" ".join(argv + (["--json"] if case.get("json", True) else [])))
+        argv = expand(case["argv"], lookup, scrub)
+        jflag = bool(case.get("json", True))
+        row["command"] = scrub(" ".join(argv + (["--json"] if jflag else [])))
+        try:
+            p = classify(argv[1:])
+        except ParseError as e:
+            raise CaseRefused("refused: the expanded argv is not in the grammar (%s)" % e)
+        if p.key() != static.key():
+            raise CaseRefused("refused: the expanded argv reads differently from the file")
+        if p.kind != READ:
+            check_write(case, p, argv)
         acct = case.get("account")
         if acct is not None:
             key = (acct, env.get("CLOUDFLARE_API_TOKEN", ""))
-            if key not in checked:
+            if key not in run.checked:
                 check_group(cf_api, key[1], accounts[acct])
-                checked.add(key)
+                run.checked.add(key)
+        elif p.cf or p.kind != READ:
+            raise CaseRefused("refused: this command needs an account")
         cwd = case.get("cwd")
         timeout = case.get("timeout_s", 900)
-        is_del = delete_kind(argv, case.get("verb", ""))
-        full = argv + (["--json"] if case.get("json", True) else [])
-        if is_del:
-            rc, so, se, dur, err = run.execute_delete(case, full, env, cwd, timeout)
+        if p.kind != READ:
+            if p.kind == DELETE and case["site"] not in run.added:
+                raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
+            started = dict(row)
+            started["status"] = "started"
+            emit(started)  # SM-19: the intent row is on disk before the child starts
+            if p.kind == ADD:
+                run.added.add(case["site"])
+        if p.kind == DELETE:
+            rc, so, se, dur, err = run.execute_delete(case, argv, jflag, env, cwd, timeout)
         else:
-            rc, so, se, dur, err = run.execute(full, env, cwd, timeout)
-        if case.get("writes") and not is_del and case.get("site"):
-            run.added.add(case["site"])
+            rc, so, se, dur, err = run.execute(argv, jflag, env, cwd, timeout)
     except CaseRefused as e:
-        row["envelope_reason"] = ""
         row["error_kind"] = "refused"
         row["error_message"] = scrub(str(e))[:200]
         row["status"] = "fail"
@@ -467,7 +775,7 @@ def run_case(case, run, accounts, cf_api, checked, vantage, logdir):
     if err:
         row["envelope_ok"] = False
         row["envelope_reason"] = err
-    elif case.get("json", True):
+    elif jflag:
         okv, reason, obj = check_envelope(so, rc)
         row["envelope_ok"] = okv
         row["envelope_reason"] = reason
@@ -476,21 +784,21 @@ def run_case(case, run, accounts, cf_api, checked, vantage, logdir):
             row["error_kind"] = scrub(str(e.get("kind")))[:80] if "kind" in e else None
             row["error_message"] = scrub(str(e.get("message")))[:200] if "message" in e else None
         for var, path in (case.get("capture") or {}).items():
-            if obj is not None and NAME_RE.match(var):
+            if obj is not None and NAME_RE.fullmatch(var):
                 val = dotted(obj, path)
                 if val is not None:
                     run.captures[var] = str(val)
-                    scrub.add_value(str(val))
+                    scrub.add_value(str(val), secret=False)
     rb = case.get("readback")
     if rb is not None:
         if row["exit_ok"]:
             try:
-                rbargv = expand(rb, lookup)
-                rrc, rso, rse, _, rerr = run.execute(rbargv, env, cwd, timeout)
+                rbargv = expand(rb, lookup, scrub)
+                rrc, rso, rse, _, rerr = run.execute(rbargv, False, env, cwd, timeout, allow=(READ,))
                 row["readback"] = "pass" if rrc == 0 and not rerr else "fail"
                 first = (rso.splitlines() or [""])[0]
                 row["readback_note"] = scrub(first)[:200]
-            except CaseRefused as e:
+            except (CaseRefused, ParseError) as e:
                 row["readback"] = "fail"
                 row["readback_note"] = scrub(str(e))[:200]
         else:
@@ -500,11 +808,24 @@ def run_case(case, run, accounts, cf_api, checked, vantage, logdir):
     return row
 
 
+def load_record(path):
+    """Sites from rows of an ADD (by the driver own `kind`), with status started, pass or fail."""
+    sites = set()
+    with open(path, "r", encoding="utf-8") as f:
+        for ln in f:
+            if ln.strip():
+                r = json.loads(ln)
+                if r.get("kind") == ADD and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
+                        and SITE_RE.fullmatch(r["site"]):
+                    sites.add(r["site"])
+    return sites
+
+
 def cmd_run(a):
-    if not VANTAGE_RE.match(a.vantage):
+    if not VANTAGE_RE.fullmatch(a.vantage):
         eprint("vantage has bad characters")
         return 2
-    if not VERSION_RE.match(a.version):
+    if not VERSION_RE.fullmatch(a.version):
         eprint("version is not a release number")
         return 2
     if not cf_api_ok(a.cf_api):
@@ -520,12 +841,7 @@ def cmd_run(a):
     record_sites = set()
     if a.record:
         try:
-            with open(a.record, "r", encoding="utf-8") as f:
-                for ln in f:
-                    if ln.strip():
-                        r = json.loads(ln)
-                        if (r.get("status") == "pass" and r.get("site") and not delete_kind(["pagefeather"] + str(r.get("verb", "")).split(), r.get("verb", ""))):
-                            record_sites.add(r["site"])
+            record_sites = load_record(a.record)
         except (OSError, ValueError):
             eprint("record file could not be read")
             return 2
@@ -538,20 +854,26 @@ def cmd_run(a):
     npx = a.npx_cmd or ("npx -y pagefeather@%s" % a.version)
     scrub = Scrubber()
     preload_needles(cases, scrub)
-    run = Run(npx, scrub, record_sites, a.version)
+    run = Run(npx, scrub, record_sites, a.version, accounts)
     logdir = a.out + ".logs"
-    os.makedirs(logdir, mode=0o700, exist_ok=True)
+    try:
+        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never truncate an earlier run
+        os.mkdir(logdir, 0o700)
+    except FileExistsError:
+        eprint("the out file or its logs directory exists; use a new file for each run")
+        return 2
     os.chmod(logdir, 0o700)
-    checked = set()
     failed = 0
-    fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
+        def emit(row):
+            out.write(json.dumps(row, sort_keys=True) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
         for c in cases:
             if only is not None and c["id"] not in only:
                 continue
-            row = run_case(c, run, accounts, a.cf_api, checked, a.vantage, logdir)
-            out.write(json.dumps(row, sort_keys=True) + "\n")
-            out.flush()
+            row = run_case(c, run, a.cf_api, a.vantage, logdir, emit)
+            emit(row)
             print("%-6s %s" % (row["status"], row["id"]))
             if row["status"] == "fail":
                 failed += 1
@@ -573,16 +895,22 @@ def cell(v):
 
 
 def cmd_render(a):
-    rows = []
+    last = {}
+    order = []
     for p in a.inputs:
         try:
             with open(p, "r", encoding="utf-8") as f:
                 for ln in f:
                     if ln.strip():
-                        rows.append(json.loads(ln))
+                        r = json.loads(ln)
+                        key = (p, r.get("id"))
+                        if key not in last:
+                            order.append(key)
+                        last[key] = r  # a later row of the same id replaces its started row
         except (OSError, ValueError):
             eprint("could not read %s" % os.path.basename(p))
             return 2
+    rows = [last[k] for k in order]
     ran = [r for r in rows if r.get("status") != "not_run"]
     skipped = [r for r in rows if r.get("status") == "not_run"]
     lines = ["# CLI matrix", "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Vantage | Status |",
@@ -595,12 +923,15 @@ def cmd_render(a):
             cell(r.get("id")), cell(r.get("edge")), cell(r.get("plan")), "`%s`" % cell(r.get("command")),
             cell(ee), cell(r.get("exit")), "n/a" if env is None else cell(env),
             cell(r.get("readback") if r.get("readback") in ("pass", "fail", "none", "not_run") else None),
-            cell(r.get("vantage")), cell(r.get("status") if r.get("status") in ("pass", "fail") else None)]) + " |")
+            cell(r.get("vantage")), cell(r.get("status") if r.get("status") in ROW_STATUS_WORDS else None)]) + " |")
     lines += ["", "## Not run", "", "| Id | Edge | Plan | Verb | Reason |", "| --- | --- | --- | --- | --- |"]
     for r in skipped:
         lines.append("| " + " | ".join([cell(r.get("id")), cell(r.get("edge")), cell(r.get("plan")), cell(r.get("verb")),
                                         cell(r.get("not_run_reason"))]) + " |")
     text = "\n".join(lines) + "\n"
+    if HEX_RUN.search(text):
+        eprint("render refused: a cell holds a run of 32 or more hex characters; nothing was written")
+        return 2
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(text)
     return 0
@@ -639,6 +970,9 @@ def cmd_scan(a):
             if n.encode() in data:
                 print("FOUND needle %d of %d in %s" % (i, len(needles), p))
                 hit += 1
+        if HEX32.search(data.decode("utf-8", "replace")):
+            print("FOUND a 32-hex string (an account id has this shape) in %s" % p)
+            hit += 1
     print("scanned %d file(s) with %d needle(s); %d hit(s)" % (len(files), len(needles), hit))
     return 1 if hit else 0
 

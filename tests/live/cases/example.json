@@ -1,6 +1,6 @@
 {
   "accounts": {
-    "teststrummer": "00000000000000000000000000000000"
+    "teststrummer": "<32 lowercase hex characters, from your own notes; never commit a real id>"
   },
   "cases": [
     {
@@ -26,7 +26,7 @@
       "plan": "free",
       "family": "site",
       "verb": "site remove",
-      "argv": ["pagefeather", "site", "remove", "ls1220-example", "--yes"],
+      "argv": ["pagefeather", "site", "remove", "ls1220-example", "--delete-data", "--confirm", "ls1220-example"],
       "account": "teststrummer",
       "site": "ls1220-example",
       "writes": true,

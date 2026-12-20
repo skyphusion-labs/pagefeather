@@ -2,7 +2,8 @@
 """tests/ci/cli_matrix_test.py (#3459): tests/live/cli_matrix.py against a stub pagefeather and a stub Cloudflare API.
 
 Offline. No account, no credential. Every check runs a good case and a planted defect; the defect must go red.
-The driver is called in process so the test can freeze its own account hashes (the real hashes are in the driver)."""
+The driver is called in process so the test can freeze its own account hashes (the real hashes are in the driver).
+The stub CLI takes its mode from the third word of argv: `site status <mode>`."""
 import base64
 import contextlib
 import hashlib
@@ -10,12 +11,13 @@ import http.server
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIVE = os.path.join(HERE, "..", "live")
+LIVE = os.path.abspath(os.path.join(HERE, "..", "live"))
 sys.path.insert(0, LIVE)
 import cli_matrix as cm  # noqa: E402
 
@@ -47,14 +49,15 @@ log = os.environ.get("STUB_LOG")
 if log:
     with open(log, "a") as f:
         f.write(" ".join(args) + "\n")
-mode = args[1] if len(args) > 1 and args[0] == "stub" else "ok"
+mode = args[2] if len(args) > 2 else "ok"
 def env(code, ok_, err=None, result=None):
     return {"schema": 1, "ok": ok_, "code": code, "command": "stub", "site": None, "result": result, "error": err}
 def out(o):
     print(json.dumps(o))
 err = {"kind": "boom", "message": "UNIQUE-ERROR-TEXT-xyzzy"}
-if mode == "ok":
-    out(env(0, True)); sys.exit(0)
+if mode == "ls1220-kill1" and args[1] == "add":
+    os.kill(os.getppid(), 9)
+    import time; time.sleep(5)
 if mode == "rc2":
     out(env(2, False, err)); sys.exit(2)
 if mode == "codemismatch":
@@ -73,7 +76,11 @@ if mode == "echo":
     s = os.environ["PF_SECRET"]
     b = base64.b64encode(s.encode()).decode()
     sys.stderr.write("err " + s + " " + b + "\n")
-    o = env(0, True, None, {"leak": s, "b64": b}); out(o); sys.exit(0)
+    out(env(0, True, None, {"leak": s, "b64": b})); sys.exit(0)
+if mode == "echox":
+    out(env(0, True, None, {"leak": os.environ.get("SECRET_X", "")})); sys.exit(0)
+if mode == "hex":
+    out(env(0, True, None, {"id": "a" * 32 + " and " + os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")})); sys.exit(0)
 if mode == "echoerr":
     s = os.environ["PF_SECRET"]
     out(env(2, False, {"kind": "k", "message": "bad " + s + " UNIQUE-ERROR-TEXT-xyzzy"})); sys.exit(2)
@@ -84,8 +91,8 @@ if mode == "noleak":
 if mode == "exit1":
     sys.exit(1)
 if mode == "exit0":
-    print("live state matches PF_SECRET-not-here and more text that goes on and on"); sys.exit(0)
-sys.exit(9)
+    print("live state matches and more text that goes on and on"); sys.exit(0)
+out(env(0, True)); sys.exit(0)
 '''
 
 
@@ -121,18 +128,19 @@ with open(stub_py, "w") as f:
 STUB_LOG = os.path.join(tmp, "stub.log")
 os.environ["STUB_LOG"] = STUB_LOG
 NPX = "%s %s" % (sys.executable, stub_py)
-cred = os.path.join(tmp, "cred.env")
-with open(cred, "w") as f:
-    f.write("PF_SECRET=%s\nCLOUDFLARE_API_TOKEN=tokgood\n" % SECRET)
-cred_wrong = os.path.join(tmp, "cred-wrong.env")
-with open(cred_wrong, "w") as f:
-    f.write("CLOUDFLARE_API_TOKEN=tokwrong\n")
-cred_multi = os.path.join(tmp, "cred-multi.env")
-with open(cred_multi, "w") as f:
-    f.write("CLOUDFLARE_API_TOKEN=tokmulti\n")
-cred_deny = os.path.join(tmp, "cred-deny.env")
-with open(cred_deny, "w") as f:
-    f.write("CLOUDFLARE_API_TOKEN=tokdeny\n")
+
+
+def mkenv(name, text):
+    p = os.path.join(tmp, name)
+    with open(p, "w") as f:
+        f.write(text)
+    return p
+
+
+cred = mkenv("cred.env", "PF_SECRET=%s\nCLOUDFLARE_API_TOKEN=tokgood\n" % SECRET)
+cred_wrong = mkenv("cred-wrong.env", "CLOUDFLARE_API_TOKEN=tokwrong\n")
+cred_multi = mkenv("cred-multi.env", "CLOUDFLARE_API_TOKEN=tokmulti\n")
+cred_deny = mkenv("cred-deny.env", "CLOUDFLARE_API_TOKEN=tokdeny\n")
 
 cm.ALLOWED_HASHES = {"acct-a": sha(ID_A), "acct-b": sha(ID_B)}
 cm.DENY_HASHES = {"denied": sha(ID_DENY)}
@@ -141,33 +149,48 @@ n = [0]
 
 
 def case(cid, mode, **kw):
-    c = {"id": cid, "edge": "e", "plan": "p", "family": "site", "verb": "stub", "argv": ["pagefeather", "stub", mode],
-         "expect_exit": 0, "env_pass": ["STUB_LOG"]}
-    if kw.get("writes") and "account" not in kw:
-        kw["account"] = "A"
-        kw.setdefault("env_files", [cred])
+    """A read-only case: pagefeather site status <mode>."""
+    c = {"id": cid, "edge": "e", "plan": "p", "family": "site", "verb": "site status",
+         "argv": ["pagefeather", "site", "status", mode], "expect_exit": 0, "env_pass": ["STUB_LOG"],
+         "account": "A", "env_files": [cred]}
     c.update(kw)
     return c
 
 
-def drive(cases, accounts=None, extra=None, vantage="test-vantage"):
+def wcase(cid, argv, site, **kw):
+    """A write case. The claim `writes` is only a claim; the driver reads argv."""
+    c = {"id": cid, "edge": "e", "plan": "p", "family": "site", "verb": " ".join(argv[:2]), "argv": ["pagefeather"] + argv,
+         "site": site, "writes": True, "account": "A", "env_files": [cred], "env_pass": ["STUB_LOG"], "expect_exit": 0}
+    c.update(kw)
+    return c
+
+
+def drive(cases, accounts=None, extra=None, vantage="test-vantage", out=None):
     n[0] += 1
-    d = os.path.join(tmp, "run%d" % n[0])
-    os.makedirs(d)
-    cf = os.path.join(d, "cases.json")
+    if out is None:
+        d = os.path.join(tmp, "run%d" % n[0])
+        os.makedirs(d)
+        out = os.path.join(d, "out.jsonl")
+    cf = out + ".cases%d.json" % n[0]
     hdr = accounts if accounts is not None else {"A": ID_A, "B": ID_B}
     with open(cf, "w") as f:
         json.dump({"accounts": hdr, "cases": cases}, f)
-    out = os.path.join(d, "out.jsonl")
     argv = ["run", "--cases", cf, "--out", out, "--vantage", vantage, "--npx-cmd", NPX, "--cf-api", CF] + (extra or [])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         rc = cm.main(argv)
-    rows = []
-    if os.path.exists(out):
-        with open(out) as f:
-            rows = [json.loads(x) for x in f if x.strip()]
-    return rc, {r["id"]: r for r in rows}, out, buf.getvalue()
+    return rc, last_rows(out), out, buf.getvalue()
+
+
+def raw_rows(out):
+    if not os.path.exists(out):
+        return []
+    with open(out) as f:
+        return [json.loads(x) for x in f if x.strip()]
+
+
+def last_rows(out):
+    return {r["id"]: r for r in raw_rows(out)}
 
 
 def stub_calls():
@@ -177,6 +200,24 @@ def stub_calls():
 def reset_log():
     if os.path.exists(STUB_LOG):
         os.unlink(STUB_LOG)
+
+
+def refused_file(cases, why=None, **kw):
+    """The whole file is refused (rc 2), no row, and the stub CLI was never started."""
+    reset_log()
+    rc, r, out, msg = drive(cases, **kw)
+    good = rc == 2 and r == {} and stub_calls() == ""
+    return good and (why is None or why in msg)
+
+
+def refused_row(cases, cid, **kw):
+    """One case is refused at run time: its row fails with kind refused, and the stub never saw its command."""
+    reset_log()
+    rc, r, out, msg = drive(cases, **kw)
+    if cid not in r:
+        print("    no row for %s; driver said: %s" % (cid, msg.strip()[:200]))
+        return False
+    return r[cid]["status"] == "fail" and r[cid]["error_kind"] == "refused"
 
 
 print("frozen hashes")
@@ -215,16 +256,13 @@ ok("two JSON objects fail", r["t-two"]["envelope_ok"] is False and r["t-two"]["s
 ok("ok with an error object fails", r["t-okerr"]["envelope_ok"] is False)
 ok("json:false skips the envelope check", r["t-nojson"]["envelope_ok"] is None)
 ok("driver exits 1 when a case fails", rc == 1)
-ok("--json is appended", "stub ok --json" in stub_calls())
+ok("--json is appended", "site status ok --json" in stub_calls())
 rc, r, _, _ = drive([case("g1", "ok"), case("g2", "rc2", expect_exit=2)])
 ok("driver exits 0 when every case passes", rc == 0)
 
 print("secrets")
 reset_log()
-rc, r, out, _ = drive([
-    case("s-echo", "echo", env_files=[cred], account="A"),
-    case("s-echoerr", "echoerr", env_files=[cred], expect_exit=2, account="A"),
-])
+rc, r, out, _ = drive([case("s-echo", "echo"), case("s-echoerr", "echoerr", expect_exit=2)])
 blob = open(out).read()
 logs = out + ".logs"
 for fn in sorted(os.listdir(logs)):
@@ -236,32 +274,29 @@ ok("the log holds a redaction mark", "[REDACTED]" in blob)
 ok("logs dir is mode 700", (os.stat(logs).st_mode & 0o777) == 0o700)
 ok("error_message is cut at 200 chars", len(r["s-echoerr"]["error_message"]) <= 200)
 ok("scan finds nothing in the scrubbed run output", cm.main(["scan", "--in", out, logs, "--needles-from", cred]) == 0)
-planted = os.path.join(tmp, "planted.txt")
-with open(planted, "w") as f:
-    f.write("text " + SECRET + " text\n")
-planted64 = os.path.join(tmp, "planted64.txt")
-with open(planted64, "w") as f:
-    f.write("text " + SECRET_B64 + " text\n")
-clean = os.path.join(tmp, "clean.txt")
-with open(clean, "w") as f:
-    f.write("nothing here\n")
+planted = mkenv("planted.txt", "text " + SECRET + " text\n")
+planted64 = mkenv("planted64.txt", "text " + SECRET_B64 + " text\n")
+plantedhex = mkenv("plantedhex.txt", "id " + ID_A + " end\n")
+clean = mkenv("clean.txt", "nothing here, and a 64-hex sha is not an id: " + "ab" * 32 + "\n")
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
     a = cm.main(["scan", "--in", planted, "--needles-from", cred])
     b = cm.main(["scan", "--in", planted64, "--needles-from", cred])
+    h = cm.main(["scan", "--in", plantedhex, "--needles-from", cred])
     c = cm.main(["scan", "--in", clean, "--needles-from", cred])
 ok("scan exits 1 on the value", a == 1)
 ok("scan exits 1 on the base64", b == 1)
+ok("scan exits 1 on a 32-hex string", h == 1)
 ok("scan exits 0 on a clean file", c == 0)
 ok("scan never prints the value", SECRET not in buf.getvalue())
 
 print("read-back, not_run, capture")
 reset_log()
 rc, r, out, _ = drive([
-    case("b-pass", "ok", readback=["pagefeather", "stub", "exit0"]),
-    case("b-fail", "ok", readback=["pagefeather", "stub", "exit1"]),
+    case("b-pass", "ok", readback=["pagefeather", "site", "status", "exit0"]),
+    case("b-fail", "ok", readback=["pagefeather", "site", "status", "exit1"]),
     case("b-none", "ok"),
-    case("n-skip", "ok", not_run="needs a paid plan", argv=["pagefeather", "stub", "ok", "NOT-RUN-MARKER"]),
+    case("n-skip", "ok", not_run="needs a paid plan", argv=["pagefeather", "site", "status", "NOT-RUN-MARKER"]),
 ])
 ok("read-back exit 0 is pass", r["b-pass"]["readback"] == "pass" and r["b-pass"]["status"] == "pass")
 ok("read-back note is kept", r["b-pass"]["readback_note"].startswith("live state matches"))
@@ -269,13 +304,15 @@ ok("read-back exit 1 fails the case", r["b-fail"]["readback"] == "fail" and r["b
 ok("no read-back is none", r["b-none"]["readback"] == "none")
 ok("not_run is recorded as not_run", r["n-skip"]["status"] == "not_run" and r["n-skip"]["readback"] == "not_run")
 ok("not_run never calls the stub", "NOT-RUN-MARKER" not in stub_calls())
+ok("a read-back that is not read-only refuses the file", refused_file([
+    case("v-rb", "ok", readback=["pagefeather", "site", "remove", "x", "--keep-data"])], "read-back"))
 reset_log()
 rc, r, out, _ = drive([
     case("c1", "cap", capture={"CAPSITE": "result.info.site"}),
-    case("c2", "ok", argv=["pagefeather", "stub", "ok", "${CAPSITE}"]),
-    case("c3", "ok", argv=["pagefeather", "stub", "ok", "${NO_SUCH_NAME}"]),
+    case("c2", "ok", argv=["pagefeather", "site", "status", "${CAPSITE}"]),
+    case("c3", "ok", argv=["pagefeather", "site", "status", "${NO_SUCH_NAME}"]),
 ])
-ok("capture then ${VAR} expands", "stub ok ls1220-cap1 --json" in stub_calls() and r["c2"]["status"] == "pass")
+ok("capture then ${VAR} expands", "site status ls1220-cap1 --json" in stub_calls() and r["c2"]["status"] == "pass")
 ok("an unknown ${NAME} fails the case without a run", r["c3"]["status"] == "fail" and "NO_SUCH_NAME" not in stub_calls())
 rc, r, out, _ = drive([case("o1", "ok"), case("o2", "ok"), case("o3", "ok")], extra=["--only", "o1,o3"])
 ok("--only runs just the named ids", sorted(r) == ["o1", "o3"])
@@ -306,112 +343,265 @@ cm.main(["render", "--in", hostile, "--out", md2])
 t2 = open(md2, encoding="utf-8").read()
 ok("render drops notes and keeps no dash", ERRTEXT not in t2 and not any(d in t2 for d in DASHES))
 ok("render takes two files", cm.main(["render", "--in", outr, hostile, "--out", md2]) == 0)
+hexrow = os.path.join(tmp, "hexrow.jsonl")
+row = dict(r["r-one"])
+row["command"] = "pagefeather site status " + ID_A
+with open(hexrow, "w") as f:
+    f.write(json.dumps(row) + "\n")
+md3 = os.path.join(tmp, "m3.md")
+buf = io.StringIO()
+with contextlib.redirect_stderr(buf):
+    hrc = cm.main(["render", "--in", hexrow, "--out", md3])
+ok("render refuses a 32-hex string and writes no file", hrc == 2 and not os.path.exists(md3))
+longhex = os.path.join(tmp, "longhex.jsonl")
+row["command"] = "pagefeather x " + "ab" * 32
+with open(longhex, "w") as f:
+    f.write(json.dumps(row) + "\n")
+with contextlib.redirect_stderr(buf):
+    ok("render refuses a 64-hex run too", cm.main(["render", "--in", longhex, "--out", md3]) == 2)
 
 print("N1 accounts")
 reset_log()
 CfHandler.hits.clear()
-rc, r, _, _ = drive([case("a-ok", "ok", account="A", env_files=[cred])])
+rc, r, _, _ = drive([case("a-ok", "ok")])
 ok("expected account passes, the API was asked", r["a-ok"]["status"] == "pass" and CfHandler.hits == [("/accounts", "tokgood")])
+for nm, cf_ in (("a-wrong", cred_wrong), ("a-multi", cred_multi)):
+    reset_log()
+    rc, r, _, _ = drive([case(nm, "ok", env_files=[cf_])])
+    ok("%s: the group is refused, the stub never ran" % nm, r[nm]["status"] == "fail" and stub_calls() == "" and rc == 1)
 reset_log()
-rc, r, _, _ = drive([case("a-wrong", "ok", account="A", env_files=[cred_wrong])])
-ok("wrong account from /accounts refuses the group", r["a-wrong"]["status"] == "fail" and stub_calls() == "" and rc == 1)
-reset_log()
-rc, r, _, _ = drive([case("a-multi", "ok", account="A", env_files=[cred_multi])])
-ok("more than one account refuses the group", r["a-multi"]["status"] == "fail" and stub_calls() == "")
-reset_log()
-rc, r, _, _ = drive([case("a-notoken", "ok", account="A")])
+rc, r, _, _ = drive([case("a-notoken", "ok", env_files=[])])
 ok("a group with no token refuses", r["a-notoken"]["status"] == "fail" and stub_calls() == "")
 reset_log()
 CfHandler.hits.clear()
-rc, r, _, _ = drive([case("g-1", "ok", account="A", env_files=[cred]), case("g-2", "ok", account="A", env_files=[cred])])
+rc, r, _, _ = drive([case("g-1", "ok"), case("g-2", "ok")])
 ok("the API is asked once per group", len(CfHandler.hits) == 1 and r["g-2"]["status"] == "pass")
-reset_log()
-rc, r, _, _ = drive([case("d-1", "ok", account="D", env_files=[cred_deny])], accounts={"D": ID_DENY})
-ok("a deny-listed id refuses the file", rc == 2 and r == {} and stub_calls() == "")
-reset_log()
-rc, r, _, _ = drive([case("u-1", "ok")], accounts={"U": "c" * 32})
-ok("an id not on the allowlist refuses the file", rc == 2 and r == {} and stub_calls() == "")
-reset_log()
-rc, r, _, _ = drive([case("u-2", "ok", account="NOPE")])
-ok("a case naming an unknown account refuses the file", rc == 2 and stub_calls() == "")
+ok("a deny-listed id refuses the file", refused_file([case("d-1", "ok", account="D", env_files=[cred_deny])],
+                                                      "deny list", accounts={"D": ID_DENY}))
+ok("an id not on the allowlist refuses the file", refused_file([case("u-1", "ok", account="U")], "allowlist",
+                                                              accounts={"U": "c" * 32}))
+ok("a case naming an unknown account refuses the file", refused_file([case("u-2", "ok", account="NOPE")]))
+ok("an id with a trailing newline is not an id", refused_file([case("u-3", "ok", account="U")], accounts={"U": ID_A + "\n"}))
 bad_api = io.StringIO()
 with contextlib.redirect_stdout(bad_api), contextlib.redirect_stderr(bad_api):
-    rcb = cm.main(["run", "--cases", os.path.join(tmp, "run1", "cases.json"), "--out", os.path.join(tmp, "x.jsonl"),
+    rcb = cm.main(["run", "--cases", os.path.join(tmp, "run1", "out.jsonl.cases1.json"), "--out", os.path.join(tmp, "x.jsonl"),
                    "--vantage", "v", "--cf-api", "http://evil.example/client/v4"])
 ok("--cf-api refuses a non-loopback http host", rcb == 2)
 
-print("N2 writes and deletes")
+print("M3: no guard is opt in")
+ok("site add of a real name, no account, no writes claim: refused", refused_file([
+    {"id": "p4b", "argv": ["pagefeather", "site", "add", "realsite"], "env_files": [cred]}], "needs an account"))
+ok("worker remove ggc, no account: refused", refused_file([
+    {"id": "p3", "argv": ["pagefeather", "worker", "remove", "ggc", "--keep-data"], "env_files": [cred]}]))
+ok("site --edge cloudflare-wfp remove ggc, no account: refused", refused_file([
+    {"id": "p4", "argv": ["pagefeather", "site", "--edge", "cloudflare-wfp", "remove", "ggc", "--keep-data"], "env_files": [cred]}]))
+ok("a read on a Cloudflare edge with no account: refused", refused_file([
+    {"id": "na-list", "argv": ["pagefeather", "site", "list"]}], "needs an account"))
+ok("a write on a run-dir edge with no account: refused", refused_file([
+    wcase("na-b", ["bunny", "add", "/d/ls1220-a"], "ls1220-a", account=None, env_files=[])]))
 reset_log()
-rc, r, _, _ = drive([case("w-ok", "ok", writes=True, site="ls1220-abc1", argv=["pagefeather", "site", "add", "ls1220-abc1"])])
-ok("a write on an ls1220 site name runs", rc in (0, 1) and "w-ok" in r)
-for nm, sitename in (("w-bad1", "prod-site"), ("w-bad2", "ls1220-"), ("w-bad3", "LS1220-abc"), ("w-bad4", "ls1220-" + "a" * 17)):
-    reset_log()
-    rc, r, _, _ = drive([case(nm, "ok", writes=True, site=sitename, argv=["pagefeather", "stub", "ok", sitename])])
-    ok("write with site %r refuses the file" % sitename, rc == 2 and stub_calls() == "")
+rc, r, _, _ = drive([{"id": "na-ok", "argv": ["pagefeather", "bunny", "status", "/d/x"], "env_pass": ["STUB_LOG"]}])
+ok("a non-Cloudflare read with no account and no Cloudflare variable runs", r["na-ok"]["status"] == "pass" and "bunny status" in stub_calls())
 reset_log()
-rc, r, _, _ = drive([case("w-nosite", "ok", writes=True, argv=["pagefeather", "stub", "ok"])])
-ok("a write with no site refuses the file", rc == 2 and stub_calls() == "")
+rc, r, _, _ = drive([{"id": "na-env", "argv": ["pagefeather", "bunny", "status", "/d/x"], "env_files": [cred], "env_pass": ["STUB_LOG"]}])
+ok("no account and a Cloudflare variable in the env: refused, not run",
+   r["na-env"]["error_kind"] == "refused" and stub_calls() == "")
+ok("env_pass of a CLOUDFLARE_ name with no account refuses the file", refused_file([
+    {"id": "na-pass", "argv": ["pagefeather", "bunny", "status", "/d/x"], "env_pass": ["CLOUDFLARE_API_TOKEN"]}]))
+ok("--cloudflare-token-file outside env_files refuses the file", refused_file([
+    case("tf-1", "ok", argv=["pagefeather", "site", "status", "x", "--cloudflare-token-file", "/etc/some-other-token"])]))
 reset_log()
-rc, r, _, _ = drive([case("w-notinargv", "ok", writes=True, site="ls1220-abc1", argv=["pagefeather", "stub", "ok", "other"])])
-ok("a write whose argv lacks the site refuses the file", rc == 2 and stub_calls() == "")
+rc, r, _, _ = drive([case("tf-2", "ok", argv=["pagefeather", "site", "status", "x", "--cloudflare-token-file", cred])])
+ok("--cloudflare-token-file naming a case env_file is allowed", r["tf-2"]["status"] == "pass")
+ok("--profile is refused outright", refused_file([
+    case("pr-1", "ok", argv=["pagefeather", "site", "status", "x", "--profile", "me"])]))
+ok("an unknown command refuses the file", refused_file([case("k-1", "ok", argv=["pagefeather", "frob", "x"])]))
+ok("an unknown site verb refuses the file", refused_file([case("k-2", "ok", argv=["pagefeather", "site", "frob", "x"])]))
+ok("an unknown flag refuses the file", refused_file([case("k-3", "ok", argv=["pagefeather", "site", "status", "x", "--wat"])]))
+ok("a destructive flag on a read refuses the file", refused_file([
+    case("k-4", "ok", argv=["pagefeather", "site", "status", "ls1220-a", "--delete-data"])]))
+ok("--json in argv refuses the file", refused_file([case("k-5", "ok", argv=["pagefeather", "site", "status", "x", "--json"])]))
+ok("db delete is not a verb: refused", refused_file([
+    wcase("k-6", ["db", "delete", "planetscale", "--name", "ls1220-a"], "ls1220-a")]))
+
+print("N2 writes and the delete spellings of 0.7.1")
 reset_log()
-rc, r, _, _ = drive([case("w-noacct", "ok", writes=True, account=None, site="ls1220-abc1", argv=["pagefeather", "stub", "ok", "ls1220-abc1"])])
-ok("a write with no account refuses the file", rc == 2 and stub_calls() == "")
+rc, r, out, _ = drive([wcase("w-ok", ["site", "add", "ls1220-abc1"], "ls1220-abc1")])
+raw = raw_rows(out)
+ok("an add runs and passes", r["w-ok"]["status"] == "pass" and "site add ls1220-abc1" in stub_calls())
+ok("the row records the kind add", r["w-ok"]["kind"] == "add")
+ok("the intent row (started) is written before the final row", [x["status"] for x in raw] == ["started", "pass"])
+for nm, sitename in (("w-bad1", "prod-site"), ("w-bad2", "ls1220-"), ("w-bad3", "LS1220-abc"), ("w-bad4", "ls1220-" + "a" * 17),
+                     ("w-bad5", "ls1220-abc\n")):
+    ok("write with site %r refuses the file" % sitename, refused_file([wcase(nm, ["site", "add", sitename], sitename)]))
+ok("a write whose target is not its site refuses the file", refused_file([
+    wcase("w-t", ["site", "add", "other"], "ls1220-abc1")]))
+ok("a duplicate id refuses the file", refused_file([case("w-dup", "ok"), case("w-dup", "ok")]))
+ok("N2 red case: remove ggc with the site name only in --report", refused_file([
+    wcase("p2-add", ["site", "add", "ls1220-a"], "ls1220-a"),
+    wcase("p2-del", ["site", "remove", "ggc", "--delete-data", "--confirm", "ggc", "--report", "ls1220-a.report"], "ls1220-a")]))
+ok("prefix: remove ls1220-ab with ls1220-a added refuses the file", refused_file([
+    wcase("p10-add", ["site", "add", "ls1220-a"], "ls1220-a"),
+    wcase("p10-del", ["site", "remove", "ls1220-ab", "--delete-data", "--confirm", "ls1220-ab"], "ls1220-a")]))
+ok("prefix: a case for ls1220-ab is refused at run time when only ls1220-a was added", refused_row([
+    wcase("p10b-add", ["site", "add", "ls1220-a"], "ls1220-a"),
+    wcase("p10b-del", ["site", "remove", "ls1220-ab", "--delete-data", "--confirm", "ls1220-ab"], "ls1220-ab")], "p10b-del")
+   and "site remove" not in stub_calls())
+ok("--confirm that is not the site refuses the file", refused_file([
+    wcase("p-cf", ["site", "remove", "ls1220-a", "--delete-data", "--confirm", "ggc"], "ls1220-a")]))
+ok("a target from a capture is refused for a write", refused_file([
+    wcase("p13-add", ["site", "add", "ls1220-a"], "ls1220-a", capture={"T": "result.target"}),
+    wcase("p13-del", ["site", "remove", "${T}", "--delete-data", "--confirm", "${T}", "--report", "ls1220-a.r"], "ls1220-a")]))
+SPELLINGS = [
+    ["worker", "remove", "T", "--keep-data"],
+    ["site", "--edge", "cloudflare-wfp", "remove", "T", "--keep-data"],
+    ["site", "--json", "remove", "T", "--keep-data"],
+    ["bunny", "remove", "/d/T", "--keep-data"],
+    ["azion", "remove", "/d/T", "--keep-data"],
+    ["fastedge", "remove", "/d/T"],
+    ["wasmer", "remove", "/d/T", "--discard-database", "--confirm", "T"],
+    ["wasmer", "remove", "/d/T", "--keep-data", "--discard-uploads", "--confirm", "T"],
+    ["bunny-jobs", "stop", "--ledger", "/d/T/run.json"],
+    ["site", "jobs", "stop", "T", "--edge", "bunny"],
+    ["site", "update", "T"],
+    ["site", "rollback", "T", "--version", "v1", "--keep-data"],
+    ["site", "hostname", "T", "add", "--edge", "cloudflare-wfp"],
+    ["site", "hostname", "T", "status", "--edge", "cloudflare-wfp"],
+    ["wfp", "site", "remove", "T", "--keep-data"],
+    ["edge", "teardown", "--edge", "azion", "--yes", "--state", "/d/T"],
+]
+for sp in SPELLINGS:
+    label = " ".join(sp)
+    ggc = ["ggc" if w == "T" else w.replace("/T", "/ggc").replace("T/", "ggc/") for w in sp]
+    ok("0.7.1 delete spelling, wrong target: refuses the file: %s" % label, refused_file([
+        wcase("sp", [w for w in ggc], "ls1220-a", json=("--json" not in sp))]))
+    real = [("ls1220-a" if w == "T" else w.replace("/T", "/ls1220-a").replace("T/", "ls1220-a/")) for w in sp]
+    real = [w if w != "--confirm" else w for w in real]
+    ok("0.7.1 delete spelling, site not added: refused before spawn: %s" % label,
+       refused_row([wcase("sp", real, "ls1220-a", json=("--json" not in sp))], "sp") and stub_calls() == "")
+ok("site hostname status with --read-only is a read", cm.classify(["site", "hostname", "x", "status", "--read-only",
+                                                                  "--edge", "cloudflare-wfp"]).kind == "read")
+ok("site jobs check is a read", cm.classify(["site", "jobs", "check", "x", "--edge", "bunny"]).kind == "read")
+ok("edge teardown without --yes is a read", cm.classify(["edge", "teardown", "--edge", "azion", "--state", "/d/x"]).kind == "read")
+ok("site hostname status WITHOUT --read-only is a delete-class write", cm.classify(
+    ["site", "hostname", "x", "status", "--edge", "cloudflare-wfp"]).kind == "delete")
+ok("site restore is an add", cm.classify(["site", "restore", "x", "--from", "/b", "--keep-source"]).kind == "add")
+ok("--preflight makes any command a read", cm.classify(["site", "remove", "x", "--keep-data", "--preflight"]).kind == "read")
 reset_log()
-rc, r, _, _ = drive([case("w-dup", "ok"), case("w-dup", "ok")])
-ok("a duplicate id refuses the file", rc == 2 and stub_calls() == "")
-reset_log()
-rc, r, _, _ = drive([case("x-del", "ok", writes=True, site="ls1220-del1", verb="site remove",
-                         argv=["pagefeather", "site", "remove", "ls1220-del1", "--yes"])])
+rc, r, _, _ = drive([wcase("x-del", ["site", "remove", "ls1220-del1", "--delete-data", "--confirm", "ls1220-del1"], "ls1220-del1")])
 ok("a delete of a site not added is refused", r["x-del"]["status"] == "fail" and "refused" in r["x-del"]["error_message"] and stub_calls() == "")
 reset_log()
 rc, r, _, _ = drive([
-    case("y-add", "ok", writes=True, site="ls1220-del2", verb="site add", argv=["pagefeather", "stub", "ok", "ls1220-del2"]),
-    case("y-del", "ok", writes=True, site="ls1220-del2", verb="site remove", argv=["pagefeather", "stub", "ok", "ls1220-del2", "--yes"]),
-])
-ok("a delete of a site added earlier in the run runs", r["y-del"]["status"] == "pass" and "ls1220-del2 --yes" in stub_calls())
+    wcase("y-add", ["site", "add", "ls1220-del2"], "ls1220-del2"),
+    wcase("y-del", ["site", "remove", "ls1220-del2", "--delete-data", "--confirm", "ls1220-del2"], "ls1220-del2")])
+ok("a delete of a site added earlier in the run runs", r["y-del"]["status"] == "pass" and "site remove ls1220-del2" in stub_calls())
 reset_log()
 rc, r, _, _ = drive([
-    case("z-del", "ok", writes=True, site="ls1220-del3", verb="site remove", argv=["pagefeather", "stub", "ok", "ls1220-del3", "--yes"]),
-    case("z-add", "ok", writes=True, site="ls1220-del3", verb="site add", argv=["pagefeather", "stub", "ok", "ls1220-del3"]),
-])
+    wcase("z-del", ["site", "remove", "ls1220-del3", "--delete-data", "--confirm", "ls1220-del3"], "ls1220-del3"),
+    wcase("z-add", ["site", "add", "ls1220-del3"], "ls1220-del3")])
 ok("a delete BEFORE the add is refused", r["z-del"]["status"] == "fail" and "refused" in r["z-del"]["error_message"])
 reset_log()
-rc, r, _, _ = drive([case("v-del", "ok", writes=True, site="ls1220-del4", verb="x",
-                         argv=["pagefeather", "stub", "ok", "ls1220-del4", "--delete-data"])])
-ok("--delete-data counts as a delete whatever the verb field says", r["v-del"]["status"] == "fail" and stub_calls() == "")
+rc, r, _, _ = drive([wcase("v-yes", ["edge", "teardown", "--edge", "azion", "--yes", "--state", "/s/ls1220-del5"], "ls1220-del5")])
+ok("edge teardown --yes is a delete and is refused when not added", r["v-yes"]["status"] == "fail" and stub_calls() == "")
+run_o = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.1", {"A": ID_A})
+dcase = {"id": "d", "site": "ls1220-a", "account": None}
+dargv = ["pagefeather", "site", "remove", "ls1220-a", "--keep-data"]
+try:
+    run_o.execute_delete(dcase, dargv, True, {}, None, 5)
+    refused_direct = False
+except cm.CaseRefused:
+    refused_direct = True
+ok("execute_delete refuses a case with no account by itself", refused_direct)
+run_o.added.add("ls1220-a")
+try:
+    run_o.execute_delete(dict(dcase, account="A"), dargv, True, {"CLOUDFLARE_ACCOUNT_ID": ID_A, "CLOUDFLARE_API_TOKEN": "t"}, None, 5)
+    refused_direct = False
+except cm.CaseRefused:
+    refused_direct = True
+ok("execute_delete refuses a group that was never checked", refused_direct)
+try:
+    run_o.execute(dargv, True, {}, None, 5)
+    refused_direct = False
+except cm.CaseRefused:
+    refused_direct = True
+ok("execute refuses a delete-class command", refused_direct)
+
+print("M4 secrets from env_pass and hex ids")
+os.environ["SECRET_X"] = "envpass-secret-ZZZZ9999"
 reset_log()
-rc, r, _, _ = drive([case("v-yes", "ok", writes=True, site="ls1220-del5", verb="x",
-                         argv=["pagefeather", "edge", "teardown", "ls1220-del5"])])
-ok("edge teardown counts as a delete", r["v-yes"]["status"] == "fail" and stub_calls() == "")
+rc, r, out, _ = drive([case("leak-arg", "ok", argv=["pagefeather", "site", "status", "${SECRET_X}"],
+                            env_pass=["STUB_LOG", "SECRET_X"])])
+ok("${VAR} that holds a secret is refused, not run", r["leak-arg"]["error_kind"] == "refused" and stub_calls() == "")
 reset_log()
-rc, r, _, _ = drive([case("v-rb", "ok", readback=["pagefeather", "site", "remove", "x", "--yes"])])
-ok("a read-back that deletes is refused", r["v-rb"]["status"] == "fail" and "site remove" not in stub_calls())
-recd = os.path.join(tmp, "record.jsonl")
-with open(recd, "w") as f:
-    f.write(json.dumps({"id": "old", "verb": "site add", "site": "ls1220-old1", "status": "pass"}) + "\n")
+rc, r, out, _ = drive([case("leak-env", "echox", env_pass=["STUB_LOG", "SECRET_X"])])
+mdx = os.path.join(tmp, "x.md")
+cm.main(["render", "--in", out, "--out", mdx])
+blob = open(out).read() + open(mdx).read() + open(out + ".logs/leak-env.out").read()
+ok("an env_pass value is a needle: absent from row, log and render", "ZZZZ9999" not in blob and r["leak-env"]["status"] == "pass")
 reset_log()
-rc, r, _, _ = drive([case("rec-del", "ok", writes=True, site="ls1220-old1", verb="site remove",
-                         argv=["pagefeather", "stub", "ok", "ls1220-old1", "--yes"])], extra=["--record", recd])
-ok("a delete of a site in --record runs", r["rec-del"]["status"] == "pass")
+rc, r, out, _ = drive([case("hex-1", "hex", argv=["pagefeather", "site", "status", "hex", "--domain", "${CLOUDFLARE_ACCOUNT_ID}"])])
+mdh = os.path.join(tmp, "h.md")
+hrc = cm.main(["render", "--in", out, "--out", mdh])
+blob = open(out).read() + open(out + ".logs/hex-1.out").read() + (open(mdh).read() if os.path.exists(mdh) else "")
+ok("a 32-hex id is cut to 8 characters in the row, the log and the render", ID_A not in blob and "aaaaaaaa" in blob and hrc == 0)
+ok("the child still got the full id", ("--domain " + ID_A) in stub_calls())
+
+print("M5 the run record")
 reset_log()
-rc, r, _, _ = drive([case("rec-del2", "ok", writes=True, site="ls1220-old2", verb="site remove",
-                         argv=["pagefeather", "stub", "ok", "ls1220-old2", "--yes"])], extra=["--record", recd])
-ok("a delete of a site not in --record is refused", r["rec-del2"]["status"] == "fail" and stub_calls() == "")
+rc, r, out, _ = drive([wcase("rec-1", ["site", "add", "ls1220-r1"], "ls1220-r1")])
+before = open(out).read()
+rc2, _, _, msg2 = drive([case("again", "ok")], out=out)
+ok("a second run on an existing --out is refused and keeps the first rows", rc2 == 2 and open(out).read() == before)
+wrap = os.path.join(tmp, "wrap.py")
+with open(wrap, "w") as f:
+    f.write("import sys\nsys.path.insert(0, %r)\nimport cli_matrix as cm\ncm.ALLOWED_HASHES = {'a': %r}\ncm.DENY_HASHES = {}\n"
+            "sys.exit(cm.main(sys.argv[1:]))\n" % (LIVE, sha(ID_A)))
+kdir = os.path.join(tmp, "kill")
+os.makedirs(kdir)
+kcases = os.path.join(kdir, "cases.json")
+with open(kcases, "w") as f:
+    json.dump({"accounts": {"A": ID_A}, "cases": [wcase("kill-add", ["site", "add", "ls1220-kill1"], "ls1220-kill1")]}, f)
+kout = os.path.join(kdir, "out.jsonl")
+p = subprocess.run([sys.executable, "-I", wrap, "run", "--cases", kcases, "--out", kout, "--vantage", "v", "--npx-cmd", NPX,
+                    "--cf-api", CF], capture_output=True, timeout=60)
+kr = raw_rows(kout)
+ok("a driver killed during an add leaves the intent row", p.returncode == -9 and len(kr) == 1 and kr[0]["status"] == "started"
+   and kr[0]["site"] == "ls1220-kill1" and kr[0]["kind"] == "add")
+reset_log()
+rc, r, _, _ = drive([wcase("rd", ["site", "remove", "ls1220-kill1", "--delete-data", "--confirm", "ls1220-kill1"], "ls1220-kill1")],
+                    extra=["--record", kout])
+ok("a started add in --record lets a delete of that site run", r["rd"]["status"] == "pass")
+forged = mkenv("forged.jsonl", json.dumps({"status": "pass", "site": "ls1220-z", "verb": "site add", "kind": "read"}) + "\n"
+               + json.dumps({"status": "pass", "site": "ls1220-y", "verb": "site status"}) + "\n")
+reset_log()
+rc, r, _, _ = drive([wcase("rec-del", ["site", "remove", "ls1220-z", "--delete-data", "--confirm", "ls1220-z"], "ls1220-z")],
+                    extra=["--record", forged])
+ok("a record row that is not an add does not permit a delete", r["rec-del"]["status"] == "fail" and stub_calls() == "")
+reset_log()
+rc, r, _, _ = drive([wcase("rec-del2", ["site", "remove", "ls1220-y", "--delete-data", "--confirm", "ls1220-y"], "ls1220-y")],
+                    extra=["--record", forged])
+ok("a record row with no kind does not permit a delete", r["rec-del2"]["status"] == "fail" and stub_calls() == "")
+failedadd = mkenv("failedadd.jsonl", json.dumps({"status": "fail", "site": "ls1220-f", "kind": "add"}) + "\n")
+reset_log()
+rc, r, _, _ = drive([wcase("rec-del3", ["site", "remove", "ls1220-f", "--delete-data", "--confirm", "ls1220-f"], "ls1220-f")],
+                    extra=["--record", failedadd])
+ok("a FAILED add in --record still permits the delete of its leftovers", r["rec-del3"]["status"] == "pass")
+rend = os.path.join(tmp, "k.md")
+ok("render shows a started row", cm.main(["render", "--in", kout, "--out", rend]) == 0 and "started" in open(rend).read())
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"
 reset_log()
 rc, r, out, _ = drive([case("e-1", "ok")])
+ok("row has the fields", all(k in r["e-1"] for k in (
+    "id", "edge", "plan", "family", "verb", "command", "expect_exit", "exit", "exit_ok", "envelope_ok", "envelope_reason",
+    "error_kind", "error_message", "readback", "readback_note", "vantage", "version", "started_utc", "duration_s", "status", "kind")))
+ok("vantage and version are recorded", r["e-1"]["vantage"] == "test-vantage" and r["e-1"]["version"] == "0.7.1")
+ok("out and err logs exist", os.path.exists(out + ".logs/e-1.out") and os.path.exists(out + ".logs/e-1.err"))
 rc, r2, _, _ = drive([case("e-2", "noleak", json=False)])
 ok("the parent env is not passed to the child", r2["e-2"]["exit"] == 0)
 rc, r2, _, _ = drive([case("e-3", "noleak", json=False, env_pass=["STUB_LOG", "LEAK_PARENT"])])
 ok("env_pass copies a named parent variable", r2["e-3"]["exit"] == 3 and r2["e-3"]["status"] == "fail")
-ok("row has the fields", all(k in r["e-1"] for k in (
-    "id", "edge", "plan", "family", "verb", "command", "expect_exit", "exit", "exit_ok", "envelope_ok", "envelope_reason",
-    "error_kind", "error_message", "readback", "readback_note", "vantage", "version", "started_utc", "duration_s", "status")))
-ok("vantage and version are recorded", r["e-1"]["vantage"] == "test-vantage" and r["e-1"]["version"] == "0.7.1")
-ok("out and err logs exist", os.path.exists(out + ".logs/e-1.out") and os.path.exists(out + ".logs/e-1.err"))
 
 print("%s" % ("FAILED %d" % fails if fails else "all ok"))
 sys.exit(1 if fails else 0)
