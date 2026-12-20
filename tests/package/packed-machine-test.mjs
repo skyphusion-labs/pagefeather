@@ -1,0 +1,316 @@
+// Independent checks of the installed archive. No provider credentials or network.
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+let scratch, entry, grammar, stateApi, shell, env, networkLog;
+
+before(async () => {
+  scratch = mkdtempSync(join(tmpdir(), 'pf-packed-machine-'));
+  const home = join(scratch, 'home');
+  const tools = join(scratch, 'tools');
+  const install = join(scratch, 'install');
+  mkdirSync(home);
+  mkdirSync(tools);
+  mkdirSync(install);
+  symlinkSync(process.execPath, join(tools, 'node'));
+  const preload = join(scratch, 'offline.cjs');
+  networkLog = join(scratch, 'network.log');
+  writeFileSync(preload, `
+const deny = () => {
+  require('node:fs').appendFileSync(process.env.PF_NETWORK_LOG, 'attempt\\n');
+  throw new Error('Network is disabled in the packed contract test');
+};
+require('node:net').Socket.prototype.connect = deny;
+globalThis.fetch = deny;
+`);
+  const npmEnv = { HOME: home, PATH: process.env.PATH, npm_config_cache: join(scratch, 'cache'),
+    npm_config_offline: 'true', npm_config_userconfig: join(home, '.npmrc') };
+  const packed = JSON.parse(execFileSync('npm', ['pack', '--offline', '--ignore-scripts', '--json',
+    '--pack-destination', scratch], { cwd: root, env: npmEnv, encoding: 'utf8' }))[0];
+  execFileSync('npm', ['install', '--prefix', install, '--offline', '--ignore-scripts', '--no-audit',
+    '--no-fund', join(scratch, packed.filename)], { cwd: scratch, env: npmEnv, stdio: 'pipe' });
+  const pkg = join(install, 'node_modules/pagefeather');
+  entry = join(pkg, 'bin/pagefeather.mjs');
+  assert.ok(existsSync(entry), 'packed entry is missing');
+  grammar = await import(pathToFileURL(join(pkg, 'deploy/provision/grammar.mjs')).href);
+  shell = await import(pathToFileURL(join(pkg, 'bin/shell.mjs')).href);
+  stateApi = await import(pathToFileURL(join(pkg, 'deploy/provision/site-state.mjs')).href);
+  env = { HOME: home, PATH: tools, CI: 'true', TMPDIR: scratch,
+    NODE_OPTIONS: '--require=' + preload, PF_NETWORK_LOG: networkLog };
+});
+
+after(() => {
+  try {
+    if (networkLog) assert.equal(existsSync(networkLog), false, 'a command attempted network access');
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+function run(args, extraEnv = {}) {
+  const result = spawnSync(process.execPath, [entry, ...args, '--json'], {
+    cwd: scratch, env: { ...env, ...extraEnv }, encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, args.join(' '));
+  let envelope;
+  try { envelope = JSON.parse(result.stdout); } catch {
+    assert.fail(args.join(' ') + ': stdout is not one JSON object: ' + result.stdout.slice(0, 200));
+  }
+  assert.equal(result.stdout.trim().split('\n').length, 1, args.join(' '));
+  assert.deepEqual(Object.keys(envelope).sort(), ['schema', 'ok', 'code', 'command', 'site', 'result', 'error'].sort());
+  assert.equal(envelope.schema, 1);
+  assert.ok([0, 1, 2, 3].includes(envelope.code));
+  assert.equal(result.status, envelope.code, args.join(' '));
+  assert.equal(envelope.ok, envelope.code === 0);
+  assert.ok(envelope.command === null || typeof envelope.command === 'string');
+  assert.ok(envelope.site === null || typeof envelope.site === 'string');
+  assert.equal(typeof envelope.result, 'object');
+  if (envelope.code === 0) assert.equal(envelope.error, null);
+  else {
+    assert.equal(typeof envelope.error?.kind, 'string');
+    assert.ok(envelope.error.kind.length > 0);
+    assert.ok(typeof envelope.error.message === 'string' && envelope.error.message.length > 0);
+  }
+  return { ...result, envelope };
+}
+
+test('packed command families return one machine envelope without a TTY', () => {
+  const cases = [
+    ...grammar.SITE_VERBS.filter(v => v !== 'jobs' && v !== 'list')
+      .map(v => ['site', v, 'fixture-site-723', '--edge', 'cloudflare', '--state', join(scratch, 'state')]),
+    ['site', 'list', '--edge', 'cloudflare', '--state', join(scratch, 'state')],
+    ...grammar.JOB_VERBS.map(v => ['site', 'jobs', v, 'fixture-site-723', '--edge', 'cloudflare']),
+    ...Object.entries(grammar.DB_VERBS).flatMap(([verb, providers]) => providers.map(p => ['db', verb, p])),
+    ['edge', 'setup'], ['edge', 'teardown'], ['auth', 'cloudflare', 'status'],
+    ['auth', 'cloudflare', 'login'], ['preflight'], ['not-a-command'],
+  ];
+  assert.ok(cases.length > 20);
+  for (const args of cases) {
+    const { envelope } = run(args);
+    assert.ok(envelope.code === 1 || envelope.code === 2, args.join(' ') + ' must stop without credentials');
+  }
+  const unknown = run(['not-a-command']).envelope;
+  assert.equal(unknown.command, null);
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.error.kind, 'refused');
+  const login = run(['auth', 'cloudflare', 'login']).envelope;
+  assert.equal(login.code, 2);
+  assert.match(login.error.message, /interactive terminal/);
+});
+
+test('packed exit and confirmation controls', () => {
+  const listed = run(['site', 'list', '--edge', 'bunny']).envelope;
+  assert.equal(listed.code, 0);
+  const failed = run(['db', 'create', 'planetscale', '--name', 'fixture']).envelope;
+  assert.equal(failed.code, 1);
+  assert.equal(failed.error.kind, 'provider');
+  const refused = run(['site', 'remove', 'fixture-site-723', '--edge', 'cloudflare', '--delete-data'],
+    { CLOUDFLARE_API_TOKEN: 'fixture-only-not-a-real-credential' }).envelope;
+  assert.equal(refused.code, 2);
+  assert.match(refused.error.message, /--confirm/);
+});
+
+test('packed held lock and synthetic secret refusal', () => {
+  const state = join(scratch, 'locked-state');
+  mkdirSync(join(state, 'sites'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(state, 'sites/fixture-site-723.lock'), process.pid + '\n\nfixture', { mode: 0o600 });
+  const locked = run(['site', 'update', 'fixture-site-723', '--edge', 'cloudflare', '--state', state]).envelope;
+  assert.equal(locked.code, 2);
+  assert.equal(locked.error.kind, 'locked');
+  const sentinel = 'fixture-only-not-a-real-credential';
+  const result = run(['not-a-command', sentinel], { CLOUDFLARE_API_TOKEN: sentinel });
+  assert.equal(result.envelope.code, 2);
+  assert.equal(result.envelope.error.kind, 'refused');
+  assert.ok(!(result.stdout + result.stderr).includes(sentinel));
+});
+
+test('help and version remain text by the #3304 contract', () => {
+  for (const args of [['--help'], ['site', '--help'], ['--version']]) {
+    const r = spawnSync(process.execPath, [entry, ...args, '--json'], {
+      cwd: scratch, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000,
+    });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0);
+    assert.ok(r.stdout.trim().length > 0);
+    assert.throws(() => JSON.parse(r.stdout));
+  }
+});
+test('packed shell preserves a partial provider outcome with an offline adapter', async () => {
+  const output = [];
+  const errors = [];
+  const worker = { about: 'offline fixture', run: async () => {
+    throw Object.assign(new Error('fixture stopped after one step'), { exitCode: 3 });
+  } };
+  const code = await shell.run(['worker', 'update', 'fixture', '--json'], env, {
+    out: (line) => output.push(line), err: (line) => errors.push(line), subcommands: { worker },
+  });
+  assert.equal(code, 3);
+  assert.equal(output.length, 1);
+  const envelope = JSON.parse(output[0]);
+  assert.equal(envelope.code, 3);
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.error.kind, 'partial');
+  assert.ok(errors.length > 0);
+});
+test('run-directory edges retain the project record under the ruled design', () => {
+  const project = join(scratch, '.pagefeather');
+  const separate = join(scratch, 'separate-run-dir');
+  stateApi.writeRecord(project, { schema: 1, site: 'local-fixture', edge: 'bunny',
+    runDir: separate, db: { engine: 'sqlite' }, credentials: {} });
+  try {
+    const listed = run(['site', 'list', '--edge', 'bunny', '--state', separate]);
+    assert.equal(listed.envelope.code, 0);
+    assert.match(listed.stdout, /local-fixture/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('packed shell scrubs synthetic secrets from JSON and stderr', async () => {
+  const sentinel = 'fixture-only-sensitive-value-723';
+  const output = [];
+  const errors = [];
+  const worker = { about: 'offline fixture', run: async (_args, _env, io) => {
+    io.out('report ' + sentinel);
+    io.err('diagnostic ' + sentinel);
+    throw new Error('failure ' + sentinel);
+  } };
+  const code = await shell.run(['worker', 'update', 'fixture', '--json'],
+    { ...env, CLOUDFLARE_API_TOKEN: sentinel }, {
+      out: (line) => output.push(line), err: (line) => errors.push(line), subcommands: { worker },
+    });
+  assert.equal(code, 1);
+  assert.equal(output.length, 1);
+  const envelope = JSON.parse(output[0]);
+  assert.equal(envelope.error.kind, 'provider');
+  assert.ok(errors.length > 0);
+  assert.ok(!(output.join('\n') + errors.join('\n')).includes(sentinel));
+  assert.match(output[0], /\[hidden\]/);
+  assert.match(errors.join('\n'), /\[hidden\]/);
+});
+
+test('packed credential file accepts private input and refuses unsafe input', async () => {
+  const { readTokenFile } = await import(pathToFileURL(join(scratch, 'install/node_modules/pagefeather/deploy/provision/site-command.mjs')).href);
+  const token = join(scratch, 'fixture-token');
+  const sentinel = 'fixture-only-sensitive-value-723';
+  writeFileSync(token, sentinel + '\n', { mode: 0o600 });
+  assert.equal(readTokenFile(token), sentinel);
+  const { chmodSync } = await import('node:fs');
+  chmodSync(token, 0o644);
+  const refused = run(['site', 'list', '--edge', 'cloudflare', '--cloudflare-token-file', token]);
+  assert.equal(refused.envelope.code, 2);
+  assert.equal(refused.envelope.error.kind, 'auth');
+  assert.ok(!(refused.stdout + refused.stderr).includes(sentinel));
+  assert.throws(() => readTokenFile(token), { kind: 'auth' });
+});
+
+test('every published site capability has a noninteractive packed outcome', async () => {
+  const pkg = join(scratch, 'install/node_modules/pagefeather');
+  const capabilities = await import(pathToFileURL(join(pkg, 'deploy/provision/capabilities.mjs')).href);
+  const rows = capabilities.capabilityRows();
+  assert.equal(rows.length, capabilities.CAPABILITY_EDGES.length * capabilities.CAPABILITY_DBS.length * capabilities.CAPABILITY_VERBS.length);
+  assert.ok(rows.some(row => row.status === 'no'));
+  assert.ok(rows.some(row => row.status === 'supported'));
+  const runDir = join(scratch, 'matrix-run');
+  const explicitState = join(scratch, 'matrix-state');
+  const project = join(scratch, '.pagefeather');
+  mkdirSync(runDir);
+  for (const [index, row] of rows.entries()) {
+    const { edge, db, verb, status } = row;
+    const label = [edge, db, verb, status].join('/');
+    assert.ok(['supported', 'preview', 'research', 'no'].includes(status), label);
+    const name = 'fixture-' + index;
+    const runDirectoryEdge = stateApi.RUN_DIR_EDGES.includes(edge);
+    const state = runDirectoryEdge ? runDir : explicitState;
+    if (!['add', 'list'].includes(verb)) {
+      stateApi.writeRecord(runDirectoryEdge ? project : explicitState, {
+        schema: 1, site: name, edge, db: { engine: db }, credentials: {},
+        ...(runDirectoryEdge ? { runDir } : {}),
+      });
+    }
+    const args = ['site', verb];
+    if (verb === 'jobs') args.push('check', name);
+    else if (verb === 'hostname') args.push(name, 'status');
+    else if (verb !== 'list') args.push(name);
+    args.push('--edge', edge, '--state', state);
+    if (verb === 'add' && db === 'mysql') args.push('--db', 'mysql', '--attach', 'a'.repeat(32));
+    const { envelope } = run(args);
+    assert.equal(envelope.command, 'site ' + verb + (verb === 'jobs' ? ' check' : ''), label);
+    assert.equal(envelope.site, verb === 'list' ? null : name, label);
+    if (status === 'no') {
+      assert.equal(envelope.code, 2, label);
+      assert.equal(envelope.error?.kind, 'unsupported', label);
+    } else {
+      assert.notEqual(envelope.error?.kind, 'unsupported', label);
+    }
+  }
+});
+
+test('an explicit state miss cannot use a Cloudflare record from the project', () => {
+  const project = join(scratch, '.pagefeather');
+  stateApi.writeRecord(project, { schema: 1, site: 'other-tenant', edge: 'cloudflare-wfp',
+    db: { engine: 'sqlite' }, credentials: {} });
+  try {
+    const result = run(['site', 'hostname', 'other-tenant', 'status', '--state', join(scratch, 'other-state')]);
+    assert.equal(result.envelope.code, 2);
+    assert.equal(result.envelope.error.kind, 'unsupported');
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('both hostname argument orders lock and report the actual site', () => {
+  const state = join(scratch, 'hostname-state');
+  mkdirSync(join(state, 'sites'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(state, 'sites/fixture-site.lock'), process.pid + '\n\nfixture', { mode: 0o600 });
+  for (const words of [['fixture-site', 'status'], ['status', 'fixture-site']]) {
+    const { envelope } = run(['site', 'hostname', ...words, '--edge', 'cloudflare-wfp', '--state', state]);
+    assert.equal(envelope.site, 'fixture-site', words.join(' '));
+    assert.equal(envelope.code, 2, words.join(' '));
+    assert.equal(envelope.error.kind, 'locked', words.join(' '));
+  }
+});
+
+test('installed discovery agrees with the packed capability table and fails closed', async () => {
+  const pkg = join(scratch, 'install/node_modules/pagefeather');
+  const capabilities = await import(pathToFileURL(join(pkg, 'deploy/provision/capabilities.mjs')).href);
+  const result = spawnSync(process.execPath, [join(pkg, 'bin/command-metadata.mjs'), '--json'], {
+    cwd: scratch, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0);
+  const doc = JSON.parse(result.stdout);
+  assert.equal(doc.metadataVersion, 1);
+  assert.equal(new Set(doc.commands.map(command => command.id)).size, doc.commands.length);
+  for (const row of capabilities.capabilityRows()) {
+    const command = doc.commands.find(c => c.id === 'site ' + row.verb);
+    assert.ok(command, row.verb);
+    const variants = command.capability.variants.filter(v => v.edge === row.edge && v.db === row.db);
+    assert.equal(variants.length, 1, [row.edge, row.db, row.verb].join('/'));
+    const variant = variants[0];
+    assert.equal(variant.status, row.status);
+    assert.equal(variant.reason, row.reason);
+    if (variant.exposure === 'remote') {
+      assert.equal(row.status, 'supported');
+      assert.equal(row.edge, 'cloudflare');
+      assert.equal(row.verb, 'status');
+      assert.equal(variant.inputSchema, 'declared');
+    }
+    if (row.status === 'no') assert.equal(variant.exposure, 'local');
+  }
+  assert.equal(doc.commands.find(c => c.id === 'auth').exposure, 'local');
+  const invalid = spawnSync(process.execPath, [join(pkg, 'bin/command-metadata.mjs'), '--unknown'], {
+    cwd: scratch, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000,
+  });
+  assert.ifError(invalid.error);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, '');
+});

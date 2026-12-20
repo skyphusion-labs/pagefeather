@@ -250,7 +250,11 @@ Each step is one PR and leaves main releasable.
 ## 6a. The CLI as an engine (#3203)
 
 An application that drives the CLI as a library of operations (a hosting panel, a CI job) gets the same grammar plus a
-machine contract, shipped with #3157:
+machine contract, shipped with #3157. The independent packed audit is in
+`tests/package/packed-machine-test.mjs`. Its checks use a disposable home and working directory, closed stdin, and a
+network-denying Node preload. The audit exercises the installed archive. It uses an injected offline command for
+the partial outcome, so that case establishes shell behavior, not a live provider result. The run-directory test
+checks the project record convention described below. The eight contract points are
 
 - `--json` prints ONE object on stdout, `{schema:1, ok, code, command, site, result, error:{kind,message}}`; all human
   text goes to stderr. `result.output` holds the printed lines; a single JSON object line a command printed (a status or
