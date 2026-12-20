@@ -675,7 +675,8 @@ rc, r, _, _ = drive([
           account="P", env_files=[cred_prod]),
     rcase("n3-pre", ["edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--preflight"],
           account="P", env_files=[cred_prod]),
-    rcase("n3-help", ["edge", "teardown", "--help"], account="P", env_files=[cred_prod])], accounts=PS)
+    rcase("n3-help", ["edge", "teardown", "--help"], account="P", env_files=[cred_prod])], accounts=PS,
+    header={"cr_zone": {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-n3")}})
 ok("a dry run, --preflight and --help run on prod", all(r[i]["status"] == "pass" for i in ("n3-dry", "n3-pre", "n3-help")))
 reset_log()
 rc, r, _, _ = drive([wcase("n3-ok", ["edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com",
@@ -1443,6 +1444,59 @@ for why, bn in (("a bad name", {"ls1220-bn": "ls1220-bn"}), ("a bad site", {"ggc
                 ("two sites on one name", {"ls1220-bn": "pf-edge-aaaaaaaaaaaaaaaa", "ls1220-bm": "pf-edge-aaaaaaaaaaaaaaaa"}),
                 ("a list", ["pf-edge-aaaaaaaaaaaaaaaa"])):
     ok("bunny_names with %s refuses the file" % why, refused_file([bc("bnh", B_ADD, "ls1220-bn")], "bunny_names", header={"bunny_names": bn}))
+
+print("--zone-name only where 0.7.1 takes it (#3587)")
+CZ3 = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-3587")}
+ZN = ["--zone-name", "example.com"]
+reset_log()
+rc, r, _, _ = drive([
+    rcase("z-pre-s", ["preflight", "wfp", "setup"] + ZN, account="P", env_files=[cred_prod]),
+    rcase("z-pre-t", ["preflight", "wfp", "teardown"] + ZN, account="P", env_files=[cred_prod]),
+    rcase("z-dry", ["edge", "teardown", "--edge", "cloudflare-wfp"] + ZN, account="P", env_files=[cred_prod]),
+    rcase("z-edge-pre", ["edge", "setup", "--edge", "cloudflare-wfp"] + ZN + ["--preflight"], account="P", env_files=[cred_prod])],
+    accounts=PS, header={"cr_zone": CZ3})
+ok("--zone-name on the three WfP reads runs on prod when it equals cr_zone.zone", all(r[k]["status"] == "pass" for k in (
+    "z-pre-s", "z-pre-t", "z-dry", "z-edge-pre")))
+reset_log()
+rc, r, _, _ = drive([rcase("z-np", ["preflight", "wfp", "setup", "--zone-name", "any.example.net"], env_files=[cred])])
+ok("--zone-name on a non-prod account is not pinned", r["z-np"]["status"] == "pass")
+for why, av in (("another zone", ["preflight", "wfp", "setup", "--zone-name", "other.example.net"]),
+                ("a variable", ["preflight", "wfp", "setup", "--zone-name", "${Z}"]),
+                ("a suffix of the zone", ["preflight", "wfp", "setup", "--zone-name", "x.example.com"]),
+                ("an edge teardown dry run", ["edge", "teardown", "--edge", "cloudflare-wfp", "--zone-name", "other.example.net"])):
+    ok("--zone-name on prod with %s is refused" % why, refused_file([rcase("z-bad", av, account="P", env_files=[cred_prod])],
+                                                                    "cr_zone.zone", accounts=PS, header={"cr_zone": CZ3}))
+ok("--zone-name on prod with no cr_zone is refused", refused_file(
+    [rcase("z-nocz", ["preflight", "wfp", "setup"] + ZN, account="P", env_files=[cred_prod])], "cr_zone.zone", accounts=PS))
+for why, av in (("site status", ["site", "status", "ls1220-z", "--edge", "cloudflare-wfp"] + ZN),
+                ("site list", ["site", "list"] + ZN),
+                ("preflight with no wfp", ["preflight"] + ZN),
+                ("preflight wfp site", ["preflight", "wfp", "site"] + ZN),
+                ("edge setup on azion", ["edge", "setup", "--edge", "azion", "--state", DD + "ls1220-z"] + ZN),
+                ("db create", ["db", "create", "planetscale", "--name", "ls1220-z"] + ZN)):
+    ok("--zone-name on %s is refused" % why, refused_file([rcase("z-site", av, env_files=[cred])], "--zone-name"))
+
+print("account-free edges refuse Cloudflare words (#3599)")
+ok("site hostname on bunny with no account is refused", refused_file([bc(
+    "cf-h", ["site", "hostname", "ls1220-bn", "add", "--edge", "bunny", "--state", BDIR, "--domain", "x.example.com", "--mode", "managed"], "ls1220-bn")], "hostname"))
+ok("site hostname on bunny with an account is refused too", refused_file([bc(
+    "cf-h2", ["site", "hostname", "ls1220-bn", "add", "--edge", "bunny", "--state", BDIR], "ls1220-bn", account="A", env_files=[cred])], "hostname"))
+for f, v in (("--hyperdrive", "h"), ("--cust-zone", "z"), ("--placement", "smart"), ("--dcv-delegation", None), ("--domain", "x.example.com"),
+             ("--mode", "managed"), ("--zone-name", "example.com")):
+    for av0 in (["site", "add", "ls1220-bn", "--edge", "bunny", "--db", "sqlite", "--state", BDIR] + BKEY,
+                ["wasmer", "add", DD + "ls1220-wa", "--owner", "own", "--name", "ls1220-wa", "--admin-email", "a@example.invalid", "--managed-mysql"],
+                ["fastedge", "add", DD + "ls1220-fe"]):
+        ok("%s on %s %s with no account is refused" % (f, av0[0], av0[1]), refused_file([bc(
+            "cf-f", av0 + [f] + ([v] if v else []), "ls1220-bn" if av0[0] == "site" else ("ls1220-wa" if av0[0] == "wasmer" else "ls1220-fe"),
+            env_files=[BE] if av0[0] == "site" else [])], "--zone-name" if f == "--zone-name" else "Cloudflare-only"))
+for nm in ("CF_API_TOKEN", "cloudflare_api_token", "Cf_Account", "CLOUDFLARE_API_KEY", "cloudflareToken"):
+    ok("an env_files name %s on an account-free case is refused before the child" % nm, refused_row(
+        [bc("cf-n", B_ADD, "ls1220-bn", env_files=[BE, {"path": qtok, "env_name": nm}])], "cf-n") and "bunny" not in stub_calls())
+    ok("%s is stripped from an account-free child view" % nm, cm.Run.child_view(cm.classify(B_ADD), {nm: "x", "K": "z"}) == {"K": "z"})
+ok("an env_pass name cf_token on an account-free case is refused at the file", refused_file([bc(
+    "cf-p", B_ADD, "ls1220-bn", env_pass=["STUB_LOG", "cf_token"])], "Cloudflare variable"))
+ok("a name that only contains cf (CFG_X) is not a Cloudflare name", not cm.is_cf_name("CFG_X") and not cm.is_cf_name("MY_CF_TOKEN")
+   and cm.is_cf_name("CF_X") and cm.is_cf_name("cloudflare"))
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"
