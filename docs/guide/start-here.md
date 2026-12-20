@@ -105,7 +105,7 @@ We use two names on this page:
 | cached | 1 | 34 | 68 | 1010 | 0 | 0 | 0 |
 | cached | 100 | 613 | 1806 | 3308 | 0 | 0 | 0 |
 | uncached | 1 | 485 | 779 | 104 | 0 | 0 | 0 |
-| uncached | 100 | 32218 | 33246 | 279 | 0 | 0 | 0 |
+| uncached | 100 | 3221 | 33246 | 279 | 0 | 0 | 0 |
 
 The p50 and p95 cover answered requests (any HTTP status). A request with no HTTP answer (a timeout or a broken connection) has no latency and counts only under Timeouts.
 
