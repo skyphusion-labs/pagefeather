@@ -34,7 +34,7 @@ export const cloudflare = defineEdge({
   parseFailure: async (verb, args, io) => {
     const standalone = await import('./standalone.mjs');
     try { standalone.parseArgs([verb, ...args].filter((a) => a !== undefined)); } catch (error) {
-      if (error instanceof standalone.Refusal) { io.err(error.message); return standalone.EXIT_REFUSED; }
+      if (error instanceof standalone.Refusal) { io.err(standalone.refusalLine(error.message)); return standalone.EXIT_REFUSED; }
       throw error;
     }
     return undefined;

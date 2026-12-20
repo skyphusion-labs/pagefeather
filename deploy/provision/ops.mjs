@@ -628,7 +628,7 @@ async function isDispatcherNoSite(res) {
   } catch { return false; }
 }
 // A fixed reason per class, never a header or a body.
-const installReason = (status, noSite) => noSite ? 'the site map entry has not reached this edge yet' : status === 401 || status === 403 ? 'the site refused the token' : status === 404 ? 'not found (not the no-site answer)' : status >= 500 ? 'server error' : status ? 'unexpected answer' : 'no answer';
+const installReason = (status, noSite) => noSite ? 'the site map entry has not reached this edge yet' : status === 401 || status === 403 ? 'the site refused the token' : status === 404 ? 'the site is not ready yet (normal while a new site starts)' : status >= 500 ? 'server error' : status ? 'unexpected answer' : 'no answer';
 
 // One install header. Empty, too long, or a control character is omitted. The
 // worker then uses the site name, or the hostname. Never a product name.

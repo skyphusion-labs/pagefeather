@@ -44,9 +44,9 @@ const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')
   + '               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.\n'
   + '  external     your own MySQL, reached through Hyperdrive\n'
   + '  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)\n'
-  + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)\n'
+  + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)\n'
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
-  + 'vultr is not available through the package: it needs a clone of the repository (deploy/onboard).';
+  + 'vultr is not available through the package: it needs a clone of the repository.';
 
 // The note goes to stderr, through the same scrub as every other line (the io.err the dispatcher passes). stdout is unchanged.
 export const aliasNote = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in ${REMOVE_IN}`;

@@ -463,5 +463,32 @@ mutant("site add help forgets the 2 minute wait (pagefeather#3305)", "help-test.
 mutant("site remove help forgets that there is no undo (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "Choose what happens to its data. There is no undo.", "Choose what happens to its data."]]);
 mutant("site status help does not say it is read-only (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "['Read-only. Say whether", "['Say whether"]]);
 mutant("site add help lists a flag the parser does not have (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "['--retry-file <path>',", "['--retry-flie <path>',"]]);
+// pagefeather#3306: what a newcomer reads (tests/package/messages-test.mjs).
+const MS_T = 'messages-test.mjs';
+const CFM = 'deploy/provision/cf.mjs';
+const OPS = 'deploy/provision/ops.mjs';
+const PC = 'deploy/provision/preflight-command.mjs';
+const CE = 'deploy/provision/cloudflare-edges.mjs';
+const SETUP = 'deploy/provision/setup.mjs';
+const CLI = 'deploy/provision/cli.mjs';
+mutant('a missing token no longer says what to do (pagefeather#3306)', MS_T, [[SF, 'if (!env.CLOUDFLARE_API_TOKEN) refuse(NO_CREDENTIAL);', "if (!env.CLOUDFLARE_API_TOKEN) refuse('a token is needed');"]]);
+mutant('the missing-token text forgets the delete-data permission (pagefeather#3306)', MS_T, [[CFM, 'site remove --delete-data also needs Pages Read', 'site remove --delete-data needs nothing more']]);
+mutant('the missing-token text does not offer auth cloudflare login (pagefeather#3306)', MS_T, [[CFM, "'no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN", "'no Cloudflare credential. Set CLOUDFLARE_API_TOKEN"]]);
+mutant('a refusal has no error: prefix (pagefeather#3306)', MS_T, [[SF, '(/^usage:/.test(m) ? m : `error: ${m}`)', 'm']]);
+mutant('the edge adapter prints a refusal without the error: prefix (pagefeather#3306)', MS_T, [[CE, 'io.err(standalone.refusalLine(error.message))', 'io.err(error.message)']]);
+mutant('--token-file is not marked as the old name (pagefeather#3306)', MS_T, [[SF, "if (a === '--token-file' && (verb === 'add' || verb === 'restore')) o.tokenFileOldName = true;", '']]);
+mutant('--site-token-out is not a field (pagefeather#3306)', MS_T, [[SF, "'--token-file': 'tokenFile', '--site-token-out': 'tokenFile',", "'--token-file': 'tokenFile',"]]);
+mutant('restore does not take --site-token-out (pagefeather#3306)', MS_T, [[SF, "'--token-file', '--site-token-out', '--hyperdrive'", "'--token-file', '--hyperdrive'"]]);
+mutant('an existing token file path is not refused early (pagefeather#3306)', MS_T, [[SF, '&& a.tokenFile) refuseExistingTokenOut(a.tokenFile);', '&& false) refuseExistingTokenOut(a.tokenFile);']]);
+mutant('both token file flags are accepted (pagefeather#3306)', MS_T, [[SF, "o.tokenFileGiven && verb !== 'backup') refuse(", "false && verb !== 'backup') refuse("]]);
+mutant('under site, a message still says worker (pagefeather#3306)', MS_T, [[SC, 'err: (m) => cio.err(asSiteWords(m))', 'err: (m) => cio.err(m)']]);
+mutant('the no-flag note loses its note: prefix (pagefeather#3306)', MS_T, [[RR, "'note: you gave no data flag", "'you gave no data flag"]]);
+mutant('a missing name reads as an invalid name (pagefeather#3306)', MS_T, [[SF, "if (name === undefined || name === '') refuse(", 'if (false) refuse(']]);
+mutant('a long wait prints no progress (pagefeather#3306)', MS_T, [[SF, 'const step = Math.min(left, PROGRESS_MS);', 'const step = left;']]);
+mutant('a 404 install try reads as a failure again (pagefeather#3306)', MS_T, [[OPS, "'the site is not ready yet (normal while a new site starts)'", "'not found (not the no-site answer)'"]]);
+mutant('preflight prints no sentence for a missing credential (pagefeather#3306)', MS_T, [[PC, "{ err(`error: ${NO_CREDENTIAL}`); return finish('missing-credential'); }", "{ return finish('missing-credential'); }"]]);
+mutant('preflight prints no sentence for a malformed credential (pagefeather#3306)', MS_T, [[PC, "{ err(`error: ${BAD_TOKEN_SHAPE}`); return finish('malformed-credential'); }", "{ return finish('malformed-credential'); }"]]);
+mutant('edge setup help carries the run note again (pagefeather#3306)', MS_T, [[SETUP, 'measured upper bounds of the lag: fallback', 'measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback']]);
+mutant('a no-zone refusal points at a repo script again (pagefeather#3306)', MS_T, [[CLI, "'For a site on workers.dev, use --edge cloudflare. Nothing was changed.'", "'See deploy/wfp/site. Nothing was changed.'"]]);
 
 if (!STATIC) done();

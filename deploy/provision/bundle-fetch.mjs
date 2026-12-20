@@ -78,8 +78,8 @@ export async function packageVersion(root = ROOT) {
 export async function loadPin(pinPath = PIN_PATH, version, kind = 'a') {
   const k = kindOf(kind);
   const none = kind === 'wp'
-    ? 'this copy of pagefeather has no pinned b-dosql release bundle (a clone, not a published package). Set BDOSQL_BUNDLE_DIR to a bundle built with deploy/release/build-bundle.sh'
-    : 'this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a deploy/release/build-bundle.sh';
+    ? 'this copy of pagefeather has no pinned b-dosql release bundle (a clone, not a published package). Set BDOSQL_BUNDLE_DIR to a bundle built with build-bundle.sh (from a clone of the repository)'
+    : 'this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a build-bundle.sh (from a clone of the repository)';
   let pin;
   try { pin = JSON.parse(await readFile(pinPath, 'utf8')); } catch { throw refuse(`${none} (bundle-pin.json is missing or not JSON)`); }
   if (!pin || typeof pin !== 'object' || typeof pin.tag !== 'string' || !TAG_RE.test(pin.tag)

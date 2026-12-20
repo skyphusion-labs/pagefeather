@@ -229,7 +229,7 @@ code: 2
 
 --- err
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -238,14 +238,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -254,7 +254,7 @@ env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than 
 code: 0
 --- out
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -263,14 +263,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -281,7 +281,7 @@ env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than 
 code: 0
 --- out
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -290,14 +290,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -310,7 +310,7 @@ code: 2
 
 --- err
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -319,14 +319,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -335,7 +335,7 @@ env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than 
 code: 0
 --- out
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -344,14 +344,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -363,13 +363,13 @@ code: 2
 --- out
 
 --- err
-"" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+error: this command needs a <name>, the name of the site. Nothing was run.
 
 === ["worker","add","--help"]
 code: 0
 --- out
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -378,14 +378,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -397,14 +397,14 @@ code: 2
 --- out
 
 --- err
-"UPPER" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+error: "UPPER" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
 
 === ["worker","add","-bad"]
 code: 2
 --- out
 
 --- err
-"-bad" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+error: "-bad" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
 
 === ["worker","add","my-blog"]
 code: 2
@@ -412,7 +412,7 @@ code: 2
 
 --- err
 note: "pagefeather worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","add","my-blog","--kind","wp"]
 code: 2
@@ -420,18 +420,18 @@ code: 2
 
 --- err
 note: "pagefeather worker add my-blog --kind wp" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","add","--kind=a","my-blog"]
 code: 2
 --- out
 
 --- err
-add --kind a needs one explicit choice for the database. Nothing was run.
+error: add --kind a needs one explicit choice for the database. Nothing was run.
   --hyperdrive <id>   use a Hyperdrive config you already have (from pagefeather onboard external, onboard azure, or by hand)
-  --planetscale       make a PlanetScale database: one Cloudflare bill, but slower (about twice the queries a page; pagefeather#2083)
+  --planetscale       make a PlanetScale database: one Cloudflare bill, but slower (about twice the queries a page)
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -440,14 +440,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -458,25 +458,25 @@ code: 2
 
 --- err
 note: "pagefeather worker add my-blog --unknown-flag" is now "pagefeather site add my-blog --edge cloudflare --unknown-flag"; the old spelling is removed in 0.8.0
-an argument is not understood (an unknown flag, or a second name).
-usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
-       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
+error: an argument is not understood (an unknown flag, or a second name).
+usage: pagefeather site add <name>   (built-in SQLite with a saved site token)
+       pagefeather site add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather site update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather site remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
-       pagefeather worker list
-       pagefeather worker status <name>
+       pagefeather site list
+       pagefeather site status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
-       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
-       pagefeather worker rollback <name> --version <id> --keep-data
+       pagefeather site backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather site restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather site rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -486,9 +486,9 @@ code: 2
 --- out
 
 --- err
---hyperdrive needs a value.
+error: --hyperdrive needs a value.
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
        pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
@@ -497,14 +497,14 @@ usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker status <name>
        pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
        pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]
        pagefeather worker rollback <name> --version <id> --keep-data
 A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.
 To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
 A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
 remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
@@ -514,28 +514,28 @@ code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","doctor"]
 code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","doctor","my-blog"]
 code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","update","my-blog"]
 code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","remove","my-blog"]
 code: 2
@@ -543,8 +543,8 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
-no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+note: you gave no data flag, so the data was kept. Say so with --keep-data, or delete it with --delete-data --confirm <site>. A later release refuses a remove with neither flag.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","remove","my-blog","--delete-data"]
 code: 2
@@ -552,7 +552,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare --delete-data"; the old spelling is removed in 0.8.0
-worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data"]
 code: 2
@@ -560,28 +560,28 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --keep-data" is now "pagefeather site remove my-blog --edge cloudflare --keep-data"; the old spelling is removed in 0.8.0
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","backup","my-blog","--out","out-dir"]
 code: 2
 --- out
 
 --- err
-worker backup requires --out <new directory> and --writes-paused.
+error: worker backup requires --out <new directory> and --writes-paused.
 
 === ["worker","restore","new-blog","--from","out-dir"]
 code: 2
 --- out
 
 --- err
-worker restore requires --from <directory>, --token-file <new file> and --keep-source.
+error: worker restore requires --from <directory>, --site-token-out <new file> and --keep-source.
 
 === ["worker","rollback","my-blog","--version","abc","--keep-data"]
 code: 2
 --- out
 
 --- err
-worker rollback requires --version <version UUID> and --keep-data.
+error: worker rollback requires --version <version UUID> and --keep-data.
 
 === ["worker","--profile"]
 code: 2
@@ -605,7 +605,7 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -615,7 +615,7 @@ code: 0
 usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 --- err
@@ -629,7 +629,7 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -705,7 +705,7 @@ code: 2
 --- out
 
 --- err
-error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site add: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","add","--kind","a","my-blog"]
 code: 2
@@ -719,7 +719,7 @@ code: 2
 --- out
 
 --- err
-error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site add: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","add","--kind","zz","my-blog"]
 code: 2
@@ -734,7 +734,7 @@ code: 2
 
 --- err
 note: "pagefeather wfp site list" is now "pagefeather site list --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
-error: site list: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site list (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site list: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","remove"]
 code: 2
@@ -749,7 +749,7 @@ code: 2
 
 --- err
 note: "pagefeather wfp site remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.8.0
-error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site remove: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--keep-database"]
 code: 2
@@ -771,7 +771,7 @@ code: 2
 
 --- err
 note: "pagefeather wfp site update my-blog" is now "pagefeather site update my-blog --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
-error: site update: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site update my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site update: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","hostname"]
 code: 2
@@ -802,12 +802,12 @@ code: 2
 
 --- err
 note: "pagefeather wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 Nothing was changed.
 
 === ["wfp","setup","--help"]
@@ -817,7 +817,7 @@ usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS z
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 --- err
 
 
@@ -827,12 +827,12 @@ code: 2
 
 --- err
 note: "pagefeather wfp setup --zone-name" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name"; the old spelling is removed in 0.8.0
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 Nothing was changed.
 
 === ["wfp","setup","--bogus"]
@@ -841,12 +841,12 @@ code: 2
 
 --- err
 note: "pagefeather wfp setup --bogus" is now "pagefeather edge setup --edge cloudflare-wfp --bogus"; the old spelling is removed in 0.8.0
-REFUSED: an argument is not understood (positional values and unknown flags are refused).
+error: an argument is not understood (positional values and unknown flags are refused).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 Nothing was changed.
 
 === ["wfp","teardown"]
@@ -855,12 +855,12 @@ code: 2
 
 --- err
 note: "pagefeather wfp teardown" is now "pagefeather edge teardown --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 Nothing was changed.
 
 === ["wfp","teardown","--help"]
@@ -870,7 +870,7 @@ usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS z
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 --- err
 
 
@@ -880,12 +880,12 @@ code: 2
 
 --- err
 note: "pagefeather wfp teardown --yes" is now "pagefeather edge teardown --edge cloudflare-wfp --yes"; the old spelling is removed in 0.8.0
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 Nothing was changed.
 
 === ["site"]
@@ -962,9 +962,9 @@ The provider is required. There is no default.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
   gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+vultr is not available through the package: it needs a clone of the repository.
 
 === ["onboard","--help"]
 code: 0
@@ -976,9 +976,9 @@ The provider is required. There is no default.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
   gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+vultr is not available through the package: it needs a clone of the repository.
 --- err
 
 
@@ -994,9 +994,9 @@ The provider is required. There is no default.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
   gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+vultr is not available through the package: it needs a clone of the repository.
 
 === ["onboard","vultr"]
 code: 2
@@ -1010,9 +1010,9 @@ The provider is required. There is no default.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
   gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+vultr is not available through the package: it needs a clone of the repository.
 
 === ["onboard","aws"]
 code: 1
@@ -1064,9 +1064,9 @@ The provider is required. There is no default.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
   gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+vultr is not available through the package: it needs a clone of the repository.
 --- err
 
 
@@ -2071,7 +2071,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm other"; the old spelling is removed in 0.8.0
-worker remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
+error: site remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
 code: 2
@@ -2079,7 +2079,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
-worker remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+error: site remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
 
 === ["worker","remove","my-blog","--confirm","my-blog"]
 code: 2
@@ -2087,7 +2087,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --confirm my-blog"; the old spelling is removed in 0.8.0
-worker remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data","--confirm","my-blog"]
 code: 2
@@ -2095,14 +2095,14 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --keep-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
-worker remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["worker","preview","remove","my-blog","--delete-data"]
 code: 2
 --- out
 
 --- err
-worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+error: worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data"]
 code: 2
@@ -2212,7 +2212,7 @@ code: 2
 --- out
 
 --- err
-no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
+note: you gave no data flag, so the data was kept. Say so with --keep-data, or delete it with --delete-data --confirm <site>. A later release refuses a remove with neither flag.
 error: FastEdge remove: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--delete-data"]
@@ -2266,7 +2266,7 @@ code: 2
 --- out
 
 --- err
-no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
+note: you gave no data flag, so the data was kept. Say so with --keep-data, or delete it with --delete-data --confirm <site>. A later release refuses a remove with neither flag.
 error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
          --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
@@ -2358,6 +2358,7 @@ code: 2
 }
 --- err
 note: "pagefeather preflight worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare --preflight"; the old spelling is removed in 0.8.0
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 preflight worker add: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","worker","list"]
@@ -2376,6 +2377,7 @@ code: 2
   "writes": "none"
 }
 --- err
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 preflight worker list: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","wfp","site","list"]
@@ -2395,6 +2397,7 @@ code: 2
 }
 --- err
 note: "pagefeather preflight wfp site list" is now "pagefeather site list --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 preflight wfp site list: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","wfp","setup"]
@@ -2408,7 +2411,7 @@ usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS z
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 
 === ["site","bogus"]
 code: 2
@@ -2457,21 +2460,21 @@ code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["site","add","my-blog","--json"]
 code: 2
 --- out
-{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/."}}
+{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run."}}
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["site","add","my-blog","--edge","cloudflare-wfp"]
 code: 2
 --- out
 
 --- err
-error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site add: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["site","add","my-blog","--edge","bunny","--preflight"]
 code: 2
@@ -2499,7 +2502,7 @@ code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["site","list","--edge","bunny"]
 code: 0
@@ -2520,7 +2523,7 @@ code: 2
 --- out
 
 --- err
-worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["site","add","--help"]
 code: 0
@@ -2748,12 +2751,12 @@ code: 2
 --- out
 
 --- err
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
 Nothing was changed.
 
 === ["auth","cloudflare"]
@@ -2764,7 +2767,7 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -2776,7 +2779,7 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -2785,7 +2788,7 @@ code: 2
 --- out
 
 --- err
-error: pagefeather auth azure is not available yet (pagefeather#3202). Today azure reads its credential from the Azure CLI session or the environment. Nothing was run.
+error: pagefeather auth azure is not available yet. Today azure reads its credential from the Azure CLI session or the environment. Nothing was run.
 
 === ["auth","cloudflare","status","--profile","bad name"]
 code: 2
@@ -2814,7 +2817,7 @@ code: 2
 
 --- err
 note: "pagefeather worker add my-blog --kind a --hyperdrive hd --placement aws:us-east-1" is now "pagefeather site add my-blog --edge cloudflare --db mysql --attach hd --placement aws:us-east-1"; the old spelling is removed in 0.8.0
-add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.
+error: add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.
 
 === ["worker","add","my-blog","--kind","a","--planetscale"]
 code: 2
@@ -2822,7 +2825,7 @@ code: 2
 
 --- err
 note: "pagefeather worker add my-blog --kind a --planetscale" is now "pagefeather site add my-blog --edge cloudflare --db mysql --create planetscale"; the old spelling is removed in 0.8.0
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","remove","my-blog","--delete-data","--confirm","my-blog"]
 code: 2
@@ -2830,7 +2833,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["wfp","site","add","my-blog","--kind","a","--hyperdrive","hd"]
 code: 1
@@ -2838,7 +2841,7 @@ code: 1
 
 --- err
 note: "pagefeather wfp site add my-blog --kind a --hyperdrive hd" is now "pagefeather site add my-blog --edge cloudflare-wfp --db mysql --attach hd"; the old spelling is removed in 0.8.0
-error: bundle: this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a deploy/release/build-bundle.sh (bundle-pin.json is a placeholder or malformed)
+error: bundle: this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a build-bundle.sh (from a clone of the repository) (bundle-pin.json is a placeholder or malformed)
 
 === ["wfp","site","remove","my-blog","--keep-database"]
 code: 2
@@ -2846,7 +2849,7 @@ code: 2
 
 --- err
 note: "pagefeather wfp site remove my-blog --keep-database" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.8.0
-error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site remove: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","setup","--zone-name","z"]
 code: 2
@@ -2854,7 +2857,7 @@ code: 2
 
 --- err
 note: "pagefeather wfp setup --zone-name z" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name z"; the old spelling is removed in 0.8.0
-REFUSED: --zone-name is not a lower-case DNS name
+error: --zone-name is not a lower-case DNS name
 Nothing was changed.
 
 === ["onboard","external","--name","n"]

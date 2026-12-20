@@ -110,7 +110,7 @@ export async function packProblems(env) {
   const modulesDir = env.A_BUNDLE_DIR;
   let packs;
   try { packs = await loadLocalPacks(env); }
-  catch (e) { return [`the remote packs in ${dir} cannot be used: ${e.message}. Rebuild the bundle (BUNDLE_ENGINE=a deploy/release/build-bundle.sh) and point A_PACKS_DIR at its release folder`]; }
+  catch (e) { return [`the remote packs in ${dir} cannot be used: ${e.message}. Rebuild the bundle (BUNDLE_ENGINE=a, with build-bundle.sh from a clone of the repository) and point A_PACKS_DIR at its release folder`]; }
   if (packs) return [];
   const empty = await emptyZipModules(modulesDir);
   if (empty.length) {

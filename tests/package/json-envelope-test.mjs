@@ -61,7 +61,7 @@ for (const [n, argv] of cases.entries()) {
   ok('3304 1: a thrown error with no exit code is ok:false, code 1, exit 1, not ok:true with an error', j.ok === false && j.code === 1 && noCode.status === 1 && j.error.message.includes('CLOUDFLARE_API_TOKEN'), noCode.stdout);
   const add = await run(['site', 'add', 'x', '--json']);
   const a = JSON.parse(add.stdout);
-  ok('3304 2: site add with no token puts the reason in error.message (scrubbed)', a.code === 2 && /Create a Cloudflare API token/.test(a.error.message), add.stdout);
+  ok('3304 2: site add with no token puts the reason in error.message (scrubbed)', a.code === 2 && /no Cloudflare credential/.test(a.error.message), add.stdout);
   for (const argv of [['worker', 'list'], ['worker', 'status', 'x']]) {
     const w = await run([...argv, '--json']);
     const p = JSON.parse(w.stdout);

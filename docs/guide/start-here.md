@@ -71,7 +71,7 @@ and exits 3. The 0.6.0 message does not name the missing permission
 
 <!-- not-released:begin -->
 **From 0.7.0 (not released yet)** the same commands are
-`npx --yes pagefeather@0.7.0 site add my-blog --token-file ./my-blog.token` and
+`npx --yes pagefeather@0.7.0 site add my-blog --site-token-out ./my-blog.token` (`--token-file` is the old name of `--site-token-out`; it still works, with a note) and
 `npx --yes pagefeather@0.7.0 site remove my-blog --delete-data --confirm my-blog`.
 `worker` is then the old spelling. It works with a note and is removed in
 0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.

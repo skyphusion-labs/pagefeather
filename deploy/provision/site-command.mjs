@@ -26,6 +26,10 @@ const reasonOf = (errLines, code) => {
   return text ? text.slice(-2000) : `the command ended with exit code ${code} and wrote no reason`;
 };
 
+// pagefeather#3306: a message names the command the user typed. The Cloudflare edge runs the old `worker` code, so its messages say
+// `worker remove`; under `site` they are said as `site remove`. Only the verbs that exist under both spellings are mapped.
+const asSiteWords = (m) => String(m).replace(/\b(pagefeather )?worker (add|remove|update|status|list|backup|restore|rollback)(?![\w-])/g, (_, p = '', v) => `${p}site ${v}`);
+
 // Run `body(io, ctx)` and print the envelope when --json is set. Without --json an error is rethrown to the shell's one catch.
 export async function machine(command, argv, env, io, body) {
   const json = argv.includes('--json');
@@ -51,7 +55,7 @@ export async function machine(command, argv, env, io, body) {
     }
     code = exitOf(e?.exitCode) || 1; // an error with no code is a failure, never a success (pagefeather#3304)
     const message = scrubError(e, eff());
-    error = { kind: e instanceof SiteError ? e.kind : /Create a Cloudflare API token|No usable Cloudflare browser session/.test(message) ? 'auth' : kindOfExit(code), message };
+    error = { kind: e instanceof SiteError ? e.kind : /no Cloudflare credential|No usable Cloudflare browser session/.test(message) ? 'auth' : kindOfExit(code), message };
     io.err(`error: ${error.message}`);
   }
   if (json) {
@@ -189,7 +193,8 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       } else {
         const runner = await load(command);
         const lines = [];
-        const rio = verb === 'list' && edge === 'cloudflare' ? { ...cio, out: (m) => { lines.push(String(m)); cio.out(m); } } : cio;
+        const sio = edge === 'cloudflare' ? { ...cio, err: (m) => cio.err(asSiteWords(m)) } : cio;
+        const rio = verb === 'list' && edge === 'cloudflare' ? { ...sio, out: (m) => { lines.push(String(m)); cio.out(m); } } : sio;
         code = exitOf(await runner(shell.profile !== undefined ? ['--profile', shell.profile, ...legacy] : legacy, cenv, rio));
         if (code === 0 && verb === 'list' && edge === 'cloudflare') await rebuild(dir, lines);
       }

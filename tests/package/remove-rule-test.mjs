@@ -185,7 +185,7 @@ ok('wasmer old --discard-database with --confirm becomes --discard-database for 
 // the inline --confirm=<name> and the no-flag note: past the rule means a request was reached (the stub refuses it), never a rule message
 const fetched = [];
 globalThis.fetch = async (u) => { fetched.push(String(u)); throw new Error('stop at the first request'); };
-const NOTE = 'no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.';
+const NOTE = (await imp('deploy/provision/remove-rule.mjs')).NO_FLAG_NOTE; // the wording is asserted in messages-test.mjs; here only that it prints once
 const cfEnv = { HOME: tmp, PATH: join(tmp, 'empty-path'), CLOUDFLARE_API_TOKEN: 'stand-in', CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_NAMESPACE: 'NS', WFP_SAAS_ZONE_ID: '0123456789abcdef0123456789abcdef', WP_HOSTNAME: 'blog.skyphusionwp.dev' };
 const runCf = async (argv) => { const o = [], e = []; fetched.length = 0; let code; const realErr = console.error; console.error = () => {}; try { code = await shell.run(argv, cfEnv, { out: (m) => o.push(m), err: (m) => e.push(m) }); } catch (x) { code = `threw: ${x.message}`; } finally { console.error = realErr; } return { code, text: o.join('\n') + '\n' + e.join('\n'), fetched: fetched.length }; };
 const ruleMsg = /--delete-data also needs|names "|opposites|goes only with|is given once/;

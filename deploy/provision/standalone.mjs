@@ -36,7 +36,7 @@
 import { randomBytes } from 'node:crypto';
 import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, constants as fsConstants } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { cfFetch, opError, safeErrCode } from './cf.mjs';
+import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
 import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, buildScriptForm } from './ops.mjs';
@@ -76,9 +76,11 @@ export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
 
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
+// One error style: a refusal reads `error: <reason>`; the usage text is not an error line and stays as it is.
+export const refusalLine = (m) => (/^usage:/.test(m) ? m : `error: ${m}`);
 
 export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)\n'
-  + '       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
+  + '       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--site-token-out <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
   + '       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]\n'
   + '       pagefeather worker remove-status <name> --report <file>\n'
@@ -87,14 +89,14 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '       pagefeather worker status <name>\n'
   + '       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]\n'
   + '       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]\n'
-  + '       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]\n'
+  + '       pagefeather worker restore <new name> --from <directory> --keep-source --site-token-out <new file> [--hyperdrive <id> --placement <region|none>]\n'
   + '       pagefeather worker rollback <name> --version <id> --keep-data\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
-  + 'add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.\n'
+  + 'add saves the site token to ./<name>.token (mode 600), or to the new file --site-token-out names (the old name --token-file still works). Keep it: it is the only copy.\n'
   + 'To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.\n'
   + 'A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:\n'
   + '  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)\n'
-  + '  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).\n'
+  + '  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries).\n'
   + '  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.\n'
   + 'remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).\n'
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.';
@@ -105,6 +107,7 @@ export const FREE_TEXT = 'this account is on Workers Free. Approach A (MySQL thr
 
 // The name goes into API paths: the one rule (shared.mjs) before the first request (ernst R6). Reserved names are refused too.
 export function checkName(name) {
+  if (name === undefined || name === '') refuse('this command needs a <name>, the name of the site. Nothing was run.');
   if (typeof name !== 'string' || !SITE_NAME_RE.test(name)) refuse(`${JSON.stringify(String(name).slice(0, 40))} is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.`);
   if (isReservedName(name) || isCallerReservedName(name)) refuse(`<name> ${name} is reserved (an infrastructure, service or demo label). Pick another. Nothing was run.`);
   return name;
@@ -119,10 +122,10 @@ export function parseArgs(argv) {
   if (!verbs.includes(verb)) refuse(USAGE);
   const o = { verb, preview, json: false, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
   const switches = { backup: ['--writes-paused'], restore: ['--keep-source'], rollback: ['--keep-data'], doctor: ['--backup'] }[verb] || [];
-  const fields = { '--token-file': 'tokenFile', '--out': 'backupOut', '--from': 'backupFrom', '--version': 'version',
+  const fields = { '--token-file': 'tokenFile', '--site-token-out': 'tokenFile', '--out': 'backupOut', '--from': 'backupFrom', '--version': 'version',
     '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report', '--confirm': 'confirm' };
-  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report', '--confirm'], 'remove-status': ['--report'], list: [], status: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
-    restore: ['--from', '--token-file', '--hyperdrive', '--placement'], rollback: ['--version'] }[verb];
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--site-token-out', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report', '--confirm'], 'remove-status': ['--report'], list: [], status: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
+    restore: ['--from', '--token-file', '--site-token-out', '--hyperdrive', '--placement'], rollback: ['--version'] }[verb];
   let confirmSeen = false;
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
@@ -138,6 +141,9 @@ export function parseArgs(argv) {
     else if (takes.includes(a)) {
       if (a === '--confirm' && confirmSeen) refuse('--confirm is given once. Nothing was run.');
       if (a === '--confirm') confirmSeen = true;
+      if (a === '--token-file' && (verb === 'add' || verb === 'restore')) o.tokenFileOldName = true;
+      if ((a === '--token-file' || a === '--site-token-out') && o.tokenFileGiven && verb !== 'backup') refuse('give the new site token file once: --site-token-out <new file> (--token-file is its old name). Nothing was run.');
+      if (a === '--token-file' || a === '--site-token-out') o.tokenFileGiven = true;
       if (val === undefined) val = rest[++i];
       if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
       o[fields[a]] = String(val);
@@ -170,7 +176,7 @@ export function parseArgs(argv) {
       // #2301: PlanetScale is not the default. Approach A needs ONE explicit choice, made before any request:
       // --hyperdrive <id> (your own config, placement required) or --planetscale (add makes the database, then takes the placement from it).
       if (o.hyperdrive && o.planetscale) refuse(`add --kind a: --hyperdrive and --planetscale are two different choices. Give one. Nothing was run.\n${USAGE}`);
-      if (!o.hyperdrive && !o.planetscale) refuse(`add --kind a needs one explicit choice for the database. Nothing was run.\n  --hyperdrive <id>   use a Hyperdrive config you already have (from pagefeather onboard external, onboard azure, or by hand)\n  --planetscale       make a PlanetScale database: one Cloudflare bill, but slower (about twice the queries a page; pagefeather#2083)\n${USAGE}`);
+      if (!o.hyperdrive && !o.planetscale) refuse(`add --kind a needs one explicit choice for the database. Nothing was run.\n  --hyperdrive <id>   use a Hyperdrive config you already have (from pagefeather onboard external, onboard azure, or by hand)\n  --planetscale       make a PlanetScale database: one Cloudflare bill, but slower (about twice the queries a page)\n${USAGE}`);
       if (o.hyperdrive) {
         if (!HYPERDRIVE_ID_RE.test(o.hyperdrive)) refuse('add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.');
         placementOf(o.placement, 'add --kind a');
@@ -185,7 +191,7 @@ export function parseArgs(argv) {
   }
   if (verb === 'remove-status' && !o.report) refuse('worker remove-status needs the original --report <file>.');
   if (verb === 'backup' && (!o.backupOut || !o['--writes-paused'])) refuse('worker backup requires --out <new directory> and --writes-paused.');
-  if (verb === 'restore' && (!o.backupFrom || !o.tokenFile || !o['--keep-source'])) refuse('worker restore requires --from <directory>, --token-file <new file> and --keep-source.');
+  if (verb === 'restore' && (!o.backupFrom || !o.tokenFile || !o['--keep-source'])) refuse('worker restore requires --from <directory>, --site-token-out <new file> and --keep-source.');
   if (verb === 'rollback' && (!VERSION_ID.test(o.version || '') || !o['--keep-data'])) refuse('worker rollback requires --version <version UUID> and --keep-data.');
   if (preview && o.planetscale) refuse('worker preview add supports SQLite and an existing Hyperdrive config. Use --hyperdrive with an explicit --placement.');
   if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
@@ -243,6 +249,16 @@ async function listInventory(ctx, path, noneWhen = null, onFail = null) {
 }
 
 const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);
+// pagefeather#3306: a long wait says so about every 15 s on stderr, so a newcomer can tell a wait from a hang.
+export const PROGRESS_MS = 15000;
+export async function sleepWithProgress(io, ms, err) {
+  for (let left = ms; left > 0;) {
+    const step = Math.min(left, PROGRESS_MS);
+    await sleepOf(io)(step);
+    left -= step;
+    if (left > 0) err(`worker add: still waiting, ${Math.ceil(left / 1000)} s left.`);
+  }
+}
 const sleepOf = (io) => io.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
 async function poll(io, boundMs, fn) { // true when fn() was true within the bound; fn is read again after each wait
   for (let waited = 0; ; waited += POLL_MS) {
@@ -257,9 +273,7 @@ async function inputs(a, env, io) {
   if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {
     refuse('CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID are both set and differ. A run acts on ONE account: unset one of them. Nothing was run.');
   }
-  if (!env.CLOUDFLARE_API_TOKEN) {
-    refuse('Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.');
-  }
+  if (!env.CLOUDFLARE_API_TOKEN) refuse(NO_CREDENTIAL);
   const acct = await resolveAccount(env, { fetchImpl: io.fetchImpl });
   if (acct.stop) refuse(acct.stop);
   if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse('ACCOUNT_ID differs from the account this run resolved. A run acts on ONE account: unset one of them. Nothing was run.');
@@ -302,7 +316,7 @@ function requireOurs(own, verb, name) {
 function resumeCommand(a) {
   const quote = (path) => "'" + String(path).replaceAll("'", "'\\''") + "'";
   const database = a.kind === 'a' ? ` --hyperdrive ${a.hyperdrive} --placement ${a.placement}` : '';
-  return `pagefeather worker add --kind ${a.kind} ${a.name}${database} --retry-file ${quote(a.retryFile)} --token-file ${quote(a.tokenFile)} --admin-file ${quote(a.adminFile)} --resume`;
+  return `pagefeather worker add --kind ${a.kind} ${a.name}${database} --retry-file ${quote(a.retryFile)} --site-token-out ${quote(a.tokenFile)} --admin-file ${quote(a.adminFile)} --resume`;
 }
 
 // R4 keys on the PhpRuntime Durable Object: a Worker that holds one holds its database inside it. A Worker with the class AND a
@@ -768,7 +782,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       await requireEmptyClaim(ctx, a, retry, claimed.id);
     } else {
       const wait = ABSENT_GAP_MS - (nowOf() - firstRead);
-      if (wait > 0) { err(`worker add: waiting ${Math.ceil(wait / 1000)} s so that "no Worker named ${a.name}" is read twice, ${ABSENT_GAP_MS / 1000} s apart (the account answers inconsistently for about 2 minutes after a write).`); await sleepOf(io)(wait); }
+      if (wait > 0) { err(`worker add: waiting ${Math.ceil(wait / 1000)} s so that "no Worker named ${a.name}" is read twice, ${ABSENT_GAP_MS / 1000} s apart (the account answers inconsistently for about 2 minutes after a write).`); await sleepWithProgress(io, wait, err); }
       const again = await ownership(ctx, a.name);
       if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
       err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
@@ -1408,6 +1422,14 @@ async function recoverCmd(ctx, a, env, io) {
 
 // ---------------------------------------------------------------- read-only preview
 
+// --site-token-out names a file that does not exist yet. A path that exists is refused before any request, and the message names
+// the likely mix-up (the Cloudflare token goes in with --cloudflare-token-file). The file is not read: it may hold a secret.
+function refuseExistingTokenOut(path) {
+  let there = true;
+  try { lstatSync(path); } catch (e) { if (e.code === 'ENOENT') there = false; else throw e; }
+  if (there) refuse(`--site-token-out ${path} already exists. It names the NEW file that receives the site token, and an existing file is never written over. Name a new file. To give your Cloudflare token, use --cloudflare-token-file or CLOUDFLARE_API_TOKEN. Nothing was run.`);
+}
+
 function checkNewPath(path, flag) {
   try {
     lstatSync(path);
@@ -1457,7 +1479,7 @@ async function previewAdd(ctx, a, env, io) {
     a.retryFile && `${a.retryFile}.lock`, a.retryFile && `${a.retryFile}.upload`].filter(Boolean);
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
-  checkNewPath(resolve(a.tokenFile), '--token-file');
+  checkNewPath(resolve(a.tokenFile), '--site-token-out');
   // pagefeather#3211: a preview writes nothing, so it cannot run the plan probe. For kind wp the KV namespace (OC_KV, the L2 object cache) exists
   // only on Workers Paid: add reads the plan first. OBJECT_CACHE_L2 in the environment, when set, decides it here as it does for add (a bad value is refused).
   if (a.kind === 'wp') objectCacheDefaults('paid', env);
@@ -1581,6 +1603,8 @@ export async function main(argv, env = process.env, io = {}) {
   try {
     const a = parseArgs(argv);
     if (a.noFlagNote) err(NO_FLAG_NOTE);
+    if (a.tokenFileOldName) err('note: --token-file is now --site-token-out: it names the NEW file that receives the site token. It is not your Cloudflare token (that is --cloudflare-token-file). The old name works for one more minor release.');
+    if ((a.verb === 'add' || a.verb === 'restore') && !a.preview && !a.resume && !a.retryFile && a.tokenFile) refuseExistingTokenOut(a.tokenFile);
     const ctx = await inputs(a, env, full);
     if (a.preview) return await previewCmd(ctx, a, env, { ...full, preview: true });
     if (a.verb === 'add') return await addCmd(ctx, a, env, full);
@@ -1592,7 +1616,7 @@ export async function main(argv, env = process.env, io = {}) {
     if (a.verb === 'doctor') return await doctorCmd(ctx, a, env, full);
     return await listCmd(ctx, full);
   } catch (e) {
-    if (e instanceof Refusal) { err(e.message); return EXIT_REFUSED; }
+    if (e instanceof Refusal) { err(refusalLine(e.message)); return EXIT_REFUSED; }
     throw e;
   }
 }

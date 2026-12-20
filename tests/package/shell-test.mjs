@@ -52,7 +52,7 @@ const go = async (argv, env = {}, subcommands) => {
 {
   const standalone = await go(['worker', 'add', 'my-blog']);
   ok('worker add with no token explains how to obtain and set one', standalone.code === 2 &&
-    standalone.err.includes('Create a Cloudflare API token') && standalone.err.includes('CLOUDFLARE_API_TOKEN'));
+    /error: no Cloudflare credential\./.test(standalone.err) && standalone.err.includes('pagefeather auth cloudflare login') && standalone.err.includes('CLOUDFLARE_API_TOKEN') && standalone.err.includes('Workers Scripts Edit') && standalone.err.includes('Pages Read'));
   const wfp = await go(['wfp', 'site', 'add', '--kind', 'wp', 'my-blog']);
   ok('WfP site add with no zone names the setting without fabricating a hostname', wfp.code === 2 &&
     wfp.err.includes('WFP_SAAS_ZONE_ID') && !wfp.err.includes('undefined.workers.dev'));
@@ -319,7 +319,7 @@ const go = async (argv, env = {}, subcommands) => {
   }
   const errs = []; const realErr = console.error; console.error = (...a) => errs.push(a.join(' '));
   let r; try { r = await go(['wfp', 'setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
-  ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !(r.err + errs.join('\n')).includes(TOKEN) && /REFUSED/.test(r.err), `${r.code} ${r.err}`);
+  ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !(r.err + errs.join('\n')).includes(TOKEN) && /error: /.test(r.err), `${r.code} ${r.err}`);
   const t = await go(['wfp', 'teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
   ok('teardown with no --zone-name is a refusal, exit 2', t.code === 2, `${t.code} ${t.err}`);
   for (const c of ['setup', 'teardown']) {
@@ -353,7 +353,7 @@ const go = async (argv, env = {}, subcommands) => {
   };
   const Z = ['--zone-name', 'saas.example'];
   const a = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/routes$/));
-  ok('a refusal that echoes the token (a list read) exits 2 and the token is in no output', a.code === 2 && !a.all.includes(tok) && /\[hidden\]/.test(a.all) && /REFUSED/.test(a.all), a.code + ' ' + a.all);
+  ok('a refusal that echoes the token (a list read) exits 2 and the token is in no output', a.code === 2 && !a.all.includes(tok) && /\[hidden\]/.test(a.all) && /error: /.test(a.all), a.code + ' ' + a.all);
   const b = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/scripts\/wp-wfp-outbound$/, 'PUT'));
   ok('a write that fails with the token in the message exits 1 and the token is in no output', b.code === 1 && !b.all.includes(tok) && /\[hidden\]/.test(b.all), b.code + ' ' + b.all);
   const c = await via(['setup', ...Z], makeAccount(), (st) => { const f = st.fetchImpl; st.fetchImpl = async (u, i) => (String(u).endsWith('/accounts/' + ACCT) ? reply(200, { success: true, errors: [], result: { id: ACCT, name: 'acct ' + tok } }) : f(u, i)); });

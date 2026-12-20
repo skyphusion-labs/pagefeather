@@ -1077,7 +1077,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ss = makeCf(); const rss = await go([...A1, '--sample-store'], ss);
   ok('--sample-store is refused by name (a maintainer fixture), zero requests', rss.code === 2 && /sample store/.test(rss.err) && /maintainer fixture/.test(rss.err) && ss.calls.length === 0, `${rss.code} ${rss.err}`);
   const help = sa.USAGE;
-  ok('the usage names both choices, and PlanetScale as a supported option with its trade (one Cloudflare bill, slower)', /--hyperdrive <id>/.test(help) && /--planetscale/.test(help) && /one Cloudflare bill, but slower/.test(help) && /pagefeather#2083/.test(help) && !/default/i.test(help.split('\n').filter((l) => /planetscale/i.test(l)).join(' ')), help);
+  ok('the usage names both choices, and PlanetScale as a supported option with its trade (one Cloudflare bill, slower)', /--hyperdrive <id>/.test(help) && /--planetscale/.test(help) && /one Cloudflare bill, but slower/.test(help) && !/#\d{3,}/.test(help) && !/default/i.test(help.split('\n').filter((l) => /planetscale/i.test(l)).join(' ')), help);
 
   // #2301: no provisioner path picks PlanetScale unasked. The mock is the instrument: zero Cloudflare calls and zero onboard calls.
   const none = makeCf(); const obx = onboardStub(none);
@@ -1676,7 +1676,7 @@ for (const [kind, inventory] of [
   const first = await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
   ok('resume fixture reached install and kept the original credential files', first.thrown && existsSync(admin) && existsSync(token));
   ok('the interrupted install names the exact resume command',
-    first.thrown?.message.includes(`--retry-file '${retry}' --token-file '${token}' --admin-file '${admin}' --resume`));
+    first.thrown?.message.includes(`--retry-file '${retry}' --site-token-out '${token}' --admin-file '${admin}' --resume`));
   const before = cf.writes().length;
   const password = JSON.parse(readFileSync(admin, 'utf8')).password;
   const originalId = cf.reservations.get('blog').id;

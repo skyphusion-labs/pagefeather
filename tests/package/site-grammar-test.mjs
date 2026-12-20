@@ -388,7 +388,7 @@ try {
   g = await go(['worker', 'add', 'Bad_Name']);
   ok('an old spelling with no faithful translation prints no note', !/^note:/m.test(g.err));
   g = await go(['auth', 'azure', 'status']);
-  ok('auth azure is refused with the issue and where the credential comes from (no auth --edge)', g.code === 2 && g.err.includes('pagefeather#3202'));
+  ok('auth azure is refused with the issue and where the credential comes from (no auth --edge)', g.code === 2 && g.err.includes('is not available yet'));
   g = await go(['auth', 'cloudflare', 'bogus']);
   ok('auth cloudflare with a bad verb prints the auth usage, exit 2', g.code === 2 && g.err.includes('usage: pagefeather auth cloudflare'));
   g = await go(['auth', 'login']);

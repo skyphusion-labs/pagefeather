@@ -12,7 +12,7 @@ const WORKER_PROFILE_USAGE = 'Browser session: site list --profile <name> | site
 export const AUTH_USAGE = 'usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]\n'
   + 'Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.\n'
   + 'Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.\n'
-  + 'Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.\n'
+  + 'Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.\n'
   + 'auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.\n'
   + WORKER_PROFILE_USAGE;
 // The providers that will get their own `auth <provider>` (pagefeather#3202), and where each takes its credential today.
@@ -138,7 +138,7 @@ export async function authMain(args, env, io) {
   } else if (argv[0] === 'cloudflare') {
     argv = argv.slice(1);
   } else if (Object.hasOwn(OTHER_PROVIDERS, argv[0] ?? '')) {
-    refuse(`pagefeather auth ${argv[0]} is not available yet (pagefeather#3202). Today ${argv[0]} reads its credential from ${OTHER_PROVIDERS[argv[0]]}. Nothing was run.`);
+    refuse(`pagefeather auth ${argv[0]} is not available yet. Today ${argv[0]} reads its credential from ${OTHER_PROVIDERS[argv[0]]}. Nothing was run.`);
   } else refuse(AUTH_USAGE);
   const [verb, flag, label, ...extra] = argv;
   if (!['login', 'status'].includes(verb) || extra.length ||
