@@ -58,6 +58,22 @@ if sql == "SELECT @@GLOBAL.max_connections":
 if sql == "SELECT COALESCE(SUM(max_user_connections), 0) FROM mysql.user WHERE max_user_connections > 0":
     print(int(os.environ.get("FAKE_USED_CONNECTIONS", "0")) + sum(u.get("max", 0) for u in S["users"].values()))
     sys.exit(0)
+m = re.fullmatch(r"SELECT schema_name FROM information_schema\.schemata WHERE schema_name REGEXP '(.+)'", sql)   # pagefeather#3457: the sweep's list; FAKE_LIST_EXTRA adds raw names the server lists whatever the pattern (a stub of a looser server regexp)
+if m:
+    for n in S["dbs"]:
+        if re.search(m.group(1), n):
+            print(n)
+    for n in [x for x in os.environ.get("FAKE_LIST_EXTRA", "").split(",") if x]:
+        print(n)
+    sys.exit(0)
+m = re.fullmatch(r"SELECT User FROM mysql\.user WHERE Host = '%' AND User REGEXP '(.+)'", sql)
+if m:
+    for n in list(S["users"]):
+        if re.search(m.group(1), n):
+            print(n)
+    for n in [x for x in os.environ.get("FAKE_LIST_EXTRA", "").split(",") if x]:
+        print(n)
+    sys.exit(0)
 m = re.fullmatch(r"CREATE DATABASE `([a-z0-9_]+)` CHARACTER SET utf8mb4", sql)
 if m:
     if m.group(1) in S["dbs"]:

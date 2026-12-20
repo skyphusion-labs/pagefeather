@@ -314,10 +314,31 @@ PY
   log "az_derive_${t}_exit:$rc"
   [ $rc = 0 ]
 }
+az_sweep() {  # pagefeather#3457, before the first create: drop, on THIS server, every conformance database and user (exact shape, see site_db.py sweep) of a round tag that is not this box's own; read back gone. A refused drop is a named jobfail. A SITE_TAG that is not a round box (cq + 4 + p|w) sweeps nothing
+  local rc line
+  [[ ${SITE_TAG:-} =~ ^cq[a-z0-9]{4}[pw]$ ]] || return 0
+  az_admin_run sweep --keep-tag "${SITE_TAG:0:6}" > "$O/az-sweep.log" 2>&1; rc=$?
+  line=$(grep -a -m1 -E '^az sweep: dropped [0-9]+ db, [0-9]+ users from other rounds( tags=[a-z0-9,+]+)?$' "$O/az-sweep.log")
+  log "az_sweep_exit:$rc"
+  if [ $rc = 0 ] && [ -n "$line" ]; then log "$line"; return 0; fi
+  jobfail "az sweep: dropping the other rounds databases did not read back gone (exit $rc)"
+  return 1
+}
+az_room() {  # pagefeather#3457, after the sweep and before the creates: the server must have room for one default-cap user per arm tag (SUM(max_user_connections) against @@max_connections); a full server is a named jobfail
+  local n rc line
+  n=$(arm_tags | sort -u | wc -l | tr -d " ")
+  az_admin_run room --creates "$n" > "$O/az-room.log" 2>&1; rc=$?
+  line=$(grep -a -m1 -E '^(site_db: REFUSED: )?az room: [0-9]+/[0-9]+, need [0-9]+' "$O/az-room.log" | sed 's/^site_db: REFUSED: //')
+  [ $rc = 0 ] && return 0
+  case $line in "az room: "[0-9]*) jobfail "$line";; *) jobfail "az room: could not be measured (exit $rc)";; esac
+  return 1
+}
 az_provision() {  # the azure tier: the vendored CA file, then one database and user per arm tag; non-zero = stop (what was made is dropped by finalize)
   local t
   az_box || return 0
   rm -f "$ROOT/az-made.txt"
+  az_sweep || { : > "$ROOT/tier.stop"; return 1; }
+  az_room || { : > "$ROOT/tier.stop"; return 1; }
   for t in $(arm_tags); do az_make_db "$t" || { jobfail "azure database for arm tag $t was not made"; : > "$ROOT/tier.stop"; return 1; }; done
 }
 az_drop_all() {  # finalize: site_db.py drop (DROP USER, DROP DATABASE, read back gone) for every database and user this job made; non-zero = something is LEFT BEHIND (fail closed: the caller says so and exits 21)

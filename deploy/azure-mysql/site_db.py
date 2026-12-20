@@ -11,6 +11,8 @@ login. The admin login is never given to a site, a Worker, a Hyperdrive config o
   site_db.py verify  --database NAME --user NAME          the remove door's proof: 1 schema, 1 user, grants on that schema only
   site_db.py drop    --database NAME --user NAME          verify, DROP USER, DROP DATABASE, read back both gone
   site_db.py plan    --database NAME [--user NAME]        print the SQL of create with the password masked; no connection
+  site_db.py sweep   --keep-tag TAG                       drop every conformance database and user of OTHER rounds (pagefeather#3457)
+  site_db.py room    --creates N                          refuse unless N more default-cap users fit on the server (pagefeather#3457)
   site_db.py cap     --database NAME --user NAME [--max-connections N]
                                                           verify, then set an existing site user's MAX_USER_CONNECTIONS (default 70)
                                                           if the server has room; read back (#2583: raise a site made with 20)
@@ -392,6 +394,56 @@ def verify(run, database, user, admin=""):
         raise Refused("the grants of %s are not those of a per-site user: %s" % (user, "; ".join(bad)))
 
 
+# pagefeather#3457: the conformance names. A box makes <SITE_TAG><a|b|c> databases (SITE_TAG = cq + 4 characters of the round tag + the lane p|w + b + 2 digits) and
+# <db>u<6 hex> users. A round holds the lock alone, so a name of this exact shape whose round tag is not the caller's is a leak of an earlier round. Nothing else is ever touched.
+SWEEP_TAG_RE = re.compile(r"cq[a-z0-9]{4}")
+SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]")
+SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}")
+SWEEP_DB_LIST = "SELECT schema_name FROM information_schema.schemata WHERE schema_name REGEXP '^cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]$'"
+SWEEP_USER_LIST = "SELECT User FROM mysql.user WHERE Host = '%%' AND User REGEXP '^cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}$'" % ()
+
+
+def _names(run, sql, rx, keep_tag):
+    """The listed names that match the exact conformance shape and are not of the kept round. A name the server lists that does not match is ignored, never dropped."""
+    got = []
+    for line in run(sql).splitlines():
+        n = line.strip()
+        if rx.fullmatch(n) and n[:6] != keep_tag:
+            got.append(n)
+    return sorted(set(got))
+
+
+def sweep(run, keep_tag, say=print):
+    """Drop, on this server only, every conformance user and database of a round other than keep_tag; read each back gone.
+    Raises DbError (exit 2) if any is still there. Prints the one line the box streams: counts and tags, never a name."""
+    if not isinstance(keep_tag, str) or not SWEEP_TAG_RE.fullmatch(keep_tag):
+        raise Refused("--keep-tag is not cq + 4 of a-z0-9")
+    users = _names(run, SWEEP_USER_LIST, SWEEP_USER_RE, keep_tag)
+    dbs = _names(run, SWEEP_DB_LIST, SWEEP_DB_RE, keep_tag)
+    for u in users:
+        run("DROP USER %s" % account(u))
+    for d in dbs:
+        run("DROP DATABASE %s" % qi(d))
+    left = sum(1 for u in users if count_user(run, u) != 0) + sum(1 for d in dbs if count_schema(run, d) != 0)
+    if left:
+        raise DbError("az sweep: LEFT BEHIND, %d of %d db and %d users from other rounds read back still there" % (left, len(dbs), len(users)))
+    tags = sorted({n[:6] for n in users + dbs})
+    say("az sweep: dropped %d db, %d users from other rounds%s" % (len(dbs), len(users), (" tags=" + ",".join(tags[:6]) + ("+%d" % (len(tags) - 6) if len(tags) > 6 else "")) if tags else ""))
+    return len(dbs), len(users)
+
+
+def room(run, creates, say=print):
+    """pagefeather#3457: refuse unless `creates` users at the default cap fit with the caps already on the server (the same sum and reserve as server_room)."""
+    if not isinstance(creates, int) or isinstance(creates, bool) or not 1 <= creates <= 10:
+        raise Refused("--creates must be a whole number from 1 to 10")
+    need = creates * default_max_connections()
+    total = scalar(run, "SELECT @@GLOBAL.max_connections")
+    used = scalar(run, "SELECT COALESCE(SUM(max_user_connections), 0) FROM mysql.user WHERE max_user_connections > 0")
+    if used + need + ADMIN_RESERVE > total:
+        raise Refused("az room: %d/%d, need %d" % (used, total, need))
+    say("az room: %d/%d, need %d, fits" % (used, total, need))
+
+
 def drop(run, database, user, admin="", say=print):
     """verify, then DROP USER and DROP DATABASE (never IF EXISTS), then read both back as gone."""
     verify(run, database, user, admin)
@@ -442,6 +494,10 @@ def admin_session():
 def main(argv):
     ap = argparse.ArgumentParser(prog="site_db.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("sweep")
+    sp.add_argument("--keep-tag", required=True)
+    rp = sub.add_parser("room")
+    rp.add_argument("--creates", type=int, required=True)
     for name in ("create", "rotate", "check", "verify", "drop", "plan", "cap"):
         p = sub.add_parser(name)
         if name != "rotate":
@@ -466,6 +522,12 @@ def main(argv):
         if a.cmd in ("check", "verify", "drop", "cap") and not a.user:
             raise Refused("--user is required")
         host, admin, run = admin_session()
+        if a.cmd == "sweep":
+            sweep(run, a.keep_tag)
+            return 0
+        if a.cmd == "room":
+            room(run, a.creates)
+            return 0
         if a.cmd == "create":
             if not a.out:
                 raise Refused("--out FILE is required (the credential goes to a mode 600 file, never to stdout)")

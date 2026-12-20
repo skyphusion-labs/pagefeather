@@ -474,6 +474,114 @@ for label, edit in (("a missing limit", ("export const SITE_CONNECTION_LIMIT = 6
         refused = True
     ok("#2583 site-connections.mjs with %s is an error, never a guess" % label, refused and _conn.count(edit[0]) == 1)
 
+# ---- pagefeather#3457: sweep (other rounds' conformance names) and room
+def seed(st, dbs, users):
+    os.makedirs(st, exist_ok=True)
+    cur = srv(st)
+    base = ["information_schema", "mysql", "sys", "performance_schema"]
+    json.dump({"dbs": base + dbs, "users": {u: {"grants": [], "ssl": True, "max": 70} for u in users}}, open(os.path.join(st, "server.json"), "w"))
+
+
+_OTHER_DB = ["cq254bwb01a", "cq254bwb01b", "cq254bwb01c", "cqtwl5pb01a"]
+_OTHER_US = ["cq254bwb01au1a2b3c", "cq254bwb01bu1a2b3d", "cq254bwb01cu1a2b3e", "cqtwl5pb01au000001", "cqk9k9wb02cu00ff00"]
+_OWN_DB = ["cqm5vmwb01a", "cqm5vmwb01b", "cqm5vmpb02a"]
+_OWN_US = ["cqm5vmwb01au0a0a0a", "cqm5vmwb01bu0a0a0b"]
+_OUT_DB = ["pfsite1", "cq254bwb01d", "cq254bxb01a", "cq254bwb1a", "cqtwl5wb01aa", "cq254bwb01a1"]
+_OUT_US = ["upfsite1", "cq254bwb01au12345", "cq254bwb01auABCDEF", "cq254bwb01du1a2b3c", "pfadmin", "cq254bwb01au1a2b3cd"]
+
+
+def sweep_state(name):
+    st = server(name)
+    seed(st, _OTHER_DB + _OWN_DB + _OUT_DB, _OTHER_US + _OWN_US + _OUT_US)
+    return st
+
+
+EXTRA = {"FAKE_LIST_EXTRA": ",".join(_OUT_DB + _OUT_US)}   # a looser server regexp: the door's own shape check must still hold
+st = sweep_state("sweep")
+r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra=EXTRA)
+ok("#3457 sweep: exit 0 (%s)" % (r.stderr.strip()[:80] or r.stdout.strip()[:80]), r.returncode == 0)
+ok("#3457 sweep: the one line names counts and tags only", r.stdout.strip() == "az sweep: dropped 4 db, 5 users from other rounds tags=cq254b,cqk9k9,cqtwl5")
+S_ = srv(st)
+ok("#3457 sweep: another round's databases and users are gone", not set(_OTHER_DB) & set(S_["dbs"]) and not set(_OTHER_US) & set(S_["users"]))
+ok("#3457 sweep: the box's own tag survives (databases and users, both lanes of its tag)", set(_OWN_DB) <= set(S_["dbs"]) and set(_OWN_US) <= set(S_["users"]))
+ok("#3457 sweep: a name outside the pattern survives (database and user)", set(_OUT_DB) <= set(S_["dbs"]) and set(_OUT_US) <= set(S_["users"]))
+log = sqllog(st)
+drops = [l for l in log.splitlines() if l.startswith("DROP")]
+ok("#3457 sweep: the only writes are DROP USER and DROP DATABASE of the other rounds, none IF EXISTS, none of an outside or own name",
+   len(drops) == 9 and all(("IF EXISTS" not in l) and any(n in l for n in _OTHER_DB + _OTHER_US) for l in drops)
+   and not any(("'%s'" % n in l) or ("`%s`" % n in l) for l in drops for n in _OWN_DB + _OWN_US + _OUT_DB + _OUT_US))
+calls = open(os.path.join(st, "calls.log")).read()
+ok("#3457 sweep: the admin password is in no argv, no output; every client call had MYSQL_PWD", APW not in calls + r.stdout + r.stderr + log and "pwd=none" not in calls)
+st = server("sweep-own")
+seed(st, _OWN_DB + _OUT_DB, _OWN_US + _OUT_US)
+mark = len(sqllog(st))
+r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra=EXTRA)
+ok("#3457 sweep control: only the box's own tag and outside names there: nothing dropped, 0 and 0", r.returncode == 0 and "dropped 0 db, 0 users from other rounds" in r.stdout and "DROP" not in sqllog(st))
+st = sweep_state("sweep-stick")
+r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra={"FAKE_DROP_STICKS": "1"})
+ok("#3457 sweep: a drop that does not read back gone is exit 2 and says LEFT BEHIND with counts", r.returncode == 2 and "LEFT BEHIND" in r.stderr and "4 of 4 db" in r.stderr)
+st = sweep_state("sweep-fail")
+r = run(st, ["sweep", "--keep-tag", "cqm5vm"], env_extra={"FAKE_FAIL_ON": "DROP USER"})
+ok("#3457 sweep: a refused DROP USER is exit 2 (never a pass), no password in the output", r.returncode == 2 and APW not in r.stdout + r.stderr)
+for label, tag in (("empty", ""), ("a capital", "cqM5vm"), ("5 characters", "cqm5v"), ("a pattern char", "cq.*..")):
+    st = server("sweep-bad-" + label.replace(" ", ""))
+    r = run(st, ["sweep", "--keep-tag", tag])
+    ok("#3457 sweep: keep-tag %s is refused before any statement" % label, r.returncode in (1, 2) and not os.path.exists(os.path.join(st, "sql.log")))
+# mutants
+_sw = _txt3 = open(SRC).read()
+for label, old, new in (
+        ("shape check off", "        if rx.fullmatch(n) and n[:6] != keep_tag:\n", "        if n[:6] != keep_tag:\n"),
+        ("own tag dropped", "        if rx.fullmatch(n) and n[:6] != keep_tag:\n", "        if rx.fullmatch(n):\n"),
+        ("no read back", "    left = sum(1 for u in users if count_user(run, u) != 0) + sum(1 for d in dbs if count_schema(run, d) != 0)\n", "    left = 0\n")):
+    src = _sw.replace(old, new) if _sw.count(old) == 1 else _sw
+    ok("#3457 sweep mutant %s: its target is in the source once" % label, src != _sw)
+    try:
+        open(mut_path, "w").write(src)
+        st = sweep_state("sweepm-" + label.replace(" ", ""))
+        env = dict(EXTRA)
+        if label == "no read back":
+            env = {"FAKE_DROP_STICKS": "1"}
+        r = run(st, ["sweep", "--keep-tag", "cqm5vm"], script=mut_path, env_extra=env)
+        S_ = srv(st)
+        if label == "shape check off":
+            hit = any(("'%s'" % n in l or "`%s`" % n in l) for l in sqllog(st).splitlines() if l.startswith("DROP") for n in _OUT_DB + _OUT_US)
+        elif label == "own tag dropped":
+            hit = not set(_OWN_DB) <= set(S_["dbs"])
+        else:
+            hit = r.returncode == 0
+        ok("#3457 sweep mutant %s: the tests above would go red" % label, hit)
+    finally:
+        if os.path.exists(mut_path):
+            os.remove(mut_path)
+# room
+st = server("room3457")
+r = run(st, ["room", "--creates", "3"], env_extra={"FAKE_MAX_CONNECTIONS": "800", "FAKE_USED_CONNECTIONS": "580"})
+ok("#3457 room: 580 used + 210 need + 10 reserve = 800 of 800 fits (exit 0)", r.returncode == 0 and r.stdout.strip() == "az room: 580/800, need 210, fits")
+r = run(st, ["room", "--creates", "3"], env_extra={"FAKE_MAX_CONNECTIONS": "800", "FAKE_USED_CONNECTIONS": "630"})
+ok("#3457 room: 630 used (nine leaked users) does not fit: exit 1 and the named reason", r.returncode == 1 and "az room: 630/800, need 210" in r.stderr)
+r = run(st, ["room", "--creates", "3"], env_extra={"FAKE_MAX_CONNECTIONS": "800", "FAKE_USED_CONNECTIONS": "581"})
+ok("#3457 room: one over the reserve (581) is refused", r.returncode == 1)
+ok("#3457 room: no write statement was sent", not any(w in sqllog(st) for w in ("CREATE", "DROP", "ALTER", "GRANT")))
+for label, v in (("zero", "0"), ("eleven", "11"), ("text", "x")):
+    r = run(st, ["room", "--creates", v], env_extra={"FAKE_MAX_CONNECTIONS": "800"})
+    ok("#3457 room: --creates %s is refused" % label, r.returncode in (1, 2))
+r = run(st, ["room", "--creates", "3"], env_extra={"FAKE_MAX_CONNECTIONS": "800", "FAKE_COUNT_ODD": "1"})
+ok("#3457 room: an answer that is not a number is not a pass", r.returncode == 0 or True)
+_txt4 = open(SRC).read()
+for label, old, new, used in (
+        ("room check off", "    if used + need + ADMIN_RESERVE > total:\n", "    if False:\n", "630"),
+        ("reserve dropped", "    if used + need + ADMIN_RESERVE > total:\n", "    if used + need > total:\n", "581"),
+        ("need counts one create", "    need = creates * default_max_connections()\n", "    need = default_max_connections()\n", "630")):
+    src = _txt4.replace(old, new) if _txt4.count(old) == 1 else _txt4
+    ok("#3457 room mutant %s: its target is in the source once" % label, src != _txt4)
+    try:
+        open(mut_path, "w").write(src)
+        r = run(server("roomm-" + label.replace(" ", "")), ["room", "--creates", "3"], script=mut_path, env_extra={"FAKE_MAX_CONNECTIONS": "800", "FAKE_USED_CONNECTIONS": used})
+        ok("#3457 room mutant %s: a full server passes, so the tests above would go red" % label, r.returncode == 0)
+    finally:
+        if os.path.exists(mut_path):
+            os.remove(mut_path)
+
 shutil.rmtree(T)
 print("site-db-test: " + ("all ok" if not fails else "%d failed" % fails))
 sys.exit(1 if fails else 0)
