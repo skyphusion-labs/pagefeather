@@ -48,7 +48,7 @@ import config as BC  # noqa: E402
 import pins  # noqa: E402
 from preflight_checks import CHECK_KINDS  # noqa: E402
 
-SECRET_NAMES = ["CF_MINT_TOKEN", "CF_READ_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
+SECRET_NAMES = ["CF_MINT_TOKEN", "CF_READ_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY", "CF_BOXLOG_KV_TOKEN",
                 "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"] + [BC.azure_secret_name(s) for s in K.AZURE_SERVERS]
 GH_APP_ID = 6258046      # the conformance GitHub App (a repo constant, never a variable: MUST 31.5); START holds no App key, COLLECT and the results PR use it
 AZURE_NAMES = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID")
@@ -71,7 +71,7 @@ class Ctx:
     """Everything START touches outside itself, injectable. A test passes fakes; the CLI passes the real ones."""
 
     def __init__(self, env, out, consts=None, run_root=None, r2_transport=None, arm_transport=None, oidc_transport=None, sleep=time.sleep, now=time.time, workers=None,
-                 preflight_fn=None, render_fn=None, pins_path=None, repo=None):
+                 preflight_fn=None, render_fn=None, pins_path=None, repo=None, boxlog_transport=None):
         self.env, self.out, self.consts, self.sleep, self.now = env, out, consts, sleep, now
         self.monotonic = time.monotonic
         self.run_root = run_root or tempfile.mkdtemp(prefix="pf-round-")
@@ -82,6 +82,7 @@ class Ctx:
         self.preflight_fn = preflight_fn or run_preflight
         self.render_fn = render_fn or RN.render_jobs
         self.pins_path = pins_path
+        self.boxlog_transport = boxlog_transport   # the KV registry transport (pf#3323); None is the real one
         self.repo = repo or os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
 
@@ -286,6 +287,8 @@ def teardown_stem(arm, sub, e, pending_rules):
     """Tear down the token (by id first, then by name, absence confirmed by a fresh list), the Azure rule, the box and the R2 objects. Queue any Azure rule that needs a quiet window."""
     stem = e["stem"]
     ok = bool(b.revoke_box_token(stem, e.get("token_id")).get("gone"))
+    bl = b.boxlog_unregister(stem)      # pf#3323 N9, SM-18, SM-19: the registry key of EVERY stem of the record, a planned one too; gone only on a 404 read-back
+    ok = ok and bl.get("gone") is True and bl.get("get") == 404
     srv = K.BY_NAME[e["kind"]].server
     host = (srv + K.AZURE_DOMAIN) if srv else None
     if host:
@@ -319,6 +322,7 @@ def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorde
     if rec["state"] == "closed":
         return "closed"
     rc = recorder or Recorder(store, key, rec)
+    b.configure_boxlog(None, run_id, secrets["CF_BOXLOG_KV_TOKEN"], ctx.boxlog_transport)   # teardown only deletes: no stream is turned on here
     live = [e for e in rc.rec["stems"] if e["state"] != "torn_down"]
     P.plan_matches_record(rc.rec)
     tag = rc.rec["stems"][0]["stem"][:6]
@@ -451,6 +455,10 @@ def _run(ctx, st):
     secrets = load_secrets(ctx)                       # MUST 31: before ANY cloud call
     st["secrets"] = secrets
     st["key"] = secrets["RUN_RECORD_HMAC_KEY"]
+    deploy = ctx.env.get("START_BOXLOG_DEPLOY")
+    b.configure_boxlog(deploy if deploy == "ok" else None, inp["run_id"], secrets["CF_BOXLOG_KV_TOKEN"], ctx.boxlog_transport)   # N4: only the exact word "ok" turns the stream on
+    if deploy != "ok":
+        out.say("BOXLOG_DEPLOY_FAILED: no box gets a log stream this round")
     result = guard("plan", P.make_plan, inp["tag"], inp["sha"], inp["mode"], inp["kinds"])
     plan, assign, tag = result["plan"], result["assign"], inp["tag"]
     jobs = {j["box"]: j for j in plan["jobs"]}

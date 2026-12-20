@@ -235,7 +235,7 @@ class Box(unittest.TestCase):
         o, td = self.full()
         r = td.box(STEM_P, {"token": TID("a"), "instance": UUID(1), "firewall": UUID(2), "azure_host": HOST_P})
         self.assertTrue(T.all_gone(r), r)
-        self.assertEqual(sorted(r), ["azure_rule", "cf", "creds", "firewall", "instance", "r2", "token"])
+        self.assertEqual(sorted(r), ["azure_rule", "boxlog", "cf", "creds", "firewall", "instance", "r2", "token"])
         self.assertEqual((o.tokens, o.vultr["instance"], o.vultr["firewall"], o.azure[HOST_P]), ({}, {}, {}, set()))
 
     def test_an_id_the_record_lacks_is_found_by_name_start_killed_mid_run(self):   # #2763: START killed mid-run
@@ -403,6 +403,44 @@ class Grammar(unittest.TestCase):
         for bad in ("postern-mail", "cq7k2mp-b1", "CQ7K2MP-B01", "cq7k2mx-b01"):
             with self.assertRaises(ValueError):
                 T.Teardown(FakeOps(), [bad])
+
+
+class Boxlog(unittest.TestCase):   # pf#3323, ernst TM-BS1219 N9, SM-18 to SM-20
+    def test_every_stem_of_the_record_deletes_its_key_after_the_token_and_reads_it_back(self):
+        o, td = mk()
+        for stem in STEMS:
+            r = td.box(stem, {})
+            self.assertEqual(r["boxlog"], "gone", r)
+        self.assertEqual([c for c in o.calls if c[0] == "boxlog_delete"], [("boxlog_delete", STEM_P), ("boxlog_delete", STEM_W)])
+        order = [c[0] for c in o.calls[:o.calls.index(("boxlog_delete", STEM_P))]]
+        self.assertIn("cf_token_find", order)   # N10: the token is revoked before the key goes
+
+    def test_a_200_after_the_delete_keeps_the_stem(self):
+        o, td = mk()
+        o.boxlog = {"delete": 200, "get": 200, "gone": False}
+        r = td.box(STEM_P, {})
+        self.assertEqual(r["boxlog"], "kept:BOXLOG_NOT_GONE")
+        self.assertEqual(T.kept_items(r), ["boxlog"])
+        self.assertFalse(T.all_gone(r))
+
+    def test_a_gone_claim_without_a_404_read_keeps_the_stem(self):
+        o, td = mk()
+        for bad in ({"gone": True, "get": 500}, {"gone": True}, {"get": 404}, None, "gone"):
+            o.boxlog = bad
+            self.assertEqual(td.box(STEM_P, {})["boxlog"], "kept:BOXLOG_NOT_GONE", bad)
+
+    def test_a_stem_outside_the_record_is_refused_before_any_api_call(self):
+        o, td = mk()
+        with self.assertRaises(T.Kept) as c:
+            td.box("cq7k2mp-b99", {})
+        self.assertEqual(c.exception.code, "STEM_NOT_OWNED")
+        self.assertEqual(o.calls, [])
+
+    def test_the_item_is_known_to_the_saved_state(self):
+        import cstate as CS
+        self.assertIn("boxlog", CS.ITEM_KEYS)
+        self.assertIn("boxlog", T.ITEMS)
+        self.assertIn("BOXLOG_NOT_GONE", T.KEPT_CODES)
 
 
 if __name__ == "__main__":

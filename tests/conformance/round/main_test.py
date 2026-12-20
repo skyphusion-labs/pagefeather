@@ -620,6 +620,10 @@ class FakeBroker:
     def load_round_state(self):
         self.calls.append(("state",))
 
+    def boxlog_unregister(self, stem):
+        self.calls.append(("boxlog_unregister", stem))
+        return {"delete": 200, "get": 404, "gone": True}
+
     def vultr_api(self, m, p):
         self.calls.append((m, p))
         return 200, {"instance": {"label": "pfbox-x"}, "firewall_group": {"description": "d"}}
@@ -686,6 +690,10 @@ class Ops(unittest.TestCase):
             self.require_lane(key.split("/")[1])
             return super().s3(method, key, query)
 
+        def boxlog_unregister(self, stem):
+            self.require_lane(stem)
+            return super().boxlog_unregister(stem)
+
         def diff_and_sweep(self, *, sweep, stem):
             self.require_lane(stem)
             return {"clean": True}
@@ -705,7 +713,7 @@ class Ops(unittest.TestCase):
                 CO.run_collect(st, ops, F.NOW)
             status.assert_not_called()
         result = st.cstate()["boxes"][stem]["teardown"]
-        for item in ("r2", "creds", "cf"):
+        for item in ("r2", "creds", "cf", "boxlog"):
             self.assertTrue(result.get(item) == "gone", item)
         self.assertTrue(st.record()["stems"][0]["state"] == "torn_down")
 
