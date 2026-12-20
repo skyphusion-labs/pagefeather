@@ -1,6 +1,7 @@
 LICENSE
 README.md
 bin/cloudflare-auth.mjs
+bin/command-metadata.mjs
 bin/pagefeather.mjs
 bin/shell.mjs
 deploy/azion/cli.mjs
@@ -15,6 +16,7 @@ deploy/onboard/preflight.mjs
 deploy/onboard/ps-ca.mjs
 deploy/onboard/site-connections.mjs
 deploy/onboard/tools.json
+deploy/provision/adapter-input-metadata.mjs
 deploy/provision/bundle-fetch.mjs
 deploy/provision/bundle-pin.json
 deploy/provision/bunny-jobs.mjs
@@ -22,7 +24,10 @@ deploy/provision/capabilities.mjs
 deploy/provision/cf.mjs
 deploy/provision/cli.mjs
 deploy/provision/cloudflare-edges.mjs
+deploy/provision/command-metadata.mjs
+deploy/provision/command-metadata.schema.json
 deploy/provision/data-teardown.mjs
+deploy/provision/discovery.mjs
 deploy/provision/dns-wait.mjs
 deploy/provision/edge-adapter.mjs
 deploy/provision/effective.mjs
