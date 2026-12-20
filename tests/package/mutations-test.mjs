@@ -370,7 +370,7 @@ mutant('the record file is world readable', SG_T, [[SS, "openSync(tmp, 'wx', 0o6
 mutant('the lock steals a live holder', SG_T, [[SS, "if (stole || !l || !isStale(l)) held(l);", "if (stole || !l) held(l);"], [SS, "again.pid === l.pid && isStale(again)) {", "again.pid === l.pid) {"]]);
 mutant('a bad exit code is not a partial kind', SG_T, [[SS, "code === 3 ? 'partial' :", "false ? 'partial' :"]]);
 mutant('the envelope drops its schema version', SG_T, [[SC, "JSON.stringify({ schema: 1, ok: code === 0,", "JSON.stringify({ schema: 2, ok: code === 0,"]]);
-mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0) fail('auth'", "false) fail('auth'"]]);
+mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0", "false"]]);
 mutant('wfp site remove with no data flag deletes data', SG_T, [[GR, "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];", "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--delete-data']), ...tail];"]]);
 mutant('the old --keep-database alias drops its meaning', SG_T, [[GR, "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
 mutant('a worker alias names no edge', SG_T, [[GR, "const base = ['site', 'add', n, '--edge', 'cloudflare'];", "const base = ['site', 'add', n];"]]);
