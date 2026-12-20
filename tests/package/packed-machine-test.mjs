@@ -85,9 +85,9 @@ function run(args, extraEnv = {}) {
 test('packed command families return one machine envelope without a TTY', () => {
   const cases = [
     ...grammar.SITE_VERBS.filter(v => v !== 'jobs' && v !== 'list')
-      .map(v => ['site', v, 'demo', '--edge', 'cloudflare', '--state', join(scratch, 'state')]),
+      .map(v => ['site', v, 'fixture-site-723', '--edge', 'cloudflare', '--state', join(scratch, 'state')]),
     ['site', 'list', '--edge', 'cloudflare', '--state', join(scratch, 'state')],
-    ...grammar.JOB_VERBS.map(v => ['site', 'jobs', v, 'demo', '--edge', 'cloudflare']),
+    ...grammar.JOB_VERBS.map(v => ['site', 'jobs', v, 'fixture-site-723', '--edge', 'cloudflare']),
     ...Object.entries(grammar.DB_VERBS).flatMap(([verb, providers]) => providers.map(p => ['db', verb, p])),
     ['edge', 'setup'], ['edge', 'teardown'], ['auth', 'cloudflare', 'status'],
     ['auth', 'cloudflare', 'login'], ['preflight'], ['not-a-command'],
@@ -172,4 +172,42 @@ test('run-directory edges retain the project record under the ruled design', () 
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
+});
+
+test('packed shell scrubs synthetic secrets from JSON and stderr', async () => {
+  const sentinel = 'fixture-only-sensitive-value-723';
+  const output = [];
+  const errors = [];
+  const worker = { about: 'offline fixture', run: async (_args, _env, io) => {
+    io.out('report ' + sentinel);
+    io.err('diagnostic ' + sentinel);
+    throw new Error('failure ' + sentinel);
+  } };
+  const code = await shell.run(['worker', 'update', 'fixture', '--json'],
+    { ...env, CLOUDFLARE_API_TOKEN: sentinel }, {
+      out: (line) => output.push(line), err: (line) => errors.push(line), subcommands: { worker },
+    });
+  assert.equal(code, 1);
+  assert.equal(output.length, 1);
+  const envelope = JSON.parse(output[0]);
+  assert.equal(envelope.error.kind, 'provider');
+  assert.ok(errors.length > 0);
+  assert.ok(!(output.join('\n') + errors.join('\n')).includes(sentinel));
+  assert.match(output[0], /\[hidden\]/);
+  assert.match(errors.join('\n'), /\[hidden\]/);
+});
+
+test('packed credential file accepts private input and refuses unsafe input', async () => {
+  const { readTokenFile } = await import(pathToFileURL(join(scratch, 'install/node_modules/pagefeather/deploy/provision/site-command.mjs')).href);
+  const token = join(scratch, 'fixture-token');
+  const sentinel = 'fixture-only-sensitive-value-723';
+  writeFileSync(token, sentinel + '\n', { mode: 0o600 });
+  assert.equal(readTokenFile(token), sentinel);
+  const { chmodSync } = await import('node:fs');
+  chmodSync(token, 0o644);
+  const refused = run(['site', 'list', '--edge', 'cloudflare', '--cloudflare-token-file', token]);
+  assert.equal(refused.envelope.code, 2);
+  assert.equal(refused.envelope.error.kind, 'auth');
+  assert.ok(!(refused.stdout + refused.stderr).includes(sentinel));
+  assert.throws(() => readTokenFile(token), { kind: 'auth' });
 });
