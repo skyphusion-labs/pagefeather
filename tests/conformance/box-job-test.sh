@@ -824,6 +824,66 @@ ok "pagefeather#3555: the latency arm of a WC job measures the STORE site (WOO=1
 mutate "$here/box-job.sh" "$T/m/lw1.sh" 'site=$SITE_STORE; woo=0; ! want_arm wc || woo=1' 'site=$SITE_STORE; woo=0; ! want_arm wc || { woo=1; site=$SITE_WC; }'
 R=$T/m-lat-wc; latwc "$R" "$T/m/lw1.sh"
 ok "MUTANT pagefeather#3555: latency points back at the wc site on a wc job: the job log names the wc site (the test above can go red)" "$(grep -aq 'arm latency window start .* (site [a-z0-9]*b, WOO=1)' "$R/out/job.log" && echo 0 || echo 1)"
+latprep() {  # latprep <root> <script> [VAR=val ...]: the REAL store_site_arms and latency_arm_run of a WC job, the prep stubbed to make the product marker, and a stand-in arm that can measure ONLY when the marker exists (as WOO=1 can only run when a product can be bought)
+  local R=$1 sc=$2 f; shift 2; mkroot "$R" "$here"; latbody "$R" ok
+  { for f in latency_arm_run store_site_arms store_stop jobfail store_verdict job_verdict; do fn "$sc" $f; done; } > "$R/latrun.src"
+  cat > "$R/fakec/latency_arm.py" <<'EOT'
+import os, sys
+a = sys.argv[1:]
+out = a[a.index("--out") + 1]
+if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "products")):
+    sys.exit(3)
+open(out, "w").write("cell browse 1 note x\nstate MEASURED\n")
+EOT
+  cat > "$R/body.sh" <<'EOT'
+. "$BOX_ROOT/latrun.src"
+ARMS="wp wc latency"; SUB=s; C=$BOX_ROOT/fakec; MODE=round; ADDED=" $SITE_WC $SITE_STORE"; ADDOK=" $SITE_WC $SITE_STORE"; STORE_CTX=1
+tmo() { if [ "$1" = -k ]; then shift 3; timeout -k 1 2 "$@"; else timeout "$@"; fi; }
+store_db_update() { :; }
+latency_store_prep() { [ "${PREP_RC:-0}" = 0 ] || { jobfail "latency prep: SETUP=1 exit $PREP_RC"; return 1; }; : > "$BOX_ROOT/products"; return 0; }
+store_site_arms; STORE_CTX=""
+latency_arm_run
+echo "{}" > "$O/report-wp.json"; echo "{}" > "$O/report-wc.json"   # the wp and wc suites are not under test here
+job_verdict
+EOT
+  run "$R" "$sc" "$@"
+}
+R=$T/lp-ok; latprep "$R" "$here/box-job.sh"
+ok "pagefeather#3555: with the prep done, the WOO=1 arm has a product and its cells read MEASURED (rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && grep -q 'state MEASURED' "$R/out/latency.txt" && echo 0 || echo 1)"
+R=$T/lp-fail; latprep "$R" "$here/box-job.sh" PREP_RC=1
+ok "pagefeather#3555: a failed prep is rc 26, the arm does not run (no MEASURED), the wp and wc rows are not in jobfail.txt" "$([ "$(cat "$R/rc")" = 26 ] && [ ! -s "$R/jobfail.txt" ] && [ -s "$R/storefail.txt" ] && ! grep -aq 'state MEASURED' "$R/out/latency.txt" 2>/dev/null && grep -aq 'arm latency: the store was not ready' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/lp1.sh" 'latency_store_prep && LATENCY_SITE_READY=1; }' 'LATENCY_SITE_READY=1; }'
+R=$T/m-lp1; latprep "$R" "$T/m/lp1.sh"
+ok "MUTANT pagefeather#3555: the prep is skipped: the arm finds no product and must NOT report MEASURED (it reads ARM_FAILED), so every WOO=1 cell would not be a number" "$(! grep -aq 'state MEASURED' "$R/out/latency.txt" && grep -aq 'state ARM_FAILED' "$R/out/latency.txt" && echo 0 || echo 1)"
+prepunit() {  # prepunit <root> <script> [VAR=val ...]: the REAL latency_store_prep, the load tool and the readback stubbed at tmo (the calls and the env they got land in tmo.calls)
+  local R=$1 sc=$2 f; shift 2; mkroot "$R" "$here"; mysql_creds "$R"; mkdir -p "$R/pfd"
+  { for f in latency_store_prep jobfail store_verdict job_verdict; do fn "$sc" $f; done; } > "$R/lps.src"
+  cat > "$R/body.sh" <<'EOT'
+. "$BOX_ROOT/lps.src"
+ARMS="wc latency"; SUB=s; SITE_STORE=bl1203d; SITE_KIND=approach-a; MODE=round; STORE_CTX=1; PFD=$BOX_ROOT/pfd
+site_secrets() { APW=PWplanted99xyz; STOK=x; addval "$APW"; }
+tmo() { echo "tmo $* | SETUP=${SETUP:-} WOO=${WOO:-} CLEANUP=${CLEANUP:-} BUYERS=${BUYERS:-}" >> "$BOX_ROOT/tmo.calls"; case "$*" in *tests/load/load.py*) return "${SETUP_RC:-0}";; *) printf '%s\n' "${COUNT-5}"; return 0;; esac; }
+latency_store_prep; echo $? > "$BOX_ROOT/prep.rc"
+STORE_CTX=""
+echo "{}" > "$O/report-wp.json"; echo "{}" > "$O/report-wc.json"
+job_verdict
+EOT
+  run "$R" "$sc" "$@"
+}
+R=$T/pu-ok; prepunit "$R" "$here/box-job.sh"
+ok "pagefeather#3555: the prep runs the load tool ONCE with SETUP=1 WOO=1 and no buyers, admins or cleanup, then reads back the products; its log line passes line_ok" "$([ "$(cat "$R/prep.rc")" = 0 ] && [ "$(grep -c 'tests/load/load.py' "$R/tmo.calls")" = 1 ] && grep -q 'env SECONDS=2 python3 -I tests/load/load.py | SETUP=1 WOO=1 CLEANUP=0 BUYERS=0' "$R/tmo.calls" && [ "$(wc -l < "$R/tmo.calls" | tr -d ' ')" = 2 ] && l=$(grep -aF 'latency prep: SETUP=1 done, 5 products qualify' "$R/out/job.log" | head -1) && [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+R=$T/pu-setup; prepunit "$R" "$here/box-job.sh" SETUP_RC=1
+ok "pagefeather#3555: a failed SETUP=1 run is a STORE failure with its own short line, and there is no readback" "$([ "$(cat "$R/prep.rc")" = 1 ] && grep -q 'latency prep: SETUP=1 exit 1' "$R/storefail.txt" && [ ! -s "$R/jobfail.txt" ] && [ "$(wc -l < "$R/tmo.calls" | tr -d ' ')" = 1 ] && l=$(grep -aF 'latency prep: the SETUP=1 run exit 1' "$R/out/job.log" | head -1) && [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+for cn in 0 ""; do
+  R=$T/pu-count-${cn:-empty}; prepunit "$R" "$here/box-job.sh" COUNT="$cn"
+  ok "pagefeather#3555: a readback of '${cn:-nothing}' products is a STORE failure (no product qualifies), with a line that passes line_ok" "$([ "$(cat "$R/prep.rc")" = 1 ] && grep -q 'latency prep: no purchasable product after SETUP=1' "$R/storefail.txt" && l=$(grep -aF 'latency prep: no product qualifies' "$R/out/job.log" | head -1) && [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/pu1.sh" '*[!0-9]*|0) log "latency prep' '*[!0-9]*) log "latency prep'
+R=$T/m-pu1; prepunit "$R" "$T/m/pu1.sh" COUNT=0
+ok "MUTANT pagefeather#3555: a readback of 0 products passes: the prep reports success on a store with nothing to buy (the check above can go red)" "$([ "$(cat "$R/prep.rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pu2.sh" 'SETUP=1 WOO=1 LEVELS=1 BUYERS=0' 'SETUP=0 WOO=1 LEVELS=1 BUYERS=0'
+R=$T/m-pu2; prepunit "$R" "$T/m/pu2.sh"
+ok "MUTANT pagefeather#3555: the prep runs the load tool with SETUP=0, so it makes no product (the SETUP=1 check above can go red)" "$(grep -q '| SETUP=0 WOO=1' "$R/tmo.calls" && echo 0 || echo 1)"
 
 echo "-- RV-1685 m1, m4: ANY failed or refused MySQL add stops the tier and takes the site down at once (real deploy/wfp/site exits: 2 after its own refusal, 1 when its remove did not finish)"
 removed_once() { [ "$(grep -cx bl1203a "$1/removes" 2>/dev/null)" = 1 ]; }
@@ -947,9 +1007,12 @@ store_db_update() { callrec dbu; [ "${DBU_RC:-0}" = 0 ] || { jobfail "store db u
 serial_arm_run() { callrec serial; [ -n "${SER_NOCSV:-}" ] || echo csv > "$O/serial.csv.txt"; [ "${SER_RC:-0}" = 0 ] || { jobfail "arm serial exit $SER_RC"; return 1; }; return 0; }
 cache_arm_run() { callrec cache; echo log > "$O/cache-check.log.txt"; echo '{}' > "$O/oc-evidence.json"; [ "${CACHE_RC:-0}" = 0 ] || { jobfail "arm cache exit $CACHE_RC"; return 1; }; return 0; }
 runarm() { callrec "runarm $1 $2 $3 ${4-}"; [ "${WP_RC:-0}" = 0 ] || { jobfail "arm $1 exit $WP_RC"; return 1; }; echo '{}' > "$O/report-$1.json"; : > "$BOX_ROOT/wp.reported"; }
+latency_store_prep() { callrec latprep; [ "${PREP_RC:-0}" = 0 ] || { jobfail "latency prep: SETUP=1 exit $PREP_RC"; return 1; }; return 0; }
 wp_arm_run
 canary_gate
 store_arm_run
+echo "${LATENCY_SITE_READY:-0}" > "$BOX_ROOT/latready"
+for a in wc wc-api; do case " $ARMS " in *" $a "*) echo "{}" > "$O/report-$a.json";; esac; done   # the wc suites are not under test here
 job_verdict
 EOT
 }
@@ -978,6 +1041,25 @@ R=$T/s-lat; st "$R" "wp latency" round
 ok "ARMS=wp latency (no wc): the store site is added and its store checked (the latency arm measures it); no db update, no serial or cache" "$([ "$(calls_of "$R")" = "${WPC}${STC}" ] && echo 0 || echo 1)"
 R=$T/s-latwc; st "$R" "wp wc wc-api latency" round
 ok "pagefeather#3555: ARMS=wp wc wc-api latency (a wc job): the store site is added and its store checked too, because latency ALWAYS measures it" "$(grep -q 'addsite bl1203d' "$R/calls" && grep -q 'ready bl1203d' "$R/calls" && echo 0 || echo 1)"
+LPC="${WPC}${STC}dbu latprep "
+ok "pagefeather#3555: a wc job's latency arm gets the store prepared: the db update, then the load tool's SETUP=1 prep ONCE, and the arm is told the store is ready" "$([ "$(calls_of "$R")" = "$LPC" ] && [ "$(cat "$R/latready")" = 1 ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pm1.sh" 'latency_store_prep && LATENCY_SITE_READY=1; }' 'LATENCY_SITE_READY=1; }'
+SC=$T/m/pm1.sh st "$T/m-pm1" "wp wc wc-api latency" round
+ok "MUTANT pagefeather#3555: the prep is skipped and the arm is still told the store is ready: no latprep call (the test above can go red)" "$(! grep -q latprep "$T/m-pm1/calls" && [ "$(cat "$T/m-pm1/latready")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pm3.sh" ' || [ $lw = 1 ]; then store_db_update' '; then store_db_update'
+SC=$T/m/pm3.sh st "$T/m-pm3" "wp wc wc-api latency" round
+ok "MUTANT pagefeather#3555: no db update for a latency-only wc job: the prep would log in to a store that sends wp-admin to upgrade.php (the test above can go red)" "$([ "$(calls_of "$T/m-pm3")" = "${WPC}${STC}latprep " ] && echo 0 || echo 1)"
+R=$T/s-latwc-all; st "$R" "serial cache wc latency" round
+ok "pagefeather#3555: the prep runs LAST, after serial and cache (serial needs a store no arm has touched)" "$([ "$(calls_of "$R")" = "${STC}dbu serial cache latprep " ] && echo 0 || echo 1)"
+R=$T/s-lat-nowc-ready; st "$R" "wp latency" round
+ok "pagefeather#3555: a latency job with no wc (plain pages) runs NO prep and the arm is ready" "$([ "$(cat "$R/latready")" = 1 ] && ! grep -q latprep "$R/calls" && echo 0 || echo 1)"
+for md in round canary; do
+  R=$T/s-latprep-$md; st "$R" "wp wc wc-api latency" $md PREP_RC=1
+  ok "pagefeather#3555: a failed prep ($md) is a STORE failure (rc 26, storefail.txt only, the wp row stands) and the latency arm is NOT told the store is ready" "$(store_isolated "$R" && [ "$(cat "$R/latready")" = 0 ] && grep -q 'latency prep: SETUP=1 exit 1' "$R/storefail.txt" && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/pm2.sh" 'latency_store_prep && LATENCY_SITE_READY=1; }' 'latency_store_prep; LATENCY_SITE_READY=1; }'
+SC=$T/m/pm2.sh st "$T/m-pm2" "wp wc wc-api latency" round PREP_RC=1
+ok "MUTANT pagefeather#3555: the arm is told the store is ready after a failed prep (the test above can go red)" "$([ "$(cat "$T/m-pm2/latready")" = 1 ] && echo 0 || echo 1)"
 R=$T/s-a-load; st "$R" "serial cache wp" round SITE_KIND=a WP_STORE=
 ok "kind a, no WP_STORE: the loader runs on the STORE site, after the clean wp suite; the wp site is never loaded and no preloaded check runs" "$([ "$(calls_of "$R")" = "${WPC}addsite bl1203d wp wc woo=unset loader bl1203d dbu serial cache " ] && echo 0 || echo 1)"
 # rule 2: a store-site failure never marks the wp row failed and never blocks the wp suite

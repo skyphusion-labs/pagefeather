@@ -1352,12 +1352,26 @@ latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile,
   fi
   return 0
 }
-store_site_arms() {  # the arms on the store site once its store is ready: the db update, serial (a site no arm has touched), then the cache arm; each logs its UTC window (pq1210 #2101). A store failure ends the store arms in a canary (#3376 per site) and is never a wp failure (pagefeather#3512)
-  LATENCY_SITE_READY=1
-  if want_arm serial || want_arm cache; then store_db_update; store_stop && return 0; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php
+store_site_arms() {  # the arms on the store site once its store is ready: the db update, serial (a site no arm has touched), then the cache arm, then the latency prep; each logs its UTC window (pq1210 #2101). A store failure ends the store arms in a canary (#3376 per site) and is never a wp failure (pagefeather#3512)
+  local lw=0   # a WC job's latency arm measures WOO=1 pages: the store needs a product to buy first (pagefeather#3555)
+  ! { want_arm latency && want_arm wc; } || lw=1
+  LATENCY_SITE_READY=1; [ $lw = 0 ] || LATENCY_SITE_READY=""
+  if want_arm serial || want_arm cache || [ $lw = 1 ]; then store_db_update; store_stop && return 0; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php (the prep logs in to wp-admin too)
   want_arm serial && serial_arm_run
   store_stop && return 0
   want_arm cache && cache_arm_run
+  [ $lw = 0 ] || { store_stop && return 0; latency_store_prep && LATENCY_SITE_READY=1; }   # LAST: the prep makes products, so serial (a site no arm has touched) and cache run before it
+  return 0
+}
+latency_store_prep() {  # pagefeather#3555: the latency tiers with WOO=1 need a purchasable, in-stock product with no stock limit, and the pinned sample store has none (docs/engineering/sample-store-into-throwaway-mysql.md, section 4). Run the load tool's own SETUP=1 prep ONCE on the store site (5 Load Mug products), then read back that products() finds one. A failure is a STORE failure (the store arms end in a canary, the wp and wc rows stand) and the latency arm does not run; the arm itself stays SETUP=0
+  local APW STOK base rc n
+  base=$(site_url "$SITE_STORE"); site_secrets "$SITE_STORE"
+  ( ADMIN_PASSWORD="$APW" B="$base" SETUP=1 WOO=1 LEVELS=1 BUYERS=0 ADMINS=0 CLEANUP=0 LOAD_MODE=nocache; export ADMIN_PASSWORD B SETUP WOO LEVELS BUYERS ADMINS CLEANUP LOAD_MODE; cd "$PFD" && tmo 600 env SECONDS=2 python3 -I tests/load/load.py ) > "$O/latency-prep.log" 2>&1
+  rc=$?
+  if [ $rc != 0 ]; then log "latency prep: the SETUP=1 run exit $rc, no latency arm"; jobfail "latency prep: SETUP=1 exit $rc"; return 1; fi
+  n=$( ( B="$base"; export B; cd "$PFD" && tmo 120 python3 -I -c 'import sys; sys.path.insert(0, "tests/load"); import load; print(len(load.products()))' ) 2>/dev/null | tail -n 1)
+  case $n in ''|*[!0-9]*|0) log "latency prep: no product qualifies after SETUP=1, no latency arm"; jobfail "latency prep: no purchasable product after SETUP=1"; return 1;; esac
+  log "latency prep: SETUP=1 done, $n products qualify"
   return 0
 }
 store_stop() {  # a canary ends the STORE arms at the first store failure (the per-site form of #3376); a round runs them all. The wp suite is never behind it (pagefeather#3512)

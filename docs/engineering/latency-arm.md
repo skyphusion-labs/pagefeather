@@ -29,7 +29,7 @@ The arm ALWAYS measures the STORE site (`SITE_STORE`, `<SITE_TAG>d`, the sample 
 
 The arm runs after the store arms on a store that nothing else has touched except serial and cache when the job names them, so every tier is measured on the same kind of site.
 
-The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The `WOO=0` tiers ask the Store API nothing.
+The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The pinned sample store has none, so a job whose ARMS name `wc` and `latency` runs the load tool's own `SETUP=1` prep ONCE on the store site first (`latency_store_prep` in `box-job.sh`, after the db update, serial and cache; 5 Load Mug products, cash on delivery on, coming soon off), then asks `products()` how many qualify. A failed prep, or a readback of 0, is a STORE failure (exit 26, the wp and wc rows stand) with its own short line, and the latency arm does not run. The arm itself still runs `SETUP=0`. The `WOO=0` tiers ask the Store API nothing.
 
 ## Which pages are measured, and the 4xx of each (#3318)
 
