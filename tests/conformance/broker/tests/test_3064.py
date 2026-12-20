@@ -12,7 +12,7 @@ CHECKS = ("unreadable", "to_delete", "left", "missing", "modified", "dependent",
 
 
 def worst_report(unreadable):
-    return {"unreadable": unreadable, "to_delete": {"kv": ["a"]}, "left": {"kv": ["a"]}, "missing": {"kv": ["a"]}, "modified": ["a"], "dependent": {"kv": ["a"]},
+    return {"unreadable": unreadable, "to_delete": {"kv": ["a"]}, "left": {"kv": ["a"]}, "missing": {"kv": ["a"]}, "modified": ["a"], "dependent": {"kv": ["a"]}, "r2_not_empty": ["a"], "r2_list_refused": ["a"],
             "hyperdrive_guard": {"before": {"bad": ["abcd1234"], "unreadable": False}}}
 
 

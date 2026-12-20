@@ -818,6 +818,42 @@ def _read_name(tok, kind, oid):
     return v if isinstance(v, str) else None
 
 
+R2_EMPTY_PAGES, R2_EMPTY_MAX_OBJECTS, R2_LIST_PER_PAGE = 5, 2000, 1000   # pagefeather#3422: per bucket and per pass, at most 5 delete pages and 2000 objects; a bucket still holding objects stays kept and gets more next pass
+R2_OBJECTS_PATH = "/accounts/%s/r2/buckets/%s/objects"   # GET ?per_page=N lists, DELETE <path>/<key> removes one (the shape deploy/provision/ops.mjs deleteR2Bucket uses)
+
+
+def _r2_keys(d):
+    """The object keys of one list answer, or None when the answer does not parse."""
+    r = d.get("result") if isinstance(d, dict) else None
+    objs = r.get("objects") if isinstance(r, dict) else r
+    if not isinstance(objs, list):
+        return None
+    keys = [(o.get("key") or o.get("name")) if isinstance(o, dict) else None for o in objs]
+    return None if any(not isinstance(x, str) or not x for x in keys) else keys
+
+
+def empty_r2_bucket(tok, name):
+    """Empty ONE owned R2 bucket through the REST object list and delete. Call it only after parallel.check_delete passed for this bucket. Returns None when a list read says the bucket is empty
+    (the caller then deletes it and reads it back 404), else one fixed word: `r2-not-empty` (the page or object cap was reached with objects left: the bucket stays kept and gets more next pass),
+    or `r2-list-refused` (a list or an object delete answered something other than success; never an API value or an object name in the word, MUST 25e)."""
+    done = 0
+    for page in range(R2_EMPTY_PAGES + 1):
+        c, d = cf_read(tok, (R2_OBJECTS_PATH % (JOB_ACCT, q(name))) + "?per_page=%d" % R2_LIST_PER_PAGE)
+        keys = _r2_keys(d) if c == 200 else None
+        if keys is None:
+            return "r2-list-refused"
+        if not keys:
+            return None
+        if page == R2_EMPTY_PAGES or done >= R2_EMPTY_MAX_OBJECTS:
+            return "r2-not-empty"
+        for key in keys[:R2_EMPTY_MAX_OBJECTS - done]:
+            dc, _ = cf(tok, "DELETE", (R2_OBJECTS_PATH % (JOB_ACCT, q(name))) + "/" + q(key))
+            if not (200 <= dc < 300 or dc == 404):
+                return "r2-list-refused"
+            done += 1
+    return "r2-not-empty"
+
+
 def delete_obj(tok, kind, name, oid, scope, baseline):
     """Delete one NEW object by exact name and read it back 404, after parallel.check_delete: the kind is sweepable; the name is owned by this scope (the box, or the lane when none is
     live); the name and id are not in the baseline; not a singleton or the results bucket; a token is a per-box token and not the broker's own; a kind deleted by id is read by id again
@@ -838,6 +874,10 @@ def delete_obj(tok, kind, name, oid, scope, baseline):
         return {"delete": codes["delete"], "read_back": codes["get"], "gone": gone}
     dp, rp, key = DEL_PATHS[kind]
     k = q(name if key == "name" else str(oid))
+    if kind == "r2":
+        why = empty_r2_bucket(tok, name)   # pagefeather#3422: Cloudflare refuses a DELETE on a bucket that holds objects; an owned bucket (check_delete passed above) is emptied first, within a cap
+        if why:
+            return {"delete": None, "read_back": None, "gone": False, "why": why}
     dc, _ = cf(tok, "DELETE", dp % (JOB_ACCT, k))
     rc, _ = cf(tok, "GET", rp % (JOB_ACCT, k))
     return {"delete": dc, "read_back": rc, "gone": rc == 404}
@@ -1100,6 +1140,7 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
     rep = compare(inv, lb, scope=scope)
     g0 = hyperdrive_guard(inv)
     rep["deleted"] = {}
+    rep["r2_not_empty"], rep["r2_list_refused"] = [], []
     keys = ("unreadable", "to_delete", "left", "missing", "modified", "dependent")
     if rep["accepted"]:
         log("ACCEPTED (not swept, not a halt): %s" % json.dumps(["r2-count-rose" if a.endswith(R2_ROSE_SUFFIX) else a for a in rep["accepted"]]))   # a bucket name and counts stay out of the log (MUST 25e); the rep keeps the line
@@ -1107,6 +1148,9 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
         for kind, names in rep["to_delete"].items():
             for n in names:
                 rep["deleted"]["%s %s" % (kind, n)] = delete_obj(mint if kind == "tokens" else tok, kind, n.split("#dup")[0] if kind == "tokens" else n, inv[kind]["items"][n], scope=scope, baseline=LEAD_BASE["cache"])
+                w = rep["deleted"]["%s %s" % (kind, n)].get("why")
+                if w:
+                    rep["r2_not_empty" if w == "r2-not-empty" else "r2_list_refused"].append(n)
         inv2 = inventory(tok, mint, lb)
         after = compare(inv2, lb, scope=scope)
         g1 = hyperdrive_guard(inv2)
@@ -2546,7 +2590,7 @@ def baseline_refusal_code(rep):
     """The fixed words of a not-at-baseline refusal: `not-at-baseline`, then each non-empty why key (underscore written as a hyphen), and for `unreadable` one `unreadable-<kind>` word per unreadable list
     (a kind name from LIST_PATHS, or r2count or d1info with the bucket or database name cut off; anything else reads `other`). Never an API value or an object name (MUST 25e)."""
     words = ["not-at-baseline"]
-    for k in ("unreadable", "to_delete", "left", "missing", "modified", "dependent", "hyperdrive_guard"):
+    for k in ("unreadable", "to_delete", "left", "missing", "modified", "dependent", "r2_not_empty", "r2_list_refused", "hyperdrive_guard"):
         v = rep.get(k)
         if k == "hyperdrive_guard":
             v = any(g.get("bad") or g.get("unreadable") for g in (v or {}).values() if isinstance(g, dict))
