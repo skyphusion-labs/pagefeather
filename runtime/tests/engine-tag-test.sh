@@ -50,18 +50,18 @@ ok "prepare.sh writes vendor/engine.mjs with engine_mjs" "$(grep -qE 'engine_mjs
 run A "engine_vendor_check '$T/A.mjs'" >/dev/null 2>&1; ok "the same engine passes" "$([ $? = 0 ] && echo 1 || echo 0)"
 msg=$(run B "engine_vendor_check '$T/A.mjs'" 2>&1); rc=$?
 ok "another engine OF THE SAME NAME (custom A vendored, custom B built) is refused (#827's repro)" "$([ $rc = 2 ] && echo 1 || echo 0)"
-ok "  the message names both tags and the fix (prepare.sh)" "$(echo "$msg" | grep -qF "$(tag_of A)" && echo "$msg" | grep -qF "$(tag_of B)" && echo "$msg" | grep -qF 'prepare.sh' && echo 1 || echo 0)"
+ok "  the message names both tags and the fix (prepare.sh)" "$(grep -qF "$(tag_of A)" <<<"$msg" && grep -qF "$(tag_of B)" <<<"$msg" && grep -qF 'prepare.sh' <<<"$msg" && echo 1 || echo 0)"
 run X 'engine_mjs' > "$T/X.mjs" 2>/dev/null
 ok "  (X is the pinned pair, so it is named lean)" "$(grep -qx "export const PHP_ENGINE = 'lean';" "$T/X.mjs" && echo 1 || echo 0)"
 lock Y
 msg=$(run Y "engine_vendor_check '$T/X.mjs'" 2>&1); rc=$?
-ok "a vendor/ of the OLD lean pin, built after the pin moved (lean and lean), is refused" "$([ $rc = 2 ] && echo "$msg" | grep -qF "$(tag_of X)" && echo "$msg" | grep -qF "$(tag_of Y)" && echo 1 || echo 0)"
+ok "a vendor/ of the OLD lean pin, built after the pin moved (lean and lean), is refused" "$([ $rc = 2 ] && grep -qF "$(tag_of X)" <<<"$msg" && grep -qF "$(tag_of Y)" <<<"$msg" && echo 1 || echo 0)"
 lock X
 grep -v ENGINE_TAG "$T/A.mjs" > "$T/old.mjs"
 msg=$(run A "engine_vendor_check '$T/old.mjs'" 2>&1); rc=$?
-ok "a vendor/engine.mjs from before #827 (no ENGINE_TAG) is refused, and says prepare.sh" "$([ $rc = 2 ] && echo "$msg" | grep -qF 'prepare.sh' && echo 1 || echo 0)"
+ok "a vendor/engine.mjs from before #827 (no ENGINE_TAG) is refused, and says prepare.sh" "$([ $rc = 2 ] && grep -qF 'prepare.sh' <<<"$msg" && echo 1 || echo 0)"
 msg=$(run A "engine_vendor_check '$T/none.mjs'" 2>&1); rc=$?
-ok "no vendor/engine.mjs is refused, and says prepare.sh" "$([ $rc = 2 ] && echo "$msg" | grep -qF 'prepare.sh' && echo 1 || echo 0)"
+ok "no vendor/engine.mjs is refused, and says prepare.sh" "$([ $rc = 2 ] && grep -qF 'prepare.sh' <<<"$msg" && echo 1 || echo 0)"
 run npm 'engine_mjs' > "$T/npm.mjs" 2>/dev/null
 run npm "engine_vendor_check '$T/npm.mjs'" >/dev/null 2>&1; ok "npm vendored, npm built: passes" "$([ $? = 0 ] && echo 1 || echo 0)"
 run A "engine_vendor_check '$T/npm.mjs'" >/dev/null 2>&1; ok "npm vendored, a custom engine built: refused" "$([ $? = 2 ] && echo 1 || echo 0)"
@@ -75,11 +75,11 @@ bc() { bash -c ". '$T/eng/engine.sh' && engine_build_check '$T/app'"; }
 bc >/dev/null 2>&1; ok "build and vendor/ of one engine: passes" "$([ $? = 0 ] && echo 1 || echo 0)"
 run B 'engine_mjs' > "$T/app/vendor/engine.mjs" 2>/dev/null
 msg=$(bc 2>&1); rc=$?
-ok "vendor/ re-prepared with another engine after the build: refused, both tags named" "$([ $rc = 2 ] && echo "$msg" | grep -qF "$(tag_of A)" && echo "$msg" | grep -qF "$(tag_of B)" && echo 1 || echo 0)"
-ok "  and it says what fixes it (prepare.sh, then build.sh)" "$(echo "$msg" | grep -qF 'prepare.sh' && echo "$msg" | grep -qF 'build.sh' && echo 1 || echo 0)"
+ok "vendor/ re-prepared with another engine after the build: refused, both tags named" "$([ $rc = 2 ] && grep -qF "$(tag_of A)" <<<"$msg" && grep -qF "$(tag_of B)" <<<"$msg" && echo 1 || echo 0)"
+ok "  and it says what fixes it (prepare.sh, then build.sh)" "$(grep -qF 'prepare.sh' <<<"$msg" && grep -qF 'build.sh' <<<"$msg" && echo 1 || echo 0)"
 rm -f "$T/app/build/engine-tag"
 msg=$(bc 2>&1); rc=$?
-ok "a build from before #827 (no build/engine-tag) is refused, and says build.sh" "$([ $rc = 2 ] && echo "$msg" | grep -qF 'build.sh' && echo 1 || echo 0)"
+ok "a build from before #827 (no build/engine-tag) is refused, and says build.sh" "$([ $rc = 2 ] && grep -qF 'build.sh' <<<"$msg" && echo 1 || echo 0)"
 ok "site add runs engine_build_check before it deploys" "$(awk '/b-dosql is not built/{f=1} f&&/engine_build_check/{print 1; exit}' "$ROOT/deploy/wfp/site" | grep -q 1 && echo 1 || echo 0)"
 ok "up.sh runs engine_build_check after the (maybe skipped) build" "$(awk '/build_dosql/{f=1} f&&/engine_build_check/{print 1; exit}' "$ROOT/deploy/wfp/up.sh" | grep -q 1 && echo 1 || echo 0)"
 ok "deploy.sh runs engine_build_check before it deploys" "$(awk '/engine_build_check/{f=1} f&&/wr" deploy/{print 1; exit}' "$ROOT/deploy/deploy.sh" | grep -q 1 && echo 1 || echo 0)"

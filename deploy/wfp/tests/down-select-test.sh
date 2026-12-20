@@ -133,7 +133,7 @@ import sys
 f = sys.argv[1]
 s = open(f).read()
 old = '''  l=$(list_sites) || return 2
-  if printf '%s\\n' "$l" | grep -qx "$1"; then return 2; fi
+  if grep -qx "$1" <<<"$l"; then return 2; fi
   return 1'''
 if s.count(old) != 1:
     sys.exit(1)

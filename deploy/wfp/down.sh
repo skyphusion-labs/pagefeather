@@ -52,7 +52,7 @@ for s in $SITES; do "$WFP/site.sh" down "$s"; done
 # the state holds that route. The route goes FIRST (a targeted destroy of that one resource), then the Worker, then the rest of the
 # stack: Cloudflare refuses a route to a missing Worker, and the dispatcher binds the site map and the namespace.
 SAAS_ROUTE=0
-if printf '%s\n' "$STATE_ADDRS" | grep -qx 'cloudflare_workers_route.saas_dispatch\[0\]'; then SAAS_ROUTE=1; fi
+if grep -qx 'cloudflare_workers_route.saas_dispatch\[0\]' <<<"$STATE_ADDRS"; then SAAS_ROUTE=1; fi
 # A rerun after a partial down (the route gone from the state, the Worker delete failed) finds no route and still has the Worker. But
 # the name wp-dispatch is one per account: another deployment's live dispatcher has it too. So on that path the Worker goes only when it
 # is THIS deployment's: the state still holds SaaS zone resources, or its bindings name this namespace or this site map (read, like the
@@ -66,7 +66,7 @@ if [ "$SAAS_ROUTE" = 1 ]; then
 fi
 if [ "$DISP_DELETE" = 0 ]; then
   if [ "$DISP_CODE" = 200 ]; then
-    if printf '%s\n' "$STATE_ADDRS" | grep -Eq '^cloudflare_(dns_record\.saas_fallback|ruleset\.waf_|custom_hostname_fallback_origin\.saas)'; then
+    if grep -Eq '^cloudflare_(dns_record\.saas_fallback|ruleset\.waf_|custom_hostname_fallback_origin\.saas)' <<<"$STATE_ADDRS"; then
       DISP_DELETE=1; echo "  $SHARED_DISPATCHER: the state still holds SaaS zone resources, so it is this deployment's"
     else
       set +e; WHY=$(shared_dispatcher_owner "$SHARED_DISPATCHER" "$NAMESPACE" "$KV_ID"); ORC=$?; set -e

@@ -541,7 +541,7 @@ schedule_one() {
   D=$(dispatcher_name "$s"); U=$(user_script "$s")
   tfr site output -raw snapshot_token >/dev/null 2>&1 || { echo "site $s: refused: its workspace has no snapshot token yet; run site update $s first (#533)" >&2; return 2; }
   names=$(ns_secret_names "$U") || { echo "site $s: refused: the secret names of $U cannot be read" >&2; return 2; }
-  printf '%s\n' "$names" | grep -qx SNAPSHOT_TOKEN || { echo "site $s: refused: $U does not hold SNAPSHOT_TOKEN yet, so every cron run would be a 403; run site update $s first (#533)" >&2; return 2; }
+  grep -qx SNAPSHOT_TOKEN <<<"$names" || { echo "site $s: refused: $U does not hold SNAPSHOT_TOKEN yet, so every cron run would be a 403; run site update $s first (#533)" >&2; return 2; }
   want=$(snapshot_cron) || return 2
   W=$(mktemp -d); chmod 700 "$W"; mkdir -p "$GEN"
   local mode=""; [ "$REC_CD" = true ] && mode=cron-only

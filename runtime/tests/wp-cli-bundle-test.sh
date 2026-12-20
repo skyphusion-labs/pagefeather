@@ -85,7 +85,7 @@ got=$(shasum -a 512 "$T/on/wordpress/wp-cli.phar" 2>/dev/null | awk '{print $1}'
 ok "endpoint on places the phar at the runner path and the pin matches (rc $rc)" "$([ $rc = 0 ] && [ "$got" = "$pin" ] && echo 1 || echo 0)"
 zip_tree "$T/on" "$T/on.zip"
 on_names=$(sig "$T/on.zip" | tail -n +2)
-ok "the on bundle lists wordpress/wp-cli.phar and the off bundle does not" "$(printf '%s\n' "$on_names" | grep -qx 'wordpress/wp-cli.phar' && ! printf '%s\n' "$off_sig" | grep -qx 'wordpress/wp-cli.phar' && echo 1 || echo 0)"
+ok "the on bundle lists wordpress/wp-cli.phar and the off bundle does not" "$(grep -qx 'wordpress/wp-cli.phar' <<<"$on_names" && ! grep -qx 'wordpress/wp-cli.phar' <<<"$off_sig" && echo 1 || echo 0)"
 
 # A changed file fails, and the tree is left without the phar.
 mkdir -p "$T/cache-bad"

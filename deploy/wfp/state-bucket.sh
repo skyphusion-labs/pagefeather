@@ -49,7 +49,7 @@ check() {
     if printf '%s' "$body" | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("result",{}).get("domains")==[] else 1)'; then judge "custom domains" ok "none"; else judge "custom domains" bad "a custom domain names the bucket"; fi
   else judge "custom domains" unread "HTTP $code"; fi
   out=$(call GET /cors) || true; code=${out##*$'\n'}
-  if [ "$code" = 200 ]; then judge "CORS" bad "a CORS rule exists"; elif [ "$code" = 404 ] || printf '%s' "$out" | grep -q 'does not exist'; then judge "CORS" ok "none"; else judge "CORS" unread "HTTP $code"; fi
+  if [ "$code" = 200 ]; then judge "CORS" bad "a CORS rule exists"; elif [ "$code" = 404 ] || grep -q 'does not exist' <<<"$out"; then judge "CORS" ok "none"; else judge "CORS" unread "HTTP $code"; fi
   out=$(call GET /lifecycle) || true; code=${out##*$'\n'}; body=${out%$'\n'*}
   if [ "$code" = 200 ]; then
     if printf '%s' "$body" | python3 -I -c 'import json,sys

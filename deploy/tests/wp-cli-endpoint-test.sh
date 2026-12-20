@@ -42,7 +42,7 @@ run WP_CLI_ENDPOINT=on CUSTOM_DOMAIN="$HOST" ACCESS_AUD="$AUD" ACCESS_TEAM="$TEA
 ok "on with the domain, AUD and team passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
 
 got=$(vars WP_CLI_ENDPOINT=on ACCESS_AUD="$AUD" ACCESS_TEAM="$TEAM")
-ok "the three vars render when set" "$(printf '%s\n' "$got" | grep -qx 'WP_CLI_ENDPOINT = "on"' && printf '%s\n' "$got" | grep -qx "ACCESS_AUD = \"$AUD\"" && printf '%s\n' "$got" | grep -qx "ACCESS_TEAM = \"$TEAM\"" && echo 1 || echo 0)"
+ok "the three vars render when set" "$(grep -qx 'WP_CLI_ENDPOINT = "on"' <<<"$got" && grep -qx "ACCESS_AUD = \"$AUD\"" <<<"$got" && grep -qx "ACCESS_TEAM = \"$TEAM\"" <<<"$got" && echo 1 || echo 0)"
 
 # shellcheck source=../lib/recorded-inputs.sh
 . "$ROOT/deploy/lib/recorded-inputs.sh"

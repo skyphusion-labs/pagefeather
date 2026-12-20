@@ -45,12 +45,12 @@ API_MODE=fail; r=$(run); ok "an api failure derives nothing ($r)" "$([ "$r" = "r
 API_MODE=ok
 
 echo "2. what must NOT change"
-r=$(run HYPERDRIVE_PROVIDER=azure); ok "a provider already set (this run or the record) is kept, not re-derived ($r)" "$(printf '%s' "$r" | grep -q 'prov=azure ' && echo 1 || echo 0)"
-r=$(run DROP_SETTINGS=HYPERDRIVE_PROVIDER); ok "DROP_SETTINGS=HYPERDRIVE_PROVIDER is a drop on purpose: nothing derived ($r)" "$(printf '%s' "$r" | grep -q 'prov= ' && echo 1 || echo 0)"
-r=$(run "DROP_SETTINGS=PHP_INI,HYPERDRIVE_PROVIDER"); ok "...also in a list ($r)" "$(printf '%s' "$r" | grep -q 'prov= ' && echo 1 || echo 0)"
-r=$(run DROP_SETTINGS=HYPERDRIVE_SQL_MODE); ok "dropping another setting still derives the provider ($r)" "$(printf '%s' "$r" | grep -q 'prov=planetscale' && echo 1 || echo 0)"
+r=$(run HYPERDRIVE_PROVIDER=azure); ok "a provider already set (this run or the record) is kept, not re-derived ($r)" "$(grep -q 'prov=azure ' <<<"$r" && echo 1 || echo 0)"
+r=$(run DROP_SETTINGS=HYPERDRIVE_PROVIDER); ok "DROP_SETTINGS=HYPERDRIVE_PROVIDER is a drop on purpose: nothing derived ($r)" "$(grep -q 'prov= ' <<<"$r" && echo 1 || echo 0)"
+r=$(run "DROP_SETTINGS=PHP_INI,HYPERDRIVE_PROVIDER"); ok "...also in a list ($r)" "$(grep -q 'prov= ' <<<"$r" && echo 1 || echo 0)"
+r=$(run DROP_SETTINGS=HYPERDRIVE_SQL_MODE); ok "dropping another setting still derives the provider ($r)" "$(grep -q 'prov=planetscale' <<<"$r" && echo 1 || echo 0)"
 r=$( ( unset HYPERDRIVE_PROVIDER; SITE_KIND=b-dosql; REC_HD_ID=$ID; a_provider_recover >/dev/null 2>&1; echo "prov=${HYPERDRIVE_PROVIDER:-}" ) ); ok "a b-dosql site derives nothing ($r)" "$([ "$r" = "prov=" ] && echo 1 || echo 0)"
-r=$(run REC_HD_ID=zz); ok "a recorded id that is not 32 hex is never fetched: nothing derived ($r)" "$(printf '%s' "$r" | grep -q 'prov= ' && echo 1 || echo 0)"
+r=$(run REC_HD_ID=zz); ok "a recorded id that is not 32 hex is never fetched: nothing derived ($r)" "$(grep -q 'prov= ' <<<"$r" && echo 1 || echo 0)"
 
 echo "3. wiring: where the two fixes sit in deploy/wfp/site"
 S="$WFP/site"

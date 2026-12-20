@@ -19,7 +19,7 @@ unset SITE_B_KNOWN
 out=$(hd_configs 2>&1); rc=$?
 ok "an empty account (total_pages 0, result []): hd_configs prints nothing, exit 0 (rc $rc)" "$([ "$rc" = 0 ] && [ -z "$out" ] && echo 1 || echo 0)"
 out=$(hd_delete shop 2>&1); rc=$?
-ok "kind a: the last site's hd_delete finishes (rc $rc)" "$([ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'none' && echo 1 || echo 0)"
+ok "kind a: the last site's hd_delete finishes (rc $rc)" "$([ "$rc" = 0 ] && grep -q 'none' <<<"$out" && echo 1 || echo 0)"
 SITE_B_KNOWN=1; out=$(hd_delete shop 2>&1); rc=$?
 ok "b-dosql known: hd_delete finishes (rc $rc)" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
 unset SITE_B_KNOWN

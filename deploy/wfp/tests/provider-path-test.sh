@@ -38,8 +38,8 @@ check_tree() { # check_tree <label> <root as given, not resolved>
   pa() { ( ROOT="$R"; . "$R/deploy/lib/provider.sh"; unset HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS; for a in "$@"; do export "$a"; done
       provider_apply a >/dev/null 2>&1; rc=$?; echo "rc=$rc mode=${HYPERDRIVE_SQL_MODE:-} ocv=${OBJECT_CACHE_VERSIONS:-}" ); }
   o=$(pa HYPERDRIVE_PROVIDER=planetscale); ok "provider_apply planetscale derives the mode and OCV=0 ($o)" "$([ "$o" = "rc=0 mode=$PS_MODE ocv=0" ] && echo 1 || echo 0)"
-  o=$(pa HYPERDRIVE_PROVIDER=__proto__); ok "provider_apply refuses __proto__ ($o)" "$(printf '%s' "$o" | grep -q '^rc=2' && echo 1 || echo 0)"
-  o=$(pa HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES); ok "provider_apply refuses a bad mode ($o)" "$(printf '%s' "$o" | grep -q '^rc=2' && echo 1 || echo 0)"
+  o=$(pa HYPERDRIVE_PROVIDER=__proto__); ok "provider_apply refuses __proto__ ($o)" "$(grep -q '^rc=2' <<<"$o" && echo 1 || echo 0)"
+  o=$(pa HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES); ok "provider_apply refuses a bad mode ($o)" "$(grep -q '^rc=2' <<<"$o" && echo 1 || echo 0)"
   # the render door: render_conf, kind a
   local APP="$R/runtime" COMPAT
   COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)

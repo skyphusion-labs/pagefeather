@@ -77,7 +77,7 @@ make -j"$(nproc)" "${gen[@]}" > "$work/make-gen.log" 2>&1 \
 mapfile -t objs < <(grep -oE 'ext/opcache/[A-Za-z0-9_/]+\.lo' Makefile | sort -u)
 [ "${#objs[@]}" -gt 0 ] || fail "no ext/opcache objects in the Makefile"
 for f in zend_persist ZendAccelerator zend_file_cache opcache_module; do
-  printf '%s\n' "${objs[@]}" | grep -qx "ext/opcache/$f.lo" || fail "ext/opcache/$f.lo is not a build object"
+  grep -qx "ext/opcache/$f.lo" <<<"$(printf '%s\n' "${objs[@]}")" || fail "ext/opcache/$f.lo is not a build object"
 done
 make -j"$(nproc)" "${objs[@]}" > "$work/make.log" 2>&1 || { tail -60 "$work/make.log"; fail "compiling ext/opcache failed"; }
 echo "compiled ${#objs[@]} ext/opcache objects"

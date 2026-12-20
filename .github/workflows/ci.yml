@@ -650,6 +650,14 @@ jobs:
         run: |
           python3 -I tests/ci/tests_wired_test.py
           python3 -I tests/ci/tests_wired.py
+      - name: No echo, printf or cat piped into grep -q under pipefail (#3405, #3401, #3386)
+        # tests/ci/pipe_grep_q.py: under set -o pipefail, grep -q stops at the first matching line, the writer upstream dies of
+        # SIGPIPE, and the pipeline status is 141. bash on Linux writes a text line by line, so a loaded runner reads "found" as
+        # "not found" (or, behind a !, "absent" as the truth). macOS writes once, so a laptop never shows it. Read the text through a
+        # here-string: grep -q ... <<<"$x". The check names file:line; its test plants each shape and its safe twin.
+        run: |
+          python3 -I tests/ci/pipe_grep_q_test.py
+          python3 -I tests/ci/pipe_grep_q.py
       - name: Engine tests read the engine source through one helper (#1994)
         # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
         # engine-src.php) returns runtime/index.js and then each module in sorted order. The guard fails on a test that reads

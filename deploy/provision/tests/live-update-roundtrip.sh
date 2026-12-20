@@ -123,7 +123,7 @@ case "$PF_ZONE_DOMAIN" in
   *.*) ;;
   *) die_cnm "PF_ZONE_DOMAIN must be a hostname" ;;
 esac
-if ! printf '%s' "$PF_PLACEMENT" | grep -Eq '^(aws|gcp|azure):[a-z0-9-]{2,40}$'; then
+if ! grep -Eq '^(aws|gcp|azure):[a-z0-9-]{2,40}$' <<<"$PF_PLACEMENT"; then
   die_cnm "PF_PLACEMENT must be <aws|gcp|azure>:<region>"
 fi
 [ -d "$BDOSQL_BUNDLE_DIR" ] || die_cnm "BDOSQL_BUNDLE_DIR is not a directory"
@@ -566,12 +566,12 @@ write_known_rows() {
   # A core-path site has no WordPress install to rely on, so the row goes into a table of its own (SQLite in the object).
   printf '%s\n%s\n' '{"sql":"CREATE TABLE IF NOT EXISTS pf1481probe (id INTEGER PRIMARY KEY, v TEXT NOT NULL)"}' "{\"sql\":\"INSERT INTO pf1481probe (id, v) VALUES (1481, '$ROW')\"}" > "$WORK/wp-row.ndjson"
   site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-row.ndjson" "https://$WP_HOST/_dbimport?append=1" || true
-  if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$WP_NAME" wp write written; WP_ROW_OK=1
+  if [ "$SC_CODE" = 200 ] && grep -q '"ok":true' <<<"$BODY"; then data_event "$WP_NAME" wp write written; WP_ROW_OK=1
   else echo "wp known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$WP_NAME" wp write could-not-measure; CNM=1; fi
   # a: a one-row table in the owner's MySQL, through the site's Hyperdrive binding.
   printf '%s\n%s\n' "{\"sql\":\"CREATE TABLE \`$A_TABLE\` (\`id\` bigint unsigned NOT NULL AUTO_INCREMENT, \`v\` varchar(64) NOT NULL, PRIMARY KEY (\`id\`)) ENGINE=InnoDB\"}" "{\"sql\":\"INSERT INTO \`$A_TABLE\` (\`id\`, \`v\`) VALUES (1481, '$ROW')\"}" > "$WORK/a-row.ndjson"
   site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-row.ndjson" "https://$A_HOST/_sqlimport" || true
-  if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$A_NAME" a write written; A_ROW_OK=1
+  if [ "$SC_CODE" = 200 ] && grep -q '"ok":true' <<<"$BODY"; then data_event "$A_NAME" a write written; A_ROW_OK=1
   else echo "a known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$A_NAME" a write could-not-measure; CNM=1; fi
 }
 
@@ -582,7 +582,7 @@ read_known_rows() {
   if [ "${WP_ROW_OK:-0}" = 1 ]; then
     site_curl wp "https://$WP_HOST/_dbexport" || true
     if [ "$SC_CODE" = 200 ] && [ -n "$BODY" ]; then
-      if printf '%s' "$BODY" | grep -q -F -- "$ROW"; then WP_SEEN=yes; else WP_SEEN=no; fi
+      if grep -q -F -- "$ROW" <<<"$BODY"; then WP_SEEN=yes; else WP_SEEN=no; fi
     fi
   fi
   if [ "${A_ROW_OK:-0}" = 1 ]; then

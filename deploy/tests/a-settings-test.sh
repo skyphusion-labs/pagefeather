@@ -122,7 +122,7 @@ ok "fresh: status, install, status; rc 0; the read-back says complete" "$([ "$(c
 ok "done: ONE status read and NO install (a re-deploy never drops and re-makes the triggers)" "$([ "$(cat "$T/ocv-done.rc")" = 0 ] && [ "$(grep _ocversions "$T/ocv-done.log" | tr '\n' ' ')" = "GET /_ocversions?op=status " ] && grep -q 'versions table: already complete' "$T/ocv-done.out" && echo 1 || echo 0)"
 ok "notrig: rc 0, and a loud WARNING that the var is inert" "$([ "$(cat "$T/ocv-notrig.rc")" = 0 ] && grep -q 'WARNING: OBJECT_CACHE_VERSIONS is on but INERT' "$T/ocv-notrig.out" && echo 1 || echo 0)"
 ok "down: rc 1 (the deploy stops: the default's state is unknown)" "$([ "$(cat "$T/ocv-down.rc")" = 1 ] && echo 1 || echo 0)"
-ok "the output never prints the token" "$(cat "$T"/ocv-*.out | grep -q tok && echo 0 || echo 1)"
+ok "the output never prints the token" "$(grep -q tok "$T"/ocv-*.out && echo 0 || echo 1)"
 # skyphusion-labs/pagefeather#2377 (ernst threat model, items 10, 11, 9): a redirect or an HTML answer fails closed, the token is
 # checked and https is the only scheme (plain http for localhost), and a rerun after a client timeout converges with no second POST.
 # Outputs go to ocx-*.out; the token is judged as a whole word (the text says "token" and that is not it).
@@ -147,7 +147,7 @@ sleep 3
 ocx_run slow2 18738 http://127.0.0.1:18738 tok
 kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
 ok "#2377 converge: the first call times out at the client (rc 1), the second reads complete (rc 0) and makes NO POST (one POST in all)" "$([ "$(cat "$T/ocx-slow1.rc")" = 1 ] && [ "$(cat "$T/ocx-slow2.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-slow.log")" = 1 ] && grep -q 'already complete' "$T/ocx-slow2.out" && echo 1 || echo 0)"
-ok "#2377 the new cases never print the token (whole word)" "$(cat "$T"/ocx-*.out | grep -qw tok && echo 0 || echo 1)"
+ok "#2377 the new cases never print the token (whole word)" "$(grep -qw tok "$T"/ocx-*.out && echo 0 || echo 1)"
 ok "deploy.sh runs it after the install, for variant a unless OBJECT_CACHE_VERSIONS=0" "$(grep -q 'if \[ "\$VARIANT" = a \] && \[ "\${OBJECT_CACHE_VERSIONS:-1}" != 0 \]; then a_ocv_install "\$URL" "\$SPIKE_TOKEN" || exit 1; fi' "$ROOT/deploy/deploy.sh" && [ "$(grep -n 'a_ocv_install "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" -gt "$(grep -n 'install_wordpress "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" ] && echo 1 || echo 0)"
 # skyphusion-labs/pagefeather#2307: deploy.sh's OWN install line, run after provider_apply (a_ocv_install stubbed to print): Azure takes the
 # table install path, with the provider named or only the host known (no provider is derived from an Azure host); PlanetScale (no triggers) does not.
