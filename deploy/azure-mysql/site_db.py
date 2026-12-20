@@ -394,13 +394,13 @@ def verify(run, database, user, admin=""):
         raise Refused("the grants of %s are not those of a per-site user: %s" % (user, "; ".join(bad)))
 
 
-# pagefeather#3457: the conformance names. A box makes <SITE_TAG><a|b|c> databases (SITE_TAG = cq + 4 characters of the round tag + the lane p|w + b + 2 digits) and
+# pagefeather#3457: the conformance names. A box makes <SITE_TAG><a|b|c|d> databases (SITE_TAG = cq + 4 characters of the round tag + the lane p|w + b + 2 digits) and
 # <db>u<6 hex> users. A round holds the lock alone, so a name of this exact shape whose round tag is not the caller's is a leak of an earlier round. Nothing else is ever touched.
 SWEEP_TAG_RE = re.compile(r"cq[a-z0-9]{4}")
-SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]")
-SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}")
-SWEEP_DB_LIST = "SELECT schema_name FROM information_schema.schemata WHERE schema_name REGEXP '^cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]$'"
-SWEEP_USER_LIST = "SELECT User FROM mysql.user WHERE Host = '%%' AND User REGEXP '^cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}$'" % ()
+SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]")
+SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]u[0-9a-f]{6}")
+SWEEP_DB_LIST = "SELECT schema_name FROM information_schema.schemata WHERE schema_name REGEXP '^cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]$'"
+SWEEP_USER_LIST = "SELECT User FROM mysql.user WHERE Host = '%%' AND User REGEXP '^cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]u[0-9a-f]{6}$'" % ()
 
 
 def _names(run, sql, rx, keep_tag):

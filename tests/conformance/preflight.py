@@ -249,7 +249,7 @@ def job_inputs(text):
         if "$" not in m.group(2):   # a default that is itself an expansion (SITE_WP=${SITE_TAG}a) is derived below
             vals.setdefault(m.group(1), m.group(2))
     tag = vals.get("SITE_TAG", "bl1203")
-    for k, x in (("SITE_WP", "a"), ("SITE_WC", "b"), ("SITE_WCAPI", "c")):
+    for k, x in (("SITE_WP", "a"), ("SITE_WC", "b"), ("SITE_WCAPI", "c"), ("SITE_STORE", "d")):
         vals.setdefault(k, tag + x)
     return vals
 
@@ -609,7 +609,7 @@ def created_names(inp, res, job):
     """Every name the job makes, from its inputs, from the resources file it ships and from the fakes' own record of every
     create and delete call (MUST 21). (kind, name) pairs."""
     names = []
-    for k in ("SITE_WP", "SITE_WC", "SITE_WCAPI", "NAMESPACE", "SITEMAP_TITLE", "OUTBOUND_NAME", "STATE_BUCKET_NAME"):
+    for k in ("SITE_WP", "SITE_WC", "SITE_WCAPI", "SITE_STORE", "NAMESPACE", "SITEMAP_TITLE", "OUTBOUND_NAME", "STATE_BUCKET_NAME"):
         if inp.get(k):
             names.append((k, inp[k]))
     names.append(("box", job["box"]))

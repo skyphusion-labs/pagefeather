@@ -73,7 +73,7 @@ def stem_of(tag, lane, n):
 def _job(k, tag, sha, mode):
     t = tag + k.lane
     b = "%sb%02d" % (t, k.n)
-    i = {"SITE_KIND": k.site_kind, "SITE_TAG": t, "SITE_WP": b + "a", "SITE_WC": b + "b", "SITE_WCAPI": b + "c", "ARMS": k.arms}
+    i = {"SITE_KIND": k.site_kind, "SITE_TAG": t, "SITE_WP": b + "a", "SITE_WC": b + "b", "SITE_WCAPI": b + "c", "SITE_STORE": b + "d", "ARMS": k.arms}
     # NOT inputs: STATE_BUCKET_NAME, NAMESPACE, SITEMAP_TITLE, OUTBOUND_NAME. The broker names the stack (parallel.box_env, ernst TM-MR1214 MUST 4) and the box job refuses a job input that
     # differs from it (exit 19, found by the real preflight on 2026-12-16: the first planner wrote its own names and every job died at the tier preflight).
     if k.row == "conf":
