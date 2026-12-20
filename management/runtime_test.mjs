@@ -38,6 +38,23 @@ Deno.test('only server-approved names reach a CLI entry', async () => {
   }
 });
 
+Deno.test('provider values must be strings before launch', async () => {
+  const node = await nodePath();
+  const cwd = Deno.cwd();
+  const entry = join(cwd, 'unused-' + crypto.randomUUID());
+  const config = { node, cwd, entry, args: [] };
+  const valid = { CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_API_TOKEN: 'fixture' };
+  // Valid strings reach the entry check. Invalid values must stop earlier.
+  assert.equal((await execute({ ...config, env: valid })).kind, 'spawn_failed');
+  for (const key of Object.keys(valid)) {
+    for (const value of [42, null, { toString: () => 'fixture' }]) {
+      const env = { ...valid, [key]: value };
+      const result = await execute({ ...config, env });
+      assert.equal(result.kind, 'invalid_configuration', key + ' accepted ' + typeof value);
+    }
+  }
+});
+
 Deno.test('missing entry fails before starting Node', async () => {
   const cwd = Deno.cwd();
   const node = await nodePath();

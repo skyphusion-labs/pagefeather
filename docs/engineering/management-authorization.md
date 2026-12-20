@@ -45,6 +45,10 @@ environment allowlist. The runner clears the inherited environment and
 accepts only `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for
 provider calls. Offline execution can supply `HOME` alone. It must match
 the configured working directory and cannot accompany credentials.
+When you set `HOME`, only the service account may write to that directory.
+Node can load modules from `$HOME/.node_modules`. Tools the CLI starts
+can also read configuration and caches there.
+
 A missing CLI entry returns `spawn_failed` before launch. This file check
 cannot detect a replacement between the check and execution.
 
