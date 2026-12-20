@@ -2404,6 +2404,7 @@ jobs:
           python3 -I tests/integration/package-preview-test.py
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
+          node --test tests/integration/controller-portability-test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
