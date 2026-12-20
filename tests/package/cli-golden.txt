@@ -20,6 +20,8 @@ commands:
   auth        sign in to a provider from this machine (auth cloudflare login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
+Use pagefeather site add --help for databases.
 
 Preview and Research edges (not the supported path):
   azion       operate a private Azion site with MySQL or SQLite (Preview)
@@ -57,6 +59,8 @@ commands:
   auth        sign in to a provider from this machine (auth cloudflare login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
+Use pagefeather site add --help for databases.
 
 Preview and Research edges (not the supported path):
   azion       operate a private Azion site with MySQL or SQLite (Preview)
@@ -94,6 +98,8 @@ commands:
   auth        sign in to a provider from this machine (auth cloudflare login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
+Use pagefeather site add --help for databases.
 
 Preview and Research edges (not the supported path):
   azion       operate a private Azion site with MySQL or SQLite (Preview)
@@ -131,6 +137,8 @@ commands:
   auth        sign in to a provider from this machine (auth cloudflare login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
+Use pagefeather site add --help for databases.
 
 Preview and Research edges (not the supported path):
   azion       operate a private Azion site with MySQL or SQLite (Preview)
@@ -871,7 +879,7 @@ usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|re
   --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
   --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
   --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
-  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
+  --create <provider> make one using a provider supported by the edge
   --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
   --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
   --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
@@ -2492,6 +2500,14 @@ usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --creat
 Make a new site: one Worker on your Cloudflare account, running WordPress.
 The first install takes about 2 minutes. When it is done, add prints the site URL and how to log in.
 
+Available edges and databases:
+  cloudflare  sqlite, mysql
+  cloudflare-wfp  sqlite, mysql
+  bunny  sqlite, mysql
+  azion  sqlite
+  fastedge  sqlite, mysql
+  wasmer  mysql
+
   --db sqlite|mysql                          the database; default sqlite (built in). mysql needs --attach or --create: there is no default
   --attach <ref>                             use a database you already have: a Hyperdrive id (cloudflare)
   --create <provider>                        make a database first: planetscale (cloudflare)
@@ -2510,22 +2526,19 @@ example: pagefeather site add my-blog
 === ["site","add","--edge","cloudflare","--help"]
 code: 0
 --- out
-usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]
-Make a new site: one Worker on your Cloudflare account, running WordPress.
-The first install takes about 2 minutes. When it is done, add prints the site URL and how to log in.
+usage: pagefeather site add <site> --edge cloudflare [options]
 
-  --db sqlite|mysql                          the database; default sqlite (built in). mysql needs --attach or --create: there is no default
-  --attach <ref>                             use a database you already have: a Hyperdrive id (cloudflare)
-  --create <provider>                        make a database first: planetscale (cloudflare)
-  --placement <aws|gcp|azure>:<region>|none  where the Hyperdrive config sits (mysql with --attach)
-  --token-file <new file>                    save the site token here; default ./<site>.token (mode 600). It is the only copy
-  --admin-file <new file>                    save the admin login here; default ./<site>.admin.json (mode 600)
-  --retry-file <path>                        a file that remembers the install, so an interrupted add can finish
-  --resume                                   finish an interrupted install: repeat the original add with its retry, token and admin files, then add --resume
+Available databases:
+  cloudflare  sqlite
+  cloudflare  mysql
 
-Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
-(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
-example: pagefeather site add my-blog
+  --attach <ref>  use an existing MySQL database
+  --create <provider>  planetscale
+  --db <database>  select the database
+  --state <dir>    site record directory
+  --json           print a JSON result
+
+example: pagefeather site add my-blog --edge cloudflare
 --- err
 
 
@@ -2866,7 +2879,7 @@ code: 2
 
 --- err
 note: "pagefeather bunny-jobs start --ledger my-blog/run.json" is now "pagefeather site jobs start my-blog --edge bunny --state my-blog"; the old spelling is removed in 0.8.0
-error: the ledger <HOME>/my-blog/run.json cannot be read as JSON (ENOENT). Nothing was changed.
+error: the ledger /private<HOME>/my-blog/run.json cannot be read as JSON (ENOENT). Nothing was changed.
 
 === ["wasmer","remove","my-blog","--confirm","o/a","--discard-database"]
 code: 2

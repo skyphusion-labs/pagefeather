@@ -79,7 +79,7 @@ const lines = (s) => s.split('\n').filter((l) => l !== '');
   for (const f of ['--delete-data', '--confirm', '--keep-data', '--report']) ok(`site remove --help lists ${f}`, rm.includes(f), rm);
   ok('site remove --help says there is no undo', /no undo/.test(rm), rm);
   const withEdge = await go(['site', 'add', '--edge', 'cloudflare', '--help']);
-  ok('site add --edge cloudflare --help is the add help', withEdge.code === 0 && withEdge.out === add, withEdge.out);
+  ok('site add --edge cloudflare --help lists only that edge', withEdge.code === 0 && /Available databases:[\s\S]*cloudflare  sqlite[\s\S]*cloudflare  mysql/.test(withEdge.out) && !/  bunny  /.test(withEdge.out), withEdge.out);
   const st = (await go(['site', 'status', '--help'])).out;
   const ck = (await go(['site', 'check', '--help'])).out;
   ok('site status --help says how it differs from check', /read-only/i.test(st) && /site check/.test(st), st);

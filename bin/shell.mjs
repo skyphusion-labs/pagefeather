@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
 import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.mjs';
 import { runEdge, usageOf } from '../deploy/provision/edge-adapter.mjs';
+import { CAPABILITY_EDGES } from '../deploy/provision/capabilities.mjs';
 import { DB_USAGE, EDGE_USAGE, closest, rewriteAlias, show, siteUsageFor } from '../deploy/provision/grammar.mjs';
 
 const JSON_FAILED_MSG = 'the command failed or was partly done; the reason is on stderr';
@@ -160,7 +161,7 @@ export function version() {
 
 // The supported path first (site, db, auth), then the Preview and Research edges, then the old spellings (pagefeather#3305).
 const FIRST = ['site', 'db', 'auth', 'preflight', 'edge'];
-const PREVIEW_EDGES = ['azion', 'bunny', 'bunny-jobs', 'fastedge', 'wasmer'];
+const PREVIEW_EDGES = [...CAPABILITY_EDGES.filter(e => e !== 'cloudflare' && e !== 'cloudflare-wfp'), 'bunny-jobs'].sort();
 const OLD_SPELLINGS = ['worker', 'onboard', 'wfp'];
 
 export function helpText(subcommands = SUBCOMMANDS) {
@@ -181,6 +182,8 @@ export function helpText(subcommands = SUBCOMMANDS) {
     '',
     'commands:',
     ...list(main),
+    `Site edges: ${CAPABILITY_EDGES.join(', ')}.`,
+    'Use pagefeather site add --help for databases.',
     ...(preview.length ? ['', 'Preview and Research edges (not the supported path):', ...list(preview)] : []),
     ...(old.length ? ['', 'Old spellings (they still work; use the command each one names):', ...list(old)] : []),
     '',

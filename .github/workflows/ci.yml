@@ -2339,6 +2339,8 @@ jobs:
           node tests/package/edge-adapter-test.mjs
           node tests/package/remove-rule-test.mjs
           node tests/package/site-grammar-test.mjs
+          node tests/package/capabilities-test.mjs
+          node scripts/cli-support-table.mjs
           node tests/package/json-envelope-test.mjs
           node tests/package/help-test.mjs
           node tests/package/messages-test.mjs

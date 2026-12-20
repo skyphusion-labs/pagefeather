@@ -62,6 +62,8 @@ const verb = (action, options, required, check = () => {}, before = () => {}) =>
 const edge = defineEdge({
   edge: 'azion',
   tier: 'preview',
+  siteVerbs: { add: 'add', update: 'update', status: 'status', check: 'check', rollback: 'rollback', backup: 'backup', restore: 'restore', remove: 'remove' },
+  siteAddDatabase: { mysql: 'Give Azion its database at edge setup.' },
   needsCheckout: true,
   checkout: {
     script: 'research/azion-edge/staging.py',

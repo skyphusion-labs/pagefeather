@@ -39,6 +39,7 @@
     "deploy/provision/bunny-jobs.mjs",
     "deploy/provision/cf.mjs",
     "deploy/provision/cli.mjs",
+    "deploy/provision/capabilities.mjs",
     "deploy/provision/cloudflare-edges.mjs",
     "deploy/provision/data-teardown.mjs",
     "deploy/provision/dns-wait.mjs",

@@ -82,6 +82,7 @@ const verb = (action, options, extend) => ({
 const edge = defineEdge({
   edge: 'bunny',
   tier: 'preview',
+  siteVerbs: { add: 'add', check: 'check', update: 'update', rollback: 'rollback', backup: 'backup', remove: 'remove', jobs: 'jobs' },
   needsCheckout: true,
   checkout: {
     script: 'research/bunny-edge/deploy-example.py',
