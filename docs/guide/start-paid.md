@@ -83,14 +83,14 @@ fi
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=...
 # Your own MySQL, through a Hyperdrive config you have:
-npx pagefeather@0.7.0 site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region> --site-token-out ./my-site.token
+npx pagefeather@0.7.0 site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
 ```
 
 To make a PlanetScale database instead (a supported option: one Cloudflare bill, but slower), give `--create planetscale` and the PlanetScale values in place of `--attach` and `--placement`:
 
 ```sh
 export PSCALE_ORG=... PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
-npx pagefeather@0.7.0 site add my-site --db mysql --create planetscale --site-token-out ./my-site.token
+npx pagefeather@0.7.0 site add my-site --db mysql --create planetscale --token-file ./my-site.token
 ```
 
 In 0.7.0 `worker` is the old spelling of `site`: `worker add --kind a ... --hyperdrive <id>` is `site add ... --db mysql --attach <id>`, and `--planetscale` is `--create planetscale`. The old spelling works with a note and is removed in 0.8.0. Do not run `site` on 0.6.0.

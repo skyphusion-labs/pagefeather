@@ -31,12 +31,12 @@ letters, numbers, and hyphens.
 ```sh
 printf 'Cloudflare API token: '; IFS= read -r -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
 export CLOUDFLARE_ACCOUNT_ID=your-account-id
-npx --yes pagefeather@0.7.0 site add my-blog --site-token-out ./my-blog.token
+npx --yes pagefeather@0.7.0 site add my-blog --token-file ./my-blog.token
 ```
 
-`--site-token-out` names a NEW file where the command saves the site token. It is
+`--token-file` names a NEW file where the command saves the site token. It is
 not your Cloudflare token: that one stays in `CLOUDFLARE_API_TOKEN`. With no
-`--site-token-out`, the file is `./my-blog.token`.
+`--token-file`, the file is `./my-blog.token`.
 
 The command downloads the pinned SQLite bundle, then waits at least two minutes
 to confirm the Worker name is unused ([npm limits](limits.md#the-npm-package-npx-pagefeather)).

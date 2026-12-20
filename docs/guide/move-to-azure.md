@@ -86,7 +86,7 @@ It prints the Hyperdrive config id (`hyperdrive_id`), the database (`my-site` wi
 ### 2. Make the new site
 
 ```sh
-npx pagefeather@0.7.0 site add my-site --db mysql --attach <config-id> --placement azure:<region> --site-token-out ~/pf-move/new.token --admin-file ~/pf-move/new.admin.json
+npx pagefeather@0.7.0 site add my-site --db mysql --attach <config-id> --placement azure:<region> --token-file ~/pf-move/new.token --admin-file ~/pf-move/new.admin.json
 ```
 
 [Start here (Workers Paid)](start-paid.md#make-the-site) explains this command, the pinned version, the 2 minutes it takes and its exit codes. The new token file `new.token` is the new site's spike token.
