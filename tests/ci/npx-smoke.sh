@@ -53,7 +53,7 @@ out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
 check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
 # Azure onboarding from npm needs an explicit server and its admin login.
 out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --dry-run 2>&1); rc=$?
-check "npx file:<tarball> onboard azure with no host exits 1" 1 "$rc"
+check "npx file:<tarball> onboard azure with no host exits 2 (a refusal, pagefeather#3402)" 2 "$rc"
 case "$out" in *"no default server"*) echo "PASS onboard azure with no host says there is no default server";; *) echo "FAIL onboard azure with no host says there is no default server: $out"; fail=1;; esac
 out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --placement azure:eastus --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard azure --host --dry-run exits 0" 0 "$rc"
