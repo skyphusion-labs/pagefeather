@@ -1,4 +1,8 @@
 // Metadata versions are independent of CLI result schema versions.
+import { SITE_NAME_RE } from './shared.mjs';
+
+export const SITE_POSITIONAL = Object.freeze({ name: 'site', pattern: SITE_NAME_RE.source });
+export const ARGV_RULE = 'Place flags first, then --, then positionals. Refuse positionals beginning with -.';
 export const METADATA_VERSION = 1;
 export const RESULT_SCHEMA = Object.freeze({
   type: 'object', required: ['schema', 'command', 'ok', 'code'],
@@ -20,17 +24,25 @@ function option(name, declaration) {
     throw new TypeError('Unknown option type: ' + name);
   }
   // File paths and credentials are supplied by the local operator or server.
-  const controlled = /(?:token|password|secret|credential|file|path|dir|state|profile)/i.test(name);
+  const sensitiveNames = new Set(['out', 'from', 'report', 'uploads-out', 'bundle', 'restore-bundle',
+    'snapshot', 'source', 'assets', 'public-assets', 'artifact', 'build', 'mysql-ca', 'mysql-config',
+    'bridge-config', 'wordpress-archive', 'woocommerce-archive', 'quiesce-script', 'site-url',
+    'woocommerce-url', 'from-origin', 'attach']);
+  const controlled = sensitiveNames.has(name) || /(?:token|password|secret|credential|file|path|dir|state|profile|key)/i.test(name)
+    || ['secret', 'path', 'url', 'exec'].includes(declaration.kind);
+  const value = !controlled && declaration.kind === 'value';
   const result = {
-    name: '--' + name, type: declaration.type, required: declaration.required === true,
+    name: '--' + name, type: declaration.type,
+    kind: ['secret', 'path', 'url', 'exec', 'value'].includes(declaration.kind) ? declaration.kind : 'unclassified',
+    required: declaration.required === true,
     multiple: declaration.multiple === true,
-    exposure: controlled ? 'server' : 'unclassified',
+    exposure: controlled ? 'server' : 'local',
   };
   if (typeof declaration.description === 'string') result.description = declaration.description;
   if (Array.isArray(declaration.choices) && declaration.choices.every(v => typeof v === 'string')) {
     result.choices = [...declaration.choices];
   }
-  if (!controlled && Object.hasOwn(declaration, 'default') &&
+  if (value && Object.hasOwn(declaration, 'default') &&
       ['string', 'boolean', 'number'].includes(typeof declaration.default)) result.default = declaration.default;
   return result;
 }
@@ -38,14 +50,19 @@ function option(name, declaration) {
 // Project the same option declarations consumed by the adapter parser.
 // Remote exposure requires an explicit decision for each command and input.
 export function projectCommand({ id, description, declaration, capability, exposure = 'local', inputs = {} }) {
-  const effect = effects[id.split(' ').at(-1)] ?? 'unknown';
+  if (!['local', 'remote'].includes(exposure)) throw new TypeError('Invalid exposure');
+  const match = /^site ([a-z]+)$/.exec(id);
+  const effect = match && Object.hasOwn(effects, match[1]) ? effects[match[1]] : 'unknown';
   if (!id || !description || !declaration || !capability || effect === 'unknown' && exposure !== 'local') {
     throw new TypeError('Unclassified command');
   }
   const options = Object.entries(declaration.options ?? {}).map(([name, value]) => {
     const item = option(name, value);
-    if (item.exposure !== 'server' && ['remote', 'local', 'server'].includes(inputs[name])) item.exposure = inputs[name];
-    if (item.exposure === 'unclassified') item.exposure = 'local';
+    if (inputs[name] === 'remote') {
+      if (value.kind !== 'value' || item.exposure === 'server') throw new TypeError('Unclassified remote input');
+      item.exposure = 'remote';
+    } else if (inputs[name] === 'server') item.exposure = 'server';
+    if (item.exposure === 'server') delete item.default;
     return item;
   });
   return {
@@ -53,6 +70,6 @@ export function projectCommand({ id, description, declaration, capability, expos
     preflight: effect === 'write' || effect === 'destructive',
     confirmation: effect === 'destructive' ? 'required' : 'unclassified',
     credentials: capability.credentials ?? [], positionals: declaration.positionals ?? null,
-    options, capability: { ...capability }, resultSchema: RESULT_SCHEMA,
+    options, siteName: declaration.siteName ?? null, capability: { ...capability }, resultSchema: RESULT_SCHEMA,
   };
 }

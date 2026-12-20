@@ -2,42 +2,334 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Pagefeather command metadata version 1",
   "type": "object",
-  "required": ["metadataVersion", "commands"],
   "properties": {
-    "metadataVersion": { "const": 1 },
+    "metadataVersion": {
+      "const": 1
+    },
+    "argvRule": {
+      "type": "string"
+    },
     "commands": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "description", "effect", "exposure", "preflight", "confirmation", "credentials", "positionals", "options", "capability", "resultSchema"],
         "properties": {
-          "id": { "type": "string" },
-          "description": { "type": "string" },
-          "effect": { "enum": ["read", "write", "destructive", "unknown"] },
-          "exposure": { "enum": ["local", "remote"] },
-          "preflight": { "type": "boolean" },
-          "confirmation": { "enum": ["required", "unclassified"] },
-          "credentials": { "type": "array", "items": { "type": "string" } },
-          "positionals": { "type": ["integer", "array", "null"] },
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "destructive",
+              "unknown"
+            ]
+          },
+          "exposure": {
+            "enum": [
+              "local",
+              "remote"
+            ]
+          },
+          "preflight": {
+            "type": "boolean"
+          },
+          "confirmation": {
+            "enum": [
+              "required",
+              "unclassified"
+            ]
+          },
+          "credentials": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "positionals": {
+            "type": [
+              "integer",
+              "array",
+              "null"
+            ]
+          },
+          "siteName": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "pattern"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "options": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["name", "type", "required", "multiple", "exposure"],
               "properties": {
-                "name": { "type": "string" },
-                "type": { "enum": ["string", "boolean"] },
-                "required": { "type": "boolean" },
-                "multiple": { "type": "boolean" },
-                "exposure": { "enum": ["local", "server", "remote"] },
-                "default": { "type": ["string", "boolean", "number"] }
-              }
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "string",
+                    "boolean"
+                  ]
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "multiple": {
+                  "type": "boolean"
+                },
+                "exposure": {
+                  "enum": [
+                    "local",
+                    "server",
+                    "remote"
+                  ]
+                },
+                "description": {
+                  "type": "string"
+                },
+                "choices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default": {
+                  "type": [
+                    "string",
+                    "boolean",
+                    "number"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "secret",
+                    "path",
+                    "url",
+                    "exec",
+                    "value",
+                    "unclassified"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "required",
+                "multiple",
+                "exposure",
+                "kind"
+              ],
+              "additionalProperties": false
             }
           },
-          "capability": { "type": "object" },
-          "resultSchema": { "type": "object" }
-        }
+          "capability": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "variants": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "edge": {
+                          "type": "string"
+                        },
+                        "db": {
+                          "type": "string"
+                        },
+                        "verb": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "adapterVerb": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "adapterOptions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "enum": [
+                                  "string",
+                                  "boolean"
+                                ]
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "multiple": {
+                                "type": "boolean"
+                              },
+                              "exposure": {
+                                "enum": [
+                                  "local",
+                                  "server",
+                                  "remote"
+                                ]
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "choices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "default": {
+                                "type": [
+                                  "string",
+                                  "boolean",
+                                  "number"
+                                ]
+                              },
+                              "kind": {
+                                "enum": [
+                                  "secret",
+                                  "path",
+                                  "url",
+                                  "exec",
+                                  "value",
+                                  "unclassified"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "type",
+                              "required",
+                              "multiple",
+                              "exposure",
+                              "kind"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "credentials": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "exposure": {
+                          "enum": [
+                            "local",
+                            "remote"
+                          ]
+                        },
+                        "inputSchema": {
+                          "enum": [
+                            "declared",
+                            "shared",
+                            "unclassified"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "edge",
+                        "db",
+                        "verb",
+                        "status",
+                        "reason",
+                        "adapterVerb",
+                        "adapterOptions",
+                        "credentials",
+                        "exposure",
+                        "inputSchema"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "credentials": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "variants",
+                  "credentials"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "unclassified"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "resultSchema": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "description",
+          "effect",
+          "exposure",
+          "preflight",
+          "confirmation",
+          "credentials",
+          "positionals",
+          "siteName",
+          "options",
+          "capability",
+          "resultSchema"
+        ],
+        "additionalProperties": false
       }
     }
-  }
+  },
+  "required": [
+    "metadataVersion",
+    "argvRule",
+    "commands"
+  ],
+  "additionalProperties": false
 }

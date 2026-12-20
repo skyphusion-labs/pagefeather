@@ -22,9 +22,18 @@ The site command entries include per-edge and database decisions and
 adapter option declarations. Public options follow the site help grammar.
 Adapter options describe the adapter and may differ from public flags.
 Commands with unclassified inputs stay local. The site status command is
-marked remote only for supported edge and database decisions. A client
-must check the selected variant and enforce the CLI's server-controlled
-inputs. Other command groups remain local until classified.
+marked remote when at least one declared variant is remote. The command
+level exposure alone does not authorize execution. Check the selected edge
+and database variant, its exposure and its credentials. Command credentials
+include only remote variants. Shared or unclassified adapter inputs stay local.
+
+Use the argv rule in the document. Place flags first, then `--`, then
+positionals. Refuse a positional beginning with `-` and validate site names
+against the published pattern. The CLI also checks reserved names.
+Shell flags appear alongside public options. Only explicitly classified
+value inputs can be remote. Adapter input classes are maintained in
+`adapter-input-metadata.mjs`. Unknown classes remain local. Server inputs
+must never be supplied by a remote caller. Other command groups remain local until classified.
 
 This version covers the site grammar in detail. It does not yet describe
 all nested command groups, provider-specific conditional requirements or

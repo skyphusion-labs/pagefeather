@@ -76,6 +76,7 @@
     "deploy/wfp/dispatcher/worker.js",
     "deploy/wfp/outbound/worker.js",
     "bin/command-metadata.mjs",
+    "deploy/provision/adapter-input-metadata.mjs",
     "deploy/provision/command-metadata.mjs",
     "deploy/provision/command-metadata.schema.json",
     "deploy/provision/discovery.mjs"

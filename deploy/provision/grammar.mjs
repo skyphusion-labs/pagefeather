@@ -200,8 +200,8 @@ export function closest(word, choices) {
 // A word from the command line, safe to print: printable ASCII only, cut at 40.
 export const show = (s) => String(s).slice(0, 40).replace(/[^\x20-\x7e]/g, '?');
 
-const SHELL_VALUE = { '--edge': 'edge', '--db': 'db', '--attach': 'attach', '--create': 'create', '--state': 'state', '--profile': 'profile', '--cloudflare-token-file': 'tokenFile' };
-const SHELL_BOOL = { '--preflight': 'preflight', '--json': 'json' };
+export const SHELL_VALUE = { '--edge': 'edge', '--db': 'db', '--attach': 'attach', '--create': 'create', '--state': 'state', '--profile': 'profile', '--cloudflare-token-file': 'tokenFile' };
+export const SHELL_BOOL = { '--preflight': 'preflight', '--json': 'json' };
 
 // Split the shell flags from the rest. `--flag=value` is read too. A shell flag twice, or with no value, is a usage refusal.
 export function parseShell(argv, usage) {
@@ -230,7 +230,8 @@ export function parseShell(argv, usage) {
 // `site <verb> [<sub>] [<site>] ...`: the verb, the jobs sub-verb and the site come first, in that order; the rest is the edge's.
 export function parseSite(argv) {
   const { shell, rest } = parseShell(argv, SITE_HINT);
-  const [verb, ...after] = rest;
+  const words = rest[0] === '--' ? rest.slice(1) : rest;
+  const [verb, ...after] = words;
   if (!verb) fail('usage', `site needs a command: ${SITE_VERBS.join(', ')}.\n${SITE_HINT}`);
   if (verb.startsWith('-')) fail('usage', `unknown option ${show(verb.split('=')[0])}. Run pagefeather site --help.`);
   if (!SITE_VERBS.includes(verb)) {
@@ -244,6 +245,7 @@ export function parseSite(argv) {
     if (!JOB_VERBS.includes(sub)) fail('usage', `site jobs takes ${JOB_VERBS.join(', ')}. Run pagefeather site jobs --help.`);
     tail = tail.slice(1);
   }
+  if (tail[0] === '--') tail = tail.slice(1);
   let site;
   if (verb !== 'list') {
     if (!tail.length) fail('usage', `site ${verb} needs a <site> name first. Run pagefeather site ${verb} --help.`);

@@ -23,6 +23,7 @@ deploy/provision/capabilities.mjs
 deploy/provision/cf.mjs
 deploy/provision/cli.mjs
 deploy/provision/cloudflare-edges.mjs
+deploy/provision/adapter-input-metadata.mjs
 deploy/provision/command-metadata.mjs
 deploy/provision/command-metadata.schema.json
 deploy/provision/data-teardown.mjs
