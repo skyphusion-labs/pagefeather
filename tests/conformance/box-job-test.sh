@@ -2622,10 +2622,19 @@ ok "BL13: load_creds never sources BOXLOG_*: the bearer is not in any child proc
 mutate "$here/box-job.sh" "$T/bl-nospool.sh" 'printf '"'"'%s\n'"'"' "$l" >> "$SPOOL" 2>/dev/null; return 0; }' 'return 0; }'
 R=$T/bl-mut1; bl_serve mut1; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nospool.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
 ok "MUTANT log() does not fill the spool: BL3 goes red (nothing on the wire)" "$(bl_lines "$BLWIRE" | grep -q 'arm wp run start' && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/bl-nostop.sh" '  boxlog_stop
+# pf#3392: without boxlog_stop the shipper is never told to stop, and an orphan notices its parent is gone within 0.25 s and posts its own final flush, so
+# a read after the job exits raced it. The mutant is therefore two edits: boxlog_stop is gone AND the shipper is frozen (SIGSTOP) just before the
+# "finalize start" line is logged. A frozen shipper can post nothing, on a timer or at parent loss, so the wire is exactly what it was at that moment on
+# every run; the orphan is then killed by its exact --root, so no process outlives the check.
+mutate "$here/box-job.sh" "$T/bl-nostop0.sh" '  boxlog_stop
   exit "$rc"' '  exit "$rc"'
+mutate "$T/bl-nostop0.sh" "$T/bl-nostop.sh" '  log "finalize start (job rc $rc)"' '  [ -z "${BOXLOG_PID:-}" ] || kill -STOP "$BOXLOG_PID" 2>/dev/null
+  log "finalize start (job rc $rc)"'
 R=$T/bl-mut2; bl_serve mut2; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nostop.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
-ok "MUTANT finalize does not flush at exit: BL8 goes red (finalize start is not on the wire when the job exits)" "$(bl_lines "$BLWIRE" | grep -q 'finalize start' && echo 1 || echo 0)"
+BLMUT2=$(bl_lines "$BLWIRE" | grep -q 'finalize start' && echo 1 || echo 0)
+pkill -9 -f "boxlog_ship.py --root $R" 2>/dev/null; sleep 0.3   # the frozen orphan; the exact root is this check's own
+ok "MUTANT finalize does not flush at exit: BL8 goes red (finalize start is not on the wire when the job exits)" "$BLMUT2"
+ok "MUTANT finalize does not flush at exit: no shipper for the mutant root outlives the check" "$(pgrep -f "boxlog_ship.py --root $R" >/dev/null 2>&1 && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/bl-nomask.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)'" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)'"
 ok "MUTANT load_creds sources BOXLOG_*: BL13 goes red" "$(grep -qF 'MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$T/bl-nomask.sh" && echo 1 || echo 0)"
 # ernst B2: a shipper that ignores stream.stop (a hung socket) must not hold the job: boxlog_stop waits its 10 s, kills it, and the job exits with its real rc
