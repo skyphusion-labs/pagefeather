@@ -81,7 +81,7 @@ function makeCf(init = {}) {
       if (st.dispatchAnswer) return bad(st.dispatchAnswer.status, st.dispatchAnswer.code); // pagefeather#3208: a refused list
       return okJ(st.dispatch ? [{ namespace_name: 'namespace', script_count: 1 }] : []);
     }
-    if (method === 'GET' && path === `${A}/workers/dispatch/namespaces/namespace/scripts`) return okJ([{ script: { id: 'foreign' } }]);
+    if (method === 'GET' && path === `${A}/workers/dispatch/namespaces/namespace/scripts`) return okJ([{ id: 'foreign', etag: 'e', created_on: '2026-12-20T00:00:00Z', has_modules: true }]);
     if (method === 'GET' && path === `${A}/workers/dispatch/namespaces/namespace/scripts/foreign/bindings`) return okJ(st.dispatch);
     // The settings route, as the published API describes it: GET result.tags; PATCH is multipart with ONE part, `settings` (JSON).
     // The plain-script /tags route is NOT in the API: asking for it is a 404 with a code that is not 10007.
@@ -1493,6 +1493,12 @@ for (const [kind, inventory] of [
   const rf = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], free);
   ok('Free account (dispatch list 403 code 10121): the Worker, the bucket and the KV namespace are deleted, exit 0',
     rf.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !free.kvs.has(kvId) && !/LEFT BEHIND/.test(rf.err), `${rf.code} ${rf.err}`);
+  // pagefeather#3534: a dispatch namespace item carries the script id at the top level (read back live on a Paid account), not under script.
+  // A namespace Worker that binds neither resource must not block the delete, and one that binds the bucket must keep it.
+  const withNs = setup({ dispatch: [{ type: 'plain_text', name: 'UNRELATED', text: 'x' }] });
+  const rns = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], withNs);
+  ok('#3534 a dispatch namespace holds a Worker that shares nothing (item has a top-level id): the bucket and the KV namespace are deleted, exit 0',
+    rns.code === 0 && !withNs.buckets.has('pf-sa-blog-media') && !withNs.kvs.has(kvId) && !/LEFT BEHIND/.test(rns.err), `${rns.code} ${rns.err}`);
   const foreign = setup({ dispatchAnswer: { status: 403, code: 10121 } });
   seed(foreign, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
   const rfo = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], foreign);

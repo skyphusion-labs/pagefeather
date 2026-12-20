@@ -1211,7 +1211,7 @@ async function bindingsOfOthers(ctx, name) {
       const scripts = await listInventory(ctx, `${base}/workers/dispatch/namespaces/${encoded}/scripts`);
       if (!scripts || (Number.isInteger(ns.script_count) && scripts.length !== ns.script_count)) throw new Error();
       for (const worker of scripts) {
-        const id = worker?.script?.id;
+        const id = worker?.id;
         if (typeof id !== 'string' || !id) throw new Error();
         const live = await namespaceScriptBindings(ctx, { ns: encoded, name: encodeURIComponent(id) });
         if (!Array.isArray(live)) throw new Error();
