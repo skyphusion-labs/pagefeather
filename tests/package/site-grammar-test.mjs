@@ -388,7 +388,8 @@ try {
     writeFileSync(join(s4, 'sites', 'nodir.json'), JSON.stringify({ schema: 1, site: 'nodir', edge: 'wasmer', credentials: {} }));
     s = await site(['status', 'nodir', '--state', s4]);
     ok('S4 a run-dir edge record with no runDir is refused', s.thrown?.kind === 'refused' && s.ran === 0);
-    s = await site(['status', 'rd', '--state', join(tmp, 'elsewhere')]);
+    writeFileSync(join(s4, 'sites', 'rd.json'), JSON.stringify({ schema: 1, site: 'rd', edge: 'bunny', runDir: join(tmp, 'run', 'rd'), credentials: {} }));
+    s = await site(['status', 'rd', '--state', s4]);
     ok('S4 --state that disagrees with the recorded runDir is refused', s.thrown?.kind === 'refused' && /run directory/.test(s.thrown.message) && s.ran === 0, String(s.thrown?.message));
   }
   // An explicit account state miss must not inherit another project's edge (#3490).
