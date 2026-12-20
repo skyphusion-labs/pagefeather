@@ -25,6 +25,51 @@ const go = async (argv, env = {}, subcommands) => {
   return { code, out: o.join('\n'), err: e.join('\n') };
 };
 
+// #3514: an implicit profile must not shadow the environment token.
+{
+  const realFetch = globalThis.fetch;
+  const id = '1'.repeat(32), home = mkdtempSync(join(tmpdir(), 'pf-auth-'));
+  const env = { HOME: home, PATH: home, CLOUDFLARE_API_TOKEN: TOKEN };
+  const status = ['auth', 'cloudflare', 'status', '--json'];
+  const calls = [];
+  let deny = false;
+  try {
+    globalThis.fetch = async (url, init) => {
+      calls.push([url, init.method, init.redirect, init.headers.authorization === 'Bearer ' + TOKEN]);
+      if (deny) return Response.json({ success: false, errors: [{ code: 10000, message: TOKEN }] }, { status: 403 });
+      return Response.json({ success: true, result: url.endsWith('/' + id) ? { id } : [{ id }] });
+    };
+    const r = await go(status, env);
+    const report = JSON.parse(r.out).result?.report;
+    ok('auth status confirms an environment token without Wrangler', r.code === 0 && report?.accountId === id &&
+      report.provider === 'cloudflare' && report.source === 'environment' && !('profile' in report) && !(r.out + r.err).includes(TOKEN));
+    const expected = ['?per_page=50', '/' + id].map(s => ['https://api.cloudflare.com/client/v4/accounts' + s, 'GET', 'error', true]);
+    ok('auth status derives then verifies the account with scoped reads', JSON.stringify(calls) === JSON.stringify(expected));
+    calls.length = 0;
+    const selected = await go(['auth', 'status'], { ...env, ACCOUNT_ID: id });
+    ok('auth status alias verifies only the selected account', selected.code === 0 && JSON.parse(selected.out).accountId === id &&
+      JSON.stringify(calls) === JSON.stringify(expected.slice(1)));
+    deny = true;
+    for (const extra of [{}, { CLOUDFLARE_ACCOUNT_ID: id }]) {
+      const bad = await go(status, { ...env, ...extra });
+      const body = JSON.parse(bad.out);
+      ok('denied token exits 1 and stays private', bad.code === 1 && !body.ok && body.code === 1 &&
+        body.error.message.includes('CLOUDFLARE_API_TOKEN') && !(bad.out + bad.err).includes(TOKEN));
+    }
+    calls.length = 0;
+    const malformed = await go(status, { ...env, CLOUDFLARE_API_TOKEN: 'invalid token' });
+    ok('malformed token is an auth failure before fetch', malformed.code === 1 && !calls.length);
+    for (const [args, extra] of [[[...status, '--profile', 'pagefeather'], {}], [status, { CLOUDFLARE_API_KEY: 'other' }],
+      [status, { ACCOUNT_ID: id, CLOUDFLARE_ACCOUNT_ID: '2'.repeat(32) }], [['auth', 'cloudflare', 'login', '--json'], {}]]) {
+      const conflict = await go(args, { ...env, ...extra });
+      ok('conflicting credentials or accounts fail before fetch', conflict.code === 2 && !calls.length);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 // First-run help is handled before a configured command is allowed to run.
 {
   const bad = { about: 'fixture', usage: async () => 'usage: fixture', run: () => { throw new Error('must not dispatch'); } };

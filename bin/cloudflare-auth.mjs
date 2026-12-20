@@ -38,6 +38,10 @@ function requestedAccount(env) {
   if (env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_API_KEY || env.CLOUDFLARE_EMAIL) {
     refuse('A Wrangler profile and Cloudflare environment credentials are both set. Choose one credential source.');
   }
+  return accountId(env);
+}
+
+function accountId(env) {
   if (env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID !== env.ACCOUNT_ID) {
     refuse('CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID name different accounts. Choose one account.');
   }
@@ -108,19 +112,24 @@ function cloudflareFetch(url, options) {
   return fetch(url, { ...options, redirect: 'error' });
 }
 
+async function confirmAccount(session) {
+  const token = session.CLOUDFLARE_API_TOKEN;
+  const target = await resolveAccount(session, { fetchImpl: cloudflareFetch });
+  if (target.stop) throw new Error(target.stop);
+  const checked = await cfFetch(token, 'GET', `/accounts/${target.value}`, { fetchImpl: cloudflareFetch });
+  if (!checked.ok || checked.json?.success === false || checked.result?.id !== target.value) {
+    throw new Error(`The Cloudflare session could not confirm account ${target.value} (HTTP ${checked.status}). Check the account, access and session.`);
+  }
+  return target.value;
+}
+
 async function withSession(profile, env, io, run) {
   validateProfile(profile);
   const account = requestedAccount(env);
   const token = await readToken(profile, env);
   const session = { ...env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account };
   try {
-    const target = await resolveAccount(session, { fetchImpl: cloudflareFetch });
-    if (target.stop) throw new Error(target.stop);
-    const checked = await cfFetch(token, 'GET', `/accounts/${target.value}`, { fetchImpl: cloudflareFetch });
-    if (!checked.ok || checked.json?.success === false || checked.result?.id !== target.value) {
-      throw new Error(`The Cloudflare session could not confirm account ${target.value} (HTTP ${checked.status}). Check the account, access and session.`);
-    }
-    session.CLOUDFLARE_ACCOUNT_ID = target.value;
+    session.CLOUDFLARE_ACCOUNT_ID = await confirmAccount(session);
     return await run(session, {
       out: (line) => io.out(scrubText(line, session)),
       err: (line) => io.err(scrubText(line, session)),
@@ -143,6 +152,16 @@ export async function authMain(args, env, io) {
   const [verb, flag, label, ...extra] = argv;
   if (!['login', 'status'].includes(verb) || extra.length ||
       (argv.length !== 1 && (flag !== '--profile' || !label))) refuse(AUTH_USAGE);
+  // A default profile is a fallback, not a second credential source.
+  if (verb === 'status' && !label && env.CLOUDFLARE_API_TOKEN) {
+    if (env.CLOUDFLARE_API_KEY || env.CLOUDFLARE_EMAIL) refuse('Choose one Cloudflare environment credential source.');
+    const session = { ...env, CLOUDFLARE_ACCOUNT_ID: accountId(env) };
+    let id;
+    try { id = await confirmAccount(session); }
+    catch (error) { throw new Error('Could not confirm CLOUDFLARE_API_TOKEN: ' + scrubError(error, session)); }
+    io.out(scrubText(JSON.stringify({ provider: 'cloudflare', source: 'environment', accountId: id }), session));
+    return;
+  }
   const profile = label || 'pagefeather';
   validateProfile(profile);
   requestedAccount(env);
