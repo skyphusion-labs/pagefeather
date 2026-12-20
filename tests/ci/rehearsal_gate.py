@@ -26,10 +26,11 @@ THE BODY IS UNTRUSTED. It is read from the event payload JSON by this script, ne
 echoed back: a failure message names the rule, not the text.
 
 This script measures the body and the path list. It cannot tell a true paste from an invented one; review does that.
-Exit 0: pass or not covered. Exit 1: red. Exit 2: could not measure (bad input).
+Exit 0: pass, not covered, or a merge_group event (GITHUB_EVENT_NAME). Exit 1: red. Exit 2: could not measure (bad input).
 """
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -164,9 +165,13 @@ def main(argv):
         return 2
     pr = event.get("pull_request") if isinstance(event, dict) else None
     if not isinstance(pr, dict):
-        # merge_group: the pull request was judged when it was open; the queue only needs a green context.
-        print("rehearsal-gate: no pull_request in the event (merge_group); the pull request was judged at its head")
-        return 0
+        # Only a merge_group event may pass without a pull_request: the PR was judged when it was open and the queue only
+        # needs a green context. Any other event without one is a payload we do not understand, so it never passes.
+        if os.environ.get("GITHUB_EVENT_NAME") == "merge_group":
+            print("rehearsal-gate: merge_group event; the pull request was judged at its head")
+            return 0
+        print("::error::rehearsal-gate could not measure: no pull_request in the event and the event is not merge_group")
+        return 2
     hit = covered_paths(files)
     print("rehearsal-gate: %d changed path(s), %d covered and not exempt" % (len(files), len(hit)))
     if not hit:

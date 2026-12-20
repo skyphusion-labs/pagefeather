@@ -122,7 +122,7 @@ def run_cases(mod):
           p("## Rehearsal\nrehearsal-target: real WordPress\n````\n```\nexit=0\n````\n"), [])
     # the CLI
     with tempfile.TemporaryDirectory() as d:
-        def cli(event, files, raw_event=None):
+        def cli(event, files, raw_event=None, name="pull_request"):
             ev = os.path.join(d, "event.json")
             fl = os.path.join(d, "files.nul")
             with open(ev, "w") as f:
@@ -130,17 +130,21 @@ def run_cases(mod):
             with open(fl, "wb") as f:
                 f.write(("\0".join(files) + ("\0" if files else "")).encode())
             r = subprocess.run([sys.executable, "-I", mod.__file__, "--event", ev, "--files", fl],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True,
+                               env=dict(os.environ, GITHUB_EVENT_NAME=name))
             return r.returncode, r.stdout + r.stderr
 
         hot = ["tools/box/box.py", "README.md"]
         check("cli: covered, good body, exit 0", cli({"pull_request": {"body": GOOD}}, hot)[0], 0)
         check("cli: covered, no section, exit 1", cli({"pull_request": {"body": "x"}}, hot)[0], 1)
         check("cli: covered, null body, exit 1", cli({"pull_request": {"body": None}}, hot)[0], 1)
-        check("cli: not covered, empty body, exit 0", cli({"pull_request": {"body": ""}}, ["docs/a.md"])[0], 0)
+        check("cli: not covered, empty body, exit 0", cli({"pull_request": {"body": ""}}, ["ci/other.txt"])[0], 0)
         check("cli: test-only, empty body, exit 0", cli({"pull_request": {"body": ""}}, ["tools/box/box_test.py"])[0], 0)
         check("cli: no files, exit 0", cli({"pull_request": {"body": ""}}, [])[0], 0)
-        check("cli: merge_group event, exit 0", cli({"merge_group": {}}, hot)[0], 0)
+        check("cli: merge_group event, exit 0", cli({"merge_group": {}}, hot, name="merge_group")[0], 0)
+        check("cli: no pull_request on a pull_request event, exit 2", cli({"merge_group": {}}, hot)[0], 2)
+        check("cli: empty payload on a pull_request event, exit 2", cli({}, hot)[0], 2)
+        check("cli: no pull_request on an unknown event, exit 2", cli({}, hot, name="push")[0], 2)
         check("cli: unreadable event, exit 2", cli(None, hot, raw_event="{not json")[0], 2)
         check("cli: body not text, exit 2", cli({"pull_request": {"body": 5}}, hot)[0], 2)
         check("cli: missing event file, exit 2",
@@ -151,7 +155,7 @@ def run_cases(mod):
         check("cli: hostile body is red", rc, 1)
         check("cli: hostile body is never echoed", "INJECTED" in out or "pwned" in out, False)
         check("cli: a path with a space and a newline is read whole",
-              cli({"pull_request": {"body": ""}}, ["docs/a b\nc.md"])[0], 0)
+              cli({"pull_request": {"body": ""}}, ["other dir/a b\nc.txt"])[0], 0)
 
 
 # Mutants: (name, text to find exactly once, replacement). Each must turn the cases red.
@@ -176,8 +180,9 @@ MUTANTS = [
     ("heading case-sensitive", 'HEADING = re.compile(r"^\\s{0,3}##\\s+rehearsal\\s*#*\\s*$", re.IGNORECASE)',
      'HEADING = re.compile(r"^\\s{0,3}##\\s+Rehearsal\\s*#*\\s*$")'),
     ("body echoed", 'print("::error::rehearsal-gate: " + p)', 'print("::error::rehearsal-gate: " + p + (pr.get("body") or ""))'),
-    ("merge_group goes red", 'print("rehearsal-gate: no pull_request in the event (merge_group); the pull request was judged at its head")\n        return 0',
-     'print("x")\n        return 1'),
+    ("merge_group goes red", 'print("rehearsal-gate: merge_group event; the pull request was judged at its head")\n            return 0',
+     'print("x")\n            return 1'),
+    ("a missing pull_request fails open", 'if os.environ.get("GITHUB_EVENT_NAME") == "merge_group":', 'if True:'),
     ("red exits 0", '        print("::error::rehearsal-gate: " + p)\n', '        print("::error::rehearsal-gate: " + p)\n    return 0\n'),
     ("bad input exits 0", 'print("::error::rehearsal-gate could not measure: %s" % type(e).__name__)\n        return 2',
      'print("::error::rehearsal-gate could not measure: %s" % type(e).__name__)\n        return 0'),
