@@ -990,6 +990,8 @@ jobs:
           python3 -I tests/conformance/round/main_test.py
           python3 -I tests/conformance/round/collect_io_mutants_test.py
           python3 -I tests/conformance/round/workflow_collect_test.py
+          python3 -I tests/conformance/round/rotation_test.py
+          python3 -I tests/conformance/round/rotation_mutants_test.py
           python3 -I tests/conformance/round/store_test.py
           python3 -I tests/conformance/round/fw_test.py
           python3 -I tests/conformance/round/logsafe_test.py

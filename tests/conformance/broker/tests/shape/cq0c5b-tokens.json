@@ -1,0 +1,337 @@
+{
+ "about": "pagefeather#3604: the token block of round cq0c5b baseline and the live account token list at 2026-12-20T16:3xZ, cut to id, name, expires_on and policies (no email, prefix or suffix)",
+ "baseline_tokens": {
+  "expires_on": {
+   "5211758eddd5e813a4057cbea8eaa6d9": "2027-01-18T21:27:06Z",
+   "5c4031af000c8018367db56f7af6205e": "2027-01-18T21:27:06Z",
+   "6805b37a2d8808f04599444c1ba922b5": "2027-01-16T04:59:59Z",
+   "68b1c2fcd2fe6244bcb874975c85a6a4": null,
+   "7a7b82239484ad67938b352acc556434": null,
+   "8b0ed6013618257318bbbf4fafbbf937": "2027-01-15T23:49:35Z",
+   "9bbb0f62dde4b942e1d401b24f81ac36": "2027-01-18T21:27:06Z",
+   "cdae8d23d116d77f25f72468d4ff1745": "2027-01-18T21:27:06Z",
+   "e24bbc6e02779d5268d1c509cb5c2191": "2027-01-15T23:49:35Z"
+  },
+  "ids": [
+   "7a7b82239484ad67938b352acc556434",
+   "68b1c2fcd2fe6244bcb874975c85a6a4",
+   "9bbb0f62dde4b942e1d401b24f81ac36",
+   "5211758eddd5e813a4057cbea8eaa6d9",
+   "cdae8d23d116d77f25f72468d4ff1745",
+   "5c4031af000c8018367db56f7af6205e",
+   "6805b37a2d8808f04599444c1ba922b5",
+   "e24bbc6e02779d5268d1c509cb5c2191",
+   "8b0ed6013618257318bbbf4fafbbf937"
+  ],
+  "policies_sha256": {
+   "5211758eddd5e813a4057cbea8eaa6d9": "7fa583bca38b6a721f89e11ade7e6e3e1908e3531a60a06aafce19f4601f6499",
+   "5c4031af000c8018367db56f7af6205e": "5109746ef1149e38bc359a7846993c6c2b657c9750419c919faae9e6c52528e0",
+   "6805b37a2d8808f04599444c1ba922b5": "4bd3ff42b2bc95604fc51253ecb5cee1d5ccd6dc3e9df47c327eeaf3ab90256d",
+   "68b1c2fcd2fe6244bcb874975c85a6a4": "ab4abbd827e457d0e67cfce3e6fe57eb8168b908775e1a825885ac37ef9dfdce",
+   "7a7b82239484ad67938b352acc556434": "e2e019c0539b22c26181c1bf33d575e4f40ca0f073a1d57e0c48ac758c62e908",
+   "8b0ed6013618257318bbbf4fafbbf937": "4a91b234da0b41657083b62f94615ec02dea4c5f3c8683df8026c9ba56dcad2e",
+   "9bbb0f62dde4b942e1d401b24f81ac36": "01df589fd169e57c94dfba64a383d3e1e64ee3350c4749a1c5b5b94c49f0ffc5",
+   "cdae8d23d116d77f25f72468d4ff1745": "1e2c709cbee3da8dd2cfad2c6d9eb7ff6d33820dba7f008da60803897c92d730",
+   "e24bbc6e02779d5268d1c509cb5c2191": "80151b89e80c3a574b80552eb16004501368be6694eb74f992dae4280f1789ff"
+  }
+ },
+ "live": [
+  {
+   "expires_on": null,
+   "id": "68b1c2fcd2fe6244bcb874975c85a6a4",
+   "name": "api-token",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "0aaeddd55f714f9e9155d381f813d1b6",
+     "permission_groups": [
+      {
+       "id": "5bc3f8b21c554832afc660159ab75fa4",
+       "name": "Account API Tokens Write"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-18T21:27:06Z",
+   "id": "e540743e0f124d420329e9656f038a19",
+   "name": "conformance-boxlog-deploy-v4",
+   "policies": [
+    {
+     "effect": "deny",
+     "id": "121f990693954438925339d1988d301b",
+     "permission_groups": [
+      {
+       "id": "66c1ed49f4ed46098b75696a6d4ee3c9",
+       "name": "Workers Observability Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    },
+    {
+     "effect": "allow",
+     "id": "2fe7eabb82df43af872a1e4f5b3ccf7c",
+     "permission_groups": [
+      {
+       "id": "7e79ec33834341f28dd431ab73884400",
+       "name": "Individual Workers Editor"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": {
+       "com.cloudflare.edge.worker.script.652b832f38944017bf3844bb05623bb8": "*"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-18T21:27:06Z",
+   "id": "5211758eddd5e813a4057cbea8eaa6d9",
+   "name": "conformance-boxlog-kv",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "b1f83c19c2724376b79156a16b476146",
+     "permission_groups": [
+      {
+       "id": "f7f0eda5697f475c90846e879bab8666",
+       "name": "Workers KV Storage Write"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-18T21:27:06Z",
+   "id": "cdae8d23d116d77f25f72468d4ff1745",
+   "name": "conformance-boxlog-read",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "ad7dfe21027943708431e06350f4e8b6",
+     "permission_groups": [
+      {
+       "id": "66c1ed49f4ed46098b75696a6d4ee3c9",
+       "name": "Workers Observability Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-18T21:27:06Z",
+   "id": "5c4031af000c8018367db56f7af6205e",
+   "name": "lead-boxlog-read",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "d9a5f41a9c4f4985a68ba22700cb025e",
+     "permission_groups": [
+      {
+       "id": "66c1ed49f4ed46098b75696a6d4ee3c9",
+       "name": "Workers Observability Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": null,
+   "id": "7a7b82239484ad67938b352acc556434",
+   "name": "Mackaye God Token",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "dc89f5c924334b14ad9ff332fb123b98",
+     "permission_groups": [
+      {
+       "id": "5bc3f8b21c554832afc660159ab75fa4",
+       "name": "Account API Tokens Write"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-16T04:59:59Z",
+   "id": "6805b37a2d8808f04599444c1ba922b5",
+   "name": "pf-conformance-mint",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "12020447d3f74f88aa04841c6e4844de",
+     "permission_groups": [
+      {
+       "id": "5bc3f8b21c554832afc660159ab75fa4",
+       "name": "Account API Tokens Write"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-15T23:49:35Z",
+   "id": "e24bbc6e02779d5268d1c509cb5c2191",
+   "name": "pf-conformance-read",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "802e8c0187ec486987f747c5ddcf0de5",
+     "permission_groups": [
+      {
+       "id": "c8fed203ed3043cba015a93ad1616f1f",
+       "name": "Zone Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": {
+       "com.cloudflare.api.account.zone.*": "*"
+      }
+     }
+    },
+    {
+     "effect": "allow",
+     "id": "8dc1410ebbf9426bb4cd78079ed2f680",
+     "permission_groups": [
+      {
+       "id": "84a7755d54c646ca87cd50682a34bf7c",
+       "name": "Queues Read"
+      },
+      {
+       "id": "1799edaae5db489294430e20d9b519e0",
+       "name": "Vectorize Read"
+      },
+      {
+       "id": "4d62ccf834df44808bc9283d65c4e4e9",
+       "name": "Hyperdrive Read"
+      },
+      {
+       "id": "a7a233f9604845c787d4c8c39ac09c21",
+       "name": "Account: SSL and Certificates Read"
+      },
+      {
+       "id": "192192df92ee43ac90f2aeeffce67e35",
+       "name": "D1 Read"
+      },
+      {
+       "id": "b4992e1108244f5d8bfbd5744320c2e1",
+       "name": "Workers R2 Storage Read"
+      },
+      {
+       "id": "8b47d2786a534c08a1f94ee8f9f599ef",
+       "name": "Workers KV Storage Read"
+      },
+      {
+       "id": "1a71c399035b4950a1bd1466bbe4f420",
+       "name": "Workers Scripts Read"
+      },
+      {
+       "id": "7cf72faf220841aabcfdfab81c43c4f6",
+       "name": "Billing Read"
+      },
+      {
+       "id": "c1fde68c7bcc44588cbb6ddbc16d6480",
+       "name": "Account Settings Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  },
+  {
+   "expires_on": "2027-01-15T23:49:35Z",
+   "id": "8b0ed6013618257318bbbf4fafbbf937",
+   "name": "pf-conformance-sweep",
+   "policies": [
+    {
+     "effect": "allow",
+     "id": "6890844d83144c12be129248e1271ee8",
+     "permission_groups": [
+      {
+       "id": "c8fed203ed3043cba015a93ad1616f1f",
+       "name": "Zone Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": {
+       "com.cloudflare.api.account.zone.*": "*"
+      }
+     }
+    },
+    {
+     "effect": "allow",
+     "id": "0cd5c6a89c5e4fe581c40eb0176bbda0",
+     "permission_groups": [
+      {
+       "id": "366f57075ffc42689627bcf8242a1b6d",
+       "name": "Queues Write"
+      },
+      {
+       "id": "64156ba5be47441096c83c7fc17c488b",
+       "name": "Vectorize Write"
+      },
+      {
+       "id": "721b2f51fba74871bd361de65aeb7e03",
+       "name": "Hyperdrive Write"
+      },
+      {
+       "id": "a7a233f9604845c787d4c8c39ac09c21",
+       "name": "Account: SSL and Certificates Read"
+      },
+      {
+       "id": "09b2857d1c31407795e75e3fed8617a1",
+       "name": "D1 Write"
+      },
+      {
+       "id": "bf7481a1826f439697cb59a20b22293e",
+       "name": "Workers R2 Storage Write"
+      },
+      {
+       "id": "f7f0eda5697f475c90846e879bab8666",
+       "name": "Workers KV Storage Write"
+      },
+      {
+       "id": "e086da7e2179491d91ee5f35b3ca210a",
+       "name": "Workers Scripts Write"
+      },
+      {
+       "id": "7cf72faf220841aabcfdfab81c43c4f6",
+       "name": "Billing Read"
+      },
+      {
+       "id": "c1fde68c7bcc44588cbb6ddbc16d6480",
+       "name": "Account Settings Read"
+      }
+     ],
+     "resources": {
+      "com.cloudflare.api.account.32ce15b8adb82f5a85b67d6c46b28177": "*"
+     }
+    }
+   ]
+  }
+ ]
+}
