@@ -58,6 +58,17 @@ log = os.environ.get("STUB_LOG")
 if log:
     with open(log, "a") as f:
         f.write(" ".join(args) + "\n")
+directory = None
+if args[:2] == ["bunny", "add"] and len(args) > 4:
+    directory = args[4]
+elif args[:2] == ["site", "add"] and "bunny" in args and "--state" in args:
+    directory = args[args.index("--state") + 1]
+fresh = {"ls1220-owned", "ls1220-u4", "ls1220-b1", "ls1220-b2", "ls1220-b3", "ls1220-b4", "ls1220-s1"}
+if directory and os.path.basename(directory) in fresh:
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "run.json"), "x") as ledger:
+        import hashlib
+        json.dump({"name": "pf-edge-" + hashlib.sha256(directory.encode()).hexdigest()[:16]}, ledger)
 mode = args[2] if len(args) > 2 else "ok"
 if os.environ.get("STUB_RC2") and "wasmer" in args and "sqlite" in args:
     print(json.dumps({"schema": 1, "ok": False, "code": 2, "command": "stub", "site": None, "result": None,
@@ -1065,8 +1076,6 @@ reset_log()
 ok("an id that is not a schedule id of the site is refused", refused_file(up_pair("sch_999"), "N10"))
 ok("a schedule id of the old site form is refused", refused_file(up_pair("ls1220-u1-wp-cron"), "N10"))
 os.makedirs(DD + "ls1220-u4")
-with open(DD + "ls1220-u4/run.json", "w") as f:
-    json.dump({"name": "pf-edge-fedcba9876543210"}, f)
 rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron", "ls1220-u4"))
 ok("a ledger that has another name is refused before the child", r["u-add"]["status"] == "pass" and r["u-del"]["status"] == "fail"
    and r["u-del"]["error_kind"] == "refused" and "ledger" in r["u-del"]["error_message"] and "remove" not in stub_calls())
@@ -1074,7 +1083,7 @@ reset_log()
 rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron", "ls1220-u2"))
 ok("a missing run ledger is refused", r["u-del"]["status"] == "fail" and r["u-del"]["error_kind"] == "refused" and "remove" not in stub_calls())
 reset_log()
-rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron"))
+rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron"), header={"bunny_names": {"ls1220-u1": BN["ls1220-u1"]}})
 ok("an id that the ledger names runs", r["u-del"]["status"] == "pass" and "remove" in stub_calls())
 
 
@@ -1233,10 +1242,11 @@ ok("site jobs stop with no upstash_id is refused", refused_file(
 ok("a bunny-jobs stop id that is no schedule id is refused", refused_file(
     [wcase("q-c", ["bunny-jobs", "stop", "--ledger", UD + "/run.json"], "ls1220-u1", upstash_id="ls1220-u1-wp-cron")], "N10"))
 reset_log()
-rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+rc, r, _, _ = drive([up_pair(None)[0],
                      wcase("q-stop", ["bunny-jobs", "stop", "--ledger", UD + "/run.json"], "ls1220-u1", upstash_id="pf-edge-0123456789abcdef-snapshot"),
                      wcase("q-stop2", ["site", "jobs", "stop", "ls1220-u1", "--edge", "bunny", "--state", UD], "ls1220-u1",
-                           upstash_id="pf-edge-0123456789abcdef-wp-cron")])
+                           upstash_id="pf-edge-0123456789abcdef-wp-cron")],
+                    header={"bunny_names": {"ls1220-u1": BN["ls1220-u1"]}})
 ok("bunny-jobs stop and site jobs stop with a ledger id run", r["q-stop"]["status"] == "pass" and r["q-stop2"]["status"] == "pass")
 qsenv = mkenv("qsenv.env", "QSTASH_TOKEN=qstash-token-from-env-123\n")
 reset_log()
@@ -1535,7 +1545,7 @@ S_ADD = ["site", "add", "ls1220-bn", "--edge", "bunny", "--db", "sqlite", "--sta
 S_ST = ["site", "--edge", "bunny", "--state", BDIR]
 h0 = len(CfHandler.hits)
 reset_log()
-rc, r, _, _ = drive([
+rc, r, bn_record, _ = drive([
     bc("bn-add", B_ADD, "ls1220-bn"),
     bc("bn-chk", ["bunny", "check", BDIR, "--verify-admin"] + BKEY, "ls1220-bn"),
     bc("bn-upd", ["bunny", "update", BDIR, "--assets", SCR + "/assets", "--public-assets", SCR + "/pub"] + BKEY, "ls1220-bn"),
@@ -1655,14 +1665,14 @@ ok("a bunny remove --confirm that is not pf-edge-<16 hex> is refused", refused_f
 ok("bunny_names: a --confirm that is another pf-edge name is refused", refused_file([bc(
     "bnm3", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-bbbbbbbbbbbbbbbb"] + BKEY, "ls1220-bn")], header=BNH))
 reset_log()
-rc, r, _, _ = drive([bc("bnm4-add", B_ADD, "ls1220-bn"),
-                     bc("bnm4", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-cccccccccccccccc"] + BKEY, "ls1220-bn")])
+rc, r, _, _ = drive([bc("bnm4", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-cccccccccccccccc"] + BKEY, "ls1220-bn")],
+                    extra=["--record", bn_record])
 ok("a --confirm that is not the name in the run ledger is refused before the child", r["bnm4"]["status"] == "fail"
    and r["bnm4"]["error_kind"] == "refused" and "ledger" in r["bnm4"]["error_message"] and "remove" not in stub_calls())
 reset_log()
 rc, r, _, _ = drive([bc("bnm5-add", ["bunny", "add", "--kind", "sqlite", MDIR, "--assets", SCR + "/assets"] + BKEY, "ls1220-bm"),
                      bc("bnm5", ["bunny", "check", MDIR] + BKEY, "ls1220-bm")], header={"bunny_names": {"ls1220-bm": "pf-edge-dddddddddddddddd"}})
-ok("a bunny read on a ledger that bunny_names contradicts still runs (a read changes nothing)", r["bnm5-add"]["status"] == "pass"
+ok("a bunny read on a ledger that bunny_names contradicts still runs (a read changes nothing)", r["bnm5-add"]["status"] == "fail"
    and r["bnm5"]["status"] == "pass")
 reset_log()
 rc, r, _, _ = drive([bc("bnm6-add", ["bunny", "add", "--kind", "sqlite", MDIR, "--assets", SCR + "/assets"] + BKEY, "ls1220-bm"),
@@ -1677,6 +1687,38 @@ for why, bn in (("a bad name", {"ls1220-bn": "ls1220-bn"}), ("a bad site", {"ggc
                 ("two sites on one name", {"ls1220-bn": "pf-edge-aaaaaaaaaaaaaaaa", "ls1220-bm": "pf-edge-aaaaaaaaaaaaaaaa"}),
                 ("a list", ["pf-edge-aaaaaaaaaaaaaaaa"])):
     ok("bunny_names with %s refuses the file" % why, refused_file([bc("bnh", B_ADD, "ls1220-bn")], "bunny_names", header={"bunny_names": bn}))
+
+print("Bunny ledger ownership (#3598)")
+owned_dir = DD + "ls1220-owned"
+owned_add = bc("owner-add", ["bunny", "add", "--kind", "sqlite", owned_dir] + BKEY, "ls1220-owned")
+owned_keep = bc("owner-keep", ["bunny", "remove", owned_dir, "--keep-data"] + BKEY, "ls1220-owned")
+rc, rows, owned_record, _ = drive([owned_add, owned_keep])
+ok("Bunny ledger created by add is recorded and permits keep-data",
+   rc == 0 and rows["owner-add"].get("bunny_name") == "pf-edge-" + hashlib.sha256(owned_dir.encode()).hexdigest()[:16])
+rc, rows, _, _ = drive([owned_keep], extra=["--record", owned_record])
+ok("Bunny ledger recorded by the earlier run permits recovery", rc == 0)
+reset_log()
+rc, rows, _, _ = drive([owned_add, owned_keep])
+ok("Bunny ledger present before add cannot authorize itself", rc != 0 and not stub_calls())
+with open(owned_dir + "/run.json", "w") as f:
+    json.dump({"name": "pf-edge-aaaaaaaaaaaaaaaa"}, f)
+reset_log()
+rc, rows, _, _ = drive([owned_keep], extra=["--record", owned_record])
+ok("Bunny ledger replacement blocks keep-data", rc != 0 and not stub_calls())
+os.unlink(owned_dir + "/run.json")
+reset_log()
+rc, rows, _, _ = drive([owned_keep], extra=["--record", owned_record])
+ok("Bunny ledger missing blocks keep-data", rc != 0 and not stub_calls())
+for link in ("file", "directory"):
+    if link == "file":
+        os.symlink(BDIR + "/run.json", owned_dir + "/run.json")
+    else:
+        os.rmdir(owned_dir)
+        os.symlink(BDIR, owned_dir)
+    reset_log()
+    rc, rows, _, _ = drive([owned_add, owned_keep], header={"bunny_names": {"ls1220-owned": "pf-edge-aaaaaaaaaaaaaaaa"}})
+    ok("Bunny ledger rejects symlink " + link, rc != 0 and not stub_calls())
+    os.unlink(owned_dir + "/run.json" if link == "file" else owned_dir)
 
 print("--zone-name only where 0.7.1 takes it (#3587)")
 CZ3 = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-3587")}

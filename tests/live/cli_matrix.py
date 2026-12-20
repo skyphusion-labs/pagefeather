@@ -987,27 +987,39 @@ def bunny_problem(case, p, header):
     return None
 
 
-def bunny_name_problem(case, p, header):
-    """#3584, at the spawn: the name in the run ledger is what the 0.7.1 bunny remove --confirm must equal (pf-edge-<16 hex>,
-    set by the installer or by an Upstash root), and bunny_names of the header, when it lists the site, must agree."""
-    if p.edge != "bunny" or p.kind == READ:
-        return None
-    names = header.get("bunny_names") or {}
-    want = names.get(case.get("site"))
-    confirm = p.first("--confirm")
-    if confirm is None and (want is None or p.kind == ADD):
-        return None
+def bunny_identity(case, p, header, observed, after=False):
+    """Only an add child may introduce a fresh name. Existing ledgers need an independent pin."""
+    site = case["site"]
+    pinned = (header.get("bunny_names") or {}).get(site)
+    known = observed.get(site)
+    path = ledger_file(p)
+    if not path or under_problem(header, path):
+        return None, "invalid Bunny run ledger path (#3598)"
+    path = os.path.expanduser(path)
+    if os.path.islink(path) or os.path.abspath(path) != os.path.realpath(path):
+        return None, "Bunny run directory and ledger must not use symlinks (#3598)"
+    if p.kind == ADD and not after and not os.path.lexists(path):
+        return None, None
+    if not os.path.isfile(path):
+        return None, "missing or invalid Bunny run ledger (#3598)"
     ledger, bad = load_ledger(p, header)
     if bad:
-        return bad
+        return None, bad
     name = ledger.get("name") if isinstance(ledger, dict) else None
     if not isinstance(name, str) or not BUNNY_NAME_RE.fullmatch(name):
-        return "the run ledger has no pf-edge-<16 hex> name (#3584)"
-    if want is not None and name != want:
-        return "the name in the run ledger is not bunny_names for the site (#3584)"
-    if confirm is not None and confirm != name:
-        return "--confirm is not the name in the run ledger (#3584)"
-    return None
+        return None, "the run ledger has no pf-edge-<16 hex> name (#3584)"
+    for names in (observed, header.get("bunny_names") or {}):
+        if any(other != site and value == name for other, value in names.items()):
+            return None, "the Bunny ledger name belongs to another site (#3598)"
+    if pinned is not None and name != pinned:
+        return None, "the name in the run ledger is not bunny_names for the site (#3584)"
+    if known is not None and name != known:
+        return None, "the Bunny ledger name differs from the recorded add (#3598)"
+    if known is None and not after and (p.kind != ADD or pinned is None):
+        return None, "no recorded Bunny add owns this run ledger (#3598)"
+    if p.first("--confirm") is not None and p.first("--confirm") != name:
+        return None, "--confirm is not the name in the run ledger (#3584)"
+    return name, None
 
 
 def under_problem(header, raw):
@@ -1513,6 +1525,7 @@ class Run:
         self.accounts = accounts
         self.checked = set()
         self.header = header or {}
+        self.bunny_names = {}
         self.tarball = None
         self.cr_issue = None
         self.databases = set()
@@ -1537,8 +1550,8 @@ class Run:
                 bad = "the Bunny run directory differs from the add of this site (#3511)"
         if bad is None and is_upstash_delete(case, p, env):
             bad = ledger_problem(case, p, self.header)
-        if bad is None:
-            bad = bunny_name_problem(case, p, self.header)
+        if bad is None and p.edge == "bunny" and p.kind != READ:
+            _, bad = bunny_identity(case, p, self.header, self.bunny_names)
         if bad:
             raise CaseRefused("refused: " + bad)
 
@@ -1910,6 +1923,15 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     # An unresolved secret cannot be scrubbed from either stream.
     write_log(logdir, case["id"], "out", "[REDACTED]" if secret_capture and capture_error else scrub(so))
     write_log(logdir, case["id"], "err", "[REDACTED]" if secret_capture and capture_error else scrub(se))
+    if p.kind == ADD and p.edge == "bunny" and not (defer and rc == 2):
+        name, bad = bunny_identity(case, p, run.header, run.bunny_names, after=True)
+        if bad:
+            row["error_kind"] = "refused"
+            row["error_message"] = bad
+            row["status"] = "fail"
+            return row
+        row["bunny_name"] = name
+        run.bunny_names[case["site"]] = name
     if err:
         row["envelope_ok"] = False
         row["envelope_reason"] = err
@@ -1950,7 +1972,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     return row
 
 
-def load_record(path):
+def load_record(path, bunny_names=None):
     """Sites from rows of an ADD (by the driver own `kind`), with status started, pass or fail."""
     sites = set()
     with open(path, "r", encoding="utf-8") as f:
@@ -1960,6 +1982,11 @@ def load_record(path):
                 if r.get("kind") == ADD and not r.get("prepared_only") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
                         and SITE_RE.fullmatch(r["site"]):
                     sites.add(r["site"])
+                    if bunny_names is not None and r["status"] != "started" and "bunny_name" in r:
+                        name = r["bunny_name"]
+                        if (not isinstance(name, str) or not BUNNY_NAME_RE.fullmatch(name)
+                                or bunny_names.setdefault(r["site"], name) != name):
+                            raise ValueError("invalid or conflicting Bunny identity")
     return sites
 
 
@@ -2108,12 +2135,13 @@ def cmd_run(a):
 
 
 def execute_cases(a, accounts, cases, header, private_env):
+    bunny_names = {}
     record_sites = set()
     record_dbs = set()
     wasmer_dirs = {}
     if a.record:
         try:
-            record_sites = load_record(a.record)
+            record_sites = load_record(a.record, bunny_names)
             record_dbs = record_databases(a.record)
             wasmer_dirs = record_wasmer_dirs(a.record)
         except FileRefused as error:
@@ -2160,6 +2188,7 @@ def execute_cases(a, accounts, cases, header, private_env):
     preload_needles(cases, scrub)
     run = Run(npx, scrub, record_sites, a.version, accounts, header)
     run.private_env = private_env
+    run.bunny_names = bunny_names
     run.tarball = tarball
     run.cr_issue = cr_issue
     run.databases = record_dbs
