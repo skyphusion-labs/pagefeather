@@ -358,9 +358,9 @@ EOT
 }
 R=$T/sample-ok; mkroot "$R" "$here"; samplebody "$R" 1; run "$R"
 ok "#1656: the fixture is found after lib.sh is sourced and the arm runs" "$([ -e "$R/arm.ran" ] && echo 0 || echo 1)"
-ok "#1656: conditions.txt records the load and its readback counts" "$(grep -q 'sample store (wp arm, site [^)]*): loaded into hbsite (exit 0' "$R/out/conditions.txt" && grep -q 'sample readback:  ok   orders (wp_wc_orders): 900' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "#1656: conditions.txt records the load and its readback counts" "$(grep -q 'sample store (store site [^)]*): loaded into hbsite (exit 0' "$R/out/conditions.txt" && grep -q 'sample readback:  ok   orders (wp_wc_orders): 900' "$R/out/conditions.txt" && echo 0 || echo 1)"
 R=$T/sample-miss; mkroot "$R" "$here"; samplebody "$R" 0; run "$R"
-ok "#1656: no fixture file: the load fails, the arm does NOT run, conditions.txt says NOT loaded" "$([ ! -e "$R/arm.ran" ] && grep -q 'sample store (wp arm, site [^)]*): NOT loaded into hbsite (exit 1)' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "#1656: no fixture file: the load fails, the arm does NOT run, conditions.txt says NOT loaded" "$([ ! -e "$R/arm.ran" ] && grep -q 'sample store (store site [^)]*): NOT loaded into hbsite (exit 1)' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/samplebug.sh" 'SAMPLE_STORE=$sample tests' 'SAMPLE_STORE=$ROOT/sample-store.sql.gz tests'
 R=$T/m-sample; mkroot "$R" "$here"; samplebody "$R" 1; run "$R" "$T/m/samplebug.sh"
 ok "MUTANT \$ROOT read after the source (the original bug): the load fails on a present fixture (the test can go red)" "$([ ! -e "$R/arm.ran" ] && grep -q 'NOT loaded' "$R/out/conditions.txt" && echo 0 || echo 1)"
@@ -496,7 +496,7 @@ loadcheck() {  # loadcheck <script> <root>: the real load_creds; prints <MYSQL_P
 R=$T/ld; mkroot "$R" "$here"; mysql_creds "$R"
 ok "MUST 7: after load_creds no MYSQL_PASSWORD name is in the env; mysql_pw still reads the value; the public keys did load" "$([ "$(loadcheck "$here/box-job.sh" "$R")" = "0|$MYPW1|us-east.connect.psdb.cloud" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ld.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' \"\$ROOT/creds.env\" > \"\$f\"" 'cat "$ROOT/creds.env" > "$f"'
-ok "MUTANT the loader sources the whole creds file: the env holds 3 MYSQL_PASSWORD names (the test can go red)" "$([ "$(loadcheck "$T/m/ld.sh" "$R" | cut -d'|' -f1)" = 3 ] && echo 0 || echo 1)"
+ok "MUTANT the loader sources the whole creds file: the env holds 4 MYSQL_PASSWORD names (the test can go red)" "$([ "$(loadcheck "$T/m/ld.sh" "$R" | cut -d'|' -f1)" = 4 ] && echo 0 || echo 1)"
 
 echo "-- MUST 6, 7, 14: the add (kind a and approach A): resources first, password in the deploy only, grants guard fails closed"
 GOODG='{"grants":["GRANT USAGE ON *.* TO `bl1203au`@`%`","GRANT ALL PRIVILEGES ON `bl1203a`.* TO `bl1203au`@`%`"],"database":"bl1203a"}'
@@ -696,8 +696,8 @@ vfail total wc 214 1 0 0 1
 vfail missingarm wc 229 1 0 0 1 "wc wc-api"
 ok "MUST 11: the wrong total says MISMATCH, not measured, in conditions.txt" "$(grep -q 'arm wc total: 214 of expected 229 for tier a (MISMATCH, a README cell reads not measured)' "$T/v-total/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v1.sh" '; exit 22; fi
-  log "job end"' '; fi
-  log "job end"'
+  if [ -s "$ROOT/storefail.txt" ]' '; fi
+  if [ -s "$ROOT/storefail.txt" ]'
 R=$T/m-v1; v "$R" wc 229 1 3 0 1; vrun "$R" "$T/m/v1.sh" SITE_KIND=a
 ok "MUTANT job_verdict never exits non-zero: a failed run exits 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 # ---- #3376 canary fail-fast: in a canary (MODE=canary) the first defect ends the job at the next gate, the next arm does not run; a round runs every arm ----
