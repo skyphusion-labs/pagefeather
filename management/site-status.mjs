@@ -1,3 +1,5 @@
+import { projectStatus, outcomes } from './status-result.mjs';
+import { limitStatus } from './status-limit.mjs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,7 +9,7 @@ import { execute } from './execution.mjs';
 // installed CLI's own grammar and edge definition before enabling it.
 // One instance is shared by the service. Authorization is performed by the
 // HTTP handler before this function is called.
-export const STATUS_EXECUTION_LIMIT = 4;
+export { STATUS_EXECUTION_LIMIT } from './status-limit.mjs';
 
 export async function siteStatusService({ packageRoot, version, node, sites, environment = process.env }) {
   if (![packageRoot, node].every(path => typeof path === 'string' && isAbsolute(path))) {
@@ -35,59 +37,21 @@ export async function siteStatusService({ packageRoot, version, node, sites, env
     if (targets.has(key)) throw new Error('Duplicate site configuration');
     targets.set(key, { ...site });
   }
-  const flights = new Map();
-  return async (tenant, id, { signal } = {}) => {
-    const key = JSON.stringify([tenant, id]);
-    const site = targets.get(key);
+  return limitStatus(async (tenant, id, { signal }) => {
+    const site = targets.get(JSON.stringify([tenant, id]));
     if (!site) return { kind: 'not_found' };
     const token = environment[site.tokenEnv];
     if (typeof token !== 'string' || !token) return { kind: 'unavailable' };
-    if (signal?.aborted) return { kind: 'unknown' };
-    let flight = flights.get(key);
-    if (flight?.controller.signal.aborted) return { kind: 'busy' };
-    if (!flight) {
-      if (flights.size >= STATUS_EXECUTION_LIMIT) return { kind: 'busy' };
-      const controller = new AbortController();
-      // Install the flight before starting work, so concurrent callers join it.
-      const promise = Promise.resolve().then(async () => {
-        const env = { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: site.accountId };
-        const execution = await execute({
-          node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: packageRoot,
-          args: ['site', 'status', site.name, '--edge', site.edge, '--state', site.stateDir, '--json'],
-          env,
-          timeout: 10000, maxBytes: 65536, signal: controller.signal,
-        });
-        if (execution.kind !== 'result') return { kind: 'unknown' };
-        const cli = execution.result;
-        if (cli.command !== 'site status' && !(cli.command === null && cli.code === 2)) return { kind: 'unknown' };
-        if (cli.error && !['usage', 'refused', 'locked', 'unsupported', 'auth', 'provider', 'partial', 'failed'].includes(cli.error.kind)) {
-          return { kind: 'unknown' };
-        }
-        const result = { schema: cli.schema, command: cli.command, code: cli.code, ok: cli.ok,
-          error: cli.error ? { kind: cli.error.kind } : null };
-        // CLI output can contain account details. Publish only the defined state.
-        // The CLI puts the report object it printed in result.report (pagefeather#3304), already parsed.
-        const report = cli.result?.report;
-        if (report !== null && typeof report === 'object' && ['present', 'absent', 'unowned', 'unreadable'].includes(report.state)) result.state = report.state;
-        return { kind: 'status', siteId: id, outcome: ['completed', 'failed', 'refused', 'partial'][cli.code], cli: result };
-      }).finally(() => flights.delete(key));
-      flight = { controller, promise, callers: 0 };
-      flights.set(key, flight);
-    }
-    flight.callers++;
-    let onAbort;
-    try {
-      if (!signal) return await flight.promise;
-      const aborted = new Promise(resolve => {
-        onAbort = () => resolve({ kind: 'unknown' });
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) onAbort();
-      });
-      return await Promise.race([flight.promise, aborted]);
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-      flight.callers--;
-      if (flight.callers === 0 && signal?.aborted) flight.controller.abort();
-    }
-  };
+    const env = { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: site.accountId };
+    const execution = await execute({
+      node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: packageRoot,
+      args: ['site', 'status', site.name, '--edge', site.edge, '--state', site.stateDir, '--json'],
+      env,
+      timeout: 10000, maxBytes: 65536, signal,
+    });
+    if (execution.kind !== 'result') return { kind: 'unknown' };
+    const cli = execution.result;
+    return projectStatus({ kind: 'status', siteId: id, outcome: outcomes[cli.code],
+      cli: { ...cli, error: cli.error ?? null, state: cli.result?.report?.state } }, id);
+  });
 }
