@@ -1,3 +1,4 @@
+import process from 'node:process';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { sqliteStore } from './sqlite.mjs';
@@ -70,5 +71,29 @@ Deno.test('startup requires exactly one supported database version before operat
   } finally {
     store.close();
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('normal CLI exit stops a live background process in the same group', async () => {
+  const node = await nodePath();
+  const cwd = Deno.cwd();
+  const entry = join(cwd, 'management/fixtures/runtime-exit.mjs');
+  const execution = await execute({ node, entry, cwd, args: [], env: {}, timeout: 5000 });
+  assert.equal(execution.kind, 'result');
+  assert.equal(execution.result.code, 0);
+  const { pid } = execution.result.result;
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+
+  // Allow time for reaping. The fixture self-exits after eight seconds
+  // even if cleanup breaks. Never send a terminating signal to a reused PID.
+  const start = performance.now();
+  for (;;) {
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      break;
+    }
+    assert.ok(performance.now() - start < 2000, 'background process survived normal CLI exit');
+    await new Promise(resolve => setTimeout(resolve, 25));
   }
 });
