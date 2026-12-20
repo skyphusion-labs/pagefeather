@@ -11,6 +11,8 @@ import { harness, imp, pkgRoot } from './lib.mjs';
 const { ok, done } = harness();
 try { await import('./restore-token-cases.mjs'); ok('site restore token spelling matches help and refusal', true); }
 catch (e) { ok('site restore token spelling matches help and refusal', false, e.message); }
+try { await import('./explicit-state-cases.mjs'); ok('explicit state stays isolated from project records', true); }
+catch (e) { ok('explicit state stays isolated from project records', false, e.message); }
 const G = await imp('deploy/provision/grammar.mjs');
 const S = await imp('deploy/provision/site-state.mjs');
 const C = await imp('deploy/provision/site-command.mjs');

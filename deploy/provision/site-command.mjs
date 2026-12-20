@@ -97,7 +97,7 @@ function recordWithoutEdge(site, state) {
     return RUN_DIR_EDGES.includes(rec?.edge) ? rec : null;
   };
   try {
-    return readRecord(stateDirOf(state), site) ?? runRecord();
+    return readRecord(stateDirOf(state), site);
   } catch (e) {
     if (!(e instanceof SiteError) || e.kind !== 'refused' || e.reason !== 'state-dir') throw e;
     const rec = runRecord();
@@ -177,7 +177,8 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (verb === 'list' && !CLOUDFLARE_EDGES.includes(edge)) {
       // A list reads the records and takes no other word or flag: one that is left over is a typo, refused like any other (pagefeather#3307).
       if (p.rest.length) fail('usage', `site list --edge ${edge} takes no ${p.rest[0].startsWith('-') ? 'flag' : 'argument'} ${JSON.stringify(p.rest[0].split('=')[0].slice(0, 40))}. Nothing was run.\nusage: pagefeather site list [--edge <edge>]`);
-      for (const r of listRecords(dir).filter((x) => x.edge === edge)) cio.out(`${r.site}\t${r.db?.engine ?? '?'}`);
+      const listDir = shell.state === undefined ? dir : stateDirOf(shell.state);
+      for (const r of listRecords(listDir).filter((x) => x.edge === edge)) cio.out(`${r.site}\t${r.db?.engine ?? '?'}`);
       return 0;
     }
     checkSiteOptions(edge, verb, p.rest);

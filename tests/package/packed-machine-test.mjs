@@ -160,7 +160,7 @@ test('packed shell preserves a partial provider outcome with an offline adapter'
   assert.equal(envelope.error.kind, 'partial');
   assert.ok(errors.length > 0);
 });
-test('run-directory edges retain the project record under the ruled design', () => {
+test('run-directory edges list project records only without explicit state', () => {
   const project = join(scratch, '.pagefeather');
   const separate = join(scratch, 'separate-run-dir');
   stateApi.writeRecord(project, { schema: 1, site: 'local-fixture', edge: 'bunny',
@@ -168,7 +168,10 @@ test('run-directory edges retain the project record under the ruled design', () 
   try {
     const listed = run(['site', 'list', '--edge', 'bunny', '--state', separate]);
     assert.equal(listed.envelope.code, 0);
-    assert.match(listed.stdout, /local-fixture/);
+    assert.doesNotMatch(listed.stdout, /local-fixture/);
+    const projectList = run(['site', 'list', '--edge', 'bunny']);
+    assert.equal(projectList.envelope.code, 0);
+    assert.match(projectList.stdout, /local-fixture/);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
