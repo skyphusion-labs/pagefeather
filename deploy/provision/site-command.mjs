@@ -177,9 +177,9 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       const managed = edge === 'bunny' && verb === 'add';
       const unsupported = p.rest.find(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)
         || (!managed && /^--terraform-upstash(?:=|$)/.test(arg)));
-      if (unsupported || env.OBJECT_CACHE_BACKEND === 'redis') {
-        const setting = unsupported ? unsupported.split('=')[0] : 'OBJECT_CACHE_BACKEND=redis';
-        fail(unsupported ? 'usage' : 'unsupported',
+      if (unsupported) {
+        const setting = unsupported.split('=')[0];
+        fail('usage',
           `site ${verb} on ${edge} cannot use ${setting}. ${REDIS_HELP} Nothing was run.\nusage: pagefeather site ${verb} <site> [options]`);
       }
     }

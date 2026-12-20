@@ -155,13 +155,13 @@ try {
     for (const verb of ['add', 'update']) {
       const help = G.siteUsageFor([verb, '--edge', edge, '--help']);
       ok(`${edge} ${verb} explains Redis availability`, help.includes('Upstash Redis') && help.includes('issues/3478'), help);
-      for (const flag of ['--upstash', '--terraform-upstash', '--object-cache', '--object-cache=private-value', null]) {
+      for (const flag of ['--upstash', '--terraform-upstash', '--object-cache', '--object-cache=private-value', '--object-cache-backend=redis']) {
         if (verb === 'add' && edge === 'bunny' && flag === '--terraform-upstash') continue;
-        const args = [verb, 'redischeck', '--edge', edge, '--json', ...(flag ? [flag] : [])];
-        const result = await site(args, { env: flag ? env : { ...env, OBJECT_CACHE_BACKEND: 'redis' } });
+        const args = [verb, 'redischeck', '--edge', edge, '--json', flag];
+        const result = await site(args);
         const error = JSON.parse(result.io.outL[0] ?? '{}').error;
-        ok(`${edge} ${verb} refuses ${flag ?? 'Redis backend'} before dispatch`, result.r === 2 && !result.ran &&
-          error?.kind === (flag ? 'usage' : 'unsupported') && error.message.includes(flag?.split('=')[0] ?? 'OBJECT_CACHE_BACKEND') &&
+        ok(`${edge} ${verb} refuses ${flag} before dispatch`, result.r === 2 && !result.ran &&
+          error?.kind === 'usage' && error.message.includes(flag.split('=')[0]) &&
           error.message.includes(`usage: pagefeather site ${verb} `) && /Upstash Redis/.test(error.message) && /issues\/3478/.test(error.message) &&
           !JSON.stringify(result.io).includes('private-value'), result.io.errL.join(' '));
       }
