@@ -1,0 +1,87 @@
+# A per-test baseline of the upstream wp suite on STOCK WordPress (pins.env), for #3512's split of a
+# 7.2 failure into WordPress's own and Pagefeather's. Slow suites run in GitHub CI only, never on the laptop.
+# It runs the existing stock mode: tests/conformance/vps-run.sh install, then baseline (wp-env plus Docker at the
+# pins in tests/conformance/pins.env), then runner.py summarize. No secret, no cloud account, no site of ours.
+name: wp-stock-baseline
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Suite to baseline (wp only for now)"
+        type: choice
+        options:
+          - wp
+        default: wp
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Node 24 (the box toolchain of box-job.sh)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Install the suite at its pin
+        env:
+          SUITE: ${{ inputs.suite || 'wp' }}
+        run: |
+          set -euo pipefail
+          [ "$SUITE" = wp ] || { echo "only the wp suite is supported" >&2; exit 2; }
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/run"
+          bash tests/conformance/vps-run.sh install "$SUITE" "$RUNNER_TEMP/work"
+      - name: Run the stock baseline
+        env:
+          SUITE: ${{ inputs.suite || 'wp' }}
+        run: |
+          set -uo pipefail
+          # Failing tests make Playwright exit non-zero. That is the result, not a fault: the next step
+          # judges the report (runner.py summarize refuses a missing report or one with top-level errors).
+          # wp-env's containers run PHP as PHP_FPM_UID/GID (default 1000) and write wp-config.php into the bind-mounted
+          # checkout. The hosted runner is uid 1001, so wp-cli failed with "Could not create new wp-config.php file" (run 50628550213).
+          PHP_FPM_UID=$(id -u)
+          PHP_FPM_GID=$(id -g)
+          export PHP_FPM_UID PHP_FPM_GID
+          rc=0
+          bash tests/conformance/vps-run.sh baseline "$SUITE" "$RUNNER_TEMP/work" "$RUNNER_TEMP/run" 2>&1 | tee "$RUNNER_TEMP/run/baseline.log"
+          rc=${PIPESTATUS[0]}
+          echo "vps-run baseline exit code: $rc"
+          [ -s "$RUNNER_TEMP/run/report.json" ] || { echo "no report.json: the run did not reach its tests" >&2; exit 3; }
+      - name: Summarize
+        env:
+          SUITE: ${{ inputs.suite || 'wp' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 -I tests/conformance/runner.py summarize --report "$RUNNER_TEMP/run/report.json" --out out/results.json
+          python3 -I - out/results.json out/tests.txt "$SUITE" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          rows = json.load(open(sys.argv[1]))
+          word = {"expected": "pass", "unexpected": "fail", "skipped": "skip", "flaky": "flaky"}
+          lines = ["%s\t%s" % (r["title"], word.get(r["status"], r["status"])) for r in rows]
+          open(sys.argv[2], "w").write("\n".join(lines) + "\n")
+          c = {}
+          for l in lines:
+              k = l.rsplit("\t", 1)[1]
+              c[k] = c.get(k, 0) + 1
+          print("## wp stock baseline (%s): %d tests" % (sys.argv[3], len(rows)))
+          print("")
+          print(", ".join("%s %d" % kv for kv in sorted(c.items())))
+          PY
+      - name: Upload results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wp-stock-baseline
+          path: |
+            out/results.json
+            out/tests.txt
+          if-no-files-found: error
+          retention-days: 30
