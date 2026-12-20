@@ -134,7 +134,7 @@ async function refused(label, st, argv, re, e = env()) {
   const r = await run(mod, st, SETUP);
   ok('the preflight gap list: exit 2', r.code === 2);
   ok('the preflight gap list: ONE message names all four permissions', ['Workers Routes Edit', 'DNS Edit', 'Workers KV Storage Edit', 'Zone WAF Edit'].every((p) => r.err.includes(p)), r.err);
-  ok('the preflight gap list: one REFUSED line', (r.err.match(/REFUSED/g) || []).length === 1);
+  ok('the preflight gap list: one error line', (r.err.match(/^error: /gm) || []).length === 1 && !/REFUSED/.test(r.err), r.err);
   ok('the preflight gap list: nothing written', st.writes.length === 0);
   ok('the preflight gap list: states the limit', /cannot prove a write permission/.test(r.err));
 }
