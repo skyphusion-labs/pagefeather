@@ -17,7 +17,7 @@ Deno.test('only server-approved names reach a CLI entry', async () => {
     const config = { node, entry, cwd, args: [], env: {} };
     await Deno.writeTextFile(entry, `
       console.log(JSON.stringify({schema:1, code:0, ok:true, command:'status',
-        result: [process.env.CLOUDFLARE_ACCOUNT_ID, process.env.CLOUDFLARE_API_TOKEN, process.env.PATH]}));
+        result: [process.env.CLOUDFLARE_ACCOUNT_ID, process.env.CLOUDFLARE_API_TOKEN, process.env.PATH, process.env.HOME]}));
     `);
     for (const key of ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY',
       'HTTPS_PROXY', 'NODE_DEBUG', 'ARBITRARY', 'cloudflare_account_id']) {
@@ -25,7 +25,13 @@ Deno.test('only server-approved names reach a CLI entry', async () => {
       assert.equal(result.kind, 'invalid_configuration', key);
     }
     const env = { CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_API_TOKEN: 'fixture' };
-    assert.deepEqual((await execute({ ...config, env })).result.result, ['account', 'fixture', null]);
+    assert.deepEqual((await execute({ ...config, env })).result.result, ['account', 'fixture', null, null]);
+    const offline = await execute({ ...config, env: { HOME: cwd } });
+    assert.equal(offline.kind, 'result');
+    assert.deepEqual(offline.result.result, [null, null, null, cwd]);
+    for (const invalid of [{ HOME: '/' }, { ...env, HOME: cwd }]) {
+      assert.equal((await execute({ ...config, env: invalid, allowedEnv: ['HOME'] })).kind, 'invalid_configuration');
+    }
   } finally {
     await Deno.remove(cwd, { recursive: true });
   }

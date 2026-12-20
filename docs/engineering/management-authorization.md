@@ -42,7 +42,9 @@ authority and has no hosted authorization guarantee.
 The runner uses a separate POSIX process group and bounds output and
 wall time. It accepts only server-supplied configuration and an explicit
 environment allowlist. The runner clears the inherited environment and
-accepts only `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
+accepts only `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for
+provider calls. Offline execution can supply `HOME` alone. It must match
+the configured working directory and cannot accompany credentials.
 A missing CLI entry returns `spawn_failed` before launch. This file check
 cannot detect a replacement between the check and execution.
 
