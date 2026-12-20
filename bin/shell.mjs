@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
 import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.mjs';
 import { runEdge, usageOf } from '../deploy/provision/edge-adapter.mjs';
-import { DB_USAGE, EDGE_USAGE, SITE_USAGE, rewriteAlias } from '../deploy/provision/grammar.mjs';
+import { DB_USAGE, EDGE_USAGE, closest, rewriteAlias, show, siteUsageFor } from '../deploy/provision/grammar.mjs';
 
 const JSON_FAILED_MSG = 'the command failed or was partly done; the reason is on stderr';
 const JSON_REFUSED_MSG = 'the command was refused before it ran; the reason is on stderr';
@@ -109,25 +109,25 @@ export const SUBCOMMANDS = {
     },
   },
   site: {
-    about: 'add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)',
+    about: 'add, list, check, update, back up, restore and remove a site on any edge',
     json: 'own', // calls machine() itself (site-command.mjs): one envelope
-    usage: async () => SITE_USAGE,
+    usage: async (argv = []) => siteUsageFor(argv),
     run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).siteMain(argv, env, io),
   },
   db: {
-    about: 'create or attach the MySQL database of a site (db create planetscale, db attach external)',
+    about: 'create or attach the MySQL database of a site',
     json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => DB_USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).dbMain(argv, env, io, { onboard: onboardRun }),
   },
   edge: {
-    about: 'set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)',
+    about: 'setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)',
     json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => EDGE_USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).edgeMain(argv, env, io),
   },
   azion: edgeCommand('operate a private Azion site with MySQL or SQLite (Preview)', adapterOf('../deploy/azion/cli.mjs')),
-  wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
+  wfp: { about: 'old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
   bunny: edgeCommand('add or remove a Bunny Edge site with MySQL or SQLite (Preview)', adapterOf('../deploy/bunny/cli.mjs')),
   fastedge: edgeCommand('operate a FastEdge WordPress fixture (Research)', adapterOf('../deploy/fastedge/cli.mjs')),
   'bunny-jobs': {
@@ -136,7 +136,7 @@ export const SUBCOMMANDS = {
     run: async (argv, env, io) => (await import('../deploy/provision/bunny-jobs.mjs')).main(argv, env, io),
   },
   onboard: {
-    about: 'make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)',
+    about: 'old spelling of "db create" and "db attach" (pagefeather onboard --help)',
     usage: async () => ONBOARD_USAGE,
     run: onboardRun,
   },
@@ -147,7 +147,7 @@ export const SUBCOMMANDS = {
     run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
   },
   worker: {
-    ...edgeCommand('add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)', cloudflareEdge),
+    ...edgeCommand('old spelling of "site" (one Worker per site; pagefeather worker --help)', cloudflareEdge),
     run: async (argv, env, io) => (await import('../deploy/provision/cloudflare-edges.mjs')).runCloudflare(argv, env, io),
   },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
@@ -158,8 +158,18 @@ export function version() {
   return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 }
 
+// The supported path first (site, db, auth), then the Preview and Research edges, then the old spellings (pagefeather#3305).
+const FIRST = ['site', 'db', 'auth', 'preflight', 'edge'];
+const PREVIEW_EDGES = ['azion', 'bunny', 'bunny-jobs', 'fastedge', 'wasmer'];
+const OLD_SPELLINGS = ['worker', 'onboard', 'wfp'];
+
 export function helpText(subcommands = SUBCOMMANDS) {
-  const w = Math.max(...Object.keys(subcommands).map((k) => k.length));
+  const keys = Object.keys(subcommands);
+  const w = Math.max(...keys.map((k) => k.length));
+  const list = (names) => names.map((k) => `  ${k.padEnd(w)}  ${subcommands[k].about}`);
+  const preview = PREVIEW_EDGES.filter((k) => keys.includes(k));
+  const old = OLD_SPELLINGS.filter((k) => keys.includes(k));
+  const main = [...FIRST.filter((k) => keys.includes(k)), ...keys.filter((k) => !FIRST.includes(k) && !preview.includes(k) && !old.includes(k))];
   return [
     `pagefeather ${version()}`,
     '',
@@ -167,14 +177,17 @@ export function helpText(subcommands = SUBCOMMANDS) {
     '',
     'One WordPress site with built-in SQLite: npx pagefeather site add my-blog',
     'Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp',
+    'Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.',
     '',
     'commands:',
-    ...Object.entries(subcommands).map(([k, v]) => `  ${k.padEnd(w)}  ${v.about}`),
+    ...list(main),
+    ...(preview.length ? ['', 'Preview and Research edges (not the supported path):', ...list(preview)] : []),
+    ...(old.length ? ['', 'Old spellings (they still work; use the command each one names):', ...list(old)] : []),
     '',
     '  --version  print the version',
-    '  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag',
+    '  --json     belongs to each command: <command> ... --json prints one JSON envelope',
     '',
-    'Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.',
+    'Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.',
   ].join('\n');
 }
 
@@ -189,6 +202,8 @@ export function secretOnArgv(argv, env) {
   const known = secretValues(env, { minLen: 8, classMinLen: 8 });
   return argv.some((a) => KEY_SHAPE.test(a) || known.some((v) => a.includes(v)));
 }
+
+const nearMiss = (word, names) => { const c = closest(word, names); return c ? ` Did you mean "${c}"?` : ''; };
 
 // Returns the exit code. out and err are the two streams (injected for tests).
 export async function run(argv, env = process.env, { out = (m) => console.log(m), err = (m) => console.error(m), subcommands = SUBCOMMANDS } = {}) {
@@ -209,18 +224,19 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
       throw Object.assign(new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`), { [REFUSAL]: true, [JSON_REASON]: `"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".` });
     }
-    if (!sub) throw Object.assign(new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_COMMAND_MSG });
+    // One line, a near miss when there is one, and where to look: never the whole help (pagefeather#3305).
+    if (!sub) throw Object.assign(new Error(cmd.startsWith('-') ? `unknown option ${show(cmd)}. Run pagefeather --help.` : `unknown command ${JSON.stringify(cmd.slice(0, 40))}.${nearMiss(cmd, Object.keys(subcommands))} Run pagefeather --help.`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_COMMAND_MSG });
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {
       const [g, ...inner] = rest;
       if (!g || g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return g ? 0 : 1; }
       const next = Object.hasOwn(sub.subcommands, g) ? sub.subcommands[g] : undefined;
-      if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_SUBCOMMAND_MSG });
+      if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}.${nearMiss(g, Object.keys(sub.subcommands))} Run pagefeather ${cmd} --help.`), { [REFUSAL]: true, [JSON_REASON]: UNKNOWN_SUBCOMMAND_MSG });
       sub = next; rest = inner; words.push(g);
     }
     const endOfOptions = rest.indexOf('--');
     const options = endOfOptions === -1 ? rest : rest.slice(0, endOfOptions);
-    if (options.includes('--help') || options.includes('-h')) { out(await sub.usage()); return 0; }
+    if (options.includes('--help') || options.includes('-h')) { out(await sub.usage(options)); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
     const subIo = { out: (m) => { if (isJsonObject(m)) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) };

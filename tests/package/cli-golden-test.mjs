@@ -107,6 +107,9 @@ export const CORPUS = [
   ['site', 'add', 'my-blog', '--kind', 'wp'], ['site', 'add', 'my-blog'], ['site', 'add', 'my-blog', '--json'], ['site', 'add', 'my-blog', '--edge', 'cloudflare-wfp'],
   ['site', 'add', 'my-blog', '--edge', 'bunny', '--preflight'], ['site', 'jobs', 'start', 'my-blog'], ['site', 'status', 'my-blog', '--edge', 'bunny'],
   ['site', 'list'], ['site', 'list', '--edge', 'bunny'], ['site', 'list', '--edge', 'bunny', '--json'], ['site', 'remove', 'my-blog', '--delete-data'],
+  // pagefeather#3305: one help per verb, short errors, and a near miss
+  ['site', 'add', '--help'], ['site', 'add', '--edge', 'cloudflare', '--help'], ['site', 'remove', '--help'], ['site', 'status', '--help'], ['site', 'check', '--help'],
+  ['site', 'jobs', '--help'], ['site', 'add', '--bogus', 'x'], ['site', 'sit', 'x'], ['site', 'chek', 'x'], ['sit'], ['--bogus'],
   ['db'], ['db', '--help'], ['db', 'create', 'external'], ['db', 'attach', 'external', '--preflight'], ['db', 'create', 'planetscale'],
   ['edge'], ['edge', '--help'], ['edge', 'setup'], ['edge', 'setup', '--edge', 'azion'], ['edge', 'teardown', '--edge', 'bunny'], ['edge', 'setup', '--edge', 'cloudflare-wfp'],
   ['auth', 'cloudflare'], ['auth', 'cloudflare', 'bogus'], ['auth', 'azure', 'status'], ['auth', 'cloudflare', 'status', '--profile', 'bad name'],

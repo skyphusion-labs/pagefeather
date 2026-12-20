@@ -12,26 +12,31 @@ usage: pagefeather <command> [args]   (pagefeather <command> --help shows that c
 
 One WordPress site with built-in SQLite: npx pagefeather site add my-blog
 Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
+Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 
 commands:
+  site        add, list, check, update, back up, restore and remove a site on any edge
+  db          create or attach the MySQL database of a site
   auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+
+Preview and Research edges (not the supported path):
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  wasmer      operate a private experimental Wasmer Edge site
+
+Old spellings (they still work; use the command each one names):
+  worker      old spelling of "site" (one Worker per site; pagefeather worker --help)
+  onboard     old spelling of "db create" and "db attach" (pagefeather onboard --help)
+  wfp         old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)
 
   --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
+  --json     belongs to each command: <command> ... --json prints one JSON envelope
 
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.
 --- err
 
 
@@ -44,26 +49,31 @@ usage: pagefeather <command> [args]   (pagefeather <command> --help shows that c
 
 One WordPress site with built-in SQLite: npx pagefeather site add my-blog
 Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
+Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 
 commands:
+  site        add, list, check, update, back up, restore and remove a site on any edge
+  db          create or attach the MySQL database of a site
   auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+
+Preview and Research edges (not the supported path):
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  wasmer      operate a private experimental Wasmer Edge site
+
+Old spellings (they still work; use the command each one names):
+  worker      old spelling of "site" (one Worker per site; pagefeather worker --help)
+  onboard     old spelling of "db create" and "db attach" (pagefeather onboard --help)
+  wfp         old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)
 
   --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
+  --json     belongs to each command: <command> ... --json prints one JSON envelope
 
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.
 --- err
 
 
@@ -76,26 +86,31 @@ usage: pagefeather <command> [args]   (pagefeather <command> --help shows that c
 
 One WordPress site with built-in SQLite: npx pagefeather site add my-blog
 Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
+Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 
 commands:
+  site        add, list, check, update, back up, restore and remove a site on any edge
+  db          create or attach the MySQL database of a site
   auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+
+Preview and Research edges (not the supported path):
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  wasmer      operate a private experimental Wasmer Edge site
+
+Old spellings (they still work; use the command each one names):
+  worker      old spelling of "site" (one Worker per site; pagefeather worker --help)
+  onboard     old spelling of "db create" and "db attach" (pagefeather onboard --help)
+  wfp         old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)
 
   --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
+  --json     belongs to each command: <command> ... --json prints one JSON envelope
 
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.
 --- err
 
 
@@ -108,26 +123,31 @@ usage: pagefeather <command> [args]   (pagefeather <command> --help shows that c
 
 One WordPress site with built-in SQLite: npx pagefeather site add my-blog
 Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
+Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 
 commands:
+  site        add, list, check, update, back up, restore and remove a site on any edge
+  db          create or attach the MySQL database of a site
   auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+
+Preview and Research edges (not the supported path):
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  wasmer      operate a private experimental Wasmer Edge site
+
+Old spellings (they still work; use the command each one names):
+  worker      old spelling of "site" (one Worker per site; pagefeather worker --help)
+  onboard     old spelling of "db create" and "db attach" (pagefeather onboard --help)
+  wfp         old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)
 
   --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
+  --json     belongs to each command: <command> ... --json prints one JSON envelope
 
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.
 --- err
 
 
@@ -150,66 +170,14 @@ code: 1
 --- out
 
 --- err
-error: unknown command "frobnicate"
-pagefeather <VERSION>
-
-usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
-
-One WordPress site with built-in SQLite: npx pagefeather site add my-blog
-Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
-
-commands:
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
-  preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-
-  --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
-
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+error: unknown command "frobnicate". Run pagefeather --help.
 
 === ["-x"]
 code: 1
 --- out
 
 --- err
-error: unknown command "-x"
-pagefeather <VERSION>
-
-usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
-
-One WordPress site with built-in SQLite: npx pagefeather site add my-blog
-Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
-
-commands:
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
-  preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-
-  --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
-
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+error: unknown option -x. Run pagefeather --help.
 
 === ["","x"]
 code: 1
@@ -220,26 +188,31 @@ usage: pagefeather <command> [args]   (pagefeather <command> --help shows that c
 
 One WordPress site with built-in SQLite: npx pagefeather site add my-blog
 Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
+Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 
 commands:
+  site        add, list, check, update, back up, restore and remove a site on any edge
+  db          create or attach the MySQL database of a site
   auth        sign in to a provider from this machine (auth cloudflare login|status)
-  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
-  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
-  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  azion       operate a private Azion site with MySQL or SQLite (Preview)
-  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
-  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
-  fastedge    operate a FastEdge WordPress fixture (Research)
-  bunny-jobs  start, check, and stop schedules for a Bunny site
-  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
-  wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
-  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+
+Preview and Research edges (not the supported path):
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  wasmer      operate a private experimental Wasmer Edge site
+
+Old spellings (they still work; use the command each one names):
+  worker      old spelling of "site" (one Worker per site; pagefeather worker --help)
+  onboard     old spelling of "db create" and "db attach" (pagefeather onboard --help)
+  wfp         old spelling of "site" and "edge" with --edge cloudflare-wfp (pagefeather wfp --help)
 
   --version  print the version
-  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
+  --json     belongs to each command: <command> ... --json prints one JSON envelope
 
-Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+Secrets come from the environment (CLOUDFLARE_API_TOKEN and others), never the command line.
 --- err
 
 
@@ -697,13 +670,7 @@ code: 1
 --- out
 
 --- err
-error: unknown wfp command "bogus"
-usage: pagefeather wfp <command> [args]   (pagefeather wfp <command> --help shows that command)
-
-commands:
-  site      add, remove, update, hostname and list sites (a SaaS-zone site)
-  setup     make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)
-  teardown  remove what setup made (a dry run unless --yes)
+error: unknown wfp command "bogus". Run pagefeather wfp --help.
 
 === ["wfp","site"]
 code: 2
@@ -926,18 +893,8 @@ code: 2
 --- out
 
 --- err
-error: usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
-  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
-  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
-  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
-  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
-  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
-  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
-  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
-  --preflight         read-only checks, then stop
-  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
-Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
-Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
+error: site needs a command: add, list, status, check, update, rollback, backup, restore, remove, jobs, hostname.
+usage: pagefeather site <verb> <site> [options]   (pagefeather site --help; pagefeather site <verb> --help)
 
 === ["site","--help"]
 code: 0
@@ -953,7 +910,8 @@ usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|re
   --preflight         read-only checks, then stop
   --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
 Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
-Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
+Each verb has its own help: pagefeather site <verb> --help. The default edge, cloudflare, is also pagefeather worker --help.
+Another edge has its own flags: pagefeather <bunny|azion|fastedge|wasmer> --help.
 --- err
 
 
@@ -962,19 +920,7 @@ code: 2
 --- out
 
 --- err
-error: site add needs a <site> name first.
-usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
-  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
-  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
-  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
-  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
-  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
-  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
-  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
-  --preflight         read-only checks, then stop
-  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
-Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
-Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
+error: site add needs a <site> name first. Run pagefeather site add --help.
 
 === ["setup"]
 code: 1
@@ -2469,19 +2415,7 @@ code: 2
 --- out
 
 --- err
-error: "bogus" is not a site command.
-usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
-  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
-  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
-  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
-  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
-  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
-  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
-  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
-  --preflight         read-only checks, then stop
-  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
-Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
-Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
+error: "bogus" is not a site command. Run pagefeather site --help.
 
 === ["site","add","Bad_Name"]
 code: 2
@@ -2587,6 +2521,143 @@ code: 2
 
 --- err
 worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+
+=== ["site","add","--help"]
+code: 0
+--- out
+usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]
+Make a new site: one Worker on your Cloudflare account, running WordPress.
+The first install takes about 2 minutes. When it is done, add prints the site URL and how to log in.
+
+  --db sqlite|mysql                          the database; default sqlite (built in). mysql needs --attach or --create: there is no default
+  --attach <ref>                             use a database you already have: a Hyperdrive id (cloudflare)
+  --create <provider>                        make a database first: planetscale (cloudflare)
+  --placement <aws|gcp|azure>:<region>|none  where the Hyperdrive config sits (mysql with --attach)
+  --token-file <new file>                    save the site token here; default ./<site>.token (mode 600). It is the only copy
+  --admin-file <new file>                    save the admin login here; default ./<site>.admin.json (mode 600)
+  --retry-file <path>                        a file that remembers the install, so an interrupted add can finish
+  --resume                                   finish an interrupted install: repeat the original add with its retry, token and admin files, then add --resume
+
+Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
+(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
+example: pagefeather site add my-blog
+--- err
+
+
+=== ["site","add","--edge","cloudflare","--help"]
+code: 0
+--- out
+usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]
+Make a new site: one Worker on your Cloudflare account, running WordPress.
+The first install takes about 2 minutes. When it is done, add prints the site URL and how to log in.
+
+  --db sqlite|mysql                          the database; default sqlite (built in). mysql needs --attach or --create: there is no default
+  --attach <ref>                             use a database you already have: a Hyperdrive id (cloudflare)
+  --create <provider>                        make a database first: planetscale (cloudflare)
+  --placement <aws|gcp|azure>:<region>|none  where the Hyperdrive config sits (mysql with --attach)
+  --token-file <new file>                    save the site token here; default ./<site>.token (mode 600). It is the only copy
+  --admin-file <new file>                    save the admin login here; default ./<site>.admin.json (mode 600)
+  --retry-file <path>                        a file that remembers the install, so an interrupted add can finish
+  --resume                                   finish an interrupted install: repeat the original add with its retry, token and admin files, then add --resume
+
+Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
+(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
+example: pagefeather site add my-blog
+--- err
+
+
+=== ["site","remove","--help"]
+code: 0
+--- out
+usage: pagefeather site remove <site> --keep-data | --delete-data --confirm <site>
+Remove a site that pagefeather made. Choose what happens to its data. There is no undo.
+A site with the built-in SQLite database keeps the database inside its Worker, so removing it deletes the data: use --delete-data --confirm <site>.
+
+  --keep-data          remove the Worker; leave a separate database as it is
+  --delete-data        delete the data too; it needs --confirm <site>
+  --confirm <site>     the site name again, to show you mean it
+  --report <new file>  a new file that records the removal
+
+Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
+(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
+example: pagefeather site remove my-blog --delete-data --confirm my-blog
+--- err
+
+
+=== ["site","status","--help"]
+code: 0
+--- out
+usage: pagefeather site status <site>
+Read-only. Say whether the site exists and is yours (state: present, absent, unowned or unreadable) and which version is live.
+It reads your account and does not load the site. To load the site page, use site check.
+
+Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
+(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
+example: pagefeather site status my-blog --json
+--- err
+
+
+=== ["site","check","--help"]
+code: 0
+--- out
+usage: pagefeather site check <site> [--backup]
+Check that a live site works: load its homepage (it must answer 2xx) and verify the WordPress bundle. Exit 1 when it does not.
+site status only reads your account; check makes a request to the site itself.
+
+  --backup  also inspect the backup record of the site
+
+Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
+(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
+example: pagefeather site check my-blog
+--- err
+
+
+=== ["site","jobs","--help"]
+code: 0
+--- out
+usage: pagefeather site jobs <start|check|stop> <site> --edge bunny [--state <dir>]
+Start, check or stop the schedules of a Bunny site. Only the bunny edge has schedules.
+
+Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
+(what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
+example: pagefeather site jobs check my-blog --edge bunny --state ./my-blog
+--- err
+
+
+=== ["site","add","--bogus","x"]
+code: 2
+--- out
+
+--- err
+error: unknown option --bogus. Run pagefeather site add --help.
+
+=== ["site","sit","x"]
+code: 2
+--- out
+
+--- err
+error: "sit" is not a site command. Run pagefeather site --help.
+
+=== ["site","chek","x"]
+code: 2
+--- out
+
+--- err
+error: "chek" is not a site command. Did you mean "check"? Run pagefeather site --help.
+
+=== ["sit"]
+code: 1
+--- out
+
+--- err
+error: unknown command "sit". Did you mean "site"? Run pagefeather --help.
+
+=== ["--bogus"]
+code: 1
+--- out
+
+--- err
+error: unknown option --bogus. Run pagefeather --help.
 
 === ["db"]
 code: 2
