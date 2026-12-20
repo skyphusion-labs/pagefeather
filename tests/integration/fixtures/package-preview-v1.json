@@ -26,5 +26,31 @@
     "changed_candidate": "refuse_old_approval",
     "identical_retry": "same_operation_id",
     "history_count": 61
+  },
+  "recovery_records": {
+    "build": {
+      "v": 1,
+      "inputs": {
+        "PLUGINS": "",
+        "THEMES": "parent",
+        "IMPORT_PLUGINS": "",
+        "IMPORT_THEMES": "",
+        "IMPORT_MU_PLUGINS": "",
+        "WOO_ACTIVE": "1",
+        "SUITE": "",
+        "THEME_SUITE": ""
+      },
+      "engine": "engine-1",
+      "tree": "",
+      "content_id": "",
+      "build": "release-1"
+    },
+    "settings": {
+      "v": 1,
+      "settings": {
+        "PHP_INI": "memory"
+      },
+      "secrets": []
+    }
   }
 }
