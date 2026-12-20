@@ -71,16 +71,51 @@ def req(o, path, data=None, headers=None, method=None, timeout=180):
         time.sleep(float(os.environ.get("UPGRADE_RETRY_S", "5")))
 
 
+OTHER = "(other host)"
+
+
+def _origin(url):
+    """(scheme, hostname, port) of an http(s) URL, or None when it has userinfo, no host, or cannot be parsed. The port is the default of the scheme when absent."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or u.password is not None or "@" in u.netloc:
+            return None
+        return u.scheme, u.hostname.lower(), u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _tokenish(word):
+    """A word that may be a value: over 24 characters, or 12 or more with both a letter and a digit (a reset key, a nonce, a token). The rule of serial-flow.py (#3432)."""
+    return len(word) > 24 or (len(word) >= 12 and re.search(r"[A-Za-z]", word) is not None and re.search(r"[0-9]", word) is not None)
+
+
+def where(path):
+    """A path for a log line: the rule of serial-flow.py redirect_where (pagefeather#3432). The path only (no query, no fragment, no userinfo), numeric ids as {id}, a segment that may be a value as {x}, plain characters or '/?', cut at 80."""
+    if path == OTHER:
+        return OTHER
+    try:
+        p = urllib.parse.urlsplit(path).path or "/"
+    except ValueError:
+        return "/?"
+    p = re.sub(r"/[0-9]+(?=/|$)", "/{id}", p)
+    if not re.fullmatch(r"/[A-Za-z0-9._/{}-]*", p):
+        return "/?"
+    return "/".join("{x}" if _tokenish(seg) else seg for seg in p.split("/"))[:80]
+
+
 def follow(o, path, limit=6):
-    """GET with redirects followed by hand (the opener never follows): (final status, final path, body)."""
+    """GET with redirects followed by hand (the opener never follows): (final status, final path, body). A Location is the site's choice: it is requested only when its scheme, host and port equal B's exactly and it has no userinfo; any other is not requested and the path reads OTHER."""
+    mine = _origin(B)
     for _ in range(limit):
         c, b, h = req(o, path)
         loc = h.get("Location") if h else None
         if c in (301, 302, 303, 307, 308) and loc:
-            path = urllib.parse.urljoin(B + "/", loc)
-            if not path.startswith(B):
-                return c, path, b
-            path = path[len(B):] or "/"
+            full = urllib.parse.urljoin(B + "/", loc)
+            if mine is None or _origin(full) != mine:
+                return c, OTHER, b
+            u = urllib.parse.urlsplit(full)
+            path = (u.path or "/") + ("?" + u.query if u.query else "")
             continue
         return c, path, b
     return 0, path, b"too many redirects"
@@ -207,7 +242,7 @@ def seed(out):
 def run_upgrade(o):
     """An administrator's first wp-admin load after the deploy: follow the redirect to upgrade.php and run step 1."""
     c, path, b = follow(o, "/wp-admin/")
-    note = "wp-admin/ settled at %s (HTTP %s)" % (path.split("?")[0], c)
+    note = "wp-admin/ settled at %s (HTTP %s)" % (where(path), c)
     if "upgrade.php" in path:
         c2, p2, b2 = follow(o, "/wp-admin/upgrade.php?step=1&backto=%2Fwp-admin%2F")
         note += "; upgrade.php step 1 answered HTTP %s" % c2
@@ -271,7 +306,7 @@ def update_store():
     ok, note = run_upgrade(o)
     check("wp-admin-load", ok, note)
     c, path, _ = follow(o, "/wp-admin/")
-    check("wp-admin-settled", c == 200 and "upgrade.php" not in path, "HTTP %s at %s" % (c, path.split("?")[0]))
+    check("wp-admin-settled", c == 200 and "upgrade.php" not in path, "HTTP %s at %s" % (c, where(path)))
     v = db_version(o)
     check("db-version", v == expect, "stored %s, expected %d" % (v if v is not None else "unreadable", expect))
     ok_all = all(x["ok"] for x in checks.values())

@@ -1251,6 +1251,9 @@ preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded 
   SAMPLE_STATUS="$SAMPLE_STATUS; admin password set through /_admin-password; Store API products $n (want $want)"
   log "preloaded store: $SAMPLE_STATUS"
 }
+db_update_note() {  # db_update_note <db-update.log>: one short job-log note from the check lines (name=ok, name=FAIL and the detail of a FAIL), safe characters only, 32+ character runs replaced by (long), cut to 120: the whole log line must pass the stream's line_ok (240 with the timestamp)
+  grep -a '^\(ok  \|FAIL \|db-update:\)' "$1" 2>/dev/null | sed -E 's/^ok +([A-Za-z0-9-]+).*$/\1=ok/; s/^FAIL ([A-Za-z0-9-]+): ?/\1=FAIL /; s/^db-update: /db-update=/' | tr '\n' ' ' | LC_ALL=C tr -cd 'A-Za-z0-9 ._,:()=/-' | sed -E 's/[A-Za-z0-9_-]{32,}/(long)/g; s/ +$//' | cut -c1-120
+}
 store_db_update() {  # pagefeather#3447: a preloaded sample store keeps the db_version of the WordPress that dumped it, so WordPress sends every wp-admin page to upgrade.php (a 302) until an administrator runs the update (docs/guide/adopt-existing-site.md, "Update the database if WordPress asks"). The serial and cache arms run BEFORE the wp arm's seed, which used to be the only place that ran it. This is that operator step, once, on the wp site, pinned to the wp_db_version of the WordPress PF_SHA builds. Non-zero = it failed, and the job fails
   local APW STOK base rc dbv wv tbl=$PFD/tests/conformance/wp-db-versions.txt
   wv=$(sed -n 's/^WP_VERSION=\([0-9.]*\).*$/\1/p' "$PFD/runtime/build.sh" 2>/dev/null | head -1)
@@ -1258,7 +1261,7 @@ store_db_update() {  # pagefeather#3447: a preloaded sample store keeps the db_v
   [ -n "$dbv" ] || { log "store db update: the wp_db_version of WordPress ${wv:-unreadable} is not in tests/conformance/wp-db-versions.txt"; jobfail "store db update: no wp_db_version for this WordPress"; return 1; }
   base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
   ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$dbv"; export ADMIN_PASSWORD B EXPECT_DB_VERSION; cd "$PFD" && tmo 900 python3 -I $C/upgrade-check.py update ) > "$O/db-update.log" 2>&1
-  rc=$?; log "store db update exit:$rc (expected db_version $dbv): $(grep -a '^\(ok  \|FAIL \|db-update:\)' "$O/db-update.log" | tr '\n' ' ' | LC_ALL=C tr -cd 'A-Za-z0-9 ._,:()=/-' | cut -c1-300)"
+  rc=$?; log "store db update exit:$rc (expected db_version $dbv): $(db_update_note "$O/db-update.log")"
   [ $rc = 0 ] || jobfail "store db update exit $rc"
   return $rc
 }

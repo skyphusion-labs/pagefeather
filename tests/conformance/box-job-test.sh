@@ -1590,6 +1590,27 @@ mutate "$here/box-job.sh" "$T/m/dbu3.sh" '  want_arm serial && serial_arm_run
 R=$T/m-dbu3; dbu_new "$R" "serial" round 0 "$T/m/dbu3.sh"
 ok "MUTANT the update runs a second time after serial: the run-once assertion goes red (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial dbu ' ] && echo 0 || echo 1)"
 
+# pagefeather#3447 (ernst): the job-log note of the DB update is short; the whole log line (timestamp, text, note) must pass the stream's line_ok, or the stream sends [withheld: long token]
+mkdir -p "$T/dun"
+PADX=$(printf 'word %.0s' $(seq 1 40))
+{ echo "ok   wp-admin-load: wp-admin/ settled at /wp-admin/upgrade.php (HTTP 200); upgrade.php step 1 answered HTTP 200; $PADX"
+  echo "ok   wp-admin-settled: HTTP 200 at /wp-admin/ $PADX"; echo "ok   db-version: stored 64486, expected 64486 $PADX"; echo "db-update: PASS"; } > "$T/dun/pass.log"
+{ echo "FAIL wp-admin-load: AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd settled at (other host) (HTTP 302) $PADX"
+  echo "FAIL wp-admin-settled: HTTP 302 at (other host) $PADX"
+  echo "FAIL db-version: stored AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd, expected 64486 $PADX"; echo "db-update: FAIL"; } > "$T/dun/fail.log"
+dun_line() {  # dun_line <log> [script]: the log line store_db_update writes, with its timestamp, from the real db_update_note
+  ( eval "$(fn "${2:-$here/box-job.sh}" db_update_note)"; echo "$(date -u +%FT%TZ) store db update exit:0 (expected db_version 64486): $(db_update_note "$1")" )
+}
+line_ok_of() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from boxlog.contract import line_ok; sys.exit(0 if line_ok(sys.stdin.read().rstrip("\n")) else 1)' "$here"; }
+LP=$(awk 'length > 240 {n++} END {print n+0}' "$T/dun/pass.log"); LF=$(awk 'length > 240 {n++} END {print n+0}' "$T/dun/fail.log")
+ok "pagefeather#3447: the check's own outcome lines are over 240 characters (the fixture is the real shape: each would be withheld whole)" "$([ "$LP" -ge 2 ] && [ "$LF" -ge 2 ] && echo 0 || echo 1)"
+ok "pagefeather#3447: a normal outcome logs a note whose whole log line passes line_ok, and names each check" "$(l=$(dun_line "$T/dun/pass.log"); printf %s "$l" | line_ok_of && printf %s "$l" | grep -q 'wp-admin-load=ok wp-admin-settled=ok db-version=ok db-update=PASS' && echo 0 || echo 1)"
+ok "pagefeather#3447: a failing outcome (long details, a 40 character value) logs a note whose whole log line passes line_ok, and names the failure" "$(l=$(dun_line "$T/dun/fail.log"); printf %s "$l" | line_ok_of && printf %s "$l" | grep -q 'wp-admin-load=FAIL' && ! printf %s "$l" | grep -q AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/dun1.sh" "s/ +\$//' | cut -c1-120" "s/ +\$//'"
+ok "MUTANT no cut on the note: the failing line is withheld by line_ok (the test can go red)" "$(l=$(dun_line "$T/dun/fail.log" "$T/m/dun1.sh"); printf %s "$l" | line_ok_of && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/dun2.sh" "sed -E 's/[A-Za-z0-9_-]{32,}/(long)/g; s/ +\$//'" "sed -E 's/ +\$//'"
+ok "MUTANT no (long) mask on the note: a 40 character value ships (the test can go red)" "$(l=$(dun_line "$T/dun/fail.log" "$T/m/dun2.sh"); printf %s "$l" | grep -q AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 && echo 0 || echo 1)"
+
 
 
 echo "-- ab1210 (#2154, #2152): OBJECT_CACHE_L2, PLACEMENT smart and the cache arm; OBJECT_CACHE_SEQLOCK was removed (#2307); refused before any API call"
