@@ -703,7 +703,7 @@ SUB=s; ARM_SECS=9000; MODE=$mode; ARMS=wc   # only the arm the stand-in runs: jo
   cp() { printf '{"stats":{"expected":$total,"unexpected":0,"skipped":0,"flaky":0}}' > "\$2"; return 0; }
   runarm wc sitex wc SEED_X=1 )
 canary_gate
-echo ran > "\$BOX_ROOT/next.ran"
+echo ran > "\$BOX_ROOT/next.ran"   # the step after the gate (a marker, not a real arm): it exists only if canary_gate returned and did not exit 22
 job_verdict
 EOT
 }
@@ -715,7 +715,10 @@ ok "#3376: a canary whose wc run exits 3 does not run the next arm" "$([ "$(cat 
 R=$T/c-round; c "$R" round 0 0 0 229
 ok "#3376: a round whose wc seed fails still runs the next arm and ends rc 22 at job_verdict" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/c-good; c "$R" canary 1 0 0 229
-ok "#3376: a clean canary arm passes the gate (rc 0, next arm ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
+ok "#3376: a clean canary arm passes the gate: the step after the gate runs (next.ran) and job_verdict ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cstop.sh" '  d=$(canary_defect) || return 0' '  d=$(canary_defect) || d=forced'
+R=$T/m-cstop; CSCRIPT=$T/m/cstop.sh c "$R" canary 1 0 0 229
+ok "MUTANT the gate stops every canary: c-good goes red (rc 22, no next.ran)" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/c-cut; c "$R" canary 1 124 1 100
 ok "#3376: a canary arm cut by the time cap (run exit 124, short total) is no defect: the next arm runs" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/c-cut3; c "$R" canary 1 124 3 100
