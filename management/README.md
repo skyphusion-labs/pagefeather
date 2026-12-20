@@ -82,3 +82,29 @@ It creates a test-only Node wrapper and a fetch stub in that directory.
 Run it with Deno permissions for local files, processes and loopback.
 The stub rejects writes and unexpected origins. It exercises a real
 HTTP listener and the installed CLI with simulated provider responses.
+
+## Internal approval store
+
+Initialize the auth schema and operation store before creating
+`approvalStore(db)` on the same SQLite connection. The store adds its
+table without replacing existing operations. Issue requires a separately
+authenticated approver token and a server-selected configuration revision.
+Claim requires the returned approval ID and digest, the same scoped
+operation and the current server revision. Both methods return a refusal
+on a failed check. Claim consumes the approval and claims the operation
+in one transaction. See management-authorization.md for the digest format.
+
+This component has no HTTP route or executor integration. The caller must
+validate and canonicalize the request before storing it, and must derive
+the revision from the actual execution configuration. Keep submission
+disabled until the transport and recovery contracts are complete.
+
+For an authorized submission the transport authenticates the requester,
+validates the complete request and passes its credential digest as
+`requesterDigest` to submit. The store maps the validated command to its
+required action and records both bindings. Supported command names here
+are write, restore, remove and delete_data. An unbound operation cannot
+be approved. Approval issuance accepts the separate approver token and
+server configuration revision, and reads requester authority from the
+operation. A retry with a different credential conflicts with the original
+submission. No HTTP submission route is enabled.

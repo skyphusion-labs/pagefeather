@@ -1,5 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { actions } from './actions.mjs';
 import { publicResult } from './public-result.mjs';
+
+// The transport validates the full request before submission. Map its command
+// to authority here so approval cannot substitute a different action.
+const commandActions = new Map([
+  ['write', actions.write], ['restore', actions.restore],
+  ['remove', actions.remove], ['delete_data', actions.deleteData],
+]);
+export function requiredAction(request) {
+  try { return commandActions.get(JSON.parse(request)?.command) ?? null; }
+  catch { return null; }
+}
 
 export function operationStore(db) {
   db.exec(`
@@ -11,25 +23,28 @@ export function operationStore(db) {
     );
     CREATE INDEX IF NOT EXISTS operations_site ON operations(tenant, site, created);
   `);
+  const columns = new Set(db.prepare('PRAGMA table_info(operations)').all().map(c => c.name));
+  for (const column of ['required_action', 'requester_token']) {
+    if (!columns.has(column)) db.exec('ALTER TABLE operations ADD COLUMN ' + column + ' TEXT');
+  }
   const find = db.prepare('SELECT * FROM operations WHERE tenant = ? AND principal = ? AND key = ?');
   const get = db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? AND id = ?');
-  const insert = db.prepare('INSERT OR IGNORE INTO operations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)');
+  const insert = db.prepare('INSERT OR IGNORE INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, result, required_action, requester_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)');
   return {
     // request is the validated, canonical JSON string from the transport.
-    submit({ tenant, principal, site, key, request }, now = Date.now()) {
+    submit({ tenant, principal, site, key, request, requesterDigest = null }, now = Date.now()) {
       if (![tenant, principal, site, key, request].every(x => typeof x === 'string' && x.length > 0) ||
           key.length > 128 || request.length > 65536) throw new Error('Invalid submission');
+      const action = requesterDigest === null ? null : requiredAction(request);
+      if (requesterDigest !== null && (!action || typeof requesterDigest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(requesterDigest))) throw new Error('Invalid authorized submission');
       const digest = createHash('sha256').update(JSON.stringify([site, request])).digest('hex');
-      insert.run(randomUUID(), tenant, principal, site, key, digest, 'queued', now, now, request);
+      insert.run(randomUUID(), tenant, principal, site, key, digest, 'queued', now, now, request, action, requesterDigest);
       const row = find.get(tenant, principal, key);
-      if (!row || row.digest !== digest) return { kind: 'conflict' };
+      if (!row || row.digest !== digest || row.required_action !== action || row.requester_token !== requesterDigest) return { kind: 'conflict' };
       return { kind: 'accepted', operation: row };
     },
     get(tenant, site, id) { return get.get(tenant, site, id) ?? null; },
-    claim(id, now = Date.now()) {
-      return db.prepare("UPDATE operations SET state = 'running', updated = ? WHERE id = ? AND state = 'queued'")
-        .run(now, id).changes === 1;
-    },
     finish(id, state, result, now = Date.now()) {
       if (!['completed', 'refused', 'failed', 'partial', 'unknown'].includes(state)) {
         throw new Error('Invalid terminal state');
