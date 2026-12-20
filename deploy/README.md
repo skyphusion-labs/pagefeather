@@ -148,9 +148,10 @@ On Bunny, pass `--smtp-plugin-relay smtp.example.com:587` to the installer or
 set `SMTP_PLUGIN_RELAY` in the Edge Script environment. The WordPress
 settings can submit mail only to this endpoint. The relay setting pins the
 host and port. The plugin chooses the account credentials. To restrict
-recipients on Cloudflare, use `MAIL_ALLOWED_TO`. On Bunny, the runtime
-expects Resend credentials when it sees `--mail-allowed-to`, which blocks
-SMTP-only deployments that set the flag.
+recipients, use `MAIL_ALLOWED_TO` on Cloudflare or `--mail-allowed-to` on
+Bunny with 1 to 10 comma-separated addresses. The SMTP bridge checks
+every envelope recipient before connecting. Bunny SMTP-only sites can
+use this setting without a Resend sender, token or mail outbox.
 
 Live tests confirmed delivery on port 465 for standalone Approach A,
 Cloudflare b-dosql, and Bunny SQLite. Bunny SQLite also delivered on port

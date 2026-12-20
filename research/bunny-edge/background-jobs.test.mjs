@@ -3,7 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { manageBunnyJobs } from '../../deploy/provision/bunny-jobs.mjs';
-import { drainMail, enqueueMail, prepareOutbox, siteMailId } from './mail-outbox.mjs';
+import { pluginSmtp } from '../../runtime/plugin-smtp.mjs';
+import { drainMail, enqueueMail, mailConfig, prepareOutbox, siteMailId } from './mail-outbox.mjs';
 import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
 
 function fixture() {
@@ -109,4 +110,26 @@ test('a healthy heartbeat alone cannot verify scheduled delivery', async () => {
 		assert.equal(result.health.completedAt, now);
 		assert.equal(result.health.lastScheduledDeliveryAt, activeSchedule ? now : null);
 	}
+});
+
+test('SMTP-only Bunny boot validates the recipient policy without enabling the Resend outbox', async () => {
+	const env = { SMTP_PLUGIN_RELAY: 'smtp.example.test:465', MAIL_ALLOWED_TO: 'buyer@example.test' };
+	const config = settings => mailConfig(new Map(Object.entries(settings)));
+	assert.equal(config(env), null);
+	assert.throws(() => config({ ...env, MAIL_ALLOWED_TO: 'bad' }), /MAIL_ALLOWED_TO/);
+	assert.throws(() => config({ MAIL_ALLOWED_TO: env.MAIL_ALLOWED_TO }), /Resend/);
+	assert.throws(() => config({ ...env, BUNNY_RESEND_TOKEN: 'fixture' }), /Resend/);
+	assert.throws(() => config({ ...env, MAIL_FROM: 'from@example.test' }), /Resend/);
+
+	let dials = 0;
+	const send = recipients => pluginSmtp({
+		hostname: 'smtp.example.test', port: 465, username: 'test', password: 'fixture',
+		from: 'from@example.test', recipients, mime: 'Subject: Test\r\n\r\nTest',
+	}, env, async () => { dials++; throw new Error('offline'); });
+	const blocked = await send([env.MAIL_ALLOWED_TO, 'outside@example.test']);
+	assert.equal(blocked.ok, false);
+	assert.match(blocked.error, /outside the deployment policy/);
+	assert.equal(dials, 0);
+	await send([env.MAIL_ALLOWED_TO]);
+	assert.equal(dials, 1);
 });
