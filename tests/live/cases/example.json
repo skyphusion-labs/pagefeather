@@ -1,0 +1,46 @@
+{
+  "accounts": {
+    "teststrummer": "<32 lowercase hex characters, from your own notes; never commit a real id>"
+  },
+  "cases": [
+    {
+      "id": "example-site-add",
+      "edge": "example-edge",
+      "plan": "free",
+      "family": "site",
+      "verb": "site add",
+      "argv": ["pagefeather", "site", "add", "ls1220-example"],
+      "account": "teststrummer",
+      "site": "ls1220-example",
+      "writes": true,
+      "env_files": ["~/path/to/cloudflare-token.env"],
+      "env_pass": [],
+      "expect_exit": 0,
+      "readback": ["pagefeather", "site", "status", "ls1220-example"],
+      "capture": {"EXAMPLE_URL": "result.url"},
+      "timeout_s": 900
+    },
+    {
+      "id": "example-site-remove",
+      "edge": "example-edge",
+      "plan": "free",
+      "family": "site",
+      "verb": "site remove",
+      "argv": ["pagefeather", "site", "remove", "ls1220-example", "--delete-data", "--confirm", "ls1220-example"],
+      "account": "teststrummer",
+      "site": "ls1220-example",
+      "writes": true,
+      "env_files": ["~/path/to/cloudflare-token.env"],
+      "expect_exit": 0
+    },
+    {
+      "id": "example-not-run",
+      "edge": "example-edge",
+      "plan": "paid",
+      "family": "edge",
+      "verb": "edge status",
+      "argv": ["pagefeather", "edge", "status"],
+      "not_run": "needs a paid plan that this account does not have"
+    }
+  ]
+}
