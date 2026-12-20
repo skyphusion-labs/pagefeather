@@ -193,7 +193,7 @@ ok("the control: a job input equal to the broker's name is green", rc == 0, out[
 print("mr1214 upgrade rows (#2547): ARMS=upgrade is a job the preflight runs, and refuses a bad input")
 def upgrade_plan(**extra):
     pl = base(); jb = pl["jobs"][0]
-    jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "mr1214p", "SITE_WP": "mr1214pb01a", "SITE_WC": "mr1214pb01b", "SITE_WCAPI": "mr1214pb01c",
+    jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "mr1214p", "SITE_WP": "mr1214pb01a", "SITE_WC": "mr1214pb01b", "SITE_WCAPI": "mr1214pb01c", "SITE_STORE": "mr1214pb01d",
                     "MYSQL_PROVIDER": "azure", "ARMS": "upgrade"}   # no stack names: the broker's creds name the stack (box-job.sh broker_names)
     jb["inputs"].update(extra); jb["token_ttl_s"] = 14400; jb["token_life_reason"] = "upgrade row: one arm bound 3600 s plus 7200 s, one box"
     return pl
@@ -263,6 +263,8 @@ plan = base(); plan["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "wp-on-cf-tfstat
 red_on("the live state bucket", plan, "owned-names", "own2")
 plan = base(); plan["jobs"][0]["inputs"]["SITE_WP"] = "mr1214pb99a"
 red_on("a site name of another box", plan, "owned-names", "own3")
+plan = base(); plan["jobs"][0]["inputs"]["SITE_STORE"] = "mr1214pb99d"
+red_on("a STORE site name of another box (pagefeather#3512)", plan, "owned-names", "own3s")
 plan = base(); plan["jobs"][0]["creds"] = {"MYSQL_HOST": "pf-mysql-test.mysql.database.azure.com"}
 red_on("pf-mysql-test as the database host", plan, "no-pf-mysql-test", "pm1")
 plan = base(); plan["jobs"][0]["creds"] = {"NOTE": "pf%2Dmysql%2Dtest"}
@@ -392,7 +394,7 @@ print("ernst review of #2566 (findings 1, 2, 3, 7)")
 # parallel.verify_receipt refuses it. The exit 1, the one red check and NO receipt prove main() runs broker-accepts-receipt before it writes.
 plan = base(); jb = plan["jobs"][0]
 jb["box"] = "mr1214p-b1"
-jb["inputs"].update({"SITE_WP": "mr1214pb1a", "SITE_WC": "mr1214pb1b", "SITE_WCAPI": "mr1214pb1c", "STATE_BUCKET_NAME": "mr1214p-b1-tfstate"})
+jb["inputs"].update({"SITE_WP": "mr1214pb1a", "SITE_WC": "mr1214pb1b", "SITE_WCAPI": "mr1214pb1c", "SITE_STORE": "mr1214pb1d", "STATE_BUCKET_NAME": "mr1214p-b1-tfstate"})
 rc, out, rcpt8 = run(plan, "selfcheck", only=None)
 ok("a box the broker refuses: the self-check alone is red, exit 1, NO receipt (main runs broker-accepts-receipt before the write)",
    rc == 1 and failed_names(out) == ["broker-accepts-receipt"] and "the broker would refuse the receipt for lane p" in out and not os.path.exists(rcpt8), "%s\n%s" % (failed_names(out), out[-700:]))

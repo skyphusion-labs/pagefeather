@@ -48,7 +48,7 @@
 #   the store arms run on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
 #   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
 #   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
-#   Unset (the default) refuses the wp arm on approach-a and loads the store on kind a.
+#   Unset (the default) refuses the store arms on approach-a and loads the store on kind a.
 # mr1214 UPGRADE ROW (#2547 for #2548), ARMS="upgrade" alone, any SITE_KIND (b-dosql, a, approach-a): one site ($SITE_WP). A second clone at
 #   UPGRADE_FROM_SHA (default: the newest stable v* tag below PF_SHA, read in the clone, pagefeather#3165; or 40 hex named by the job, never PF_SHA) builds the site with the same inputs as any arm (the wc content, so WooCommerce is
 #   in), tests/conformance/upgrade-check.py seed adds content and reads back counts, db_version and the pages, then PF_SHA is deployed OVER the site
@@ -60,7 +60,7 @@
 #   DB_CLOCK_TICK (the DB wait timing mode, #2112: per-statement wait, histogram and in-flight counts; unset, on, off; anything else is refused in the preflight, before any API call): exported into the environment of
 #   deploy/deploy.sh for every site this job adds, recorded in conditions.txt. The deploy-side gate that reads it is #2099.
 #   ARMS may name serial (needs WP_STORE=preloaded): on the store site, after the preloaded store is ready (the store arms run LAST, after every suite arm, so a store failure never stands in front of a suite row), tests/conformance/serial-flow.py
-#   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp arm's slow flows, one request at a time, 300 ms before each. Its CSV ships as
+#   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp suite's slow flows (on the store site), one request at a time, 300 ms before each. Its CSV ships as
 #   serial.csv.txt (the output allowlist takes .log, .json and .txt only; serial-flow.py writes no nonce, cookie, body, password or query).
 #   The job log and conditions.txt carry the UTC window of the serial arm and of the wp arm (Workers Logs are joined by these).
 # ab1210 (#2154, #2152), approach-a only, set at the top of the job script text (never a secret). Each is validated in the preflight before any API call
@@ -119,7 +119,7 @@
 # MYSQL_DATABASE_T is <SITE_TAG><x>.
 # Set EXPECT_DB_WP, EXPECT_DB_WC or EXPECT_DB_WCAPI to require an exact database
 # name for that arm before the job contacts a site.
-# Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
+# Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_STORE login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
 ulimit -c 0   # no core dump: the admin password of the server is in the memory of the processes of this job
