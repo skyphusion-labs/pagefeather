@@ -1865,6 +1865,7 @@ jobs:
           deploy/wfp/tests/site-cmd-test.sh
           deploy/wfp/tests/account-resolve-test.sh
           deploy/wfp/tests/site-orphan-entry-test.sh
+          deploy/wfp/tests/footprint-pipe-test.sh
           deploy/wfp/tests/r2-name-retry-test.sh
           deploy/wfp/tests/ps-record-test.sh
           deploy/wfp/tests/down-key-test.sh

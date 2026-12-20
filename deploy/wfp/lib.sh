@@ -2019,11 +2019,14 @@ remove_leftovers() {
   printf '%s\n' "$fp" | sed -E -e 's/^([a-z]+) unknown ([^ ]+)$/  \1: unknown \2/' -e 's/^([a-z]+) (yes|no|present|gone)$/  \1: \2/' -e 's/^([a-z]+) unknown$/  \1: unknown/' >&2
   echo "  (yes or present: still there; no or gone: not there; unknown: could not be read, so it may be there)" >&2
 }
+# These two read the text through a here-string, never `printf | grep -q`: under pipefail a grep that stops at the first
+# non-matching line can leave printf writing to a closed pipe, and its SIGPIPE (141) then turns "found a part that is
+# still there" into "every part is absent" (#3386). A here-string has no writer process whose status can count.
 footprint_absent() { # footprint_absent <footprint text>: 0 when every part is absent
-  ! printf '%s\n' "$1" | grep -qvE '^(dispatcher no|domain no|cron no|script gone|entry no|bucket no|search no|hyperdrive no|ockv no)$'
+  ! grep -qvE '^(dispatcher no|domain no|cron no|script gone|entry no|bucket no|search no|hyperdrive no|ockv no)$' <<<"$1"
 }
 footprint_present() { # footprint_present <footprint text>: 0 when every part is there
-  ! printf '%s\n' "$1" | grep -qvE '^(dispatcher yes|domain yes|cron yes|script present|entry yes|bucket yes|search yes|hyperdrive yes|ockv yes)$'
+  ! grep -qvE '^(dispatcher yes|domain yes|cron yes|script present|entry yes|bucket yes|search yes|hyperdrive yes|ockv yes)$' <<<"$1"
 }
 # What a site's workspace RECORDS: its hostname, whether it has a Custom
 # Domain, and that domain's zone. Prints "<hostname> <true|false> <zone_id|->",
