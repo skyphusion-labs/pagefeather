@@ -534,5 +534,12 @@ mutant('bunny-jobs: a missing QSTASH_TOKEN is exit 1', XG, [[BJ, "throw refuse('
 mutant('bunny-jobs: a start that stopped after a create was sent is exit 1', XG, [[BJ, 'error.exitCode = 3;', 'error.exitCode = 1;']]);
 mutant('bunny-jobs: the create is not marked as sent', XG, [[BJ, "sent = true;\n\t\t\tconst response = await request('POST'", "const response = await request('POST'"]]);
 mutant('bunny-jobs: the delete is not marked as sent', XG, [[BJ, "sent = true;\n\t\t\t\tconst response = await request('DELETE'", "const response = await request('DELETE'"]]);
+const SG_H = 'site-grammar-test.mjs';
+mutant('site hostname <site> add is handed to the legacy parser with the site first (pagefeather#3399)', SG_H, [['deploy/provision/grammar.mjs', "return [rest[0], site, ...rest.slice(1)];", "return [site, ...rest];"]]);
+mutant('site hostname add <site> (the old order) stops parsing (pagefeather#3399)', SG_H, [['deploy/provision/grammar.mjs', "if (HOSTNAME_ACTIONS.includes(site)) return [site, ...rest];", "if (false) return [site, ...rest];"]]);
+mutant('site hostname <site> with no action is not refused (pagefeather#3399)', SG_H, [['deploy/provision/grammar.mjs', "return fail('usage', `site hostname needs add or status", "return [site, ...rest]; fail('usage', `site hostname needs add or status"]]);
+mutant('the wfp hostname alias keeps the old order (pagefeather#3399)', SG_H, [['deploy/provision/grammar.mjs', "['site', 'hostname', tail[0], n, '--edge', 'cloudflare-wfp', ...tail.slice(1)]", "['site', 'hostname', n, tail[0], '--edge', 'cloudflare-wfp', ...tail.slice(1)]"]]);
+mutant('the wfp hostname alias takes a flag for the site name (pagefeather#3399)', SG_H, [['deploy/provision/grammar.mjs', "HOSTNAME_ACTIONS.includes(n) && isSiteName(tail[0]) ?", "HOSTNAME_ACTIONS.includes(n) ?"]]);
+mutant('the site hostname help example has no add or status (pagefeather#3399)', SG_H, [['deploy/provision/grammar.mjs', "example: 'pagefeather site hostname my-blog add --edge", "example: 'pagefeather site hostname my-blog --edge"]]);
 
 if (!STATIC) done();

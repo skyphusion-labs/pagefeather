@@ -123,13 +123,13 @@ export const VERB_HELP = {
     flags: [], example: 'pagefeather site jobs check my-blog --edge bunny --state ./my-blog',
   },
   hostname: {
-    args: '<site> --edge cloudflare-wfp [--domain <d> --mode delegated|managed] [--read-only]',
+    args: '<site> add|status --edge cloudflare-wfp [--domain <d> --mode delegated|managed] [--read-only]',
     about: ['Attach a custom hostname to a site, or read its status (cloudflare-wfp only).',
-      'The older spelling is pagefeather wfp site hostname add|status <site> (docs/guide/byo-domain.md).'],
+      'add needs --domain and --mode; status reads. The older spelling is pagefeather wfp site hostname add|status <site> (docs/guide/byo-domain.md).'],
     flags: [['--domain <d>', 'the customer domain'], ['--mode delegated|managed', 'delegated touches no customer DNS; managed needs --cust-zone'],
       ['--dcv-delegation', 'print the records the customer adds'], ['--cust-zone <id>', 'the zone to place the records on (managed)'],
       ['--read-only', 'status only: change nothing']],
-    example: 'pagefeather site hostname my-blog --edge cloudflare-wfp --domain shop.example.com --mode delegated',
+    example: 'pagefeather site hostname my-blog add --edge cloudflare-wfp --domain shop.example.com --mode delegated',
   },
 };
 
@@ -283,6 +283,16 @@ const VERBS = {
   wasmer: { add: 'add', update: 'update', check: 'check', rollback: 'rollback', backup: 'backup', restore: 'restore', remove: 'remove' },
 };
 
+// `site hostname <site> add|status ...` is the grammar; the legacy parser wants `add|status <site> ...`. The old order
+// (`site hostname add <site>`, which the wfp alias used to produce) still parses: the action word comes second only when
+// the first word is not one. A site named add or status is read as the action, as before (pagefeather#3399).
+const HOSTNAME_ACTIONS = ['add', 'status'];
+export function hostnameOrder(site, rest) {
+  if (!HOSTNAME_ACTIONS.includes(site) && HOSTNAME_ACTIONS.includes(rest[0])) return [rest[0], site, ...rest.slice(1)];
+  if (HOSTNAME_ACTIONS.includes(site)) return [site, ...rest];
+  return fail('usage', `site hostname needs add or status after the site name: pagefeather site hostname ${site ? JSON.stringify(String(site).slice(0, 40)) : '<site>'} add|status --edge cloudflare-wfp ... Nothing was run.`);
+}
+
 // `site <verb> <site> ...` on `edge` -> { command: the edge's top-level command, argv }. runDir is for the run-dir edges.
 export function toLegacy({ edge, verb, sub, site, shell, rest }, runDir) {
   if (verb === 'jobs') {
@@ -302,6 +312,7 @@ export function toLegacy({ edge, verb, sub, site, shell, rest }, runDir) {
   }
   if (verb === 'add' && args.includes('--kind')) fail('usage', '--kind is not a site flag: use --db sqlite|mysql with --attach <ref> or --create <provider> (pagefeather site --help). Nothing was run.');
   const flags = verb === 'add' ? dbFlags(edge, shell) : [];
+  if (edge === 'cloudflare-wfp' && verb === 'hostname') return { command: 'cloudflare-wfp', argv: ['site', legacyVerb, ...hostnameOrder(site, args)] };
   if (edge === 'cloudflare-wfp') return { command: 'cloudflare-wfp', argv: ['site', legacyVerb, ...(site ? [site] : []), ...flags, ...args] };
   if (RUN_DIR_EDGES.includes(edge)) return { command: edge, argv: [legacyVerb, runDir, ...flags, ...args] };
   return { command: 'cloudflare', argv: [legacyVerb, ...(site ? [site] : []), ...flags, ...args] };
@@ -382,7 +393,8 @@ const wfpAlias = (args) => {
     if (keep !== null) return ['site', 'remove', n, '--edge', 'cloudflare-wfp', '--keep-data', ...keep];
     return ['site', 'remove', n, '--edge', 'cloudflare-wfp', ...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];
   }
-  return ['update', 'hostname'].includes(verb) ? ['site', verb, n, '--edge', 'cloudflare-wfp', ...tail] : null;
+  if (verb === 'hostname') return HOSTNAME_ACTIONS.includes(n) && isSiteName(tail[0]) ? ['site', 'hostname', tail[0], n, '--edge', 'cloudflare-wfp', ...tail.slice(1)] : null;
+  return verb === 'update' ? ['site', verb, n, '--edge', 'cloudflare-wfp', ...tail] : null;
 };
 
 const onboardAlias = (args) => {

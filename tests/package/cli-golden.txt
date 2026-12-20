@@ -755,7 +755,6 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site hostname add" is now "pagefeather site hostname add --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","site","hostname","status"]
@@ -763,7 +762,6 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site hostname status" is now "pagefeather site hostname status --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","setup"]

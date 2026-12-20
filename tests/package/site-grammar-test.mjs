@@ -71,6 +71,8 @@ ok('a run dir with a trailing slash names the site', alias('bunny', 'add', '--ki
 ok('a long run of trailing slashes still names the site', alias('bunny', 'add', '--kind', 'sqlite', `/w/run/blog${'/'.repeat(200000)}`)?.[2] === 'blog');
 // A round trip: the new argv gives the legacy argv the old command would have run.
 const legacyOf = (argv) => { const p = G.parseSite(argv.slice(1)); return G.toLegacy({ edge: p.shell.edge ?? 'cloudflare', ...p }, p.shell.state)?.argv; };
+// A throw from the parser is a named FAIL, never an uncaught crash: the mutation harness counts a mutant killed only on a FAIL line.
+const legacyOk = (argv) => { try { return legacyOf(argv); } catch (e) { return `THROWN: ${e.message}`; } };
 ok('round trip: worker add --kind a', same(legacyOf(alias('worker', 'add', 'blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1')), ['add', 'blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1']));
 ok('round trip: worker add --kind a --planetscale', same(legacyOf(alias('worker', 'add', 'blog', '--kind', 'a', '--planetscale')), ['add', 'blog', '--kind', 'a', '--planetscale']));
 ok('round trip: worker add (sqlite)', same(legacyOf(alias('worker', 'add', 'blog')), ['add', 'blog']));
@@ -586,5 +588,35 @@ try {
 } finally {
   process.chdir(cwd0);
   rmSync(tmp, { recursive: true, force: true });
+}
+// ---------- site hostname: the site name comes first, the action second (pagefeather#3399)
+{
+  const dom = ['--domain', 'shop.example.com', '--mode', 'delegated'];
+  const want = ['site', 'hostname', 'add', 'demo', ...dom];
+  ok('site hostname <site> add: the legacy parser gets add first', same(legacyOk(['site', 'hostname', 'demo', 'add', '--edge', 'cloudflare-wfp', ...dom]), want), JSON.stringify(legacyOk(['site', 'hostname', 'demo', 'add', '--edge', 'cloudflare-wfp', ...dom])));
+  ok('site hostname <site> status: the legacy parser gets status first', same(legacyOk(['site', 'hostname', 'demo', 'status', '--edge', 'cloudflare-wfp', '--read-only']), ['site', 'hostname', 'status', 'demo', '--read-only']));
+  ok('site hostname add <site> (the old order) still parses the same', same(legacyOk(['site', 'hostname', 'add', 'demo', '--edge', 'cloudflare-wfp', ...dom]), want));
+  ok('site hostname status <site> (the old order) still parses the same', same(legacyOk(['site', 'hostname', 'status', 'demo', '--edge', 'cloudflare-wfp']), ['site', 'hostname', 'status', 'demo']));
+  let msg = '';
+  try { legacyOf(['site', 'hostname', 'demo', '--edge', 'cloudflare-wfp', ...dom]); } catch (e) { msg = e.message; }
+  ok('site hostname <site> with no action is refused before anything runs, naming add|status', /needs add or status/.test(msg) && /Nothing was run/.test(msg), msg);
+  ok('alias: wfp site hostname add <n> gives the new order', same(alias('wfp', 'site', 'hostname', 'add', 'demo', ...dom), ['site', 'hostname', 'demo', 'add', '--edge', 'cloudflare-wfp', ...dom]), JSON.stringify(alias('wfp', 'site', 'hostname', 'add', 'demo', ...dom)));
+  ok('alias: wfp site hostname status <n> gives the new order', same(alias('wfp', 'site', 'hostname', 'status', 'demo', '--read-only'), ['site', 'hostname', 'demo', 'status', '--edge', 'cloudflare-wfp', '--read-only']));
+  ok('no alias: wfp site hostname add with no site name runs unchanged', alias('wfp', 'site', 'hostname', 'add') === null && alias('wfp', 'site', 'hostname', 'add', '--domain', 'x') === null);
+  { // the help example is a command that parses (pagefeather#3399)
+    const h = spawnSync(process.execPath, [join(pkgRoot, 'bin/pagefeather.mjs'), 'site', 'hostname', '--help'], { encoding: 'utf8', timeout: 30000 });
+    const ex = /^example: (pagefeather .+)$/m.exec(h.stdout)?.[1];
+    const clean0 = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLOUDFLARE|CF_)/.test(k)));
+    const r = ex ? spawnSync(process.execPath, [join(pkgRoot, 'bin/pagefeather.mjs'), ...ex.split(' ').slice(1), '--json'], { env: clean0, encoding: 'utf8', timeout: 30000 }) : { stdout: h.stdout, stderr: h.stderr };
+    let env0 = {}; try { env0 = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* reported below */ }
+    ok('site hostname --help: its example parses and reaches the credential check', env0.error?.message === 'set CLOUDFLARE_API_TOKEN' && /add\|status/.test(h.stdout), `${ex}\n${r.stdout}${r.stderr}`);
+  }
+  // The real bin, with no credential: the refusal must come from the credential check, which is after the parse.
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLOUDFLARE|CF_)/.test(k)));
+  for (const [label, argv] of [['add', ['demo', 'add', '--edge', 'cloudflare-wfp', ...dom]], ['status', ['demo', 'status', '--edge', 'cloudflare-wfp']]]) {
+    const r = spawnSync(process.execPath, [join(pkgRoot, 'bin/pagefeather.mjs'), 'site', 'hostname', ...argv, '--json'], { env: clean, encoding: 'utf8', timeout: 30000 });
+    let env = {}; try { env = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* reported below */ }
+    ok(`the real bin: site hostname <site> ${label} reaches the credential check, not a usage error`, env.error?.message === 'set CLOUDFLARE_API_TOKEN' && env.site === 'demo', r.stdout + r.stderr);
+  }
 }
 done();
