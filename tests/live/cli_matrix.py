@@ -45,6 +45,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Frozen account hashes (sha256 of the lowercase 32-hex Cloudflare account id). The labels are for messages only.
@@ -89,7 +90,9 @@ CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Clo
 VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile", "--cloudflare-token-file", "--confirm",
                "--name", "--report", "--zone-name", "--ledger", "--out", "--version", "--from", "--token-file",
                "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
-               "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca")
+               "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca",
+               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
+               "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
 BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
               "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
               "--dcv-delegation", "--managed-mysql")
@@ -97,7 +100,16 @@ DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-databas
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
 # Flags whose value is a path the CLI writes or reads in the run. Each must resolve under the header scratch_root (N8).
-PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger")
+PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger",
+              "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
+              "--archive-dir")
+# Flags that only the azion edge reads (0.7.1 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
+AZION_FLAGS = ("--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
+               "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
+# The verbs of `pagefeather azion` as 0.7.1 lists them, with the class of each. update, rollback, backup and remove are
+# delete-class (they change, restore or read back a deployed site); status and check are reads.
+AZION_VERBS = {"setup": "add", "restore": "add", "build": "add", "add": "add", "update": "delete", "rollback": "delete",
+               "backup": "delete", "remove": "delete", "status": "read", "check": "read"}
 SRC_SHA_RE = re.compile(r"[0-9a-f]{40}")
 TARBALL_RE = re.compile(r"[0-9a-f]{64}")
 ZONE_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
@@ -323,6 +335,8 @@ def _scope_check(p):
             ok_ = cmd == "preflight"
         if not ok_:
             raise ParseError("--preflight is a read only where 0.7.1 has a preflight path")
+    if any(f in fl for f in AZION_FLAGS) and p.edge != "azion":
+        raise ParseError("an Azion flag needs the azion edge")
     if "--dry-run" in fl and cmd not in ("db", "onboard"):
         raise ParseError("--dry-run is accepted only by db and onboard")
     if "--check" in fl and not (cmd == "onboard" and len(pos) > 1 and pos[1] in ("planetscale", "azure")):
@@ -402,7 +416,11 @@ def _classify(words):
             verb = rest[0]
             d = rest[1] if len(rest) > 1 else state
             target = base_of(d)
-            if verb in ("add", "setup"):
+            if cmd == "azion":
+                if verb not in AZION_VERBS:
+                    raise ParseError("azion verb %r is not in the table" % verb[:20])
+                kind = {"add": ADD, "delete": DELETE, "read": READ}[AZION_VERBS[verb]]
+            elif verb in ("add", "setup"):
                 kind = ADD
             elif verb == "remove":
                 kind = DELETE
@@ -593,6 +611,75 @@ def labelled_paths(case, label):
     return out
 
 
+def _real(raw):
+    return os.path.realpath(os.path.expanduser(raw))
+
+
+def env_carriers(case, name):
+    """The env_files entries (and env_pass names) of a case that carry the variable `name`: a bare-token entry by its
+    env_name, a NAME=VALUE file by the names inside it. Returns a list of (path or None, spec)."""
+    out = []
+    for spec in case.get("env_files", []) or []:
+        path, ename = (spec, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"))
+        if ename is not None:
+            if ename == name:
+                out.append((path, spec))
+            continue
+        try:
+            if any(k == name for k, _ in parse_env_file(os.path.expanduser(path))):
+                out.append((path, spec))
+        except (OSError, TypeError, FileRefused):
+            pass
+    if name in (case.get("env_pass", []) or []):
+        out.append((None, "env_pass"))
+    return out
+
+
+def azion_problem(case, p, header):
+    """#3523, #3526: the Azion cell rules. Each token flag is bound to its own named env_files entry, secret files live
+    under <scratch_root>/creds, the run is SQLite only, and the WooCommerce URL is a gateway host over https."""
+    for f in ("--db", "--attach", "--hyperdrive", "--create"):
+        if p.first(f) is not None and not (f == "--db" and p.first(f) == "sqlite"):
+            return "an Azion run is SQLite only; %s is refused (N5)" % f
+    if p.first("--mysql-config") is not None:
+        return "an Azion run is SQLite only; --mysql-config is refused (N5)"
+    url = p.first("--woocommerce-url")
+    if url is not None:
+        try:
+            u = urllib.parse.urlsplit(url)
+            host, bad_port = u.hostname or "", u.port
+        except ValueError:
+            return "--woocommerce-url is not a URL"
+        if u.scheme != "https" or u.username is not None or u.password is not None or bad_port is not None or \
+                not any(host.endswith(sfx) and len(host) > len(sfx) for sfx in (".workers.dev", ".azionedge.net")):
+            return "--woocommerce-url must be https on a .workers.dev or .azionedge.net host (#3526)"
+    root = header.get("scratch_root")
+    creds = os.path.join(root, "creds") if isinstance(root, str) else None
+    flags = (("--azion-token-file", "label azion"), ("--cloudflare-token-file", "env_name CLOUDFLARE_API_TOKEN"))
+    for f, entry in flags:
+        v = p.first(f)
+        if v is None:
+            continue
+        if "${" in v or not os.path.isabs(os.path.expanduser(v)):
+            return "%s must be an absolute path with no variable (N8)" % f
+        if creds is None or not (_real(v) == creds or _real(v).startswith(creds + os.sep)):
+            return "%s must resolve under <scratch_root>/creds (credential files, #3523)" % f
+        if f == "--azion-token-file":
+            ok_ = [_real(x) for x in labelled_paths(case, "azion")]
+        else:
+            ok_ = [_real(x) for x, spec in env_carriers(case, "CLOUDFLARE_API_TOKEN") if isinstance(spec, dict) and x]
+        if _real(v) not in ok_:
+            return "%s must be the env_files entry with %s (M1, M2)" % (f, entry)
+    a, c = p.first("--azion-token-file"), p.first("--cloudflare-token-file")
+    if a is not None and c is not None and _real(a) == _real(c):
+        return "--azion-token-file and --cloudflare-token-file must be two different files (M2)"
+    if c is not None:
+        carriers = env_carriers(case, "CLOUDFLARE_API_TOKEN")
+        if len(carriers) != 1:
+            return "exactly one env_files entry may carry CLOUDFLARE_API_TOKEN on an Azion case (M1)"
+    return None
+
+
 def under_problem(header, raw):
     root = header.get("scratch_root")
     if root is None:
@@ -759,6 +846,10 @@ def cell_problem(case, p, accounts, header):
         cfg = p.first("--mysql-config")
         if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
             return "a Wasmer add needs --managed-mysql, or a --mysql-config file labelled %s in env_files (N5)" % LABEL_PS
+    if p.edge == "azion":
+        bad = azion_problem(case, p, header)
+        if bad:
+            return bad
     if p.edge == "bunny" and p.kind == ADD:
         sqlite = (p.first("--kind") == "sqlite" or p.first("--db") == "sqlite") and p.first("--mysql-config") is None
         if not sqlite:
