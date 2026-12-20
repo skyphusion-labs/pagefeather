@@ -27,3 +27,14 @@ Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 
 Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
 
 Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.
+
+## The box log reader (`boxlog.py`, pf#3325)
+
+`python3 -I tests/conformance/round/boxlog.py read --stem <stem> [--last N] [--since <unix>] [--run <runid>]` prints the lines a box shipped to `pf-box-log`, read through the Workers Observability query API. The token is `CF_OBS_READ_TOKEN` in the environment (never argv), checked against its pin before the first call.
+
+- Exit codes: 0 lines, 2 usage, 3 no lines, 4 API error (HTTP status and a fixed code, never the body), 5 refused (token pin, stem or run), 6 `--public` from the command line (a command line cannot prove a round state).
+- Every line is data written by a box. It prints behind `box> ` under a fixed header, and it is never an input to a verdict (TM-BS1219 N3).
+- Public output is `boxlog.public_render`, called by COLLECT with a proof built from the verified record (closed, stem torn down, sha on main). There is no `--closed` flag any more (pf#3364). `ops.sha_on_main` is unwired in the cloud job (shallow checkout, no GitHub token), so no public output exists yet.
+- COLLECT (`collect._stream_fill`, pf#3325 part 2) uses a streamed line for one thing: the end `line` of a box that ended with none, marked with fixed words. It reads only after the box token is proven revoked and the log key reads 404 in the same pass; the KV-404 check needs `CF_BOXLOG_KV_TOKEN`, wired by #3362; until then it is unproven and the stream is withheld (`STREAM_WITHHELD`). It never decides a verdict.
+- Limits: 20 s timeout, 4 MiB answer, 2000 rows, 7 days of window. A row that does not match the strict schema (exactly `k`, `stem`, `run`, `seq`, `line`; `line_ok`) is dropped and counted.
+- Limit of this document: the field names the Worker logs (`k`, `stem`, `run`, `seq`, `line`) and their place in the query answer (`source`) are written from the API reference, not read from a live answer. The first live read proves them; the constants are at the top of `boxlog.py`.

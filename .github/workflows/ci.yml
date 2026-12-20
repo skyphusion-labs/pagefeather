@@ -880,6 +880,7 @@ jobs:
           python3 -I tests/conformance/scan-test.py
           python3 -I tests/conformance/boxlog/contract_test.py
           python3 -I tests/conformance/boxlog_ship_test.py
+          python3 -I tests/conformance/boxlog/register_test.py
           python3 -I tests/conformance/scan.py control
       - name: Conformance box job, offline (#759)
         # tests/conformance/box-job-test.sh, split out of the step above and below it, same command, same place in the order (#2635): it is 210 to 300 s of the old step.
@@ -970,6 +971,7 @@ jobs:
           python3 -I tests/conformance/round/teardown_test.py
           python3 -I tests/conformance/round/classify_test.py
           python3 -I tests/conformance/round/collect_test.py
+          python3 -I tests/conformance/round/collect_stream_test.py
           python3 -I tests/conformance/round/results_test.py
           python3 -I tests/conformance/round/main_test.py
           python3 -I tests/conformance/round/collect_io_mutants_test.py
@@ -982,6 +984,7 @@ jobs:
           python3 -I tests/conformance/round/preflight_canary_test.py
           python3 -I tests/conformance/round/latency_test.py
           python3 -I tests/conformance/round/failures_test.py
+          python3 -I tests/conformance/round/boxlog_test.py
           python3 -I tests/conformance/latency_arm_test.py
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
@@ -1257,6 +1260,8 @@ jobs:
         run: node --test runtime/tests/headroom.test.mjs
       - name: b-dosql a dropped runtime is released once nothing uses it (issue #566)
         run: node --expose-gc --test runtime/tests/drop-runtime.test.mjs
+      - name: b-dosql /_evict keeps the runtime and drains before it aborts; the run counts end on every exit (issue #3294)
+        run: node --test runtime/tests/evict.test.mjs runtime/tests/run-counts.test.mjs
       - name: WordPress uses the selected Hyperdrive origin schema (#1501)
         run: bash tests/a/db-name-test.sh
       - name: Approach A's MySQL connection lives exactly one PHP run, never shared across contexts (#1087)
@@ -2266,6 +2271,11 @@ jobs:
         # cron leg or the request binds outside the lock, a failed late write logs the object of now.
         working-directory: runtime
         run: bash tests/pack-store-mutations.sh
+      - name: The /_evict drain and route, mutants (pagefeather#3294)
+        # Five mutants, each must make its NAMED test not ok: no busy refusal, a running run ignored, the abort in the same turn as
+        # the answer, every evict drops the runtime, no 501 without ctx.abort.
+        working-directory: runtime
+        run: bash tests/evict-mutations.sh
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

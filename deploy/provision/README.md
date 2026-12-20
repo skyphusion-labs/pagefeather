@@ -99,7 +99,7 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   `add --kind a <name> --hyperdrive <HYPERDRIVE_ID> --placement <aws|gcp|azure>:<region>|none [--hyperdrive-sql-mode <mode>] [--token-file <new file>]`
   (#1779: stdout is JSON with the install state and the admin URL, user and password, the password once; `--token-file` saves the site token, mode 600, to a NEW file, and the token is never printed; a failed install exits 1 and names the way to finish)
   (#1063: the core refuses an approach A upload with no placement field; `none` is an explicit null)
-  (node), `remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry]`, and `update <name> [--placement <region>]` (#782).
+  (node), `remove <name> --delete-data --confirm <name> [--keep-database] [--no-entry]` (the exit code is 0 done, 1 failed, 2 refused before any write, 3 partly done; `--keep-data` is refused with exit 2 because the site code holds the database, so a wfp site cannot be removed and keep its data), and `update <name> [--placement <region>]` (#782).
   Implements `add`, `list`, `hostname`, `remove` and `update`, for a SaaS-zone site only: with no
   `WFP_SAAS_ZONE_ID` it refuses before any API call and names `deploy/wfp/site`,
   the one operator surface of the reference deployment (#294; #328 makes the two

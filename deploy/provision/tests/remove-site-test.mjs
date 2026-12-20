@@ -277,7 +277,7 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   const L = live({ vectorize: { status: 500, code: 10001 } });
   let threw = null;
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
-  ok('#1484 any other Vectorize error still stops the removal as an ordinary failure (exit code 1)', threw !== null && /deleteVectorizeIndex/.test(threw.message) && threw.exitCode !== 3);
+  ok('#1484 any other Vectorize error still stops the removal, and as it had deleted parts first it is PARTLY done: exit code 3 (pagefeather#3207)', threw !== null && /deleteVectorizeIndex/.test(threw.message) && threw.exitCode === 3 && /PARTIAL/.test(threw.message) && /media bucket/.test(threw.message));
 }
 {
   const L = live();
@@ -293,7 +293,7 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   const a = run('denied'), b = run('ok'), c = run('fail');
   ok('#1484 B3 the process exits 3 when the Vectorize index is left behind, and says PARTIAL', a.status === 3 && /PARTIAL/.test(a.stderr));
   ok('#1484 B3 the process exits 0 when every part is deleted', b.status === 0);
-  ok('#1484 B3 the process exits 1 on any other failure', c.status === 1 && !/PARTIAL/.test(c.stderr));
+  ok('#1484 B3 the process exits 3 on any other failure after parts were deleted (pagefeather#3207), and says PARTIAL', c.status === 3 && /PARTIAL/.test(c.stderr));
 }
 console.log(fails + ' failing');
 process.exit(fails ? 1 : 0);

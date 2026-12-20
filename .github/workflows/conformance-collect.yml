@@ -48,10 +48,12 @@ jobs:
         env:
           CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
           CF_SWEEP_TOKEN: ${{ secrets.CF_SWEEP_TOKEN }}
+          CF_BOXLOG_KV_TOKEN: ${{ secrets.CF_BOXLOG_KV_TOKEN }}
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
           RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
           RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}
           RUN_RECORD_HMAC_KEY: ${{ secrets.RUN_RECORD_HMAC_KEY }}
+          CF_OBS_READ_TOKEN: ${{ secrets.CF_OBS_READ_TOKEN }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}

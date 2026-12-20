@@ -15,6 +15,7 @@ SCRIPT = "pf-box-log"
 URL = "https://pf-box-log.vivijure-coldrun.workers.dev"
 KV_NAMESPACE_ID = "567fbbdcfcb641fcaa5c2d5cd7699356"   # title pf-box-log-live
 PATH_PREFIX = "/v1/lines/"
+KV_KEY_PREFIX = "box:"   # the live key of a stem in the namespace is KV_KEY_PREFIX + stem; the Worker and COLLECT's 404 proof both name it from here (pf#3384)
 MAX_LINES = 50
 MAX_LINE = 240
 MAX_BODY = 16384

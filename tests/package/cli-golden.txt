@@ -699,63 +699,63 @@ commands:
   teardown  remove what setup made (a dry run unless --yes)
 
 === ["wfp","site"]
-code: 1
+code: 2
 --- out
 
 --- err
-error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> --delete-data --confirm <name> [--keep-database] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 
 === ["wfp","site","--help"]
 code: 0
 --- out
-usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> --delete-data --confirm <name> [--keep-database] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 --- err
 
 
 === ["wfp","site","bogus"]
-code: 1
+code: 2
 --- out
 
 --- err
-error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> --delete-data --confirm <name> [--keep-database] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 
 === ["wfp","site","add"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: add needs --kind wp (b-dosql) or --kind a (approach A)
 
 === ["wfp","site","add","--kind","wp","my-blog"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","add","--kind","a","my-blog"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: add --kind a needs --hyperdrive <HYPERDRIVE_ID> (the Hyperdrive config id from onboarding)
 
 === ["wfp","site","add","--kind=wp","my-blog"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","add","--kind","zz","my-blog"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: add needs --kind wp (b-dosql) or --kind a (approach A)
 
 === ["wfp","site","list"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -763,14 +763,14 @@ note: "pagefeather wfp site list" is now "pagefeather site list --edge cloudflar
 error: site list: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site list (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","remove"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","site","remove","my-blog"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -785,14 +785,14 @@ code: 2
 error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","update"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: update needs a valid <name> (lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","site","update","my-blog"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -800,14 +800,14 @@ note: "pagefeather wfp site update my-blog" is now "pagefeather site update my-b
 error: site update: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site update my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","hostname"]
-code: 1
+code: 2
 --- out
 
 --- err
 error: usage: site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 
 === ["wfp","site","hostname","add"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -815,7 +815,7 @@ note: "pagefeather wfp site hostname add" is now "pagefeather site hostname add 
 error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","site","hostname","status"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -2524,7 +2524,7 @@ code: 2
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
 === ["site","add","my-blog","--edge","cloudflare-wfp"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -2761,7 +2761,7 @@ note: "pagefeather wfp site add my-blog --kind a --hyperdrive hd" is now "pagefe
 error: bundle: this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a deploy/release/build-bundle.sh (bundle-pin.json is a placeholder or malformed)
 
 === ["wfp","site","remove","my-blog","--keep-database"]
-code: 1
+code: 2
 --- out
 
 --- err

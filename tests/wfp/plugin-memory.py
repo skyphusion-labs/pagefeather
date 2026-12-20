@@ -24,8 +24,8 @@ Output: one `@event mem.page {...}` line per page, then `@event mem.summary {...
 not measure) when a page did not get a fresh runtime. Exit 1 when a
 page answers 5xx (or does not answer), or its cold heap reaches FAIL_MIB (default 120, past the
 last step that still answered). WARN_MIB (default 100, the recycle threshold) only warns: every
-such request makes the next one pay a cold boot. /_evict itself answers 502 (it aborts its own
-object); the x-boot: 1 on the next request is the proof that the runtime is fresh.
+such request makes the next one pay a cold boot. /_evict is sent with x-pf-evict-drop: 1 (#3294: without it
+the runtime is kept); the x-boot: 1 on the next request is the proof that the runtime is fresh.
 
 The page cache stores the headers of the request that filled it, x-boot and x-wasm-mib included,
 and a spike token does not bypass it (#344, measured on fdprobe1112g 2026-11-12: a HIT with
@@ -86,7 +86,7 @@ def req(o, path, method="GET", headers=None):
 
 
 def evict():
-    r = req(opener(), "/_evict", method="POST")
+    r = req(opener(), "/_evict", method="POST", headers={"x-pf-evict-drop": "1"})  # #3294: the opt-in drop, so the next page boots
     time.sleep(SETTLE_S)
     return r["code"]
 

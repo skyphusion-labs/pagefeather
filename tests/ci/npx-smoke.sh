@@ -37,7 +37,7 @@ out=$(npx --yes "$spec" --help 2>"$work/err"); rc=$?
 check "npx file:<tarball> --help exits 0" 0 "$rc"
 case "$out" in *"site"*"onboard"*) echo "PASS --help lists site and onboard";; *) echo "FAIL --help lists site and onboard: $out"; fail=1;; esac
 out=$(npx --yes "$spec" wfp site 2>&1 >/dev/null); rc=$?
-check "npx file:<tarball> wfp site exits 1 (the usage, never silence with exit 0)" 1 "$rc"
+check "npx file:<tarball> wfp site exits 2 (a usage refusal, pagefeather#3207; never silence with exit 0)" 2 "$rc"
 case "$out" in *"usage: site add"*) echo "PASS site prints its usage";; *) echo "FAIL site prints its usage: $out"; fail=1;; esac
 out=$(npx --yes "$spec" wfp site --help 2>&1); rc=$?
 check "npx file:<tarball> wfp site --help exits 0" 0 "$rc"

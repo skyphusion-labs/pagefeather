@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { operationStore } from './operations.mjs';
 
+// Set up execution states without exposing an unapproved production claim.
+function claimForTest(db, id, now = Date.now()) {
+  return db.prepare("UPDATE operations SET state = 'running', updated = ? WHERE id = ? AND state = 'queued'")
+    .run(now, id).changes === 1;
+}
+
 test('submission, claim, isolation and recovery', () => {
   const db = new DatabaseSync(':memory:');
   try {
@@ -12,15 +18,15 @@ test('submission, claim, isolation and recovery', () => {
     assert.equal(store.submit(request).operation.id, first.id);
     assert.equal(store.submit({ ...request, request: '{}' }).kind, 'conflict');
     assert.equal(store.get('other', 's', first.id), null);
-    assert.equal(store.claim(first.id), true);
-    assert.equal(store.claim(first.id), false);
+    assert.equal(claimForTest(db, first.id), true);
+    assert.equal(claimForTest(db, first.id), false);
     assert.equal(store.recover(), 1);
     assert.equal(store.get('t', 's', first.id).state, 'unknown');
     assert.equal(store.submit(request).operation.state, 'unknown');
-    assert.equal(store.claim(first.id), false);
+    assert.equal(claimForTest(db, first.id), false);
     assert.equal(store.history('t', 's').length, 1);
     const second = store.submit({ ...request, key: 'next' }).operation;
-    assert.equal(store.claim(second.id), true);
+    assert.equal(claimForTest(db, second.id), true);
     assert.equal(store.finish(second.id, 'partial', { code: 3 }), true);
     assert.equal(store.get('t', 's', second.id).state, 'partial');
   } finally { db.close(); }
@@ -34,7 +40,7 @@ test('retention preserves retry identity and unresolved effects', () => {
     for (const state of ['completed', 'refused', 'failed', 'partial', 'unknown']) {
       const input = { ...request, key: state };
       const id = store.submit(input, 1).operation.id;
-      store.claim(id, 2);
+      claimForTest(db, id, 2);
       store.finish(id, state, { code: 3 }, 3);
     }
     assert.equal(store.prune(4), 2);
@@ -43,7 +49,7 @@ test('retention preserves retry identity and unresolved effects', () => {
       const input = { ...request, key: state };
       const row = store.submit(input).operation;
       assert.equal(row.state, state);
-      assert.equal(store.claim(row.id), false);
+      assert.equal(claimForTest(db, row.id), false);
       assert.equal(row.request, ['completed', 'refused'].includes(state) ? '' : '{}');
       assert.equal(store.submit({ ...input, request: '[]' }).kind, 'conflict');
     }
@@ -73,7 +79,7 @@ test('stored results exclude provider messages and arbitrary fields', () => {
   try {
     const store = operationStore(db);
     const id = store.submit({ tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' }).operation.id;
-    store.claim(id);
+    claimForTest(db, id);
     store.finish(id, 'failed', { code: 1, ok: false, error: { kind: 'provider', message: 'private' }, extra: 'private' });
     assert.deepEqual(JSON.parse(store.get('t', 's', id).result), { code: 1, ok: false, error: { kind: 'provider' } });
   } finally { db.close(); }

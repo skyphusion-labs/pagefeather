@@ -51,6 +51,8 @@ from preflight_checks import CHECK_KINDS
 sys.path.insert(0, os.path.join(HERE, "preflight"))
 import broker_adapter as ba   # the one file that holds the preflight's own rules (TM-MR1214 MUST 21)
 sys.path.insert(0, os.path.join(HERE, "broker"))
+sys.path.insert(0, os.path.join(HERE, "boxlog"))
+import contract as boxlog_contract   # the box log URL, one constant (pf#3323)
 import parallel as par   # the broker's OWN lane, caps and receipt functions: the preflight calls them and never copies them (MUST 21, #2562)
 TOKEN_CAP_S = ba.TOKEN_CAP_S
 FORBIDDEN_DEFAULT = ["pf-mysql-test"]   # the live ggc.sh database server (epic #2548 item 1)
@@ -422,10 +424,12 @@ def broker_creds_keys():
                 env[st.targets[0].id] = ev(st.value)
             except ValueError:
                 pass
-    pub, sec = env.get("PUBLIC_KEYS"), env.get("SECRET_KEYS")
+    pub, sec, bl = env.get("PUBLIC_KEYS"), env.get("SECRET_KEYS"), env.get("BOXLOG_KEYS")
     if not isinstance(pub, tuple) or not isinstance(sec, tuple) or not pub or not sec:
         raise ValueError("PUBLIC_KEYS or SECRET_KEYS not found in broker.py")
-    return pub, sec
+    if not isinstance(bl, tuple) or not bl:
+        raise ValueError("BOXLOG_KEYS not found in broker.py")
+    return pub + tuple(k for k in bl if k not in pub), sec   # BOXLOG_KEYS are keys the broker hands a box when the stream is on (pf#3323)
 
 
 def fake_creds(job, lane, inp):
@@ -435,6 +439,8 @@ def fake_creds(job, lane, inp):
     check_creds_contract holds the result to broker.py's PUBLIC_KEYS + SECRET_KEYS."""
     acct = (lane["account"] + "0123456789abcdef0123456789abcdef")[:32]
     c = {"CLOUDFLARE_API_TOKEN": "pfpreflight-token-" + "a" * 20, "CLOUDFLARE_ACCOUNT_ID": acct}
+    c["BOXLOG_TOKEN"] = "0" * 64                    # the pair the broker hands every box of a round whose boxlog deploy read ok: the box-job.sh allowlist must take it
+    c["BOXLOG_URL"] = boxlog_contract.URL
     try:
         c.update(par.box_env(job.get("box")))
     except Exception:

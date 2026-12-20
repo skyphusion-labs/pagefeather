@@ -33,6 +33,13 @@ import sys
 import urllib.parse
 
 URL = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@\"'<>]+):(?!\*\*\*@)([^@\s\"'<>/]+)@")
+# pf#3361: a curl or wget line whose user flag carries a user and password (short or long flag, space, = or quote), and the same pair before an @host with no scheme. Only the password goes.
+_CURL_HEAD = r"(?i)(\b(?:curl|wget)\b[^\n]{0,200}?\s(?:-[A-Za-z]*u|--user|--http-user|--ftp-user)(?:\s+|=)?"   # {0,200}: a bound, so a long line with no flag cannot cost quadratic time (pf#3375)
+# a QUOTED pair (a plain quote, or a JSON-escaped one): the opening quote is kept in group 2 and 3, and the password runs to the SAME closing quote, so a space or the other quote inside it goes too (ernst #3373 B1, B2)
+CURL_UQ = re.compile(_CURL_HEAD + r"(\\?)([\"'])[^\s:\"'\\]*:)(?!\*\*\*)((?:(?!\2\3)[^\n]){1,256})(?=\2\3)")   # the closing quote MUST exist (ernst #3373 B4): without it the mask would run to the line end and break the JSON around it
+CURL_U = re.compile(_CURL_HEAD + r"(?:\\?[\"'])?[^\s:\"'\\]*:)(?!\*\*\*)([^\s\"'\\]{1,256})")
+# user:pw@host with no scheme: the host must look like one (a dotted name, localhost, or a bracket), so a label like p:<hook>@<priority> is not a password (ernst #3373 B3)
+BARE_USERINFO = re.compile(r"(?<![\w/.:@%-])([A-Za-z0-9._~%-]+:)(?!\*\*\*@)([^\s@:/\"'<>]{1,256})@(?=(?:[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|localhost\b|\[))")
 AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?\s*(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
 COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z_]*?_?[0-9a-f]{16,}=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
@@ -59,6 +66,10 @@ MIN_VALUE = 6
 def redact_text(s):
     """Returns (text, count). Only the secret part changes; a clean text comes back identical."""
     s, a = URL.subn(lambda m: m.group(1) + m.group(2) + ":***@", s)
+    s, h = CURL_UQ.subn(lambda m: m.group(1) + "***", s)
+    s, h2 = CURL_U.subn(lambda m: m.group(1) + "***", s)
+    h += h2
+    s, i = BARE_USERINFO.subn(lambda m: m.group(1) + "***@", s)
     s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
     s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
     s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
@@ -72,7 +83,7 @@ def redact_text(s):
         e += k
         return m.group(1) + v
     s = COOKIE_HDR.sub(hdr, s)
-    return s, a + b + c + d + e + f + g
+    return s, a + b + c + d + e + f + g + h + i
 
 
 def b64_alignments(v):

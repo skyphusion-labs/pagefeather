@@ -61,7 +61,7 @@ export function hostInZone(host, zoneName) {
 async function zoneNameOf(ctx, zoneId) {
   const z = await call(ctx.token, 'GET', `/zones/${encodeURIComponent(zoneId)}`, ctx.fetchImpl);
   const name = z.ok && z.result && typeof z.result === 'object' ? z.result.name : undefined;
-  if (typeof name !== 'string' || !name) return { stop: `the name of zone ${zoneId} could not be read (${why(z)}), so the site host name cannot be checked against it` };
+  if (typeof name !== 'string' || !name) return { failed: true, stop: `the name of zone ${zoneId} could not be read (${why(z)}), so the site host name cannot be checked against it` };
   return { name };
 }
 
@@ -86,7 +86,7 @@ export async function bindSaasHost(ctx, name, env) {
 export async function findKvMapId(ctx) {
   for (let page = 1; page <= 10; page++) {
     const r = await call(ctx.token, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces?per_page=100&page=${page}`, ctx.fetchImpl);
-    if (!r.ok || !Array.isArray(r.result)) return { stop: `the KV namespaces could not be listed (${why(r)})` };
+    if (!r.ok || !Array.isArray(r.result)) return { failed: true, stop: `the KV namespaces could not be listed (${why(r)})` };
     const hit = r.result.find((n) => n && n.title === KV_MAP_TITLE && typeof n.id === 'string');
     if (hit) return { value: hit.id };
     if (r.result.length < 100) break;
@@ -105,7 +105,7 @@ export async function resolveSiteMap(ctx, env, { log = console.error } = {}) {
     log(`derived: WFP_KV_ID=${map.value} (the KV namespace titled ${KV_MAP_TITLE})`);
     return { value: map.value };
   }
-  if (map.stop) return { stop: `WFP_KV_ID is not set and ${map.stop}; set WFP_KV_ID (the ${KV_MAP_TITLE} map id)` };
+  if (map.stop) return { ...(map.failed ? { failed: true } : {}), stop: `WFP_KV_ID is not set and ${map.stop}; set WFP_KV_ID (the ${KV_MAP_TITLE} map id)` };
   return { stop: `WFP_KV_ID is not set and this account has no KV namespace titled ${KV_MAP_TITLE}; the shared pieces are not made (deploy/wfp/up.sh) or this is the wrong account. Set WFP_KV_ID to the map id` };
 }
 

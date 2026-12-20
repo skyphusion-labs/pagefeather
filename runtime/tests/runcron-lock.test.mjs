@@ -194,7 +194,15 @@ function lockShape(code) {
 
 	const fetchBody = engineModuleSrc('object-request');
 	const objectWith = fetchBody.indexOf('const objectRun = await withPhp(');
-	const objectNests = objectWith >= 0 && fetchBody.indexOf('await handle(', objectWith) > objectWith;
+	// #3294 F4: the run body is objectTurn (defined above the lock, so its finally can release the pending count). The handle call
+	// must be in objectTurn, and objectTurn called exactly once, inside the withPhp callback (before its options object).
+	const turnAt = fetchBody.indexOf('const objectTurn = async () => {');
+	const turnEnd = turnAt >= 0 ? fetchBody.indexOf('\n\t};\n', turnAt) : -1;
+	const turnHandles = turnAt >= 0 && turnEnd > turnAt && fetchBody.slice(turnAt, turnEnd).includes('await handle(');
+	const optsAt = objectWith >= 0 ? fetchBody.indexOf('\n\t}, {\n', objectWith) : -1;
+	const turnCalls = [...fetchBody.matchAll(/objectTurn\(\)/g)].map((m) => m.index);
+	const turnInLock = turnCalls.length === 1 && turnCalls[0] > objectWith && turnCalls[0] < optsAt;
+	const objectNests = objectWith >= 0 && (turnAt >= 0 ? turnHandles && turnInLock : fetchBody.indexOf('await handle(', objectWith) > objectWith);
 	const workerNests = code.includes('const workerRun = await withPhp(() => withRunCall(callId, () => handle(req, env, url, spikeOk, maxBody, ctx), Date.now() - lockT0)');
 
 	const alarm = engineModuleSrc('alarm-driver');

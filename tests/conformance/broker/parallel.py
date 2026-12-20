@@ -50,7 +50,9 @@ FORBIDDEN_ACCOUNT_PREFIXES = ("fabcb25d",)             # production: no lane the
 BOX_LIFE_CAP_S = 3 * 3600                              # MUST 14: a normal box token lives 3 h or less
 LIFE_HARD_CAP_S = 24 * 3600                            # a row that states why may have up to 24 h
 HYPERDRIVE_LIMIT = 25                                  # free Hyperdrive configs per account (MUST 9)
-SINGLETONS = {"scripts": frozenset({"pf-purge-budget"})}   # MUST 12: one per account, no prefix; accepted present or absent, never judged, never deleted
+BOXLOG_SCRIPT = "pf-box-log"                             # pf#3323 SM-20: the box log Worker and its KV namespace are residents (a test asserts both equal boxlog/contract.py)
+BOXLOG_KV_ID = "567fbbdcfcb641fcaa5c2d5cd7699356"
+SINGLETONS = {"scripts": frozenset({"pf-purge-budget", BOXLOG_SCRIPT})}   # MUST 12: one per account, no prefix; accepted present or absent, never judged, never deleted
 SWEEPABLE = ("scripts", "kv", "hyperdrive", "r2", "d1", "dispatch", "tokens", "vectorize", "queues")
 ID_DELETE_KINDS = ("kv", "d1", "hyperdrive", "queues")   # deleted by id: the name is read again by id just before the DELETE (MUST 5)
 RESIDENT_ONLY = ("zones", "ca_certs", "subscriptions", "subdomain", "do", "acct_tokens")   # never sweepable
@@ -220,7 +222,7 @@ def classify(scope, baseline, kind, name, oid=None):
     ids = (baseline.get("ids") or {}).get(kind, ())
     if name in names or (oid is not None and oid in ids):
         return "baseline"
-    if name in SINGLETONS.get(kind, ()):
+    if name in SINGLETONS.get(kind, ()) or name == BOXLOG_SCRIPT or oid == BOXLOG_KV_ID:
         return "singleton"
     own = scope.token_owned(name) if kind == "tokens" else scope.owns(name)
     if own:
