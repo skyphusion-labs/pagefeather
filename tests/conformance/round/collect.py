@@ -194,6 +194,29 @@ def run_collect(store, ops, now, *, log_kept=None):
     return out
 
 
+BOX_LOST_READS = 2   # pf#3521: a clean 404 twice, BOX_LOST_GAP seconds apart, before a released box with no status object is called lost
+BOX_LOST_GAP = 5
+SLEEP = time.sleep
+
+
+def _instance_lost(e, ops):
+    """True only when the box's Vultr instance reads 404 on every one of BOX_LOST_READS reads. A 200 (whatever the label), any other code, a malformed id or any raise is False: the box stays open as before.
+    Never reads the box log stream; a failed stream never changes a verdict."""
+    vid = e.get("instance_id")
+    if not isinstance(vid, str) or T.VULTR_ID.fullmatch(vid) is None:
+        return False
+    for i in range(BOX_LOST_READS):
+        if i:
+            SLEEP(BOX_LOST_GAP)
+        try:
+            code, _label = ops.td.vultr_get("instance", vid)
+        except Exception:   # noqa: BLE001
+            return False
+        if code != 404:
+            return False
+    return True
+
+
 def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
         e, c, v = ent[stem], cs["boxes"][stem], V[stem]
         st = e["state"]
@@ -217,10 +240,16 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
                 with _step("status"):
                     stt = ops.box_status(stem)
                 if stt not in ("done", "FAILED"):
-                    return
-                st = e["state"] = "ended"
-                _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"])
-                _persist_end(rec, cs, store, now)   # #3319: the end is SAVED before teardown purges the box prefix; a refused save leaves the box alive and the next pass reads it again; the counters are stepped back, so the pass goes on and its later saves land
+                    if not _instance_lost(e, ops):
+                        return
+                    c["end"] = {"end": "defect", "code": "BOX_LOST", "line": "", "arms": {}, "rc": None}   # pf#3521: nothing is read from the box (MUST 27); same shape as the deadline end
+                    st = e["state"] = "ended"
+                    out["codes"].append("BOX_LOST")
+                    _persist_end(rec, cs, store, now)
+                else:
+                    st = e["state"] = "ended"
+                    _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"])
+                    _persist_end(rec, cs, store, now)   # #3319: the end is SAVED before teardown purges the box prefix; a refused save leaves the box alive and the next pass reads it again; the counters are stepped back, so the pass goes on and its later saves land
         if st in ("ended", "kept"):
             with _step("teardown"):
                 _teardown(stem, e, c, v, td, tag, out)
