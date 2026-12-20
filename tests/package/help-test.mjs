@@ -115,4 +115,17 @@ const lines = (s) => s.split('\n').filter((l) => l !== '');
   ok('a table of other commands is still listed in full', /^  alpha\s+first one/m.test(fake) && /^  beta\s+second one/m.test(fake), fake);
 }
 
+const caps = await imp('deploy/provision/capabilities.mjs');
+for (const words of [[], ['status'], ['check']]) {
+  const help = await go(['site', ...words, '--help']);
+  for (const edge of caps.CAPABILITY_EDGES) {
+    const verbs = caps.CAPABILITY_VERBS.filter(v => caps.CAPABILITY_DBS.some(db => caps.capabilityFor(edge, db, v).status !== 'no'));
+    ok('site ' + words.join(' ') + ' help lists the verbs for ' + edge,
+      help.code === 0 && lines(help.out).includes('  ' + edge + '  ' + verbs.join(', ')));
+  }
+  if (words.length) {
+    const result = await go(['site', ...words, 'demo', '--edge', 'cloudflare-wfp', '--json']);
+    ok('WfP refuses site ' + words[0], result.code === 2 && JSON.parse(result.out).error.kind === 'unsupported');
+  }
+}
 done();

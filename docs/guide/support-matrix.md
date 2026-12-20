@@ -7,6 +7,12 @@ paths have limited support. A no entry is refused before the adapter runs.
 The table does not establish a live lifecycle result. Regenerate it with
 `node scripts/cli-support-table.mjs --write`.
 
+Use `site --help`, `site status --help` or `site check --help` to see the
+verbs for each edge. On `cloudflare-wfp` you can use `add`, `list`, `update`,
+`remove` and `hostname`. Both `site status` and `site check` exit 2 before
+contacting Cloudflare. The `status` action of `site hostname` checks the
+hostname only.
+
 <!-- cli-capabilities:start -->
 | Edge | Database | Command | Status | Reason |
 | --- | --- | --- | --- | --- |

@@ -20,6 +20,14 @@ export const WRITE_VERBS = ['add', 'update', 'rollback', 'backup', 'restore', 'r
 export const JOB_VERBS = ['start', 'check', 'stop'];
 export const DB_VERBS = { create: ['planetscale', 'azure'], attach: ['external', 'aws', 'gcp'] };
 
+const SITE_SUPPORT = [
+  'Site verbs by edge (including preview and research paths, availability depends on the database)',
+  ...CAPABILITY_EDGES.map(edge => {
+    const verbs = SITE_VERBS.filter(verb => DBS.some(db => capabilityFor(edge, db, verb).status !== 'no'));
+    return `  ${edge}  ${verbs.join(', ')}`;
+  }),
+].join('\n');
+
 export const SITE_USAGE = `usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
   --edge <${EDGES.join('|')}>   default ${DEFAULT_EDGE}; after add, read from the site record
   --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
@@ -32,7 +40,9 @@ export const SITE_USAGE = `usage: pagefeather site <add|list|status|check|update
   --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
 Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
 Each verb has its own help: pagefeather site <verb> --help. The default edge, cloudflare, is also pagefeather worker --help.
-Another edge has its own flags: pagefeather <bunny|azion|fastedge|wasmer> --help.`;
+Another edge has its own flags: pagefeather <bunny|azion|fastedge|wasmer> --help.
+
+${SITE_SUPPORT}`;
 const SITE_HINT = 'usage: pagefeather site <verb> <site> [options]   (pagefeather site --help; pagefeather site <verb> --help)';
 export const DB_USAGE = `usage: pagefeather db create <${DB_VERBS.create.join('|')}> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
        pagefeather db attach <${DB_VERBS.attach.join('|')}> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
@@ -161,6 +171,7 @@ export function siteVerbUsage(verb, edge) {
       const dbs = CAPABILITY_DBS.filter(db => capabilityFor(e, db, verb).status !== 'no');
       return `  ${e}  ${dbs.join(', ') || 'unavailable'}`;
     })] : []),
+    ...(verb === 'status' || verb === 'check' ? ['', SITE_SUPPORT] : []),
     ...(h.flags.length ? ['', ...h.flags.map(([f, t]) => `  ${f.padEnd(w)}  ${t}`)] : []), '', ...COMMON, `example: ${h.example}`].join('\n');
 }
 
