@@ -44,6 +44,7 @@ const verb = (command, options, extra = {}) => ({
 const edge = defineEdge({
   edge: 'fastedge',
   tier: 'research',
+  siteVerbs: { add: 'add', update: 'update', check: 'check', rollback: 'rollback', remove: 'remove' },
   needsCheckout: true,
   checkout: {
     script: 'research/wasi-edge/site-deploy.py',

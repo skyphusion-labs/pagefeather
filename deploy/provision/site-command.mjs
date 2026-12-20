@@ -185,7 +185,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     const runDir = RUN_DIR_EDGES.includes(edge) ? resolve(shell.state ?? rec?.runDir ?? join(DEFAULT_STATE, 'run', site ?? '')) : undefined;
     if (shell.tokenFile !== undefined && edge !== 'azion' && !CLOUDFLARE_EDGES.includes(edge)) fail('usage', `--cloudflare-token-file is not a ${edge} flag. Nothing was run.`);
     if (shell.profile !== undefined && edge !== 'cloudflare') fail('unsupported', `--profile (a browser session) works with --edge cloudflare list and add. Nothing was run.`);
-    let { command, argv: legacy } = toLegacy({ edge, verb, sub, site, shell, rest: p.rest }, runDir);
+    let { command, argv: legacy } = toLegacy({ edge, verb, sub, site, shell, db: rec?.db?.engine, rest: p.rest }, runDir);
     checkAttachShape(edge, shell.attach); // after the grammar's own checks, before anything runs or is recorded
     if (edge === 'azion' && shell.tokenFile !== undefined) {
       legacy = [...legacy, '--cloudflare-token-file', shell.tokenFile];

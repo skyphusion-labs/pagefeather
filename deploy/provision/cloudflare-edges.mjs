@@ -25,6 +25,7 @@ const worker = (positionals, options) => ({
 
 export const cloudflare = defineEdge({
   edge: 'cloudflare',
+  siteVerbs: { add: 'add', update: 'update', remove: 'remove', list: 'list', status: 'status', check: 'doctor', backup: 'backup', restore: 'restore', rollback: 'rollback' },
   tier: 'stable',
   needsCheckout: false,
   credentials: ['cloudflare'],
@@ -70,6 +71,8 @@ const zoneVerb = (deletes) => ({
 
 export const cloudflareWfp = defineEdge({
   edge: 'cloudflare-wfp',
+  siteCreate: [],
+  siteVerbs: { add: 'add', update: 'update', remove: 'remove', list: 'list', hostname: 'hostname' },
   tier: 'stable',
   needsCheckout: false,
   credentials: ['cloudflare'],

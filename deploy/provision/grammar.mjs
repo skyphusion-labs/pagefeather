@@ -6,14 +6,15 @@
 //   ALIASES      the 0.x spellings, each a pure function from old argv to new argv (null when it cannot translate faithfully,
 //                so the old spelling then runs exactly as it did).
 import { basename } from 'node:path';
+import { CAPABILITY_DBS, CAPABILITY_EDGES, CAPABILITY_VERBS, capabilityFor, databaseChoicesFor, databaseRouteFor, siteVerbFor } from './capabilities.mjs';
 import { EDGES, RUN_DIR_EDGES, fail, isSiteName } from './site-state.mjs';
 
 export const ALIAS_REMOVE_IN = '0.8.0';
 export { EDGES, RUN_DIR_EDGES };
 export const DEFAULT_EDGE = 'cloudflare';
 export const DEFAULT_DB = 'sqlite';
-export const DBS = ['sqlite', 'mysql'];
-export const SITE_VERBS = ['add', 'list', 'status', 'check', 'update', 'rollback', 'backup', 'restore', 'remove', 'jobs', 'hostname'];
+export const DBS = CAPABILITY_DBS;
+export const SITE_VERBS = CAPABILITY_VERBS;
 // A verb that changes something: it takes the site lock and (for a Cloudflare edge) needs no read-only shortcut.
 export const WRITE_VERBS = ['add', 'update', 'rollback', 'backup', 'restore', 'remove', 'jobs', 'hostname'];
 export const JOB_VERBS = ['start', 'check', 'stop'];
@@ -23,7 +24,7 @@ export const SITE_USAGE = `usage: pagefeather site <add|list|status|check|update
   --edge <${EDGES.join('|')}>   default ${DEFAULT_EDGE}; after add, read from the site record
   --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
   --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
-  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
+  --create <provider> make one using a provider supported by the edge
   --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
   --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
   --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
@@ -133,10 +134,33 @@ export const VERB_HELP = {
   },
 };
 
-export function siteVerbUsage(verb) {
+export function siteVerbUsage(verb, edge) {
+  if (edge && !CAPABILITY_DBS.some(db => capabilityFor(edge, db, verb).status !== 'no')) {
+    return `site ${verb} is unavailable on ${show(edge)}. ${capabilityFor(edge, DEFAULT_DB, verb).reason}`;
+  }
+  if (verb === 'add' && edge) {
+    const choices = databaseChoicesFor(edge);
+    const mysql = choices.find(c => c.db === 'mysql');
+    const exampleDb = choices.some(c => c.db === 'sqlite') ? '' : mysql?.create[0]
+      ? ` --db mysql --create ${mysql.create[0]}` : ' --db mysql --attach <ref>';
+    return [
+      `usage: pagefeather site add <site> --edge ${edge} [options]`,
+      '', 'Available databases:', ...choices.map(c => `  ${edge}  ${c.db}`),
+      ...(mysql?.attach ? ['', '  --attach <ref>  use an existing MySQL database'] : []),
+      ...(mysql?.create.length ? [`  --create <provider>  ${mysql.create.join(', ')}`] : []),
+      '  --db <database>  select the database',
+      '  --state <dir>    site record directory',
+      '  --json           print a JSON result',
+      '', `example: pagefeather site add my-blog --edge ${edge}${exampleDb}`,
+    ].join('\n');
+  }
   const h = VERB_HELP[verb];
   const w = Math.max(0, ...h.flags.map(([f]) => f.length));
   return [`usage: pagefeather site ${verb} ${h.args}`, ...h.about,
+    ...(verb === 'add' ? ['', 'Available edges and databases:', ...CAPABILITY_EDGES.filter(e => !edge || e === edge).map(e => {
+      const dbs = CAPABILITY_DBS.filter(db => capabilityFor(e, db, verb).status !== 'no');
+      return `  ${e}  ${dbs.join(', ') || 'unavailable'}`;
+    })] : []),
     ...(h.flags.length ? ['', ...h.flags.map(([f, t]) => `  ${f.padEnd(w)}  ${t}`)] : []), '', ...COMMON, `example: ${h.example}`].join('\n');
 }
 
@@ -147,7 +171,9 @@ export function siteUsageFor(argv) {
     if (a === '--') break;
     if (Object.hasOwn(SHELL_VALUE, a)) { i++; continue; }
     if (a.startsWith('-')) continue;
-    return Object.hasOwn(VERB_HELP, a) ? siteVerbUsage(a) : SITE_USAGE;
+    const edgeArg = argv.findIndex(v => v === '--edge');
+    const edge = edgeArg >= 0 ? argv[edgeArg + 1] : argv.find(v => v.startsWith('--edge='))?.slice(7);
+    return Object.hasOwn(VERB_HELP, a) ? siteVerbUsage(a, edge) : SITE_USAGE;
   }
   return SITE_USAGE;
 }
@@ -255,33 +281,26 @@ const need = (edge, what) => fail('unsupported', `${edge} does not support ${wha
 // The database flags of `site add` for one edge, as the legacy argv spells them.
 function dbFlags(edge, shell) {
   const db = shell.db ?? DEFAULT_DB;
+  const decision = capabilityFor(edge, db, 'add');
   const { attach, create } = shell;
   if (db === 'sqlite') {
     if (attach !== undefined || create !== undefined) fail('usage', '--attach and --create belong to --db mysql. Nothing was run.');
-    if (edge === 'wasmer') need('wasmer', '--db sqlite (it needs MySQL: --attach <config-file> or --create wasmer)');
+    if (decision.status === 'no') need(edge, '--db sqlite (' + decision.reason + ')');
     return edge === 'cloudflare' || edge === 'azion' ? [] : edge === 'cloudflare-wfp' ? ['--kind', 'wp'] : ['--kind', 'sqlite'];
   }
   if ((attach === undefined) === (create === undefined)) fail('usage', '--db mysql needs exactly one of --attach <ref> or --create <provider>; there is no default. Nothing was run.');
   if (attach !== undefined) {
-    if (edge === 'azion') need('azion', 'a database at site add (give it at edge setup: pagefeather edge setup --edge azion --attach <config-file>)');
+    if (decision.status === 'no') need(edge, 'a database at site add (' + decision.reason + ')');
+    if (!databaseRouteFor(edge, db, 'attach').allowed) need(edge, '--attach');
     return { cloudflare: ['--kind', 'a', '--hyperdrive', attach], 'cloudflare-wfp': ['--kind', 'a', '--hyperdrive', attach],
       bunny: ['--kind', 'mysql', '--mysql-config', attach], fastedge: ['--kind', 'mysql', '--bridge-config', attach],
       wasmer: ['--mysql-config', attach] }[edge];
   }
+  if (!databaseRouteFor(edge, db, 'create', create).allowed) return need(edge, `--create ${create}`);
   if (edge === 'cloudflare' && create === 'planetscale') return ['--kind', 'a', '--planetscale'];
   if (edge === 'wasmer' && create === 'wasmer') return ['--managed-mysql'];
   return need(edge, `--create ${create}`);
 }
-
-// verb -> the edge's own verb. A verb missing from a table is unsupported on that edge.
-const VERBS = {
-  cloudflare: { add: 'add', update: 'update', remove: 'remove', list: 'list', status: 'status', check: 'doctor', backup: 'backup', restore: 'restore', rollback: 'rollback' },
-  'cloudflare-wfp': { add: 'add', update: 'update', remove: 'remove', list: 'list', hostname: 'hostname' },
-  bunny: { add: 'add', check: 'check', update: 'update', rollback: 'rollback', backup: 'backup', remove: 'remove' },
-  azion: { add: 'add', update: 'update', status: 'status', check: 'check', rollback: 'rollback', backup: 'backup', restore: 'restore', remove: 'remove' },
-  fastedge: { add: 'add', update: 'update', check: 'check', rollback: 'rollback', remove: 'remove' },
-  wasmer: { add: 'add', update: 'update', check: 'check', rollback: 'rollback', backup: 'backup', restore: 'restore', remove: 'remove' },
-};
 
 // `site hostname <site> add|status ...` is the grammar; the legacy parser wants `add|status <site> ...`. The old order
 // (`site hostname add <site>`, which the wfp alias used to produce) still parses: the action word comes second only when
@@ -294,12 +313,16 @@ export function hostnameOrder(site, rest) {
 }
 
 // `site <verb> <site> ...` on `edge` -> { command: the edge's top-level command, argv }. runDir is for the run-dir edges.
-export function toLegacy({ edge, verb, sub, site, shell, rest }, runDir) {
+export function toLegacy({ edge, verb, sub, site, shell, db, rest }, runDir) {
+  if (verb !== 'add' && verb !== 'list' && db) {
+    const decision = capabilityFor(edge, db, verb);
+    if (decision.status === 'no') need(edge, `site ${verb} (${decision.reason})`);
+  }
   if (verb === 'jobs') {
-    if (edge !== 'bunny') need(edge, 'site jobs (only bunny has schedules)');
+    if (capabilityFor(edge, 'sqlite', verb).status === 'no' && !siteVerbFor(edge, verb)) need(edge, 'site jobs (only bunny has schedules)');
     return { command: 'bunny-jobs', argv: [sub, '--ledger', `${runDir}/run.json`, ...rest] };
   }
-  const legacyVerb = VERBS[edge][verb];
+  const legacyVerb = siteVerbFor(edge, verb);
   if (!legacyVerb) need(edge, `site ${verb}`);
   if (verb !== 'add' && (shell.db !== undefined || shell.attach !== undefined || shell.create !== undefined)) {
     fail('usage', `--db, --attach and --create belong to site add; site ${verb} reads them from the site. Nothing was run.`);

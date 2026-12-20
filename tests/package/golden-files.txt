@@ -18,6 +18,7 @@ deploy/onboard/tools.json
 deploy/provision/bundle-fetch.mjs
 deploy/provision/bundle-pin.json
 deploy/provision/bunny-jobs.mjs
+deploy/provision/capabilities.mjs
 deploy/provision/cf.mjs
 deploy/provision/cli.mjs
 deploy/provision/cloudflare-edges.mjs

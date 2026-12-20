@@ -1,5 +1,149 @@
 # Support matrix
 
+## CLI site commands
+
+This table describes the installed CLI's declared paths. Preview and research
+paths have limited support. A no entry is refused before the adapter runs.
+The table does not establish a live lifecycle result. Regenerate it with
+`node scripts/cli-support-table.mjs --write`.
+
+<!-- cli-capabilities:start -->
+| Edge | Database | Command | Status | Reason |
+| --- | --- | --- | --- | --- |
+| cloudflare | sqlite | add | supported | Available |
+| cloudflare | sqlite | list | supported | Available |
+| cloudflare | sqlite | status | supported | Available |
+| cloudflare | sqlite | check | supported | Available |
+| cloudflare | sqlite | update | supported | Available |
+| cloudflare | sqlite | rollback | supported | Available |
+| cloudflare | sqlite | backup | supported | Available |
+| cloudflare | sqlite | restore | supported | Available |
+| cloudflare | sqlite | remove | supported | Available |
+| cloudflare | sqlite | jobs | no | This edge does not support site jobs. |
+| cloudflare | sqlite | hostname | no | This edge does not support site hostname. |
+| cloudflare | mysql | add | supported | Available |
+| cloudflare | mysql | list | supported | Available |
+| cloudflare | mysql | status | supported | Available |
+| cloudflare | mysql | check | supported | Available |
+| cloudflare | mysql | update | supported | Available |
+| cloudflare | mysql | rollback | supported | Available |
+| cloudflare | mysql | backup | supported | Available |
+| cloudflare | mysql | restore | supported | Available |
+| cloudflare | mysql | remove | supported | Available |
+| cloudflare | mysql | jobs | no | This edge does not support site jobs. |
+| cloudflare | mysql | hostname | no | This edge does not support site hostname. |
+| cloudflare-wfp | sqlite | add | supported | Available |
+| cloudflare-wfp | sqlite | list | supported | Available |
+| cloudflare-wfp | sqlite | status | no | This edge does not support site status. |
+| cloudflare-wfp | sqlite | check | no | This edge does not support site check. |
+| cloudflare-wfp | sqlite | update | supported | Available |
+| cloudflare-wfp | sqlite | rollback | no | This edge does not support site rollback. |
+| cloudflare-wfp | sqlite | backup | no | This edge does not support site backup. |
+| cloudflare-wfp | sqlite | restore | no | This edge does not support site restore. |
+| cloudflare-wfp | sqlite | remove | supported | Available |
+| cloudflare-wfp | sqlite | jobs | no | This edge does not support site jobs. |
+| cloudflare-wfp | sqlite | hostname | supported | Available |
+| cloudflare-wfp | mysql | add | supported | Available |
+| cloudflare-wfp | mysql | list | supported | Available |
+| cloudflare-wfp | mysql | status | no | This edge does not support site status. |
+| cloudflare-wfp | mysql | check | no | This edge does not support site check. |
+| cloudflare-wfp | mysql | update | supported | Available |
+| cloudflare-wfp | mysql | rollback | no | This edge does not support site rollback. |
+| cloudflare-wfp | mysql | backup | no | This edge does not support site backup. |
+| cloudflare-wfp | mysql | restore | no | This edge does not support site restore. |
+| cloudflare-wfp | mysql | remove | supported | Available |
+| cloudflare-wfp | mysql | jobs | no | This edge does not support site jobs. |
+| cloudflare-wfp | mysql | hostname | supported | Available |
+| bunny | sqlite | add | preview | This edge is preview. |
+| bunny | sqlite | list | preview | This edge is preview. |
+| bunny | sqlite | status | no | This edge does not support site status. |
+| bunny | sqlite | check | preview | This edge is preview. |
+| bunny | sqlite | update | preview | This edge is preview. |
+| bunny | sqlite | rollback | preview | This edge is preview. |
+| bunny | sqlite | backup | preview | This edge is preview. |
+| bunny | sqlite | restore | no | This edge does not support site restore. |
+| bunny | sqlite | remove | preview | This edge is preview. |
+| bunny | sqlite | jobs | preview | This edge is preview. |
+| bunny | sqlite | hostname | no | This edge does not support site hostname. |
+| bunny | mysql | add | preview | This edge is preview. |
+| bunny | mysql | list | preview | This edge is preview. |
+| bunny | mysql | status | no | This edge does not support site status. |
+| bunny | mysql | check | preview | This edge is preview. |
+| bunny | mysql | update | preview | This edge is preview. |
+| bunny | mysql | rollback | preview | This edge is preview. |
+| bunny | mysql | backup | preview | This edge is preview. |
+| bunny | mysql | restore | no | This edge does not support site restore. |
+| bunny | mysql | remove | preview | This edge is preview. |
+| bunny | mysql | jobs | preview | This edge is preview. |
+| bunny | mysql | hostname | no | This edge does not support site hostname. |
+| azion | sqlite | add | preview | This edge is preview. |
+| azion | sqlite | list | preview | This edge is preview. |
+| azion | sqlite | status | preview | This edge is preview. |
+| azion | sqlite | check | preview | This edge is preview. |
+| azion | sqlite | update | preview | This edge is preview. |
+| azion | sqlite | rollback | preview | This edge is preview. |
+| azion | sqlite | backup | preview | This edge is preview. |
+| azion | sqlite | restore | preview | This edge is preview. |
+| azion | sqlite | remove | preview | This edge is preview. |
+| azion | sqlite | jobs | no | This edge does not support site jobs. |
+| azion | sqlite | hostname | no | This edge does not support site hostname. |
+| azion | mysql | add | no | Give Azion its database at edge setup. |
+| azion | mysql | list | preview | This edge is preview. |
+| azion | mysql | status | preview | This edge is preview. |
+| azion | mysql | check | preview | This edge is preview. |
+| azion | mysql | update | preview | This edge is preview. |
+| azion | mysql | rollback | preview | This edge is preview. |
+| azion | mysql | backup | preview | This edge is preview. |
+| azion | mysql | restore | preview | This edge is preview. |
+| azion | mysql | remove | preview | This edge is preview. |
+| azion | mysql | jobs | no | This edge does not support site jobs. |
+| azion | mysql | hostname | no | This edge does not support site hostname. |
+| fastedge | sqlite | add | research | This edge is research. |
+| fastedge | sqlite | list | research | This edge is research. |
+| fastedge | sqlite | status | no | This edge does not support site status. |
+| fastedge | sqlite | check | research | This edge is research. |
+| fastedge | sqlite | update | research | This edge is research. |
+| fastedge | sqlite | rollback | research | This edge is research. |
+| fastedge | sqlite | backup | no | This edge does not support site backup. |
+| fastedge | sqlite | restore | no | This edge does not support site restore. |
+| fastedge | sqlite | remove | research | This edge is research. |
+| fastedge | sqlite | jobs | no | This edge does not support site jobs. |
+| fastedge | sqlite | hostname | no | This edge does not support site hostname. |
+| fastedge | mysql | add | research | This edge is research. |
+| fastedge | mysql | list | research | This edge is research. |
+| fastedge | mysql | status | no | This edge does not support site status. |
+| fastedge | mysql | check | research | This edge is research. |
+| fastedge | mysql | update | research | This edge is research. |
+| fastedge | mysql | rollback | research | This edge is research. |
+| fastedge | mysql | backup | no | This edge does not support site backup. |
+| fastedge | mysql | restore | no | This edge does not support site restore. |
+| fastedge | mysql | remove | research | This edge is research. |
+| fastedge | mysql | jobs | no | This edge does not support site jobs. |
+| fastedge | mysql | hostname | no | This edge does not support site hostname. |
+| wasmer | sqlite | add | no | This edge requires MySQL. |
+| wasmer | sqlite | list | research | This edge is research. |
+| wasmer | sqlite | status | no | This edge requires MySQL. |
+| wasmer | sqlite | check | no | This edge requires MySQL. |
+| wasmer | sqlite | update | no | This edge requires MySQL. |
+| wasmer | sqlite | rollback | no | This edge requires MySQL. |
+| wasmer | sqlite | backup | no | This edge requires MySQL. |
+| wasmer | sqlite | restore | no | This edge requires MySQL. |
+| wasmer | sqlite | remove | no | This edge requires MySQL. |
+| wasmer | sqlite | jobs | no | This edge requires MySQL. |
+| wasmer | sqlite | hostname | no | This edge requires MySQL. |
+| wasmer | mysql | add | research | This edge is research. |
+| wasmer | mysql | list | research | This edge is research. |
+| wasmer | mysql | status | no | This edge does not support site status. |
+| wasmer | mysql | check | research | This edge is research. |
+| wasmer | mysql | update | research | This edge is research. |
+| wasmer | mysql | rollback | research | This edge is research. |
+| wasmer | mysql | backup | research | This edge is research. |
+| wasmer | mysql | restore | research | This edge is research. |
+| wasmer | mysql | remove | research | This edge is research. |
+| wasmer | mysql | jobs | no | This edge does not support site jobs. |
+| wasmer | mysql | hostname | no | This edge does not support site hostname. |
+<!-- cli-capabilities:end -->
+
 This page says what works on each tier and each deploy path, what is limited, and why. See #759 for the scope.
 
 The November 20 and 21 sb1120 runs (#759) form the baseline. Later measurements are dated in the summaries below. See [results.md](../results.md) for the builds and run conditions. A cell that still says "not measured" has no row for that feature.

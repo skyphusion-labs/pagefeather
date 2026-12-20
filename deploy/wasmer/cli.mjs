@@ -127,6 +127,8 @@ const verb = (command, options, { positionals = 1, check = () => {}, ...extra } 
 const edge = defineEdge({
   edge: 'wasmer',
   tier: 'research',
+  siteCreate: ['wasmer'],
+  siteVerbs: { add: 'add', update: 'update', check: 'check', rollback: 'rollback', backup: 'backup', restore: 'restore', remove: 'remove' },
   needsCheckout: false, // it fetches a pinned release asset instead of reading a checkout
   credentials: ['wasmer'],
   db: { sqlite: { create: false }, mysql: { attach: ['config'], create: ['managed'] } },
