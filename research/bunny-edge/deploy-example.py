@@ -138,7 +138,12 @@ def lock_run(path):
 def command(args, label, *, env=None, timeout=300, quiet=True):
     result = subprocess.run(args, env=env, capture_output=quiet, text=True, timeout=timeout, check=False)
     if result.returncode:
-        raise RuntimeError(f'{label} exited {result.returncode}')
+        message = f'{label} exited {result.returncode}'
+        # CLI diagnostics may contain credentials. Only repeat a known static cause.
+        held = 'The storage zone is currently being deleted.'
+        if label == 'Bunny storage zones' and any(held in (text or '') for text in (result.stderr, result.stdout)):
+            message += f'. {held} Wait for deletion to finish, then retry with --resume.'
+        raise RuntimeError(message)
     return result.stdout.strip() if quiet else ''
 
 
@@ -1026,7 +1031,7 @@ class Deployment:
         if self.database_owner == 'external':
             print('Operator-owned MySQL database and user retained', flush=True)
 
-    def restart_preparation(self):
+    def restart_preparation(self, *, fixed_name):
         if self.state.get('install_database_started') or self.state.get('published'):
             raise RuntimeError('Refusing to restart resource preparation after WordPress database writes')
         self.down_bunny()
@@ -1040,7 +1045,7 @@ class Deployment:
             fields.extend(['asset_id', 'asset_zone_id', 'media_id'])
         for field in fields:
             self.state.pop(field, None)
-        if self.storage_owner == 'fixture':
+        if self.storage_owner == 'fixture' and not fixed_name:
             # Bunny can reserve the old Storage name after confirming deletion.
             self.name = 'pf-edge-' + secrets.token_hex(8)
             self.group = self.name + '-rg'
@@ -1180,7 +1185,8 @@ class Deployment:
     def up(self, args, ranges):
         if not self.state.get('install_prepared'):
             if getattr(args, 'resume', False):
-                self.restart_preparation()
+                fixed_name = bool(args.terraform_storage or args.terraform_upstash)
+                self.restart_preparation(fixed_name=fixed_name)
             self.prepare_site(args, ranges)
         if getattr(args, 'prepare_only', False):
             hostname = self.state.get('hostname')
@@ -1406,6 +1412,8 @@ def main():
                     state = private_json(path / 'run.json', 'Bunny ledger')
                     if state.get('install_intent') != intent or state.get('removed'):
                         raise Refused('Resume requires the original install inputs and an active ledger')
+                    if (args.terraform_storage or args.terraform_upstash) and state.get('name') != name:
+                        raise Refused('The Terraform site name differs from the Bunny ledger. Check the original root before resuming.')
                     if state.get('install_complete'):
                         print(f"WordPress is already installed at {state['origin']}", flush=True)
                         return 0
