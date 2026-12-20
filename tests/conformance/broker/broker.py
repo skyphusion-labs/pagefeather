@@ -687,7 +687,56 @@ def r2_floor(b, cnt, got):
     return None, None
 
 
-def compare(inv, lb, results_bucket=None, now=None, scope=None):
+# pagefeather#3604: the resident conformance tokens a lead-signed rotation may name as the NEW token. The list is repo code (hashed into the preflight receipt with this file),
+# never an input. A name is accepted when it is one of these or one of these with a `-v<N>` suffix (the rotation of #3562, #3563 and #3583 made `conformance-boxlog-deploy-v4`).
+RESIDENT_TOKEN_NAMES = ("conformance-boxlog-deploy", "conformance-boxlog-kv", "conformance-boxlog-read", "lead-boxlog-read")
+_RESIDENT_TOKEN_RE = re.compile(r"(?:%s)(?:-v[0-9]{1,3})?" % "|".join(re.escape(n) for n in RESIDENT_TOKEN_NAMES))
+ROTATION_KEYS = frozenset(("v", "run_id", "kind", "old_id", "new_id"))
+
+
+def load_rotation():
+    """The rotation input, or None. COLLECT writes `rotation.json` into the plan inputs ONLY after round/rotation.py verified the lead's signature over it; START and the preflight never
+    pass one. The shape is checked again here (a malformed file is the same as no file: the round holds, as it did before the input existed)."""
+    r = inp_json("rotation.json", None)
+    if not isinstance(r, dict) or set(r) != ROTATION_KEYS or r.get("v") != 1 or not isinstance(r.get("run_id"), str):
+        return None
+    if r.get("kind") != "tokens" or any(not isinstance(r.get(k), str) or not re.fullmatch(r"[0-9a-f]{32}", r[k]) for k in ("old_id", "new_id")) or r["old_id"] == r["new_id"]:
+        return None
+    return r
+
+
+def apply_token_rotation(rep, v, lb, rot):
+    """pagefeather#3604, the release path of a round whose baseline went stale when a resident token was rotated. Pure; changes `rep` only when EVERY rule holds, else returns False and
+    changes nothing (the round holds exactly as before). The rules: the kind is `tokens`; `old_id` is in the round baseline and is NOT in the live list (a deleted token is absent from a
+    whole, readable list); `new_id` is in the live list, is not in the baseline, and its name is a resident conformance token name (RESIDENT_TOKEN_NAMES, one live object of that name,
+    its policies readable). The one pair clears exactly one `missing` id and one `left` name; every other difference still holds. The policies of the new token are NOT compared with the
+    old one: #3562 changed them on purpose, and the lead signature over the pair is what vouches for that."""
+    if not isinstance(rot, dict) or set(rot) != ROTATION_KEYS or rot.get("kind") != "tokens":
+        return False
+    old, new = rot.get("old_id"), rot.get("new_id")
+    if not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{32}", x) for x in (old, new)) or old == new:
+        return False
+    byid = {i_: k_ for k_, i_ in v["items"].items()}
+    base = set(lb["tokens"]["ids"])
+    if old not in base or old in byid or new in base or new not in byid:
+        return False
+    name = byid[new]
+    if "#dup" in name or _RESIDENT_TOKEN_RE.fullmatch(name) is None or v["pol"].get(name) is None:
+        return False
+    left = rep["left"].get("tokens", [])
+    if name not in left or old[:8] not in rep["missing"].get("tokens", []):
+        return False
+    left.remove(name)
+    if not left:
+        del rep["left"]["tokens"]
+    rep["missing"]["tokens"].remove(old[:8])
+    if not rep["missing"]["tokens"]:
+        del rep["missing"]["tokens"]
+    rep["accepted"].append("token-rotation %s %s" % (old[:8], new[:8]))
+    return True
+
+
+def compare(inv, lb, results_bucket=None, now=None, scope=None, rotation=None):
     """Pure. Against the lead's baselines of the job account, BY ID where the API gives one (tokens, KV, Hyperdrive, CA certificates, D1, zones) and by name for the rest
     (scripts, R2, Vectorize, queues, dispatch namespaces, the workers.dev subdomain). A new rc1212* item of a SWEEPABLE kind -> to_delete; any other new item -> left;
     a baseline item gone -> missing; a resident script whose modified_on or etag changed, a bucket whose object count fell (a rise is accepted, r2_floor), the D1 tables changed, a baseline token whose
@@ -772,6 +821,8 @@ def compare(inv, lb, results_bucket=None, now=None, scope=None):
         for i_, h in sorted(lb["tokens"]["pol"].items()):
             if i_ in byid and v["pol"].get(byid[i_]) != h:
                 rep["modified"].append("token %s policies" % i_[:8])
+        if rotation is not None:
+            apply_token_rotation(rep, v, lb, rotation)
 
     sc = _readable(inv, "scripts")
     if sc:
@@ -1136,8 +1187,9 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
         raise Refused("a lane-wide sweep runs only when no box of the lane is live (live: %s)" % ", ".join(LIVE.stems_live()))
     scope = scope_for(stem)
     tok, mint, lb = readtok("sweep.tok"), readtok("mint.tok"), load_lead_baselines()
+    rot = load_rotation()
     inv = inventory(tok, mint, lb)
-    rep = compare(inv, lb, scope=scope)
+    rep = compare(inv, lb, scope=scope, rotation=rot)
     g0 = hyperdrive_guard(inv)
     rep["deleted"] = {}
     rep["r2_not_empty"], rep["r2_list_refused"] = [], []
@@ -1152,7 +1204,7 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
                 if w:
                     rep["r2_not_empty" if w == "r2-not-empty" else "r2_list_refused"].append(n)
         inv2 = inventory(tok, mint, lb)
-        after = compare(inv2, lb, scope=scope)
+        after = compare(inv2, lb, scope=scope, rotation=rot)
         g1 = hyperdrive_guard(inv2)
     else:
         after, g1 = {k: rep[k] for k in keys}, g0

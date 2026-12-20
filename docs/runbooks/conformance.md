@@ -96,6 +96,28 @@ Put the lead reader token `lead-boxlog-read` in `CF_OBS_READ_TOKEN_LEAD` in the 
 - **Limits:** a hard kill can lose up to 5 s of lines (`FLUSH_SECONDS`). A revoked KV bearer can still post for up to 60 s (KV cache). The field names of the query answer are proven by live reads on `cqm5vm`.
 - **Deploy token (pf#3562):** the job deploys with `versions upload` then `versions deploy <id>@100%`, not `wrangler deploy`, and first sets the Worker's own workers.dev state to on with no version previews (`preview_urls = false`). This lets the token be `conformance-boxlog-deploy-v4`: `Individual Workers Editor` on `pf-box-log` only, plus a `deny` of `Workers Observability Read` on the account. It ends 2027-01-18 (TM-CA1216 MUST 8). Measured with v4 itself on 2026-12-20: 200 on the settings, content, deployments and subdomain of `pf-box-log`; its script list shows `pf-box-log` only; 403 on the telemetry query (the deny: Editor alone reads the Worker's own logs, which are the box lines), on the account subdomain, on another Worker's settings and secrets, on creating a Worker and on another Worker's subdomain; 401 on KV. Limits: Editor can still open a live tail of `pf-box-log` (a deny of `Workers Tail Read` does not stop it, measured on a throwaway copy), so a holder of this token can watch box lines while a tail is open. Editor cannot create a Worker: the resource is the Worker's tag, so if `pf-box-log` is ever deleted and made again, every deploy reads `failed` (`BOXLOG_DEPLOY_FAILED:subdomain`, the same code as an expired token) until the lead mints a token for the new tag. START then prints `BOXLOG_DEPLOY_FAILED: no box gets a log stream this round` and boxes stream nothing; the round itself is not changed (N4).
 
+### Rotating a resident conformance token (pf#3604)
+
+A round pins the id of every token of the job account in its baseline. Rotating a resident conformance token (`conformance-boxlog-deploy`, `-kv`, `-read`, `lead-boxlog-read`, with or without a `-vN` suffix) while a round is open leaves that baseline stale: the old id is missing, the new one is `left`, and COLLECT holds the round at `CF_NOT_CLEAN` until `KEPT_PAST_LIMIT`. Round cq0c5b was held that way.
+
+**The guard.** Before ANY mint or delete of a resident token, run, joined with `&&` to the step it guards:
+
+```
+ROUND_READ_TOKEN=<a token with Workers R2 Storage Read on the results account> python3 -I tests/conformance/round/rotation_guard.py && <the mint or delete>
+```
+
+Exit 0 means the results bucket was read whole and holds no `run/LOCK`: rotate. Exit 3 prints `ROTATION_REFUSED_LOCK_HELD`: a round is open, do not rotate; wait for it to close. Exit 4 prints `ROTATION_REFUSED_UNREADABLE`: the lock could not be read (no token, a bad answer, a partial page), which is never treated as free. The guard lives here, in this runbook step, and in `tests/conformance/round/rotation_guard.py` (tested by `rotation_test.py`, which also fails if this section stops naming it).
+
+**If a round is already held by a rotation.** The lead makes a signed input for that run:
+
+1. Write `tests/conformance/round/rotations/<run_id>.json` with exactly `{"kind":"tokens","new_id":"<32 hex>","old_id":"<32 hex>","run_id":"<run_id>","v":1}`.
+2. Sign the exact bytes: `ssh-keygen -Y sign -f /Users/conrad/.ssh/id_ed25519.mackaye -n pf-conformance-rotation tests/conformance/round/rotations/<run_id>.json`. This writes `<run_id>.json.sig` beside it. The key is the lead commit signing key; its public half is pinned in `tests/conformance/round/rotation_signers`.
+3. Merge both files to main through a PR. The next COLLECT pass reads them.
+
+COLLECT accepts the pair only when ALL hold, each pass, against the live account: the file is signed by a key in `rotation_signers`; it is for this run; the kind is `tokens`; the old id is in the round baseline and absent from the live token list (the method: the whole readable list has no such id); the new id is live, is not in the baseline, and carries a name in the pinned list in `broker.RESIDENT_TOKEN_NAMES` (read from repo code, never from the input). Any other difference still holds the round. A refused input is ignored with one fixed line (`ROTATION_UNSIGNED`, `ROTATION_BAD` or `ROTATION_RUN`) and the round holds as before. The accepted pair is logged as `token-rotation <old id8> <new id8>`.
+
+Limits. The signed input does not compare the new token's policies with the old one's: a rotation can change permissions on purpose (pf#3562), and the lead's signature vouches for the pair. The guard is a command and an order, not an enforcement: a hand `curl` delete of a token is not bound by this repository, so the runbook order is the control. The guard reads the lock once; a round that starts a moment later is not seen.
+
 ### Limits of the round
 
 - The fakes prove the decision path, not the shipped artifact. They cannot show the R2 conditional PUT answer, the Azure firewall calls, the GitHub OIDC exchange or the Vultr API shapes. The first canary round is the real check of every item.
