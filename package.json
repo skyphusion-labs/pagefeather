@@ -35,6 +35,7 @@
     "deploy/onboard/ps-ca.mjs",
     "deploy/onboard/site-connections.mjs",
     "deploy/onboard/tools.json",
+    "deploy/provision/adapter-input-metadata.mjs",
     "deploy/provision/bundle-fetch.mjs",
     "deploy/provision/bundle-pin.json",
     "deploy/provision/bunny-jobs.mjs",
@@ -76,7 +77,6 @@
     "deploy/wfp/dispatcher/worker.js",
     "deploy/wfp/outbound/worker.js",
     "bin/command-metadata.mjs",
-    "deploy/provision/adapter-input-metadata.mjs",
     "deploy/provision/command-metadata.mjs",
     "deploy/provision/command-metadata.schema.json",
     "deploy/provision/discovery.mjs"
