@@ -16,7 +16,7 @@ Environment: B (the site origin; https, or http for a loopback host only), ADMIN
 Usage: python3 -I serial-flow.py --out FILE [--rounds N] [--sleep-ms MS]     (N 1..50, default 10; MS 0..5000, default 300)
 Output FILE: CSV, one line per request: round,step,method,path,status,wall_ms. The path has no query and numeric ids are
 {id}. Nothing else is written there, and no nonce, cookie, body, password or query goes to the file, stdout or stderr.
-Exit: 0 all steps as expected; 1 a step failed (stderr names the step and the status, never a value); 2 bad usage.
+Exit: 0 all steps as expected; 1 a step failed (stderr names the step and the status, and for a 3xx the Location path and the NAMES of its query keys, never a value); 2 bad usage.
 """
 import argparse
 import csv
@@ -121,6 +121,34 @@ def scrub_path(target):
     return p if re.fullmatch(r"/[A-Za-z0-9._/{}-]*", p) else "/?"
 
 
+def _tokenish(word):
+    """A word that may be a value: over 24 characters, or 12 or more with both a letter and a digit (a reset key, a nonce, a token)."""
+    return len(word) > 24 or (len(word) >= 12 and re.search(r"[A-Za-z]", word) is not None and re.search(r"[0-9]", word) is not None)
+
+
+def redirect_where(location, own_host):
+    """Where a 3xx goes, for the failure line: the path, then the NAMES of the query keys (never a value, #2116/#2382). A Location is chosen by the
+    site, so nothing of it is trusted: a path segment that may be a value becomes {x}, the path is cut at 80 characters, a query part without a raw
+    '=' is skipped, a key with any character outside A-Za-z0-9_.- after decoding is skipped (not stripped), and a key that may be a value is skipped.
+    At most 6 keys. A Location on another host is named 'other host' and nothing else of it."""
+    try:
+        u = urllib.parse.urlsplit(location or "")
+    except ValueError:
+        return "an unreadable Location"
+    if u.hostname and u.hostname.lower() != (own_host or "").lower():
+        return "other host"
+    out = "/".join("{x}" if _tokenish(seg) else seg for seg in scrub_path(u.path or "/").split("/"))[:80]
+    keys = []
+    for part in u.query.split("&"):
+        if "=" not in part:
+            continue
+        k = urllib.parse.unquote_plus(part.split("=", 1)[0])
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", k) or _tokenish(k) or k in keys:
+            continue
+        keys.append(k)
+    return out + (" keys=" + ",".join(keys[:6]) if keys else "")
+
+
 class Session:
     def __init__(self, base, sleep_ms, writer, flush):
         u = urllib.parse.urlsplit(base)
@@ -155,7 +183,7 @@ class Session:
             h["Cookie"] = "; ".join("%s=%s" % (k, v) for k, v in self.jar.items())
         h.update(headers or {})
         conn = self.conn_cls(self.host, self.port, timeout=120)
-        status, data, cookies = 0, b"", []
+        status, data, cookies, loc = 0, b"", [], ""
         t0 = time.perf_counter()
         err = None
         try:
@@ -163,6 +191,7 @@ class Session:
             r = conn.getresponse()
             data, status = r.read(), r.status
             cookies = [v for k, v in r.getheaders() if k.lower() == "set-cookie"]
+            loc = r.getheader("Location") or ""
         except (OSError, http.client.HTTPException) as e:
             err = type(e).__name__   # the class only: a message can carry the target
         finally:
@@ -174,7 +203,8 @@ class Session:
         if err:
             raise Fail("round %d step %s: no answer (%s)" % (rnd, step, err))
         if status not in expect:
-            raise Fail("round %d step %s: HTTP %d, expected %s" % (rnd, step, status, "/".join(str(x) for x in expect)))
+            go = (", redirect to " + redirect_where(loc, self.host)) if 300 <= status < 400 else ""
+            raise Fail("round %d step %s: HTTP %d, expected %s%s" % (rnd, step, status, "/".join(str(x) for x in expect), go))
         return status, data
 
 
