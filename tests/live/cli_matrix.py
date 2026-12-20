@@ -638,6 +638,14 @@ def env_carriers(case, name):
 def azion_problem(case, p, header):
     """#3523, #3526: the Azion cell rules. Each token flag is bound to its own named env_files entry, secret files live
     under <scratch_root>/creds, the run is SQLite only, and the WooCommerce URL is a gateway host over https."""
+    entries = [x for x in (case.get("env_files") or []) if isinstance(x, (str, dict))]
+    az_real = {_real(x["path"]) for x in entries if isinstance(x, dict) and x.get("label") == "azion"
+               and isinstance(x.get("path"), str)}
+    other_real = {_real(x if isinstance(x, str) else x.get("path")) for x in entries
+                  if (x if isinstance(x, str) else x.get("label")) != "azion"
+                  and isinstance(x if isinstance(x, str) else x.get("path"), str)}
+    if az_real & other_real:
+        return "one file is listed as the azion entry and as another env_files entry (#3536)"
     for f in ("--db", "--attach", "--hyperdrive", "--create"):
         if p.first(f) is not None and not (f == "--db" and p.first(f) == "sqlite"):
             return "an Azion run is SQLite only; %s is refused (N5)" % f
