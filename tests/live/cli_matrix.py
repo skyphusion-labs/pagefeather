@@ -121,6 +121,9 @@ BUNNY_NAME_RE = re.compile(r"pf-edge-[a-f0-9]{16}")
 HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 RELAY_RE = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
 MAIL_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
+# Words that only a Cloudflare edge has (0.7.1 grammar.mjs): refused on an account-free edge (#3599).
+CF_ONLY_FLAGS = ("--hyperdrive", "--cust-zone", "--placement", "--dcv-delegation", "--domain", "--mode", "--zone-name")
+CF_NAME_RE = re.compile(r"(?i)(cloudflare|cf_)")
 # An edge that takes no Cloudflare credential, and the commands that reach it.
 NOCF_EDGES = ("bunny", "wasmer", "fastedge")
 NOCF_CMDS = ("site", "bunny", "bunny-jobs", "wasmer", "fastedge", "edge")
@@ -649,6 +652,46 @@ def is_prod(accounts, label):
     return isinstance(aid, str) and "prod" in ALLOWED_HASHES and sha(aid) == ALLOWED_HASHES["prod"]
 
 
+def is_cf_name(k):
+    """#3599: an environment name that may carry a Cloudflare credential: CLOUDFLARE* or CF_*, in any case."""
+    return isinstance(k, str) and CF_NAME_RE.match(k) is not None
+
+
+def zone_name_cmd(p):
+    """#3587: the commands whose 0.7.1 grammar takes --zone-name: preflight wfp setup|teardown and edge (or wfp) setup|teardown
+    on cloudflare-wfp. A site verb takes its zone from WFP_SAAS_ZONE_ID."""
+    if p.cmd == "preflight":
+        return len(p.pos) == 3 and p.pos[1] == "wfp" and p.pos[2] in ("setup", "teardown")
+    if p.cmd in ("edge", "wfp"):
+        return p.edge == "cloudflare-wfp" and p.tag in ("setup", "teardown")
+    return False
+
+
+def zone_problem(p, header, prod):
+    zn = p.first("--zone-name")
+    if zn is None:
+        return None
+    if not zone_name_cmd(p):
+        return "--zone-name is accepted only by preflight wfp setup|teardown and edge setup|teardown --edge cloudflare-wfp; a site verb takes its zone from WFP_SAAS_ZONE_ID (#3587, N4)"
+    if prod:
+        cz = header.get("cr_zone")
+        if not cz or zn != cz["zone"]:
+            return "--zone-name on prod must equal cr_zone.zone (#3587, N4)"
+    return None
+
+
+def account_free_problem(p):
+    """#3599: an account-free edge has no hostname verb and none of the Cloudflare-only flags."""
+    if not account_free(p):
+        return None
+    if p.cmd == "site" and len(p.pos) > 1 and p.pos[1] == "hostname":
+        return "site hostname is a Cloudflare WfP verb; an account-free edge has none (#3599)"
+    for f in CF_ONLY_FLAGS:
+        if f in p.flags:
+            return "%s is a Cloudflare-only flag; an account-free edge refuses it (#3599)" % f
+    return None
+
+
 def account_free(p):
     """#3584: a command that reaches an edge with no Cloudflare credential (bunny, wasmer, fastedge), by the parsed argv and
     never by a claim in the case, and that takes no Cloudflare token flag, needs no Cloudflare account and no N1 check."""
@@ -967,8 +1010,9 @@ def cell_problem(case, p, accounts, header):
     bad = edge_problem(p, prod) or cust_problem(p, header, prod) or domain_problem(p, header, prod)
     if bad:
         return bad
-    if p.tag is None and p.first("--zone-name") is not None:
-        return "a site verb takes its zone from WFP_SAAS_ZONE_ID, not --zone-name (N4)"
+    bad = zone_problem(p, header, prod) or account_free_problem(p)
+    if bad:
+        return bad
     if p.edge == "wasmer" and p.kind == ADD and p.first("--managed-mysql") is None:
         cfg = p.first("--mysql-config")
         if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
@@ -1159,7 +1203,7 @@ def validate_cases(accounts, cases, header):
         for n in c.get("env_pass", []) or []:
             if not isinstance(n, str) or not NAME_RE.fullmatch(n):
                 raise FileRefused("case %s env_pass has a bad name" % cid)
-            if n.startswith("CLOUDFLARE_") and acct is None:
+            if is_cf_name(n) and acct is None:
                 raise FileRefused("case %s passes a Cloudflare variable and has no account" % cid)
         if not isinstance(c.get("argv"), list) or not c["argv"] or c["argv"][0] != "pagefeather":
             raise FileRefused("case %s argv must be a list that starts with the word pagefeather" % cid)
@@ -1221,7 +1265,8 @@ class Run:
         if bad is None and p.first("--source") is not None:
             bad = source_problem(p.first("--source"), self.header.get("source_sha"))
         if bad is None:
-            bad = edge_problem(p, prod) or cust_problem(p, self.header, prod) or domain_problem(p, self.header, prod)
+            bad = edge_problem(p, prod) or cust_problem(p, self.header, prod) or domain_problem(p, self.header, prod) \
+                or zone_problem(p, self.header, prod) or account_free_problem(p)
         if bad is None and env is not None:
             bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases)
         if bad is None and is_upstash_delete(case, p, env):
@@ -1241,7 +1286,7 @@ class Run:
         if p.edge == "azion":
             return {k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}
         if account_free(p):  # #3584: an edge with no Cloudflare credential never sees a Cloudflare variable
-            return {k: v for k, v in env.items() if not k.startswith("CLOUDFLARE_")}
+            return {k: v for k, v in env.items() if not is_cf_name(k)}
         return env
 
     def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
@@ -1261,7 +1306,7 @@ class Run:
         self.guard(case, p, env)
         acct = case.get("account")
         if account_free(p) and acct is None:
-            if any(k.startswith("CLOUDFLARE_") for k in env):
+            if any(is_cf_name(k) for k in env):
                 raise CaseRefused("refused: an account-free delete has a Cloudflare variable in its environment")
         else:
             if acct not in self.accounts or env.get("CLOUDFLARE_ACCOUNT_ID") != self.accounts[acct]:
@@ -1390,7 +1435,7 @@ def child_env(case, accounts, scrub):
     acct = case.get("account")
     if acct is not None:
         env["CLOUDFLARE_ACCOUNT_ID"] = accounts[acct]
-    elif any(k.startswith("CLOUDFLARE_") for k in env):
+    elif any(is_cf_name(k) for k in env):
         raise CaseRefused("refused: the case has no account and a Cloudflare variable in its environment")
     return env
 
