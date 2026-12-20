@@ -127,51 +127,50 @@ ok('the verb run code is the result', code === 5);
   ok('an unknown verb also goes to parseFailure', failures.includes('nope'), failures.join('|'));
 }
 
-// Golden first lines from the four adapters. Keep the run directory syntax
-// of their CLI. The site envelope must also name the requested verb.
-const golden = {
-  bunny: {
-    check: '<run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]',
-    update: '<run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]',
-    rollback: '<run-dir> --bunny-key-file <file>',
-    backup: '<run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]',
-    remove: '<run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]',
-  },
-  fastedge: {
-    check: '<run-dir> --gcore-token-file <file> [--source <checkout>]',
-    update: '<run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]',
-    rollback: '<run-dir> --gcore-token-file <file> [--source <checkout>]',
-    remove: '<run-dir> --gcore-token-file <file> [--source <checkout>]',
-  },
-  azion: {
-    add: '<run-dir> --source <checkout>',
-    update: '<run-dir> --source <checkout>',
-    rollback: '<run-dir> --source <checkout> --azion-token-file <file>',
-    backup: '<run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)',
-    restore: '<new-run-dir> --source <checkout> --wordpress-archive <file>',
-  },
-  wasmer: { update: '<run-dir> <candidate-dir>' },
+// The CLI golden records the exact synopses. Exercise the original
+// no-credential calls too, including specific Azion missing-option errors.
+const requested = {
+  bunny: ['check', 'update', 'rollback', 'backup', 'remove'],
+  fastedge: ['check', 'update', 'rollback', 'remove'],
+  azion: ['add', 'update', 'rollback', 'backup', 'restore'],
+  wasmer: ['update'],
 };
 const { siteMain } = await imp('deploy/provision/site-command.mjs');
 const state = mkdtempSync(join(tmpdir(), 'pf-usage-'));
 try {
-  for (const [name, verbs] of Object.entries(golden)) {
-    const adapter = (await imp(`deploy/${name}/cli.mjs`)).default;
-    for (const [verb, args] of Object.entries(verbs)) {
-      const expected = `usage: pagefeather ${name} ${verb} ${args}`;
+  for (const [name, verbs] of Object.entries(requested)) {
+    const adapter = edges.find(e => e.edge === name);
+    for (const verb of verbs) {
+      const expected = `usage: pagefeather ${name} ${verb} `;
       const usage = await A.usageOf(adapter, verb);
       const io = sink();
       const code = await siteMain([verb, 'demo', '--edge', name, '--state', state,
         ...(verb === 'remove' ? ['--keep-data'] : []), '--json'], {}, io);
       const body = JSON.parse(io.outL.join('\n'));
       const message = body.error?.message ?? '';
-      ok(`${name} ${verb} refusal matches the verb golden`, usage.split('\n')[0] === expected
+      // A missing-option diagnostic can supersede the generic synopsis.
+      const specific = name === 'azion' && {
+        update: '--azion-token-file and --cloudflare-token-file',
+        rollback: '--azion-token-file',
+        backup: 'exactly one of --out or --archive-dir',
+      }[verb];
+      const named = specific && message === `site ${verb} --edge azion needs ${specific}. Nothing was run.`;
+      ok(`${name} ${verb} refusal matches the verb golden`, usage.startsWith(expected)
         && !usage.includes('\n       pagefeather ') && code === 2 && body.code === 2 && body.command === 'site ' + verb
-        && body.error?.kind === 'refused' && message === usage,
+        && body.error?.kind === 'refused' && (message === usage || named),
         message.split('\n')[0]);
     }
   }
 } finally { rmSync(state, { recursive: true, force: true }); }
+
+// Even identical text on a provider error must keep its original code and cause.
+for (const code of [1, 2, 3]) {
+  const usage = 'usage: pagefeather demo add <dir>\n       pagefeather demo check <dir>';
+  const error = Object.assign(new Error(code === 2 ? 'specific refusal' : usage), { exitCode: code });
+  const adapter = A.defineEdge({ ...good(), usage, verbs: { check: { options: {}, run: () => { throw error; } } } });
+  const caught = await A.runEdge(adapter, ['check', 'dir'], {}, sink(), { siteCommand: true }).catch(e => e);
+  ok('site keeps a specific error with exit ' + code, caught === error);
+}
 
 // ---------- the checkout, once, for every edge
 const base = mkdtempSync(join(tmpdir(), 'pf-edge-adapter-'));

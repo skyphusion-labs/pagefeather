@@ -66,6 +66,16 @@ export const CORPUS = [
   ['onboard'], ['onboard', '--help'], ['onboard', 'bogus'], ['onboard', 'vultr'], ['onboard', 'aws'], ['onboard', 'gcp'],
   ['onboard', 'azure'], ['onboard', 'external'], ['onboard', 'planetscale'], ['onboard', 'azure', '--help'],
   ['onboard', 'azure', '--name'], ['onboard', 'external', '--name', 'bad name'],
+  // Site refusals by edge. For Azion verbs with a more specific missing-flag
+  // diagnostic, force a positional refusal to pin the generic synopsis too.
+  ...Object.entries({
+    bunny: ['check', 'update', 'rollback', 'backup', 'remove'],
+    fastedge: ['check', 'update', 'rollback', 'remove'],
+    azion: ['add', 'update', 'rollback', 'backup', 'restore'],
+    wasmer: ['update'],
+  }).flatMap(([edge, verbs]) => verbs.map(verb => ['site', verb, 'demo', '--edge', edge,
+    ...(verb === 'remove' ? ['--keep-data'] : []),
+    ...(edge === 'azion' && ['update', 'rollback', 'backup'].includes(verb) ? ['extra'] : []), '--json'])),
   // bunny and bunny-jobs
   ['bunny'], ['bunny', '--help'], ['bunny', 'bogus'], ['bunny', 'add'], ['bunny', 'add', 'run-dir'], ['bunny', 'add', '--kind', 'sqlite', 'run-dir'],
   ['bunny', 'add', '--kind=sqlite', 'run-dir'], ['bunny', 'add', '--unknown-flag', 'run-dir'], ['bunny', 'remove'], ['bunny', 'remove', 'run-dir'],

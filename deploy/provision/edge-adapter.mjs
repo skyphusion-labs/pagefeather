@@ -132,8 +132,23 @@ export function spawnChild(command, args, { cwd, env, io, notFound, buffered = f
 
 // The one parser. Every refusal here happens before the verb's run, so before any request or spawn.
 export async function runEdge(edge, argv, env, io, { siteCommand = false } = {}) {
+  if (!siteCommand) return dispatch(edge, argv, env, io);
+  const [verb] = argv;
+  try {
+    return await dispatch(edge, argv, env, io);
+  } catch (error) {
+    // Older adapters refuse with the literal edge help. Only redirect that
+    // exact refusal when it leads with a different command. Keep specific
+    // diagnostics, provider failures and the original command help intact.
+    if (error?.exitCode !== EXIT.REFUSED || error.message !== edge.usage ||
+        error.message.startsWith(`usage: pagefeather ${edge.edge} ${verb} `)) throw error;
+    refuse(await usageOf(edge, verb));
+  }
+}
+
+async function dispatch(edge, argv, env, io) {
   const [verb, ...args] = argv;
-  const usage = await (siteCommand ? usageOf : commandUsage)(edge, verb);
+  const usage = await commandUsage(edge, verb);
   // A bad argv ends here. The edge's own older text (refusalOf) wins; it may throw its own error.
   const fail = async (text) => {
     const r = await edge.parseFailure?.(verb, args, io, env);

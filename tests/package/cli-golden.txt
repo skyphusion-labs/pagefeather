@@ -1062,6 +1062,118 @@ code: 2
 note: "pagefeather onboard external --name bad name" is now "pagefeather db attach external --name bad name"; the old spelling is removed in 0.8.0
 error: config name "bad name": lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen
 
+=== ["site","check","demo","--edge","bunny","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site check","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]\n         [--admin-user <name> --admin-app-password-file <file>]\n         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]"}}
+--- err
+error: usage: pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+
+=== ["site","update","demo","--edge","bunny","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site update","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]"}}
+--- err
+error: usage: pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+
+=== ["site","rollback","demo","--edge","bunny","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site rollback","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather bunny rollback <run-dir> --bunny-key-file <file>"}}
+--- err
+error: usage: pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+
+=== ["site","backup","demo","--edge","bunny","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site backup","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]"}}
+--- err
+error: usage: pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+
+=== ["site","remove","demo","--edge","bunny","--keep-data","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site remove","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]"}}
+--- err
+error: usage: pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
+
+=== ["site","check","demo","--edge","fastedge","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site check","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather fastedge check <run-dir> --gcore-token-file <file> [--source <checkout>]"}}
+--- err
+error: usage: pagefeather fastedge check <run-dir> --gcore-token-file <file> [--source <checkout>]
+
+=== ["site","update","demo","--edge","fastedge","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site update","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]"}}
+--- err
+error: usage: pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+=== ["site","rollback","demo","--edge","fastedge","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site rollback","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather fastedge rollback <run-dir> --gcore-token-file <file> [--source <checkout>]"}}
+--- err
+error: usage: pagefeather fastedge rollback <run-dir> --gcore-token-file <file> [--source <checkout>]
+
+=== ["site","remove","demo","--edge","fastedge","--keep-data","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site remove","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather fastedge remove <run-dir> --gcore-token-file <file> [--source <checkout>]\n         remove also takes --keep-data (the default; FastEdge cannot delete data)"}}
+--- err
+error: usage: pagefeather fastedge remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
+
+=== ["site","add","demo","--edge","azion","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site add","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather azion add <run-dir> --source <checkout>\n         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]"}}
+--- err
+error: usage: pagefeather azion add <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+
+=== ["site","update","demo","--edge","azion","extra","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site update","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather azion update <run-dir> --source <checkout>\n         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]"}}
+--- err
+error: usage: pagefeather azion update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+
+=== ["site","rollback","demo","--edge","azion","extra","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site rollback","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>"}}
+--- err
+error: usage: pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+
+=== ["site","backup","demo","--edge","azion","extra","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site backup","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)"}}
+--- err
+error: usage: pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+
+=== ["site","restore","demo","--edge","azion","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site restore","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>\n         --snapshot <file> --login-file <file> [--site-url <url>]\n         [--woocommerce-archive <file> --woocommerce-url <url>]"}}
+--- err
+error: usage: pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+
+=== ["site","update","demo","--edge","wasmer","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site update","site":"demo","result":{"output":[]},"error":{"kind":"refused","message":"usage: pagefeather wasmer update <run-dir> <candidate-dir>"}}
+--- err
+error: usage: pagefeather wasmer update <run-dir> <candidate-dir>
+
 === ["bunny"]
 code: 2
 --- out
@@ -1189,6 +1301,17 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
          [--qstash-external-schedules] [--snapshot]
          [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
          MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add","--kind=sqlite","run-dir"]
 code: 2
@@ -2850,6 +2973,17 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
          [--qstash-external-schedules] [--snapshot]
          [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
          MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny-jobs","start","--ledger","my-blog/run.json"]
 code: 2
