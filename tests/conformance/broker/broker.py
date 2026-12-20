@@ -691,14 +691,16 @@ def r2_floor(b, cnt, got):
 # never an input. A name is accepted when it is one of these or one of these with a `-v<N>` suffix (the rotation of #3562, #3563 and #3583 made `conformance-boxlog-deploy-v4`).
 RESIDENT_TOKEN_NAMES = ("conformance-boxlog-deploy", "conformance-boxlog-kv", "conformance-boxlog-read", "lead-boxlog-read")
 _RESIDENT_TOKEN_RE = re.compile(r"(?:%s)(?:-v[0-9]{1,3})?" % "|".join(re.escape(n) for n in RESIDENT_TOKEN_NAMES))
-ROTATION_KEYS = frozenset(("v", "run_id", "kind", "old_id", "new_id"))
+ROTATION_KEYS = frozenset(("v", "run_id", "kind", "old_id", "new_id", "new_policies_sha256"))
 
 
 def load_rotation():
     """The rotation input, or None. COLLECT writes `rotation.json` into the plan inputs ONLY after round/rotation.py verified the lead's signature over it; START and the preflight never
     pass one. The shape is checked again here (a malformed file is the same as no file: the round holds, as it did before the input existed)."""
     r = inp_json("rotation.json", None)
-    if not isinstance(r, dict) or set(r) != ROTATION_KEYS or r.get("v") != 1 or not isinstance(r.get("run_id"), str):
+    if not isinstance(r, dict) or set(r) != ROTATION_KEYS or type(r.get("v")) is not int or r["v"] != 1 or not isinstance(r.get("run_id"), str):
+        return None
+    if not isinstance(r.get("new_policies_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", r["new_policies_sha256"]):
         return None
     if r.get("kind") != "tokens" or any(not isinstance(r.get(k), str) or not re.fullmatch(r"[0-9a-f]{32}", r[k]) for k in ("old_id", "new_id")) or r["old_id"] == r["new_id"]:
         return None
@@ -713,6 +715,10 @@ def apply_token_rotation(rep, v, lb, rot):
     old one: #3562 changed them on purpose, and the lead signature over the pair is what vouches for that."""
     if not isinstance(rot, dict) or set(rot) != ROTATION_KEYS or rot.get("kind") != "tokens":
         return False
+    if type(rot.get("v")) is not int or rot["v"] != 1 or not isinstance(rot.get("run_id"), str) or rot["run_id"] != BOXLOG.get("run"):   # the input is for THIS run (pf#3604 SF2)
+        return False
+    if not isinstance(rot.get("new_policies_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", rot["new_policies_sha256"]):
+        return False
     old, new = rot.get("old_id"), rot.get("new_id")
     if not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{32}", x) for x in (old, new)) or old == new:
         return False
@@ -721,7 +727,7 @@ def apply_token_rotation(rep, v, lb, rot):
     if old not in base or old in byid or new in base or new not in byid:
         return False
     name = byid[new]
-    if "#dup" in name or _RESIDENT_TOKEN_RE.fullmatch(name) is None or v["pol"].get(name) is None:
+    if _RESIDENT_TOKEN_RE.fullmatch(name) is None or v["pol"].get(name) != rot["new_policies_sha256"]:   # a duplicate name (`#dup`) never matches the pattern; the signed hash pins the new token policies (SF1)
         return False
     left = rep["left"].get("tokens", [])
     if name not in left or old[:8] not in rep["missing"].get("tokens", []):

@@ -9,7 +9,8 @@ OLD, NEW = H("1"), H("2")
 NAME_OLD, NAME_NEW = "conformance-boxlog-deploy", "conformance-boxlog-deploy-v4"
 POL = [{"effect": "allow", "resources": {"com.cloudflare.api.account.x": "*"}, "permission_groups": [{"id": "g"}]}]
 POL2 = [{"effect": "allow", "resources": {"com.cloudflare.api.account.x": "*"}, "permission_groups": [{"id": "g2"}]}]
-ROT = {"v": 1, "run_id": "run0123456789ab", "kind": "tokens", "old_id": OLD, "new_id": NEW}
+RUN = "run0123456789ab"
+ROT = {"v": 1, "run_id": RUN, "kind": "tokens", "old_id": OLD, "new_id": NEW, "new_policies_sha256": mk.pol_hash(POL2)}
 DECISIVE = ("unreadable", "to_delete", "left", "missing", "modified", "dependent")
 
 
@@ -34,6 +35,15 @@ def world(live_extra=(), base_extra=(), old_live=False, new_name=NAME_NEW, new_p
 
 
 class Rotation(B4Case):
+    def setUp(self):
+        B4Case.setUp(self)
+        self._run = b.BOXLOG["run"]
+        b.BOXLOG["run"] = RUN   # the run the broker serves (COLLECT: configure_boxlog)
+
+    def tearDown(self):
+        b.BOXLOG["run"] = self._run
+        B4Case.tearDown(self)
+
     def cmp(self, api, lb, rot=None, now=1766000000):
         lbl = self.loaded(lb)
         inv = make_inv(api, lb=lb)
@@ -79,6 +89,19 @@ class Rotation(B4Case):
         self.assertEqual(self.held(rep), {"left": {"tokens": [NAME_NEW]}})   # nothing is missing, and the new one is still unexplained
         self.assertEqual(rep["accepted"], [])
 
+    def test_rule_c_an_old_id_still_live_holds_even_when_another_gone_token_shares_its_id8(self):
+        api, lb = world(old_live=True, base_extra=[(OLD[:8] + "d" * 24, "conformance-boxlog-kv", POL)])
+        api["tokens"] = [t for t in api["tokens"] if t["id"] != OLD[:8] + "d" * 24]   # that other baseline token is gone, and its id8 is the old id's id8
+        rep = self.cmp(api, lb, dict(ROT))
+        self.assertEqual(rep["accepted"], [])
+        self.assertEqual(rep["missing"], {"tokens": [OLD[:8]]})   # the gone one still holds; the live old id cleared nothing
+
+    def test_rule_d_an_old_id_outside_the_baseline_holds_even_when_a_gone_baseline_token_shares_its_id8(self):
+        api, lb = world()   # OLD is in the baseline and gone
+        rep = self.cmp(api, lb, dict(ROT, old_id=OLD[:8] + "e" * 24))   # not in the baseline, but the same id8 as the gone OLD
+        self.assertEqual(rep["accepted"], [])
+        self.assertEqual(sorted(self.held(rep)), ["left", "missing"])
+
     def test_rule_d_an_old_id_not_in_the_round_baseline_holds(self):
         api, lb = world()
         self.assertEqual(sorted(self.held(self.cmp(api, lb, dict(ROT, old_id=H("9"))))), ["left", "missing"])
@@ -104,6 +127,24 @@ class Rotation(B4Case):
         rep = self.cmp(api, lb, dict(ROT))
         self.assertIn("left", self.held(rep))
 
+    def test_sf1_the_signed_policy_hash_is_compared_every_pass(self):
+        api, lb = world(new_pol=POL)   # the new token policies changed after the signature was made over POL2
+        rep = self.cmp(api, lb, dict(ROT))
+        self.assertEqual(sorted(self.held(rep)), ["left", "missing"]); self.assertEqual(rep["accepted"], [])
+        api, lb = world()
+        self.assertEqual(self.held(self.cmp(api, lb, dict(ROT))), {})
+        for bad in (None, "", "0" * 63, "G" * 64, mk.pol_hash(POL2).upper(), 5):
+            with self.subTest(h=bad):
+                self.assertEqual(sorted(self.held(self.cmp(api, lb, dict(ROT, new_policies_sha256=bad)))), ["left", "missing"])
+
+    def test_sf2_the_broker_binds_the_run_and_the_version_itself(self):
+        api, lb = world()
+        for bad in (dict(run_id="run000000000000"), dict(v=2), dict(v=1.0), dict(v=True), dict(run_id=None)):
+            with self.subTest(bad=bad):
+                self.assertEqual(sorted(self.held(self.cmp(api, lb, dict(ROT, **bad)))), ["left", "missing"])
+        b.BOXLOG["run"] = None   # a broker with no run id accepts nothing
+        self.assertEqual(sorted(self.held(self.cmp(api, lb, dict(ROT)))), ["left", "missing"])
+
     def test_every_other_difference_still_holds(self):
         api, lb = world(live_extra=[(H("4"), "conformance-boxlog-read-v2", POL)])   # a second, unnamed-by-the-input new token
         self.assertEqual(self.held(self.cmp(api, lb, dict(ROT)))["left"], {"tokens": ["conformance-boxlog-read-v2"]})
@@ -123,7 +164,7 @@ class Rotation(B4Case):
     def test_the_input_loader_reads_only_the_strict_shape(self):
         b.INPUTS.pop("rotation.json", None)
         self.assertIsNone(b.load_rotation())
-        for bad in (dict(ROT, kind="kv"), dict(ROT, extra=1), dict(ROT, old_id=NEW), dict(ROT, old_id="XYZ"), dict(ROT, v=2), {"v": 1}, [ROT], "x"):
+        for bad in (dict(ROT, kind="kv"), dict(ROT, extra=1), dict(ROT, old_id=NEW), dict(ROT, old_id="XYZ"), dict(ROT, v=2), dict(ROT, v=1.0), dict(ROT, v=True), dict(ROT, new_policies_sha256="x"), {"v": 1}, [ROT], "x"):
             self.lead("rotation.json", json.dumps(bad))
             with self.subTest(bad=bad):
                 self.assertIsNone(b.load_rotation())
@@ -162,14 +203,16 @@ class Rotation(B4Case):
         lb["tokens"] = {"ids": bt["ids"], "policies_sha256": bt["policies_sha256"], "expires_on": bt["expires_on"]}
         api["tokens"] = copy.deepcopy(fx["live"])
         now = 1766246400   # 2026-12-20T16:00:00Z
+        newpol = [t["policies"] for t in fx["live"] if t["id"] == new][0]
+        b.BOXLOG["run"] = "run8121d6c69711"
         rep = self.cmp(api, lb, None, now=now)
         self.assertEqual(self.held(rep), {"left": {"tokens": [NAME_NEW]}, "missing": {"tokens": ["9bbb0f62"]}})   # the hold the round sat in
-        rep = self.cmp(api, lb, {"v": 1, "run_id": "run8121d6c69711", "kind": "tokens", "old_id": old, "new_id": new}, now=now)
+        rep = self.cmp(api, lb, {"v": 1, "run_id": "run8121d6c69711", "kind": "tokens", "old_id": old, "new_id": new, "new_policies_sha256": mk.pol_hash(newpol)}, now=now)
         self.assertEqual(self.held(rep), {})
         self.assertEqual(rep["accepted"], ["token-rotation 9bbb0f62 e540743e"])
         # the same input with one rule broken each still holds on the real data
         for broken in (dict(kind="kv"), dict(old_id=bt["ids"][0]), dict(new_id=bt["ids"][1])):
-            r = self.cmp(api, lb, dict({"v": 1, "run_id": "run8121d6c69711", "kind": "tokens", "old_id": old, "new_id": new}, **broken), now=now)
+            r = self.cmp(api, lb, dict({"v": 1, "run_id": "run8121d6c69711", "kind": "tokens", "old_id": old, "new_id": new, "new_policies_sha256": mk.pol_hash(newpol)}, **broken), now=now)
             self.assertTrue(self.held(r), broken)
 
 

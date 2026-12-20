@@ -22,7 +22,8 @@ from kinds import Refused  # noqa: E402
 
 RUN = "run8121d6c69711"
 OLD, NEW = "9bbb0f62" + "0" * 24, "e540743e" + "1" * 24
-GOOD = {"v": 1, "run_id": RUN, "kind": "tokens", "old_id": OLD, "new_id": NEW}
+HASH = "ab" * 32
+GOOD = {"v": 1, "run_id": RUN, "kind": "tokens", "old_id": OLD, "new_id": NEW, "new_policies_sha256": HASH}
 warnings.simplefilter("ignore", ResourceWarning)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
@@ -101,11 +102,30 @@ class Signed(unittest.TestCase):
         self.assertEqual(c.exception.code, "ROTATION_UNSIGNED")
 
     def test_a_signed_but_malformed_input_is_refused_bad(self):
-        for i, obj in enumerate((dict(GOOD, kind="kv"), dict(GOOD, extra=1), dict(GOOD, old_id=NEW), dict(GOOD, old_id="XYZ"), dict(GOOD, new_id=NEW.upper()), dict(GOOD, v=2), dict(GOOD, v=True),
+        for i, obj in enumerate((dict(GOOD, kind="kv"), dict(GOOD, extra=1), dict(GOOD, old_id=NEW), dict(GOOD, old_id="XYZ"), dict(GOOD, new_id=NEW.upper()), dict(GOOD, v=2), dict(GOOD, v=True), dict(GOOD, new_policies_sha256="x"), dict(GOOD, new_policies_sha256=HASH.upper()), dict(GOOD, new_policies_sha256=5),
                                  {"v": 1}, [GOOD], "x", 7)):
             with self.subTest(obj=obj):
                 data, sig = self.payload(obj, name="m%d.json" % i)
                 self.assertEqual(self.code(data, sig), "ROTATION_BAD")
+
+    def test_a_float_version_and_a_repeated_key_are_refused(self):
+        raw = json.dumps(GOOD)
+        for i, text in enumerate((raw.replace('"v": 1', '"v": 1.0'), raw.replace('"kind": "tokens"', '"kind": "scripts", "kind": "tokens"'), raw.replace('"v": 1', '"v": 1, "v": 1'))):
+            with self.subTest(text=text):
+                p = os.path.join(self.tmp.name, "d%d.json" % i)
+                open(p, "w").write(text)
+                self.assertEqual(self.code(text.encode(), sign(p, self.key)), "ROTATION_BAD")
+
+    def test_the_hash_helper_prints_the_policy_hash_the_broker_compares(self):
+        pol = [{"effect": "allow", "resources": {"x": "*"}, "permission_groups": [{"id": "g"}]}]
+        listing = {"result": [{"id": NEW, "name": "n", "policies": pol}, {"id": OLD, "name": "o", "policies": "bad"}]}
+        import broker
+        self.assertEqual(R.policy_hash_of(listing, NEW), broker.pol_hash(pol))
+        self.assertIsNone(R.policy_hash_of(listing, OLD)); self.assertIsNone(R.policy_hash_of(listing, "f" * 32)); self.assertIsNone(R.policy_hash_of({}, NEW))
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "rotation.py"), "hash", NEW], input=json.dumps(listing), capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, broker.pol_hash(pol)))
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "rotation.py"), "hash", "f" * 32], input=json.dumps(listing), capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (1, "ROTATION_HASH_NOT_FOUND"))
 
     def test_a_signed_input_for_another_run_is_refused(self):
         data, sig = self.payload(dict(GOOD, run_id="run000000000000"), name="x.json")
@@ -202,6 +222,8 @@ class Guard(unittest.TestCase):
 
     def test_free_only_for_a_whole_200_without_the_exact_lock_key(self):
         self.assertEqual(self.v(200, {"success": True, "result": []}), "FREE")
+        for code in (206, 403, 500, 0):   # a non-200 is never read, whatever the body says
+            self.assertEqual(self.v(code, {"success": True, "result": []}), "UNREADABLE", code)
         self.assertEqual(self.v(200, {"success": True, "result": [{"key": "run/LOCKED"}, {"key": "run/LOCK/x"}], "result_info": {"is_truncated": False}}), "FREE")
 
     def test_a_lock_key_holds(self):
