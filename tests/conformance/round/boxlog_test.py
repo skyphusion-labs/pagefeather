@@ -244,6 +244,29 @@ try:
 except B.ApiError as e:
     check("the real opener refuses any other url", e.code == "BAD_URL")
 
+# 3b. the two reader names are separate (pf#3413): the lead path never needs the CI name, the CI path never takes the lead name
+CI_NAME = "CF_OBS_READ_TOKEN"
+check("boxlog reads the lead name, not the CI name", B.TOKEN_NAME == "CF_OBS_READ_TOKEN_LEAD" and CI_NAME != B.TOKEN_NAME)
+f = Fake(body=answer([row(0, "hello")]))
+rc, text = run_main(["read", "--stem", STEM], f, env={CI_NAME: TOKEN})
+check("only the CI token in the environment: refused, no call", rc == B.EX_REFUSED and not f.calls and "PIN_ABSENT" in text and TOKEN not in text)
+f = Fake(body=answer([row(0, "hello")]))
+rc, text = run_main(["read", "--stem", STEM], f, env={B.TOKEN_NAME: TOKEN, CI_NAME: "x"})
+check("the lead token alone is enough; the CI name is not needed", rc == 0 and len(f.calls) == 1)
+REAL0 = P.read_pins()
+check("the real pin file pins the lead name once", len(REAL0[B.TOKEN_NAME]) == 1)
+f = Fake(body=answer([row(0, "hello")]))
+only_ci = os.path.join(tempfile.mkdtemp(prefix="boxlog-test."), "pins.json")
+json.dump({CI_NAME: [P.pin_of(CI_NAME, TOKEN)]}, open(only_ci, "w"))
+rc, text = run_main(["read", "--stem", STEM], f, env=ENV, pins_path=only_ci)
+check("a pin under the CI name does not admit the lead name", rc == B.EX_REFUSED and not f.calls and "PIN_NOT_DEFINED" in text)
+REAL = P.read_pins()
+check("the real pin file: the CI name holds one pin (the lead token is never in it)", len(REAL[CI_NAME]) == 1 and REAL[CI_NAME][0] not in REAL.get(B.TOKEN_NAME, []))
+import collect_main as CM
+check("the CI collect path never names the lead name", B.TOKEN_NAME not in CM.ALL_SECRET_NAMES and CI_NAME in CM.CLOUD_SECRETS)
+wf = open(os.path.join(HERE, "..", "..", "..", ".github", "workflows", "conformance-collect.yml")).read()
+check("the collect workflow never passes the lead name", B.TOKEN_NAME not in wf and CI_NAME in wf)
+
 # 12. the module returns no verdict and has no handle to a store: its imports, parsed (ernst #3360 item 6)
 import ast
 tree = ast.parse(open(os.path.join(HERE, "boxlog.py")).read())

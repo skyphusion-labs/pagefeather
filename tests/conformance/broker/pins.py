@@ -1,6 +1,6 @@
 """pins.py: the pinned-secret check (pagefeather #2760, epic #2758, ernst TM-CA1216 MUST 31).
 
-Every conformance secret has a pin in reviewed repo code, `tests/conformance/round/secret_pins.json`: {NAME: [pin_hex, ...]}, at most 2 per name (current and next, for a rotation).
+Every conformance secret has a pin in reviewed repo code, `tests/conformance/round/secret_pins.json`: {NAME: [pin_hex, ...]}, at most 2 per name (current and next, for a rotation of that one secret; two different tokens never share a name).
 pin = sha256("pf-conformance-pin-v1" NUL NAME NUL value), hex, over the exact bytes with no line end. It is never the bare sha256 of the value: for a Cloudflare token the bare hash IS its R2 secret key.
 `load_secret(NAME)` is the ONE entry point that reads a secret from the environment: the process that uses the value calls it before its first network call. A secret that is absent, empty, or whose pin
 is not in the file is refused with a fixed code and the NAME. The message never holds the value or a computed hash. Rotation: a PR that holds both pins, set the secret, a green run, then drop the old pin.

@@ -6,7 +6,7 @@
 Reads the lines a box shipped to the `pf-box-log` Worker (they sit in Workers Logs, 7 days) through the Workers Observability telemetry query API.
 Everything here is hostile input: the API answer and every line (a box wrote them). So:
 
-  * The token comes from the environment only (CF_OBS_READ_TOKEN), never argv, and `pins.load_secret` checks its pin before the first network call.
+  * The token comes from the environment only (CF_OBS_READ_TOKEN_LEAD), never argv, and `pins.load_secret` checks its pin before the first network call.
   * The account id and the host are constants. The stem is sent only after a `kinds.STEM_RE` fullmatch, the run only after `record.RUN_ID_RE`.
   * The call has a timeout, a response size cap and a row cap. No redirect is followed.
   * A row is read by one strict schema: the logged object holds exactly k, stem, run, seq, line, and a row that holds anything else is dropped and counted. `seq` is an integer
@@ -41,7 +41,7 @@ import record as REC  # noqa: E402
 sys.path.insert(0, os.path.dirname(HERE))
 import redact as RD  # noqa: E402
 
-TOKEN_NAME = "CF_OBS_READ_TOKEN"
+TOKEN_NAME = "CF_OBS_READ_TOKEN_LEAD"   # the lead reader, outside CI (pf#3413): CI collect holds CF_OBS_READ_TOKEN and never this name
 HOST = "api.cloudflare.com"
 ENDPOINT = "https://%s/client/v4/accounts/%s/workers/observability/telemetry/query" % (HOST, C.ACCOUNT)
 TIMEOUT_S = 20
