@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for tests/ci/rehearsal_gate.py (#3456): which paths are covered, which bodies pass, the CLI exit codes, and
+"""Tests for tests/ci/rehearsal_gate.py (#3474): which paths are covered, which bodies pass, the CLI exit codes, and
 mutants that must turn the cases red.
 
   python3 -I tests/ci/rehearsal_gate_test.py            the cases, then the mutants
