@@ -226,10 +226,12 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     const subIo = { out: (m) => { if (isJsonObject(m)) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) };
     // pagefeather#3304: --json is one envelope on EVERY command. A command marked json: 'own' (site, db, edge, auth) makes its own; any other command
     // (worker, onboard, preflight, the edge commands) runs here inside the same machine(), with --json taken off its argv.
-    // worker preview keeps its own report: its usage documents --json and the Deno API reads that report.
-    if (options.includes('--json') && sub.json !== 'own' && !(cmd === 'worker' && rest[0] === 'preview')) {
+    // worker preview is wrapped too (the #3203 contract is one envelope per command): its report lands in result.report. Preview
+    // prints that report only when --json is on its own argv, so it alone keeps the flag.
+    if (options.includes('--json') && sub.json !== 'own') {
       const { machine } = await import('../deploy/provision/site-command.mjs');
-      const args = rest.filter((a, i) => !(a === '--json' && (endOfOptions === -1 || i < endOfOptions)));
+      const keepJson = cmd === 'worker' && rest[0] === 'preview';
+      const args = keepJson ? rest : rest.filter((a, i) => !(a === '--json' && (endOfOptions === -1 || i < endOfOptions)));
       const named = args.filter((a) => !a.startsWith('-')).slice(0, cmd === 'preflight' ? 2 : 1);
       return exitCodeOf(await machine(words.join(' '), options, env, subIo, async (cio, ctx) => {
         ctx.command = [...words, ...named].join(' ');

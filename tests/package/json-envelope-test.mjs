@@ -34,7 +34,7 @@ const cases = [
   ['onboard', 'azure', '--name', 'x'], ['onboard', 'external', '--name', 'x'], ['onboard', 'planetscale', '--name', 'x'], ['onboard'],
   [...WFP, 'site', 'list'], [...WFP, 'site', 'add', 'x'], [...WFP, 'site', 'remove', 'x'], [...WFP, 'setup'], [...WFP, 'teardown'],
   ['worker', 'add', 'x'], ['worker', 'list'], ['worker', 'status', 'x'], ['worker', 'update', 'x'], ['worker', 'remove', 'x'], ['worker', 'doctor'],
-  ['worker', 'doctor', 'x'], ['worker', 'backup', 'x'], ['worker', 'restore', 'x'], ['worker', 'rollback', 'x'], ['worker', 'remove-status', 'x'],
+  ['worker', 'preview', 'add', 'x'], ['worker', 'preview', 'remove', 'x'], ['worker', 'preview'], ['worker', 'doctor', 'x'], ['worker', 'backup', 'x'], ['worker', 'restore', 'x'], ['worker', 'rollback', 'x'], ['worker', 'remove-status', 'x'],
   ['preflight', 'worker', 'list'], ['preflight', 'worker', 'add', 'x'], ['preflight', 'wfp', 'site', 'list'], ['preflight'],
   ['azion', 'add'], ['bunny', 'add'], ['fastedge', 'add'], ['wasmer', 'add'], ['bunny-jobs', 'check'], ['azion'], ['bunny'],
   ['nothere'], [],
@@ -77,10 +77,15 @@ for (const [n, argv] of cases.entries()) {
   ok('3304 4: the help says --json is per command, not global', /--json.*(per command|each command)/.test(shell.helpText()));
 }
 
-// worker preview keeps its own report (its usage documents --json); it is not wrapped a second time.
+// worker preview is enveloped too: its report is result.report, ok and code follow the exit. The fake `worker` prints the report only
+// when --json is still on its argv (as the real preview does), so this proves the flag reaches preview and the report lands in result.
 {
-  const r = await run(['worker', 'preview', 'add', '--json']);
-  ok('worker preview --json is not wrapped in a second envelope', !/"schema":1,"ok":(true|false),"code":\d+,"command":"worker/.test(r.stdout), r.stdout.slice(0, 200));
+  const shell = await imp('bin/shell.mjs');
+  const worker = { about: 'w', usage: async () => '', run: async (a, e, io) => { if (a.includes('--json')) io.out(JSON.stringify({ plan: 'delete blog', writes: 'none' }, null, 2)); return 0; } };
+  const o = [];
+  const code = await shell.run(['worker', 'preview', 'remove', 'blog', '--json'], { HOME: tmp }, { out: (m) => o.push(m), err: () => {}, subcommands: { worker } });
+  let j = null; try { j = JSON.parse(o.join('\n')); } catch { /* reported below */ }
+  ok('3304 worker preview --json: ONE envelope, ok:true, code 0, the report in result.report', code === 0 && o.length === 1 && j?.schema === 1 && j.ok === true && j.code === 0 && j.command === 'worker preview' && j.result?.report?.plan === 'delete blog' && j.result.output.length === 0, o.join('|').slice(0, 300));
 }
 
 rmSync(tmp, { recursive: true, force: true });

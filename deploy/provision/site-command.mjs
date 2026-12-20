@@ -54,7 +54,12 @@ export async function machine(command, argv, env, io, body) {
     error = { kind: e instanceof SiteError ? e.kind : /Create a Cloudflare API token|No usable Cloudflare browser session/.test(message) ? 'auth' : kindOfExit(code), message };
     io.err(`error: ${error.message}`);
   }
-  if (json) io.out(JSON.stringify({ schema: 1, ok: code === 0, code, command: ctx.command ?? command, site: ctx.site, result: { output: lines }, error }));
+  if (json) {
+    // A command that printed ONE JSON object as a report (worker preview, preflight) has it in result.report, not as a text line (pagefeather#3304).
+    const at = lines.findIndex((l) => { try { const v = JSON.parse(l); return v !== null && typeof v === 'object' && !Array.isArray(v); } catch { return false; } });
+    const result = at === -1 ? { output: lines } : { output: lines.filter((_, i) => i !== at), report: JSON.parse(lines[at]) };
+    io.out(JSON.stringify({ schema: 1, ok: code === 0, code, command: ctx.command ?? command, site: ctx.site, result, error }));
+  }
   return code;
 }
 
