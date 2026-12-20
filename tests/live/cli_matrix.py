@@ -79,6 +79,11 @@ HEX_RUN = re.compile(r"[0-9a-fA-F]{32,}")
 HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
 FAMILIES = ("site", "db", "auth", "preflight", "edge", "onboard", "upstash")
 BASE_ENV = ("PATH", "HOME", "TMPDIR", "LANG")
+
+# Only these exact environment settings may appear in output. Credential files
+# are always scrubbed, even when a key or value appears in this table.
+SAFE_ENV_VALUES = {"OBJECT_CACHE_L2": frozenset(("on", "off"))}
+
 ENVELOPE_KEYS = {"schema", "ok", "code", "command", "site", "result", "error"}
 DASHES = ("\u2013", "\u2014")
 ROW_STATUS_WORDS = ("pass", "fail", "not_run", "started")
@@ -1535,6 +1540,12 @@ def cf_api_ok(url):
 
 # ---- run ----------------------------------------------------------------------------------------------------
 
+def scrub_pass_value(name, value, scrub):
+    """Treat an env_pass value as secret unless the exact setting is known safe."""
+    if value not in SAFE_ENV_VALUES.get(name, ()):
+        scrub.add_value(value)
+
+
 def child_env(case, accounts, scrub):
     env = {}
     for k in BASE_ENV:
@@ -1546,7 +1557,7 @@ def child_env(case, accounts, scrub):
         if k in os.environ:
             env[k] = os.environ[k]
             if k not in BASE_ENV:
-                scrub.add_value(os.environ[k])
+                scrub_pass_value(k, os.environ[k], scrub)
     for spec in case.get("env_files", []) or []:
         path, name = (spec, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"))
         if not isinstance(path, str):
@@ -1580,7 +1591,7 @@ def preload_needles(cases, scrub):
                 pass
         for k in c.get("env_pass", []) or []:
             if isinstance(k, str) and k not in BASE_ENV and k in os.environ:
-                scrub.add_value(os.environ[k])
+                scrub_pass_value(k, os.environ[k], scrub)
 
 
 def write_log(logdir, cid, suffix, text):

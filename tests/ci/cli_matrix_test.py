@@ -85,6 +85,8 @@ if mode == "echo":
     b = base64.b64encode(s.encode()).decode()
     sys.stderr.write("err " + s + " " + b + "\n")
     out(env(0, True, None, {"leak": s, "b64": b})); sys.exit(0)
+if mode == "echo-config":
+    out(env(0, True, None, {"setting": os.environ.get("OBJECT_CACHE_L2"), "token": os.environ.get("SECRET_X")})); sys.exit(0)
 if mode == "echox":
     out(env(0, True, None, {"leak": os.environ.get("SECRET_X", "")})); sys.exit(0)
 if mode == "hex":
@@ -566,6 +568,27 @@ try:
 except cm.CaseRefused:
     refused_direct = True
 ok("execute refuses a delete-class command", refused_direct)
+
+print("#3518 safe settings and short credentials")
+os.environ["OBJECT_CACHE_L2"] = "on"
+os.environ["SECRET_X"] = "Q7"
+reset_log()
+rc, rows, out, _ = drive([case("safe-setting", "echo-config", env_pass=["STUB_LOG", "OBJECT_CACHE_L2", "SECRET_X"])])
+log = open(out + ".logs/safe-setting.out").read()
+record = open(out).read()
+ok("a safe setting leaves the command and JSON intact", "--json" in rows["safe-setting"]["command"] and
+   rows["safe-setting"]["status"] == "pass" and '"setting": "on"' in log)
+ok("a short credential is scrubbed from the log and record", "Q7" not in log + record and "[REDACTED]" in log)
+safe_scrub = cm.Scrubber()
+cm.scrub_pass_value("OBJECT_CACHE_L2", "unexpected", safe_scrub)
+cm.scrub_pass_value("OTHER_SETTING", "on", safe_scrub)
+ok("unlisted settings and values remain secret", safe_scrub("unexpected on") == "[REDACTED] [REDACTED]")
+file_scrub = cm.Scrubber()
+safe_file = mkenv("safe-named-credential.env", "OBJECT_CACHE_L2=on\n")
+cm.preload_needles([{"env_files": [safe_file]}], file_scrub)
+ok("credential files always scrub even safe-looking settings", file_scrub("on") == "[REDACTED]")
+os.environ.pop("OBJECT_CACHE_L2")
+os.environ.pop("SECRET_X")
 
 print("M4 secrets from env_pass and hex ids")
 os.environ["SECRET_X"] = "envpass-secret-ZZZZ9999"
