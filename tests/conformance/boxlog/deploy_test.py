@@ -64,8 +64,9 @@ GOOD_SUB = {"enabled": True, "previews_enabled": False}
 
 
 class Fake:
-    def __init__(self, dry=0, dep=0, status=200, body=LIVE, write=True, settings=None, sstatus=200, up=0, out=GOOD_OUT, sub=None, substatus=200, poststatus=200):
+    def __init__(self, dry=0, dep=0, status=200, body=LIVE, write=True, settings=None, sstatus=200, up=0, out=GOOD_OUT, sub=None, substatus=200, poststatus=200, deps=None, depstatus=200):
         self.settings, self.sstatus = GOOD_SETTINGS if settings is None else settings, sstatus
+        self.deps, self.depstatus = {"deployments": [{"versions": [{"version_id": VID, "percentage": 100.0}]}]} if deps is None else deps, depstatus
         self.up, self.out, self.sub, self.substatus, self.poststatus = up, out, GOOD_SUB if sub is None else sub, substatus, poststatus
         self.calls, self.dry, self.dep, self.status, self.body, self.write, self.envs = [], dry, dep, status, body, write, []
 
@@ -90,6 +91,8 @@ class Fake:
         self.calls.append(["GET", url])
         if url.endswith("/settings"):
             return self.sstatus, json.dumps({"result": self.settings}).encode()
+        if url.endswith("/deployments"):
+            return self.depstatus, json.dumps({"result": self.deps}).encode()
         if url.endswith("/subdomain"):
             return self.substatus, json.dumps({"result": self.sub}).encode()
         return self.status, self.body
@@ -125,6 +128,38 @@ for label, st in (("a tail consumer left by an older round", with_(tail_consumer
     check("%s is failed at the settings step" % label, go(Fake(settings=st)) == ("failed", "BOXLOG_DEPLOY_FAILED:settings"))
 check("a settings read that is not 200 is failed at the settings step", go(Fake(sstatus=500)) == ("failed", "BOXLOG_DEPLOY_FAILED:settings"))
 check("the script, then settings, then the subdomain are read (the last three calls)", go_calls_tail())
+fd = Fake()
+go(fd)
+check("the deployment is read right after `versions deploy`, before the content read-back", [c[1].rsplit("/", 1)[1] for c in fd.calls if c[0] == "GET"] == ["deployments", "v2", "settings", "subdomain"])
+for label, fk in (("two versions in the newest deployment", Fake(deps={"deployments": [{"versions": [{"version_id": VID, "percentage": 50}, {"version_id": "3" * 8 + VID[8:], "percentage": 50}]}]})),
+                  ("the uploaded version at 100 plus a second version", Fake(deps={"deployments": [{"versions": [{"version_id": VID, "percentage": 100}, {"version_id": "3" * 8 + VID[8:], "percentage": 0}]}]})),
+                  ("another version id", Fake(deps={"deployments": [{"versions": [{"version_id": "3" * 8 + VID[8:], "percentage": 100}]}]})),
+                  ("99 percent", Fake(deps={"deployments": [{"versions": [{"version_id": VID, "percentage": 99}]}]})),
+                  ("a percentage of true", Fake(deps={"deployments": [{"versions": [{"version_id": VID, "percentage": True}]}]})),
+                  ("no deployment", Fake(deps={"deployments": []})), ("an answer that is not a dict", Fake(deps="x")),
+                  ("a deployments read that is not 200", Fake(depstatus=403))):
+    check("%s is failed at the deployment step" % label, go(fk) == ("failed", "BOXLOG_DEPLOY_FAILED:deployment"))
+import http.client  # noqa: E402
+import urllib.request as _ur  # noqa: E402
+
+
+class _Boom:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def open(self, *a, **k):
+        raise self.exc
+
+
+_real = _ur.build_opener
+for exc in (http.client.IncompleteRead(b"x"), http.client.BadStatusLine("x"), http.client.RemoteDisconnected("x")):
+    _ur.build_opener = lambda *a, _e=exc, **k: _Boom(_e)
+    try:
+        g, p_ = D.http_get("https://api.cloudflare.com/x", TOKEN), D.http_post_json("https://api.cloudflare.com/x", TOKEN, {})
+        check("%s in a GET and a POST is a failed call, never an exception (ernst S2 on #3563)" % type(exc).__name__, g == (0, b"") and p_ == 0)
+    except Exception as e:   # noqa: BLE001
+        check("%s in a GET and a POST is a failed call, never an exception (ernst S2 on #3563): raised %s" % (type(exc).__name__, type(e).__name__), False)
+_ur.build_opener = _real
 for label, fk in (("workers.dev off", Fake(sub={"enabled": False, "previews_enabled": False})), ("previews on", Fake(sub={"enabled": True, "previews_enabled": True})),
                   ("previews not stated", Fake(sub={"enabled": True})), ("a subdomain answer that is not a dict", Fake(sub="x")),
                   ("a subdomain read that is not 200", Fake(substatus=403))):

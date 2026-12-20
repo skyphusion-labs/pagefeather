@@ -20,6 +20,7 @@ on, previews off), which the Editor token may do. Then `versions upload` and `ve
 import email
 import email.policy
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -61,7 +62,7 @@ def http_get(url, token):
             return r.status, r.read(READBACK_MAX + 1)
     except urllib.error.HTTPError as e:
         return e.code, b""
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):   # IncompleteRead, BadStatusLine: never out of deploy() (N4)
         return 0, b""
 
 
@@ -74,7 +75,7 @@ def http_post_json(url, token, obj):
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         return 0
 
 
@@ -160,6 +161,23 @@ def subdomain_problem(body):
     return None
 
 
+def deployment_problem(body, vid):
+    """The newest deployment holds exactly ONE version, the one just uploaded, at 100%. A wrangler exit code alone does not
+    prove which version serves (ernst S1 on #3563)."""
+    try:
+        deps = json.loads(body)["result"]["deployments"]
+    except (ValueError, KeyError, TypeError):
+        return "unreadable"
+    if not isinstance(deps, list) or not deps or not isinstance(deps[0], dict):
+        return "deployment"
+    vs = deps[0].get("versions")
+    if not isinstance(vs, list) or len(vs) != 1 or not isinstance(vs[0], dict):
+        return "deployment"
+    if vs[0].get("version_id") != vid or vs[0].get("percentage") not in (100, 100.0) or isinstance(vs[0].get("percentage"), bool):
+        return "deployment"
+    return None
+
+
 def settings_problem(body):
     """N14: the deployed Worker's settings, read back. None when clean, else a reason word. A tail consumer or a logpush left by an
     older round would copy every boxline out of Workers Logs, and a bytes-only read-back cannot see either."""
@@ -215,6 +233,9 @@ def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=
             return "failed", "BOXLOG_DEPLOY_FAILED:upload"
         if wrangler(["versions", "deploy", vid + "@100%", "-y"], env) != 0:
             return "failed", "BOXLOG_DEPLOY_FAILED:deploy"
+        status, body = get("%s/accounts/%s/workers/scripts/%s/deployments" % (API, C.ACCOUNT, C.SCRIPT), token)
+        if status != 200 or deployment_problem(body, vid) is not None:
+            return "failed", "BOXLOG_DEPLOY_FAILED:deployment"
         status, got = get("%s/accounts/%s/workers/scripts/%s/content/v2" % (API, C.ACCOUNT, C.SCRIPT), token)
     got = readback_module(got) if status == 200 else None
     if got is None or hashlib.sha256(got).digest() != hashlib.sha256(want).digest():
