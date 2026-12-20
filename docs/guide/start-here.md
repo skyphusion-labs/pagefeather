@@ -5,7 +5,7 @@
 ## Install one WordPress site with npm
 
 Use this path for a small WordPress site with built-in SQLite. It runs on the
-published package, Pagefeather 0.7.0. You need Node.js 22 or later, a Workers
+published package, Pagefeather 0.7.1. You need Node.js 22 or later, a Workers
 Free or Workers Paid account with a workers.dev name, and R2 enabled. Free runs
 plain WordPress with the [plan limits below](#free-or-paid).
 
@@ -31,7 +31,7 @@ letters, numbers, and hyphens.
 ```sh
 printf 'Cloudflare API token: '; IFS= read -r -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
 export CLOUDFLARE_ACCOUNT_ID=your-account-id
-npx --yes pagefeather@0.7.0 site add my-blog --token-file ./my-blog.token
+npx --yes pagefeather@0.7.1 site add my-blog --token-file ./my-blog.token
 ```
 
 `--token-file` names a NEW file where the command saves the site token. It is
@@ -42,7 +42,7 @@ The command downloads the pinned SQLite bundle, then waits at least two minutes
 to confirm the Worker name is unused ([npm limits](limits.md#the-npm-package-npx-pagefeather)).
 It prints one line that says it is waiting, and nothing more for about two
 minutes. That is normal. On a Workers Free account the run took 179 seconds
-(measured on version 0.6.0 with `worker add`, 2026-12-19; not measured again on 0.7.0). When it ends, it prints a JSON summary with the
+(measured on version 0.6.0 with `worker add`, 2026-12-19; not measured again on 0.7.0 or 0.7.1). When it ends, it prints a JSON summary with the
 site address. Read the admin password from `my-blog.admin.json`, log in, and
 change the password. Keep `my-blog.token` private. Both files are saved with
 mode 600.
@@ -50,15 +50,15 @@ mode 600.
 To look at your sites, run these:
 
 ```sh
-npx --yes pagefeather@0.7.0 site list
-npx --yes pagefeather@0.7.0 site status my-blog
-npx --yes pagefeather@0.7.0 site check my-blog
+npx --yes pagefeather@0.7.1 site list
+npx --yes pagefeather@0.7.1 site status my-blog
+npx --yes pagefeather@0.7.1 site check my-blog
 ```
 
 `site check` loads the site page and checks the bundle. `site status` only reads your account.
 
 To remove this site and its built-in database, run
-`npx --yes pagefeather@0.7.0 site remove my-blog --delete-data --confirm my-blog`. This
+`npx --yes pagefeather@0.7.1 site remove my-blog --delete-data --confirm my-blog`. This
 deletes the SQLite database with the Worker. It also deletes the media bucket
 and the cache namespace, but only when it can prove that nothing else uses
 them. With a token that cannot read your Pages projects (no Pages Read), the
@@ -69,7 +69,7 @@ and exits 3. The 0.6.0 message did not name the missing permission; the 0.7.0 me
 is the site name again, to show you mean it. See
 [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
 
-In 0.7.0 `worker` is the old spelling of `site`. It works with a note and is
+In 0.7.1 `worker` is the old spelling of `site`. It works with a note and is
 removed in 0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
 
 For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
