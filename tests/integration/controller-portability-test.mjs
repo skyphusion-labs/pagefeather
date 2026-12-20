@@ -81,3 +81,23 @@ test('unavailable authorization and missing executor fail closed', async () => {
     revokedAt: null, grants: [{ site: 's', action: 'sites.read' }] }) };
   assert.equal((await managementHandler({ auth })(request())).status, 503);
 });
+
+import { portabilityStore } from './fixtures/portability-store.mjs';
+
+test('the real local fixture retains retry and approval history without replay', () => {
+  const f = portabilityStore();
+  try {
+    const { operations, approvals, entries } = f;
+    assert.equal(operations.get('t', 'site', entries.unknown.id).state, 'unknown');
+    assert.equal(operations.get('t', 'site', entries.partial.id).state, 'partial');
+    assert.equal(operations.get('t', 'site', entries.retained.id).request, '');
+    for (const key of ['completed', 'partial', 'unknown', 'queued', 'retained']) {
+      const entry = entries[key];
+      const retry = operations.submit(entry.request, 230);
+      assert.equal(retry.kind, 'accepted', key);
+      assert.equal(retry.operation.id, entry.id, key);
+      if (key !== 'queued') assert.equal(approvals.claim({ ...entry.scope, ...entry.approval }, 230).kind, 'refused');
+    }
+    assert.equal(operations.historyPage('t', 'site').operations.length, 5);
+  } finally { f.close(); }
+});
