@@ -779,6 +779,57 @@ def main():
             rc, o, e = run(["summarize", "--report", rp, "--out", os.path.join(t, "stop-out.json")], {})
             ok("summarize refuses %s (exit 3)" % label) if rc == 3 and re.search(why, e) else bad("summarize on %s: rc %d %s" % (label, rc, e.strip()[:120]))
 
+        # A STOP is never a result (1b): the STOP names the error's FIXED class and its first line, never a value, never "?".
+        PLANT = "Sup3rS3cretPlanted"
+        for label, err, want, nowant in (
+                ("a message", {"message": "Error: assert-login: STOP the saved login is empty"}, r"top-level error\(s\), so the run did not reach its tests: login-check: Error: assert-login: STOP the saved login is empty", None),
+                ("a value with no message (a thrown non-Error)", {"value": "ECONNREFUSED 127.0.0.1:8080"}, r"tests: network: ECONNREFUSED 127\.0\.0\.1:8080", None),
+                ("only a stack", {"stack": "TypeError: x is not a function\n    at f (a.js:1:1)"}, r"tests: config: TypeError: x is not a function$", "at f"),
+                ("no text at all", {"location": {"file": "a.js"}}, r"tests: no-message: the error has no text \(keys location\)", r": \?$"),
+                ("an empty message", {"message": ""}, r"no-message: the error has no text \(keys message\)", r": \?$"),
+                ("a line past 140 characters", {"message": "Error: " + "word " * 80}, r"tests: other: Error: word word", None)):
+            rp = os.path.join(t, "reason.json")
+            json.dump({"errors": [err], "suites": []}, open(rp, "w"))
+            rc, o, e = run(["summarize", "--report", rp, "--out", os.path.join(t, "reason-out.json")], {})
+            line = e.strip().splitlines()[-1] if e.strip() else ""
+            good = rc == 3 and re.search(want, line) and (nowant is None or not re.search(nowant, line)) and len(line) < 280 and re.fullmatch(r"[A-Za-z0-9 ._,:()=/\-]+", line)
+            ok("summarize names the reason of %s" % label) if good else bad("summarize reason for %s: rc %d %r" % (label, rc, line[:200]))
+
+        # (1c) one case per guard, each with a 10 character planted value (a letter and a digit): it must not print, in message, value or stack.
+        V = "hunter2Zk9"
+        GUARDS = (("a quoted value with a space", '{"user":"admin","password": "my %s"}' % V), ("a value with a comma", "password=%s,%s" % (V, V)),
+                  ("a value with a semicolon", "password=a;%s" % V), ("a JSON-escaped quoted value", '\\"password\\":\\"my %s\\"' % V),
+                  ("key pass", '"pass":"%s"' % V), ("key pw", "pw=%s" % V), ("key key", "key=%s" % V), ("key sig", "sig=%s" % V), ("key sid", "sid=%s" % V),
+                  ("key session", "session=%s" % V), ("key salt", "salt=%s" % V), ("key hash", "hash=%s" % V),
+                  ("an encoded equals", "password%%3D%s" % V), ("an encoded colon", "password%%3A%s" % V),
+                  ("userinfo with no scheme", "root:%s@db.test:3306/wp" % V), ("userinfo in a tcp() DSN", "root:%s@tcp(db.test:3306)/wp" % V),
+                  ("a //host/value with no scheme", "//evil.test/%s" % V), ("a URL", "https://admin:%s@h.test/x?token=%s" % (V, V)),
+                  ("prose: wrong password", "wrong password %s for admin" % V), ("prose: PASSWORD is", "PASSWORD is %s" % V),
+                  ("prose: x-wp-nonce", "x-wp-nonce %s" % V), ("prose: ck_", "ck_%s" % V), ("a bearer header", "Authorization: Bearer %s" % V),
+                  ("a long token", "tok %s%s%s" % (V, V, V)))
+        for label, text in GUARDS:
+            for field in ("message", "value", "stack"):
+                rp = os.path.join(t, "guard.json")
+                json.dump({"errors": [{field: "Error: " + text}], "suites": []}, open(rp, "w"))
+                rc, o, e = run(["summarize", "--report", rp, "--out", os.path.join(t, "guard-out.json")], {})
+                line = e.strip().splitlines()[-1] if e.strip() else ""
+                good = rc == 3 and "hunter" not in line and "Zk9" not in line and "top-level error" in line and re.fullmatch(r"[A-Za-z0-9 ._,:()=/\-]+", line)
+                ok("summarize masks %s (%s)" % (label, field)) if good else bad("summarize leaks or breaks on %s (%s): rc %d %r" % (label, field, rc, line[:160]))
+        # What must SURVIVE the general rule: words, codes, ports, durations and versions stay readable.
+        rp = os.path.join(t, "keep.json")
+        json.dump({"errors": [{"message": "Error: ECONNREFUSED 127.0.0.1:8080 after 30000ms at a.js:1:1 on v18.19.0"}], "suites": []}, open(rp, "w"))
+        rc, o, e = run(["summarize", "--report", rp, "--out", os.path.join(t, "keep-out.json")], {})
+        ok("summarize keeps ECONNREFUSED, a port, a duration, a file position and a version") if rc == 3 and "network: Error: ECONNREFUSED 127.0.0.1:8080 after 30000ms at a.js:1:1 on v18.19.0" in e else bad("summarize ate a plain word: %r" % e.strip()[-160:])
+        # A 200 KB first line costs no more than a short one (the patterns are bounded, the line is cut first): each shape returns in under 2 s.
+        import time
+        for label, text in (("one 200 KB word", "Error: " + "a" * 200000), ("a dotted run", "ab." * 70000), ("pass repeated", "pass" * 50000), ("many words", "Error: x " * 30000), ("key then a long run", "password" + "=" * 100000)):
+            rp = os.path.join(t, "slow.json")
+            json.dump({"errors": [{"message": text}], "suites": []}, open(rp, "w"))
+            t0 = time.time()
+            rc, o, e = run(["summarize", "--report", rp, "--out", os.path.join(t, "slow-out.json")], {})
+            dt = time.time() - t0
+            ok("summarize on %s takes %.2f s" % (label, dt)) if rc == 3 and dt < 2 else bad("summarize on %s: rc %d in %.1f s" % (label, rc, dt))
+
         # A STOP is never a result (2): vps-run.sh run wc, for real, with a stub pnpm on PATH. The setup phase writes
         # report.json, as Playwright does. A failed setup, or a login check-state refuses, must exit 3 and leave NO report.
         vw = os.path.join(t, "vw")

@@ -613,6 +613,79 @@ def walk(suite, path=()):
                    "project": t.get("projectName", ""), "status": t.get("status") or res[-1].get("status", "unknown")}
 
 
+# The reason of a top-level error: a FIXED class and the first line of its text cut to the box line charset. The first line is
+# text of the upstream suite or of Playwright, so it is never trusted: URLs, secret-named keys, auth words and long tokens are masked first.
+_ERR_CLASSES = (
+    ("login-check", re.compile(r"assert-login|check-state|saved login|storage state", re.I)),
+    ("timeout", re.compile(r"timeout|timed out|ETIMEDOUT", re.I)),
+    ("network", re.compile(r"ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|net::ERR|socket hang up|fetch failed|getaddrinfo", re.I)),
+    ("browser-launch", re.compile(r"browserType\.launch|Executable doesn.t exist|playwright install|Failed to launch", re.I)),
+    ("module-missing", re.compile(r"Cannot find (?:module|package)|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION", re.I)),
+    ("config", re.compile(r"SyntaxError|ReferenceError|TypeError|is not a function|is not defined|is not iterable|cannot read prop|Invalid config|config file", re.I)),
+    ("command-failed", re.compile(r"Command failed|spawn|exited with|exit code|status [1-9]", re.I)),
+    ("http-status", re.compile(r"\b(?:HTTP|status)\b.{0,12}\b[1-5][0-9]{2}\b|\b[45][0-9]{2}\b (?:Forbidden|Unauthorized|Not Found|Bad)", re.I)),
+)
+# Every pattern below is linear: the line is cut to _ERR_CUT characters first, and each name run and each value is bounded.
+_ERR_CUT = 4000
+_ERR_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//\S{0,2000}")   # a URL, and a //host/path with no scheme
+_ERR_USERINFO = re.compile(r"[^\s/@]{0,64}:[^\s@]{1,256}@\S{0,256}")   # user:pw@host with no scheme (root:pw@db:3306, root:pw@tcp(h:3306)/wp)
+_ERR_SECRET_KV = re.compile(
+    r"(?i)[\w.-]{0,40}(?:password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consumer[_-]?key|key|sig|sid|sess|salt|hash|auth|cookie|nonce|credential)[\w.-]{0,40}"
+    r"\\?[\"']?\s{0,8}[:=]\s{0,8}"
+    r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})")   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
+_ERR_AUTH = re.compile(r"(?i)\b(bearer|basic)\s{1,8}\S{1,256}")
+_ERR_ANSI = re.compile(r"\x1b\[[0-9;?]{0,16}[ -/]{0,4}[@-~]")
+_ERR_ENC = re.compile(r"(?i)%3d|%3a")
+_ERR_TOKENISH = re.compile(r"[A-Za-z0-9]{8,}")
+
+
+def _tokenish(m):
+    """A run of 8 or more letters and digits holding both a letter and a digit is a value, never a word: (x)."""
+    t = m.group(0)
+    return "(x)" if re.search(r"[0-9]", t) and re.search(r"[A-Za-z]", t) else t
+
+
+def top_error_reason(err):
+    """`<class>: <first line>` of one top-level error of a Playwright report. The class is one of a fixed list; the first line is
+    the text of the error (message, else value, else the stack), cut, masked and cut again to printable box characters (A-Za-z0-9
+    and . , : ( ) = / _ - and a space), 140 of them. A value never leaves: a URL, userinfo, the value after a secret-named key
+    (quoted values to the closing quote), bearer/basic words, any run of 20 or more token characters and any run of 8 or more
+    letters and digits holding both a letter and a digit becomes (url), (secret), (long) or (x). The line is cut to 4000
+    characters BEFORE any pattern runs (a 300 KB line costs the same as a short one), and a cut line loses its last word, so a
+    secret split by the cut cannot print as a prefix. An error with no text names its keys, never their values."""
+    if isinstance(err, dict):
+        text = ""
+        for k in ("message", "value", "stack"):
+            v = err.get(k)
+            if isinstance(v, str) and v.strip():
+                text = v
+                break
+        keys = ",".join(sorted(re.sub(r"[^A-Za-z0-9_]", "", str(k))[:20] for k in err))[:60]
+    else:
+        text, keys = str(err), ""
+    text = text[:100000]
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        return "no-message: the error has no text (keys %s)" % (keys or "none")
+    first = lines[0]
+    if len(first) > _ERR_CUT:
+        first = first[:_ERR_CUT]
+        parts = first.rsplit(None, 1)
+        first = parts[0] if len(parts) == 2 else "(long)"
+    first = _ERR_ANSI.sub("", first)
+    cls = next((n for n, rx in _ERR_CLASSES if rx.search(text[:2000])), "other")
+    first = _ERR_ENC.sub(lambda m: "=" if m.group(0)[2] in "dD" else ":", first)
+    first = _ERR_URL.sub("(url)", first)
+    first = _ERR_USERINFO.sub("(url)", first)
+    first = _ERR_AUTH.sub(lambda m: m.group(1) + " (secret)", first)
+    first = _ERR_SECRET_KV.sub("(secret)", first)
+    first = re.sub(r"[A-Za-z0-9+/=_-]{20,}", "(long)", first)
+    first = _ERR_TOKENISH.sub(_tokenish, first)
+    first = re.sub(r"[^A-Za-z0-9 ._,:()=/-]", " ", first)
+    first = re.sub(r":{2,}", ":", re.sub(r" +", " ", first)).strip()[:140].rstrip()
+    return "%s: %s" % (cls, first)
+
+
 def cmd_summarize(a):
     """A STOP is never a result: a report whose global setup failed (top-level errors, such as the login
     assert in assert-login.mjs) or that ran no test at all is refused with exit 3, so the run stops."""
@@ -620,8 +693,7 @@ def cmd_summarize(a):
         rep = json.load(f)
     errors = rep.get("errors") or []
     if errors:
-        first = errors[0].get("message", "") if isinstance(errors[0], dict) else str(errors[0])
-        raise Stop("the report has %d top-level error(s), so the run did not reach its tests: %s" % (len(errors), first.splitlines()[0][:200] if first else "?"))
+        raise Stop("the report has %d top-level error(s), so the run did not reach its tests: %s" % (len(errors), top_error_reason(errors[0])))
     rows = [r for s in rep.get("suites", []) for r in walk(s, (s.get("title") or "",))]
     if not rows:
         raise Stop("the report holds no test: the run did not reach its tests")
