@@ -695,7 +695,7 @@ cbody() {  # cbody <root> <mode> <seed ok 1|0> <run rc> <summarize rc> <total>: 
   cat > "$r/body.sh" <<EOT
 ADDED=""
 . "\$BOX_ROOT/runarm.src"
-SUB=s; ARM_SECS=9000; MODE=$mode; ARMS="wc wc-api"
+SUB=s; ARM_SECS=9000; MODE=$mode; ARMS=wc   # only the arm the stand-in runs: job_verdict calls jobfail "arm <a>: no report" for every ARMS arm with no report (c-good wants rc 0)
 ( site_secrets() { APW=x; STOK=x; }
   timeout() { shift 2; "\$@"; }
   python3() { case "\$*" in *seed.py*) [ $seedok = 1 ] && printf x > "\$3/creds.env";; *summarize*) return $sumrc;; esac; return 0; }
