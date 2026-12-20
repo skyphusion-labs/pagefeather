@@ -2383,6 +2383,8 @@ jobs:
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
           bash tests/integration/run-process-control.sh
           node --test tests/integration/operation-history-test.mjs
+          node --test tests/integration/operation-recovery-test.mjs
+          bash tests/integration/run-recovery-control.sh
           python3 -I tests/integration/package-preview-test.py
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
