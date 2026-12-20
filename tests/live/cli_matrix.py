@@ -89,7 +89,9 @@ CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Clo
 VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile", "--cloudflare-token-file", "--confirm",
                "--name", "--report", "--zone-name", "--ledger", "--out", "--version", "--from", "--token-file",
                "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
-               "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca")
+               "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca",
+               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
+               "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
 BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
               "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
               "--dcv-delegation", "--managed-mysql")
@@ -97,7 +99,16 @@ DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-databas
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
 # Flags whose value is a path the CLI writes or reads in the run. Each must resolve under the header scratch_root (N8).
-PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger")
+PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger",
+              "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
+              "--archive-dir")
+# Flags that only the azion edge reads (0.7.1 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
+AZION_FLAGS = ("--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
+               "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
+# The verbs of `pagefeather azion` as 0.7.1 lists them, with the class of each. update, rollback, backup and remove are
+# delete-class (they change, restore or read back a deployed site); status and check are reads.
+AZION_VERBS = {"setup": "add", "restore": "add", "build": "add", "add": "add", "update": "delete", "rollback": "delete",
+               "backup": "delete", "remove": "delete", "status": "read", "check": "read"}
 SRC_SHA_RE = re.compile(r"[0-9a-f]{40}")
 TARBALL_RE = re.compile(r"[0-9a-f]{64}")
 ZONE_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
@@ -323,6 +334,8 @@ def _scope_check(p):
             ok_ = cmd == "preflight"
         if not ok_:
             raise ParseError("--preflight is a read only where 0.7.1 has a preflight path")
+    if any(f in fl for f in AZION_FLAGS) and p.edge != "azion":
+        raise ParseError("an Azion flag needs the azion edge")
     if "--dry-run" in fl and cmd not in ("db", "onboard"):
         raise ParseError("--dry-run is accepted only by db and onboard")
     if "--check" in fl and not (cmd == "onboard" and len(pos) > 1 and pos[1] in ("planetscale", "azure")):
@@ -402,7 +415,11 @@ def _classify(words):
             verb = rest[0]
             d = rest[1] if len(rest) > 1 else state
             target = base_of(d)
-            if verb in ("add", "setup"):
+            if cmd == "azion":
+                if verb not in AZION_VERBS:
+                    raise ParseError("azion verb %r is not in the table" % verb[:20])
+                kind = {"add": ADD, "delete": DELETE, "read": READ}[AZION_VERBS[verb]]
+            elif verb in ("add", "setup"):
                 kind = ADD
             elif verb == "remove":
                 kind = DELETE
@@ -759,6 +776,8 @@ def cell_problem(case, p, accounts, header):
         cfg = p.first("--mysql-config")
         if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
             return "a Wasmer add needs --managed-mysql, or a --mysql-config file labelled %s in env_files (N5)" % LABEL_PS
+    if p.edge == "azion" and p.first("--mysql-config") is not None:
+        return "an Azion run is SQLite only; --mysql-config is refused (N5)"
     if p.edge == "bunny" and p.kind == ADD:
         sqlite = (p.first("--kind") == "sqlite" or p.first("--db") == "sqlite") and p.first("--mysql-config") is None
         if not sqlite:
@@ -898,6 +917,10 @@ def validate_argv(case, argv, what, accounts, header):
         paths = [os.path.expanduser(x) for x in env_file_paths(case) if isinstance(x, str)]
         if os.path.expanduser(p.first("--cloudflare-token-file")) not in paths:
             raise FileRefused("case %s: --cloudflare-token-file must be one of the case env_files" % cid)
+    if "--azion-token-file" in p.flags:
+        paths = [os.path.expanduser(x) for x in env_file_paths(case) if isinstance(x, str)]
+        if os.path.expanduser(p.first("--azion-token-file")) not in paths:
+            raise FileRefused("case %s: --azion-token-file must be one of the case env_files" % cid)
     if (p.cf or p.kind != READ) and case.get("account") is None:
         raise FileRefused("case %s: a Cloudflare command or a write needs an account" % cid)
     if what == "readback" and p.kind != READ:
