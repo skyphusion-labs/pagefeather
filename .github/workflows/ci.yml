@@ -2333,6 +2333,7 @@ jobs:
           set -euo pipefail
           node tests/package/pack-files-test.mjs
           node tests/package/packed-contract-test.mjs
+          node --test tests/package/packed-machine-test.mjs
           node tests/package/shell-test.mjs
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
