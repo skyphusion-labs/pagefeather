@@ -983,10 +983,10 @@ ok "pagefeather#3600: the arm seed failure path calls the same note" "$(grep -qF
 mutate "$here/box-job.sh" "$T/m/sn1.sh" '{ seed_failed_note "pre-$site" "$D" $px; jobfail' '{ jobfail'
 R=$T/m-sn1; mkroot "$R" "$here"; pbody "$R" "$T/m/sn1.sh"; run "$R" "$T/m/sn1.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok"]}'
 ok "MUTANT the preseed no longer logs the failed checks: no line (the test above can go red)" "$([ -z "$(seedline "$R")" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/sn2.sh" '[:60]' '[:0]'
+mutate "$here/box-job.sh" "$T/m/sn2.sh" 'str(item))[:60]' 'str(item))[:0]'
 R=$T/m-sn2; mkroot "$R" "$here"; pbody "$R" "$T/m/sn2.sh"; run "$R" "$T/m/sn2.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok"]}'
 ok "MUTANT the names are emptied: the line names no check (the test above can go red)" "$(seedline "$R" | grep -qF 'failed checks: login-ok' && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/sn3.sh" '{24}' '{44}'
+mutate "$here/box-job.sh" "$T/m/sn3.sh" '([A-Za-z0-9_-]{24})' '([A-Za-z0-9_-]{44})'
 R=$T/m-sn3; mkroot "$R" "$here"; pbody "$R" "$T/m/sn3.sh"; run "$R" "$T/m/sn3.sh" PYRC=1 "SEEDJSON=$LONGJSON"
 ok "MUTANT names are not split every 24 characters: a 45 character name makes a line that line_ok withholds (the long-name test can go red)" "$(l=$(seedline "$R"); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/sn4.sh" 'seed_failed_note "$label" "$D" $sx; ' ''
@@ -1034,6 +1034,9 @@ mutate "$here/box-job.sh" "$T/m/arn5.sh" '    if not any(isinstance(r, dict) for
 ' ''
 R=$T/m-arn5; mkroot "$R" "$here"; abody "$R" "$T/m/arn5.sh"; run "$R" "$T/m/arn5.sh" 'RESJSON=[1, 2]'
 ok "MUTANT a rows list with no dict is not refused: the line shows 0/118 pass (the no-dict test can go red)" "$(resline "$R" | grep -qF '0/118 pass, 0 fail, 0 skip' && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/arn6.sh" 'str(r.get("title", "")))[:60]' 'str(r.get("title", "")))[:0]'
+R=$T/m-arn6; mkroot "$R" "$here"; abody "$R" "$T/m/arn6.sh"; run "$R" "$T/m/arn6.sh" "RESJSON=$RES1"
+ok "MUTANT the failing names are emptied: the failed line names no test (the names test can go red)" "$(failline "$R" | grep -qF 'p-b02 login: x' && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/arn4.sh" '([-A-Za-z0-9_]{24})' '([-A-Za-z0-9_]{44})'
 R=$T/m-arn4; mkroot "$R" "$here"; abody "$R" "$T/m/arn4.sh"; run "$R" "$T/m/arn4.sh" "RESJSON=$RES2"
 ok "MUTANT names are not split every 24 characters: the failed line is withheld by line_ok (the long-name test can go red)" "$(l=$(failline "$R"); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
