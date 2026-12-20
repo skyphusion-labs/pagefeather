@@ -24,6 +24,8 @@ async function fixture() {
   const termSeen = join(dir, 'term-seen');
   await Deno.copyFile(new URL('./fixtures/status-runner.sh', import.meta.url), wrapper);
   await Deno.copyFile(new URL('./fixtures/status-runner.mjs', import.meta.url), join(dir, 'status-runner.mjs'));
+  await Deno.mkdir(join(dir, 'bin'));
+  await Deno.symlink(join(dir, 'status-runner.mjs'), join(dir, 'bin/pagefeather.mjs'));
   await Deno.symlink(executable, join(dir, 'node'));
   await Deno.chmod(wrapper, 0o700);
   const sites = ['a', 'b', 'c', 'd', 'e'].flatMap(tenant =>

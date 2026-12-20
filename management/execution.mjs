@@ -1,5 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import { isAbsolute } from 'node:path';
+
+const providerEnv = new Set(['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']);
+
+function validEnvironment(env, cwd) {
+  // Offline packed CLI parity uses the working directory as its only home.
+  if (Object.hasOwn(env, 'HOME')) {
+    return Object.keys(env).length === 1 && env.HOME === cwd && !cwd.includes('\0');
+  }
+  return Object.entries(env).every(([key, value]) =>
+    providerEnv.has(key) && typeof value === 'string' && !value.includes('\0'));
+}
+
 // Internal executor. Only a server-owned command compiler may supply args.
 export function validateResult(text, exitCode) {
   let result;
@@ -14,13 +26,14 @@ export function validateResult(text, exitCode) {
 }
 
 export async function execute(config) {
-  const { node, entry, args, cwd, env, allowedEnv = [], timeout = 30000, maxBytes = 1048576, signal } = config ?? {};
+  const { node, entry, args, cwd, env: inputEnv, timeout = 30000, maxBytes = 1048576, signal } = config ?? {};
+  if (!inputEnv || typeof inputEnv !== 'object' || Array.isArray(inputEnv)) {
+    return { kind: 'invalid_configuration' };
+  }
+  const env = { ...inputEnv };
   if (![node, entry, cwd].every(path => typeof path === 'string' && isAbsolute(path)) ||
       !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
-      !env || typeof env !== 'object' || Array.isArray(env) || !Array.isArray(allowedEnv) ||
-      Object.entries(env).some(([key, value]) => !allowedEnv.includes(key) ||
-        /^(PATH|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|BASH_ENV|ENV)$/i.test(key) ||
-        typeof value !== 'string' || value.includes('\0')) ||
+      !validEnvironment(env, cwd) ||
       !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
     return { kind: 'invalid_configuration' };
@@ -28,6 +41,8 @@ export async function execute(config) {
   if (signal?.aborted) return { kind: 'unknown' };
   let child;
   try {
+    if (!(await Deno.stat(entry)).isFile) return { kind: 'spawn_failed' };
+    if (signal?.aborted) return { kind: 'unknown' };
     const runner = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
     child = new Deno.Command(node, {
       args: [runner, String(timeout), entry, ...args], cwd, clearEnv: true, env,

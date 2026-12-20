@@ -35,11 +35,33 @@ operations before replacing the store.
 
 ## Local HTTP service
 
-Initialize schema.sql in the database selected by PF_MANAGEMENT_SQLITE.
 Grant Deno read and write access to the database directory for SQLite
 journal files. Bind network access to 127.0.0.1 and the selected port.
 The current routes expose health, OpenAPI and authorized operation reads.
 Submission remains disabled pending the CLI metadata and approval contracts.
+
+From the repository root, use a dedicated database directory.
+Startup requires exactly one row in `schema_version` with version 1.
+This checks the version marker only. It does not validate every table.
+
+For a local service with status disabled, start with a new database.
+The first two lines create the directory and initialize the database.
+Skip them on later starts.
+
+```sh
+mkdir -p "$PWD/var/management"
+sqlite3 "$PWD/var/management/auth.db" < management/schema.sql
+export PF_MANAGEMENT_SQLITE="$PWD/var/management/auth.db"
+export PF_MANAGEMENT_PORT=8080
+unset PF_MANAGEMENT_STATUS_CONFIG
+deno run --no-prompt \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG \
+  --allow-read="$PWD/var/management" --allow-write="$PWD/var/management" \
+  --allow-net=127.0.0.1:8080 management/serve.mjs
+```
+
+Check `curl -q -fsS http://127.0.0.1:8080/api/v1/health` from another shell.
+This launch grants no subprocess access.
 
 ## Read-only site status
 
@@ -51,8 +73,28 @@ The current adapter permits only the cloudflare edge. tokenEnv names
 an environment variable containing a read-only provider token scoped to
 that account. Use a separate token from deployment credentials. Grant Deno
 access only to the configured variables, package files, database
-directory, state directory and Node executable. The service requires
+directory and Node executable. The service requires
 sites.read on the target site.
+
+For status, keep the database and port settings above. For example,
+use a config with `packageRoot` set to `/opt/pagefeather`, `node` set to
+`/usr/local/bin/node` and one `tokenEnv` named `PF_STATUS_TOKEN`.
+Supply that variable from the operator secret store before launch.
+
+```sh
+export PF_MANAGEMENT_STATUS_CONFIG="$PWD/status.json"
+deno run --no-prompt \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_STATUS_TOKEN \
+  --allow-read="$PWD/var/management,$PF_MANAGEMENT_STATUS_CONFIG,/opt/pagefeather" \
+  --allow-write="$PWD/var/management" --allow-run=/usr/local/bin/node \
+  --allow-net=127.0.0.1:8080 management/serve.mjs
+```
+
+Match the paths and variable names to the config. Deno loads package
+metadata modules in the service. Trust and protect the installed files.
+Node runs with the OS user's access, including state files and outbound
+network access. Deno grants do not confine that child. Use a dedicated
+OS account. See [execution limits](../docs/engineering/management-authorization.md#execution).
 
 The route is GET /api/v1/tenants/{tenant}/sites/{site}/status.
 A valid CLI result returns HTTP 200 even for CLI refusal or failure.

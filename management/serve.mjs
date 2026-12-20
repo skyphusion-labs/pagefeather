@@ -8,7 +8,13 @@ const path = Deno.env.get('PF_MANAGEMENT_SQLITE');
 if (!path) throw new Error('Set PF_MANAGEMENT_SQLITE to the initialized database path');
 const auth = sqliteStore(path);
 // Initialize auth schema separately under operator control.
-const operations = operationStore(auth.db);
+try {
+  const versions = auth.db.prepare('SELECT version FROM schema_version LIMIT 2').all();
+  if (versions.length !== 1 || versions[0].version !== 1) throw new Error('Expected version 1');
+} catch (cause) {
+  auth.close();
+  throw new Error('Unsupported management schema', { cause });
+}
 const port = Number(Deno.env.get('PF_MANAGEMENT_PORT') ?? '8080');
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
 const configPath = Deno.env.get('PF_MANAGEMENT_STATUS_CONFIG');
@@ -18,4 +24,5 @@ if (configPath) {
   const environment = Object.fromEntries(config.sites.map(site => [site.tokenEnv, Deno.env.get(site.tokenEnv)]));
   siteStatus = await siteStatusService({ ...config, environment });
 }
+const operations = operationStore(auth.db);
 Deno.serve({ hostname: '127.0.0.1', port }, managementHandler({ auth, operations, siteStatus }));
