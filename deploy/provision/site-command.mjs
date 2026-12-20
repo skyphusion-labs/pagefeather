@@ -214,10 +214,11 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
         const asSiteWords = (m) => String(m)
           .replace('pagefeather worker add --kind wp <name>', `pagefeather site add ${site} --db sqlite`)
           .replace(/\b(pagefeather )?worker (add|remove|update|status|list|backup|restore|rollback)(?![\w-])/g, (_, p = '', v) => `${p}site ${v}`);
-        const sio = edge === 'cloudflare' ? { ...cio, err: (m) => {
-          const text = asSiteWords(m);
-          cio.err(verb === 'restore' ? text.replaceAll('--site-token-out', '--token-file') : text);
-        } } : cio;
+        const sio = edge === 'cloudflare' ? { ...cio, err: (m) => cio.err(asSiteWords(m)) } : cio;
+        if (edge === 'cloudflare' && verb === 'restore') {
+          const report = sio.err;
+          sio.err = (m) => report(String(m).replaceAll('--site-token-out', '--token-file'));
+        }
         const rio = verb === 'list' && edge === 'cloudflare' ? { ...sio, out: (m) => { lines.push(String(m)); cio.out(m); } } : sio;
         code = exitOf(await runner(shell.profile !== undefined ? ['--profile', shell.profile, ...legacy] : legacy, cenv, rio));
         if (code === 0 && verb === 'list' && edge === 'cloudflare') await rebuild(dir, lines);
