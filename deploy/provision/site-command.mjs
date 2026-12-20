@@ -99,7 +99,7 @@ function recordWithoutEdge(site, state) {
   try {
     return readRecord(stateDirOf(state), site) ?? runRecord();
   } catch (e) {
-    if (!(e instanceof SiteError) || e.kind !== 'refused' || !/state directory/.test(e.message)) throw e;
+    if (!(e instanceof SiteError) || e.kind !== 'refused' || e.reason !== 'state-dir') throw e;
     const rec = runRecord();
     if (rec) return rec;
     throw Object.assign(e, { message: `${e.message.replace(/ Nothing was run\.$/, '')} If ${state} is the run directory of a Bunny, Azion, FastEdge or Wasmer site, add --edge <edge>. Nothing was run.` });

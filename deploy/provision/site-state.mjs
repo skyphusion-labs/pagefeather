@@ -52,12 +52,13 @@ const mkdir700 = (path) => {
 };
 
 // The state dir and its sites dir are used only when they are real directories we own that nobody else can write to.
+const refuseStateDir = (message) => { throw Object.assign(new SiteError('refused', message), { reason: 'state-dir' }); };
 function secureDir(path) {
   let st;
   try { st = lstatSync(path); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
-  if (st.isSymbolicLink() || !st.isDirectory()) fail('refused', `The state directory ${path} is a symbolic link or not a directory. Nothing was run.`);
-  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) fail('refused', `The state directory ${path} belongs to another user. Nothing was run.`);
-  if ((st.mode & 0o022) !== 0) fail('refused', `The state directory ${path} is writable by its group or by everyone (run chmod 700). Nothing was run.`);
+  if (st.isSymbolicLink() || !st.isDirectory()) refuseStateDir(`The state directory ${path} is a symbolic link or not a directory. Nothing was run.`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) refuseStateDir(`The state directory ${path} belongs to another user. Nothing was run.`);
+  if ((st.mode & 0o022) !== 0) refuseStateDir(`The state directory ${path} is writable by its group or by everyone (run chmod 700). Nothing was run.`);
 }
 const secureState = (dir) => { secureDir(dir); secureDir(sitesDir(dir)); };
 
