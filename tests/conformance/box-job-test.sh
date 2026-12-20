@@ -406,21 +406,22 @@ EOT
 }
 R=$T/three; mkroot "$R" "$here"; three_body "$R"; rm -f "$R/tfvals/media_bucket"; run "$R" "$here/box-job.sh" SITE_WP=sa SITE_WC=sb SITE_WCAPI=sc
 ok "#1676: finalize removes all three sites (remove-sa, remove-sb, remove-sc logs exist and the job log says each exit)" "$(grep -q 'site_remove_sa_exit:0' "$R/out/job.log" && grep -q 'site_remove_sb_exit:0' "$R/out/job.log" && grep -q 'site_remove_sc_exit:0' "$R/out/job.log" && echo 0 || echo 1)"
-ok "#1676: conditions.txt names all three sites" "$(grep -q 'sites: wp=sa wc=sb wc-api=sc' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "#1676: conditions.txt names all three sites" "$(grep -q 'sites: wp=sa (clean WordPress, wp suite only) wc=sb wc-api=sc store=' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/rm2.sh" '  for s in $ADDED; do   # a site left up' '  for s in $(printf "%s\n" $ADDED | head -2); do   # a site left up'
 R=$T/m-three; mkroot "$R" "$here"; three_body "$R"; run "$R" "$T/m/rm2.sh" SITE_WP=sa SITE_WC=sb SITE_WCAPI=sc
 ok "MUTANT finalize removes only two sites: the third removal assertion goes red" "$(grep -q 'site_remove_sc_exit:0' "$R/out/job.log" && echo 1 || echo 0)"
 echo "== TM-BL1203 (#1680): one job, three tiers (b-dosql, kind a, approach A)"
 P40=0123456789abcdef0123456789abcdef01234567
-MYPW1=MYSQLpwCANARYwp_Qx7Lm2Vb9; MYPW2=MYSQLpwCANARYwc_Hd4Nr8Zt3; MYPW3=MYSQLpwCANARYapi_Jf6Ys1Kc5
-MYSITES="SITE_WP=bl1203a SITE_WC=bl1203b SITE_WCAPI=bl1203c"
+MYPW1=MYSQLpwCANARYwp_Qx7Lm2Vb9; MYPW2=MYSQLpwCANARYwc_Hd4Nr8Zt3; MYPW3=MYSQLpwCANARYapi_Jf6Ys1Kc5; MYPW4=MYSQLpwCANARYstore_Wz5Pq1Ld8
+MYSITES="SITE_WP=bl1203a SITE_WC=bl1203b SITE_WCAPI=bl1203c SITE_STORE=bl1203d"
 STACKENV="NAMESPACE=cf1209-wfp SITEMAP_TITLE=cf1209-wfp-sites OUTBOUND_NAME=cf1209-wfp-outbound STATE_BUCKET_NAME=cf1209-tfstate"   # the test-account stack names (pagefeather#2069)
 mysql_creds() {  # mysql_creds <root> [WP database] [WP user]: the MySQL tier keys of creds.env (names the lead makes on the laptop)
   local d=${2:-bl1203a} u=${3:-k3m9x2q7wp01}
   { echo "MYSQL_HOST=us-east.connect.psdb.cloud"; echo "PLACEMENT=aws:us-east-1"
     echo "MYSQL_DATABASE_WP=$d"; echo "MYSQL_USER_WP=$u"; echo "MYSQL_PASSWORD_WP=$MYPW1"
     echo "MYSQL_DATABASE_WC=bl1203b"; echo "MYSQL_USER_WC=k3m9x2q7wc02"; echo "MYSQL_PASSWORD_WC=$MYPW2"
-    echo "MYSQL_DATABASE_WCAPI=bl1203c"; echo "MYSQL_USER_WCAPI=k3m9x2q7wa03"; echo "MYSQL_PASSWORD_WCAPI=$MYPW3"; } >> "$1/creds.env"  # gitleaks:allow (a planted fake)
+    echo "MYSQL_DATABASE_WCAPI=bl1203c"; echo "MYSQL_USER_WCAPI=k3m9x2q7wa03"; echo "MYSQL_PASSWORD_WCAPI=$MYPW3"
+    echo "MYSQL_DATABASE_STORE=bl1203d"; echo "MYSQL_USER_STORE=k3m9x2q7st04"; echo "MYSQL_PASSWORD_STORE=$MYPW4"; } >> "$1/creds.env"  # gitleaks:allow (a planted fake)
 }
 prerun() {  # prerun <root> <script> [VAR=val ...]: the REAL start path with a valid PF_SHA; apt-get and curl are stubs that log (a line in <root>/apicalls = an API call was reached)
   local r=$1 sc=$2 c; shift 2
@@ -467,10 +468,19 @@ mutate "$here/box-job.sh" "$T/m/p-bad.sh" '[ -z "$TIER_BAD" ] ||' 'true ||'
 R=$T/m-p-bad; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-bad.sh" $MYSITES SITE_KIND=zzz WP_STORE=preloaded
 ok "MUTANT the tier check removed: an unknown tier gets through" "$(wentOn "$R")"
 R=$T/p-aawp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a
-ok "approach-a with the wp arm (no sample-store loader exists for it) is refused" "$(refused "$R" && grep -q 'ARMS must not name wp' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/p-aawp.sh" 'ARMS must not name wp unless WP_STORE=preloaded"; bad=1;;' 'ARMS must not name wp unless WP_STORE=preloaded";;'
-R=$T/m-p-aawp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-aawp.sh" $MYSITES SITE_KIND=approach-a
-ok "MUTANT the wp-arm refusal removed: approach-a with wp gets through" "$(wentOn "$R")"
+ok "pagefeather#3512: approach-a with the wp arm and no WP_STORE passes the preflight (the clean wp site needs no sample store, so no loader)" "$(wentOn "$R")"
+R=$T/p-aalat; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a ARMS="wp latency"
+ok "approach-a with a latency arm and no wc (it measures the store site) and no WP_STORE is refused" "$(refused "$R" && grep -q 'unless WP_STORE=preloaded' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/p-aawp.sh" 'a latency with no wc unless WP_STORE=preloaded"; bad=1; fi' 'a latency with no wc unless WP_STORE=preloaded"; fi'
+R=$T/m-p-aalat; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-aawp.sh" $MYSITES SITE_KIND=approach-a ARMS="wp latency"
+ok "MUTANT the approach-a store refusal removed: wp latency without WP_STORE gets through" "$(wentOn "$R")"
+R=$T/p-lat-nowp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded ARMS=latency
+ok "ARMS=latency without wp is refused (the clean wp suite is the verdict of the job)" "$(refused "$R" && grep -q 'ARMS must also name wp' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-store-same; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_STORE=bl1203a SITE_KIND=a WP_STORE=preloaded
+ok "pagefeather#3512: a store site name equal to the wp site name is refused (the four site names must differ)" "$(refused "$R" && grep -q 'the four site names must differ' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/p-store-same.sh" ' && [ "$SITE_STORE" != "$SITE_WP" ]' ''
+R=$T/m-p-store-same; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-store-same.sh" $MYSITES SITE_STORE=bl1203a SITE_KIND=a WP_STORE=preloaded
+ok "MUTANT the store-versus-wp name check removed: the clean wp site and the store site may be one site" "$(wentOn "$R")"
 for k in a approach-a; do
   R=$T/p-ok-$k; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=$k "ARMS=wc wc-api"
   ok "positive control, tier $k: a clean config passes the preflight, reaches apt-get (stubbed to fail: exit 10) and logs its PF_TIER" "$([ "$(cat "$R/rc")" = 10 ] && [ -s "$R/apicalls" ] && grep -q "tier $k, PF_TIER=Hyperdrive" "$R/out/job.log" && echo 0 || echo 1)"
@@ -515,13 +525,14 @@ STUB
   chmod +x "$AR/pf/deploy/wfp/site" "$AR/pf/deploy/deploy.sh"
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$gj" > "$AR/grants.json"
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=${TEST_MP:-planetscale}; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
-    SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
-    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite add_log_class; do eval "$(fn "$sc" $f)"; done
+    SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; SITE_STORE=bl1203d; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm store_needed jobfail failed_site_remove addsite add_log_class; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
     curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; printf %s "$GRANTS_CODE"; }
     addsite bl1203a "wp wc"; echo $? > "$AR/rc1"
     addsite bl1203b wc; echo $? > "$AR/rc2"
+    addsite bl1203d "wp wc"; echo $? > "$AR/rc3"
     echo "$ADDED" > "$AR/added"
     env | cut -d= -f1 | grep -c '^MYSQL_PASSWORD' > "$AR/parent-pw-names" ) > "$AR/harness.out" 2>&1
 }
@@ -781,7 +792,7 @@ EOT
   cat > "$r/body.sh" <<'EOT'
 . "$BOX_ROOT/latrun.src"
 . "$BOX_ROOT/jv.src"
-ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDED=" $SITE_WP"; ADDOK=" $SITE_WP"; LATENCY_SITE_READY=1   # the wp site was added: the trap reads its 5 outputs (the tfvals of mkroot) and removes it
+ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDED=" $SITE_STORE"; ADDOK=" $SITE_STORE"; LATENCY_SITE_READY=1   # the store site was added (latency with no wc measures it, pagefeather#3512): the trap reads its 5 outputs (the tfvals of mkroot) and removes it
 tmo() { if [ "$1" = -k ]; then shift 3; timeout -k 1 2 "$@"; else timeout "$@"; fi; }   # the box tmo, but the arm call (tmo -k 30 900) is cut to 2 s; every other call (the finalize reads) is the real one
 latency_arm_run
 job_verdict
@@ -895,38 +906,163 @@ R=$T/p-aka; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh
 ok "kind a with the wp arm and no WP_STORE passes the preflight (the job loads the store itself through the mysql client, #1478 is fixed)" "$(wentOn "$R")"
 R=$T/p-aka2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a ARMS="wc wc-api"
 ok "kind a without the wp arm needs no WP_STORE (reaches apt-get)" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/pre4.sh" '    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS "' '    if [ "$WP_STORE" != preloaded ]; then case " $ARMS "'
-R=$T/m-p-aka; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/pre4.sh" $MYSITES SITE_KIND=a
+R=$T/p-aka3; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a ARMS="wp latency"
+ok "kind a with wp and a latency (the store site) and no WP_STORE passes the preflight (the job loads the store itself)" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/pre4.sh" 'if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ] && store_needed; then echo' 'if [ "$WP_STORE" != preloaded ] && store_needed; then echo'
+R=$T/m-p-aka; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/pre4.sh" $MYSITES SITE_KIND=a ARMS="wp latency"
 ok "MUTANT the approach-a-only condition dropped: kind a with wp and no WP_STORE is refused again (the positive assertion above can go red)" "$(refused "$R" && echo 0 || echo 1)"
 R=$T/p-pre-x; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=yes
 ok "WP_STORE=yes (not preloaded) is refused" "$(refused "$R" && grep -q 'WP_STORE must be unset or preloaded' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/pre1.sh" '    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS "' '    if false; then case " $ARMS "'
+mutate "$here/box-job.sh" "$T/m/pre1.sh" 'if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ] && store_needed; then echo' 'if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ] && true; then echo'
 R=$T/m-p-aawp2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/pre1.sh" $MYSITES SITE_KIND=approach-a
-ok "MUTANT the refusal no longer depends on WP_STORE: the DEFAULT approach-a wp arm gets through (the test can go red)" "$(wentOn "$R")"
-wpbody() {  # wpbody <root>: the real wp_arm_run with the edges stubbed; records which of the loader and the arm ran
-  { fn "${2:-$here/box-job.sh}" wp_site_arms; fn "${2:-$here/box-job.sh}" wp_arm_run; } > "$1/wparm.src"
-  cat > "$1/body.sh" <<'EOT'
-ADDED=""
-serial_arm_run() { echo serial >> "$BOX_ROOT/calls"; }
-store_db_update() { :; }
-. "$BOX_ROOT/wparm.src"
-addsite() { return 0; }; preloaded_ready() { echo "ready $1" >> "$BOX_ROOT/calls"; return "${READY_RC:-0}"; }; load_sample() { echo loader >> "$BOX_ROOT/calls"; SAMPLE_STATUS="loaded into $1 (stub)"; return 0; }
-runarm() { echo "runarm $1 $2" >> "$BOX_ROOT/calls"; }
+ok "MUTANT the refusal ignores whether a store arm is named: the DEFAULT approach-a wp arm is refused again (the positive assertion above can go red)" "$(refused "$R" && echo 0 || echo 1)"
+# ---- pagefeather#3512: the clean wp site (the wp suite, alone) and the store site (everything that needs the sample store) ----
+echo "-- pagefeather#3512: the wp suite runs on a CLEAN WordPress (its own site, no store, no other arm); the store arms are a separate site and a separate verdict"
+storebody() {  # storebody <root> <script>: the REAL wp_arm_run, store_arm_run, store_site_arms, store_stop, jobfail, store_verdict and job_verdict (extracted from <script>), the edges stubbed; every call lands in <root>/calls
+  local r=$1 script=$2 f
+  for f in wp_arm_run store_arm_run store_site_arms store_stop jobfail store_verdict job_verdict; do fn "$script" $f; done > "$r/store.src"
+  cat > "$r/body.sh" <<'EOT'
+ARMS="$ST_ARMS"; MODE="$ST_MODE"; ADDED=""; STORE_CTX=""; LATENCY_SITE_READY=""
+. "$BOX_ROOT/store.src"
+callrec() { echo "$*" >> "$BOX_ROOT/calls"; }
+addsite() { callrec "addsite $1 $2 woo=${ADD_WOO:-unset}"; [ "$1" != "${ADD_FAIL:-}" ] || { jobfail "site $1: add failed"; return 1; }; return 0; }
+preloaded_ready() { callrec "ready $1"; return "${READY_RC:-0}"; }
+load_sample() { callrec "loader $1"; [ "${LOAD_RC:-0}" = 0 ] || { jobfail "sample store not loaded into $1 (exit $LOAD_RC)"; return 1; }; return 0; }
+store_db_update() { callrec dbu; [ "${DBU_RC:-0}" = 0 ] || { jobfail "store db update exit $DBU_RC"; return 1; }; return 0; }
+serial_arm_run() { callrec serial; [ -n "${SER_NOCSV:-}" ] || echo csv > "$O/serial.csv.txt"; [ "${SER_RC:-0}" = 0 ] || { jobfail "arm serial exit $SER_RC"; return 1; }; return 0; }
+cache_arm_run() { callrec cache; echo log > "$O/cache-check.log.txt"; echo '{}' > "$O/oc-evidence.json"; [ "${CACHE_RC:-0}" = 0 ] || { jobfail "arm cache exit $CACHE_RC"; return 1; }; return 0; }
+runarm() { callrec "runarm $1 $2 $3 ${4-}"; [ "${WP_RC:-0}" = 0 ] || { jobfail "arm $1 exit $WP_RC"; return 1; }; echo '{}' > "$O/report-$1.json"; : > "$BOX_ROOT/wp.reported"; }
 wp_arm_run
+canary_gate
+store_arm_run
+job_verdict
 EOT
 }
-R=$T/wp-pre; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "preloaded: the loader does NOT run, the wp arm does, and conditions.txt says the store was preloaded by the lead (names the database)" "$(! grep -q loader "$R/calls" && grep -q 'runarm wp bl1203a' "$R/calls" && grep -q 'sample store (wp arm, site bl1203a): store preloaded by the lead into bl1203a' "$R/out/conditions.txt" && echo 0 || echo 1)"
-R=$T/wp-pre-a; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=a WP_STORE=preloaded SITE_WP=bl1203a
-ok "kind a preloaded: the loader does NOT run, the store is checked, then the wp arm runs, and conditions.txt names the database" "$(! grep -q loader "$R/calls" && grep -q 'ready bl1203a' "$R/calls" && grep -q 'runarm wp bl1203a' "$R/calls" && grep -q 'store preloaded by the lead into bl1203a' "$R/out/conditions.txt" && echo 0 || echo 1)"
-R=$T/wp-pre-nr; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=a WP_STORE=preloaded SITE_WP=bl1203a READY_RC=1
-ok "kind a preloaded, store not ready: the wp arm does NOT run" "$(grep -q 'ready bl1203a' "$R/calls" && ! grep -q 'runarm' "$R/calls" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/pre5.sh" 'if preloaded_ready "$SITE_WP"; then wp_site_arms' 'if true; then wp_site_arms'
-R=$T/m-wp-nr; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R" "$T/m/pre5.sh"; run "$R" "$T/m/pre5.sh" SITE_KIND=a WP_STORE=preloaded SITE_WP=bl1203a READY_RC=1
-ok "MUTANT the readiness result ignored: the wp arm runs on a store that is not ready (the test can go red)" "$(grep -q 'runarm' "$R/calls" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/pre2.sh" 'if [ "$WP_STORE" = preloaded ]; then   # a MySQL tier' 'if false; then   # a MySQL tier'
-R=$T/m-wp-pre; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R" "$T/m/pre2.sh"; run "$R" "$T/m/pre2.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "MUTANT the preloaded branch never taken: the loader runs on a store the lead made (the test can go red)" "$(grep -q loader "$R/calls" && echo 0 || echo 1)"
+st() {  # st <root> <arms> <mode> [VAR=val ...]: one job over the stubs; SC=<script> picks a mutant
+  local R=$1 arms=$2 mode=$3; shift 3
+  mkroot "$R" "$here"; mysql_creds "$R"; storebody "$R" "${SC:-$here/box-job.sh}"
+  run "$R" "${SC:-$here/box-job.sh}" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a SITE_STORE=bl1203d ST_ARMS="$arms" ST_MODE="$mode" "$@"
+}
+calls_of() { tr '\n' ' ' < "$1/calls"; }
+WPC='addsite bl1203a wp woo=0 runarm wp bl1203a wp SEED_NO_WOO=1 '
+STC='addsite bl1203d wp wc woo=unset ready bl1203d '
+store_isolated() {  # rc 26, the failure only in storefail.txt, the wp suite ran and its row is intact
+  [ "$(cat "$1/rc")" = 26 ] && [ ! -s "$1/jobfail.txt" ] && [ -s "$1/storefail.txt" ] && [ -e "$1/wp.reported" ] && grep -q 'runarm wp bl1203a' "$1/calls" && grep -q 'job STORE FAILED' "$1/out/job.log" && ! grep -q 'job FAILED' "$1/out/job.log"
+}
+R=$T/s-all; st "$R" "serial cache wp" round
+ok "rule 1: the wp suite runs FIRST on its own site, added with no WooCommerce (ADD_WOO=0, SEED_NO_WOO=1): no loader, no readiness check, no db update, no serial, cache or latency on it" "$(c=$(calls_of "$R"); [ "${c:0:${#WPC}}" = "$WPC" ] && [ "$(grep -c bl1203a "$R/calls")" = 2 ] && echo 0 || echo 1)"
+ok "the store site (its own database) runs LAST: its readiness check, ONE db update, serial, then cache; the job ends rc 0" "$([ "$(calls_of "$R")" = "${WPC}${STC}dbu serial cache " ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+ok "the wp window (UTC) is logged and recorded in conditions.txt, and conditions.txt says the STORE site (not the wp site) holds the preloaded store" "$(grep -q 'arm wp window start 20' "$R/out/job.log" && grep -Eq '^arm wp window: 20[0-9T:Z-]+ \.\. 20[0-9T:Z-]+ \(UTC' "$R/out/conditions.txt" && grep -q 'sample store (store site bl1203d; the wp site bl1203a is a clean WordPress with no store): store preloaded by the lead into bl1203d' "$R/out/conditions.txt" && echo 0 || echo 1)"
+R=$T/s-wp; st "$R" "wp" round
+ok "ARMS=wp alone: the clean wp suite runs and NO store site is added" "$([ "$(calls_of "$R")" = "$WPC" ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/s-ser; st "$R" "serial" round
+ok "ARMS=serial alone: the store site only (no wp suite), the db update, then serial" "$([ "$(calls_of "$R")" = "${STC}dbu serial " ] && echo 0 || echo 1)"
+R=$T/s-cache; st "$R" "cache" round
+ok "pagefeather#3447: ARMS=cache alone runs the DB update first, on the store site" "$([ "$(calls_of "$R")" = "${STC}dbu cache " ] && echo 0 || echo 1)"
+R=$T/s-lat; st "$R" "wp latency" round
+ok "ARMS=wp latency (no wc): the store site is added and its store checked (the latency arm measures it); no db update, no serial or cache" "$([ "$(calls_of "$R")" = "${WPC}${STC}" ] && echo 0 || echo 1)"
+R=$T/s-a-load; st "$R" "serial cache wp" round SITE_KIND=a WP_STORE=
+ok "kind a, no WP_STORE: the loader runs on the STORE site, after the clean wp suite; the wp site is never loaded and no preloaded check runs" "$([ "$(calls_of "$R")" = "${WPC}addsite bl1203d wp wc woo=unset loader bl1203d dbu serial cache " ] && echo 0 || echo 1)"
+# rule 2: a store-site failure never marks the wp row failed and never blocks the wp suite
+for sc in SER_RC=1 DBU_RC=1 CACHE_RC=1 SER_NOCSV=1 ADD_FAIL=bl1203d READY_RC=1; do
+  R=$T/s-iso-${sc%%=*}; st "$R" "serial cache wp" round "$sc"
+  ok "rule 2: a store-site failure ($sc) is exit 26 STORE FAILED: nothing in jobfail.txt, the wp suite ran first and its row stands" "$(store_isolated "$R" && echo 0 || echo 1)"
+done
+R=$T/s-iso-LOAD; st "$R" "serial cache wp" round LOAD_RC=1 SITE_KIND=a WP_STORE=
+ok "rule 2: the sample store NOT LOADED (kind a loader failed) is exit 26 STORE FAILED, the wp row stands" "$(store_isolated "$R" && echo 0 || echo 1)"
+R=$T/s-both; st "$R" "serial cache wp" round WP_RC=1 SER_RC=1
+ok "rule 2, the other side: a failed wp suite AND a failed store arm is exit 22 (the wp failure is not masked), each failure stays in its own file, and the store failure is also named" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm wp exit 1' "$R/jobfail.txt" && ! grep -q serial "$R/jobfail.txt" && grep -q 'arm serial exit 1' "$R/storefail.txt" && grep -q 'store failures also' "$R/out/job.log" && grep -q 'job FAILED' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/s-wpfail; st "$R" "serial cache wp" round WP_RC=1
+ok "rule 2, a failed wp suite does not stop the store arms in a round, and is its own exit 22" "$([ "$(cat "$R/rc")" = 22 ] && [ "$(calls_of "$R")" = "${WPC}${STC}dbu serial cache " ] && [ ! -s "$R/storefail.txt" ] && echo 0 || echo 1)"
+# rule 3: the canary stays fail-fast, per site
+R=$T/s-can-ser; st "$R" "serial cache wp" canary SER_RC=1
+ok "rule 3: a canary whose serial arm fails ends the STORE arms (the cache arm does not run), exit 26, and the clean wp suite had already run and stands" "$(store_isolated "$R" && [ "$(calls_of "$R")" = "${WPC}${STC}dbu serial " ] && grep -qF 'canary fail-fast, the store arms end: arm serial exit 1' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/s-can-dbu; st "$R" "serial cache wp" canary DBU_RC=1
+ok "pagefeather#3447, rule 3: a canary whose DB update fails ends the store arms before serial and cache start (exit 26)" "$(store_isolated "$R" && [ "$(calls_of "$R")" = "${WPC}${STC}dbu " ] && echo 0 || echo 1)"
+R=$T/s-can-ok; st "$R" "serial cache wp" canary
+ok "a clean canary runs the wp suite, then the db update, serial and cache (exit 0)" "$([ "$(calls_of "$R")" = "${WPC}${STC}dbu serial cache " ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/s-can-wp; st "$R" "serial cache wp" canary WP_RC=1
+ok "rule 3, the other side: a canary whose wp suite fails still ends the job at once (exit 22), before the store site is even added" "$([ "$(cat "$R/rc")" = 22 ] && [ "$(calls_of "$R")" = "$WPC" ] && grep -q 'arm wp exit 1' "$R/jobfail.txt" && echo 0 || echo 1)"
+order_ok() { awk '/^wp_arm_run$/ {w=NR} /^store_arm_run$/ {s=NR} END {exit !(w > 0 && s > w)}' "$1"; }
+ok "rule 1 (order): the job calls the clean wp suite before the store site" "$(order_ok "$here/box-job.sh" && echo 0 || echo 1)"
+# the mutants: each one breaks one rule, and the matching test above goes red
+mutate "$here/box-job.sh" "$T/m/s1.sh" 'jobfail() { if [ -n "${STORE_CTX:-}" ]; then' 'jobfail() { if false; then'
+SC=$T/m/s1.sh st "$T/m-s1" "serial cache wp" round SER_RC=1
+ok "MUTANT jobfail ignores the store context: a serial failure lands in jobfail.txt and the job ends exit 22 (rule 2 goes red)" "$([ "$(cat "$T/m-s1/rc")" = 22 ] && [ -s "$T/m-s1/jobfail.txt" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s2.sh" '  local STORE_CTX=1
+  ! want_arm serial' '  ! want_arm serial'
+SC=$T/m/s2.sh st "$T/m-s2" "serial cache wp" round SER_NOCSV=1
+ok "MUTANT store_verdict runs outside the store context: a missing serial.csv is a wp-channel failure, exit 22 (rule 2 goes red)" "$([ "$(cat "$T/m-s2/rc")" = 22 ] && [ -s "$T/m-s2/jobfail.txt" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s3.sh" '  store_needed || return 0
+  STORE_CTX=1
+' '  store_needed || return 0
+'
+SC=$T/m/s3.sh st "$T/m-s3" "serial cache wp" round DBU_RC=1
+ok "MUTANT the store site runs outside the store context: a failed db update is a wp-channel failure, exit 22 (rule 2 goes red)" "$([ "$(cat "$T/m-s3/rc")" = 22 ] && [ -s "$T/m-s3/jobfail.txt" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s4.sh" '  if [ -s "$ROOT/jobfail.txt" ]; then [ ! -s "$ROOT/storefail.txt" ]' '  if false; then [ ! -s "$ROOT/storefail.txt" ]'
+SC=$T/m/s4.sh st "$T/m-s4" "serial cache wp" round WP_RC=1 SER_RC=1
+ok "MUTANT the wp failure no longer decides the verdict: a store failure masks it as exit 26 (the wp-failure test goes red)" "$([ "$(cat "$T/m-s4/rc")" = 26 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s5.sh" '  canary_mode && [ -s "$ROOT/storefail.txt" ] || return 1' '  return 1'
+SC=$T/m/s5.sh st "$T/m-s5" "serial cache wp" canary SER_RC=1
+ok "MUTANT the store stop never stops: the cache arm runs after a serial failure in a canary (rule 3 goes red)" "$(grep -q '^cache$' "$T/m-s5/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s6.sh" 'store_db_update; store_stop && return 0; fi' 'store_db_update; fi'
+SC=$T/m/s6.sh st "$T/m-s6" "serial cache wp" canary DBU_RC=1
+ok "MUTANT no stop after the DB update: a failed update lets serial and cache run in a canary (the pagefeather#3447 test goes red)" "$(grep -q '^serial$' "$T/m-s6/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s7.sh" '  want_arm serial && serial_arm_run
+  store_stop && return 0' '  want_arm serial && serial_arm_run'
+SC=$T/m/s7.sh st "$T/m-s7" "serial cache wp" canary SER_RC=1
+ok "MUTANT no stop after the serial arm: the cache arm runs after a serial failure in a canary (rule 3 goes red)" "$(grep -q '^cache$' "$T/m-s7/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s8.sh" '  want_arm serial && serial_arm_run
+  store_stop' '  want_arm serial && serial_arm_run
+  want_arm serial && store_db_update
+  store_stop'
+SC=$T/m/s8.sh st "$T/m-s8" "serial" round
+ok "MUTANT a second DB update after serial: the run-once assertion goes red" "$([ "$(calls_of "$T/m-s8")" = "${STC}dbu serial dbu " ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s9.sh" '  if ADD_WOO=0 addsite "$SITE_WP" wp; then' '  if addsite "$SITE_WP" wp; then'
+SC=$T/m/s9.sh st "$T/m-s9" "wp" round
+ok "MUTANT the wp site is added with WooCommerce: the clean-wp assertion goes red" "$(grep -q 'woo=unset' "$T/m-s9/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s10.sh" 'runarm wp "$SITE_WP" wp "SEED_NO_WOO=1"' 'runarm wp "$SITE_WP" wp'
+SC=$T/m/s10.sh st "$T/m-s10" "wp" round
+ok "MUTANT the seed is not told to skip WooCommerce: the clean-wp assertion goes red" "$(grep -q 'runarm wp bl1203a wp $' "$T/m-s10/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s11.sh" '  want_arm wp || return 0
+  if ADD_WOO=0' '  want_arm wp || return 0
+  load_sample "$SITE_WP"
+  if ADD_WOO=0'
+SC=$T/m/s11.sh st "$T/m-s11" "wp" round
+ok "MUTANT a store load runs on the wp site before the suite: the first-and-alone assertion goes red" "$(grep -q '^loader bl1203a$' "$T/m-s11/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s12a.sh" 'wp_arm_run
+canary_gate
+# ---- wc on' 'store_arm_run
+canary_gate
+# ---- wc on'
+mutate "$T/m/s12a.sh" "$T/m/s12.sh" 'store_arm_run
+fi
+want_arm latency' 'wp_arm_run
+fi
+want_arm latency'
+ok "MUTANT the store site is called before the wp suite: the order test goes red" "$(order_ok "$T/m/s12.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/s13.sh" '  store_needed || return 0
+  STORE_CTX=1' '  STORE_CTX=1'
+SC=$T/m/s13.sh st "$T/m-s13" "wp" round
+ok "MUTANT the store site is added whatever ARMS name: ARMS=wp alone adds it (the clean-wp-alone test goes red)" "$(grep -q 'addsite bl1203d' "$T/m-s13/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/s14.sh" '  store_needed || return 0' '  want_arm serial || return 0'
+SC=$T/m/s14.sh st "$T/m-s14" "wp latency" round
+ok "MUTANT the store site is not added for a latency with no wc: the latency arm has no site (the latency test goes red)" "$(grep -q 'addsite bl1203d' "$T/m-s14/calls" && echo 1 || echo 0)"
+
+echo "-- pagefeather#3512: which database login each arm takes (arm_tags): the wp suite and the store site never share one"
+armtags() { ( ARMS=$1; eval "$(fn "${2:-$here/box-job.sh}" want_arm)"; eval "$(fn "${2:-$here/box-job.sh}" arm_tags)"; arm_tags | tr '\n' ' ' ); }
+ok "arm_tags: wp wc wc-api serial cache latency takes WP WC WCAPI and ONE store login" "$([ "$(armtags 'wp wc wc-api serial cache latency')" = 'WP WC WCAPI STORE ' ] && echo 0 || echo 1)"
+ok "arm_tags: wp latency (no wc) takes WP and the store login (the latency arm measures the store site)" "$([ "$(armtags 'wp latency')" = 'WP STORE ' ] && echo 0 || echo 1)"
+ok "arm_tags: wp wc latency takes WP and WC only (latency measures the wc site)" "$([ "$(armtags 'wp wc latency')" = 'WP WC ' ] && echo 0 || echo 1)"
+ok "arm_tags: cache alone takes the store login, never the wp login" "$([ "$(armtags cache)" = 'STORE ' ] && echo 0 || echo 1)"
+ok "arm_tags: serial cache takes the store login ONCE" "$([ "$(armtags 'serial cache')" = 'STORE ' ] && echo 0 || echo 1)"
+ok "arm_tags: wp serial takes WP and STORE (two databases)" "$([ "$(armtags 'wp serial')" = 'WP STORE ' ] && echo 0 || echo 1)"
+ok "arm_tags: import takes WP" "$([ "$(armtags import)" = 'WP ' ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/at1.sh" 'serial) echo STORE;;' 'serial) echo WP;;'
+ok "MUTANT serial takes the wp login: the arm_tags test for serial goes red" "$([ "$(armtags 'serial cache' "$T/m/at1.sh")" = 'STORE ' ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/at2.sh" 'latency) want_arm wc ||' 'latency) true ||'
+ok "MUTANT latency takes no login: the arm_tags test for wp latency goes red" "$([ "$(armtags 'wp latency' "$T/m/at2.sh")" = 'WP STORE ' ] && echo 1 || echo 0)"
+
 
 echo "-- preloaded_ready: the admin password and the product count (stub curl; the password goes by stdin, never argv)"
 prl() {  # prl <root> <script> <admin reply> <product count>: runs the real function with the edges stubbed; rc in <root>/prc
@@ -1237,32 +1373,14 @@ EOT
   ( cd "$r" && env BOX_ROOT="$r" KIND=$kind bash "$r/body.sh" > "$r/box.log" 2>&1 )
 }
 R=$T/ls-a; lsrun "$R" "$here/box-job.sh" a
-ok "kind a: the loader got the site's login (password, database, provider, host) and loaded bl1203a, and the status names the mysql client" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw=SET db=bl1203a provider=planetscale host=us-east.connect.psdb.cloud site=bl1203a' "$R/loader.env" && grep -q 'through the mysql client, kind a' "$R/lstatus" && echo 0 || echo 1)"
+ok "kind a: the loader got the site's login (password, database, provider, host) and loaded bl1203a, and the status names the mysql client" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw=SET db=bl1203d provider=planetscale host=us-east.connect.psdb.cloud site=bl1203a' "$R/loader.env" && grep -q 'through the mysql client, kind a' "$R/lstatus" && echo 0 || echo 1)"
 ok "kind a: no MYSQL_PASSWORD name is in the job env after the load (MUST 7)" "$([ "$(cat "$R/jobpw")" = 0 ] && echo 0 || echo 1)"
 R=$T/ls-b; lsrun "$R" "$here/box-job.sh" b-dosql
 ok "positive control, b-dosql: the loader gets no database login and no provider" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw= db= provider= host= site=bl1203a' "$R/loader.env" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ls0.sh" '( if mysql_tier; then mysql_env WP; fi' '( if false; then mysql_env WP; fi'
-mutate "$T/m/ls0.sh" "$T/m/ls1.sh" 'unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample' 'unset SITE_ORIGIN; fi && if [ "$SITE_KIND" = a ]; then mysql_env WP; fi && SAMPLE_STORE=$sample'
+mutate "$here/box-job.sh" "$T/m/ls0.sh" '( if mysql_tier; then mysql_env STORE; fi' '( if false; then mysql_env STORE; fi'
+mutate "$T/m/ls0.sh" "$T/m/ls1.sh" 'unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample' 'unset SITE_ORIGIN; fi && if [ "$SITE_KIND" = a ]; then mysql_env STORE; fi && SAMPLE_STORE=$sample'
 R=$T/m-ls; lsrun "$R" "$T/m/ls1.sh" a
 ok "MUTANT mysql_env runs after lib.sh (which resets ROOT): the loader gets no password (the test can go red)" "$(grep -q 'pw=SET' "$R/loader.env" && echo 1 || echo 0)"
-wp_kind_a() {  # the real wp_arm_run on kind a with no WP_STORE: the loader runs, the preloaded check does not
-  local r=$1 sc=$2; mkroot "$r" "$here"; { fn "$sc" wp_site_arms; fn "$sc" wp_arm_run; } > "$r/wparm.src"
-  cat > "$r/body.sh" <<'EOT'
-ADDED=""
-serial_arm_run() { echo serial >> "$BOX_ROOT/calls"; }
-store_db_update() { :; }
-. "$BOX_ROOT/wparm.src"
-addsite() { return 0; }; preloaded_ready() { echo "ready $1" >> "$BOX_ROOT/calls"; return 0; }; load_sample() { echo loader >> "$BOX_ROOT/calls"; SAMPLE_STATUS="loaded into $1 (stub)"; return 0; }
-runarm() { echo "runarm $1 $2" >> "$BOX_ROOT/calls"; }
-wp_arm_run
-EOT
-  run "$r" "$sc" SITE_KIND=a SITE_WP=bl1203a
-}
-R=$T/wp-a-load; wp_kind_a "$R" "$here/box-job.sh"
-ok "kind a, no WP_STORE: the loader runs, then the wp arm; the preloaded check does not run" "$(grep -q loader "$R/calls" && grep -q 'runarm wp bl1203a' "$R/calls" && ! grep -q '^ready' "$R/calls" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/wa1.sh" '    elif load_sample "$SITE_WP"; then' '    elif false; then'
-R=$T/m-wp-a-load; wp_kind_a "$R" "$T/m/wa1.sh"
-ok "MUTANT the loader branch removed: the wp arm no longer runs on kind a (the test can go red)" "$(grep -q 'runarm' "$R/calls" 2>/dev/null && echo 1 || echo 0)"
 
 for pair in WP:wp WC:wc WCAPI:wc-api; do
   tag=${pair%:*}; arm=${pair#*:}
@@ -1358,7 +1476,7 @@ ok "ARMS=serial on approach-a with WP_STORE=preloaded passes the preflight and l
 R=$T/p-ser-wp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS="serial wp"
 ok "ARMS=serial wp passes (the wp database and login are read once, not flagged as used twice)" "$(wentOn "$R")"
 R=$T/p-ser-np; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a ARMS=serial
-ok "ARMS=serial without WP_STORE=preloaded is refused" "$(refused "$R" && grep -q 'ARMS names serial: it runs on the preloaded wp store' "$R/out/STOP.txt" && echo 0 || echo 1)"
+ok "ARMS=serial without WP_STORE=preloaded is refused" "$(refused "$R" && grep -q 'ARMS names serial: it runs on the preloaded sample store' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/p-ser-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded ARMS=serial
 ok "ARMS=serial on kind a is refused (approach-a only)" "$(refused "$R" && grep -q 'ARMS names serial: it is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
 for n in 0 51 abc 5.5 "" 100; do
@@ -1371,7 +1489,7 @@ for n in 1 50; do
   R=$T/p-ser-ok-$n; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=serial SERIAL_ROUNDS=$n
   ok "SERIAL_ROUNDS=$n (the bounds) passes" "$(wentOn "$R")"
 done
-mutate "$here/box-job.sh" "$T/m/ser1.sh" '    [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; } ;; esac' '    : ;; esac'
+mutate "$here/box-job.sh" "$T/m/ser1.sh" '    [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded sample store (the store site, never the clean wp site), so WP_STORE must be preloaded: refused"; bad=1; } ;; esac' '    : ;; esac'
 R=$T/m-ser1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/ser1.sh" $MYSITES SITE_KIND=approach-a ARMS=serial
 ok "MUTANT the WP_STORE condition of serial removed: it gets through" "$(wentOn "$R")"
 mutate "$here/box-job.sh" "$T/m/ser2.sh" '    [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }' ':'
@@ -1380,14 +1498,14 @@ ok "MUTANT the tier condition of serial removed: kind a gets through" "$(wentOn 
 mutate "$here/box-job.sh" "$T/m/ser3.sh" '{ [[ $SERIAL_ROUNDS =~ ^[0-9]{1,2}$ ]] && [ "$SERIAL_ROUNDS" -ge 1 ] && [ "$SERIAL_ROUNDS" -le 50 ]; } ||' 'true ||'
 R=$T/m-ser3; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/ser3.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=serial SERIAL_ROUNDS=51
 ok "MUTANT the rounds bound removed: 51 gets through" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/ser4.sh" 'serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;;' 'serial) echo WP;;'
+mutate "$here/box-job.sh" "$T/m/ser4.sh" 'serial) echo STORE;;' 'serial) echo WP;;'
 R=$T/m-ser4; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/ser4.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS="serial wp"
 ok "MUTANT serial always adds the WP tag: ARMS=serial wp is refused as a database used twice (the dedupe test can go red)" "$(refused "$R" && grep -q 'used twice' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ser5.sh" 'serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;;' 'serial) ;;'
-R=$T/m-ser5; mkroot "$R" "$here"; mysql_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_WP/d' "$R/creds.env"; prerun "$R" "$T/m/ser5.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=serial
-ok "MUTANT serial needs no WP tag: ARMS=serial with no WP password gets through (the need-the-WP-login test can go red)" "$(wentOn "$R")"
-R=$T/p-ser-nopw; mkroot "$R" "$here"; mysql_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_WP/d' "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=serial
-ok "ARMS=serial with no WP database password is refused (the serial arm needs the wp site login)" "$(refused "$R" && grep -q 'MYSQL_PASSWORD_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/ser5.sh" 'serial) echo STORE;;' 'serial) ;;'
+R=$T/m-ser5; mkroot "$R" "$here"; mysql_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_STORE/d' "$R/creds.env"; prerun "$R" "$T/m/ser5.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=serial
+ok "MUTANT serial needs no store login: ARMS=serial with no store password gets through (the need-the-store-login test can go red)" "$(wentOn "$R")"
+R=$T/p-ser-nopw; mkroot "$R" "$here"; mysql_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_STORE/d' "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=serial
+ok "ARMS=serial with no STORE database password is refused (the serial arm runs on the store site login, pagefeather#3512)" "$(refused "$R" && grep -q 'MYSQL_PASSWORD_STORE' "$R/out/STOP.txt" && echo 0 || echo 1)"
 
 echo "-- pq1210 (#2101): DB_CLOCK_TICK reaches deploy.sh; the serial arm runs before the wp arm; the CSV and the windows ship"
 A=$T/dct-def; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
@@ -1399,61 +1517,17 @@ done
 mutate "$here/box-job.sh" "$T/m/dct3.sh" '    [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210' '    :   # pq1210'
 A=$T/m-dct3; TEST_DCT=on addrun "$T/m/dct3.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the export removed: deploy.sh does not see DB_CLOCK_TICK=on (the pass-through test can go red)" "$(grep -q '^dbclock=on$' "$A/dbclock" && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/dct4.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } ||' '  want_arm "$arm" ||'
+mutate "$here/box-job.sh" "$T/m/dct4.sh" 'want_arm "$arm" || { [ "$arm" = wp ] && { want_arm import || want_arm upgrade; }; } ||' 'want_arm "$arm" ||'
 A=$T/m-dct4; addrun "$T/m/dct4.sh" "$A" approach-a "$GOODG" 200
-ok "(control) the wp site add with ARMS wp is unchanged by the serial clause" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
+ok "(control) the wp site add with ARMS wp is unchanged by the import and upgrade clause" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
 
-serbody() {  # serbody <root> <arms>: the real wp_arm_run, wp_site_arms and the real addsite gate order, edges stubbed; calls land in <root>/calls
-  { fn "${3:-$here/box-job.sh}" wp_site_arms; fn "${3:-$here/box-job.sh}" wp_arm_run; } > "$1/wparm.src"
-  cat > "$1/body.sh" <<EOT
-ADDED=""; ARMS="$2"
-serial_arm_run() { echo serial >> "\$BOX_ROOT/calls"; }
-store_db_update() { :; }
-cache_arm_run() { echo cache >> "\$BOX_ROOT/calls"; }
-. "\$BOX_ROOT/wparm.src"
-addsite() { return 0; }; preloaded_ready() { echo "ready \$1" >> "\$BOX_ROOT/calls"; return 0; }; load_sample() { echo loader >> "\$BOX_ROOT/calls"; return 0; }
-runarm() { echo "runarm \$1 \$2" >> "\$BOX_ROOT/calls"; }
-wp_arm_run
-EOT
-}
-R=$T/ser-both; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial wp wc"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "ARMS=serial wp: the store check, then the serial arm, then the wp arm, in that order" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a serial runarm wp bl1203a ' ] && echo 0 || echo 1)"
-ok "the wp window is logged (start and end, UTC) and recorded in conditions.txt" "$(grep -q 'arm wp window start 20' "$R/out/job.log" && grep -q 'arm wp window end 20' "$R/out/job.log" && grep -Eq '^arm wp window: 20[0-9T:Z-]+ \.\. 20[0-9T:Z-]+ \(UTC' "$R/out/conditions.txt" && echo 0 || echo 1)"
-R=$T/ser-only; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "ARMS=serial alone: the serial arm runs and the wp suite does NOT" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a serial ' ] && echo 0 || echo 1)"
-R=$T/ser-none; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "wp wc"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "ARMS without serial: no serial arm, the wp suite runs as before" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a runarm wp bl1203a ' ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ser6.sh" '  want_arm serial && serial_arm_run
-  canary_gate
-  want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp; then' '  want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp; then'
-mutate "$T/m/ser6.sh" "$T/m/ser7.sh" '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
-  fi
-}' '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
-  fi
-  want_arm serial && serial_arm_run
-}'
-R=$T/m-ser7; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial wp wc" "$T/m/ser7.sh"; run "$R" "$T/m/ser7.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "MUTANT the serial arm after the wp arm: the order assertion goes red" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a runarm wp bl1203a serial ' ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ser8.sh" '  want_arm serial && serial_arm_run
-  canary_gate
-  want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp; then' '  want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp; then'
-R=$T/m-ser8; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial wp wc" "$T/m/ser8.sh"; run "$R" "$T/m/ser8.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "MUTANT the serial arm never called: it does not run (the test can go red)" "$(grep -q serial "$R/calls" && echo 1 || echo 0)"
 
 serrun() {  # serrun <root> <pyrc> <csv 1|0> [script]: the real serial_arm_run (extracted), python3 stubbed (records argv, whether ADMIN_PASSWORD was set), then job_verdict with ARMS=serial
   local r=$1
   fn "${4:-$here/box-job.sh}" serial_arm_run > "$r/serarm.src"
   cat > "$r/body.sh" <<EOT
 . "\$BOX_ROOT/serarm.src"
-ADDED=""; ARMS="serial"; SUB=s; SERIAL_ROUNDS=3; SITE_WP=bl1203a; SITE_KIND=approach-a
+ADDED=""; ARMS="serial"; SUB=s; SERIAL_ROUNDS=3; SITE_STORE=bl1203d; SITE_KIND=approach-a
 site_secrets() { APW=PWplanted99xyz; STOK=x; addval "\$APW"; }
 tmo() { shift; "\$@"; }
 python3() {
@@ -1461,14 +1535,14 @@ python3() {
   [ $3 = 1 ] && { out=""; while [ \$# -gt 0 ]; do [ "\$1" = --out ] && out=\$2; shift; done; printf 'round,step,method,path,status,wall_ms\n1,dashboard,GET,/wp-admin/,200,12.3\n' > "\$out"; }
   return $2
 }
-serial_arm_run
+STORE_CTX=1; serial_arm_run; STORE_CTX=""
 unset -f python3
 job_verdict
 EOT
 }
 R=$T/sr-ok; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
 ok "serial_arm_run: the driver is called with --rounds 3 and --out <stage>/serial.csv.txt, python3 -I, and the password is NOT in argv" "$(grep -q -- '-I tests/conformance/serial-flow.py --rounds 3 --out .*/stage/serial.csv.txt' "$R/py.argv" && ! grep -q PWplanted99xyz "$R/py.argv" && echo 0 || echo 1)"
-ok "serial_arm_run: the password reached the driver by its environment, with the site origin in B" "$(grep -q '^pwset=yes b=https://bl1203a.s.workers.dev$' "$R/py.env" && echo 0 || echo 1)"
+ok "serial_arm_run: the password reached the driver by its environment, with the site origin in B" "$(grep -q '^pwset=yes b=https://bl1203d.s.workers.dev$' "$R/py.env" && echo 0 || echo 1)"
 ok "a clean serial arm ends rc 0 and serial.csv.txt SHIPS (the output allowlist takes it)" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/serial.csv.txt" ] && echo 0 || echo 1)"
 ok "the serial arm creates no unused scratch directory" "$([ ! -e "$R/serial-run" ] && echo 0 || echo 1)"
 ok "the serial window (start and end, UTC) is in the job log and in conditions.txt with the rounds" "$(grep -q 'arm serial window start 20' "$R/out/job.log" && grep -q 'arm serial_exit:0 window end 20' "$R/out/job.log" && grep -Eq '^arm serial: rounds=3 window 20[0-9T:Z-]+ \.\. 20[0-9T:Z-]+ \(UTC' "$R/out/conditions.txt" && echo 0 || echo 1)"
@@ -1482,9 +1556,9 @@ mutate "$here/box-job.sh" "$T/m/ser-password.sh" '  SERIAL_WIN_START=$(date -u +
 R=$T/m-sr-password; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1 "$T/m/ser-password.sh"; run "$R" "$T/m/ser-password.sh" SITE_KIND=approach-a
 ok "MUTANT the raw serial log contains the password, which is still masked before shipping" "$(grep -Fq 'serial test canary PWplanted99xyz' "$R/job.raw" && grep -Fq 'serial test canary ***' "$R/out/job.log" && ! serial_password_clean "$R" && echo 0 || echo 1)"
 R=$T/sr-fail; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 1 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "a failing driver (exit 1) fails the job: rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm serial exit 1' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "a failing driver (exit 1) fails the job: rc 26, conditions.txt names it" "$([ "$(cat "$R/rc")" = 26 ] && grep -q 'arm serial exit 1' "$R/out/conditions.txt" && echo 0 || echo 1)"
 R=$T/sr-nocsv; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "a driver that exits 0 and wrote no CSV fails the job: rc 22" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm serial: no serial.csv' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "a driver that exits 0 and wrote no CSV fails the job: rc 26" "$([ "$(cat "$R/rc")" = 26 ] && grep -q 'arm serial: no serial.csv' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ser9.sh" '    jobfail "arm serial exit $rc${why:+: $why}"' '    :'
 R=$T/m-sr-fail; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 1 1 "$T/m/ser9.sh"; run "$R" "$T/m/ser9.sh" SITE_KIND=approach-a
 ok "MUTANT a failed driver is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
@@ -1496,13 +1570,13 @@ ok "MUTANT neither CSV check: a serial arm with no CSV ends rc 0" "$([ "$(cat "$
 mutate "$here/box-job.sh" "$T/m/ser12.sh" '--out "$O/serial.csv.txt"' '--out "$O/serial.csv"'
 R=$T/m-sr-ext; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1 "$T/m/ser12.sh"; run "$R" "$T/m/ser12.sh" SITE_KIND=approach-a
 ok "MUTANT the CSV named serial.csv: the output allowlist DROPS it (why it ships as serial.csv.txt)" "$([ ! -e "$R/out/serial.csv" ] && [ ! -e "$R/out/serial.csv.txt" ] && echo 0 || echo 1)"
-# ---- #3164, canary cqtwl5 (2026-12-20): the gate after serial and cache in wp_site_arms; the serial reason line reaches the job log and the jobfail text ----
+# ---- #3164, canary cqtwl5 (2026-12-20), now per site (pagefeather#3512): the stop after serial and cache in store_site_arms; the serial reason line reaches the job log and the jobfail text ----
 swrun() {  # swrun <root> <mode> <serial rc> <cache rc> [script]: the real wp_site_arms, serial_arm_run, serial_reason, with python3 and the wp and cache arms stubbed; markers: wp.ran, cache.ran, next.ran
   local r=$1 script=${5:-$here/box-job.sh}
-  { fn "$script" serial_arm_run; fn "$script" serial_reason; fn "$script" wp_site_arms; } > "$r/swarm.src"
+  { for f in serial_arm_run serial_reason store_site_arms store_stop jobfail store_verdict job_verdict; do fn "$script" $f; done; } > "$r/swarm.src"
   cat > "$r/body.sh" <<EOT
 . "\$BOX_ROOT/swarm.src"
-ADDED=""; ARMS="serial cache wp"; SUB=s; SERIAL_ROUNDS=3; SITE_WP=bl1203a; SITE_KIND=approach-a; MODE=$2
+ADDED=""; ARMS="serial cache"; SUB=s; SERIAL_ROUNDS=3; SITE_STORE=bl1203d; SITE_KIND=approach-a; MODE=$2; STORE_CTX=""
 site_secrets() { APW=PWplanted99xyz; STOK=x; addval "\$APW"; }
 tmo() { shift; "\$@"; }
 store_db_update() { :; }
@@ -1513,82 +1587,38 @@ python3() {
   [ $3 = 0 ] || printf 'warn\nserial-flow: FAILED: old line\nserial-flow: FAILED: round 1 step dashboard: HTTP 500, expected 200 @x #3 \`y\`; ::z\nnot serial-flow: FAILED: ignored line\n' >&2
   return $3
 }
-cache_arm_run() { echo ran > "\$BOX_ROOT/cache.ran"; [ $4 = 0 ] || jobfail "arm cache exit $4"; return $4; }
-runarm() { echo ran > "\$BOX_ROOT/wp.ran"; }
-wp_site_arms
+cache_arm_run() { echo ran > "\$BOX_ROOT/cache.ran"; echo log > "\$O/cache-check.log.txt"; echo x > "\$O/oc-evidence.json"; [ $4 = 0 ] || jobfail "arm cache exit $4"; return $4; }
+STORE_CTX=1; store_site_arms; STORE_CTX=""
 echo ran > "\$BOX_ROOT/next.ran"
 job_verdict
 EOT
 }
 sw() { local R=$1; shift; mkroot "$R" "$here"; mysql_creds "$R"; swrun "$R" "$@"; run "$R" "${4:-$here/box-job.sh}" SITE_KIND=approach-a; }
 R=$T/sw-canary; sw "$R" canary 1 0
-ok "#3164: a canary whose serial arm fails ends rc 22 before the cache and wp arms start" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/wp.ran" ] && [ ! -e "$R/cache.ran" ] && [ ! -e "$R/next.ran" ] && grep -qF 'canary fail-fast (#3376)' "$R/out/job.log" && echo 0 || echo 1)"
-ok "#3164: the serial reason (last anchored line, safe characters only) is in the job log and in the job FAILED line" "$(grep -qF 'arm serial reason: round 1 step dashboard: HTTP 500, expected 200 x 3 y :z' "$R/out/job.log" && grep -qF 'job FAILED: arm serial exit 1: round 1 step dashboard: HTTP 500, expected 200 x 3 y :z' "$R/out/job.log" && ! grep -qF 'ignored line' "$R/out/job.log" && ! grep -qF 'old line' "$R/out/job.log" && echo 0 || echo 1)"
+ok "#3164, pagefeather#3512: a canary whose serial arm fails ends the STORE arms (the cache arm does not start), exit 26, the job goes on to its verdict" "$([ "$(cat "$R/rc")" = 26 ] && [ ! -e "$R/cache.ran" ] && [ -e "$R/next.ran" ] && grep -qF 'canary fail-fast, the store arms end' "$R/out/job.log" && echo 0 || echo 1)"
+ok "#3164: the serial reason (last anchored line, safe characters only) is in the job log and in the job STORE FAILED line" "$(grep -qF 'arm serial reason: round 1 step dashboard: HTTP 500, expected 200 x 3 y :z' "$R/out/job.log" && grep -qF 'job STORE FAILED (wp and wc rows stand): arm serial exit 1: round 1 step dashboard: HTTP 500, expected 200 x 3 y :z' "$R/out/job.log" && ! grep -qF 'ignored line' "$R/out/job.log" && ! grep -qF 'old line' "$R/out/job.log" && echo 0 || echo 1)"
 ok "#3164: the job log has the reason line, and no mention, issue reference, backtick, double colon or semicolon of the serial stderr is in it" "$(grep -qF 'arm serial reason: round 1 step dashboard' "$R/out/job.log" && ! grep -F 'serial reason:' "$R/out/job.log" | grep -qE '[@#`;]|::' && echo 0 || echo 1)"
 R=$T/sw-cache; sw "$R" canary 0 1
-ok "#3164: a canary whose cache arm fails ends rc 22 before the wp arm starts" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/cache.ran" ] && [ ! -e "$R/wp.ran" ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+ok "#3164, pagefeather#3512: a canary whose cache arm fails ends rc 26 (it is the last store arm; the job goes on to its verdict)" "$([ "$(cat "$R/rc")" = 26 ] && [ -e "$R/cache.ran" ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/sw-round; sw "$R" round 1 1
-ok "#3164: a round runs every arm after a serial failure (wp and cache run, the verdict is rc 22)" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/cache.ran" ] && [ -e "$R/wp.ran" ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
+ok "#3164, pagefeather#3512: a round runs the cache arm after a serial failure (the verdict is exit 26)" "$([ "$(cat "$R/rc")" = 26 ] && [ -e "$R/cache.ran" ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/sw-good; sw "$R" canary 0 0
-ok "#3164: a clean canary runs serial, cache and wp, in that order" "$([ -e "$R/cache.ran" ] && [ -e "$R/wp.ran" ] && [ -e "$R/next.ran" ] && ! grep -qF 'serial reason' "$R/out/job.log" && echo 0 || echo 1)"
+ok "#3164: a clean canary runs serial and cache (exit 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/cache.ran" ] && [ -e "$R/next.ran" ] && ! grep -qF 'serial reason' "$R/out/job.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/swg1.sh" '  want_arm serial && serial_arm_run
-  canary_gate
+  store_stop && return 0
   want_arm cache' '  want_arm serial && serial_arm_run
   want_arm cache'
 R=$T/m-sw-g1; sw "$R" canary 1 0 "$T/m/swg1.sh"
-ok "MUTANT no gate after the serial arm: the cache arm runs after a serial failure (the cache gate still ends the job before wp; the test can go red)" "$([ -e "$R/cache.ran" ] && [ ! -e "$R/wp.ran" ] && [ "$(cat "$R/rc")" = 22 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/swg2.sh" '  want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp' '  want_arm cache && cache_arm_run
-  if want_arm wp'
-R=$T/m-sw-g2; sw "$R" canary 0 1 "$T/m/swg2.sh"
-ok "MUTANT no gate after the cache arm: the canary runs the wp arm after a cache failure (the test can go red)" "$([ -e "$R/wp.ran" ] && echo 0 || echo 1)"
+ok "MUTANT no stop after the serial arm: the cache arm runs after a serial failure in a canary (the test can go red)" "$([ -e "$R/cache.ran" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/swr.sh" '    [ -z "$why" ] || log "arm serial reason: $why"' '    :'
 R=$T/m-sw-reason; sw "$R" canary 1 0 "$T/m/swr.sh"
-ok "MUTANT the reason is not logged: the job log is there (the canary ended at the gate) and has no serial reason line (the test can go red)" "$([ "$(cat "$R/rc")" = 22 ] && grep -qF 'canary fail-fast (#3376)' "$R/out/job.log" && ! grep -qF 'arm serial reason:' "$R/out/job.log" && echo 0 || echo 1)"
+ok "MUTANT the reason is not logged: the canary ended the store arms (exit 26) and the job log has no serial reason line (the test can go red)" "$([ "$(cat "$R/rc")" = 26 ] && grep -qF 'canary fail-fast, the store arms end' "$R/out/job.log" && ! grep -qF 'arm serial reason:' "$R/out/job.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/swa.sh" "grep -a '^serial-flow: FAILED: '" "grep -a 'serial-flow: FAILED: '"
 R=$T/m-sw-anchor; sw "$R" canary 1 0 "$T/m/swa.sh"
 ok "MUTANT the grep is not anchored: a line that only contains the text is taken as the reason (the test can go red)" "$(grep -qF 'arm serial reason: not serial-flow: FAILED: ignored line' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/sw-long; mkroot "$R" "$here"; mysql_creds "$R"; swrun "$R" canary 1 0; sed -i.bak "s/round 1 step dashboard: HTTP 500, expected 200/$(printf 'W%.0s' $(seq 1 300))/" "$R/body.sh" && run "$R" "$here/box-job.sh" SITE_KIND=approach-a
 ok "#3164: a 300-character token in the reason is replaced by (long), not split: the job log line passes the stream line rule (at most 240 characters, no run of 32 or more)" "$(grep -F 'arm serial reason:' "$R/out/job.log" | awk '{ if (length($0) > 240 || $0 ~ /[A-Za-z0-9_-]{32}/) bad=1 } END { exit bad ? 1 : 0 }' && grep -qF 'arm serial reason: (long)' "$R/out/job.log" && ! grep -qF WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW "$R/out/job.log" && echo 0 || echo 1)"
 
-# pagefeather#3447: the preloaded store keeps the db_version of the WordPress that dumped it; the DB update runs ONCE, first, before serial and cache
-dbu() {  # dbu <root> <arms> <mode> <update rc> [script]: the real wp_site_arms, the update step and the arms stubbed, calls in <root>/calls
-  local r=$1 script=${5:-$here/box-job.sh}
-  { fn "$script" wp_site_arms; } > "$r/dbu.src"
-  cat > "$r/body.sh" <<EOT
-. "\$BOX_ROOT/dbu.src"
-ADDED=""; ARMS="$2"; MODE=$3
-store_db_update() { echo dbu >> "\$BOX_ROOT/calls"; [ $4 = 0 ] || jobfail "store db update exit $4"; return $4; }
-serial_arm_run() { echo serial >> "\$BOX_ROOT/calls"; }
-cache_arm_run() { echo cache >> "\$BOX_ROOT/calls"; }
-runarm() { echo "runarm \$1" >> "\$BOX_ROOT/calls"; }
-wp_site_arms
-job_verdict
-EOT
-  run "$r" "$script" SITE_KIND=approach-a
-}
-dbu_new() { mkroot "$1" "$here"; mysql_creds "$1"; dbu "$@"; }
-R=$T/dbu-all; dbu_new "$R" "serial cache wp" round 0
-ok "pagefeather#3447: the DB update runs first, then serial, cache and the wp suite" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial cache runarm wp ' ] && echo 0 || echo 1)"
-R=$T/dbu-wp; dbu_new "$R" "wp" round 0
-ok "pagefeather#3447: ARMS=wp alone runs no DB update step (the seed does it)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'runarm wp ' ] && echo 0 || echo 1)"
-R=$T/dbu-cache; dbu_new "$R" "cache" round 0
-ok "pagefeather#3447: ARMS=cache alone runs the DB update first" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu cache ' ] && echo 0 || echo 1)"
-R=$T/dbu-fail; dbu_new "$R" "serial cache wp" canary 1
-ok "pagefeather#3447: a canary whose DB update fails ends rc 22 before any arm starts, naming the step" "$([ "$(cat "$R/rc")" = 22 ] && [ "$(tr '\n' ' ' < "$R/calls")" = 'dbu ' ] && grep -qF 'store db update exit 1' "$R/out/job.log" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/dbu1.sh" '  if want_arm serial || want_arm cache; then store_db_update; canary_gate; fi' '  :'
-R=$T/m-dbu1; dbu_new "$R" "serial cache wp" round 0 "$T/m/dbu1.sh"
-ok "MUTANT no DB update step: the order assertion goes red (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial cache runarm wp ' ] && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/dbu2.sh" 'store_db_update; canary_gate; fi' 'canary_gate; fi'
-R=$T/m-dbu2; dbu_new "$R" "serial cache wp" canary 1 "$T/m/dbu2.sh"
-ok "MUTANT no gate after the DB update: a failed update lets the arms run (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu ' ] && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/dbu3.sh" '  want_arm serial && serial_arm_run
-  canary_gate' '  want_arm serial && serial_arm_run
-  want_arm serial && store_db_update
-  canary_gate'
-R=$T/m-dbu3; dbu_new "$R" "serial" round 0 "$T/m/dbu3.sh"
-ok "MUTANT the update runs a second time after serial: the run-once assertion goes red (the test can go red)" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'dbu serial dbu ' ] && echo 0 || echo 1)"
 
 # pagefeather#3447 (ernst): the job-log note of the DB update is short; the whole log line (timestamp, text, note) must pass the stream's line_ok, or the stream sends [withheld: long token]
 mkdir -p "$T/dun"
@@ -1668,7 +1698,7 @@ for a in "serial cache" "cache wp" "serial cache wp"; do
   ok "ARMS=[$a] passes (the wp database and login are read once, not flagged as used twice)" "$(wentOn "$R")"
 done
 R=$T/p-cache-np; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a MYSQL_PROVIDER=azure ARMS=cache
-ok "ARMS=cache without WP_STORE=preloaded is refused" "$(refused "$R" && grep -q 'ARMS names cache: it runs on the preloaded wp store' "$R/out/STOP.txt" && echo 0 || echo 1)"
+ok "ARMS=cache without WP_STORE=preloaded is refused" "$(refused "$R" && grep -q 'ARMS names cache: it runs on the preloaded sample store' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/p-cache-ns; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=cache
 ok "ARMS=cache on the default provider (planetscale, no triggers) is refused (a site with no cross-request cache fails the checks by design)" "$(refused "$R" && grep -q 'ARMS names cache: its checks need the cross-request cache' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/p-cache-s0; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MYSQL_PROVIDER=planetscale ARMS=cache
@@ -1678,7 +1708,7 @@ ok "ARMS=cache on kind a is refused (approach-a only)" "$(refused "$R" && grep -
 mutate "$here/box-job.sh" "$T/m/cache1.sh" '[ "$MYSQL_PROVIDER" = azure ] || { echo "ARMS names cache: its checks need the cross-request cache, which is the versions cache (it needs triggers), so MYSQL_PROVIDER must be azure: refused"; bad=1; } ;; esac' ': ;; esac'
 R=$T/m-cache1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/cache1.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=cache
 ok "MUTANT the azure condition of cache removed: planetscale gets through" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/cache2.sh" 'cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;;' 'cache) echo WP;;'
+mutate "$here/box-job.sh" "$T/m/cache2.sh" 'cache) case " $ARMS " in *" serial "*) ;; *) echo STORE;; esac;;' 'cache) echo STORE;;'
 R=$T/m-cache2; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$T/m/cache2.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MYSQL_PROVIDER=azure ARMS="serial cache"
 ok "MUTANT cache always adds the WP tag: ARMS=serial cache is refused as a database used twice (the dedupe test can go red)" "$(refused "$R" && grep -q 'used twice' "$R/out/STOP.txt" && echo 0 || echo 1)"
 
@@ -1695,29 +1725,15 @@ mutate "$here/box-job.sh" "$T/m/oc4.sh" '    [ -z "${OBJECT_CACHE_L2:-}" ] || ex
 A=$T/m-oc4; TEST_L2=1 addrun "$T/m/oc4.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the L2 export removed: deploy.sh does not see OBJECT_CACHE_L2=1" "$(grep -q 'l2=1 ' "$A/ocenv" && echo 1 || echo 0)"
 A=$T/oc-cache; TEST_ARMS=cache addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
-ok "ARMS=cache alone: the wp site IS added (rc 0, deploy.sh ran once) and the wc site is not (rc != 0)" "$([ "$(cat "$A/rc1")" = 0 ] && [ "$(cat "$A/rc2")" != 0 ] && [ "$(grep -c deploy.sh "$A/deploys")" = 1 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/oc5.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } ||' '  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } ||'
+ok "ARMS=cache alone: the STORE site is added (rc 0, deploy.sh ran once, on bl1203d), the clean wp site and the wc site are not (pagefeather#3512)" "$([ "$(cat "$A/rc3")" = 0 ] && [ "$(cat "$A/rc1")" != 0 ] && [ "$(cat "$A/rc2")" != 0 ] && [ "$(grep -c deploy.sh "$A/deploys")" = 1 ] && grep -q 'deploy.sh NAME=bl1203d ' "$A/deploys" && echo 0 || echo 1)"
+ok "(control) the default ARMS (wp wc wc-api): the store site is NOT added, the wp site is" "$([ "$(cat "$T/oc-def/rc3")" != 0 ] && [ "$(cat "$T/oc-def/rc1")" = 0 ] && ! grep -q 'NAME=bl1203d ' "$T/oc-def/deploys" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/oc5.sh" 'want_arm "$arm" || { [ "$arm" = wp ] && { want_arm import || want_arm upgrade; }; } ||' 'want_arm "$arm" || { [ "$arm" = wp ] && { want_arm cache || want_arm import || want_arm upgrade; }; } ||'
 A=$T/m-oc5; TEST_ARMS=cache addrun "$T/m/oc5.sh" "$A" approach-a "$GOODG" 200
-ok "MUTANT the addsite gate does not know cache: ARMS=cache adds no site (the wp site test can go red)" "$([ "$(cat "$A/rc1")" != 0 ] && [ ! -s "$A/deploys" ] && echo 0 || echo 1)"
+ok "MUTANT the wp site gate lets cache add the clean wp site: it IS added (the clean-wp-site test can go red)" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/oc6.sh" 'store_needed || { log "no arm needs the store site: site $s is not added"; return 1; }' ':'
+A=$T/m-oc6; addrun "$T/m/oc6.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the store site gate removed: the default ARMS add the store site (the control above can go red)" "$([ "$(cat "$A/rc3")" = 0 ] && echo 0 || echo 1)"
 
-echo "-- ab1210 (#2154): the cache arm runs after serial and BEFORE the wp suite; alone it runs no wp suite"
-R=$T/cr-all; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial cache wp wc"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "ARMS=serial cache wp: the store check, serial, cache, then the wp suite, in that order" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a serial cache runarm wp bl1203a ' ] && echo 0 || echo 1)"
-R=$T/cr-only; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "cache"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "ARMS=cache alone: the cache arm runs and the wp suite does NOT" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a cache ' ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/cr1.sh" '  want_arm cache && cache_arm_run
-  canary_gate
-  if want_arm wp; then' '  if want_arm wp; then'
-mutate "$T/m/cr1.sh" "$T/m/cr2.sh" '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
-  fi
-}' '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
-  fi
-  want_arm cache && cache_arm_run
-}'
-R=$T/m-cr2; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial cache wp" "$T/m/cr2.sh"; run "$R" "$T/m/cr2.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "MUTANT the cache arm after the wp suite: the order assertion goes red" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a serial runarm wp bl1203a cache ' ] && echo 0 || echo 1)"
-R=$T/m-cr1; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "cache wp" "$T/m/cr1.sh"; run "$R" "$T/m/cr1.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
-ok "MUTANT the cache arm never called: it does not run (the test can go red)" "$(grep -q cache "$R/calls" && echo 1 || echo 0)"
 
 cachrun() {  # cachrun <root> <check rc> <A part in the log 1|0> <evidence rc> <evidence file 1|0> [script] [cache_check_a.py present 1|0]: the real cache_arm_run (extracted), python3 stubbed (records argv and env), then job_verdict with ARMS=cache
   local r=$1
@@ -1725,7 +1741,7 @@ cachrun() {  # cachrun <root> <check rc> <A part in the log 1|0> <evidence rc> <
   fn "${6:-$here/box-job.sh}" cache_arm_run > "$r/cacharm.src"
   cat > "$r/body.sh" <<EOT
 . "\$BOX_ROOT/cacharm.src"
-ADDED=""; ARMS="cache"; SUB=s; SITE_WP=bl1203a; SITE_KIND=approach-a; PF_SHA=$P40
+ADDED=""; ARMS="cache"; SUB=s; SITE_STORE=bl1203d; SITE_KIND=approach-a; PF_SHA=$P40
 site_secrets() { APW=PWplanted99xyz; STOK=TOKplanted88abc; addval "\$APW"; addval "\$STOK"; }
 tmo() { shift; "\$@"; }
 python3() {
@@ -1738,16 +1754,16 @@ python3() {
       return $4 ;;
   esac
 }
-cache_arm_run
+STORE_CTX=1; cache_arm_run; STORE_CTX=""
 echo "after=\${SPIKE_TOKEN:+LEAKED}\${ADMIN_PASSWORD:+LEAKED}" > "\$BOX_ROOT/after.env"
 unset -f python3
 job_verdict
 EOT
 }
 R=$T/cc-ok; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "cache_arm_run: cache_check.py runs under python3 -I, with the A part alone, STRICT_SKIPS=1, the operator token and the site origin" "$(grep -q -- '-I runtime/tests/cache_check.py' "$R/py1.argv" && grep -q '^pwset=yes tok=yes b=https://bl1203a.s.workers.dev strict=1 only=1 l2=off$' "$R/py1.env" && echo 0 || echo 1)"
+ok "cache_arm_run: cache_check.py runs under python3 -I, with the A part alone, STRICT_SKIPS=1, the operator token and the site origin" "$(grep -q -- '-I runtime/tests/cache_check.py' "$R/py1.argv" && grep -q '^pwset=yes tok=yes b=https://bl1203d.s.workers.dev strict=1 only=1 l2=off$' "$R/py1.env" && echo 0 || echo 1)"
 ok "cache_arm_run: neither the password nor the token is in any argv" "$(! grep -qe PWplanted99xyz -e TOKplanted88abc "$R/py1.argv" "$R/py2.argv" && echo 0 || echo 1)"
-ok "cache_arm_run: oc-evidence.py gets the stage path oc-evidence.json and the same token by environment" "$(grep -q -- '-I tests/conformance/oc-evidence.py .*/stage/oc-evidence.json' "$R/py2.argv" && grep -q '^pwset=yes tok=yes b=https://bl1203a.s.workers.dev$' "$R/py2.env" && echo 0 || echo 1)"
+ok "cache_arm_run: oc-evidence.py gets the stage path oc-evidence.json and the same token by environment" "$(grep -q -- '-I tests/conformance/oc-evidence.py .*/stage/oc-evidence.json' "$R/py2.argv" && grep -q '^pwset=yes tok=yes b=https://bl1203d.s.workers.dev$' "$R/py2.env" && echo 0 || echo 1)"
 ok "R22: the token and the password do not outlive the arm in the job shell (the browser suite gets no token)" "$([ "$(cat "$R/after.env")" = 'after=' ] && echo 0 || echo 1)"
 ok "a clean cache arm ends rc 0 and cache-check.log.txt and oc-evidence.json SHIP (the output allowlist takes both)" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/cache-check.log.txt" ] && [ -s "$R/out/oc-evidence.json" ] && echo 0 || echo 1)"
 ok "the cache window (UTC), the L2 label and the missing A11 red run are in conditions.txt" "$(grep -Eq '^arm cache: window 20[0-9T:Z-]+ \.\. 20[0-9T:Z-]+ \(UTC; cache-check.log.txt and oc-evidence.json; STRICT_SKIPS=1, CACHE_ARM_L2=off; the A11 red run was NOT made by this job\)' "$R/out/conditions.txt" && echo 0 || echo 1)"
@@ -1758,27 +1774,27 @@ mutate "$here/box-job.sh" "$T/m/cc1.sh" '  [ "${OBJECT_CACHE_L2:-}" != 1 ] || l2
 R=$T/m-cc1; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1 "$T/m/cc1.sh"; run "$R" "$T/m/cc1.sh" SITE_KIND=approach-a
 ok "MUTANT the label is always on: the site that deployed L2 off is labelled on (the off-label assertion can go red)" "$(grep -q 'l2=off$' "$R/py1.env" && echo 1 || echo 0)"
 R=$T/cc-fail; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 1 1 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "a failing cache_check (exit 1) fails the job: rc 22, conditions.txt names it, the log still ships" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache exit 1' "$R/out/conditions.txt" && [ -s "$R/out/cache-check.log.txt" ] && echo 0 || echo 1)"
+ok "a failing cache_check (exit 1) fails the job: rc 26, conditions.txt names it, the log still ships" "$([ "$(cat "$R/rc")" = 26 ] && grep -q 'arm cache exit 1' "$R/out/conditions.txt" && [ -s "$R/out/cache-check.log.txt" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cc2.sh" '  [ $rc = 0 ] || jobfail "arm cache exit $rc"' '  :'
 R=$T/m-cc2; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 1 1 0 1 "$T/m/cc2.sh"; run "$R" "$T/m/cc2.sh" SITE_KIND=approach-a
 ok "MUTANT a failed cache_check is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 R=$T/cc-noa; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 0 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "cache_check exits 0 but its log has no A part (an arm that never ran): rc 22, conditions.txt says so" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache: the log has no A part' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "cache_check exits 0 but its log has no A part (an arm that never ran): rc 26, conditions.txt says so" "$([ "$(cat "$R/rc")" = 26 ] && grep -q 'arm cache: the log has no A part' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cc3.sh" '  grep -q '"'"'^A arm: L2='"'"' "$lg" && grep -Eq '"'"'^[0-9]+ of [0-9]+ passed'"'"' "$lg" || { jobfail "arm cache: the log has no A part (arm line or summary)"; rc=1; }' ':'
 R=$T/m-cc3; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 0 0 1 "$T/m/cc3.sh"; run "$R" "$T/m/cc3.sh" SITE_KIND=approach-a
 ok "MUTANT the A-part guard removed: an empty log with exit 0 ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 R=$T/cc-evfail; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 3 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "oc-evidence exits 3 (an answer was not kept): rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache: oc-evidence exit 3' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "oc-evidence exits 3 (an answer was not kept): rc 26, conditions.txt names it" "$([ "$(cat "$R/rc")" = 26 ] && grep -q 'arm cache: oc-evidence exit 3' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cc4.sh" '[ $ex = 0 ] || { jobfail "arm cache: oc-evidence exit $ex"; rc=1; }' ':'
 R=$T/m-cc4; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 3 1 "$T/m/cc4.sh"; run "$R" "$T/m/cc4.sh" SITE_KIND=approach-a
 ok "MUTANT a failed oc-evidence is not a failure: rc 0 (it still ships the file the stub wrote)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 R=$T/cc-nofile; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "oc-evidence exits 0 and wrote no file: rc 22 (job_verdict)" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache: no oc-evidence.json' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "oc-evidence exits 0 and wrote no file: rc 26 (job_verdict)" "$([ "$(cat "$R/rc")" = 26 ] && grep -q 'arm cache: no oc-evidence.json' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cc5.sh" '  ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"' ':'
 R=$T/m-cc5; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 0 "$T/m/cc5.sh"; run "$R" "$T/m/cc5.sh" SITE_KIND=approach-a
 ok "MUTANT no evidence check in job_verdict: a cache arm with no oc-evidence.json ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 R=$T/cc-nosha; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1 "" 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
-ok "a PF_SHA with no cache_check_a.py (#2157 not in it): the checks do NOT run, rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/py1.argv" ] && grep -q 'arm cache: no cache_check_a.py at this sha' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "a PF_SHA with no cache_check_a.py (#2157 not in it): the checks do NOT run, rc 26, conditions.txt names it" "$([ "$(cat "$R/rc")" = 26 ] && [ ! -e "$R/py1.argv" ] && grep -q 'arm cache: no cache_check_a.py at this sha' "$R/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cc6.sh" '  [ -f "$PFD/runtime/tests/cache_check_a.py" ] ||' '  : ||'
 R=$T/m-cc6; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1 "$T/m/cc6.sh" 0; run "$R" "$T/m/cc6.sh" SITE_KIND=approach-a
 ok "MUTANT the sha guard removed: the checks run against a sha that has no cache_check_a.py" "$([ -e "$R/py1.argv" ] && echo 0 || echo 1)"
@@ -2084,7 +2100,7 @@ ok "AZD6: resources.txt names the made databases and users before the sites, wit
 R=$T/azd-arms; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS=wc
 ok "AZD7: ARMS=wc makes only the wc database (the arm tags decide), and the wp keys are not derived" "$([ "$(azcalls "$R" create)" = 1 ] && grep -q '^create db=bl1203b ' "$R/sitedb.calls" && ! grep -q '^MYSQL_.*_WP=' "$R/creds.env" && echo 0 || echo 1)"
 R=$T/azd-cache; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS=cache WP_STORE=preloaded
-ok "AZD8: ARMS=cache alone makes the wp database (the arm runs on the wp login)" "$([ "$(azcalls "$R" create)" = 1 ] && grep -q '^create db=bl1203a ' "$R/sitedb.calls" && grep -q '^MYSQL_PASSWORD_WP=' "$R/creds.env" && echo 0 || echo 1)"
+ok "AZD8: ARMS=cache alone makes the STORE database only (the arm runs on the store login, never the clean wp database; pagefeather#3512)" "$([ "$(azcalls "$R" create)" = 1 ] && grep -q '^create db=bl1203d ' "$R/sitedb.calls" && grep -q '^MYSQL_PASSWORD_STORE=' "$R/creds.env" && ! grep -q '^MYSQL_PASSWORD_WP=' "$R/creds.env" && echo 0 || echo 1)"
 # the failure paths
 R=$T/azd-dropfail; azroot "$R"; : > "$R/drop.fail"; azrun "$R" "$here/box-job.sh"
 ok "AZD9: a drop that does not read back gone is exit 21, named in job.log, and the run still ships (fail closed, not silent)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'AZURE DATABASE bl1203a AND USER bl1203au[0-9a-f]* STILL THERE' "$R/out/job.log" && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
@@ -2111,6 +2127,11 @@ R=$T/azs4; azroot "$R"; : > "$R/room.full"; azrun "$R" "$here/box-job.sh" SITE_T
 ok "AZS4: a full server is a jobfail that names used, max and need, and no database is made" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ -e "$R/tier.stop" ] && grep -qx 'az room: 630/800, need 210' "$R/jobfail.txt" && [ "$(azcalls "$R" create)" = 0 ] && echo 0 || echo 1)"
 R=$T/azs5; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS=wc SITE_TAG=cqzzzzw
 ok "AZS5: the room asks for one create per arm tag (ARMS=wc: creates=1)" "$(grep -q '^room keep= creates=1 ' "$R/sitedb.order" && echo 0 || echo 1)"
+R=$T/azs6; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS="wp wc wc-api serial cache latency" WP_STORE=preloaded SITE_TAG=cqzzzzw
+ok "AZS6, pagefeather#3512: a job that needs the store site asks the room for FOUR creates (the clean wp, wc, wc-api and the store database), and makes four" "$(grep -q '^room keep= creates=4 ' "$R/sitedb.order" && [ "$(azcalls "$R" create)" = 4 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azs6.sh" 'serial) echo STORE;;' 'serial) echo WP;;'
+R=$T/m-azs6; azroot "$R"; azrun "$R" "$T/m/azs6.sh" ARMS="serial wc" WP_STORE=preloaded SITE_TAG=cqzzzzw
+ok "MUTANT serial takes the wp database: the store database is not made (AZD8 and AZS6 go red)" "$(grep -q '^create db=cqzzzzwd ' "$R/sitedb.calls" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/azs-a.sh" '  az_sweep || { : > "$ROOT/tier.stop"; return 1; }' '  true'
 R=$T/m-azs-a; azroot "$R"; azrun "$R" "$T/m/azs-a.sh" SITE_TAG=cqzzzzw
 ok "MUTANT no sweep: AZS1 goes red (the sweep is never called)" "$(grep -q '^sweep' "$R/sitedb.order" && echo 1 || echo 0)"

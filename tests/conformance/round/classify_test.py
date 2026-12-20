@@ -166,7 +166,7 @@ class End(unittest.TestCase):
             self.assertEqual((r["end"], r["code"]), ("defect", code))
 
     def test_a_store_site_failure_is_its_own_code_and_the_wp_row_stands_on_its_own_report(self):   # pagefeather#3512: box-job.sh exit 26, the store arms failed, every suite arm matched
-        r = C.classify_end(ctx({"conditions.txt": cond(GOOD, "none"), "job.log": "finalize start (job rc 26)\njob STORE FAILED (the wp and wc suite verdicts are not affected): arm serial exit 1;\n"}, status="FAILED"))
+        r = C.classify_end(ctx({"conditions.txt": cond(GOOD, "none"), "job.log": "finalize start (job rc 26)\njob STORE FAILED (wp and wc rows stand): arm serial exit 1;\n"}, status="FAILED"))
         self.assertEqual((r["end"], r["code"], r["rc"]), ("defect", "STORE_FAILED", 26))
         self.assertTrue(r["arms"]["wp"]["match"] is True and r["arms"]["wc"]["match"] is True)   # the suite rows are read as the box measured them
         r = C.classify_end(ctx({"conditions.txt": cond(GOOD, "none"), "job.log": "finalize start (job rc 22)\njob FAILED: arm cache exit 1;\n"}, status="FAILED"))

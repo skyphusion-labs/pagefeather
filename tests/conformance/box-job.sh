@@ -527,7 +527,7 @@ job_verdict() {  # the last step of the job: a failed step, a requested arm with
   ! want_arm upgrade || [ -s "$O/upgrade-after.json" ] || jobfail "arm upgrade: no upgrade-after.json"
   store_verdict
   if [ -s "$ROOT/jobfail.txt" ]; then [ ! -s "$ROOT/storefail.txt" ] || log "store failures also: $(tr '\n' ';' < "$ROOT/storefail.txt")"; log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
-  if [ -s "$ROOT/storefail.txt" ]; then log "job STORE FAILED (the wp and wc suite verdicts are not affected, pagefeather#3512): $(tr '\n' ';' < "$ROOT/storefail.txt")"; exit 26; fi
+  if [ -s "$ROOT/storefail.txt" ]; then log "job STORE FAILED (wp and wc rows stand): $(tr '\n' ';' < "$ROOT/storefail.txt")"; exit 26; fi
   log "job end"
 }
 resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the first create of this site (MUST 14); finalize ships the file
@@ -1367,7 +1367,7 @@ store_site_arms() {  # the arms on the store site once its store is ready: the d
 }
 store_stop() {  # a canary ends the STORE arms at the first store failure (the per-site form of #3376); a round runs them all. The wp suite is never behind it (pagefeather#3512)
   canary_mode && [ -s "$ROOT/storefail.txt" ] || return 1
-  log "canary fail-fast (#3376): a store site failure ends the store arms (the wp suite is not affected): $(tr '\n' ';' < "$ROOT/storefail.txt")"
+  log "canary fail-fast, the store arms end: $(tr '\n' ';' < "$ROOT/storefail.txt")"
   return 0
 }
 store_arm_run() {  # pagefeather#3512: the store site, ONE place for every arm that needs the real sample store (serial, cache, latency with no wc). Every failure in it goes to storefail.txt (STORE_CTX), so it never changes the wp row
