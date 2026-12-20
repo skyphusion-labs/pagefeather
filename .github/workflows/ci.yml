@@ -2351,6 +2351,7 @@ jobs:
           node tests/package/remove-rule-test.mjs
           node tests/package/site-grammar-test.mjs
           node tests/package/capabilities-test.mjs
+          node --test deploy/provision/command-metadata_test.mjs
           node scripts/cli-support-table.mjs
           node tests/package/json-envelope-test.mjs
           node tests/package/help-test.mjs
