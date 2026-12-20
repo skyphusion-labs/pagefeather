@@ -14,7 +14,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'pf-json-'));
 const bin = join(pkgRoot, 'bin', 'pagefeather.mjs');
 // Four children at a time: each one only starts node and refuses.
 const run = (argv) => new Promise((resolve) => {
-  const c = spawn(process.execPath, [bin, ...argv], { cwd: tmp, env: { PATH: process.env.PATH, HOME: tmp }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
+  const c = spawn(process.execPath, [bin, ...argv], { cwd: tmp, env: { PATH: argv[0] === 'auth' && argv[1] === 'azure' ? tmp : process.env.PATH, HOME: tmp }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
   let stdout = ''; let stderr = '';
   c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
   c.on('close', (status) => resolve({ status, stdout, stderr }));

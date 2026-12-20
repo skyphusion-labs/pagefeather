@@ -7,17 +7,18 @@ import { CF_API, cfFetch, cfTokenShapeOk } from '../deploy/provision/cf.mjs';
 import { resolveAccount } from '../deploy/provision/preflight.mjs';
 import { scrubError, scrubText } from '../deploy/provision/scrub.mjs';
 import { ALIAS_REMOVE_IN } from '../deploy/provision/grammar.mjs';
+import { AZURE_USAGE, azureAuth } from './azure-auth.mjs';
 
 const WORKER_PROFILE_USAGE = 'Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)';
 export const AUTH_USAGE = 'usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]\n'
   + 'Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.\n'
   + 'Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.\n'
-  + 'Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.\n'
+  + AZURE_USAGE + '\n'
   + 'auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.\n'
   + WORKER_PROFILE_USAGE;
 // The providers that will get their own `auth <provider>` (pagefeather#3202), and where each takes its credential today.
 const OTHER_PROVIDERS = {
-  azure: 'the Azure CLI session or the environment', aws: 'the AWS environment', gcp: 'the Google Cloud environment',
+  aws: 'the AWS environment', gcp: 'the Google Cloud environment',
   planetscale: 'PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN', bunny: '--bunny-key-file <path>',
   azion: '--azion-token-file <path>', gcore: '--gcore-token-file <path>', wasmer: 'WASMER_TOKEN',
 };
@@ -131,10 +132,15 @@ async function withSession(profile, env, io, run) {
   }
 }
 
-export async function authMain(args, env, io) {
+export async function authMain(args, env, io, ctx = {}) {
+  ctx.command = `auth ${args.filter((a) => !a.startsWith('-')).slice(0, 2).join(' ')}`.trim();
   let argv = args;
   if (['login', 'status'].includes(argv[0])) { // the old spelling: one stderr note, then the same command
     io.err(`note: "pagefeather auth ${argv.join(' ')}" is now "pagefeather auth cloudflare ${argv.join(' ')}"; the old spelling is removed in ${ALIAS_REMOVE_IN}`);
+  } else if (argv[0] === 'azure') {
+    // Never reflect an unrecognized verb or profile value in the envelope.
+    ctx.command = ['login', 'status'].includes(argv[1]) ? 'auth azure ' + argv[1] : 'auth azure';
+    return azureAuth(argv.slice(1), env, io);
   } else if (argv[0] === 'cloudflare') {
     argv = argv.slice(1);
   } else if (Object.hasOwn(OTHER_PROVIDERS, argv[0] ?? '')) {

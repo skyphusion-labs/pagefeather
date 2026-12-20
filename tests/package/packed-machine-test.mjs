@@ -2,7 +2,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -313,4 +313,79 @@ test('installed discovery agrees with the packed capability table and fails clos
   assert.ifError(invalid.error);
   assert.equal(invalid.status, 2);
   assert.equal(invalid.stdout, '');
+});
+
+test('packed Azure help, missing CLI, profile refusal and terminal requirement', () => {
+  const help = execFileSync(process.execPath, [entry, 'auth', 'azure', '--help'], { env, cwd: scratch, encoding: 'utf8' });
+  assert.match(help, /auth azure <login\|status>/);
+  assert.match(help, /az logout/);
+  const missing = run(['auth', 'azure', 'status']).envelope;
+  assert.equal(missing.code, 2);
+  assert.match(missing.error.message, /Install.*Azure CLI/);
+  const interactive = run(['auth', 'azure', 'login']).envelope;
+  assert.equal(interactive.code, 2);
+  assert.match(interactive.error.message, /interactive terminal/);
+});
+
+test('packed Azure login and cached status use only fixed arguments and validated metadata', () => {
+  const home = join(scratch, 'azure-home');
+  mkdirSync(home);
+  const calls = join(home, 'calls');
+  const mode = join(home, 'mode');
+  const tty = join(home, 'tty.cjs');
+  writeFileSync(tty, "for (const s of [process.stdin, process.stderr]) Object.defineProperty(s, 'isTTY', {value:true});");
+  const subscriptionId = '11111111-1111-4111-8111-111111111111';
+  const tenantId = '22222222-2222-4222-8222-222222222222';
+  const sentinel = 'fixture-private-value';
+  // Only the fixture az and node exist on PATH. No browser, network or provider cache.
+  symlinkSync(process.execPath, join(home, 'node'));
+  writeFileSync(join(home, 'az'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const mode = fs.readFileSync(__dirname + '/mode', 'utf8');
+const args = process.argv.slice(2);
+fs.appendFileSync(__dirname + '/calls', JSON.stringify(args) + '\\n');
+if (fs.realpathSync(process.env.HOME) !== __dirname || process.env.CLOUDFLARE_API_TOKEN || process.env.AZURE_CLIENT_SECRET ||
+    process.env.NODE_OPTIONS || process.env.AZURE_CORE_LOGIN_EXPERIENCE_V2 !== 'off') process.exit(8);
+console.error('${sentinel}');
+if (mode === 'fail') { console.log('${sentinel}'); process.exit(7); }
+if (args[0] === 'login') { console.log('${sentinel}'); process.exit(0); }
+const account = {subscriptionId:'${subscriptionId}', tenantId:'${tenantId}', extra:'${sentinel}'};
+if (mode === 'bad') account.tenantId = '${sentinel}';
+console.log(JSON.stringify(mode === 'empty' ? [] : mode === 'multiple' ? [account, account] : [account]));
+`, { mode: 0o700 });
+  const fixture = { HOME: home, PATH: home, CI: 'false', NODE_OPTIONS: env.NODE_OPTIONS + ' --require=' + tty,
+    CLOUDFLARE_API_TOKEN: sentinel, AZURE_CLIENT_SECRET: sentinel };
+  const invoke = (words, scenario = 'ok') => {
+    writeFileSync(mode, scenario);
+    const result = run(['auth', 'azure', ...words], fixture);
+    assert.ok(!(result.stdout + result.stderr).includes(sentinel));
+    return result.envelope;
+  };
+  assert.equal(invoke(['--profile', 'private-name']).command, 'auth azure');
+  assert.equal(invoke(['private-name']).command, 'auth azure');
+  for (const verb of ['login', 'status']) {
+    for (const args of [['--profile', 'dev'], ['--profile=dev'], ['--tenant', 'other'], ['extra'], [sentinel]]) {
+      const bad = invoke([verb, ...args]);
+      assert.equal(bad.code, 2);
+      if (args[0].startsWith('--profile')) assert.match(bad.error.message, /--profile/);
+      if (args[0] === sentinel) assert.equal(bad.command, null);
+    }
+  }
+  assert.equal(existsSync(calls), false);
+  const status = ['account', 'list', '--query', '[?isDefault].{subscriptionId:id,tenantId:tenantId}', '--output', 'json', '--only-show-errors'];
+  const login = ['login', '--output', 'none', '--only-show-errors'];
+  const history = () => readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  for (const verb of ['status', 'login']) {
+    const result = invoke([verb]);
+    assert.equal(result.command, 'auth azure ' + verb);
+    assert.equal(result.code, 0);
+    assert.deepEqual(result.result.report, { provider: 'azure', source: 'cache', subscriptionId, tenantId });
+  }
+  assert.deepEqual(history(), [status, login, status]);
+  const empty = invoke(['status'], 'empty');
+  assert.equal(empty.code, 2);
+  assert.match(empty.error.message, /pagefeather auth azure login/);
+  for (const scenario of ['bad', 'multiple', 'fail']) assert.equal(invoke(['status'], scenario).code, 1);
+  assert.equal(invoke(['login'], 'fail').code, 1);
+  assert.deepEqual(history(), [status, login, status, status, status, status, status, login]);
 });

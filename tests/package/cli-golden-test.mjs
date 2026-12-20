@@ -112,7 +112,7 @@ export const CORPUS = [
   ['site', 'jobs', '--help'], ['site', 'add', '--bogus', 'x'], ['site', 'sit', 'x'], ['site', 'chek', 'x'], ['sit'], ['--bogus'],
   ['db'], ['db', '--help'], ['db', 'create', 'external'], ['db', 'attach', 'external', '--preflight'], ['db', 'create', 'planetscale'],
   ['edge'], ['edge', '--help'], ['edge', 'setup'], ['edge', 'setup', '--edge', 'azion'], ['edge', 'teardown', '--edge', 'bunny'], ['edge', 'setup', '--edge', 'cloudflare-wfp'],
-  ['auth', 'cloudflare'], ['auth', 'cloudflare', 'bogus'], ['auth', 'azure', 'status'], ['auth', 'cloudflare', 'status', '--profile', 'bad name'],
+  ['auth', 'cloudflare'], ['auth', 'cloudflare', 'bogus'], ['auth', 'azure', '--help'], ['auth', 'azure', 'status', '--profile', 'demo'], ['auth', 'cloudflare', 'status', '--profile', 'bad name'],
   ['setup', '--zone-name', 'z'], ['teardown', '--zone-name', 'z'],
   // every alias row (design section 4): the old spelling runs as the new one and prints one note
   ['worker', 'add', 'my-blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1'], ['worker', 'add', 'my-blog', '--kind', 'a', '--planetscale'],
