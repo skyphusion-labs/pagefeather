@@ -641,6 +641,34 @@ boxlog_stop() {  # pf#3324: the EXIT flush, once, bounded to 10 s (contract EXIT
   BOXLOG_PID=""
   return 0
 }
+arm_result_note() {  # arm_result_note <arm> <expected total>: pagefeather#3646, the moment an arm ends, TWO stream lines from the summarize rows of results-<arm>.json: the counts (`arm wp result: 100/118 pass, 15 fail, 3 skip`) and the failing test names (the safe alphabet, cut and cap of seed_failed_note, `(+k more)`). COLLECT is the only other place the counts reach the lead, after the store arms
+  local out
+  out=$(python3 -I -c 'import sys, json, re
+arm, exp = sys.argv[1], sys.argv[3]
+try:
+    rows = json.load(open(sys.argv[2]))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("no rows")
+    if not any(isinstance(r, dict) for r in rows):
+        raise ValueError("no row is a dict")
+    st = [r.get("status") if isinstance(r, dict) else None for r in rows]
+except Exception:
+    print("arm %s result: results not read" % arm); sys.exit(0)
+n = lambda k: sum(1 for x in st if x == k)
+flaky = n("flaky")
+print("arm %s result: %d/%s pass, %d fail, %d skip%s" % (arm, n("expected") + flaky, re.sub(r"[^0-9]", "", exp)[:7] or "?", n("unexpected"), n("skipped"), (", %d flaky" % flaky) if flaky else ""))
+names_l = [re.sub(r"([-A-Za-z0-9_]{24})(?=[A-Za-z0-9_-])", r"\1 ", re.sub(r"::+", ":", re.sub(r"[^A-Za-z0-9 ._=:()/-]", "_", str(r.get("title", "")))[:60])) for r in rows if isinstance(r, dict) and r.get("status") == "unexpected"]
+if names_l:
+    kept = []
+    for nm in names_l:
+        if len(",".join(kept + [nm])) > 150:
+            break
+        kept.append(nm)
+    dropped = len(names_l) - len(kept)
+    print("arm %s failed: %s%s" % (arm, ",".join(kept), " (+%d more)" % dropped if dropped else ""))' "$1" "$O/results-$1.json" "$2" 2>/dev/null) || out="arm $1 result: results not read"
+  local l; while IFS= read -r l; do [ -z "$l" ] || log "$l"; done <<< "$out"
+  return 0
+}
 boxlog_stop_lines() {  # boxlog_stop_lines <arm>: the first 3 'STOP: ' lines of summarize-<arm>.log become log lines of our own (they ship; the raw log never does)
   local l
   grep -a '^STOP: ' "$O/summarize-$1.log" 2>/dev/null | head -3 | while IFS= read -r l; do log "arm $1 summarize: $l"; done
@@ -1243,6 +1271,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   python3 -I $C/runner.py summarize --report "$R/report.json" --out "$O/results-$label.json" > $O/summarize-$label.log 2>&1
   local sm=$?; log "arm ${label}_summarize_exit:$sm"; [ $sm = 0 ] || jobfail "arm $label summarize exit $sm"
   boxlog_stop_lines "$label"
+  [ $sm != 0 ] || arm_result_note "$label" "$(expected_total "$label" "$SITE_KIND")"
   cp "$R/report.json" "$O/report-$label.json" 2>/dev/null
   [ -s "$O/report-$label.json" ] || jobfail "arm $label: no report"
   [ ! -s "$O/report-$label.json" ] || total_ok "$label" "$O/report-$label.json" || jobfail "arm $label: test total $(report_total "$O/report-$label.json") is not the expected $(expected_total "$label" "$SITE_KIND") for tier $SITE_KIND: not measured"
