@@ -27,7 +27,7 @@ for (const test of cases) {
     assert.equal(expected.schema, 1);
     assert.equal(expected.command, test.command);
     assert.equal(expected.error?.kind ?? null, test.error);
-    const actual = await execute({ node, entry, args: test.args, cwd, env, allowedEnv: ['HOME'] });
+    const actual = await execute({ node, entry, args: test.args, cwd, env });
     assert.equal(actual.kind, 'result');
     // No fields are normalized. These offline cases have deterministic results.
     assert.deepEqual(actual.result, expected);
