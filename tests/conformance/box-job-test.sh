@@ -529,7 +529,7 @@ STUB
     for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm store_needed jobfail failed_site_remove addsite add_log_class; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
-    curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; printf %s "$GRANTS_CODE"; }
+    curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *bl1203d*) sed 's/bl1203a/bl1203d/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; printf %s "$GRANTS_CODE"; }
     addsite bl1203a "wp wc"; echo $? > "$AR/rc1"
     addsite bl1203b wc; echo $? > "$AR/rc2"
     addsite bl1203d "wp wc"; echo $? > "$AR/rc3"
@@ -1490,7 +1490,8 @@ for n in 1 50; do
   ok "SERIAL_ROUNDS=$n (the bounds) passes" "$(wentOn "$R")"
 done
 mutate "$here/box-job.sh" "$T/m/ser1.sh" '    [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded sample store (the store site, never the clean wp site), so WP_STORE must be preloaded: refused"; bad=1; } ;; esac' '    : ;; esac'
-R=$T/m-ser1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/ser1.sh" $MYSITES SITE_KIND=approach-a ARMS=serial
+mutate "$T/m/ser1.sh" "$T/m/ser1b.sh" '[ "$WP_STORE" != preloaded ] && store_needed; then echo' '[ "$WP_STORE" != preloaded ] && false; then echo'   # the approach-a loader rule also refuses; both go
+R=$T/m-ser1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/ser1b.sh" $MYSITES SITE_KIND=approach-a ARMS=serial
 ok "MUTANT the WP_STORE condition of serial removed: it gets through" "$(wentOn "$R")"
 mutate "$here/box-job.sh" "$T/m/ser2.sh" '    [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }' ':'
 R=$T/m-ser2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/ser2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded ARMS=serial
