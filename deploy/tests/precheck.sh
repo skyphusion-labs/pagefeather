@@ -59,6 +59,7 @@ check "No em or en dashes" bash tests/ci/no-em-en-dash-test.sh
 check "No em or en dashes" bash tests/ci/no-em-en-dash.sh
 check "No echo, printf or cat piped into grep -q under pipefail (#3405, #3401, #3386)" python3 -I tests/ci/pipe_grep_q_test.py
 check "No echo, printf or cat piped into grep -q under pipefail (#3405, #3401, #3386)" python3 -I tests/ci/pipe_grep_q.py
+check "The rehearsal gate judges a PR body from the event payload (#3474)" python3 -I tests/ci/rehearsal_gate_test.py --cases
 check "Secret scan" bash tests/ci/secret-scan.sh
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links_test.py
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links.py .
