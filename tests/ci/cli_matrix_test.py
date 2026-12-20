@@ -499,7 +499,7 @@ SPELLINGS = [
     ["wasmer", "remove", SCR + "/d/T", "--discard-database", "--confirm", "own/T"],
     ["wasmer", "remove", SCR + "/d/T", "--keep-data", "--discard-uploads", "--confirm", "own/T"],
     ["bunny-jobs", "stop", "--ledger", SCR + "/d/T/run.json"],
-    ["site", "jobs", "stop", "T", "--edge", "bunny"],
+    ["site", "jobs", "stop", "T", "--edge", "bunny", "--state", SCR + "/d/T"],
     ["site", "update", "T"],
     ["site", "rollback", "T", "--version", "v1", "--keep-data"],
     ["site", "hostname", "T", "add", "--edge", "cloudflare-wfp"],
@@ -846,7 +846,11 @@ ok("the same file runs with --vantage lead", r["up-1"]["status"] == "pass")
 reset_log()
 rc, r, _, _ = drive([case("up-1", "ok", env_files=[cred, up_lab]), case("up-2", "ok")], extra=["--only", "up-2"])
 ok("a crew run that does not select the lead-only case runs", r["up-2"]["status"] == "pass" and "up-1" not in r)
-qs = mkenv("qs.env", "QSTASH_TOKEN_X=qstash-token-value-123\n")
+os.makedirs(SCR + "/creds", exist_ok=True)
+qs = SCR + "/creds/qs.env"
+with open(qs, "w") as f:
+    f.write("QSTASH_TOKEN_X=qstash-token-value-123\n")
+BN = {"ls1220-u1": "pf-edge-0123456789abcdef", "ls1220-u2": "pf-edge-0123456789abcdef", "ls1220-u4": "pf-edge-fedcba9876543210"}
 os.makedirs(DD + "ls1220-u1")
 with open(DD + "ls1220-u1/run.json", "w") as f:
     json.dump({"name": "pf-edge-0123456789abcdef"}, f)
@@ -858,14 +862,14 @@ def up_pair(upid, d="ls1220-u1"):
     dd = DD + d
     kw = {"upstash_id": upid} if upid is not None else {}
     return [wcase("u-add", ["bunny", "add", "--kind", "sqlite", dd], d),
-            wcase("u-del", ["bunny", "remove", dd, "--delete-data", "--confirm", d, "--qstash-token-file", qs], d,
+            wcase("u-del", ["bunny", "remove", dd, "--delete-data", "--confirm", BN[d], "--qstash-token-file", qs], d,
                   env_files=[cred, qs], **kw)]
 
 
 ok("an Upstash delete with no upstash_id is refused", refused_file(up_pair(None), "N10"))
 ok("a --qstash-token-file that is not an env_file is refused", refused_file(
-    [wcase("u-nf", ["bunny", "remove", UD, "--delete-data", "--confirm", "ls1220-u1", "--qstash-token-file", qs], "ls1220-u1",
-           upstash_id="pf-edge-0123456789abcdef-wp-cron")], "N10"))
+    [wcase("u-nf", ["bunny", "remove", UD, "--delete-data", "--confirm", "pf-edge-0123456789abcdef", "--qstash-token-file", qs], "ls1220-u1",
+           upstash_id="pf-edge-0123456789abcdef-wp-cron")], "env_files"))
 ok("a delete of the family upstash with no upstash_id is refused", refused_file(
     [wcase("u-fam", ["site", "remove", "ls1220-u3", "--delete-data", "--confirm", "ls1220-u3"], "ls1220-u3", family="upstash")], "N10"))
 reset_log()
@@ -1287,6 +1291,158 @@ reset_log()
 rc, r, out, _ = drive([azc("az-sec", az("rollback", *AZT)), azc("az-sec0", az("setup", "--wordpress-archive", SCR + "/wp.zip"))])
 ok("the Azion token file is a needle: scan of a file holding it exits 1", cm.main(["scan", "--in", mkenv("azplanted.txt", "x azion-token-value-0123456789 y\n"),
                                                                                   "--needles-from", aztok]) == 1)
+
+print("bunny, wasmer and fastedge with no Cloudflare account (#3584)")
+CRD = SCR + "/creds"
+os.makedirs(CRD, exist_ok=True)
+bkey = CRD + "/bunny.key"
+with open(bkey, "w") as f:
+    f.write("bunny-key-value-123456\n")
+qtok = CRD + "/qstash.tok"
+with open(qtok, "w") as f:
+    f.write("qstash-token-value-654321\n")
+BE = {"path": bkey, "env_name": "BUNNY_KEY"}
+QE = {"path": qtok, "env_name": "QSTASH_TOKEN_Y"}
+BDIR, MDIR = DD + "ls1220-bn", DD + "ls1220-bm"
+for d_, nm in ((BDIR, "pf-edge-aaaaaaaaaaaaaaaa"), (MDIR, "pf-edge-bbbbbbbbbbbbbbbb")):
+    os.makedirs(d_, exist_ok=True)
+    with open(d_ + "/run.json", "w") as f:
+        json.dump({"name": nm}, f)
+BNH = {"bunny_names": {"ls1220-bn": "pf-edge-aaaaaaaaaaaaaaaa"}}
+
+
+def bc(cid, argv, site, **kw):
+    """An account-free case: no account, and only the bunny key file in env_files."""
+    kw.setdefault("env_files", [BE])
+    kw.setdefault("account", None)
+    return wcase(cid, argv, site, **kw)
+
+
+BKEY = ["--bunny-key-file", bkey]
+B_ADD = ["bunny", "add", "--kind", "sqlite", BDIR, "--assets", SCR + "/assets"] + BKEY
+S_ADD = ["site", "add", "ls1220-bn", "--edge", "bunny", "--db", "sqlite", "--state", BDIR, "--assets", SCR + "/assets"] + BKEY
+S_ST = ["site", "--edge", "bunny", "--state", BDIR]
+h0 = len(CfHandler.hits)
+reset_log()
+rc, r, _, _ = drive([
+    bc("bn-add", B_ADD, "ls1220-bn"),
+    bc("bn-chk", ["bunny", "check", BDIR, "--verify-admin"] + BKEY, "ls1220-bn"),
+    bc("bn-upd", ["bunny", "update", BDIR, "--assets", SCR + "/assets", "--public-assets", SCR + "/pub"] + BKEY, "ls1220-bn"),
+    bc("bn-rb", ["bunny", "rollback", BDIR] + BKEY, "ls1220-bn"),
+    bc("bn-bk", ["bunny", "backup", BDIR, "--archive-dir", SCR + "/arch"] + BKEY, "ls1220-bn"),
+    bc("bn-bk2", ["bunny", "backup", BDIR, "--out", SCR + "/b.tar", "--quiesce-script", SCR + "/q.sh"] + BKEY, "ls1220-bn"),
+    bc("bn-rm", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-aaaaaaaaaaaaaaaa"] + BKEY, "ls1220-bn"),
+    bc("bn-rmk", ["bunny", "remove", BDIR, "--keep-data"] + BKEY, "ls1220-bn"),
+    bc("bn-s-add", S_ADD, "ls1220-bn"),
+    bc("bn-s-chk", ["site", "check", "ls1220-bn", "--edge", "bunny", "--state", BDIR] + BKEY, "ls1220-bn"),
+    bc("bn-s-rm", ["site", "remove", "ls1220-bn", "--edge", "bunny", "--state", BDIR, "--delete-data", "--confirm",
+                   "pf-edge-aaaaaaaaaaaaaaaa"] + BKEY, "ls1220-bn"),
+    bc("bn-j-chk", ["site", "jobs", "check", "ls1220-bn", "--edge", "bunny", "--state", BDIR, "--region", "us-east-1"], "ls1220-bn"),
+    bc("bn-j-stop", ["site", "jobs", "stop", "ls1220-bn", "--edge", "bunny", "--state", BDIR, "--qstash-token-file", qtok], "ls1220-bn",
+       env_files=[BE, QE], upstash_id="pf-edge-aaaaaaaaaaaaaaaa-wp-cron"),
+    bc("bn-bj", ["bunny-jobs", "check", "--ledger", BDIR + "/run.json", "--snapshot"], "ls1220-bn"),
+], header=BNH)
+ok("bunny add, check, update, rollback, backup, remove and jobs run with no account and no GET /accounts",
+   rc == 0 and all(r[k]["status"] == "pass" for k in ("bn-add", "bn-chk", "bn-upd", "bn-rb", "bn-bk", "bn-bk2", "bn-rm", "bn-rmk", "bn-s-add",
+                   "bn-s-chk", "bn-s-rm", "bn-j-chk", "bn-j-stop", "bn-bj")) and len(CfHandler.hits) == h0)
+ok("the bunny verbs update, rollback and backup are delete-class and check is a read", [cm.classify(["bunny", v, BDIR]).kind for v in
+   ("update", "rollback", "backup", "check")] == ["delete", "delete", "delete", "read"])
+ok("an account-free write by the parsed argv is allowed for bunny, wasmer, fastedge and no other edge", [cm.account_free(cm.classify(a)) for a in (
+    ["bunny", "add", "--kind", "sqlite", BDIR], ["wasmer", "remove", BDIR, "--keep-data", "--confirm", "own/x"], ["fastedge", "remove", BDIR],
+    ["site", "add", "ls1220-bn", "--edge", "bunny"], ["site", "add", "ls1220-bn"], ["site", "add", "x", "--edge", "cloudflare-wfp"],
+    ["azion", "setup", BDIR], ["site", "add", "x", "--edge", "bunny", "--cloudflare-token-file", "/x"], ["onboard", "planetscale", "--edge", "bunny"],
+    ["db", "create", "planetscale", "--edge", "bunny"], ["auth", "cloudflare", "status"], ["wfp", "site", "add", "x", "--edge", "bunny"])] ==
+   [True, True, True, True, False, False, False, False, False, False, False, False])
+for why, av, kw in (
+        ("site add on cloudflare", ["site", "add", "ls1220-nc"], {}),
+        ("site add on cloudflare-wfp", ["site", "add", "ls1220-nc", "--edge", "cloudflare-wfp"], {}),
+        ("azion setup", ["azion", "setup", DD + "ls1220-nc", "--wordpress-archive", SCR + "/wp.zip"], {}),
+        ("onboard planetscale", ["onboard", "planetscale", "--name", "ls1220-nc"], {}),
+        ("db create", ["db", "create", "planetscale", "--name", "ls1220-nc", "--edge", "bunny"], {}),
+        ("bunny with --cloudflare-token-file", ["site", "add", "ls1220-nc", "--edge", "bunny", "--db", "sqlite", "--state", DD + "ls1220-nc",
+                                                "--cloudflare-token-file", cred], {"env_files": [cred]}),
+        ("a bunny claim on a cloudflare write", ["site", "add", "ls1220-nc"], {"edge": "bunny", "family": "bunny"}),
+        ("wfp site add with --edge bunny", ["wfp", "site", "add", "ls1220-nc", "--edge", "bunny"], {})):
+    ok("a write with no account is refused: %s" % why, refused_file([bc("nc", av, "ls1220-nc", **kw)]))
+ok("auth cloudflare status with no account is refused", refused_file([bc("nc-auth", ["auth", "cloudflare", "status"], "ls1220-nc")]))
+ok("a Cloudflare variable in an account-free case is refused before the child", refused_row(
+    [bc("nc-env", B_ADD, "ls1220-bn", env_files=[BE, cred])], "nc-env") and "bunny" not in stub_calls())
+ok("an account-free child never gets a Cloudflare variable (child_view)", cm.Run.child_view(cm.classify(B_ADD), {
+    "CLOUDFLARE_API_TOKEN": "x", "CLOUDFLARE_ACCOUNT_ID": "y", "K": "z"}) == {"K": "z"} and "CLOUDFLARE_API_TOKEN" in cm.Run.child_view(
+    cm.classify(["site", "add", "ls1220-bn"]), {"CLOUDFLARE_API_TOKEN": "x"}))
+reset_log()
+rc, r, _, _ = drive([
+    wcase("wm-add", W_ADD, "ls1220-wa", account=None, env_files=[]),
+    wcase("wm-rm", w_rm("own/ls1220-wa", "--delete-data"), "ls1220-wa", account=None, env_files=[]),
+    wcase("fe-add", ["fastedge", "add", DD + "ls1220-fe"], "ls1220-fe", account=None, env_files=[]),
+    wcase("fe-rm", ["fastedge", "remove", DD + "ls1220-fe"], "ls1220-fe", account=None, env_files=[])])
+ok("wasmer and fastedge writes run with no account", all(r[k]["status"] == "pass" for k in ("wm-add", "wm-rm", "fe-add", "fe-rm")))
+ok("a wasmer write on the cloudflare-wfp edge with no account is still refused", refused_file([wcase(
+    "wm-x", ["site", "add", "ls1220-wa", "--edge", "cloudflare-wfp"], "ls1220-wa", account=None, env_files=[])]))
+
+print("bunny flags (#3584)")
+for why, av, kw in (
+        ("--assets on cloudflare", ["site", "add", "ls1220-bf", "--assets", SCR + "/assets"], {"account": "A"}),
+        ("--assets on wasmer", ["wasmer", "setup", DD + "ls1220-bf", "--assets", SCR + "/assets"], {}),
+        ("--bunny-key-file on azion", ["azion", "check", DD + "ls1220-bf"] + BKEY, {}),
+        ("--public on wasmer", ["wasmer", "add", DD + "ls1220-bf", "--public"], {}),
+        ("--verify-admin on cloudflare", ["site", "check", "ls1220-bf", "--verify-admin"], {"account": "A"}),
+        ("--assets outside scratch_root", ["bunny", "add", "--kind", "sqlite", BDIR, "--assets", "/etc"] + BKEY, {}),
+        ("--assets with a variable", ["bunny", "add", "--kind", "sqlite", BDIR, "--assets", "${X}/a"] + BKEY, {}),
+        ("--terraform-upstash outside scratch_root", B_ADD + ["--terraform-upstash", "/tmp/tf"], {}),
+        ("--restore-bundle outside scratch_root", B_ADD + ["--restore-bundle", "/tmp/r.tgz"], {}),
+        ("--quiesce-script outside scratch_root", ["bunny", "backup", BDIR, "--out", SCR + "/b", "--quiesce-script", "/tmp/q.sh"] + BKEY, {}),
+        ("--bunny-key-file outside creds", ["bunny", "check", BDIR, "--bunny-key-file", SCR + "/other.key"],
+         {"env_files": [{"path": SCR + "/other.key", "env_name": "BUNNY_KEY"}]}),
+        ("--bunny-key-file that is no env_files entry", ["bunny", "check", BDIR, "--bunny-key-file", CRD + "/nope.key"], {}),
+        ("--alert-url-file outside creds", ["bunny", "check", BDIR, "--alert-url-file", SCR + "/a.url"] + BKEY, {}),
+        ("--qstash-token-file outside creds", ["bunny", "check", BDIR, "--qstash-token-file", SCR + "/q"] + BKEY, {}),
+        ("a bad --hostname", B_ADD + ["--hostname", "a b;c"], {}),
+        ("a bad --smtp-plugin-relay", B_ADD + ["--smtp-plugin-relay", "x y"], {}),
+        ("a bad --mail-allowed-to", B_ADD + ["--mail-allowed-to", "nope"], {}),
+        ("a site write with no --state", ["site", "add", "ls1220-bn", "--edge", "bunny", "--db", "sqlite"] + BKEY, {}),
+        ("a site write whose --state is not named like the site", ["site", "add", "ls1220-bn", "--edge", "bunny", "--db", "sqlite", "--state", MDIR] + BKEY, {}),
+        ("bunny-jobs stop with a ledger that is not run.json", ["bunny-jobs", "stop", "--ledger", BDIR + "/x.json"], {"upstash_id": "pf-edge-aaaaaaaaaaaaaaaa-wp-cron"}),
+        ("--snapshot with a value on bunny", ["bunny", "add", "--kind", "sqlite", BDIR, "--snapshot=/x"] + BKEY, {}),
+        ("a bunny --mysql-config that is no labelled file", ["bunny", "add", "--kind", "mysql", BDIR, "--mysql-config", SCR + "/m.json",
+                                                             "--mysql-ca", SCR + "/ca.pem", "--assets", SCR + "/assets"] + BKEY, {})):
+    ok("bunny: %s is refused" % why, refused_file([bc("bf", av, "ls1220-bn", **kw)]))
+ok("--snapshot is a switch on bunny and a path on azion", cm.classify(["bunny", "add", "--kind", "sqlite", BDIR, "--snapshot"]).flags["--snapshot"] == [True]
+   and cm.classify(["site", "add", "ls1220-bn", "--edge", "bunny", "--snapshot", "--db", "sqlite"]).flags["--snapshot"] == [True]
+   and cm.classify(["azion", "add", BDIR, "--snapshot", SCR + "/s"]).flags["--snapshot"] == [SCR + "/s"])
+ok("--snapshot as a switch on azion or wasmer is refused", refused_file([azc("bf-az", ["azion", "add", DD + "ls1220-az", "--snapshot"])]) and refused_file(
+    [wcase("bf-w", ["wasmer", "add", DD + "ls1220-bf", "--snapshot"], "ls1220-bf", account=None, env_files=[])]))
+
+print("bunny run names (#3584)")
+ok("a bunny remove --confirm that is the site name is refused", refused_file([bc(
+    "bnm1", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "ls1220-bn"] + BKEY, "ls1220-bn")]))
+ok("a bunny remove --confirm that is not pf-edge-<16 hex> is refused", refused_file([bc(
+    "bnm2", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-xyz"] + BKEY, "ls1220-bn")]))
+ok("bunny_names: a --confirm that is another pf-edge name is refused", refused_file([bc(
+    "bnm3", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-bbbbbbbbbbbbbbbb"] + BKEY, "ls1220-bn")], header=BNH))
+reset_log()
+rc, r, _, _ = drive([bc("bnm4-add", B_ADD, "ls1220-bn"),
+                     bc("bnm4", ["bunny", "remove", BDIR, "--delete-data", "--confirm", "pf-edge-cccccccccccccccc"] + BKEY, "ls1220-bn")])
+ok("a --confirm that is not the name in the run ledger is refused before the child", r["bnm4"]["status"] == "fail"
+   and r["bnm4"]["error_kind"] == "refused" and "ledger" in r["bnm4"]["error_message"] and "remove" not in stub_calls())
+reset_log()
+rc, r, _, _ = drive([bc("bnm5-add", ["bunny", "add", "--kind", "sqlite", MDIR, "--assets", SCR + "/assets"] + BKEY, "ls1220-bm"),
+                     bc("bnm5", ["bunny", "check", MDIR] + BKEY, "ls1220-bm")], header={"bunny_names": {"ls1220-bm": "pf-edge-dddddddddddddddd"}})
+ok("a bunny read on a ledger that bunny_names contradicts still runs (a read changes nothing)", r["bnm5-add"]["status"] == "pass"
+   and r["bnm5"]["status"] == "pass")
+reset_log()
+rc, r, _, _ = drive([bc("bnm6-add", ["bunny", "add", "--kind", "sqlite", MDIR, "--assets", SCR + "/assets"] + BKEY, "ls1220-bm"),
+                     bc("bnm6", ["bunny", "update", MDIR, "--assets", SCR + "/assets"] + BKEY, "ls1220-bm")],
+                    header={"bunny_names": {"ls1220-bm": "pf-edge-dddddddddddddddd"}})
+ok("a bunny write on a run whose ledger name is not bunny_names is refused before the child", r["bnm6"]["status"] == "fail"
+   and r["bnm6"]["error_kind"] == "refused" and "bunny_names" in r["bnm6"]["error_message"] and "update" not in stub_calls())
+ok("bunny_names with an upstash_id of another name is refused", refused_file([bc(
+    "bnm7", ["site", "jobs", "stop", "ls1220-bn", "--edge", "bunny", "--state", BDIR, "--qstash-token-file", qtok], "ls1220-bn",
+    env_files=[BE, QE], upstash_id="pf-edge-bbbbbbbbbbbbbbbb-wp-cron")], header=BNH))
+for why, bn in (("a bad name", {"ls1220-bn": "ls1220-bn"}), ("a bad site", {"ggc": "pf-edge-aaaaaaaaaaaaaaaa"}),
+                ("two sites on one name", {"ls1220-bn": "pf-edge-aaaaaaaaaaaaaaaa", "ls1220-bm": "pf-edge-aaaaaaaaaaaaaaaa"}),
+                ("a list", ["pf-edge-aaaaaaaaaaaaaaaa"])):
+    ok("bunny_names with %s refuses the file" % why, refused_file([bc("bnh", B_ADD, "ls1220-bn")], "bunny_names", header={"bunny_names": bn}))
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"

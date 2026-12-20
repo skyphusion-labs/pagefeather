@@ -92,17 +92,38 @@ VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile",
                "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
                "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca",
                "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
-               "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
+               "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours",
+               "--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
+               "--restore-bundle", "--smtp-plugin-relay", "--mail-allowed-to", "--alert-url-file", "--quiesce-script",
+               "--admin-user", "--admin-app-password-file", "--region", "--cron", "--max-age-seconds")
 BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
               "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
-              "--dcv-delegation", "--managed-mysql")
+              "--dcv-delegation", "--managed-mysql", "--public", "--woocommerce", "--guest-cache", "--prepare-only",
+              "--qstash-external-schedules", "--verify-admin")
 DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-database", "--discard-uploads")
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
 # Flags whose value is a path the CLI writes or reads in the run. Each must resolve under the header scratch_root (N8).
 PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger",
               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
-              "--archive-dir")
+              "--archive-dir", "--assets", "--public-assets", "--bunny-key-file", "--terraform-upstash", "--restore-bundle",
+              "--alert-url-file", "--quiesce-script", "--qstash-token-file", "--admin-app-password-file")
+# Flags that only the bunny edge reads (0.7.1 deploy/bunny/cli.mjs and bunny-jobs.mjs). --snapshot is a path on azion and a
+# switch on bunny; --archive-dir and --backup-max-age-hours are read by both edges.
+BUNNY_FLAGS = ("--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
+               "--restore-bundle", "--smtp-plugin-relay", "--mail-allowed-to", "--alert-url-file", "--quiesce-script",
+               "--admin-user", "--admin-app-password-file", "--region", "--cron", "--max-age-seconds", "--public",
+               "--woocommerce", "--guest-cache", "--prepare-only", "--qstash-external-schedules", "--verify-admin",
+               "--qstash-token-file")
+# Bunny flags whose file holds a secret: under <scratch_root>/creds and an env_files entry, so the value is a scrub needle.
+BUNNY_CRED_FLAGS = ("--bunny-key-file", "--qstash-token-file", "--admin-app-password-file", "--alert-url-file")
+BUNNY_NAME_RE = re.compile(r"pf-edge-[a-f0-9]{16}")
+HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
+RELAY_RE = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
+MAIL_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
+# An edge that takes no Cloudflare credential, and the commands that reach it.
+NOCF_EDGES = ("bunny", "wasmer", "fastedge")
+NOCF_CMDS = ("site", "bunny", "bunny-jobs", "wasmer", "fastedge", "edge")
 # Flags that only the azion edge reads (0.7.1 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
 AZION_FLAGS = ("--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
                "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
@@ -254,6 +275,13 @@ class Parsed:
         return (self.kind, self.target if self.kind != READ else None, self.edge, self.cf)
 
 
+def bunny_words(words):
+    """True when the words are for the bunny edge (the command word or --edge): --snapshot is then a switch, not a path."""
+    if words and words[0] in ("bunny", "bunny-jobs"):
+        return True
+    return "--edge=bunny" in words or any(a == "--edge" and b == "bunny" for a, b in zip(words, words[1:]))
+
+
 def scan_words(words):
     """Split argv into flags and positionals with the closed flag tables. Unknown flags and duplicates are refused."""
     flags = {}
@@ -270,7 +298,9 @@ def scan_words(words):
                 raise ParseError("flag %s is given twice" % name)
             if name.lower().startswith("--azure"):
                 raise ParseError("an Azure fixture flag is refused (N5)")
-            if name in VALUE_FLAGS:
+            if name == "--snapshot" and not eq and bunny_words(words):
+                flags[name] = [True]
+            elif name in VALUE_FLAGS:
                 if eq:
                     v = inline
                 else:
@@ -335,8 +365,15 @@ def _scope_check(p):
             ok_ = cmd == "preflight"
         if not ok_:
             raise ParseError("--preflight is a read only where 0.7.1 has a preflight path")
-    if any(f in fl for f in AZION_FLAGS) and p.edge != "azion":
-        raise ParseError("an Azion flag needs the azion edge")
+    for f in AZION_FLAGS:
+        if f in fl:
+            both = f in ("--snapshot", "--archive-dir", "--backup-max-age-hours")
+            if p.edge != "azion" and not (both and p.edge == "bunny"):
+                raise ParseError("an Azion flag needs the azion edge")
+    if "--snapshot" in fl and (fl["--snapshot"][0] is True) != (p.edge == "bunny"):
+        raise ParseError("--snapshot is a switch on bunny and a path on azion")
+    if any(f in fl for f in BUNNY_FLAGS) and p.edge != "bunny":
+        raise ParseError("a Bunny flag needs the bunny edge")
     if "--dry-run" in fl and cmd not in ("db", "onboard"):
         raise ParseError("--dry-run is accepted only by db and onboard")
     if "--check" in fl and not (cmd == "onboard" and len(pos) > 1 and pos[1] in ("planetscale", "azure")):
@@ -420,6 +457,8 @@ def _classify(words):
                 if verb not in AZION_VERBS:
                     raise ParseError("azion verb %r is not in the table" % verb[:20])
                 kind = {"add": ADD, "delete": DELETE, "read": READ}[AZION_VERBS[verb]]
+            elif cmd == "bunny" and verb in ("update", "rollback", "backup"):
+                kind = DELETE
             elif verb in ("add", "setup"):
                 kind = ADD
             elif verb == "remove":
@@ -512,7 +551,7 @@ def load_cases(path):
     if not isinstance(accounts, dict):
         raise FileRefused("accounts must be an object of label to id")
     header = {k: doc[k] for k in ("scratch_root", "source_sha", "tarball_shasum", "cr_zone", "wasmer_owner", "prod_env_sha256",
-                                   "planetscale_org_sha256") if k in doc}
+                                   "planetscale_org_sha256", "bunny_names") if k in doc}
     return accounts, doc["cases"], header
 
 
@@ -570,6 +609,13 @@ def validate_header(header):
         if not isinstance(po, str) or not TARBALL_RE.fullmatch(po):
             raise FileRefused("planetscale_org_sha256 must be a sha256 (64 lowercase hex characters)")
         out["planetscale_org_sha256"] = po
+    bn = header.get("bunny_names")
+    if bn is not None:
+        if not isinstance(bn, dict) or not all(isinstance(k, str) and SITE_RE.fullmatch(k) and isinstance(v, str)
+                                               and BUNNY_NAME_RE.fullmatch(v) for k, v in bn.items()) \
+                or len(set(bn.values())) != len(bn):
+            raise FileRefused("bunny_names must map ls1220 sites to distinct pf-edge-<16 hex> names")
+        out["bunny_names"] = bn
     wo = header.get("wasmer_owner")
     if wo is not None:
         if not isinstance(wo, str) or not OWNER_RE.fullmatch(wo):
@@ -601,6 +647,12 @@ def is_prod(accounts, label):
     """Prod is read from the frozen hash of the id, never from the label the header gives it."""
     aid = accounts.get(label) if label is not None else None
     return isinstance(aid, str) and "prod" in ALLOWED_HASHES and sha(aid) == ALLOWED_HASHES["prod"]
+
+
+def account_free(p):
+    """#3584: a command that reaches an edge with no Cloudflare credential (bunny, wasmer, fastedge), by the parsed argv and
+    never by a claim in the case, and that takes no Cloudflare token flag, needs no Cloudflare account and no N1 check."""
+    return p.edge in NOCF_EDGES and not p.cf and p.cmd in NOCF_CMDS
 
 
 def labelled_paths(case, label):
@@ -696,6 +748,65 @@ def azion_problem(case, p, header):
     return None
 
 
+def bunny_problem(case, p, header):
+    """#3584: the Bunny cell rules. Secret files are under <scratch_root>/creds and are env_files entries; a write works in
+    a run directory named like its site; the free-text flags are syntax-checked."""
+    root = header.get("scratch_root")
+    creds = os.path.join(root, "creds") if isinstance(root, str) else None
+    entry_paths = [_real(x) for x in env_file_paths(case) if isinstance(x, str)]
+    for f in BUNNY_CRED_FLAGS:
+        v = p.first(f)
+        if v is None:
+            continue
+        if "${" in v or not os.path.isabs(os.path.expanduser(v)):
+            return "%s must be an absolute path with no variable (N8)" % f
+        if creds is None or not (_real(v) == creds or _real(v).startswith(creds + os.sep)):
+            return "%s must resolve under <scratch_root>/creds (credential files, #3584)" % f
+        if _real(v) not in entry_paths:
+            return "%s must be one of the case env_files, so its value is scrubbed (#3584)" % f
+    for f, rx in (("--hostname", HOST_RE), ("--smtp-plugin-relay", RELAY_RE), ("--mail-allowed-to", MAIL_RE)):
+        v = p.first(f)
+        if v is not None and not rx.fullmatch(v):
+            return "%s has a bad shape (#3584)" % f
+    if p.kind != READ:
+        if p.cmd == "bunny-jobs":
+            if base_of(p.first("--ledger") or "") != "run.json":
+                return "a bunny-jobs write needs --ledger <run-dir>/run.json (#3584)"
+        elif p.cmd == "site":
+            if p.first("--state") is None or base_of(p.first("--state")) != p.target:
+                return "a bunny site write needs --state with a run directory named like the site (#3584)"
+    names = header.get("bunny_names") or {}
+    site = case.get("site")
+    uid = case.get("upstash_id")
+    m = SCHED_RE.fullmatch(uid) if isinstance(uid, str) else None
+    if m and site in names and m.group(1) != names[site]:
+        return "the name in upstash_id is not bunny_names for the site (#3584, N10)"
+    return None
+
+
+def bunny_name_problem(case, p, header):
+    """#3584, at the spawn: the name in the run ledger is what the 0.7.1 bunny remove --confirm must equal (pf-edge-<16 hex>,
+    set by the installer or by an Upstash root), and bunny_names of the header, when it lists the site, must agree."""
+    if p.edge != "bunny" or p.kind == READ:
+        return None
+    names = header.get("bunny_names") or {}
+    want = names.get(case.get("site"))
+    confirm = p.first("--confirm")
+    if confirm is None and (want is None or p.kind == ADD):
+        return None
+    ledger, bad = load_ledger(p, header)
+    if bad:
+        return bad
+    name = ledger.get("name") if isinstance(ledger, dict) else None
+    if not isinstance(name, str) or not BUNNY_NAME_RE.fullmatch(name):
+        return "the run ledger has no pf-edge-<16 hex> name (#3584)"
+    if want is not None and name != want:
+        return "the name in the run ledger is not bunny_names for the site (#3584)"
+    if confirm is not None and confirm != name:
+        return "--confirm is not the name in the run ledger (#3584)"
+    return None
+
+
 def under_problem(header, raw):
     root = header.get("scratch_root")
     if root is None:
@@ -717,7 +828,7 @@ def path_problem(case, p, header):
     if case.get("cwd") is not None:
         items.append(("cwd", case["cwd"]))
     for f in PATH_FLAGS:
-        if p.first(f) is not None:
+        if p.first(f) is not None and p.first(f) is not True:
             items.append((f, p.first(f)))
     if p.cmd in RUNDIR_EDGES and len(p.pos) > 2:
         items.append(("run directory", p.pos[2]))
@@ -866,6 +977,10 @@ def cell_problem(case, p, accounts, header):
         bad = azion_problem(case, p, header)
         if bad:
             return bad
+    if p.edge == "bunny":
+        bad = bunny_problem(case, p, header)
+        if bad:
+            return bad
     if p.edge == "bunny" and p.kind == ADD:
         sqlite = (p.first("--kind") == "sqlite" or p.first("--db") == "sqlite") and p.first("--mysql-config") is None
         if not sqlite:
@@ -969,6 +1084,11 @@ def check_write(case, p, raw_argv, header=None):
     owner = (header or {}).get("wasmer_owner")
     for flag in ("--confirm", "--name"):
         v = p.first(flag)
+        if flag == "--confirm" and p.edge == "bunny" and v is not None:
+            bn = ((header or {}).get("bunny_names") or {}).get(site)
+            if not (v == bn if bn else BUNNY_NAME_RE.fullmatch(v) is not None):
+                raise CaseRefused("case %s: a bunny --confirm is the run name pf-edge-<16 hex> (bunny_names when listed) (#3584)" % cid)
+            continue
         want = site
         if flag == "--confirm" and p.edge == "wasmer":
             if owner is None:
@@ -987,7 +1107,7 @@ def check_write(case, p, raw_argv, header=None):
         raise CaseRefused("case %s: --owner is a Wasmer flag" % cid)
     if p.first("--owner") is not None and p.first("--owner") != owner:
         raise CaseRefused("case %s: --owner is not wasmer_owner" % cid)
-    if case.get("account") is None:
+    if case.get("account") is None and not account_free(p):
         raise CaseRefused("case %s is a write and needs an account" % cid)
     for t in p.sens:
         if "${" in t:
@@ -1005,7 +1125,7 @@ def validate_argv(case, argv, what, accounts, header):
         paths = [os.path.expanduser(x) for x in env_file_paths(case) if isinstance(x, str)]
         if os.path.expanduser(p.first("--cloudflare-token-file")) not in paths:
             raise FileRefused("case %s: --cloudflare-token-file must be one of the case env_files" % cid)
-    if (p.cf or p.kind != READ) and case.get("account") is None:
+    if (p.cf or p.kind != READ) and case.get("account") is None and not account_free(p):
         raise FileRefused("case %s: a Cloudflare command or a write needs an account" % cid)
     if what == "readback" and p.kind != READ:
         raise FileRefused("case %s: a read-back must be read-only" % cid)
@@ -1106,6 +1226,8 @@ class Run:
             bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases)
         if bad is None and is_upstash_delete(case, p, env):
             bad = ledger_problem(case, p, self.header)
+        if bad is None:
+            bad = bunny_name_problem(case, p, self.header)
         if bad:
             raise CaseRefused("refused: " + bad)
 
@@ -1118,6 +1240,8 @@ class Run:
         check; it is not exported, so the CLI never sees two credential sources."""
         if p.edge == "azion":
             return {k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}
+        if account_free(p):  # #3584: an edge with no Cloudflare credential never sees a Cloudflare variable
+            return {k: v for k, v in env.items() if not k.startswith("CLOUDFLARE_")}
         return env
 
     def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
@@ -1136,10 +1260,14 @@ class Run:
         check_write(case, p, argv, self.header)
         self.guard(case, p, env)
         acct = case.get("account")
-        if acct not in self.accounts or env.get("CLOUDFLARE_ACCOUNT_ID") != self.accounts[acct]:
-            raise CaseRefused("refused: the delete has no checked account")
-        if (acct, env.get("CLOUDFLARE_API_TOKEN", "")) not in self.checked:
-            raise CaseRefused("refused: the account group of this delete was not checked")
+        if account_free(p) and acct is None:
+            if any(k.startswith("CLOUDFLARE_") for k in env):
+                raise CaseRefused("refused: an account-free delete has a Cloudflare variable in its environment")
+        else:
+            if acct not in self.accounts or env.get("CLOUDFLARE_ACCOUNT_ID") != self.accounts[acct]:
+                raise CaseRefused("refused: the delete has no checked account")
+            if (acct, env.get("CLOUDFLARE_API_TOKEN", "")) not in self.checked:
+                raise CaseRefused("refused: the account group of this delete was not checked")
         if case["site"] not in self.added:
             raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
@@ -1327,7 +1455,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             if key not in run.checked:
                 check_group(cf_api, key[1], accounts[acct])
                 run.checked.add(key)
-        elif p.cf or p.kind != READ:
+        elif (p.cf or p.kind != READ) and not account_free(p):
             raise CaseRefused("refused: this command needs an account")
         cwd = case.get("cwd") or run.header.get("scratch_root")
         timeout = case.get("timeout_s", 900)
