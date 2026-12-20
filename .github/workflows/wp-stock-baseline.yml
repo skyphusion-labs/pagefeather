@@ -5,6 +5,9 @@
 name: wp-stock-baseline
 
 on:
+  pull_request: # TEMP-REHEARSAL
+    paths:
+      - .github/workflows/wp-stock-baseline.yml
   workflow_dispatch:
     inputs:
       suite:
