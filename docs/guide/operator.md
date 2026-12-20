@@ -251,7 +251,7 @@ install. Supply an existing Hyperdrive configuration and explicit placement
 when using `--kind a`.
 
 ```sh
-pagefeather site add blog --retry-file blog.retry.json --token-file blog.token --admin-file blog.admin.json
+pagefeather site add blog --retry-file blog.retry.json --site-token-out blog.token --admin-file blog.admin.json
 ```
 
 If the command stops before upload, rerun the same command with the original
@@ -260,7 +260,7 @@ The CLI verifies the saved Worker ID, attempt tag, and storage before it
 finishes WordPress with the saved credentials. It stops if it cannot verify
 that the upload deployed. Keep the retry files together on the machine where
 you started the install. Resume requires `--retry-file` and the original token
-file: pass the same `--token-file`, or none if the first run used the default
+file: pass the same `--site-token-out`, or none if the first run used the default
 `<name>.token` and you run it from the same folder (in a release after 0.5.0, #3040).
 Keep the original admin file too. For the example above the three retry files
 are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
@@ -335,7 +335,7 @@ private to the operator. Copy the complete directory to storage you control.
 ```sh
 pagefeather site backup blog --out blog.backup --writes-paused --token-file blog.token
 pagefeather site check blog --backup
-pagefeather site restore blog-recovered --from blog.backup --keep-source --token-file blog-recovered.token
+pagefeather site restore blog-recovered --from blog.backup --keep-source --site-token-out blog-recovered.token
 pagefeather site rollback blog --version <version-id> --keep-data
 ```
 

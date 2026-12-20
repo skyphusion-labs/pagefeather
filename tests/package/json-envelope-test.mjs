@@ -61,7 +61,7 @@ for (const [n, argv] of cases.entries()) {
   ok('3304 1: a thrown error with no exit code is ok:false, code 1, exit 1, not ok:true with an error', j.ok === false && j.code === 1 && noCode.status === 1 && j.error.message.includes('CLOUDFLARE_API_TOKEN'), noCode.stdout);
   const add = await run(['site', 'add', 'x', '--json']);
   const a = JSON.parse(add.stdout);
-  ok('3304 2: site add with no token puts the reason in error.message (scrubbed)', a.code === 2 && /Create a Cloudflare API token/.test(a.error.message), add.stdout);
+  ok('3304 2: site add with no token puts the reason in error.message (scrubbed)', a.code === 2 && /no Cloudflare credential/.test(a.error.message), add.stdout);
   for (const argv of [['worker', 'list'], ['worker', 'status', 'x']]) {
     const w = await run([...argv, '--json']);
     const p = JSON.parse(w.stdout);
@@ -69,6 +69,7 @@ for (const [n, argv] of cases.entries()) {
   }
   const pre = await run(['preflight', 'worker', 'list', '--json']);
   ok('3304 3: preflight worker list --json names its command', JSON.parse(pre.stdout).command === 'preflight worker list', pre.stdout.slice(0, 300));
+  ok('3304 3: a failed preflight puts its state line in error.message', /preflight worker list: missing-credential\. The report is above/.test(JSON.parse(pre.stdout).error?.message ?? ''), pre.stdout.slice(0, 300));
 }
 
 // 4: the help says --json belongs to each command.

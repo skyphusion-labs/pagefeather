@@ -1,7 +1,8 @@
 // Read-only checks for the target of an npm operation. Provider reads do not
 // prove write permission. Leave that constraint visible in the result.
-import { cfFetch, cfTokenShapeOk } from './cf.mjs';
+import { cfFetch, cfTokenShapeOk, NO_CREDENTIAL, BAD_TOKEN_SHAPE } from './cf.mjs';
 import { DOMAIN_RE, findKvMapId, hostInZone, resolveAccount } from './preflight.mjs';
+import { humanLines } from './shared.mjs';
 
 export const USAGE = 'usage: pagefeather preflight worker <add|list|doctor|update|remove> [arguments]\n'
   + '       pagefeather preflight wfp site <add|list|update|remove|hostname> [arguments]\n'
@@ -33,16 +34,19 @@ async function getOperation([scope, command, ...args]) {
   throw Object.assign(new Error(USAGE), { exitCode: 2 });
 }
 
-export async function main(args, env, { out = console.log, err = console.error, fetchImpl = globalThis.fetch } = {}) {
+export async function main(args, env, { out = console.log, err = console.error, fetchImpl = globalThis.fetch, json, summary } = {}) {
   const { scope, operation, parsed } = await getOperation(args);
   const checks = [];
   const target = { site: parsed.name || null };
   const writes = ['list', 'doctor', 'site list'].includes(operation) ? 'none' : 'unverified';
   const finish = (state, account = null) => {
-    out(JSON.stringify({
+    const report = {
       state, scope, operation, account, credential: env.CLOUDFLARE_API_TOKEN ? 'CLOUDFLARE_API_TOKEN' : null,
       target, checks, writes,
-    }, null, 2));
+    };
+    // `site add --preflight` in text mode (json === false, summary): a summary that says what writes means. --json and the preflight command keep the object.
+    if (summary && json === false) out(humanLines({ ...report, writes: writes === 'none' ? 'none (this operation writes nothing)' : 'not checked (preflight only reads; it does not prove the token can write)' }).join('\n'));
+    else out(JSON.stringify(report, null, 2));
     if (state === 'read-checks-passed') return 0;
     err(`preflight ${scope} ${operation}: ${state}${checks.filter((c) => c.state !== 'verified').map((c) => `; ${c.check}: ${c.state}`).join('')}. The report is above. Nothing was run.`); // pagefeather#3304: the reason, for the --json envelope
     return 2;
@@ -50,8 +54,8 @@ export async function main(args, env, { out = console.log, err = console.error, 
   function mark(check, state, httpStatus) {
     checks.push({ check, state, ...(httpStatus ? { httpStatus } : {}) });
   }
-  if (!env.CLOUDFLARE_API_TOKEN) return finish('missing-credential');
-  if (!cfTokenShapeOk(env.CLOUDFLARE_API_TOKEN)) return finish('malformed-credential');
+  if (!env.CLOUDFLARE_API_TOKEN) { err(`error: ${NO_CREDENTIAL}`); return finish('missing-credential'); }
+  if (!cfTokenShapeOk(env.CLOUDFLARE_API_TOKEN)) { err(`error: ${BAD_TOKEN_SHAPE}`); return finish('malformed-credential'); }
   if (env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID !== env.ACCOUNT_ID) {
     return finish('account-mismatch');
   }

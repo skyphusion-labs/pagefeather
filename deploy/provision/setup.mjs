@@ -86,7 +86,7 @@ export const USAGE = 'usage: setup --zone-name <the SaaS zone name> | teardown -
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK\n'
   + 'optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180\n'
   + '  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)\n'
-  + '  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)';
+  + '  (measured upper bounds of the lag: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)';
 
 const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
 const list = (a, n = 10) => a.slice(0, n).join(', ') + (a.length > n ? `, ... (${a.length} in all)` : '');
@@ -706,7 +706,7 @@ export async function main(argv, env = {}, io = {}) {
     const a = await inputs(argv, env, sink);
     return a.cmd === 'setup' ? await setup(a, sink) : await teardown(a, sink);
   } catch (e) {
-    if (e instanceof Refusal) { sink.err(`REFUSED: ${e.message}${/stopped part way/.test(e.message) ? '' : '\nNothing was changed.'}`); return 2; }
+    if (e instanceof Refusal) { sink.err(`error: ${e.message}${/stopped part way/.test(e.message) ? '' : '\nNothing was changed.'}`); return 2; }
     throw e;
   }
 }

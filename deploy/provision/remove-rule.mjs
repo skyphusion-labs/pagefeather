@@ -28,7 +28,7 @@
  * @returns {'keep'|'delete'}
  */
 // What a remove with no data flag prints on edges where no flag still keeps data (pagefeather#3156, #3159 makes it a refusal).
-export const NO_FLAG_NOTE = 'no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.';
+export const NO_FLAG_NOTE = 'note: you gave no data flag, so the data was kept. Say so with --keep-data, or delete it with --delete-data --confirm <site>. A later release refuses a remove with neither flag.';
 
 export function decideRemove({ label, site, keep, del, confirm, canDelete = true, noFlag = 'refuse', example, confirmAlways = false, siteHint = '<site>', keepExample = example, warn = () => {}, refuse }) {
   if (keep && del) refuse(`${label}: --keep-data and --delete-data are opposites. Give one. Nothing was changed.`);

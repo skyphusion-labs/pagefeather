@@ -110,10 +110,10 @@ export function operatorSiteRefusal(cmd, name, env) {
   if (env.WFP_SAAS_ZONE_ID) return null;
   const host = env.WP_HOSTNAME || (name && env.WFP_SUBDOMAIN ? siteHostname(name, env) : null);
   const verb = cmd;
-  const target = host ? `${host} has no SaaS zone` : 'Set WFP_SAAS_ZONE_ID to your SaaS zone ID';
+  const target = host ? `${host} has no SaaS zone` : 'no SaaS zone is set';
   return `site ${verb}: ${target}. `
-    + `On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site ${verb}${name ? ' ' + name : ''} `
-    + `(docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.`;
+    + 'This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. '
+    + 'For a site on workers.dev, use --edge cloudflare. Nothing was changed.';
 }
 
 // Pure, so it is unit-tested without IO.

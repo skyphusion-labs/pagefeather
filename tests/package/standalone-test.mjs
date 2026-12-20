@@ -14,6 +14,8 @@ function ok(name, condition, why) {
   check(name, condition, why);
   if (!condition && process.argv.includes('--fail-fast')) done();
 }
+// A command whose output is not JSON is a FAIL line (a mutant must go red on a named check), then the run stops.
+const jp = (text, what) => { try { return JSON.parse(text); } catch (e) { ok(`${what} prints one JSON object`, false, String(text).slice(0, 80)); throw e; } };
 process.env.CF_RETRY_BASE_S = '0'; // the stand-in answers 5xx on purpose; the retry waits would only slow the suite
 const sa = await imp('deploy/provision/standalone.mjs');
 const shell = await imp('bin/shell.mjs');
@@ -396,8 +398,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   } };
   const wp = await go(['status', 'blog'], st, { extra });
   const a = await go(['status', 'store'], st, { extra });
-  const blog = wp.out ? JSON.parse(wp.out) : {};
-  const store = a.out ? JSON.parse(a.out) : {};
+  const blog = wp.out ? jp(wp.out, 'status blog') : {};
+  const store = a.out ? jp(a.out, 'status store') : {};
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
@@ -546,7 +548,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   { const kvm = s.meta.bindings.filter((b) => b.type === 'kv_namespace' && b.name === 'OC_KV'); const kvId = [...st.kvs.entries()].find(([, t]) => t === 'pf-sa-blog-oc');
     ok('add --kind wp (pagefeather#2564): the OC_KV binding carries the id of the per-site namespace pf-sa-blog-oc, made before the upload', kvm.length === 1 && !!kvId && kvm[0].namespace_id === kvId[0], JSON.stringify(kvm)); }
   ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
-  const j = JSON.parse(r.out);
+  const j = jp(r.out, 'add');
   ok('add: stdout carries the url and the admin user, and the password file path, never the password', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && !('password' in j.admin) && typeof j.admin.passwordFile === 'string' && existsSync(j.admin.passwordFile));
   ok('add: the admin password is in neither stdout nor stderr', r.installs[0].adminPassword.length >= 12 && !r.out.includes(r.installs[0].adminPassword) && !r.err.includes(r.installs[0].adminPassword));
   ok('add: the admin file is mode 600 and holds the password the install used', (statSync(j.admin.passwordFile).mode & 0o777) === 0o600 && JSON.parse(readFileSync(j.admin.passwordFile, 'utf8')).password === r.installs[0].adminPassword);
@@ -1077,7 +1079,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ss = makeCf(); const rss = await go([...A1, '--sample-store'], ss);
   ok('--sample-store is refused by name (a maintainer fixture), zero requests', rss.code === 2 && /sample store/.test(rss.err) && /maintainer fixture/.test(rss.err) && ss.calls.length === 0, `${rss.code} ${rss.err}`);
   const help = sa.USAGE;
-  ok('the usage names both choices, and PlanetScale as a supported option with its trade (one Cloudflare bill, slower)', /--hyperdrive <id>/.test(help) && /--planetscale/.test(help) && /one Cloudflare bill, but slower/.test(help) && /pagefeather#2083/.test(help) && !/default/i.test(help.split('\n').filter((l) => /planetscale/i.test(l)).join(' ')), help);
+  ok('the usage names both choices, and PlanetScale as a supported option with its trade (one Cloudflare bill, slower)', /--hyperdrive <id>/.test(help) && /--planetscale/.test(help) && /one Cloudflare bill, but slower/.test(help) && !/#\d{3,}/.test(help) && !/default/i.test(help.split('\n').filter((l) => /planetscale/i.test(l)).join(' ')), help);
 
   // #2301: no provisioner path picks PlanetScale unasked. The mock is the instrument: zero Cloudflare calls and zero onboard calls.
   const none = makeCf(); const obx = onboardStub(none);
@@ -1676,7 +1678,7 @@ for (const [kind, inventory] of [
   const first = await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
   ok('resume fixture reached install and kept the original credential files', first.thrown && existsSync(admin) && existsSync(token));
   ok('the interrupted install names the exact resume command',
-    first.thrown?.message.includes(`--retry-file '${retry}' --token-file '${token}' --admin-file '${admin}' --resume`));
+    first.thrown?.message.includes(`--retry-file '${retry}' --site-token-out '${token}' --admin-file '${admin}' --resume`));
   const before = cf.writes().length;
   const password = JSON.parse(readFileSync(admin, 'utf8')).password;
   const originalId = cf.reservations.get('blog').id;
@@ -1983,6 +1985,79 @@ if (paths.basename(exe) === 'mysqldump') {
       && routes.some(([url, enabled]) => url.endsWith('/recovered/subdomain') && enabled === true)
       && getBucket('pf-sa-recovered-media').get('uploads/dog.txt')?.equals(binary), restored.thrown?.message || restored.err);
   } finally { process.env.PATH = before; }
+}
+
+// ---- pagefeather#3306 item 8: text mode prints a summary, --json prints exactly what it printed before.
+// `json: true` (and a caller that says nothing) is the old output; `json: false` is the text mode the shell sets when --json is not on the argv.
+{
+  const st0 = () => { const st = makeCf(); seed(st, 'blog', [sa.TAG], [{ ...WP[0], namespace_id: 'sqlite-namespace' }, ...WP.slice(1)]); seed(st, 'store', [sa.TAG], A); return st; };
+  const extra = { siteFetchImpl: async () => new Response('homepage', { status: 200 }) };
+  const withJson = (json) => ({ extra: { ...extra, json } });
+  const notJson = (t) => { try { JSON.parse(t); return false; } catch { return true; } };
+  // status
+  const old = await go(['status', 'blog'], st0(), { extra });
+  const asJson = await go(['status', 'blog'], st0(), withJson(true));
+  const text = await go(['status', 'blog'], st0(), withJson(false));
+  ok('3306 8: status with json true is byte for byte what it printed before', old.out.length > 20 && asJson.out === old.out && asJson.code === old.code, asJson.out.slice(0, 120));
+  ok('3306 8: status in text mode is a summary, not JSON, and the exit code is the same', notJson(text.out) && !text.out.includes('{') && /^state: present$/m.test(text.out) && /^health\.state: healthy$/m.test(text.out) && /^site\.name: blog$/m.test(text.out) && text.code === old.code, text.out);
+  const gone = await go(['status', 'missing'], st0(), withJson(false));
+  ok('3306 8: status of an absent site says state: absent in text mode, exit 2', /^state: absent$/m.test(gone.out) && gone.code === 2, gone.out);
+  // list
+  const lOld = await go(['list'], st0(), { extra });
+  const lJson = await go(['list'], st0(), withJson(true));
+  const lText = await go(['list'], st0(), withJson(false));
+  ok('3306 8: list with json true is byte for byte what it printed before (rows on stdout, count on stderr)', lOld.out === 'blog\twp\nstore\ta' && lJson.out === lOld.out && lJson.err === lOld.err && /Worker\(s\) on the account/.test(lJson.err), `${JSON.stringify(lOld.out)} ${lJson.err}`);
+  ok('3306 8: list in text mode has a header, the rows, and its count on stdout', lText.out.split('\n')[0] === 'NAME\tKIND' && lText.out.includes('blog\twp') && /Worker\(s\) on the account, 2 carry/.test(lText.out) && !/Worker\(s\) on the account/.test(lText.err), lText.out);
+  {
+    const { humanLines } = await imp('deploy/provision/shared.mjs');
+    const lines = humanLines({ state: 'present', site: { name: 'blog', id: null }, tags: ['a', 'b'], none: [], checks: [{ check: 'zone', state: 'verified' }, { check: 'map', state: 'unverified', httpStatus: 403 }] });
+    ok('3306 8: humanLines gives one key: value line per leaf, a dotted nested key, none for null and an empty list, one numbered line per object in a list',
+      JSON.stringify(lines) === JSON.stringify(['state: present', 'site.name: blog', 'site.id: none', 'tags: a, b', 'none: none', 'checks.1: check zone, state verified', 'checks.2: check map, state unverified, httpStatus 403']), JSON.stringify(lines));
+  }
+  // The shell builds its own io for a command under site (machine): json is true only under --json.
+  {
+    const mach = (await imp('deploy/provision/site-command.mjs')).machine;
+    let seenText; let seenJson;
+    await mach('x', [], {}, { out: () => {}, err: () => {} }, async (cio) => { seenText = cio.json; return 0; });
+    await mach('x', ['--json'], {}, { out: () => {}, err: () => {} }, async (cio) => { seenJson = cio.json; return 0; });
+    ok('3306 8: machine tells a command whether --json is on (false in text mode, true under --json)', seenText === false && seenJson === true, `${seenText} ${seenJson}`);
+  }
+  // add
+  const addOf = async (json) => { const f = join(work, `adm-3306-${++adminSeq}.json`); const r = await go(['add', '--kind', 'wp', 'blog', '--admin-file', f], makeCf(), json === undefined ? { extra } : withJson(json)); return { ...r, out: r.out.split(f).join('ADMIN'), err: r.err.split(f).join('ADMIN').replace(/pf-plancheck-[0-9a-f]+/g, 'pf-plancheck-X') }; }; // the plan probe has a random name
+  const aOld = await addOf(undefined); const aJson = await addOf(true); const aText = await addOf(false);
+  ok('3306 8: add with json true prints the same object as before', aOld.code === 0 && notJson(aOld.out) === false && aJson.out === aOld.out && aJson.err === aOld.err && JSON.parse(aOld.out).admin.passwordFile === 'ADMIN', `${aOld.code} ${aJson.out === aOld.out} ${aJson.err === aOld.err}\n${aOld.err}\n---\n${aJson.err}`.slice(0, 900));
+  ok('3306 8: add in text mode puts a summary on stdout (not JSON), with the site url and the admin file', aText.code === 0 && notJson(aText.out) && /^url: https:\/\/blog\./m.test(aText.out) && /^admin\.passwordFile: ADMIN$/m.test(aText.out) && /^kind: wp$/m.test(aText.out) && !aText.out.includes('{'), aText.out);
+  ok('3306 8: add in text mode keeps its stderr advice (the Site line and the password note)', /Site: https:\/\//.test(aText.err) && /The admin password is in/.test(aText.err), aText.err.slice(0, 300));
+  ok('3306 8: no text-mode summary prints the admin password', !(aText.out + aText.err).includes(JSON.parse(readFileSync(join(work, `adm-3306-${adminSeq}.json`), 'utf8')).password));
+}
+
+// The whole shell: --json is one envelope whose payload is what the command printed before, text mode is a summary. Same stand-in API for all three.
+{
+  const st0 = () => { const st = makeCf(); seed(st, 'blog', [sa.TAG], [{ ...WP[0], namespace_id: 'sqlite-namespace' }, ...WP.slice(1)]); seed(st, 'store', [sa.TAG], A); return st; };
+  const extra = { siteFetchImpl: async () => new Response('homepage', { status: 200 }) };
+  const viaShell = (io0, flags) => (a, env, io) => shell.run(['worker', ...a, ...flags], env, { out: io.out, err: io.err, subcommands: { worker: { about: 'x', usage: async () => '', run: (aa, ee, sio) => sa.main(aa, ee, { ...io, ...sio }) } } });
+  const direct = await go(['status', 'blog'], st0(), { extra });
+  const env1 = JSON.parse((await go(['status', 'blog'], st0(), { extra, main: viaShell(null, ['--json']) })).out);
+  ok('3306 8: worker status --json is one envelope whose report is the object status printed before', env1.schema === 1 && env1.ok === true && env1.code === direct.code && JSON.stringify(env1.result.report) === JSON.stringify(JSON.parse(direct.out)) && env1.result.output.length === 0, JSON.stringify(env1).slice(0, 200));
+  const dList = await go(['list'], st0(), { extra });
+  const env2 = JSON.parse((await go(['list'], st0(), { extra, main: viaShell(null, ['--json']) })).out);
+  ok('3306 8: worker list --json is one envelope whose output is the rows list printed before', env2.ok === true && env2.result.output.join('\n') === dList.out, JSON.stringify(env2).slice(0, 200));
+  const t1 = await go(['status', 'blog'], st0(), { extra, main: viaShell(null, []) });
+  ok('3306 8: worker status without --json prints a summary through the shell', t1.code === direct.code && /^state: present$/m.test(t1.out) && !t1.out.includes('{'), t1.out);
+  const t2 = await go(['list'], st0(), { extra, main: viaShell(null, []) });
+  ok('3306 8: worker list without --json prints its header and count through the shell', t2.out.startsWith('NAME\tKIND\n') && /Worker\(s\) on the account/.test(t2.out), t2.out);
+}
+
+// preflight, the same report as `site add --preflight`: the object by default and with --json, a summary only when the caller asks for one in text mode.
+{
+  const pre = await imp('deploy/provision/preflight-command.mjs');
+  const runPre = async (io0) => { const o = []; const code = await pre.main(['worker', 'add', 'blog'], {}, { out: (m) => o.push(m), err: () => {}, ...io0 }); return { code, out: o.join('\n') }; };
+  const base = await runPre({});
+  const asJson = await runPre({ json: true, summary: true });
+  const summary = await runPre({ json: false, summary: true });
+  const noAsk = await runPre({ json: false });
+  ok('3306 8: preflight with --json (or no flag) prints the object it printed before', JSON.parse(base.out).state === 'missing-credential' && asJson.out === base.out && noAsk.out === base.out, base.out.slice(0, 100));
+  ok('3306 8: preflight in text mode is a summary that says what writes means', summary.code === base.code && !summary.out.includes('{') && /^state: missing-credential$/m.test(summary.out) && /^writes: not checked \(preflight only reads/m.test(summary.out) && !/"writes"/.test(summary.out), summary.out);
 }
 
 done();

@@ -168,6 +168,11 @@ const actual = HEADER + cases.join('\n');
 ok('the corpus reaches no network call and no spawn', live.length === 0, live.join('; '));
 ok('the corpus has no duplicate argv', new Set(CORPUS.map((a) => JSON.stringify(a))).size === CORPUS.length);
 ok('the secret-shaped word is refused and never echoed', !echoed && /secret value is on the command line/.test(actual));
+// pagefeather#3306: nothing a user reads holds an issue number, a sprint name or a repo-only path.
+{
+  const leaks = actual.split('\n').filter((l) => !l.startsWith('#') && /#\d{3,5}\b|\b[a-z]{2}\d{4}\b|\b(deploy|docs|tests|tools|research|management)\/[A-Za-z]|rockenhaus/.test(l));
+  ok('the golden record holds no issue number, sprint name or repo-only path', leaks.length === 0, leaks.slice(0, 3).map((l) => l.slice(0, 300)).join(' | '));
+}
 if (process.env.PF_GOLDEN_REGENERATE) {
   writeFileSync(FIXTURE, actual);
   console.log(`regenerated ${FIXTURE} (${CORPUS.length} cases). Review the diff before you commit it.`);

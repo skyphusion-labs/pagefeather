@@ -44,9 +44,9 @@ const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')
   + '               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.\n'
   + '  external     your own MySQL, reached through Hyperdrive\n'
   + '  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)\n'
-  + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)\n'
+  + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)\n'
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
-  + 'vultr is not available through the package: it needs a clone of the repository (deploy/onboard).';
+  + 'vultr is not available through the package: it needs a clone of the repository.';
 
 // The note goes to stderr, through the same scrub as every other line (the io.err the dispatcher passes). stdout is unchanged.
 export const aliasNote = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in ${REMOVE_IN}`;
@@ -239,7 +239,7 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (options.includes('--help') || options.includes('-h')) { out(await sub.usage(options)); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
-    const subIo = { out: (m) => { if (isJsonObject(m)) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) };
+    const subIo = { json: false, out: (m) => { if (isJsonObject(m)) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) };
     // pagefeather#3304: --json is one envelope on EVERY command. A command marked json: 'own' (site, db, edge, auth) makes its own; any other command
     // (worker, onboard, preflight, the edge commands) runs here inside the same machine(), with --json taken off its argv.
     // worker preview is wrapped too (the #3203 contract is one envelope per command): its report lands in result.report. Preview

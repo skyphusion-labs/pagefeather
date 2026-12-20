@@ -52,7 +52,7 @@ export const PROVIDER_NOTES = {
   gcp: 'an existing Cloud SQL for MySQL instance, with an uploaded CA',
   azure: 'a shared Azure MySQL server (the recommended host): one database and one user for each site; needs AZ_MYSQL_HOST and the admin login',
   external: 'your own MySQL, reached through Hyperdrive',
-  planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
+  planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries)',
   vultr: 'a MySQL host made with Terraform in deploy/mysql',
 };
 export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--tls-upgrade (azure or planetscale, with HYPERDRIVE_ID)] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;

@@ -59,6 +59,11 @@ export async function assetContentHash(bytes, name) {
 const isEdgeWs = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
 const trimTrailingWs = (t) => { let end = t.length; while (end > 0 && isEdgeWs(t[end - 1])) end--; return t.slice(0, end); };
 export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimTrailingWs(t));
+// The one message for a missing Cloudflare credential. The permissions are the ones the commands call (docs/guide/start-here.md):
+// site add needs the first three; site remove --delete-data reads the Workers and Pages lists, so it also needs Pages Read.
+export const NO_CREDENTIAL = 'no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account '
+  + '(Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). '
+  + 'Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.';
 export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no leading or embedded whitespace); check the value and set it again';
 
 // A short, safe label for an error: a system code (ECONNRESET), else the HTTP status, else a fixed word. It never
