@@ -94,12 +94,13 @@ test('trusted host checks current authorization, revision and fixed command befo
 
 test('edge shares status work and limits distinct sites while a caller disconnects', async () => {
   const started = [], releases = [];
-  const config = { revision, auth: { lookup: () => ({ ...record,
-    grants: ['s', 'a', 'b', 'c', 'd'].map(site => ({ site, action: 'sites.read' })) }) },
-    executor: { status(input, { signal }) {
+  const scoped = { lookup: () => ({ ...record,
+    grants: ['s', 'a', 'b', 'c', 'd'].map(site => ({ site, action: 'sites.read' })) }) };
+  const config = { revision, auth: scoped, executor: statusExecutor({ auth: scoped, revision,
+    siteStatus(tenant, site, { signal }) {
       started.push(signal);
-      return new Promise(resolve => releases.push(() => resolve({ ...status, siteId: input.site })));
-    } } };
+      return new Promise(resolve => releases.push(() => resolve({ ...status, siteId: site })));
+    } }) };
   const handle = adapters.worker(config);
   const controller = new AbortController();
   const first = handle(request('status', { signal: controller.signal }));
@@ -214,4 +215,68 @@ test('a stalled executor loses its last waiter after 12 seconds', async () => {
     clearTimeout(watchdog);
     done.resolve(status);
   }
+});
+
+test('host checks every join before sharing one tenant and site process', async () => {
+  const b = issueToken(), c = issueToken();
+  const records = new Map([[digest, record], [b.digest, { ...record, principal: 'b' }],
+    [c.digest, { ...record, principal: 'c' }]]);
+  const checked = [];
+  const host = { lookup(key) {
+    checked.push(key);
+    return key === b.digest ? { ...records.get(key), revokedAt: 1 } : records.get(key);
+  } };
+  const started = Promise.withResolvers(), done = Promise.withResolvers();
+  let runs = 0;
+  const executor = statusExecutor({ auth: host, revision, siteStatus() {
+    runs++;
+    started.resolve();
+    return done.promise;
+  } });
+  const handle = edgeHandler({ auth: { lookup: key => records.get(key) }, revision, executor });
+  const call = key => handle(request('status', { headers: { authorization: 'Bearer ' + key } }));
+  const first = call(token);
+  await started.promise;
+  const denied = call(b.token), joined = call(c.token), repeated = call(token);
+  try {
+    for (let i = 0; i < 100 && checked.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 2));
+    assert.deepEqual(checked.sort(), [digest, b.digest, c.digest, digest].sort());
+    assert.equal(runs, 1);
+  } finally {
+    done.resolve(status);
+  }
+  assert.equal((await denied).status, 503);
+  for (const result of await Promise.all([first, joined, repeated])) assert.equal(result.status, 200);
+});
+
+test('host rejects malformed digests before lookup and refuses denied calls without a principal', async () => {
+  let lookups = 0, runs = 0, current = record;
+  const executor = statusExecutor({ revision, auth: { lookup() { lookups++; return current; } },
+    siteStatus() { runs++; return status; } });
+  const input = { tenant: 't', site: 's', command: 'site status', revision, digest };
+  for (const bad of ['a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64), [digest], 1, null]) {
+    assert.equal((await executor.status({ ...input, principal: 'p', digest: bad })).kind, 'unavailable');
+  }
+  assert.equal(lookups, 0);
+  for (current of [record, { ...record, revokedAt: 1 }, { ...record, grants: [] }]) {
+    assert.equal((await executor.status(input)).kind, 'unavailable');
+    if (current !== record) assert.equal((await executor.status({ ...input, principal: 'p' })).kind, 'unavailable');
+  }
+  assert.equal(runs, 0);
+});
+
+test('edge bounds outstanding host checks for a single site', async () => {
+  const done = Promise.withResolvers();
+  let calls = 0;
+  const handle = edgeHandler({ auth, revision, executor: { status() { calls++; return done.promise; } } });
+  const requests = Array.from({ length: 33 }, () => handle(request('status')));
+  try {
+    const overflow = await Promise.race(requests);
+    assert.equal(overflow.status, 503);
+    assert.deepEqual(await overflow.json(), { error: { kind: 'busy' } });
+    assert.equal(calls, 32);
+  } finally {
+    done.resolve(status);
+  }
+  assert.equal((await Promise.all(requests)).filter(r => r.status === 200).length, 32);
 });

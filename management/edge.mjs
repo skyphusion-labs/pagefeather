@@ -11,7 +11,7 @@ export function edgeHandler({ auth, operations, executor, revision } = {}) {
     ? limitStatus(async (tenant, site, { signal, principal, digest }) => {
       const result = await executor.status({ tenant, site, principal, digest, command: 'site status', revision }, { signal });
       return projectStatus(result, site);
-    }) : undefined;
+    }, { share: false }) : undefined;
   // Bound each wait independently. The shared slot stays occupied until the
   // executor acknowledges cancellation by settling the original dispatch.
   const siteStatus = dispatch && ((tenant, site, context) => dispatch(tenant, site, {
@@ -24,6 +24,7 @@ export function edgeHandler({ auth, operations, executor, revision } = {}) {
 // revision and the local pinned siteStatusService. Never forward caller inputs.
 export function statusExecutor({ auth, revision, siteStatus }) {
   if (!pinned(revision) || typeof siteStatus !== 'function') throw new TypeError('Invalid status executor');
+  const sharedStatus = limitStatus(siteStatus);
   return { async status(input, { signal } = {}) {
     const { tenant, site, principal, digest } = input;
     if (input.command !== 'site status' || input.revision !== revision ||
@@ -32,6 +33,6 @@ export function statusExecutor({ auth, revision, siteStatus }) {
         typeof site !== 'string' || signal?.aborted) return { kind: 'unavailable' };
     const decision = await authorizeDigest(auth, digest, { tenant, site, action: actions.siteRead });
     if (!decision.allowed || decision.principal !== principal || signal?.aborted) return { kind: 'unavailable' };
-    return siteStatus(tenant, site, { signal });
+    return sharedStatus(tenant, site, { signal });
   } };
 }

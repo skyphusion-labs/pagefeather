@@ -1,21 +1,31 @@
 export const STATUS_EXECUTION_LIMIT = 4;
 
-export function limitStatus(run) {
+// Only the host may share results, after checking each caller independently.
+// The edge bounds outstanding private calls without pooling their authority.
+export function limitStatus(run, { share = true } = {}) {
   const flights = new Map();
   return async (tenant, id, { signal, principal, digest } = {}) => {
     const key = JSON.stringify([tenant, id]);
     if (signal?.aborted) return { kind: 'unknown' };
-    let flight = flights.get(key);
-    if (flight?.controller.signal.aborted) return { kind: 'busy' };
-    if (!flight) {
+    let group = flights.get(key);
+    if (!group) {
       if (flights.size >= STATUS_EXECUTION_LIMIT) return { kind: 'busy' };
+      group = new Set();
+      flights.set(key, group);
+    }
+    if (group.size >= 32 || [...group].some(item => item.controller.signal.aborted)) return { kind: 'busy' };
+    let flight = share ? group.values().next().value : undefined;
+    if (!flight) {
       const controller = new AbortController();
       // Install the flight before starting work, so concurrent callers join it.
       const promise = Promise.resolve().then(() =>
         run(tenant, id, { signal: controller.signal, principal, digest })
-      ).finally(() => flights.delete(key));
+      ).finally(() => {
+        group.delete(flight);
+        if (group.size === 0) flights.delete(key);
+      });
       flight = { controller, promise, callers: 0 };
-      flights.set(key, flight);
+      group.add(flight);
     }
     flight.callers++;
     let onAbort;

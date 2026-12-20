@@ -48,12 +48,13 @@ The host must use its own revision and authoritative auth adapter. It checks
 the command, revision, principal, expiry, revocation and site grant again.
 Use one siteStatusService instance on that host across all controllers.
 
-Each controller instance shares authorized reads by tenant and site and
-admits four distinct flights. The controller authorizes each caller before
-joining a flight. The executor rechecks the first caller's credential and
-principal. If that credential was revoked before the recheck, the whole
-flight returns 503 unavailable, including callers with valid grants. No
-process starts for that flight.
+Each controller instance admits four distinct tenant and site pairs and
+at most 32 outstanding private calls per pair. Every waiter passes its own
+edge and host grant checks, even when it uses the same credential. Only the
+host shares execution by tenant and site after authorization. If the first
+caller loses authority before its host check, it receives 503 unavailable.
+It cannot start work for anyone else. An authorized caller can still start
+or join work independently. A revoked caller cannot join that result.
 
 Workers isolates do not share memory. The
 host enforces the process limit across those callers. Each edge waiter
