@@ -1251,6 +1251,17 @@ preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded 
   SAMPLE_STATUS="$SAMPLE_STATUS; admin password set through /_admin-password; Store API products $n (want $want)"
   log "preloaded store: $SAMPLE_STATUS"
 }
+store_db_update() {  # pagefeather#3447: a preloaded sample store keeps the db_version of the WordPress that dumped it, so WordPress sends every wp-admin page to upgrade.php (a 302) until an administrator runs the update (docs/guide/adopt-existing-site.md, "Update the database if WordPress asks"). The serial and cache arms run BEFORE the wp arm's seed, which used to be the only place that ran it. This is that operator step, once, on the wp site, pinned to the wp_db_version of the WordPress PF_SHA builds. Non-zero = it failed, and the job fails
+  local APW STOK base rc dbv wv tbl=$PFD/tests/conformance/wp-db-versions.txt
+  wv=$(sed -n 's/^WP_VERSION=\([0-9.]*\).*$/\1/p' "$PFD/runtime/build.sh" 2>/dev/null | head -1)
+  dbv=$([ -n "$wv" ] && [ -f "$tbl" ] && awk -v v="$wv" '$1 == v && $2 ~ /^[1-9][0-9]+$/ {print $2; exit}' "$tbl")
+  [ -n "$dbv" ] || { log "store db update: the wp_db_version of WordPress ${wv:-unreadable} is not in tests/conformance/wp-db-versions.txt"; jobfail "store db update: no wp_db_version for this WordPress"; return 1; }
+  base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
+  ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$dbv"; export ADMIN_PASSWORD B EXPECT_DB_VERSION; cd "$PFD" && tmo 900 python3 -I $C/upgrade-check.py update ) > "$O/db-update.log" 2>&1
+  rc=$?; log "store db update exit:$rc (expected db_version $dbv): $(grep -a '^\(ok  \|FAIL \|db-update:\)' "$O/db-update.log" | tr '\n' ' ' | LC_ALL=C tr -cd 'A-Za-z0-9 ._,:()=/-' | cut -c1-300)"
+  [ $rc = 0 ] || jobfail "store db update exit $rc"
+  return $rc
+}
 serial_reason() {  # serial_reason <serial-run.log>: the text of the LAST line that starts with `serial-flow: FAILED: ` (serial-flow.py prints a step, a status and words, never a value, #2116), cut to printable safe characters and 140 of them; empty when the log has no such line
   local l
   l=$(grep -a '^serial-flow: FAILED: ' "$1" 2>/dev/null | tail -n 1 | cut -c1-400) || l=""
@@ -1313,6 +1324,7 @@ latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile,
 }
 wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the cache arm, then the wp suite; each logs its UTC window (pq1210 #2101). A canary gate follows serial and cache: a canary ends at its first defect, not after the wp suite (#3376; canary cqtwl5, 2026-12-20: a serial failure at 03:30Z waited 38 minutes)
   LATENCY_SITE_READY=1
+  if want_arm serial || want_arm cache; then store_db_update; canary_gate; fi   # pagefeather#3447: the store's db_version first, so serial and cache see the dashboard, not upgrade.php
   want_arm serial && serial_arm_run
   canary_gate
   want_arm cache && cache_arm_run

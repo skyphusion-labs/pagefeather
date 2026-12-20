@@ -3,6 +3,7 @@
 
     B=<site origin> ADMIN_PASSWORD=<admin> python3 -I tests/conformance/upgrade-check.py seed  <before.json>
     B=<site origin> ADMIN_PASSWORD=<admin> EXPECT_DB_VERSION=64486 EXPECT_DB_MODE=moved|same python3 -I tests/conformance/upgrade-check.py check <before.json> <after.json>
+    B=<site origin> ADMIN_PASSWORD=<admin> EXPECT_DB_VERSION=64486 python3 -I tests/conformance/upgrade-check.py update
 
 `seed` runs on the site the OLD release built. It logs in through the form, adds content over REST (posts, pages, users, media, and a
 WooCommerce product; a site where WooCommerce does not answer FAILS), then READS BACK what it wrote: the counts of posts, pages, users and media (and products),
@@ -253,6 +254,31 @@ def check_after(before_path, out):
     finish(out, st)
 
 
+def update_store():
+    """`update`: the operator step after a store dumped on an older WordPress is loaded (docs/guide/adopt-existing-site.md, "Update the database if
+    WordPress asks"): log in, load wp-admin, run upgrade.php step 1 when WordPress offers it, then PIN the result: wp-admin/ answers 200 and the
+    stored db_version equals EXPECT_DB_VERSION (the wp_db_version of the WordPress this build ships). Exit 0 only when both hold."""
+    pw = os.environ.get("ADMIN_PASSWORD", "")
+    if not B or not pw:
+        sys.exit("upgrade-check: B and ADMIN_PASSWORD are required")
+    if not re.fullmatch(r"[1-9][0-9]{4,6}", os.environ.get("EXPECT_DB_VERSION", "")):
+        sys.exit("upgrade-check: EXPECT_DB_VERSION (a whole number) is required")
+    expect = int(os.environ["EXPECT_DB_VERSION"])
+    o, why = login(pw)
+    if not o:
+        check("login", False, why)
+        sys.exit(1)
+    ok, note = run_upgrade(o)
+    check("wp-admin-load", ok, note)
+    c, path, _ = follow(o, "/wp-admin/")
+    check("wp-admin-settled", c == 200 and "upgrade.php" not in path, "HTTP %s at %s" % (c, path.split("?")[0]))
+    v = db_version(o)
+    check("db-version", v == expect, "stored %s, expected %d" % (v if v is not None else "unreadable", expect))
+    ok_all = all(x["ok"] for x in checks.values())
+    say("db-update: %s" % ("PASS" if ok_all else "FAIL"))
+    sys.exit(0 if ok_all else 1)
+
+
 def finish(out, state):
     ok = bool(checks) and all(c["ok"] for c in checks.values())
     doc = dict(state, ok=ok, checks=checks, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
@@ -267,5 +293,7 @@ if __name__ == "__main__":
         seed(a[1])
     elif len(a) == 3 and a[0] == "check":
         check_after(a[1], a[2])
+    elif len(a) == 1 and a[0] == "update":
+        update_store()
     else:
-        sys.exit("usage: upgrade-check.py seed <before.json> | check <before.json> <after.json>")
+        sys.exit("usage: upgrade-check.py seed <before.json> | check <before.json> <after.json> | update")

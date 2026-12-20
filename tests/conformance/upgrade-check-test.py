@@ -128,7 +128,53 @@ def case_no_woo():
     print("ok   WooCommerce missing is red in the seed and in the check, never a skip")
 
 
+def update_run(site, check=None, env=None):
+    global CHECK
+    old = CHECK
+    CHECK = check or old
+    try:
+        return run(site, "update", env=env)
+    finally:
+        CHECK = old
+
+
+def case_update():
+    r = update_run(Site())
+    assert r.returncode == 0 and "db-update: PASS" in r.stdout and "pw-for-the-stub" not in r.stdout + r.stderr, "update: a store at the old db_version must pass after step 1: %s" % r.stdout[-500:]
+    print("ok   update: a store dumped on the previous WordPress is updated, wp-admin answers 200 and db_version is the code's")
+    s = Site(); s.db = s.code
+    r = update_run(s)
+    assert r.returncode == 0 and "no upgrade page was offered" in r.stdout, "update: a current store passes with no upgrade step: %s" % r.stdout[-400:]
+    print("ok   update: a store already at the code's db_version passes, no upgrade page offered")
+    s = Site(); s.code = 61833; s.db = 61833
+    r = update_run(s)
+    assert r.returncode == 1 and "FAIL db-version" in r.stdout, "update: a db_version that is not the expected number must fail: %s" % r.stdout[-400:]
+    print("ok   update: a store whose db_version is not the build's fails (db-version pinned)")
+    s = Site(); s.hide_db = True
+    r = update_run(s)
+    assert r.returncode == 1 and "FAIL db-version" in r.stdout and "unreadable" in r.stdout, "update: an options page that hides db_version is could-not-measure: %s" % r.stdout[-400:]
+    print("ok   update: an options page that hides db_version is a failure, never a pass")
+    r = update_run(Site(), env={"EXPECT_DB_VERSION": ""})
+    assert r.returncode != 0 and "EXPECT_DB_VERSION" in r.stdout + r.stderr and "PASS" not in r.stdout, "update: no expected number must refuse: %s" % r.stdout[-300:]
+    print("ok   update: refuses to run with no expected db_version")
+    src = open(CHECK).read()
+    old = 'check("db-version", v == expect, "stored'
+    assert src.count(old) == 1
+    with tempfile.TemporaryDirectory() as d:
+        m = os.path.join(d, "mut.py")
+        open(m, "w").write(src.replace(old, 'check("db-version", True, "stored'))
+        s = Site(); s.code = 61833; s.db = 61833
+        r = update_run(s, check=m)
+        assert r.returncode == 0, "MUTANT the db_version pin removed must pass the wrong store (the test can go red): %s" % r.stdout[-300:]
+        m2 = os.path.join(d, "mut2.py")
+        open(m2, "w").write(src.replace("    ok, note = run_upgrade(o)\n    check(\"wp-admin-load\", ok, note)\n    c, path, _ = follow", "    ok, note = True, \"skipped\"\n    check(\"wp-admin-load\", ok, note)\n    c, path, _ = follow"))
+        r = update_run(Site(), check=m2)
+        assert r.returncode == 1, "MUTANT the update step skipped must leave the store at the old db_version and fail: %s" % r.stdout[-300:]
+    print("ok   update mutants: the db_version pin and the update step each turn the test red")
+
+
 def main():
+    case_update()
     case("upgrade runs and every row is equal", lambda s: None)
     case("a db_version that did not move fails", lambda s: setattr(s, "code", 61833), "db-version-moved")
     case("a db_version that is not the expected one fails", lambda s: setattr(s, "code", 64000), "db-version")
