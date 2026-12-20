@@ -82,7 +82,7 @@ const BR_ENV = (d) => ({ PF_BROWSER: 'browser-run', PF_BROWSER_RUN_ACCOUNT: ACCO
 function deviceMemoryOf(script) {
 	// Run the init script against a fake Navigator, the way the page would.
 	const Navigator = function () {};
-	new Function('Object', 'Navigator', script.replace(/Navigator\.prototype/g, 'Navigator.prototype'))(Object, Navigator);
+	new Function('Object', 'Navigator', script)(Object, Navigator);
 	return new Navigator().deviceMemory;
 }
 
