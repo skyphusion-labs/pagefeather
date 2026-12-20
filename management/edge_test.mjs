@@ -152,3 +152,66 @@ test('last waiter aborts dispatch and capacity waits for cancellation acknowledg
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal((await handle(request('status'))).status, 200);
 });
+
+async function statusResponse(cli, outcome = 'completed') {
+  const executor = { status: () => ({ ...status, outcome, cli: { ...status.cli, ...cli } }) };
+  const response = await edgeHandler({ auth, revision, executor })(request('status'));
+  return [response.status, await response.json()];
+}
+
+test('status rejects unknown public errors and errors on successful results', async () => {
+  const unknown = [503, { error: { kind: 'unknown' } }];
+  assert.deepEqual(await statusResponse({ code: 1, ok: false, error: { kind: 'private-detail' } }, 'failed'), unknown);
+  assert.deepEqual(await statusResponse({ error: { kind: 'provider' } }), unknown);
+  const [code, body] = await statusResponse({
+    code: 1, ok: false, error: { kind: 'provider', message: 'private-detail' },
+  }, 'failed');
+  assert.equal(code, 200);
+  assert.deepEqual(body.cli.error, { kind: 'provider' });
+});
+
+test('null command is public only for a code 2 refusal', async () => {
+  const cli = { command: null, code: 2, ok: false, error: { kind: 'refused' } };
+  const [code, body] = await statusResponse(cli, 'refused');
+  assert.equal(code, 200);
+  assert.equal(body.cli.command, null);
+  assert.deepEqual(body.cli.error, cli.error);
+  assert.deepEqual(await statusResponse({ ...cli, error: { kind: 'usage' } }, 'refused'),
+    [503, { error: { kind: 'unknown' } }]);
+});
+
+test('status publishes only the four documented states', async () => {
+  for (const state of ['present', 'absent', 'unowned', 'unreadable']) {
+    const [code, body] = await statusResponse({ state });
+    assert.equal(code, 200);
+    assert.equal(body.cli.state, state);
+  }
+  const [code, body] = await statusResponse({ state: 'private-account-detail' });
+  assert.equal(code, 200);
+  assert.equal(Object.hasOwn(body.cli, 'state'), false);
+  assert.doesNotMatch(JSON.stringify(body), /private-account-detail/);
+});
+
+test('a stalled executor loses its last waiter after 12 seconds', async () => {
+  const done = Promise.withResolvers();
+  let executionSignal;
+  const handle = edgeHandler({ auth, revision, executor: { status(input, { signal }) {
+    executionSignal = signal;
+    return done.promise;
+  } } });
+  // End the test even if the controller never fires its own deadline.
+  const watchdog = setTimeout(() => done.resolve(status), 16000);
+  const start = performance.now();
+  try {
+    const response = await handle(request('status'));
+    const elapsed = performance.now() - start;
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: { kind: 'unknown' } });
+    assert.ok(elapsed >= 11900 && elapsed < 16000, 'waited ' + elapsed + 'ms');
+    assert.equal(executionSignal.aborted, true);
+    assert.deepEqual(await (await handle(request('status'))).json(), { error: { kind: 'busy' } });
+  } finally {
+    clearTimeout(watchdog);
+    done.resolve(status);
+  }
+});

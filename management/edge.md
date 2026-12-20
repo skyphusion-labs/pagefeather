@@ -49,7 +49,13 @@ the command, revision, principal, expiry, revocation and site grant again.
 Use one siteStatusService instance on that host across all controllers.
 
 Each controller instance shares authorized reads by tenant and site and
-admits four distinct flights. Workers isolates do not share memory. The
+admits four distinct flights. The controller authorizes each caller before
+joining a flight. The executor rechecks the first caller's credential and
+principal. If that credential was revoked before the recheck, the whole
+flight returns 503 unavailable, including callers with valid grants. No
+process starts for that flight.
+
+Workers isolates do not share memory. The
 host enforces the process limit across those callers. Each edge waiter
 has 12 seconds. The last disconnect or timeout cancels the shared request.
 The adapter must propagate cancellation and settle after cleanup. A slot
