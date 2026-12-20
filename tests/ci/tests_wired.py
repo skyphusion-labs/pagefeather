@@ -71,6 +71,7 @@ RUNNERS = (
     "deploy/tests/heap-probe-test.sh",           # runs deploy/heap-probe.sh against fixtures
     "deploy/wfp/tests/grants-flow-test.sh",      # runs sqlimport-grants-exempt-test.mjs
     "runtime/tests/write-truth-e2e.sh",          # builds with the pf-wt-test.php mu-plugin fixture
+    "tests/ci/cli_matrix_test.py",              # runs the Wasmer matrix controls by name
     "tests/ci/cibox-run.sh",                     # runs tools/box/tests/box-test.py (the ci-box job)
     "tools/box/tests/box-test.py",               # runs the box job tests and the s2 shell tests
 )

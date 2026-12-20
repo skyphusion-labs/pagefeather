@@ -11,6 +11,7 @@ import http.server
 import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -1664,7 +1665,7 @@ ok("the parent env is not passed to the child", r2["e-2"]["exit"] == 0)
 rc, r2, _, _ = drive([case("e-3", "noleak", json=False, env_pass=["STUB_LOG", "LEAK_PARENT"])])
 ok("env_pass copies a named parent variable", r2["e-3"]["exit"] == 3 and r2["e-3"]["status"] == "fail")
 
-from wasmer_prepare_test import run_tests as wasmer_prepare_tests
+wasmer_prepare_tests = runpy.run_path(os.path.join(HERE, "wasmer_prepare_test.py"))["run_tests"]
 ok("Wasmer prepare-only controls", wasmer_prepare_tests())
 
 print("%s" % ("FAILED %d" % fails if fails else "all ok"))
