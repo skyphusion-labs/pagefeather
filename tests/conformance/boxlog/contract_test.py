@@ -74,5 +74,19 @@ check("the live key prefix is box:", C.KV_KEY_PREFIX == "box:")
 _cio = open(os.path.join(HERE, "..", "round", "collect_io.py")).read()
 check("COLLECT's key proof names the contract prefix and holds no literal of its own", "BL.C.KV_KEY_PREFIX" in _cio and "values/box:" not in _cio and '"box:"' not in _cio)
 
+_kv = open(os.path.join(HERE, "boxlog_kv.py")).read()
+check("boxlog_kv.py builds the key from the contract prefix and holds no literal of its own", "C.KV_KEY_PREFIX + stem" in _kv and '"box:"' not in _kv)
+
+
+def _wread(*p):
+    with open(os.path.join(HERE, "worker", *p), encoding="utf-8") as fh:
+        return fh.read()
+
+
+_wk = _wread("src", "index.js")
+_pre = re.findall(r"BOXLOG_LIVE\.get\(\"([^\"]*)\"\s*\+\s*stem", _wk)
+check("the Worker reads the key under exactly the contract prefix, in every place it reads one", len(_pre) >= 1 and all(p == C.KV_KEY_PREFIX for p in _pre))
+check("no other file under boxlog/ builds a box: key", all('"box:"' not in open(os.path.join(HERE, f)).read() for f in ("deploy.py", "boxlog_kv.py")))
+
 print("FAIL %d" % len(FAILS) if FAILS else "contract_test: all ok")
 sys.exit(1 if FAILS else 0)
