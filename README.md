@@ -8,6 +8,8 @@
 
 You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on edge platforms instead. It builds PHP as WebAssembly and gives each platform a thin host layer: the request path, the database, media, cache, cron and mail. Your wp-admin, plugins and themes work the way you expect. You keep your own accounts, data and bills. There is no hosted Pagefeather service, and nothing here sells you one.
 
+Edge compute is stateless, but a WordPress site is not: it holds posts, orders, media and users that must survive every change. Pagefeather is built so you can trust that state through the whole life of the site, from install through updates, backups, restores and rollbacks to removal, on compute that keeps nothing between requests. The [results](#does-it-behave-like-real-wordpress) say what we measured, and on which builds.
+
 ## Where it runs
 
 | Platform | Status | Start |
