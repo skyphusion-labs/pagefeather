@@ -731,10 +731,27 @@ def wasmer_verb(p):
     return None
 
 
+WRONG_CONFIRM = "ls1220-wrong-confirm"  # outside the N2 site grammar: no run can have an app of this name (#3606, ernst M1)
+PROBE_REMOVE_REFUSED = ("--delete-data", "--discard-database", "--discard-uploads", "--yes")
+
+
+def wasmer_rundir(p):
+    """The run directory a Wasmer command works on: the third word of `wasmer <verb> <run>`, or --state of the site form."""
+    if p.edge != "wasmer":
+        return None
+    if p.cmd == "wasmer":
+        return p.pos[2] if len(p.pos) > 2 else p.first("--state")
+    if p.cmd == "site":
+        return p.first("--state")
+    return None
+
+
 def probe_ok(case):
     """#3606: a refusal probe is a case that says so and expects exit 2. Only a probe may send a Wasmer remove with no or a wrong
-    --confirm, or an add with --db sqlite: the CLI refuses each of them (0.7.1) before any token read or spawn."""
-    return case.get("refusal_probe") is True and case.get("expect_exit") == 2
+    --confirm, or an add with --db sqlite. 0.7.1 refuses a bare remove, a remove with no --confirm and --db sqlite at parse, and a
+    wrong --confirm in the installer (which compares it with the app of the run directory)."""
+    e = case.get("expect_exit")
+    return case.get("refusal_probe") is True and type(e) is int and e == 2
 
 
 def wasmer_problem(case, p, header):
@@ -755,6 +772,10 @@ def wasmer_problem(case, p, header):
             allowed = ()
         if f not in allowed:
             return "%s is not a flag of wasmer %s in 0.7.1 (the CLI refuses it); the driver refuses it too (#3606)" % (f, verb)
+    if verb == "remove" and case.get("refusal_probe") is True:
+        for f in PROBE_REMOVE_REFUSED:
+            if f in p.flags:
+                return "a refusal probe remove takes --keep-data or no mode flag, never %s (#3606)" % f
     url = p.first("--from-origin")
     if url is not None:
         if re.search(r"[\\\s\x00-\x1f\x7f?#]", url):
@@ -767,6 +788,9 @@ def wasmer_problem(case, p, header):
             return "--from-origin is not a URL"
         if u.scheme != "https" or u.username is not None or u.password is not None or not host or "${" in url:
             return "--from-origin must be an https URL with a host and no credentials"
+        h = host.rstrip(".")
+        if h == "localhost" or h.endswith(".localhost") or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*", h):
+            return "--from-origin must be a DNS name, not an IP literal, a number or localhost (#3614)"
     return None
 
 
@@ -1223,8 +1247,8 @@ def check_write(case, p, raw_argv, header=None):
             if owner is None:
                 raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
             want = owner + "/" + site
-            if v is not None and v != want and probe_ok(case) and re.fullmatch(re.escape(owner) + r"/ls1220-[a-z0-9]{1,16}", v):
-                continue  # #3606: a wrong --confirm of a refusal probe still names an ls1220- app of the Wasmer owner
+            if v is not None and v != want and probe_ok(case) and v == owner + "/" + WRONG_CONFIRM:
+                continue  # #3606: a wrong --confirm of a refusal probe is a fixed word that is no app of any run
         if v is not None and v != want:
             raise CaseRefused("case %s: %s is not its %s" % (cid, flag, "owner/site" if want != site else "site"))
     if p.edge == "wasmer":
@@ -1234,6 +1258,9 @@ def check_write(case, p, raw_argv, header=None):
             raise CaseRefused("case %s: wasmer remove needs --confirm <owner>/<site>" % cid)
         if p.kind == ADD and p.first("--owner") != owner:
             raise CaseRefused("case %s: wasmer add needs --owner equal to wasmer_owner" % cid)
+        rd = wasmer_rundir(p)
+        if rd is not None and os.path.basename(os.path.realpath(os.path.expanduser(rd))) != site:
+            raise CaseRefused("case %s: the Wasmer run directory is not the site's (symlinks resolved; #3614)" % cid)
     if p.first("--owner") is not None and p.edge != "wasmer":
         raise CaseRefused("case %s: --owner is a Wasmer flag" % cid)
     if p.first("--owner") is not None and p.first("--owner") != owner:
@@ -1335,6 +1362,7 @@ class Run:
         self.npx = shlex.split(npx_cmd)
         self.scrub = scrub
         self.added = set(record_sites)
+        self.rundirs = {}  # site -> realpath of the Wasmer run directory its add used (#3614)
         self.captures = {}
         self.version = version
         self.accounts = accounts
@@ -1376,6 +1404,13 @@ class Run:
             return {k: v for k, v in env.items() if not is_cf_name(k)}
         return env
 
+    def note_add(self, case, p):
+        """An add of this run: its site may now be deleted, and its Wasmer run directory is the one later cases must use."""
+        self.added.add(case["site"])
+        rd = wasmer_rundir(p)
+        if rd is not None:
+            self.rundirs[case["site"]] = os.path.realpath(os.path.expanduser(rd))
+
     def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
         """Run a read or an add. A delete-class command is refused here and runs only in execute_delete."""
         p = classify(argv[1:])
@@ -1402,6 +1437,10 @@ class Run:
                 raise CaseRefused("refused: the account group of this delete was not checked")
         if case["site"] not in self.added:
             raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
+        rd = wasmer_rundir(p)
+        want = self.rundirs.get(case["site"])
+        if rd is not None and want is not None and os.path.realpath(os.path.expanduser(rd)) != want:
+            raise CaseRefused("refused: the Wasmer run directory is not the one the add of this site used (#3614)")
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
@@ -1552,6 +1591,7 @@ def write_log(logdir, cid, suffix, text):
 
 
 def run_case(case, run, cf_api, vantage, logdir, emit):
+    defer = False
     row = base_row(case, vantage, run.version)
     row["tarball"] = run.tarball
     row["cr_issue"] = run.cr_issue
@@ -1598,8 +1638,9 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             started = dict(row)
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
-            if p.kind == ADD:
-                run.added.add(case["site"])
+            defer = p.kind == ADD and probe_ok(case)  # #3606: a probe add makes nothing unless its exit says it did
+            if p.kind == ADD and not defer:
+                run.note_add(case, p)
                 if row["database"]:
                     run.databases.add(row["database"])
         if p.kind == DELETE:
@@ -1611,6 +1652,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         row["error_message"] = scrub(str(e))[:200]
         row["status"] = "fail"
         return row
+    if defer and rc != 2:
+        run.note_add(case, p)
     row["duration_s"] = round(dur, 3)
     row["exit"] = rc
     row["exit_ok"] = rc is not None and rc in want_exits(case)
