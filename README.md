@@ -12,11 +12,11 @@ You build WordPress sites and you are tired of looking after a server. Pagefeath
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** In release 0.6.0: `npx pagefeather@0.6.0 worker add <site>`. Measured against stock WordPress with the official test suites. | [Guide](#install-on-cloudflare-the-supported-path) |
-| **Bunny.net Edge Scripting** | **Preview.** In 0.6.0 the `pagefeather bunny` command installs a site. From 0.7.0 (not released yet): `site add --edge bunny`. | [Guide](deploy/bunny/README.md) |
-| **Azion Functions** | **Preview.** In 0.6.0 the `pagefeather azion` command installs a site. From 0.7.0 (not released yet): `site add --edge azion`. | [Guide](deploy/azion/README.md) |
-| **Wasmer Edge (WASIX)** | **Research.** In 0.6.0 the `pagefeather wasmer` command is experimental. From 0.7.0 (not released yet): `site add --edge wasmer`. | [Guide](research/wasmer-edge/README.md) |
-| **Gcore FastEdge (standard WASI)** | **Research.** In 0.6.0 the `pagefeather fastedge` command is experimental. From 0.7.0 (not released yet): `site add --edge fastedge`. | [Guide](deploy/fastedge/README.md) |
+| **Cloudflare Workers** | **Supported.** In release 0.7.0: `npx pagefeather@0.7.0 site add <site>`. Measured against stock WordPress with the official test suites on builds before 0.7.0 (the runs and builds are [listed below](#does-it-behave-like-real-wordpress)); not re-run on 0.7.0. | [Guide](#install-on-cloudflare-the-supported-path) |
+| **Bunny.net Edge Scripting** | **Preview.** In 0.7.0 `npx pagefeather@0.7.0 site add <site> --edge bunny` installs a site. The `pagefeather bunny` command still works. | [Guide](deploy/bunny/README.md) |
+| **Azion Functions** | **Preview.** In 0.7.0 `npx pagefeather@0.7.0 site add <site> --edge azion` installs a site. The `pagefeather azion` command still works. | [Guide](deploy/azion/README.md) |
+| **Wasmer Edge (WASIX)** | **Research.** In 0.7.0 `npx pagefeather@0.7.0 site add <site> --edge wasmer` is experimental. The `pagefeather wasmer` command still works. | [Guide](research/wasmer-edge/README.md) |
+| **Gcore FastEdge (standard WASI)** | **Research.** In 0.7.0 `npx pagefeather@0.7.0 site add <site> --edge fastedge` is experimental. The `pagefeather fastedge` command still works. | [Guide](deploy/fastedge/README.md) |
 | **Deno (local)** | **Research.** Not released. Run it from a clone, on your own machine only. | [Guide](runtime/deno/README.md) |
 
 Each platform has one of three tiers:
@@ -33,12 +33,10 @@ Pick the plan your Cloudflare account is on. Each start page states its plan, it
 
 | Your plan | Start | Cost a month |
 | --- | --- | --- |
-| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): one command, `npx pagefeather@0.6.0 worker add <site>`, makes a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
-| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@0.6.0 worker add --kind a <site>`, with your database choice: `--hyperdrive <id> --placement <aws|gcp|azure>:<region>` for your own MySQL (we recommend Azure Database for MySQL), or `--planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
+| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): one command, `npx pagefeather@0.7.0 site add <site>`, makes a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
+| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@0.7.0 site add <site> --db mysql ...`, with your database choice: `--attach <id> --placement <aws|gcp|azure>:<region>` for your own MySQL (we recommend Azure Database for MySQL), or `--create planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
 
-<!-- not-released:begin -->
-**From 0.7.0 (not released yet)** `worker` is spelled `site`: `site add <site>` on Workers Free, and `site add <site> --db mysql --attach <id> --placement <aws|gcp|azure>:<region>` on Workers Paid. The old spelling works with a note and is removed in 0.8.0. The commands in the table run on npm today.
-<!-- not-released:end -->
+In 0.7.0 `worker` is the old spelling of `site`. It works with a note and is removed in 0.8.0.
 
 Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first. Every other way to install (many sites, a clone with `deploy.sh`, import, the site manager, a SaaS zone) is on [Other ways to install](docs/guide/other-ways-to-install.md).
 

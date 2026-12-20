@@ -40,7 +40,8 @@ auth.db.exec("INSERT INTO tenants VALUES ('tenant'); INSERT INTO principals VALU
 const token = issueToken();
 auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(token.digest, 'tenant', 'operator', Date.now() + 60000);
 const packageRoot = root + '/install/node_modules/pagefeather';
-const config = { packageRoot, version: '0.6.0', node: wrapper, environment: { TOKEN: 'offline-test-token' },
+const packed = JSON.parse(await Deno.readTextFile(packageRoot + '/package.json'));
+const config = { packageRoot, version: packed.version, node: wrapper, environment: { TOKEN: 'offline-test-token' },
   sites: ['blogalpha','missing','denied'].map(id => ({ tenant: 'tenant', id, name: id, edge: 'cloudflare', stateDir: scratch + '/state',
     tokenEnv: 'TOKEN', accountId: 'a'.repeat(32) })) };
 const siteStatus = await siteStatusService(config);

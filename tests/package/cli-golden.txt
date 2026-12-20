@@ -897,28 +897,28 @@ code: 2
 --- out
 
 --- err
-error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
+error: "setup" was removed in 0.6.0. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["setup","--help"]
 code: 2
 --- out
 
 --- err
-error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
+error: "setup" was removed in 0.6.0. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["teardown"]
 code: 2
 --- out
 
 --- err
-error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
+error: "teardown" was removed in 0.6.0. Use "pagefeather edge teardown --edge cloudflare-wfp".
 
 === ["teardown","--help"]
 code: 2
 --- out
 
 --- err
-error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
+error: "teardown" was removed in 0.6.0. Use "pagefeather edge teardown --edge cloudflare-wfp".
 
 === ["onboard"]
 code: 2
@@ -2764,14 +2764,14 @@ code: 2
 --- out
 
 --- err
-error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
+error: "setup" was removed in 0.6.0. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["teardown","--zone-name","z"]
 code: 2
 --- out
 
 --- err
-error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
+error: "teardown" was removed in 0.6.0. Use "pagefeather edge teardown --edge cloudflare-wfp".
 
 === ["worker","add","my-blog","--kind","a","--hyperdrive","hd","--placement","aws:us-east-1"]
 code: 2
