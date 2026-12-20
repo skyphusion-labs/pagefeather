@@ -14,6 +14,8 @@ function ok(name, condition, why) {
   check(name, condition, why);
   if (!condition && process.argv.includes('--fail-fast')) done();
 }
+// A command whose output is not JSON is a FAIL line (a mutant must go red on a named check), then the run stops.
+const jp = (text, what) => { try { return JSON.parse(text); } catch (e) { ok(`${what} prints one JSON object`, false, String(text).slice(0, 80)); throw e; } };
 process.env.CF_RETRY_BASE_S = '0'; // the stand-in answers 5xx on purpose; the retry waits would only slow the suite
 const sa = await imp('deploy/provision/standalone.mjs');
 const shell = await imp('bin/shell.mjs');
@@ -396,8 +398,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   } };
   const wp = await go(['status', 'blog'], st, { extra });
   const a = await go(['status', 'store'], st, { extra });
-  const blog = wp.out ? JSON.parse(wp.out) : {};
-  const store = a.out ? JSON.parse(a.out) : {};
+  const blog = wp.out ? jp(wp.out, 'status blog') : {};
+  const store = a.out ? jp(a.out, 'status store') : {};
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
@@ -546,7 +548,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   { const kvm = s.meta.bindings.filter((b) => b.type === 'kv_namespace' && b.name === 'OC_KV'); const kvId = [...st.kvs.entries()].find(([, t]) => t === 'pf-sa-blog-oc');
     ok('add --kind wp (pagefeather#2564): the OC_KV binding carries the id of the per-site namespace pf-sa-blog-oc, made before the upload', kvm.length === 1 && !!kvId && kvm[0].namespace_id === kvId[0], JSON.stringify(kvm)); }
   ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
-  const j = JSON.parse(r.out);
+  const j = jp(r.out, 'add');
   ok('add: stdout carries the url and the admin user, and the password file path, never the password', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && !('password' in j.admin) && typeof j.admin.passwordFile === 'string' && existsSync(j.admin.passwordFile));
   ok('add: the admin password is in neither stdout nor stderr', r.installs[0].adminPassword.length >= 12 && !r.out.includes(r.installs[0].adminPassword) && !r.err.includes(r.installs[0].adminPassword));
   ok('add: the admin file is mode 600 and holds the password the install used', (statSync(j.admin.passwordFile).mode & 0o777) === 0o600 && JSON.parse(readFileSync(j.admin.passwordFile, 'utf8')).password === r.installs[0].adminPassword);

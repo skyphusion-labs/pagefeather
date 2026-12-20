@@ -36,8 +36,9 @@ const run = async (argv, env = { HOME: tmp }) => {
   let both = '';
   try { standalone.parseArgs(['add', 'my-blog', '--token-file', 'a', '--site-token-out', 'b']); } catch (e) { both = e.message; }
   ok('3306 2: giving both is refused', /once/.test(both), both);
-  const restore = standalone.parseArgs(['restore', 'copy', '--from', 'dir', '--keep-source', '--site-token-out', join(tmp, 'r.token')]);
-  ok('3306 2: restore takes --site-token-out too', restore.tokenFile === join(tmp, 'r.token'));
+  let restore = {}; let restoreErr = '';
+  try { restore = standalone.parseArgs(['restore', 'copy', '--from', 'dir', '--keep-source', '--site-token-out', join(tmp, 'r.token')]); } catch (e) { restoreErr = e.message; }
+  ok('3306 2: restore takes --site-token-out too', restore.tokenFile === join(tmp, 'r.token'), restoreErr);
   const exists = join(tmp, 'cloudflare.token');
   writeFileSync(exists, 'not-read\n', { mode: 0o600 });
   const err = []; let fetched = 0;
@@ -105,7 +106,9 @@ const run = async (argv, env = { HOME: tmp }) => {
 {
   const h = await run(['edge', 'setup', '--help']);
   const w = await run(['site', 'list', '--edge', 'cloudflare-wfp'], { HOME: tmp, CLOUDFLARE_API_TOKEN: 'x'.repeat(40) });
+  const su = await run(['edge', 'setup', '--edge', 'cloudflare-wfp']); // the usage text of setup.mjs
   ok('3306 10: edge setup help has no run note', !/np\d{4}|run \d+ on \d/.test(h.out + h.err), h.out);
+  ok('3306 10: the setup usage shows the lag bounds and no run note', /measured upper bounds of the lag/.test(su.out + su.err) && !/np\d{4}|run \d+ on \d/.test(su.out + su.err), su.out + su.err);
   ok('3306 10: a no-zone refusal names no repo script', !/deploy\/|docs\/guide/.test(w.err), w.err);
 }
 
