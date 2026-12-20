@@ -144,7 +144,19 @@ process.env.CF_RETRY_BASE_S = '0';
 const shell = await imp('bin/shell.mjs');
 const version = shell.version();
 
-const norm = (s) => s.split(version).join('<VERSION>').split(realpathSync(tmpHome)).join('<HOME>').split(tmpHome).join('<HOME>').split(pkgRoot).join('<REPO>').split(repoRoot).join('<REPO>').split(KEYISH).join('<KEY-SHAPED>');
+const norm = (s) => s.split(realpathSync(tmpHome)).join('<HOME>').split(tmpHome).join('<HOME>').split(pkgRoot).join('<REPO>').split(repoRoot).join('<REPO>').split(KEYISH).join('<KEY-SHAPED>');
+// Only the version display in top-level help and --version is variable.
+// Fixed removal dates and version-shaped arguments remain part of the record.
+const normOutput = (argv, text) => {
+  const lines = text.split('\n');
+  const cmd = argv[0];
+  if ((cmd === undefined || ['--help', '-h', 'help'].includes(cmd)) && lines[0] === `pagefeather ${version}`) {
+    lines[0] = 'pagefeather <VERSION>';
+  } else if (['--version', '-v'].includes(cmd) && lines[0] === version) {
+    lines[0] = '<VERSION>';
+  }
+  return norm(lines.join('\n'));
+};
 const cases = [];
 let echoed = false;
 for (const argv of CORPUS) {
@@ -155,7 +167,7 @@ for (const argv of CORPUS) {
   let code;
   try { code = await shell.run(argv, env, { out: (m) => o.push(m), err: (m) => e.push(m) }); } finally { console.log = realLog; }
   if ((o.join('\n') + e.join('\n')).includes(KEYISH)) echoed = true;
-  cases.push(`=== ${norm(current)}\ncode: ${code}\n--- out\n${norm(o.join('\n'))}\n--- err\n${norm(e.join('\n'))}\n`);
+  cases.push(`=== ${norm(current)}\ncode: ${code}\n--- out\n${normOutput(argv, o.join('\n'))}\n--- err\n${norm(e.join('\n'))}\n`);
 }
 current = null;
 process.chdir(cwd0);
