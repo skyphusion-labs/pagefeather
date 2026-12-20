@@ -1,0 +1,125 @@
+# Failing tests of round cqtwl5: date 2026-12-20, main 24c9e0c79594e242f803bcc4889f7b24861b2165, mode canary
+## p-approach-a wp: READ, 38 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `classic-menus.test.js > Classic Menus > creates a menu, adds a custom link, and assigns it to a location`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > deletes the attachment when finalizing the upload fails`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > reports pipeline progress on the tile`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > reports the HEIC error when neither the browser nor the server can convert it`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > surfaces a pipeline error with its message and file name`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > uploads an image through the client-side pipeline`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > uploads several files at once, including duplicates`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > warns before leaving while a pipeline upload is in flight`
+- `media-modal-client-side-upload.test.js > Media modal client-side uploads > surfaces a pipeline error in the modal`
+- `media-modal-client-side-upload.test.js > Media modal client-side uploads > uploads an image from the media modal through the client-side pipeline`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > forwards plupload multipart params to the REST upload`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > keeps a PostInit handler another script placed in wpUploaderInit`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > renders a failed upload with an accessible Dismiss button`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > reports pipeline progress on the item`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > surfaces a pipeline error with the server message`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > uploads an image through the client-side pipeline`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > uploads several files at once, including duplicates`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > warns before leaving while a pipeline upload is in flight`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly create a new application password`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly revoke a single application password`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly revoke all the application passwords`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
+- `users.test.js > User management > creates a user who can log in`
+## p-approach-a wc: NO_REPORT, 0 named, 0 unreadable
+## p-approach-a wc-api: NO_REPORT, 0 named, 0 unreadable
+## p-paid-dosql wp: READ, 39 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `classic-menus.test.js > Classic Menus > creates a menu, adds a custom link, and assigns it to a location`
+- `dashboard.test.js > Dashboard preferences > saves a widget collapse and expansion`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > deletes the attachment when finalizing the upload fails`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > reports pipeline progress on the tile`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > reports the HEIC error when neither the browser nor the server can convert it`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > surfaces a pipeline error with its message and file name`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > uploads an image through the client-side pipeline`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > uploads several files at once, including duplicates`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > warns before leaving while a pipeline upload is in flight`
+- `media-modal-client-side-upload.test.js > Media modal client-side uploads > surfaces a pipeline error in the modal`
+- `media-modal-client-side-upload.test.js > Media modal client-side uploads > uploads an image from the media modal through the client-side pipeline`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > forwards plupload multipart params to the REST upload`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > keeps a PostInit handler another script placed in wpUploaderInit`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > renders a failed upload with an accessible Dismiss button`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > reports pipeline progress on the item`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > surfaces a pipeline error with the server message`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > uploads an image through the client-side pipeline`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > uploads several files at once, including duplicates`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > warns before leaving while a pipeline upload is in flight`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly create a new application password`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly revoke a single application password`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly revoke all the application passwords`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
+- `users.test.js > User management > creates a user who can log in`
+## w-kind-a wp: NO_REPORT, 0 named, 0 unreadable
+## w-kind-a wc: NO_REPORT, 0 named, 0 unreadable
+## w-kind-a wc-api: NO_REPORT, 0 named, 0 unreadable
+## w-b-dosql wp: READ, 39 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `classic-menus.test.js > Classic Menus > creates a menu, adds a custom link, and assigns it to a location`
+- `edit-posts.test.js > Edit Posts > allows an existing post to be edited using the Edit button`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > deletes the attachment when finalizing the upload fails`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > reports pipeline progress on the tile`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > reports the HEIC error when neither the browser nor the server can convert it`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > surfaces a pipeline error with its message and file name`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > uploads an image through the client-side pipeline`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > uploads several files at once, including duplicates`
+- `media-library-client-side-upload.test.js > Media Library grid client-side uploads > warns before leaving while a pipeline upload is in flight`
+- `media-modal-client-side-upload.test.js > Media modal client-side uploads > surfaces a pipeline error in the modal`
+- `media-modal-client-side-upload.test.js > Media modal client-side uploads > uploads an image from the media modal through the client-side pipeline`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > forwards plupload multipart params to the REST upload`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > keeps a PostInit handler another script placed in wpUploaderInit`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > renders a failed upload with an accessible Dismiss button`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > reports pipeline progress on the item`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > surfaces a pipeline error with the server message`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > uploads an image through the client-side pipeline`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > uploads several files at once, including duplicates`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > warns before leaving while a pipeline upload is in flight`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly create a new application password`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly revoke a single application password`
+- `profile/applications-passwords.test.js > Manage applications passwords > should correctly revoke all the application passwords`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
+- `users.test.js > User management > creates a user who can log in`
