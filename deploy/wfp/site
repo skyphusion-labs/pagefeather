@@ -84,7 +84,7 @@ fi
 SUB=$(subdomain)
 # has_ws <site>: 0 the workspace is there, 1 it is not, 2 the list could not be read (init or workspace list failed). The third answer is
 # never "no workspace" and never "the workspace is gone" (#2085, R6).
-has_ws() { local l; l=$(list_sites) || return 2; printf '%s\n' "$l" | grep -qx "$1"; }
+has_ws() { local l; l=$(list_sites) || return 2; grep -qx "$1" <<<"$l"; }  # a here-string: `printf | grep -q` can return 141 under pipefail (#3386)
 # need_ws <site> <text for no workspace>: 0 when the workspace is there; else says why on stderr and returns 2 (none) or 1 (could not read).
 need_ws() {
   local rc=0; has_ws "$1" || rc=$?
@@ -704,7 +704,7 @@ nows_remove_gate() {
 # (the start-here token has no Vectorize Read). search_downgrade <site> <footprint>: prints the footprint without that
 # line and says so on stderr. Every other unreadable part and every other code stays in the footprint.
 search_downgrade() {
-  if ! search_on && printf '%s\n' "$2" | grep -qx 'search unknown 403'; then
+  if ! search_on && grep -qx 'search unknown 403' <<<"$2"; then
     echo "site $1: could not check search: HTTP 403 (the token has no Vectorize Read); search is off, so this goes on" >&2
     printf '%s\n' "$2" | grep -vx 'search unknown 403' || true
   else
@@ -921,7 +921,7 @@ else
   "$WFP/site.sh" down "$s"
   fp=$(site_footprint "$s")
   unchecked=0
-  if [ -s "$SEARCH_UNCHECKED_FILE" ] && printf '%s\n' "$fp" | grep -qx 'search unknown 403'; then
+  if [ -s "$SEARCH_UNCHECKED_FILE" ] && grep -qx 'search unknown 403' <<<"$fp"; then
     unchecked=1; fp=$(printf '%s\n' "$fp" | grep -vx 'search unknown 403' || true)
   fi
   footprint_absent "$fp" || { echo "site $s: not every part is gone after the remove:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
