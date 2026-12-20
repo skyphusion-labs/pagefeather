@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { harness, imp } from './lib.mjs';
 
 const { ok, done } = harness();
+try { await import('./restore-collision-cases.mjs'); ok('site restore collision names the requested verb', true); }
+catch (e) { ok('site restore collision names the requested verb', false, e.message); }
+
 const tmp = mkdtempSync(join(tmpdir(), 'pf-msgs-'));
 const shell = await imp('bin/shell.mjs');
 const standalone = await imp('deploy/provision/standalone.mjs');
