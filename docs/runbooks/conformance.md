@@ -77,6 +77,24 @@ Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one fro
 
 A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command makes a short-lived token with only R2 read on the results bucket, and deletes it when the command ends. (An R2 token cannot be scoped to a key prefix, so it can read the whole bucket.) Read the state before you guess. The token is read only, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.
 
+### Reading a box's own lines (pf-box-log, epic #3327)
+
+A box streams its own fixed-form job-log lines to the Worker `pf-box-log`. The Worker writes them into Workers Logs on the conformance paid account `32ce15b8` (never production). The lead reads them by stem, while the box runs and after it is destroyed:
+
+    python3 -I tests/conformance/round/boxlog.py read --stem <stem> --last 50
+
+Put the lead reader token `lead-boxlog-read` in `CF_OBS_READ_TOKEN_LEAD` in the environment first (never on the command line). Run it from a clone at `origin/main`. Exit codes, limits and the token pin are in `tests/conformance/round/README.md`.
+
+- **What streams:** only lines that the job writes for the stream: the step lines, `job FAILED` with its reason, one heartbeat (`hb <n>`) per minute of an arm, and the counters line `boxlog: sent=<n> dropped=<n> withheld=<n> ...` when the box ends. Each line passes `contract.line_ok` (1 to 240 printable ASCII bytes, no `@`, `#`, backtick or `::`, no run of 32 or more token characters). The box withholds any line that fails, and the reader shows `[withheld: long token]`.
+- **What never streams:** raw Playwright, seed, WordPress or PHP output, secrets, and test results. A line is never an input to a verdict.
+- **A failed stream never fails a box.** The shipper drops lines and counts them. It never changes the job's exit code.
+- **Retention:** 7 days (the Workers Logs maximum, MUST 25). The KV bearer of a stem ends in 24 hours at most.
+- **COLLECT and the stream:** COLLECT uses a streamed line only as the end `line` of a box that ended with no line (`collect._stream_fill`). It reads only after the box token is revoked and the KV key reads 404 in the same pass, else it writes `STREAM_WITHHELD`. In a canary, `_canary_abort` gives every unfinished box the end `aborted` with a line, so no stream fill runs for those boxes.
+- **Measured on canary `cqm5vm` (2026-12-20, pf#3326):** 4 boxes sent 43 to 52 lines each (1.5 to 2.8 KB of line text), 0 dropped. A box that was destroyed mid-arm read back by stem 45 s after the delete. Its last line came 15 s before the delete, and no end line was sent. Method: `boxlog.py read --stem <s> --last 2000`, the header count.
+- **Cost:** Workers Logs bills by GB ingested (https://developers.cloudflare.com/observability/pricing/, rates from 2026-12-01). Workers Paid includes 50 GB of ingestion and 10 GB-month of storage per billing cycle, then $0.25 per GB and $0.10 per GB-month. A box sends about 30 step lines plus 1 line per minute of arm, so 180 lines at most for `ARM_SECS=9000`. At an upper bound of 10 KB per event, that is 1.8 MB per box, or about 27,000 boxes per cycle inside the allowance. The billed size per event (line plus Cloudflare metadata) is not measured. The hard ceiling per stem is `BYTE_CEILING_24H` in `tests/conformance/boxlog/worker/README.md`.
+- **Billing alert:** policy `609b71bc` on `32ce15b8` emails at $2 of usage spend in a cycle, before the $10 default. It counts all usage on the account, and Cloudflare computes it once a day, so it fires the next day.
+- **Limits:** a hard kill can lose up to 5 s of lines (`FLUSH_SECONDS`). A revoked KV bearer can still post for up to 60 s (KV cache). The field names of the query answer are proven by live reads on `cqm5vm`.
+
 ### Limits of the round
 
 - The fakes prove the decision path, not the shipped artifact. They cannot show the R2 conditional PUT answer, the Azure firewall calls, the GitHub OIDC exchange or the Vultr API shapes. The first canary round is the real check of every item.
