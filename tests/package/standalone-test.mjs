@@ -852,6 +852,45 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const a = makeCf(); seed(a, 'mystore', [sa.TAG], A); a.buckets.add('pf-sa-mystore-media'); a.kvs.set('kv' + '1'.padStart(30, '0'), 'pf-sa-mystore-oc');
   const ra = await go(['remove', 'mystore'], a);
   ok('remove of approach A: Worker and KV cache deleted, media bucket kept by design, exit 0, the database is named as untouched', ra.code === 0 && !a.scripts.has('mystore') && a.kvs.size === 0 && a.buckets.has('pf-sa-mystore-media') && /Hyperdrive config and the MySQL database/.test(ra.err), `${ra.code} ${ra.err}`);
+  const explainsRetention = text => text.includes('PlanetScale database keeps billing') &&
+    text.includes('Hyperdrive ID ' + HD) && text.includes('ownership') && text.includes('shared') &&
+    text.includes('wrangler hyperdrive delete') && text.includes('404') && text.includes('pscale database delete') &&
+    text.includes('pscale database show') && text.includes('not found') && !text.includes('--force');
+  ok('MySQL removal reports retained costs and manual cleanup without deleting provider data',
+    explainsRetention(ra.err) && !a.calls.some(c => c.includes('/hyperdrive/')), ra.err);
+  for (const keep of [false, true]) {
+    const cf = makeCf();
+    seed(cf, 'mystore', [sa.TAG], A);
+    cf.buckets.add('pf-sa-mystore-media');
+    cf.kvs.set('kv' + '1'.padStart(30, '0'), 'pf-sa-mystore-oc');
+    const out = [], err = [];
+    const flags = keep ? ['--keep-data'] : ['--delete-data', '--confirm', 'mystore'];
+    const original = globalThis.fetch;
+    let code;
+    try {
+      globalThis.fetch = cf.fetchImpl;
+      code = await shell.run(['site', 'remove', 'mystore', '--edge', 'cloudflare', '--state', work, '--json', ...flags],
+        { ...baseEnv, DELETE_DATABASE: 'mystore', PSCALE_ORG: 'private-org', PS_DB_NAME: 'private-db' },
+        { out: s => out.push(s), err: s => err.push(s) });
+    } finally { globalThis.fetch = original; }
+    const body = JSON.parse(out.join(''));
+    const message = keep ? body.result?.output.join(' ') : body.error?.message;
+    ok('site remove reports billing and manual checks in the JSON envelope for ' + flags[0],
+      code === (keep ? 0 : 2) && explainsRetention(message || '') &&
+      (keep || message.includes('site remove mystore --keep-data')) &&
+      !/private-org|private-db|pscale database delete mystore/.test(out.join('') + err.join('')) &&
+      cf.buckets.size === 1 && (keep ? deletes(cf).length === 2 && !cf.scripts.size && !cf.kvs.size : !cf.writes().length) &&
+      !cf.calls.some(c => c.includes('/hyperdrive/')), err.join(''));
+  }
+  for (const bad of [[{ type: 'hyperdrive', name: 'HYPERDRIVE', id: 'unsafe-origin' }],
+    [...A, { type: 'hyperdrive', name: 'OTHER', id: 'e'.repeat(32) }]]) {
+    const cf = makeCf();
+    seed(cf, 'mystore', [sa.TAG], bad);
+    const result = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], cf);
+    ok('ambiguous bindings give no deletion target', result.code === 2 && !cf.writes().length &&
+      /keeps billing/.test(result.err) && !result.err.includes(HD) && !result.err.includes('unsafe-origin') &&
+      !result.err.includes('hyperdrive delete'), result.err);
+  }
   const a2 = makeCf(); seed(a2, 'mystore', [sa.TAG], A);
   const ra2 = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], a2);
   ok('remove --delete-data of approach A is refused before any delete (the database is not this command\'s)', ra2.code === 2 && deletes(a2).length === 0);
