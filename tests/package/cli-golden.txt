@@ -2879,7 +2879,7 @@ code: 2
 
 --- err
 note: "pagefeather bunny-jobs start --ledger my-blog/run.json" is now "pagefeather site jobs start my-blog --edge bunny --state my-blog"; the old spelling is removed in 0.8.0
-error: the ledger /private<HOME>/my-blog/run.json cannot be read as JSON (ENOENT). Nothing was changed.
+error: the ledger <HOME>/my-blog/run.json cannot be read as JSON (ENOENT). Nothing was changed.
 
 === ["wasmer","remove","my-blog","--confirm","o/a","--discard-database"]
 code: 2

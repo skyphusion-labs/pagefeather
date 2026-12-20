@@ -13,7 +13,7 @@
 //
 // The bare site, setup and teardown aliases are recorded as they are today (REMOVE_IN is 0.6.0; pagefeather#2923 retires
 // them and regenerates the fixture).
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import childProcess from 'node:child_process';
@@ -144,7 +144,7 @@ process.env.CF_RETRY_BASE_S = '0';
 const shell = await imp('bin/shell.mjs');
 const version = shell.version();
 
-const norm = (s) => s.split(version).join('<VERSION>').split(tmpHome).join('<HOME>').split(pkgRoot).join('<REPO>').split(repoRoot).join('<REPO>').split(KEYISH).join('<KEY-SHAPED>');
+const norm = (s) => s.split(version).join('<VERSION>').split(realpathSync(tmpHome)).join('<HOME>').split(tmpHome).join('<HOME>').split(pkgRoot).join('<REPO>').split(repoRoot).join('<REPO>').split(KEYISH).join('<KEY-SHAPED>');
 const cases = [];
 let echoed = false;
 for (const argv of CORPUS) {
