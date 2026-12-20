@@ -438,6 +438,6 @@ mutant('a printed report object is a text line, not result.report (pagefeather#3
 mutant('--json is not taken off the argv of a wrapped command (pagefeather#3304)', JE_T, [[SH, "!(a === '--json' && (endOfOptions === -1 || i < endOfOptions))", "true"]]);
 mutant('a shell-level refusal under --json gives the placeholder, not its fixed reason (pagefeather#3304)', JE_T, [[SH, "message: (e && e[JSON_REASON]) || (code === 2", "message: (code === 2"]]);
 mutant('a failed preflight says nothing on stderr, so its envelope has no reason (pagefeather#3304)', JE_T, [['deploy/provision/preflight-command.mjs', "    err(`preflight ${scope} ${operation}: ${state}", "    void (`preflight ${scope} ${operation}: ${state}"]]);
-mutant('the help does not say --json belongs to each command (pagefeather#3304)', JE_T, [[SH, "'  --json     belongs to each command", "'  --jsonx    belongs to each command"]]);
+mutant('the help does not say --json belongs to each command (pagefeather#3304)', JE_T, [[SH, "'  --json     belongs to each command", "'  --json     goes with every command"]]);
 
 if (!STATIC) done();

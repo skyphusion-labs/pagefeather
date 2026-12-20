@@ -77,6 +77,19 @@ for (const [n, argv] of cases.entries()) {
   ok('3304 4: the help says --json is per command, not global', /--json.*(per command|each command)/.test(shell.helpText()));
 }
 
+// The wrapper takes --json off the argv of a wrapped command (a command that does not know the flag would refuse it), and only
+// before a bare `--`. The fake records the argv it receives; the real commands tolerate the flag, so only a fake can see this.
+{
+  const shell = await imp('bin/shell.mjs');
+  const seen = [];
+  const worker = { about: 'w', usage: async () => '', run: async (a) => { seen.push(a); return 0; } };
+  const go = (argv) => shell.run(argv, { HOME: tmp }, { out: () => {}, err: () => {}, subcommands: { worker } });
+  await go(['worker', 'status', 'x', '--json']);
+  ok('3304 5: --json is taken off the argv of a wrapped command', seen[0] && !seen[0].includes('--json') && seen[0].join(' ') === 'status x', JSON.stringify(seen[0]));
+  await go(['worker', 'status', 'x', '--json', '--', '--json']);
+  ok('3304 5: a --json after a bare -- stays on the argv', seen[1] && seen[1].join(' ') === 'status x -- --json', JSON.stringify(seen[1]));
+}
+
 // worker preview is enveloped too: its report is result.report, ok and code follow the exit. The fake `worker` prints the report only
 // when --json is still on its argv (as the real preview does), so this proves the flag reaches preview and the report lands in result.
 {
