@@ -56,6 +56,10 @@ def env(code, ok_, err=None, result=None):
 def out(o):
     print(json.dumps(o))
 err = {"kind": "boom", "message": "UNIQUE-ERROR-TEXT-xyzzy"}
+# 0.7.1 refuses two Cloudflare credential sources: the variable and --cloudflare-token-file (site-command.mjs cloudflareEnv).
+if "--cloudflare-token-file" in args and os.environ.get("CLOUDFLARE_API_TOKEN") and (args[0] == "azion" or "azion" in args):
+    out(env(2, False, {"kind": "refused", "message": "Use one credential source."}))
+    sys.exit(2)
 if mode == "ls1220-kill1" and args[1] == "add":
     os.kill(os.getppid(), 9)
     import time; time.sleep(5)
@@ -1166,6 +1170,13 @@ ok("an azion flag on a cloudflare site verb is refused", refused_file([
     wcase("az-c", ["site", "update", "ls1220-az", "--azion-token-file", aztok], "ls1220-az", env_files=az_files)]))
 ok("--azion-token-file that is not an env_files entry is refused", refused_file([
     wcase("az-t", az("rollback", "--azion-token-file", SCR + "/creds/other.token"), "ls1220-az", env_files=az_files)], "M1, M2"))
+reset_log()
+rc, r, _, _ = drive([azc("az-one", az("add", *(AZT + CFT))), azc("az-one2", ["site", "update", "ls1220-az", "--edge", "azion"] + AZT + CFT)])
+ok("#3532: an azion child gets one Cloudflare credential source (the stub refuses two)", r["az-one"]["status"] == "pass" and r["az-one2"]["status"] == "pass")
+rc, r, _, _ = drive([case("az-env", "ok", argv=["pagefeather", "site", "status", "ok", "--edge", "azion"], env_files=az_files)])
+ok("#3532: the account check still used the entry (the case ran after the group check)", r["az-env"]["status"] == "pass")
+rc, r, _, _ = drive([wcase("cf-two", ["site", "add", "ls1220-cf", "--cloudflare-token-file", cftok], "ls1220-cf", env_files=[CFE])])
+ok("#3532: a non-azion edge still gets the variable (the stub does not refuse it)", r["cf-two"]["status"] == "pass")
 print("azion token binding, creds location and the SQLite and URL rules (#3523, #3526, ernst M1 M2)")
 other = os.path.join(SCR, "creds", "other.token")
 with open(other, "w") as f_:
@@ -1187,6 +1198,23 @@ ok("M1: --cloudflare-token-file naming a NAME=VALUE file (not a bare-token entry
     azc("az-m1e", az("remove", "--keep-data", *(AZT + ["--cloudflare-token-file", cfenv])), env_files=[cfenv, AZE])], "M1, M2"))
 ok("M2: --azion-token-file bound to the CLOUDFLARE_API_TOKEN entry is refused", refused_file([
     azc("az-m2", az("rollback", "--azion-token-file", cftok))], "M1, M2"))
+ok("#3531: the Cloudflare entry labelled azion, used for --azion-token-file, is refused", refused_file([
+    azc("az-31a", az("rollback", "--azion-token-file", cftok), env_files=[{"path": cftok, "env_name": "CLOUDFLARE_API_TOKEN", "label": "azion"}])]))
+ok("#3531: the Cloudflare entry that carries the azion label is refused for --cloudflare-token-file", refused_file([
+    azc("az-31d", az("remove", "--keep-data", *(["--azion-token-file", other] + CFT)), env_files=[
+        {"path": cftok, "env_name": "CLOUDFLARE_API_TOKEN", "label": "azion"}, {"path": other, "env_name": "AZION_TOKEN", "label": "azion"}])], "M1, M2"))
+ok("#3531: an azion entry with no env_name is refused", refused_file([
+    azc("az-31b", az("rollback", *AZT), env_files=[CFE, {"path": aztok, "label": "azion"}])], "M1, M2"))
+ok("#3531: the Cloudflare entry written with no env_name (a NAME=VALUE file) is refused", refused_file([
+    azc("az-31c", az("remove", "--keep-data", *(AZT + ["--cloudflare-token-file", cfenv])), env_files=[{"path": cfenv}, AZE])], "M1, M2"))
+for why, u in (("a backslash in the host", "https://evil.example\\.x.workers.dev/w.zip"), ("a space", "https://a.workers.dev/a b"),
+               ("a query", "https://a.workers.dev/w.zip?x=1"), ("a fragment", "https://a.workers.dev/w.zip#x"),
+               ("a control character", "https://a.workers.dev/w\x01.zip"), ("an upper-case host", "https://A.workers.dev/w.zip")):
+    ok("#3531: --woocommerce-url with %s is refused" % why, refused_file([azc("az-31u", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--woocommerce-archive", SCR + "/w.zip", "--woocommerce-url", u))]))
+for why, u in (("file:", "file:///etc/hosts"), ("http", "http://a.workers.dev"), ("userinfo", "https://u:p@a.workers.dev/"), ("a port", "https://a.workers.dev:8443/"),
+               ("a backslash", "https://a.workers.dev\\@evil.example/"), ("a query", "https://a.workers.dev/?x")):
+    ok("#3531: --site-url with %s is refused" % why, refused_file([azc("az-31s", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--site-url", u))]))
+ok("#3531: --site-url https on a plain host runs", drive([azc("az-31s2", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--site-url", "https://shop.example.invalid"))])[1]["az-31s2"]["status"] == "pass")
 ok("M2: --azion-token-file bound to an entry without the azion label is refused", refused_file([
     azc("az-m2b", az("rollback", *AZT), env_files=[CFE, {"path": aztok, "env_name": "AZION_TOKEN"}])], "M1, M2"))
 ok("M2: the same file for both flags is refused", refused_file([
