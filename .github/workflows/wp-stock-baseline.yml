@@ -5,9 +5,6 @@
 name: wp-stock-baseline
 
 on:
-  pull_request: # TEMP-REHEARSAL
-    paths:
-      - .github/workflows/wp-stock-baseline.yml
   workflow_dispatch:
     inputs:
       suite:
@@ -54,17 +51,10 @@ jobs:
           PHP_FPM_GID=$(id -g)
           export PHP_FPM_UID PHP_FPM_GID
           rc=0
-          # TEMP-DIAG: container logs survive the baseline's stop trap
-          ( while :; do for c in $(docker ps -aq); do docker logs --tail 40 "$c" > "$RUNNER_TEMP/diag-$c.log" 2>&1; done; docker ps -a > "$RUNNER_TEMP/diag-ps.log" 2>&1; sleep 5; done ) &
           bash tests/conformance/vps-run.sh baseline "$SUITE" "$RUNNER_TEMP/work" "$RUNNER_TEMP/run" 2>&1 | tee "$RUNNER_TEMP/run/baseline.log"
           rc=${PIPESTATUS[0]}
           echo "vps-run baseline exit code: $rc"
           [ -s "$RUNNER_TEMP/run/report.json" ] || { echo "no report.json: the run did not reach its tests" >&2; exit 3; }
-      - name: TEMP-DIAG print container logs
-        if: failure()
-        run: |
-          cat "$RUNNER_TEMP"/diag-ps.log || true
-          for f in "$RUNNER_TEMP"/diag-*.log; do echo "=== $f"; tail -n 40 "$f"; done
       - name: Summarize
         env:
           SUITE: ${{ inputs.suite || 'wp' }}
