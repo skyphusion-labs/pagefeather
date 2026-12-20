@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pagefeather command metadata version 1",
+  "type": "object",
+  "required": ["metadataVersion", "commands"],
+  "properties": {
+    "metadataVersion": { "const": 1 },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "description", "effect", "exposure", "preflight", "confirmation", "credentials", "positionals", "options", "capability", "resultSchema"],
+        "properties": {
+          "id": { "type": "string" },
+          "description": { "type": "string" },
+          "effect": { "enum": ["read", "write", "destructive", "unknown"] },
+          "exposure": { "enum": ["local", "remote"] },
+          "preflight": { "type": "boolean" },
+          "confirmation": { "enum": ["required", "unclassified"] },
+          "credentials": { "type": "array", "items": { "type": "string" } },
+          "positionals": { "type": ["integer", "array", "null"] },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "type", "required", "multiple", "exposure"],
+              "properties": {
+                "name": { "type": "string" },
+                "type": { "enum": ["string", "boolean"] },
+                "required": { "type": "boolean" },
+                "multiple": { "type": "boolean" },
+                "exposure": { "enum": ["local", "server", "remote"] },
+                "default": { "type": ["string", "boolean", "number"] }
+              }
+            }
+          },
+          "capability": { "type": "object" },
+          "resultSchema": { "type": "object" }
+        }
+      }
+    }
+  }
+}

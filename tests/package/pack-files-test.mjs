@@ -52,7 +52,7 @@ ok('package.json has no dependency of any kind', deps.length === 0, deps.join(' 
 ok('files is an exact list: no folder, no glob, no negation', Array.isArray(pkg.files) && pkg.files.length > 0 && pkg.files.every((f) => /^[A-Za-z0-9_./-]+\.[a-z]+$/.test(f) && !f.includes('..') && !f.startsWith('!')), JSON.stringify(pkg.files));
 ok('every files entry is in the tarball', (pkg.files || []).every((f) => paths.includes(f)));
 ok('the version equals VERSION', pkg.version === readFileSync(join(root, 'VERSION'), 'utf8').trim(), `${pkg.version} vs VERSION`);
-ok('bin is pagefeather -> bin/pagefeather.mjs, shipped', pkg.bin && pkg.bin.pagefeather === 'bin/pagefeather.mjs' && Object.keys(pkg.bin).length === 1 && paths.includes('bin/pagefeather.mjs'));
+ok('bin is pagefeather -> bin/pagefeather.mjs, shipped', pkg.bin && pkg.bin.pagefeather === 'bin/pagefeather.mjs' && pkg.bin['pagefeather-metadata'] === 'bin/command-metadata.mjs' && Object.keys(pkg.bin).length === 2 && paths.includes('bin/command-metadata.mjs') && paths.includes('bin/pagefeather.mjs'));
 ok('engines.node is >=22, module type, GPL-2.0-or-later', pkg.engines && pkg.engines.node === '>=22' && pkg.type === 'module' && pkg.license === 'GPL-2.0-or-later');
 ok('name is pagefeather', pkg.name === 'pagefeather' && !pkg.private);
 
