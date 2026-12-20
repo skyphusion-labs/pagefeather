@@ -215,6 +215,78 @@ await ok('pscale: missing pscale skips the login check (the tool line carries th
 });
 
 // ---- Cloudflare token, Hyperdrive, signature -------------------------------------
+// #3535: the CA lookup precedes the first possible write in PlanetScale create.
+const certs = '/accounts/ACCT/mtls_certificates?per_page=50&page=1';
+await ok('PlanetScale preflight reads every certificate page and labels unchecked writes', async () => {
+  const f = cfFake({ [certs]: reply(200, { success: true, result: [{ id: 'private-cert' }], result_info: { total_pages: 2 } }) });
+  const report = await onboard('planetscale', { ...mkIo({ fetchImpl: f }), check: true });
+  const reads = f.calls.filter(c => c.path.includes('/mtls_certificates'));
+  return report.ok && reads.length === 2 && reads.every((c, i) => c.method === 'GET' && c.path === certs.slice(0, -1) + (i + 1))
+    && find(report, 'cf-mtls').level === 'pass' && /writes unverified/.test(lines(report)) && !JSON.stringify(report).includes('private-cert');
+});
+await ok('PlanetScale preflight refuses denied or malformed mTLS lists without leaking provider output', async () => {
+  for (const bad of [reply(403, { success: false, errors: [{ code: 10000, message: 'private detail' }] }),
+    reply(200, { success: false, result: [] }), reply(200, { result: {} })]) {
+    const f = cfFake({ [certs]: bad });
+    const rep = await onboard('planetscale', { ...mkIo({ fetchImpl: f }), check: true });
+    if (rep.ok || find(rep, 'cf-mtls').level !== 'fail' || lines(rep).includes('private detail')) return false;
+    if (bad.status === 403 && !/HTTP 403.*10000/.test(lines(rep))) return false;
+    if (bad.status === 403 && !lines(rep).includes('Account: SSL and Certificates, Write')) return false;
+  }
+  return true;
+});
+await ok('PlanetScale preflight skips mTLS without usable credentials', async () => {
+  for (const token of ['', 'bad token']) {
+    const f = cfFake();
+    const rep = await preflight(mkIo({ fetchImpl: f, rest: { token } }));
+    if (f.calls.length || find(rep, 'cf-mtls')?.level !== 'skip') return false;
+  }
+  return true;
+});
+await ok('db create planetscale --preflight and onboard --check agree on mTLS access', async () => {
+  const { run } = await import('../../../bin/shell.mjs');
+  const original = globalThis.fetch;
+  const dir = await fakePath(GOOD);
+  try {
+    const env = { PATH: dir, HOME: dir, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: 'fixture-token', PSCALE_ORG: 'my-org' };
+    for (const argv of [['db', 'create', 'planetscale', '--name', 'blog', '--preflight'], ['onboard', 'planetscale', '--check']]) {
+      for (const denied of [true, false]) {
+        const f = cfFake(denied ? { [certs]: reply(403, { success: false, errors: [{ code: 10000, message: 'private detail' }] }) } : {});
+        globalThis.fetch = f;
+        const out = [], err = [];
+        const code = await run([...argv, '--json'], env, { out: s => out.push(s), err: s => err.push(s) });
+        const body = JSON.parse(out.join(''));
+        if (code !== (denied ? 1 : 0) || body.ok !== !denied || !f.calls.some(c => c.path === certs && c.method === 'GET')
+            || f.calls.some(c => c.method !== 'GET' && !c.path.endsWith('/createDatabaseSignature'))) return false;
+        if (denied && !out.join('').includes('Account: SSL and Certificates, Write')) return false;
+        if (/private detail|fixture-token|SIGSECRET/.test([...out, ...err].join(''))) return false;
+      }
+    }
+    return true;
+  } finally { globalThis.fetch = original; await rm(dir, { recursive: true }); }
+});
+await ok('site add PlanetScale preflight checks certificate permission using only GETs', async () => {
+  const { run } = await import('../../../bin/shell.mjs');
+  const acct = 'a'.repeat(32), base = '/accounts/' + acct;
+  const original = globalThis.fetch;
+  try {
+    for (const denied of [true, false]) {
+      const path = certs.replace('ACCT', acct);
+      const f = cfFake({ [base + '/workers/subdomain']: reply(200, { success: true, result: { subdomain: 'test' } }),
+        ...(denied ? { [path]: reply(403, { success: false, errors: [{ code: 10000, message: 'private detail' }] }) } : {}) });
+      globalThis.fetch = f;
+      const out = [], err = [];
+      const code = await run(['site', 'add', 'blog', '--edge', 'cloudflare', '--db', 'mysql', '--create', 'planetscale', '--preflight', '--json'],
+        { CLOUDFLARE_ACCOUNT_ID: acct, CLOUDFLARE_API_TOKEN: 'fixture-token' }, { out: s => out.push(s), err: s => err.push(s) });
+      const report = JSON.parse(out.join('')).result.report;
+      if (code !== (denied ? 2 : 0) || report.writes !== 'unverified' || f.calls.some(c => c.method !== 'GET')
+          || !f.calls.some(c => c.path === path) || !f.calls.some(c => c.path === base + '/hyperdrive/configs')) return false;
+      if (denied && (report.state !== 'permission-denied' || !out.join('').includes('Account: SSL and Certificates, Write'))) return false;
+      if (/private detail|fixture-token/.test([...out, ...err].join(''))) return false;
+    }
+    return true;
+  } finally { globalThis.fetch = original; }
+});
 await ok('cf: good token, Hyperdrive reachable, signature answers', async () => {
   const rep = await preflight(mkIo());
   return ['cf-token', 'cf-hyperdrive', 'cf-signature'].every((id) => find(rep, id).level === 'pass');

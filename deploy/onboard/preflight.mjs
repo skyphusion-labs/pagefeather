@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { cfFetch, cfTokenShapeOk, safeErrCode } from '../provision/cf.mjs';
-import { listHyperdriveConfigs } from './hyperdrive.mjs';
+import { checkMtlsAccess, listHyperdriveConfigs } from './hyperdrive.mjs';
 import { probeEnv, pscaleEnv, deriveAccount, orgsFromJson, pickOrg, derivePlacement, PLACEMENT_RE } from './derive.mjs';
 
 export const GUIDE_ANCHOR = 'docs/guide/onboarding.md#get-planetscale-through-cloudflare';
@@ -110,6 +110,7 @@ async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = tru
     return [
       item('cf-token', 'fail', `Cloudflare: ${!token ? 'CLOUDFLARE_API_TOKEN' : 'CLOUDFLARE_ACCOUNT_ID'} is not set`, fix),
       item('cf-hyperdrive', 'skip', 'Hyperdrive: not checked, no Cloudflare credentials'),
+      ...(withSignature ? [item('cf-mtls', 'skip', 'mTLS certificates: not checked, no Cloudflare credentials')] : []),
       item('cf-signature', 'skip', 'createDatabaseSignature: not checked, no Cloudflare credentials'),
     ];
   }
@@ -117,6 +118,7 @@ async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = tru
     return [
       item('cf-token', 'fail', `Cloudflare: CLOUDFLARE_API_TOKEN is malformed (printable ASCII, no leading or embedded whitespace, value hidden)`, fix),
       item('cf-hyperdrive', 'skip', 'Hyperdrive: not checked, the Cloudflare token is malformed'),
+      ...(withSignature ? [item('cf-mtls', 'skip', 'mTLS certificates: not checked, the Cloudflare token is malformed')] : []),
       ...(withSignature ? [item('cf-signature', 'skip', 'createDatabaseSignature: not checked, the Cloudflare token is malformed')] : []),
     ];
   }
@@ -132,7 +134,12 @@ async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = tru
     const why = e && Number.isInteger(e.status) ? e.message : `the request failed (${safeErrCode(e)})`;
     out.push(item('cf-hyperdrive', 'fail', `Hyperdrive: the token cannot list configs (${why})`, 'add the Hyperdrive Edit permission to the Cloudflare API token, for this account'));
   }
+  // A real run lists certificates in ensurePlanetscaleCa before the first write.
   if (!withSignature) return out;
+  const mtls = await checkMtlsAccess(ctx);
+  out.push(mtls.ok
+    ? item('cf-mtls', 'pass', 'mTLS certificates: list accessible. Certificate upload and Hyperdrive writes unverified')
+    : item('cf-mtls', 'fail', `mTLS certificates: cannot list (${mtls.reason})`, mtls.fix));
   try {
     const r = await cfFetch(token, 'POST', `/accounts/${acct}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`, { fetchImpl, idempotent: true }); // #2078: marked, it signs a payload and creates nothing
     if (r.ok && r.result && r.result.signature) out.push(item('cf-signature', 'pass', 'createDatabaseSignature: answered (it signs a payload for a later create and creates nothing: measured live, pagefeather#1742 comment 7442019038)'));

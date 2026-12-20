@@ -114,13 +114,30 @@ async function listMtlsCertificates(ctx) {
   for (let page = 1; page <= 200; page++) {
     const l = await cfFetch(ctx.token, 'GET', `/accounts/${ctx.acct}/mtls_certificates?per_page=${MTLS_PER_PAGE}&page=${page}`, { fetchImpl: ctx.fetchImpl });
     if (!l.ok) throw opError(`listMtlsCertificates (the token needs Account: SSL and Certificates, Write; measured pagefeather#2371: Access: Mutual TLS Certificates Read alone gets 403, code 10000)`, ctx.acct, l);
-    const items = Array.isArray(l.result) ? l.result : [];
+    if (l.json?.success === false || !Array.isArray(l.result)) throw new Error('Invalid mTLS certificate list');
+    const items = l.result;
     all.push(...items);
     const info = (l.json && l.json.result_info) || {};
     const totalPages = Number.isInteger(info.total_pages) ? info.total_pages : (Number.isInteger(info.total_count) && Number.isInteger(info.per_page) && info.per_page > 0 ? Math.ceil(info.total_count / info.per_page) : page);
     if (page >= totalPages || items.length === 0) return all;
   }
   throw new Error('listMtlsCertificates: more than 200 pages; refusing to guess whether the CA certificate exists');
+}
+
+// Use the create path's paginated GET without exposing certificates or provider error text.
+export async function checkMtlsAccess(ctx) {
+  try {
+    await listMtlsCertificates(ctx);
+    return { ok: true };
+  } catch (error) {
+    const status = Number.isInteger(error.status) ? error.status : undefined;
+    const code = error.errors?.[0]?.code;
+    const reason = status ? `HTTP ${status}${Number.isInteger(code) ? ', code ' + code : ''}` : 'request failed or invalid response';
+    const fix = status === 401 || status === 403
+      ? 'Check the token and Account: SSL and Certificates, Write for this account'
+      : 'Check connectivity and the Cloudflare certificate list response';
+    return { ok: false, status, reason, fix };
+  }
 }
 
 // Returns { id, reused }. Needs Account: SSL and Certificates, Write (account scope, not the zone group of the same name).
