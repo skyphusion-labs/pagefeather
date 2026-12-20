@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { assertFixtureGone, fixturePid, stopOwnedFixture } from './fixtures/execution-process-support.mjs';
 import { execute } from './execution.mjs';
 
 test('isolated Node results, malformed output and timeout', async () => {
@@ -36,4 +40,31 @@ test('timeout and output cap bound inherited pipes', async () => {
   assert.equal((await execute({ ...config, args: [], env: { NODE_OPTIONS: 'x' }, allowedEnv: ['NODE_OPTIONS'] })).kind, 'invalid_configuration');
   assert.equal((await execute({ ...config, args: [], env: { PATH: '/tmp' }, allowedEnv: ['PATH'] })).kind, 'invalid_configuration');
   assert.equal((await execute({ ...config, args: [], node: '/missing/node' })).kind, 'spawn_failed');
+});
+
+
+test('timeout and output cap stop the owned grandchild', async () => {
+  const entry = fileURLToPath(new URL('./execution-fixture.mjs', import.meta.url));
+  const executable = new TextDecoder().decode(
+    (await new Deno.Command('/usr/bin/which', { args: ['node'] }).output()).stdout,
+  ).trim();
+  const dir = mkdtempSync(join(tmpdir(), 'pf-process-'));
+  try {
+    for (const mode of ['tracked-timeout', 'tracked-volume']) {
+      const path = join(dir, mode + '.pid');
+      try {
+        const start = performance.now();
+        const result = await execute({
+          node: executable, entry, args: [mode, path], cwd: Deno.cwd(), env: {},
+          timeout: mode === 'tracked-timeout' ? 3000 : 30000, maxBytes: 1024,
+        });
+        assert.equal(result.kind, 'unknown');
+        if (mode === 'tracked-volume') {
+          assert.ok(existsSync(path + '.volume'), 'output fixture did not start');
+          assert.ok(performance.now() - start < 15000, 'output cap did not stop the fixture');
+        }
+        await assertFixtureGone(fixturePid(path));
+      } finally { await stopOwnedFixture(path); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
