@@ -1537,12 +1537,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","--help"]
 code: 0
@@ -1560,12 +1562,14 @@ usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 --- err
 
 
@@ -1587,12 +1591,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","setup"]
 code: 2
@@ -1612,12 +1618,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","setup","run-dir"]
 code: 2
@@ -1637,12 +1645,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","build"]
 code: 2
@@ -1662,12 +1672,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","backup"]
 code: 2
@@ -1687,12 +1699,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","restore"]
 code: 2
@@ -1712,12 +1726,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","check"]
 code: 2
@@ -1737,12 +1753,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","rollback"]
 code: 2
@@ -1762,12 +1780,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","remove"]
 code: 2
@@ -1787,19 +1807,21 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["azion","remove","run-dir"]
 code: 2
 --- out
 
 --- err
-error: Azion remove requires --keep-data: this edge cannot delete its data.
+error: Azion remove requires exactly one of --keep-data or --delete-data.
 
 === ["azion","remove","run-dir","--keep-data"]
 code: 2
@@ -1819,12 +1841,14 @@ error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.
 
 === ["fastedge"]
 code: 2
@@ -2286,7 +2310,7 @@ code: 2
 --- out
 
 --- err
-error: Azion remove: this edge cannot delete its data, so --delete-data is not available. Use --keep-data. Nothing was changed.
+error: Azion remove: --delete-data also needs --confirm <site>. Use: pagefeather site remove <site> --edge azion --state <run-dir> --delete-data --confirm <site>. Nothing was changed.
 
 === ["azion","remove","run-dir","--keep-data","--delete-data"]
 code: 2

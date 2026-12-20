@@ -120,8 +120,8 @@ await refused('worker --confirm= (empty)', ['worker', 'remove', 'blog', '--delet
 await refused('wfp a second name', ['wfp', 'site', 'remove', 'aaa', '--delete-data', '--confirm', 'bbb', 'bbb'], /one site name only/);
 await refused('wfp a repeated --confirm', ['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm', 'other', '--confirm', 'blog'], /--confirm is given once/);
 await refused('wfp --confirm= (empty)', ['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm='], /--delete-data also needs --confirm blog/);
-await refused('azion --delete-data', ['azion', 'remove', 'run', '--delete-data'], /cannot delete its data/);
-await refused('azion no flag', ['azion', 'remove', 'run'], /requires --keep-data/);
+await refused('azion --delete-data', ['azion', 'remove', 'run', '--delete-data'], /also needs --confirm/);
+await refused('azion no flag', ['azion', 'remove', 'run'], /requires exactly one of --keep-data or --delete-data/);
 await refused('azion both flags', ['azion', 'remove', 'run', '--keep-data', '--delete-data'], /opposites/);
 await refused('fastedge --delete-data', ['fastedge', 'remove', 'run', '--delete-data'], /cannot delete its data/);
 await refused('fastedge both flags', ['fastedge', 'remove', 'run', '--keep-data', '--delete-data'], /opposites/);
@@ -164,6 +164,21 @@ ok('bunny delete without --confirm never runs the installer', r.code === 2 && ar
 const wasmerRun = join(tmp, 'wasmer-run');
 mkdirSync(wasmerRun);
 writeFileSync(join(wasmerRun, 'deployment.json'), JSON.stringify({ owner: 'a', name: 'b', managed_mysql: true }), { mode: 0o600 });
+// Azion confirms the recorded site name, even when the directory has another name.
+const azRun = join(tmp, 'azion-run');
+mkdirSync(azRun);
+writeFileSync(join(azRun, 'site.json'), JSON.stringify({ name: 'pf-azion-fixture' }));
+mkdirSync(join(src, 'research', 'azion-edge'), { recursive: true });
+writeFileSync(join(src, 'research', 'azion-edge', 'staging.py'), '# stand-in\n');
+const azFlags = ['--source', src, '--azion-token-file', keyFile, '--cloudflare-token-file', keyFile];
+r = await runReal(['azion', 'remove', azRun, ...azFlags, '--delete-data', '--confirm', 'azion-run']);
+ok('azion refuses a directory name in place of the recorded site', r.code === 2 && argsSeen() === null, r.text);
+r = await runReal(['azion', 'remove', azRun, ...azFlags, '--delete-data', '--confirm', 'pf-azion-fixture']);
+args = argsSeen();
+ok('azion forwards explicit deletion and the confirmed site', r.code === 0 && args?.includes('--delete-data') &&
+  args.includes('--confirm') && args.includes('pf-azion-fixture') && !args.includes('--keep-data'), String(args));
+rmSync(argLog, { force: true });
+
 // wasmer: a pass gets PAST the rule to the next stage (a dev tree has no operator pin, so that stage refuses by name); a rule refusal never says that
 // The alias note (stderr) names the new spelling and so carries the data flags; the rule's own text is what this looks for.
 const pastRule = (r) => /no Wasmer operator pin/.test(r.text) && !/--keep-data|--delete-data|--confirm/.test(r.text.split('\n').filter((l) => !l.startsWith('note:')).join('\n'));

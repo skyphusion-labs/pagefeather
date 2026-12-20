@@ -1,4 +1,5 @@
-import { basename, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { defineEdge, refuse, runEdge, spawnChild } from '../provision/edge-adapter.mjs';
 import { decideRemove } from '../provision/remove-rule.mjs';
 
@@ -15,12 +16,14 @@ export const USAGE = `usage: pagefeather azion setup <run-dir> --source <checkou
        pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
        pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
        pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+       pagefeather azion remove <run-dir> --source <checkout> (--keep-data | --delete-data --confirm <site>)
          --azion-token-file <file> --cloudflare-token-file <file>
 
 Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.`;
+run. Removal keeps data with --keep-data. With --delete-data it removes the
+owned staging Workers and their Durable Objects. External databases, media
+buckets, and local backups remain.`;
 
 const source = { source: { type: 'string' } };
 const azion = { 'azion-token-file': { type: 'string' } };
@@ -62,6 +65,7 @@ const verb = (action, options, required, check = () => {}, before = () => {}) =>
       if (values[option]) pythonArgs.push(`--${option}=${values[option]}`);
     }
     if (values['keep-data']) pythonArgs.push('--keep-data');
+    if (values['delete-data']) pythonArgs.push('--delete-data', '--confirm', values.confirm);
     const childEnv = Object.fromEntries(toolEnvironment.filter((name) => env[name]).map((name) => [name, env[name]]));
     return spawnChild('python3', pythonArgs, { cwd: root, env: childEnv, io, notFound: 'Azion deployment requires Python 3 on PATH.' });
   },
@@ -99,10 +103,17 @@ const edge = defineEdge({
     remove: {
       ...verb('remove', { ...source, ...azion, ...cloudflare, 'keep-data': { type: 'boolean' }, 'delete-data': { type: 'boolean' }, confirm: { type: 'string' } },
         [...Object.keys(azion), ...Object.keys(cloudflare)], () => {}, (values, positionals) => {
-          // Azion cannot delete its data: --delete-data is refused plainly, before the lookup and the child.
-          decideRemove({ label: 'Azion remove', site: basename(resolve(positionals[0])), keep: Boolean(values['keep-data']),
-            del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false,
-            example: 'pagefeather site remove <site> --edge azion --state <run-dir> --keep-data', refuse });
+          let site = null;
+          if (values['delete-data'] && !values['keep-data'] && values.confirm) {
+            try { site = JSON.parse(readFileSync(join(resolve(positionals[0]), 'site.json'), 'utf8')).name; }
+            catch { refuse('Azion remove: cannot read the site name from site.json. Nothing was changed.'); }
+            if (typeof site !== 'string' || !/^pf-azion-[a-z0-9-]{3,34}$/.test(site)) {
+              refuse('Azion remove: site.json has no valid site name. Nothing was changed.');
+            }
+          }
+          decideRemove({ label: 'Azion remove', site, keep: Boolean(values['keep-data']),
+            del: Boolean(values['delete-data']), confirm: values.confirm,
+            example: 'pagefeather site remove <site> --edge azion --state <run-dir> --delete-data --confirm <site>', refuse });
         }),
       deletes: true,
     },

@@ -166,3 +166,17 @@ The operations and database Workers, SQLite data, asset Worker, media
 bucket, backups, and managed MySQL resources remain. The
 [teardown guide](../../research/azion-edge/STAGING.md#remove-a-staging-site)
 covers those resources separately.
+
+To also remove the site's operations and database Workers and their Durable
+Object namespaces, use the name from the run's `site.json` to confirm:
+
+```sh
+azion remove "$run" --source "$checkout" --delete-data --confirm "$site_name" \
+  --azion-token-file "$azion_token" --cloudflare-token-file "$cloudflare_token"
+```
+
+This permanently deletes the Workers' Durable Object data. The command checks
+the recorded Worker bindings and namespace inventory and refuses mismatches.
+It does not remove media buckets, asset Workers, external MySQL or Hyperdrive
+resources, or local backups. Follow the teardown guide for those resources.
+Retry an interrupted removal with the same run directory.
