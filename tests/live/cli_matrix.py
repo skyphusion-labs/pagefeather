@@ -661,8 +661,8 @@ def check_accounts(accounts):
         for dl, dh in DENY_HASHES.items():
             if h == dh:
                 raise FileRefused("account %r is on the deny list (%s)" % (label, dl))
-        if h not in ALLOWED_HASHES.values():
-            raise FileRefused("account %r is not on the allowlist" % label)
+        if label not in ALLOWED_HASHES or h != ALLOWED_HASHES[label]:
+            raise FileRefused("account label %r does not match its allowlist hash" % label)
 
 
 def env_file_paths(case):
@@ -1503,6 +1503,7 @@ def base_row(case, vantage, version):
         "readback": "none", "readback_note": None, "vantage": vantage, "version": version,
         "started_utc": utc_now(), "duration_s": 0.0, "status": "fail", "site": case.get("site"), "not_run_reason": None,
         "kind": None, "tarball": None, "cr_issue": None, "database": None, "overrides": None,
+        "account": case.get("account"),
     }
 
 
