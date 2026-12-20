@@ -63,7 +63,7 @@ def key_of(stem):
     """`box:<stem>`, only for a stem of the box grammar (SM-08): checked before any URL or key is made."""
     if not isinstance(stem, str) or STEM_RE.fullmatch(stem) is None:
         raise Refused("stem is outside the box grammar")
-    return "box:" + stem
+    return C.KV_KEY_PREFIX + stem   # the one prefix: contract.py names it, contract_test.py ties the Worker to it (pf#3387)
 
 
 def url_of(stem, expiration=None):

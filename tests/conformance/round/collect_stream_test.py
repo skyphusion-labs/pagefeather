@@ -259,6 +259,47 @@ class RealOps(unittest.TestCase):
         self.assertIs(ops.boxlog_key_absent(STEM), False)   # no token: unproven
 
 
+class Wiring(unittest.TestCase):
+    """collect_main._ops sets both log tokens from the pinned secrets (pf#3387); the broker library never gets the reader token."""
+
+    def test_ops_carries_the_kv_token_and_the_reader_token_and_the_broker_gets_only_its_own(self):
+        import types
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
+        import broker as BR
+        import collect_io as IO
+        import collect_main as M
+        st, _o, rec = F.build()
+        sec = {n: "val-%s-" % n + "q7" * 24 for n in M.ALL_SECRET_NAMES}
+        seen = {}
+        saved = (IO.oidc_arm_token, IO.ArmClient, IO.BrokerOps.prime, BR.inputs_from_env, BR.configure_boxlog, M._plan_inputs)
+        IO.oidc_arm_token, IO.ArmClient = (lambda *a, **k: "t"), (lambda *a, **k: object())
+        IO.BrokerOps.prime = lambda self: self
+        BR.inputs_from_env = lambda d: seen.setdefault("inputs", dict(d))
+        BR.configure_boxlog = lambda *a: seen.setdefault("boxlog", a)
+        M._plan_inputs = lambda store, r: {}
+        try:
+            ops = M._ops(sec, st)
+        finally:
+            IO.oidc_arm_token, IO.ArmClient, IO.BrokerOps.prime, BR.inputs_from_env, BR.configure_boxlog, M._plan_inputs = saved
+        self.assertEqual(ops.kv_token, sec["CF_BOXLOG_KV_TOKEN"])
+        self.assertEqual(ops.obs_token, sec["CF_OBS_READ_TOKEN"])
+        self.assertNotIn("CF_OBS_READ_TOKEN", seen["inputs"])
+        self.assertEqual(seen["boxlog"][2], sec["CF_BOXLOG_KV_TOKEN"])
+
+    def test_the_kv_token_is_a_pinned_collect_secret_in_the_collect_job_only(self):
+        import collect_main as M
+        self.assertIn("CF_BOXLOG_KV_TOKEN", M.CLOUD_SECRETS)
+        self.assertNotIn("CF_BOXLOG_KV_TOKEN", M.PR_SECRETS)
+
+    def test_with_the_kv_token_the_gate_opens_only_on_the_full_proof(self):
+        # the three gates together: revoke gone (Teardown), namespace 200 with the pinned id and title, key 404
+        import boxlog
+        ns = boxlog.C.KV_NAMESPACE_ID
+        ops, _ = RealOps()._ops(cf=lambda tok, m, path, body=None: (200, {"result": {"id": ns, "title": "pf-box-log-live"}}) if path.endswith(ns) else (404, {}))
+        ops.kv_token = "t"
+        self.assertIs(ops.boxlog_key_absent(STEM), True)
+
+
 class Schema(unittest.TestCase):
     def test_cstate_accepts_the_new_keys_and_refuses_a_bad_one(self):
         base = {"end": "defect", "code": "UNCLASSIFIED", "line": "", "arms": {}, "rc": None}
