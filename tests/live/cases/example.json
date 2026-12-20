@@ -2,6 +2,8 @@
   "accounts": {
     "teststrummer": "<32 lowercase hex characters, from your own notes; never commit a real id>"
   },
+  "scratch_root": "/path/to/a/directory/outside/any/git/work/tree",
+  "tarball_shasum": "<sha256 of the pagefeather tarball for the version under test>",
   "cases": [
     {
       "id": "example-site-add",
