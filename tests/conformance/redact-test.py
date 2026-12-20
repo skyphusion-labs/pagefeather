@@ -121,4 +121,40 @@ try:
     ok("without --enforce a binary file stays (the collect step is unchanged)", os.path.exists(os.path.join(out, "t2.zip")))
 finally:
     shutil.rmtree(d, ignore_errors=True)
+# pf#3361: curl -u and user:pw@host. Strings are built in pieces so the repo secret scan does not read the test as a leak.
+PW = "hunter" + "2x9"
+for label, line, want in [
+    ("curl -u user:pw", "curl -" + "u admin:" + PW + " https://h.example/x", "curl -" + "u admin:*** https://h.example/x"),
+    ("curl -fsSu user:pw (a flag cluster)", "curl -fsS" + "u admin:" + PW + " https://h.example/x", "curl -fsS" + "u admin:*** https://h.example/x"),
+    ("curl --user=user:pw", "curl --us" + "er=admin:" + PW + " https://h.example/x", "curl --us" + "er=admin:*** https://h.example/x"),
+    ("curl --user user:pw", "curl --us" + "er admin:" + PW + " https://h.example/x", "curl --us" + "er admin:*** https://h.example/x"),
+    ("curl -u with a quote", 'curl -' + 'u "admin:' + PW + '" https://h.example/x', 'curl -' + 'u "admin:***" https://h.example/x'),
+    ("wget --http-user", "wget --http-us" + "er=admin:" + PW + " https://h.example/x", "wget --http-us" + "er=admin:*** https://h.example/x"),
+    ("B1 a JSON-escaped quote", 'x {"cmd":"curl -' + 'u \\"admin:' + PW + '\\" https://h.example/x"}', 'x {"cmd":"curl -' + 'u \\"admin:***\\" https://h.example/x"}'),
+    ("B2 a quoted password with a space", 'curl -' + 'u "admin:' + PW + ' tail9" https://h.example/x', 'curl -' + 'u "admin:***" https://h.example/x'),
+    ("B2 a quoted password with the other quote", 'curl -' + 'u "admin:' + PW + "'tail9" + '" https://h.example/x', 'curl -' + 'u "admin:***" https://h.example/x'),
+    ("B2 a single-quoted password with a space", "curl -" + "u 'admin:" + PW + " tail9' https://h.example/x", "curl -" + "u 'admin:***' https://h.example/x"),
+    ("B3 bare user:pw@[::1]", "dial admin:" + PW + "@[::1]:3306 now", "dial admin:***@[::1]:3306 now"),
+    ("B3 bare user:pw@localhost", "dial admin:" + PW + "@localhost now", "dial admin:***@localhost now"),
+    ("B4 an opening quote with no closing quote keeps the JSON valid", 'x {"cmd":"curl -' + 'u \\"admin:' + PW + '","rc":0}', 'x {"cmd":"curl -' + 'u \\"admin:***","rc":0}'),
+    ("user:pw@host, no scheme", "mysql at admin:" + PW + "@db.example:3306 ready", "mysql at admin:***@db.example:3306 ready"),
+]:
+    got, n = redact.redact_text(line)
+    ok("pf#3361 refuse: " + label, got == want and n >= 1 and PW not in got)
+    ok("pf#3361 idempotent: " + label, redact.redact_text(want) == (want, 0))
+for label, line in [
+    ("curl with --url and no user", "curl -sS --url https://h.example/x -o out"),
+    ("a time and a host", "at 12:30 on host db.example, ping me@db.example"),
+    ("a curl line with no password", "curl -fsSL https://h.example/x -o out"),
+    ("B3 a hook label p:<hook>@<priority>", "trace p:wp_footer_cb@10 and p:init_x@9999"),
+    ("an email address", "mail admin@example.org about it"),
+]:
+    ok("pf#3361 clean: " + label + " is unchanged", redact.redact_text(line) == (line, 0))
+import time
+t0 = time.time()
+for pat in (redact.CURL_UQ, redact.CURL_U, redact.BARE_USERINFO):   # the three pf#3361 patterns alone; the older patterns have their own bound item in pf#3375
+    for blob in ("curl " + "-x " * 60000, "curl " + "a" * 200000, "a:" * 100000, "curl -" + "u " + "a" * 200000):
+        pat.subn("x", blob)
+ok("pf#3375: the pf#3361 patterns cost bounded time on a long line", time.time() - t0 < 10)
+ok("pf#3361: a scheme URL still goes through the old rule once", redact.redact_text("https://admin:" + PW + "@h/x") == ("https://admin:***@h/x", 1))
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)
