@@ -28,7 +28,7 @@ about itself (`writes`, `verb`), and it never finds a delete by a list of spelli
   N5  A Bunny add needs sqlite, or a planetscale-test labelled MySQL config. An --azure* flag is refused.
   N6  --source is a clean git checkout at the header source_sha; the pagefeather tarball matches tarball_shasum.
   N8  The case cwd and every path flag resolve (realpath) under the header scratch_root.
-  N10 An upstash-management credential runs only with --vantage lead; a QStash delete needs a schedule id of the ledger name
+  N10 An upstash-management credential runs only with --vantage lead; a QStash write needs a schedule id of the ledger name
       in its own run directory; PlanetScale delete variables need header hashes and a database that an add row of this run made.
   SM-19  The driver writes a `started` row for a write before it starts the child, and never truncates the out file.
 No environment value is ever written to the out file, the logs or the rendered table."""
@@ -996,13 +996,13 @@ def jobs_verb(p):
 
 
 def is_upstash_delete(case, p, env=None):
-    """A delete-class command that can remove a QStash schedule: bunny-jobs stop, site jobs stop, --qstash-token-file,
+    """A delete-class command that can change schedules: jobs start or stop, --qstash-token-file,
     the family upstash, or (at spawn) QSTASH_TOKEN in the environment (#3507)."""
     if p.kind != DELETE:
         return False
-    if "--qstash-token-file" in p.flags or case.get("family") == "upstash" or jobs_verb(p) == "stop":
+    if "--qstash-token-file" in p.flags or case.get("family") == "upstash" or jobs_verb(p) in ("start", "stop"):
         return True
-    return bool(env) and "QSTASH_TOKEN" in env and jobs_verb(p) != "start"
+    return bool(env) and "QSTASH_TOKEN" in env
 
 
 def is_hostname_write(p):
@@ -1154,7 +1154,7 @@ def cell_problem(case, p, accounts, header):
     if is_upstash_delete(case, p):
         uid = case.get("upstash_id")
         if not isinstance(uid, str) or not SCHED_RE.fullmatch(uid):
-            return "a QStash delete needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
+            return "a QStash write needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
     return None
 
 
@@ -1212,12 +1212,12 @@ def load_ledger(p, header):
 
 
 def ledger_problem(case, p, header):
-    """N10: a QStash delete names a schedule id <ledger name>-wp-cron or -snapshot, and that name is the `name` field of the
+    """N10: a QStash write names a schedule id <ledger name>-wp-cron or -snapshot, and that name is the `name` field of the
     ledger in the run directory of the case itself (N8 pins that directory; the add row of the site ties it to this run)."""
     uid = case.get("upstash_id")
     m = SCHED_RE.fullmatch(uid) if isinstance(uid, str) else None
     if not m:
-        return "a QStash delete needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
+        return "a QStash write needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
     ledger, bad = load_ledger(p, header)
     if bad:
         return bad
