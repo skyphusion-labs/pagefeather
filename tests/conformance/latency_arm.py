@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The latency arm of a conformance box (#2996, epic #2998; ernst TM-LT1218 MUST 1 to 8, 18, 22).
 
-Run by box-job.sh `latency_arm_run`, once, after the last suite arm, on ONE site this job added. A job that has a WooCommerce site (SITE_WC, the wc arm) gets that site with --woo 1; every other job gets SITE_WP with --woo 0
-(plain pages). box-job.sh makes the choice from the job's own arms; the pages each tier measures are in docs/engineering/latency-arm.md.
+Run by box-job.sh `latency_arm_run`, once, after the last suite arm, on ONE site: the STORE site (SITE_STORE, the sample store) on every tier, never a compatibility site (pagefeather#3555). A tier that runs a wc suite gets --woo 1
+(the shop pages); every other tier gets --woo 0 (plain pages). box-job.sh makes the choice from the job's own arms; the pages each tier measures are in docs/engineering/latency-arm.md.
 
-    python3 -I tests/conformance/latency_arm.py --kind <SITE_KIND> --site <SITE_WC or SITE_WP> --woo <1 or 0> --sub <workers subdomain> --out <O>/latency.txt
+    python3 -I tests/conformance/latency_arm.py --kind <SITE_KIND> --site <SITE_STORE> --woo <1 or 0> --sub <workers subdomain> --out <O>/latency.txt
 
 It sends a FIXED profile of anonymous GET requests to that one site and writes `latency.txt`: one `cell` line of six integers per measured cell, and one
 `state` word if a cell is missing (the format and its one reader are in round/latency.py). It never writes `jobfail.txt` and never fails the job: the box

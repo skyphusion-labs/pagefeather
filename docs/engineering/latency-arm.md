@@ -18,16 +18,16 @@ The target is built from the site name this job added and the workers subdomain,
 
 ## Which site and which pages each tier measures
 
-The arm always sets `WOO` for `load.py` (`0` or `1`, never unset, so the site never decides). `box-job.sh` picks the site from the job's own arms: a job that has a WooCommerce site (the `wc` arm, `SITE_WC`) is measured on that site with `WOO=1`; every other job is measured on `SITE_WP` with `WOO=0`. A `wc` job whose wc site was not added runs no arm (the cells read `ARM_NOT_RUN`); it never falls back to the wp site, which would be other pages under the same tier name.
+The arm ALWAYS measures the STORE site (`SITE_STORE`, `<SITE_TAG>d`, the sample store) and never a compatibility site (the wp, wc and wc-api sites; pagefeather#3555: baseline compatibility checks are not latency checks). A job that names `latency` therefore always adds the store site and loads its store, whatever else its ARMS name. The arm always sets `WOO` for `load.py` (`0` or `1`, never unset, so the site never decides): `box-job.sh` sets `WOO=1` when the job's tier runs a `wc` suite (WooCommerce supported: the shop pages are measured) and `WOO=0` otherwise (plain pages). That word picks the page set only, never the site. If the store site was not added or its store is not ready, the arm runs nothing (the cells read `ARM_NOT_RUN`); it never falls back to another site, which would be other pages under the same tier name. A store failure is a STORE code (exit 26) and never touches the wc row.
 
 | Tier | Site | WOO | Pages (anonymous GET) |
 | --- | --- | --- | --- |
-| `p-approach-a` | `SITE_WC` (the WooCommerce store as the wc suite left it) | 1 | home page, shop page, one product page (a purchasable product that is in stock and has no stock limit) |
-| `w-kind-a` | `SITE_WC` (the WooCommerce store as the wc suite left it) | 1 | the same three pages |
-| `p-paid-dosql` | `SITE_WP` (sample store) | 0 | plain WordPress pages: `/`, `/?p=1`, `/?page_id=2`, `/?s=hello`, `/?cat=1`, `/?feed=rss2` |
-| `w-b-dosql` | `SITE_WP` (sample store) | 0 | the same six plain pages |
+| `p-approach-a` | `SITE_STORE` (the sample store) | 1 | home page, shop page, one product page (a purchasable product that is in stock and has no stock limit) |
+| `w-kind-a` | `SITE_STORE` (the sample store) | 1 | the same three pages |
+| `p-paid-dosql` | `SITE_STORE` (the sample store) | 0 | plain WordPress pages: `/`, `/?p=1`, `/?page_id=2`, `/?s=hello`, `/?cat=1`, `/?feed=rss2` |
+| `w-b-dosql` | `SITE_STORE` (the sample store) | 0 | the same six plain pages |
 
-The arm runs after the last suite arm, so on the two `WOO=1` tiers the store is the one the wc suite has already used (it is not reset), not a fresh install.
+The arm runs after the store arms on a store that nothing else has touched except serial and cache when the job names them, so every tier is measured on the same kind of site.
 
 The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The `WOO=0` tiers ask the Store API nothing.
 

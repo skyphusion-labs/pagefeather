@@ -135,7 +135,7 @@ A hand-recorded run is one new file, `docs/results/runs/<issue>-<slug>.md`. It h
 
 ## Does a site keep its uploads? (media_probe.py)
 
-What the wp row measures (pagefeather#3512): baseline WordPress compatibility, on a CLEAN WordPress. The box installs a fresh database for it (`SEED_NO_WOO=1`, no dump, no WooCommerce data), and no serial, cache or latency arm and no store load ever runs on that site. The sample store, the db update, `serial`, `cache` and `latency` run on a separate STORE site, after the suite arms; a failure there is its own row (`STORE_FAILED`, exit 26) and never marks the wp row failed. Published latency numbers stay store numbers.
+What the wp row measures (pagefeather#3512): baseline WordPress compatibility, on a CLEAN WordPress. The box installs a fresh database for it (`SEED_NO_WOO=1`, no dump, no WooCommerce data), and no serial, cache or latency arm and no store load ever runs on that site. The sample store, the db update, `serial`, `cache` and `latency` run on a separate STORE site (the latency arm measures it on every tier, never a compatibility site: pagefeather#3555), after the suite arms; a failure there is its own row (`STORE_FAILED`, exit 26) and never marks the wp row failed. Published latency numbers stay store numbers.
 
 The wp suite's only media spec tests a FAILED upload, so it passes with or without durable media (measured on `cf759f`,
 2026-11-20: 18 of 18 with no R2 binding). `tests/conformance/media_probe.py` is the instrument for "uploads persist":
