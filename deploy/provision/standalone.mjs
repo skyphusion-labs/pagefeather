@@ -38,7 +38,7 @@ import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, ls
 import { dirname, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
-import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
+import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
 import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, buildScriptForm } from './ops.mjs';
 import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
@@ -944,11 +944,12 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     err(formatCheck(check));
   }
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
-  out(JSON.stringify({
+  const addReport = {
     name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile,
     ...(check ? { check: checkState } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
-  }, null, 2));
+  };
+  out(io.json === false ? humanLines(addReport).join('\n') : JSON.stringify(addReport, null, 2)); // text: a summary; --json: the object (pagefeather#3306)
   // O4: the site URL and the way in, last.
   if (already) {
     err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} could NOT be removed and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
@@ -1063,7 +1064,8 @@ async function backupRecord(ctx, name, kind, bindings) {
 async function statusCmd(ctx, a, io) {
   const site = { accountId: ctx.acct, name: a.name };
   const report = (state, details, code) => {
-    io.out(JSON.stringify({ state, site, ...details }, null, 2));
+    const body = { state, site, ...details };
+    io.out(io.json === false ? humanLines(body).join('\n') : JSON.stringify(body, null, 2)); // text: a summary; --json: the object (pagefeather#3306)
     return code;
   };
   const own = await ownership(ctx, a.name);
@@ -1142,12 +1144,15 @@ async function listCmd(ctx, io) {
     if (!tags) throw new Error(`worker list: could not read ${id}'s tags from its settings (${why(settings)})`);
     if (tags.includes(TAG)) mine.push(id);
   }
+  const human = io.json === false; // text mode: a header and the count on stdout (pagefeather#3306). site list's rebuild reads only rows of the form <name><TAB><wp|a>, so the header is ignored there
+  if (human) io.out('NAME\tKIND');
   for (const id of mine) {
     let kind = '?';
     try { kind = kindOf(await activeVersionBindings(ctx, id, 'worker list')) || '?'; } catch { /* the kind column only */ }
     io.out(`${id}\t${kind}`);
   }
-  io.err(`${ids.length} Worker(s) on the account, ${mine.length} carry the ${TAG} mark (every Worker's settings were read; the tag filter is a hint only).`);
+  const count = `${ids.length} Worker(s) on the account, ${mine.length} carry the ${TAG} mark (every Worker's settings were read; the tag filter is a hint only).`;
+  (human ? io.out : io.err)(count);
   if (filtered) {
     const hint = filtered.map((s) => s && s.id).filter((x) => typeof x === 'string').sort().join();
     if (hint !== [...mine].sort().join()) io.err(`note: the tag filter lists a different set than the settings reads. ${LAG_HINT}`);

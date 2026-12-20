@@ -491,4 +491,28 @@ mutant('preflight prints no sentence for a malformed credential (pagefeather#330
 mutant('edge setup help carries the run note again (pagefeather#3306)', MS_T, [[SETUP, 'measured upper bounds of the lag: fallback', 'measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback']]);
 mutant('a no-zone refusal points at a repo script again (pagefeather#3306)', MS_T, [[CLI, "'For a site on workers.dev, use --edge cloudflare. Nothing was changed.'", "'See deploy/wfp/site. Nothing was changed.'"]]);
 
+// pagefeather#3306 item 8: text mode prints a summary, --json prints what it printed before (standalone-test.mjs, cli-golden-test.mjs).
+const ST_T = 'standalone-test.mjs';
+const SHARED = 'deploy/provision/shared.mjs';
+const SA3 = 'deploy/provision/standalone.mjs';
+const PCM = 'deploy/provision/preflight-command.mjs';
+mutant('the shell does not tell a command it is in text mode (json: false) (pagefeather#3306)', ST_T, [[SH, "const subIo = { json: false, out:", "const subIo = { out:"]]);
+mutant('machine does not pass the json flag on to the command (pagefeather#3306)', ST_T, [[SC, "const cio = { json, out:", "const cio = { out:"]]);
+mutant('worker status prints JSON in text mode (pagefeather#3306)', ST_T, [[SA3, "io.out(io.json === false ? humanLines(body).join('\\n') : JSON.stringify(body, null, 2));", "io.out(JSON.stringify(body, null, 2));"]]);
+mutant('worker status prints the summary when the caller says nothing about json (pagefeather#3306)', ST_T, [[SA3, "io.out(io.json === false ? humanLines(body)", "io.out(io.json !== true ? humanLines(body)"]]);
+mutant('worker status prints the summary under --json (pagefeather#3306)', ST_T, [[SA3, "io.out(io.json === false ? humanLines(body)", "io.out(true ? humanLines(body)"]]);
+mutant('worker add prints JSON in text mode (pagefeather#3306)', ST_T, [[SA3, "out(io.json === false ? humanLines(addReport).join('\\n') : JSON.stringify(addReport, null, 2));", "out(JSON.stringify(addReport, null, 2));"]]);
+mutant('worker add prints the summary under --json (pagefeather#3306)', ST_T, [[SA3, "out(io.json === false ? humanLines(addReport)", "out(true ? humanLines(addReport)"]]);
+mutant('worker list has no header in text mode (pagefeather#3306)', ST_T, [[SA3, "if (human) io.out('NAME\\tKIND');", ""]]);
+mutant('worker list keeps its count on stderr in text mode (pagefeather#3306)', ST_T, [[SA3, "(human ? io.out : io.err)(count);", "io.err(count);"]]);
+mutant('worker list prints the header under --json (pagefeather#3306)', ST_T, [[SA3, "const human = io.json === false;", "const human = true;"]]);
+mutant('preflight prints its summary when the caller did not ask for one (pagefeather#3306)', ST_T, [[PCM, "if (summary && json === false) out(", "if (json === false) out("]]);
+mutant('preflight prints its summary under --json (pagefeather#3306)', ST_T, [[PCM, "if (summary && json === false) out(", "if (summary) out("]]);
+mutant('site add --preflight prints the object in text mode (pagefeather#3306)', 'cli-golden-test.mjs', [[SC, "code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, { ...cio, summary: true });", "code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, cio);"]]);
+mutant('the preflight summary does not explain what writes means (pagefeather#3306)', 'cli-golden-test.mjs', [[PCM, "'not checked (preflight only reads; it does not prove the token can write)'", "'unverified'"]]);
+mutant('a null in a summary prints as the word null (pagefeather#3306)', ST_T, [[SHARED, "(v === null || v === undefined ? 'none' : String(v))", "String(v)"]]);
+mutant('a list in a summary is not joined on one line (pagefeather#3306)', ST_T, [[SHARED, "lines.push(`${key}: ${v.map(show).join(', ')}`)", "lines.push(`${key}: ${v.length}`)"]]);
+mutant('an empty list in a summary is not shown as none (pagefeather#3306)', ST_T, [[SHARED, "if (v.length === 0) lines.push(`${key}: none`);", "if (v.length === 0) continue;"]]);
+mutant('a nested key in a summary loses its parent (pagefeather#3306)', ST_T, [[SHARED, "lines.push(...humanLines(v, key));", "lines.push(...humanLines(v, ''));"]]);
+
 if (!STATIC) done();

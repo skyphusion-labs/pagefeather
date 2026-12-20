@@ -39,7 +39,7 @@ export async function machine(command, argv, env, io, body) {
   const eff = () => ctx.env ?? env;
   // The stderr lines are kept too: a failed command's reason is on stderr, and the envelope carries it (pagefeather#3304).
   const errLines = [];
-  const cio = { out: (m) => (json ? lines.push(scrubText(String(m), eff())) : io.out(scrubText(String(m), eff()))), err: (m) => { const t = scrubText(String(m), eff()); errLines.push(t); io.err(t); } };
+  const cio = { json, out: (m) => (json ? lines.push(scrubText(String(m), eff())) : io.out(scrubText(String(m), eff()))), err: (m) => { const t = scrubText(String(m), eff()); errLines.push(t); io.err(t); } };
   let code;
   let error = null;
   try {
@@ -189,7 +189,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       let code;
       if (shell.preflight) {
         const pre = await import('./preflight-command.mjs');
-        code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, cio);
+        code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, { ...cio, summary: true });
       } else {
         const runner = await load(command);
         const lines = [];
@@ -249,7 +249,7 @@ export async function edgeMain(argv, env, io, { load = loadEdge } = {}) {
     const { command, argv: legacy } = toLegacyEdge({ edge: shell.edge, verb, shell, rest });
     if (shell.preflight && shell.edge !== 'cloudflare-wfp') fail('unsupported', `--preflight reads the Cloudflare account; ${shell.edge} has no preflight. Nothing was run.`);
     const cenv = shell.edge === 'cloudflare-wfp' ? cloudflareEnv(env, shell, ctx) : env;
-    if (shell.preflight) return (await import('./preflight-command.mjs')).main(['wfp', ...legacy], cenv, cio);
+    if (shell.preflight) return (await import('./preflight-command.mjs')).main(['wfp', ...legacy], cenv, { ...cio, summary: true });
     return (await load(command))(legacy, cenv, cio);
   });
 }

@@ -561,7 +561,13 @@ const go = async (argv, env = {}, subcommands) => {
   const realFetch = globalThis.fetch;
   const account = 'a'.repeat(32);
   const env = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: account };
-  const runPreflight = (args, fixtureEnv = env) => go(['preflight', ...args], fixtureEnv);
+  // Text mode prints a summary (pagefeather#3306 item 8, tests/package/text-summary-test.mjs); these checks read the report, so they ask for --json
+  // and take it out of the envelope. The exit code is the envelope's.
+  const runPreflight = async (args, fixtureEnv = env) => {
+    const r = await go(['preflight', ...args, '--json'], fixtureEnv);
+    let report = null; try { report = JSON.parse(r.out).result?.report ?? null; } catch { /* the check below reports it */ }
+    return { ...r, out: report ? JSON.stringify(report) : r.out };
+  };
   const commands = ['worker', 'add', '--kind', 'wp', 'my-blog'];
   const requests = [];
   try {

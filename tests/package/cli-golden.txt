@@ -2344,18 +2344,14 @@ Use the same arguments and Cloudflare environment as the operation. Preflight us
 === ["preflight","worker","add","my-blog"]
 code: 2
 --- out
-{
-  "state": "missing-credential",
-  "scope": "worker",
-  "operation": "add",
-  "account": null,
-  "credential": null,
-  "target": {
-    "site": "my-blog"
-  },
-  "checks": [],
-  "writes": "unverified"
-}
+state: missing-credential
+scope: worker
+operation: add
+account: none
+credential: none
+target.site: my-blog
+checks: none
+writes: not checked (preflight only reads; it does not prove the token can write)
 --- err
 note: "pagefeather preflight worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare --preflight"; the old spelling is removed in 0.8.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
@@ -2383,18 +2379,14 @@ preflight worker list: missing-credential. The report is above. Nothing was run.
 === ["preflight","wfp","site","list"]
 code: 2
 --- out
-{
-  "state": "missing-credential",
-  "scope": "wfp",
-  "operation": "site list",
-  "account": null,
-  "credential": null,
-  "target": {
-    "site": null
-  },
-  "checks": [],
-  "writes": "none"
-}
+state: missing-credential
+scope: wfp
+operation: site list
+account: none
+credential: none
+target.site: none
+checks: none
+writes: none (this operation writes nothing)
 --- err
 note: "pagefeather preflight wfp site list" is now "pagefeather site list --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.

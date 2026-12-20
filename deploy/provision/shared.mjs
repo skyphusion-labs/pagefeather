@@ -100,3 +100,21 @@ export function isDemoName(name) {
 export function isCallerReservedName(name) {
   return isReservedName(name) || isDemoName(name);
 }
+
+// pagefeather#3306 item 8: the text-mode form of a report object. One `key: value` line per leaf, a nested key joined with a dot, a list on
+// one line (a list of objects: one numbered line per object). With --json the command prints the object itself, so this is never the
+// machine form.
+export function humanLines(value, prefix = '') {
+  const lines = [];
+  const show = (v) => (v === null || v === undefined ? 'none' : String(v));
+  for (const [k, v] of Object.entries(value)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (Array.isArray(v)) {
+      if (v.length === 0) lines.push(`${key}: none`);
+      else if (v.every((x) => x === null || typeof x !== 'object')) lines.push(`${key}: ${v.map(show).join(', ')}`);
+      else v.forEach((x, i) => lines.push(`${key}.${i + 1}: ${x !== null && typeof x === 'object' ? Object.entries(x).map(([a, b]) => `${a} ${show(b)}`).join(', ') : show(x)}`));
+    } else if (v !== null && typeof v === 'object') lines.push(...humanLines(v, key));
+    else lines.push(`${key}: ${show(v)}`);
+  }
+  return lines;
+}
