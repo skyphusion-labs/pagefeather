@@ -188,7 +188,7 @@ def drive(cases, accounts=None, extra=None, vantage="test-vantage", out=None, he
     cf = out + ".cases%d.json" % n[0]
     hdr = accounts if accounts is not None else {"A": ID_A, "B": ID_B}
     with open(cf, "w") as f:
-        doc = {"accounts": hdr, "cases": cases, "scratch_root": SCR, "tarball_shasum": TARBALL}
+        doc = {"accounts": hdr, "cases": cases, "scratch_root": SCR, "tarball_shasum": TARBALL, "wasmer_owner": "own"}
         doc.update(header or {})
         doc = {k: v for k, v in doc.items() if v is not None}
         json.dump(doc, f)
@@ -477,8 +477,8 @@ SPELLINGS = [
     ["bunny", "remove", SCR + "/d/T", "--keep-data"],
     ["azion", "remove", SCR + "/d/T", "--keep-data"],
     ["fastedge", "remove", SCR + "/d/T"],
-    ["wasmer", "remove", SCR + "/d/T", "--discard-database", "--confirm", "T"],
-    ["wasmer", "remove", SCR + "/d/T", "--keep-data", "--discard-uploads", "--confirm", "T"],
+    ["wasmer", "remove", SCR + "/d/T", "--discard-database", "--confirm", "own/T"],
+    ["wasmer", "remove", SCR + "/d/T", "--keep-data", "--discard-uploads", "--confirm", "own/T"],
     ["bunny-jobs", "stop", "--ledger", SCR + "/d/T/run.json"],
     ["site", "jobs", "stop", "T", "--edge", "bunny"],
     ["site", "update", "T"],
@@ -662,26 +662,35 @@ rc, r, _, _ = drive([wcase("n3-ok", ["edge", "setup", "--edge", "cloudflare-wfp"
                                       "--state", DD + "ls1220-a"], "ls1220-a")], accounts=PS)
 ok("edge setup on a test account still runs", r["n3-ok"]["status"] == "pass")
 
-print("N4 WfP writes on prod need the cr_zone")
-CZ = {"zone": "example.com", "issue": 3485}
+print("N4 WfP writes on prod need the cr_zone and the zone id")
+ZID = "zone-id-value-for-test-0123456789"
+cred_prodz = mkenv("cred-prodz.env", "CLOUDFLARE_API_TOKEN=tokprod\nWFP_SAAS_ZONE_ID=%s\n" % ZID)
+cred_prodz2 = mkenv("cred-prodz2.env", "CLOUDFLARE_API_TOKEN=tokprod\nWFP_SAAS_ZONE_ID=another-zone-id-value-9876543210\n")
+CZ = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha(ZID)}
 w_add = ["site", "add", "ls1220-w1", "--edge", "cloudflare-wfp"]
-ok("a WfP write on prod with no cr_zone is refused", refused_file([pcase("n4-a", w_add, "ls1220-w1")], "N4", accounts=PS))
-ok("a WfP write on prod with a cr_zone and no --zone-name is refused", refused_file(
-    [pcase("n4-b", w_add, "ls1220-w1")], "N4", accounts=PS, header={"cr_zone": CZ}))
-ok("a WfP write on prod with another zone is refused", refused_file(
-    [pcase("n4-c", w_add + ["--zone-name", "other.example"], "ls1220-w1")], "N4", accounts=PS, header={"cr_zone": CZ}))
+ok("a WfP write on prod with no cr_zone is refused", refused_file([pcase("n4-a", w_add, "ls1220-w1", env_files=[cred_prodz])], "N4", accounts=PS))
 ok("wfp site add on prod with no cr_zone is refused", refused_file(
-    [pcase("n4-d", ["wfp", "site", "add", "ls1220-w1", "--zone-name", "example.com"], "ls1220-w1")], "N4", accounts=PS))
+    [pcase("n4-d", ["wfp", "site", "add", "ls1220-w1"], "ls1220-w1", env_files=[cred_prodz])], "N4", accounts=PS))
+ok("a WfP write on prod whose environment has no WFP_SAAS_ZONE_ID is refused before the child", row_refused(
+    [pcase("n4-b", w_add, "ls1220-w1")], "n4-b", "N4", accounts=PS, header={"cr_zone": CZ}))
+ok("a WfP write on prod whose zone id is another zone is refused before the child", row_refused(
+    [pcase("n4-c", w_add, "ls1220-w1", env_files=[cred_prodz2])], "n4-c", "N4", accounts=PS, header={"cr_zone": CZ}))
+ok("--zone-name on a site verb is refused (the 0.7.1 site verbs have no such flag)", refused_file(
+    [pcase("n4-z", w_add + ["--zone-name", "example.com"], "ls1220-w1", env_files=[cred_prodz])], "--zone-name", accounts=PS,
+    header={"cr_zone": CZ}))
 ok("a cr_zone with an issue that is a string is refused", refused_file(
-    [pcase("n4-e", w_add + ["--zone-name", "example.com"], "ls1220-w1")], "cr_zone", accounts=PS,
-    header={"cr_zone": {"zone": "example.com", "issue": "3485"}}))
+    [pcase("n4-e", w_add, "ls1220-w1", env_files=[cred_prodz])], "cr_zone", accounts=PS,
+    header={"cr_zone": dict(CZ, issue="3485")}))
+ok("a cr_zone with no zone_id_sha256 is refused", refused_file(
+    [pcase("n4-f", w_add, "ls1220-w1", env_files=[cred_prodz])], "cr_zone", accounts=PS,
+    header={"cr_zone": {"zone": "example.com", "issue": 3485}}))
 reset_log()
 rc, r, _, _ = drive([
-    pcase("n4-ok", w_add + ["--zone-name", "example.com"], "ls1220-w1"),
-    pcase("n4-ok2", ["wfp", "site", "add", "ls1220-w2", "--zone-name", "example.com"], "ls1220-w2"),
+    pcase("n4-ok", w_add, "ls1220-w1", env_files=[cred_prodz]),
+    pcase("n4-ok2", ["wfp", "site", "add", "ls1220-w2"], "ls1220-w2", env_files=[cred_prodz]),
     rcase("n4-read", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"], account="P", env_files=[cred_prod])],
     accounts=PS, header={"cr_zone": CZ})
-ok("with the cr_zone and the zone in argv a WfP write on prod runs", r["n4-ok"]["status"] == "pass" and r["n4-ok2"]["status"] == "pass")
+ok("with the cr_zone and the matching zone id a WfP write on prod runs", r["n4-ok"]["status"] == "pass" and r["n4-ok2"]["status"] == "pass")
 reset_log()
 rc, r, _, _ = drive([wcase("n4-test", w_add, "ls1220-w1"), rcase("n4-read2", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"],
                                                                 account="P", env_files=[cred_prod])], accounts=PS)
@@ -849,6 +858,72 @@ reset_log()
 rc, r, _, _ = drive(up_pair("sch_123"))
 ok("an id that the ledger lists runs", r["u-del"]["status"] == "pass" and "remove" in stub_calls())
 
+
+print("wasmer owner and confirm (#3495)")
+WD = DD + "ls1220-wa"
+W_ADD = ["wasmer", "add", WD, "--owner", "own", "--name", "ls1220-wa", "--admin-email", "a@example.invalid", "--managed-mysql"]
+w_rm = lambda confirm, keep="--keep-data", d="ls1220-wa": ["wasmer", "remove", DD + d, "--confirm", confirm, keep]
+reset_log()
+rc, r, _, _ = drive([
+    wcase("w-add", W_ADD, "ls1220-wa"),
+    wcase("w-keep", w_rm("own/ls1220-wa"), "ls1220-wa"),
+    wcase("w-add2", ["wasmer", "add", DD + "ls1220-wb", "--owner", "own", "--name", "ls1220-wb", "--admin-email", "a@example.invalid",
+                     "--managed-mysql"], "ls1220-wb"),
+    wcase("w-del", w_rm("own/ls1220-wb", "--delete-data", "ls1220-wb"), "ls1220-wb")])
+ok("wasmer add then remove with --confirm owner/site runs, for --keep-data and --delete-data",
+   all(r[i]["status"] == "pass" for i in ("w-add", "w-keep", "w-add2", "w-del")))
+for why, cf in (("a wrong owner", "other/ls1220-wa"), ("a site that is a prefix", "own/ls1220-wab"), ("another site", "own/ggc"),
+                ("the site alone", "ls1220-wa"), ("a variable", "${OWN}/ls1220-wa")):
+    ok("wasmer remove with %s in --confirm is refused" % why, refused_file([wcase("w-bad", w_rm(cf), "ls1220-wa")]))
+ok("--confirm owner/site on a non-wasmer edge is refused", refused_file(
+    [wcase("w-bun", ["bunny", "remove", WD, "--keep-data", "--confirm", "own/ls1220-wa"], "ls1220-wa")]))
+ok("wasmer remove with no --confirm is refused", refused_file(
+    [wcase("w-nc", ["wasmer", "remove", WD, "--keep-data"], "ls1220-wa")]))
+ok("wasmer add with another --owner is refused", refused_file(
+    [wcase("w-o", [w if w != "own" else "other" for w in W_ADD], "ls1220-wa")]))
+ok("wasmer add with no --owner is refused", refused_file(
+    [wcase("w-no", [w for i, w in enumerate(W_ADD) if i not in (3, 4)], "ls1220-wa")]))
+ok("--owner on another edge is refused", refused_file(
+    [wcase("w-ob", ["bunny", "add", "--kind", "sqlite", WD, "--owner", "own"], "ls1220-wa")]))
+ok("wasmer add with neither --managed-mysql nor a labelled --mysql-config is refused", refused_file(
+    [wcase("w-m", [w for w in W_ADD if w != "--managed-mysql"], "ls1220-wa")], "N5"))
+ok("wasmer add with a labelled --mysql-config and a --mysql-ca runs", drive([wcase("w-ext", [w for w in W_ADD if w != "--managed-mysql"] + [
+    "--mysql-config", psfile, "--mysql-ca", SCR + "/ca.pem"], "ls1220-wa", env_files=[cred, ps_lab])])[1]["w-ext"]["status"] == "pass")
+ok("a wasmer write with no wasmer_owner in the header is refused", refused_file(
+    [wcase("w-h", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": None}))
+ok("a wasmer_owner with bad characters is refused", refused_file([wcase("w-h2", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": "Own/x"}))
+
+print("the read-only class is tied to the 0.7.1 tables (#3496)")
+reset_log()
+rc, r, _, msg = drive([case("v-1", "ok")], extra=["--version", "0.8.0"])
+ok("run --version 0.8.0 is refused before any case", rc == 2 and r == {} and stub_calls() == "" and "0.7.1" in msg)
+for label, av in (("azion remove --preflight", ["azion", "remove", DD + "ls1220-a", "--preflight"]),
+                  ("bunny-jobs stop --preflight", ["bunny-jobs", "stop", "--ledger", DD + "ls1220-a/run.json", "--preflight"]),
+                  ("site remove --edge bunny --preflight", ["site", "remove", "ls1220-a", "--edge", "bunny", "--keep-data", "--preflight"]),
+                  ("wasmer remove --preflight", ["wasmer", "remove", WD, "--keep-data", "--preflight"]),
+                  ("edge setup --edge azion --preflight", ["edge", "setup", "--edge", "azion", "--preflight"]),
+                  ("onboard --preflight", ["onboard", "planetscale", "--preflight"]),
+                  ("db create external --preflight", ["db", "create", "external", "--name", "x", "--preflight"]),
+                  ("site status --dry-run", ["site", "status", "x", "--dry-run"]),
+                  ("db create planetscale --check", ["db", "create", "planetscale", "--name", "x", "--check"]),
+                  ("onboard external --check", ["onboard", "external", "--check"])):
+    try:
+        cm.classify(av)
+        refused = False
+    except cm.ParseError:
+        refused = True
+    ok("%s is refused as a read" % label, refused)
+ok("site add --preflight on cloudflare stays a read", cm.classify(["site", "add", "x", "--preflight"]).kind == "read")
+ok("wfp site add --preflight stays a read", cm.classify(["wfp", "site", "add", "x", "--preflight"]).kind == "read")
+ok("edge setup --edge cloudflare-wfp --preflight stays a read", cm.classify(["edge", "setup", "--edge", "cloudflare-wfp", "--preflight"]).kind == "read")
+ok("db create planetscale --preflight stays a read", cm.classify(["db", "create", "planetscale", "--name", "x", "--preflight"]).kind == "read")
+ok("onboard azure --check stays a read", cm.classify(["onboard", "azure", "--check"]).kind == "read")
+ok("db create x --dry-run stays a read", cm.classify(["db", "create", "x", "--name", "y", "--dry-run"]).kind == "read")
+mix1 = mkenv("mix1.jsonl", json.dumps({"id": "a", "status": "pass", "version": "0.7.1"}) + "\n")
+mix2 = mkenv("mix2.jsonl", json.dumps({"id": "b", "status": "pass", "version": "0.8.0"}) + "\n")
+mixmd = os.path.join(tmp, "mix.md")
+ok("render refuses rows of two CLI versions", cm.main(["render", "--in", mix1, mix2, "--out", mixmd]) == 2 and not os.path.exists(mixmd))
+ok("render takes rows of one version", cm.main(["render", "--in", mix1, "--out", mixmd]) == 0)
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"

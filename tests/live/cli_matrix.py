@@ -46,6 +46,10 @@ import urllib.error
 import urllib.request
 
 # Frozen account hashes (sha256 of the lowercase 32-hex Cloudflare account id). The labels are for messages only.
+# The tables below are the grammar of this one CLI release (#3496). A run with another --version is refused until the
+# tables are read again for that release and this constant changes in the same pull request.
+GRAMMAR_VERSION = "0.7.1"
+
 FROZEN_ALLOWED = {
     "teststrummer": "5cfe31e3e5e6ff1e5a312bbd3847345284821c5c3d2624b411e608c65f88fce8",
     "testmackaye": "4f253fa0d5762336f46b8863a8a1f22d7acb3a4552f684150ef6c88c5dd732d8",
@@ -83,10 +87,10 @@ CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Clo
 VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile", "--cloudflare-token-file", "--confirm",
                "--name", "--report", "--zone-name", "--ledger", "--out", "--version", "--from", "--token-file",
                "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
-               "--kind", "--mysql-config", "--source", "--qstash-token-file")
+               "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca")
 BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
               "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
-              "--dcv-delegation")
+              "--dcv-delegation", "--managed-mysql")
 DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-database", "--discard-uploads")
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
@@ -95,6 +99,7 @@ PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file"
 SRC_SHA_RE = re.compile(r"[0-9a-f]{40}")
 TARBALL_RE = re.compile(r"[0-9a-f]{64}")
 ZONE_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
+OWNER_RE = re.compile(r"[a-z0-9-]{1,39}")
 LABEL_PS = "planetscale-test"
 LABEL_UPSTASH = "upstash-management"
 
@@ -283,7 +288,31 @@ def classify(words):
     elif pos and pos[0] in RUNDIR_EDGES and len(pos) > 1 and pos[1] == "setup":
         tag = "setup"
     p.tag = tag
+    _scope_check(p)
     return p
+
+
+def _scope_check(p):
+    """#3496: --preflight, --dry-run and --check make a command a read only where 0.7.1 has that path. Elsewhere the
+    CLI refuses the flag; the driver must not depend on that, so it refuses too."""
+    fl, pos, cmd = p.flags, p.pos, p.cmd
+    if "--preflight" in fl:
+        if cmd in ("site", "worker"):
+            ok_ = p.edge in ("cloudflare", "cloudflare-wfp")
+        elif cmd == "wfp" and len(pos) > 1 and pos[1] == "site":
+            ok_ = p.edge in ("cloudflare", "cloudflare-wfp")
+        elif cmd == "edge" or (cmd == "wfp" and len(pos) > 1 and pos[1] in ("setup", "teardown")):
+            ok_ = p.edge == "cloudflare-wfp"
+        elif cmd == "db":
+            ok_ = len(pos) >= 3 and pos[1] in ("create", "attach") and pos[2] in ("planetscale", "azure")
+        else:
+            ok_ = cmd == "preflight"
+        if not ok_:
+            raise ParseError("--preflight is a read only where 0.7.1 has a preflight path")
+    if "--dry-run" in fl and cmd not in ("db", "onboard"):
+        raise ParseError("--dry-run is accepted only by db and onboard")
+    if "--check" in fl and not (cmd == "onboard" and len(pos) > 1 and pos[1] in ("planetscale", "azure")):
+        raise ParseError("--check is accepted only by onboard planetscale and onboard azure")
 
 
 def _classify(words):
@@ -450,7 +479,7 @@ def load_cases(path):
     accounts = doc.get("accounts", {})
     if not isinstance(accounts, dict):
         raise FileRefused("accounts must be an object of label to id")
-    header = {k: doc[k] for k in ("scratch_root", "source_sha", "tarball_shasum", "cr_zone") if k in doc}
+    header = {k: doc[k] for k in ("scratch_root", "source_sha", "tarball_shasum", "cr_zone", "wasmer_owner") if k in doc}
     return accounts, doc["cases"], header
 
 
@@ -490,11 +519,16 @@ def validate_header(header):
         out["tarball_shasum"] = ts
     cz = header.get("cr_zone")
     if cz is not None:
-        if not isinstance(cz, dict) or set(cz) != {"zone", "issue"} or not isinstance(cz["zone"], str) \
+        if not isinstance(cz, dict) or set(cz) != {"zone", "issue", "zone_id_sha256"} or not isinstance(cz["zone"], str) \
                 or not ZONE_RE.fullmatch(cz["zone"]) or isinstance(cz["issue"], bool) or not isinstance(cz["issue"], int) \
-                or cz["issue"] < 1:
-            raise FileRefused("cr_zone must be {zone: a DNS name, issue: a number}")
+                or cz["issue"] < 1 or not isinstance(cz["zone_id_sha256"], str) or not TARBALL_RE.fullmatch(cz["zone_id_sha256"]):
+            raise FileRefused("cr_zone must be {zone: a DNS name, issue: a number, zone_id_sha256: 64 hex}")
         out["cr_zone"] = cz
+    wo = header.get("wasmer_owner")
+    if wo is not None:
+        if not isinstance(wo, str) or not OWNER_RE.fullmatch(wo):
+            raise FileRefused("wasmer_owner must match [a-z0-9-]{1,39}")
+        out["wasmer_owner"] = wo
     return out
 
 
@@ -573,11 +607,14 @@ def cell_problem(case, p, accounts, header):
     if prod and p.kind != READ and p.tag in ("setup", "teardown"):
         return "edge setup and edge teardown --yes are refused on the prod account (N3)"
     if prod and p.kind != READ and p.edge == "cloudflare-wfp":
-        cz = header.get("cr_zone")
-        if not cz:
+        if not header.get("cr_zone"):
             return "a WfP write on prod needs a cr_zone in the cases header (N4)"
-        if p.first("--zone-name") != cz["zone"]:
-            return "a WfP write on prod must carry --zone-name equal to the cr_zone (N4)"
+    if p.tag is None and p.first("--zone-name") is not None:
+        return "a site verb takes its zone from WFP_SAAS_ZONE_ID, not --zone-name (N4)"
+    if p.edge == "wasmer" and p.kind == ADD and p.first("--managed-mysql") is None:
+        cfg = p.first("--mysql-config")
+        if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
+            return "a Wasmer add needs --managed-mysql, or a --mysql-config file labelled %s in env_files (N5)" % LABEL_PS
     if p.edge == "bunny" and p.kind == ADD:
         sqlite = (p.first("--kind") == "sqlite" or p.first("--db") == "sqlite") and p.first("--mysql-config") is None
         if not sqlite:
@@ -651,7 +688,7 @@ def ledger_problem(case, p, header):
     return None
 
 
-def check_write(case, p, raw_argv):
+def check_write(case, p, raw_argv, header=None):
     """N2: a write names an account and an ls1220 site, and the parsed target, --confirm and --name equal it."""
     cid = case["id"]
     site = case.get("site")
@@ -659,10 +696,27 @@ def check_write(case, p, raw_argv):
         raise CaseRefused("case %s is a write and needs a site named ls1220-<1 to 16 of a-z0-9>" % cid)
     if p.target != site:
         raise CaseRefused("case %s: the target the CLI reads is not its site" % cid)
+    owner = (header or {}).get("wasmer_owner")
     for flag in ("--confirm", "--name"):
         v = p.first(flag)
-        if v is not None and v != site:
-            raise CaseRefused("case %s: %s is not its site" % (cid, flag))
+        want = site
+        if flag == "--confirm" and p.edge == "wasmer":
+            if owner is None:
+                raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
+            want = owner + "/" + site
+        if v is not None and v != want:
+            raise CaseRefused("case %s: %s is not its %s" % (cid, flag, "owner/site" if want != site else "site"))
+    if p.edge == "wasmer":
+        if owner is None:
+            raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
+        if p.kind == DELETE and p.first("--confirm") is None:
+            raise CaseRefused("case %s: wasmer remove needs --confirm <owner>/<site>" % cid)
+        if p.kind == ADD and p.first("--owner") != owner:
+            raise CaseRefused("case %s: wasmer add needs --owner equal to wasmer_owner" % cid)
+    if p.first("--owner") is not None and p.edge != "wasmer":
+        raise CaseRefused("case %s: --owner is a Wasmer flag" % cid)
+    if p.first("--owner") is not None and p.first("--owner") != owner:
+        raise CaseRefused("case %s: --owner is not wasmer_owner" % cid)
     if case.get("account") is None:
         raise CaseRefused("case %s is a write and needs an account" % cid)
     for t in p.sens:
@@ -690,7 +744,7 @@ def validate_argv(case, argv, what, accounts, header):
         raise FileRefused("case %s: %s" % (cid, bad))
     if p.kind != READ:
         try:
-            check_write(case, p, argv)
+            check_write(case, p, argv, header)
         except CaseRefused as e:
             raise FileRefused(str(e))
     return p
@@ -765,13 +819,19 @@ class Run:
         self.header = header or {}
         self.tarball = None
 
-    def guard(self, case, p):
+    def guard(self, case, p, env=None):
         """N6, N8 and N10 at the moment of the spawn: the disk may have changed since the file was read."""
         bad = path_problem(case, p, self.header)
         if bad is None and p.first("--source") is not None:
             bad = source_problem(p.first("--source"), self.header.get("source_sha"))
         if bad is None and is_upstash_delete(case, p):
             bad = ledger_problem(case, p, self.header)
+        if bad is None and env is not None and p.kind != READ and p.edge == "cloudflare-wfp" \
+                and is_prod(self.accounts, case.get("account")):
+            cz = self.header.get("cr_zone")
+            zid = env.get("WFP_SAAS_ZONE_ID")
+            if not cz or not zid or sha(zid) != cz["zone_id_sha256"]:
+                bad = "a WfP write on prod needs WFP_SAAS_ZONE_ID in its environment to hash to the cr_zone (N4)"
         if bad:
             raise CaseRefused("refused: " + bad)
 
@@ -783,7 +843,7 @@ class Run:
         p = classify(argv[1:])
         if p.kind not in allow:
             raise CaseRefused("refused: this command is not allowed in this place")
-        self.guard(case or {}, p)
+        self.guard(case or {}, p, env)
         return run_child(self.command(argv + (["--json"] if json_flag else [])), env, cwd, timeout)
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
@@ -791,8 +851,8 @@ class Run:
         p = classify(argv[1:])
         if p.kind != DELETE:
             raise CaseRefused("refused: not a delete-class command")
-        check_write(case, p, argv)
-        self.guard(case, p)
+        check_write(case, p, argv, self.header)
+        self.guard(case, p, env)
         acct = case.get("account")
         if acct not in self.accounts or env.get("CLOUDFLARE_ACCOUNT_ID") != self.accounts[acct]:
             raise CaseRefused("refused: the delete has no checked account")
@@ -976,7 +1036,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if p.key() != static.key():
             raise CaseRefused("refused: the expanded argv reads differently from the file")
         if p.kind != READ:
-            check_write(case, p, argv)
+            check_write(case, p, argv, run.header)
         acct = case.get("account")
         if acct is not None:
             key = (acct, env.get("CLOUDFLARE_API_TOKEN", ""))
@@ -1082,6 +1142,9 @@ def cmd_run(a):
     if not VERSION_RE.fullmatch(a.version):
         eprint("version is not a release number")
         return 2
+    if a.version != GRAMMAR_VERSION:
+        eprint("the tables of this driver read CLI %s only; --version %s is refused (#3496)" % (GRAMMAR_VERSION, a.version))
+        return 2
     if not cf_api_ok(a.cf_api):
         eprint("--cf-api may only be the default or a loopback http address")
         return 2
@@ -1182,6 +1245,9 @@ def cmd_render(a):
             eprint("could not read %s" % os.path.basename(p))
             return 2
     rows = [last[k] for k in order]
+    if len({r.get("version") for r in rows}) > 1:
+        eprint("render refused: the rows come from more than one CLI version (#3496)")
+        return 2
     ran = [r for r in rows if r.get("status") != "not_run"]
     skipped = [r for r in rows if r.get("status") == "not_run"]
     lines = ["# CLI matrix", "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Vantage | Status |",
