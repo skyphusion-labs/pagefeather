@@ -2,6 +2,8 @@
 
 New runs go to `docs/results/runs/<issue>-<slug>.md`, one file per run. This file is the history. Do not add a section here.
 
+The live CLI smoke matrix of the published `pagefeather` 0.7.1 (#3469) is in [runs/ls1220-cli-0.7.1.md](results/runs/ls1220-cli-0.7.1.md).
+
 Each row is one deploy and one test run.
 
 The [KV checkout cache driver](../research/checkout-cache/README.md#run-kv) and [Redis checkout cache driver](../research/checkout-cache/README.md#run-redis) used the same [experimental runtime patch](../research/checkout-cache/adapter.patch) for the Azure MySQL comparison.
