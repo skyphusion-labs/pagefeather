@@ -30,7 +30,10 @@ include only remote variants. Shared or unclassified adapter inputs stay local.
 Use the argv rule in the document. Place flags first, then `--`, then
 positionals. Refuse a positional beginning with `-` and validate site names
 against the published pattern. The CLI also checks reserved names.
-Shell flags appear alongside public options. Only explicitly classified
+Applicable shell flags appear alongside public options. For remote site
+status, supply the required edge from the published choices. These choices
+come from the remote variants. The site record determines the database.
+The CLI accepts --db, --attach and --create only for site add. Only explicitly classified
 value inputs can be remote. Adapter input classes are maintained in
 `adapter-input-metadata.mjs`. Unknown classes remain local. Server inputs
 must never be supplied by a remote caller. Other command groups remain local until classified.

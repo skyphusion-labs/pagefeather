@@ -127,6 +127,9 @@ test('generated metadata matches the shipped closed schema', async () => {
   broken.commands.find(c => c.id === 'site status').capability.variants[0].exposure = 'remote';
   broken.commands[0].unexpected = true;
   assert.equal(matchesSchema(broken, schema), false);
+  const invalidExposure = structuredClone(doc);
+  invalidExposure.commands[0].exposure = 'public';
+  assert.equal(matchesSchema(invalidExposure, schema), false);
 });
 
 test('remote status advertises all shell flags and the site positional', async () => {
@@ -135,12 +138,13 @@ test('remote status advertises all shell flags and the site positional', async (
   const doc = await metadataDocument();
   const status = doc.commands.find(c => c.id === 'site status');
   for (const flag of [...Object.keys(SHELL_VALUE), ...Object.keys(SHELL_BOOL)]) {
-    assert.ok(status.options.some(o => o.name === flag), flag);
+    const addOnly = ['--db', '--attach', '--create'].includes(flag);
+    assert.equal(status.options.some(o => o.name === flag), !addOnly, flag);
   }
   for (const name of ['--state', '--profile', '--cloudflare-token-file']) {
     assert.equal(status.options.find(o => o.name === name).exposure, 'server');
   }
-  for (const name of ['--edge', '--db', '--json']) {
+  for (const name of ['--edge', '--json']) {
     assert.equal(status.options.find(o => o.name === name).exposure, 'remote');
   }
   assert.equal(status.siteName.pattern, SITE_NAME_RE.source);
@@ -160,4 +164,29 @@ test('installed adapter options have explicit input classifications', async () =
       }
     }
   }
+});
+
+test('invalid command exposure is refused', () => {
+  for (const exposure of ['public', 'server', '', null]) {
+    assert.throws(() => projectCommand({ id: 'site status', description: 'Status',
+      declaration: {}, capability: {}, exposure }), /Invalid exposure/);
+  }
+});
+
+test('remote status choices follow eligible variants and exclude add-only flags', async () => {
+  const { toLegacy } = await import('./grammar.mjs');
+  const doc = await metadataDocument();
+  const status = doc.commands.find(c => c.id === 'site status');
+  const remoteEdges = [...new Set(status.capability.variants.filter(v => v.exposure === 'remote').map(v => v.edge))].sort();
+  const edge = status.options.find(o => o.name === '--edge');
+  assert.equal(edge.exposure, 'remote');
+  assert.deepEqual([...edge.choices].sort(), remoteEdges);
+  assert.equal(edge.required, true);
+  for (const name of ['--db', '--attach', '--create']) {
+    assert.equal(status.options.some(o => o.name === name), false, name);
+  }
+  const parsed = parseSite(['--edge', remoteEdges[0], '--json', '--', 'status', 'example']);
+  assert.equal(toLegacy({ ...parsed, edge: remoteEdges[0] }, undefined).command, 'cloudflare');
+  const withDb = parseSite(['status', 'example', '--db', 'sqlite']);
+  assert.throws(() => toLegacy({ ...withDb, edge: remoteEdges[0] }, undefined), /belong to site add/);
 });
