@@ -29,6 +29,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 --- err
@@ -60,6 +61,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 --- err
@@ -91,6 +93,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 --- err
@@ -122,6 +125,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 --- err
@@ -170,6 +174,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 
@@ -202,6 +207,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 
@@ -231,6 +237,7 @@ commands:
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
 
   --version  print the version
+  --json     belongs to each command (pagefeather <command> ... --json prints one JSON envelope); it is not a global flag
 
 Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
 --- err
@@ -2405,6 +2412,7 @@ code: 2
 }
 --- err
 note: "pagefeather preflight worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare --preflight"; the old spelling is removed in 0.8.0
+preflight worker add: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","worker","list"]
 code: 2
@@ -2422,7 +2430,7 @@ code: 2
   "writes": "none"
 }
 --- err
-
+preflight worker list: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","wfp","site","list"]
 code: 2
@@ -2441,6 +2449,7 @@ code: 2
 }
 --- err
 note: "pagefeather preflight wfp site list" is now "pagefeather site list --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
+preflight wfp site list: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","wfp","setup"]
 code: 1
@@ -2519,7 +2528,7 @@ Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKE
 === ["site","add","my-blog","--json"]
 code: 2
 --- out
-{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"the command ended with exit code 2"}}
+{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/."}}
 --- err
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 

@@ -410,7 +410,7 @@ try {
   ok('S6 db --json prints one object on stdout', (() => { try { const j = JSON.parse(g.out); return g.out.split('\n').length === 1 && j.schema === 1 && Array.isArray(j.result.output); } catch { return false; } })(), `${g.code} ${g.out.slice(0, 200)}`);
   // N-new-1: a thrown error keeps its own code under --json; a command that printed its own object gets no second one
   {
-    const thrower = (code, printed) => ({ x: { about: 'x', usage: async () => '', run: async (a, e, io) => { if (printed) io.out(JSON.stringify({ own: true })); throw Object.assign(new Error('nope'), { exitCode: code }); } } });
+    const thrower = (code, printed) => ({ x: { about: "x", json: "own", usage: async () => "", run: async (a, e, io) => { if (printed) io.out(JSON.stringify({ own: true })); throw Object.assign(new Error('nope'), { exitCode: code }); } } });
     for (const code of [1, 3]) {
       const o = []; const c = await shell.run(['x', '--json'], { HOME: tmp }, { out: (m) => o.push(m), err: () => {}, subcommands: thrower(code, false) });
       const j = JSON.parse(o.join('\n'));
@@ -569,7 +569,7 @@ try {
   {
     // N-b, N-c, N-d: the shell
     const run3 = async (argv, subcommands) => { const o = []; const e = []; const code2 = await shell.run(argv, { HOME: tmp }, { out: (m) => o.push(m), err: (m) => e.push(m), subcommands }); return { code: code2, out: o.join('\n'), err: e.join('\n') }; };
-    const sc = (run) => ({ x: { about: 'x', usage: async () => 'x usage', run } });
+    const sc = (run) => ({ x: { about: "x", json: "own", usage: async () => 'x usage', run } });
     let r = await run3(['x', '--json'], sc(async () => { throw Object.assign(new Error('mine'), { refusal: true, exitCode: 1 }); }));
     ok('3250 N-b an error from a subcommand that carries refusal:true keeps its own code under --json', r.code === 1 && JSON.parse(r.out).code === 1, `${r.code} ${r.out}`);
     r = await run3(['x', '--json'], sc(async (a, e, io) => { io.out('{\n  "a": 1,\n  "b": 2\n}'); throw Object.assign(new Error('late'), { exitCode: 1 }); }));

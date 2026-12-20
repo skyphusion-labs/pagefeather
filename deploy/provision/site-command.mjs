@@ -19,6 +19,13 @@ const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v
 const CLOUDFLARE_EDGES = ['cloudflare', 'cloudflare-wfp'];
 const FILE_FLAGS = { '--bunny-key-file': 'bunny', '--qstash-token-file': 'qstash', '--azion-token-file': 'azion', '--gcore-token-file': 'gcore' };
 
+// The reason a command that returned a code gave: what it wrote to stderr (already scrubbed), the last 2000 characters at most.
+// With nothing on stderr the text says so, never a bare code.
+const reasonOf = (errLines, code) => {
+  const text = errLines.join('\n').trim();
+  return text ? text.slice(-2000) : `the command ended with exit code ${code} and wrote no reason`;
+};
+
 // Run `body(io, ctx)` and print the envelope when --json is set. Without --json an error is rethrown to the shell's one catch.
 export async function machine(command, argv, env, io, body) {
   const json = argv.includes('--json');
@@ -26,12 +33,14 @@ export async function machine(command, argv, env, io, body) {
   const ctx = { site: null };
   // Every line goes through the scrub with the EFFECTIVE env (ctx.env): a token read from --cloudflare-token-file is in it.
   const eff = () => ctx.env ?? env;
-  const cio = { out: (m) => (json ? lines.push(scrubText(String(m), eff())) : io.out(scrubText(String(m), eff()))), err: (m) => io.err(scrubText(String(m), eff())) };
+  // The stderr lines are kept too: a failed command's reason is on stderr, and the envelope carries it (pagefeather#3304).
+  const errLines = [];
+  const cio = { out: (m) => (json ? lines.push(scrubText(String(m), eff())) : io.out(scrubText(String(m), eff()))), err: (m) => { const t = scrubText(String(m), eff()); errLines.push(t); io.err(t); } };
   let code;
   let error = null;
   try {
     code = exitOf(await body(cio, ctx));
-    if (code !== 0) error = { kind: kindOfExit(code), message: `the command ended with exit code ${code}` };
+    if (code !== 0) error = { kind: kindOfExit(code), message: reasonOf(errLines, code) };
   } catch (e) {
     if (!json) { // the shell scrubs with the caller env; the effective env (a token read from a file) is scrubbed here
       // Whatever was thrown (an Error, a frozen Error, a string, a plain object) leaves as a NEW Error that holds the scrubbed
@@ -40,7 +49,7 @@ export async function machine(command, argv, env, io, body) {
       if (e instanceof SiteError) { out.kind = e.kind; Object.setPrototypeOf(out, SiteError.prototype); }
       throw out;
     }
-    code = exitOf(e?.exitCode);
+    code = exitOf(e?.exitCode) || 1; // an error with no code is a failure, never a success (pagefeather#3304)
     const message = scrubError(e, eff());
     error = { kind: e instanceof SiteError ? e.kind : /Create a Cloudflare API token|No usable Cloudflare browser session/.test(message) ? 'auth' : kindOfExit(code), message };
     io.err(`error: ${error.message}`);
