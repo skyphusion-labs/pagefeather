@@ -69,7 +69,7 @@ const go = async (argv, env = {}, subcommands) => {
   ok('--help lists site and onboard and exits 0', h.code === 0 && /\bsite\b/.test(h.out) && /\bonboard\b/.test(h.out));
   ok('no arguments prints the help and exits 1', (await go([])).code === 1);
   const u = await go(['frobnicate']);
-  ok('an unknown command exits 1 and names the commands', u.code === 1 && /unknown command/.test(u.err) && /onboard/.test(u.err));
+  ok('an unknown command exits 1, is at most 3 lines and does not print the command table (pagefeather#3305)', u.code === 1 && /unknown command/.test(u.err) && u.err.split('\n').length <= 3 && !/onboard/.test(u.err), u.err);
   const sh = await go(['wfp', 'site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
@@ -700,7 +700,7 @@ if (/^0\.[0-5]\./.test(shell.version())) {
   const g0 = await go(['wfp']);
   ok('wfp with no command prints the group help and exits 1', g0.code === 1 && /usage: pagefeather wfp/.test(g0.out));
   const gb = await go(['wfp', 'frobnicate']);
-  ok('wfp with an unknown command exits 1 and names the wfp commands', gb.code === 1 && /unknown wfp command/.test(gb.err) && /teardown/.test(gb.err), gb.err);
+  ok('wfp with an unknown command exits 1 and points at wfp --help in at most 3 lines', gb.code === 1 && /unknown wfp command/.test(gb.err) && /pagefeather wfp --help/.test(gb.err) && gb.err.split('\n').length <= 3, gb.err);
 }
 
 // ernst #2020: the sinks the bin hands a subcommand scrub every line themselves (the edge commands scrub a second time, so only a

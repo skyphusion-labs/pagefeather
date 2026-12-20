@@ -30,13 +30,149 @@ export const SITE_USAGE = `usage: pagefeather site <add|list|status|check|update
   --preflight         read-only checks, then stop
   --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
 Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
-Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).`;
+Each verb has its own help: pagefeather site <verb> --help. The default edge, cloudflare, is also pagefeather worker --help.
+Another edge has its own flags: pagefeather <bunny|azion|fastedge|wasmer> --help.`;
+const SITE_HINT = 'usage: pagefeather site <verb> <site> [options]   (pagefeather site --help; pagefeather site <verb> --help)';
 export const DB_USAGE = `usage: pagefeather db create <${DB_VERBS.create.join('|')}> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
        pagefeather db attach <${DB_VERBS.attach.join('|')}> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
 The provider is required. There is no default. --preflight is a read-only check (planetscale and azure).`;
 export const EDGE_USAGE = `usage: pagefeather edge <setup|teardown> --edge <cloudflare-wfp|azion|fastedge> [options] [--preflight] [--json]
   cloudflare-wfp  the shared pieces of a SaaS zone: --zone-name <zone> (teardown is a dry run unless --yes)
   azion, fastedge  the staging for a run directory: --state <run-dir> and the edge's own flags`;
+
+// ---------- per-verb help (pagefeather#3305). Data, so a test can check every listed flag against the parser.
+const COMMON = [
+  'Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json',
+  '(what each does: pagefeather site --help). The flags above are the default edge\'s (cloudflare); another edge has its own.',
+];
+const PLACEMENT = '<aws|gcp|azure>:<region>|none';
+export const VERB_HELP = {
+  add: {
+    args: '<site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]',
+    about: ['Make a new site: one Worker on your Cloudflare account, running WordPress.',
+      'The first install takes about 2 minutes. When it is done, add prints the site URL and how to log in.'],
+    flags: [
+      ['--db sqlite|mysql', 'the database; default sqlite (built in). mysql needs --attach or --create: there is no default'],
+      ['--attach <ref>', 'use a database you already have: a Hyperdrive id (cloudflare)'],
+      ['--create <provider>', 'make a database first: planetscale (cloudflare)'],
+      [`--placement ${PLACEMENT}`, 'where the Hyperdrive config sits (mysql with --attach)'],
+      ['--token-file <new file>', 'save the site token here; default ./<site>.token (mode 600). It is the only copy'],
+      ['--admin-file <new file>', 'save the admin login here; default ./<site>.admin.json (mode 600)'],
+      ['--retry-file <path>', 'a file that remembers the install, so an interrupted add can finish'],
+      ['--resume', 'finish an interrupted install: repeat the original add with its retry, token and admin files, then add --resume'],
+    ],
+    example: 'pagefeather site add my-blog',
+  },
+  list: {
+    args: '[--edge <edge>]',
+    about: ['List the sites on the edge. For cloudflare, these are the Workers on your account that pagefeather made. Changes nothing.'],
+    flags: [], example: 'pagefeather site list',
+  },
+  status: {
+    args: '<site>',
+    about: ['Read-only. Say whether the site exists and is yours (state: present, absent, unowned or unreadable) and which version is live.',
+      'It reads your account and does not load the site. To load the site page, use site check.'],
+    flags: [], example: 'pagefeather site status my-blog --json',
+  },
+  check: {
+    args: '<site> [--backup]',
+    about: ['Check that a live site works: load its homepage (it must answer 2xx) and verify the WordPress bundle. Exit 1 when it does not.',
+      'site status only reads your account; check makes a request to the site itself.'],
+    flags: [['--backup', 'also inspect the backup record of the site']],
+    example: 'pagefeather site check my-blog',
+  },
+  update: {
+    args: `<site> [--placement ${PLACEMENT}]`,
+    about: ['Put the bundle this package ships on an existing site (a new Worker version). It refuses a Worker pagefeather did not make.'],
+    flags: [[`--placement ${PLACEMENT}`, 'the placement of the Hyperdrive config (mysql sites)']],
+    example: 'pagefeather site update my-blog',
+  },
+  rollback: {
+    args: '<site> --version <id> --keep-data',
+    about: ['Make an earlier Worker version live again.'],
+    flags: [['--version <id>', 'the Worker version to go back to'], ['--keep-data', 'required: the database is left as it is']],
+    example: 'pagefeather site rollback my-blog --version 0a1b2c --keep-data',
+  },
+  backup: {
+    args: '<site> --out <new directory> --writes-paused [--token-file <file>]',
+    about: ['Copy a site into a new directory.'],
+    flags: [['--out <new directory>', 'the directory to make; it must not exist'], ['--writes-paused', 'required: you have stopped writes to the site'],
+      ['--token-file <file>', 'a file that holds the site token']],
+    example: 'pagefeather site backup my-blog --out my-blog-backup --writes-paused',
+  },
+  restore: {
+    args: '<new site> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region>|none]',
+    about: ['Make a new site from a directory that site backup wrote.'],
+    flags: [['--from <directory>', 'the backup directory'], ['--keep-source', 'required: the original site stays as it is'],
+      ['--token-file <new file>', 'save the new site token here (mode 600)'],
+      ['--hyperdrive <id>', 'for a mysql site: the Hyperdrive config the new site uses'], ['--placement <region>|none', 'with --hyperdrive: where it sits']],
+    example: 'pagefeather site restore new-blog --from my-blog-backup --keep-source --token-file new-blog.token',
+  },
+  remove: {
+    args: '<site> --keep-data | --delete-data --confirm <site>',
+    about: ['Remove a site that pagefeather made. Choose what happens to its data. There is no undo.',
+      'A site with the built-in SQLite database keeps the database inside its Worker, so removing it deletes the data: use --delete-data --confirm <site>.'],
+    flags: [['--keep-data', 'remove the Worker; leave a separate database as it is'],
+      ['--delete-data', 'delete the data too; it needs --confirm <site>'], ['--confirm <site>', 'the site name again, to show you mean it'],
+      ['--report <new file>', 'a new file that records the removal']],
+    example: 'pagefeather site remove my-blog --delete-data --confirm my-blog',
+  },
+  jobs: {
+    args: '<start|check|stop> <site> --edge bunny [--state <dir>]',
+    about: ['Start, check or stop the schedules of a Bunny site. Only the bunny edge has schedules.'],
+    flags: [], example: 'pagefeather site jobs check my-blog --edge bunny --state ./my-blog',
+  },
+  hostname: {
+    args: '<site> --edge cloudflare-wfp [--domain <d> --mode delegated|managed] [--read-only]',
+    about: ['Attach a custom hostname to a site, or read its status (cloudflare-wfp only).',
+      'The older spelling is pagefeather wfp site hostname add|status <site> (docs/guide/byo-domain.md).'],
+    flags: [['--domain <d>', 'the customer domain'], ['--mode delegated|managed', 'delegated touches no customer DNS; managed needs --cust-zone'],
+      ['--dcv-delegation', 'print the records the customer adds'], ['--cust-zone <id>', 'the zone to place the records on (managed)'],
+      ['--read-only', 'status only: change nothing']],
+    example: 'pagefeather site hostname my-blog --edge cloudflare-wfp --domain shop.example.com --mode delegated',
+  },
+};
+
+export function siteVerbUsage(verb) {
+  const h = VERB_HELP[verb];
+  const w = Math.max(0, ...h.flags.map(([f]) => f.length));
+  return [`usage: pagefeather site ${verb} ${h.args}`, ...h.about,
+    ...(h.flags.length ? ['', ...h.flags.map(([f, t]) => `  ${f.padEnd(w)}  ${t}`)] : []), '', ...COMMON, `example: ${h.example}`].join('\n');
+}
+
+// The usage text for `pagefeather site ... --help`: the verb's own text when argv names a verb, the general text otherwise.
+export function siteUsageFor(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') break;
+    if (Object.hasOwn(SHELL_VALUE, a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    return Object.hasOwn(VERB_HELP, a) ? siteVerbUsage(a) : SITE_USAGE;
+  }
+  return SITE_USAGE;
+}
+
+// A near miss: the word of `choices` within one edit (two for a long word) of `word`, counting a swap of two letters as one.
+export function closest(word, choices) {
+  const w = String(word).slice(0, 40);
+  const dist = (a, b) => {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 0; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      }
+    }
+    return d[a.length][b.length];
+  };
+  const limit = w.length <= 4 ? 1 : 2;
+  let best = null;
+  for (const c of choices) { const n = dist(w, c); if (n <= limit && (best === null || n < best.n)) best = { c, n }; }
+  return best && best.c;
+}
+// A word from the command line, safe to print: printable ASCII only, cut at 40.
+export const show = (s) => String(s).slice(0, 40).replace(/[^\x20-\x7e]/g, '?');
 
 const SHELL_VALUE = { '--edge': 'edge', '--db': 'db', '--attach': 'attach', '--create': 'create', '--state': 'state', '--profile': 'profile', '--cloudflare-token-file': 'tokenFile' };
 const SHELL_BOOL = { '--preflight': 'preflight', '--json': 'json' };
@@ -67,20 +203,29 @@ export function parseShell(argv, usage) {
 
 // `site <verb> [<sub>] [<site>] ...`: the verb, the jobs sub-verb and the site come first, in that order; the rest is the edge's.
 export function parseSite(argv) {
-  const { shell, rest } = parseShell(argv, SITE_USAGE);
+  const { shell, rest } = parseShell(argv, SITE_HINT);
   const [verb, ...after] = rest;
-  if (!verb || verb.startsWith('-')) fail('usage', SITE_USAGE);
-  if (!SITE_VERBS.includes(verb)) fail('usage', `${JSON.stringify(verb.slice(0, 40))} is not a site command.\n${SITE_USAGE}`);
+  if (!verb) fail('usage', `site needs a command: ${SITE_VERBS.join(', ')}.\n${SITE_HINT}`);
+  if (verb.startsWith('-')) fail('usage', `unknown option ${show(verb.split('=')[0])}. Run pagefeather site --help.`);
+  if (!SITE_VERBS.includes(verb)) {
+    const near = closest(verb, SITE_VERBS);
+    fail('usage', `${JSON.stringify(verb.slice(0, 40))} is not a site command.${near ? ` Did you mean "${near}"?` : ''} Run pagefeather site --help.`);
+  }
   let sub;
   let tail = after;
   if (verb === 'jobs') {
     sub = tail[0];
-    if (!JOB_VERBS.includes(sub)) fail('usage', `site jobs takes ${JOB_VERBS.join(', ')}.\n${SITE_USAGE}`);
+    if (!JOB_VERBS.includes(sub)) fail('usage', `site jobs takes ${JOB_VERBS.join(', ')}. Run pagefeather site jobs --help.`);
     tail = tail.slice(1);
   }
   let site;
   if (verb !== 'list') {
-    if (!tail.length || tail[0].startsWith('-')) fail('usage', `site ${verb} needs a <site> name first.\n${SITE_USAGE}`);
+    if (!tail.length) fail('usage', `site ${verb} needs a <site> name first. Run pagefeather site ${verb} --help.`);
+    if (tail[0].startsWith('-')) {
+      const f = tail[0].split('=')[0];
+      const known = Object.keys(SHELL_VALUE).includes(f) || Object.keys(SHELL_BOOL).includes(f) || VERB_HELP[verb].flags.some(([x]) => x.split(' ')[0] === f);
+      fail('usage', known ? `site ${verb} needs a <site> name first, before ${show(f)}. Run pagefeather site ${verb} --help.` : `unknown option ${show(f)}. Run pagefeather site ${verb} --help.`);
+    }
     [site, ...tail] = tail;
   }
   return { shell, verb, sub, site, rest: tail };
