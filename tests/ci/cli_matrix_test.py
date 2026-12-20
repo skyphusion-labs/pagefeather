@@ -201,6 +201,7 @@ with open(pack_py, "w") as f:
     f.write(STUB_PACK)
 PACK = "%s %s" % (sys.executable, pack_py)
 TARBALL = hashlib.sha256(b"stub tarball bytes").hexdigest()
+cm.PINNED_TARBALL_SHA256 = TARBALL
 STUB_GH = r'''
 import json, sys
 n = sys.argv[sys.argv.index("view") + 1]
@@ -736,7 +737,7 @@ ok("a second run on an existing --out is refused and keeps the first rows", rc2 
 wrap = os.path.join(tmp, "wrap.py")
 with open(wrap, "w") as f:
     f.write("import sys\nsys.path.insert(0, %r)\nimport cli_matrix as cm\ncm.ALLOWED_HASHES = {'A': %r}\ncm.DENY_HASHES = {}\n"
-            "sys.exit(cm.main(sys.argv[1:]))\n" % (LIVE, sha(ID_A)))
+            "cm.PINNED_TARBALL_SHA256 = %r\nsys.exit(cm.main(sys.argv[1:]))\n" % (LIVE, sha(ID_A), TARBALL))
 kdir = os.path.join(tmp, "kill")
 os.makedirs(kdir)
 kcases = os.path.join(kdir, "cases.json")
@@ -909,6 +910,7 @@ with open(os.path.join(SRC, "f.txt"), "w") as f:
 git("add", ".")
 git("commit", "-q", "-m", "x")
 SRCSHA = git("rev-parse", "HEAD")
+cm.PINNED_SOURCE_SHA = SRCSHA
 src_case = lambda cid, d, src=SRC: wcase(cid, ["bunny", "add", "--kind", "sqlite", DD + d, "--source", src], d)
 ok("--source with no source_sha in the header is refused", refused_file([src_case("n6-a", "ls1220-s1")], "N6"))
 reset_log()
@@ -919,12 +921,29 @@ with open(dirty, "w") as f:
     f.write("y\n")
 ok("a dirty checkout is refused before the case", row_refused([src_case("n6-b", "ls1220-s2")], "n6-b", "clean", header={"source_sha": SRCSHA}))
 os.unlink(dirty)
-ok("a checkout at another sha is refused before the case", row_refused(
-    [src_case("n6-c", "ls1220-s3")], "n6-c", "pinned", header={"source_sha": "0" * 40}))
+ok("a checkout at another sha is refused", "pinned" in cm.source_problem(SRC, "0" * 40))
 os.makedirs(os.path.join(SRC, "sub"), exist_ok=True)
 ok("a subdirectory of a checkout is refused", row_refused(
     [src_case("n6-d", "ls1220-s4", src=os.path.join(SRC, "sub"))], "n6-d", "top level", header={"source_sha": SRCSHA}))
 ok("a source_sha that is not 40 hex is refused", refused_file([src_case("n6-e", "ls1220-s5")], "source_sha", header={"source_sha": "abc"}))
+exclude = os.path.join(SRC, ".git", "info", "exclude")
+with open(exclude, "a") as f:
+    f.write("\nignored.txt\n")
+ignored = os.path.join(SRC, "ignored.txt")
+with open(ignored, "w") as f:
+    f.write("fixture\n")
+ok("an ignored source file is refused", row_refused(
+    [src_case("n6-ignored", "ls1220-s6")], "n6-ignored", "clean", header={"source_sha": SRCSHA}))
+os.unlink(ignored)
+cm.PINNED_SOURCE_SHA = "0" * 40
+ok("a header cannot choose the source pin", refused_file(
+    [src_case("n6-pin", "ls1220-s7")], "source_sha", header={"source_sha": SRCSHA}))
+cm.PINNED_SOURCE_SHA = SRCSHA
+cm.PINNED_TARBALL_SHA256 = "0" * 64
+reset_log()
+rc, r, _, msg = drive([case("tb-pin", "ok")])
+ok("a matching pack and header cannot choose the tarball pin", rc == 2 and not r and "tarball" in msg)
+cm.PINNED_TARBALL_SHA256 = TARBALL
 reset_log()
 rc, r, _, _ = drive([case("tb-1", "ok")])
 ok("the row records the tarball sha256", r["tb-1"]["tarball"] == TARBALL)

@@ -54,6 +54,9 @@ import urllib.request
 # The tables below are the grammar of this one CLI release (#3496). A run with another --version is refused until the
 # tables are read again for that release and this constant changes in the same pull request.
 GRAMMAR_VERSION = "0.7.1"
+# Published 0.7.1 tarball and source revision (#3505). Update with the grammar version.
+PINNED_TARBALL_SHA256 = "0140f727b340a12a1d75c04660b4a563a145e73a5d8bd47445fab7b253289678"
+PINNED_SOURCE_SHA = "bc3a6543d63ba6938811b329fe396f2a2f05e614"
 
 FROZEN_ALLOWED = {
     "teststrummer": "5cfe31e3e5e6ff1e5a312bbd3847345284821c5c3d2624b411e608c65f88fce8",
@@ -625,11 +628,15 @@ def validate_header(header):
     if sh is not None:
         if not isinstance(sh, str) or not SRC_SHA_RE.fullmatch(sh):
             raise FileRefused("source_sha must be 40 lowercase hex characters")
+        if sh != PINNED_SOURCE_SHA:
+            raise FileRefused("source_sha does not match the pinned release source (N6)")
         out["source_sha"] = sh
     ts = header.get("tarball_shasum")
     if ts is not None:
         if not isinstance(ts, str) or not TARBALL_RE.fullmatch(ts):
             raise FileRefused("tarball_shasum must be a sha256 (64 lowercase hex characters)")
+        if ts != PINNED_TARBALL_SHA256:
+            raise FileRefused("tarball_shasum does not match the pinned release tarball (N6)")
         out["tarball_shasum"] = ts
     cz = header.get("cr_zone")
     if cz is not None:
@@ -1189,7 +1196,7 @@ def source_problem(raw, want):
     d = os.path.realpath(os.path.expanduser(raw))
     if run_git(d, ["rev-parse", "--show-toplevel"]) is None or os.path.realpath(run_git(d, ["rev-parse", "--show-toplevel"])) != d:
         return "--source is not the top level of a git checkout (N6)"
-    if run_git(d, ["status", "--porcelain"]) != "":
+    if run_git(d, ["status", "--porcelain", "--ignored", "--untracked-files=all"]) != "":
         return "--source is not a clean checkout (N6)"
     if run_git(d, ["rev-parse", "HEAD"]) != want:
         return "--source HEAD is not the pinned source_sha (N6)"
