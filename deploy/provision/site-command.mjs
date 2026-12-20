@@ -165,6 +165,9 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (verb === 'hostname' && !target) fail('usage', 'site hostname needs a site name. Nothing was run.');
     ctx.site = target ?? null;
     if (target) checkSiteName(target);
+    if (verb === 'remove' && !p.rest.includes('--keep-data') && !p.rest.includes('--delete-data')) {
+      fail('usage', `site remove ${site} requires exactly one of --keep-data or --delete-data. Nothing was run.`);
+    }
     const recDir = (e) => (RUN_DIR_EDGES.includes(e) ? stateDirOf(undefined) : stateDirOf(shell.state));
     let edge = shell.edge;
     let rec = null;
