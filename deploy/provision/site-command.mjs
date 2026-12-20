@@ -92,16 +92,19 @@ function cloudflareEnv(env, shell, ctx) {
   return out; // a missing credential is refused by the edge, at the place and with the text it always had; machine() names it kind "auth\"
 }
 
-// No --edge: the record is looked up in the --state dir, and then in the default one. A --state that is a run directory (a run-dir
-// edge keeps its records in the default dir, and --state IS the run dir) is not a state dir: when it fails the state dir checks,
-// the default dir is read, and if that has no record the refusal says so (pagefeather#3250 N-new-2).
+// With explicit --state, only run-directory edges keep their records in
+// the project directory. Never select a different account's edge on a miss.
 function recordWithoutEdge(site, state) {
   if (state === undefined) return readRecord(stateDirOf(undefined), site);
+  const runRecord = () => {
+    const rec = readRecord(stateDirOf(undefined), site);
+    return RUN_DIR_EDGES.includes(rec?.edge) ? rec : null;
+  };
   try {
-    return readRecord(stateDirOf(state), site) ?? readRecord(stateDirOf(undefined), site);
+    return readRecord(stateDirOf(state), site) ?? runRecord();
   } catch (e) {
     if (!(e instanceof SiteError) || e.kind !== 'refused' || !/state directory/.test(e.message)) throw e;
-    const rec = readRecord(stateDirOf(undefined), site);
+    const rec = runRecord();
     if (rec) return rec;
     throw Object.assign(e, { message: `${e.message.replace(/ Nothing was run\.$/, '')} If ${state} is the run directory of a Bunny, Azion, FastEdge or Wasmer site, add --edge <edge>. Nothing was run.` });
   }

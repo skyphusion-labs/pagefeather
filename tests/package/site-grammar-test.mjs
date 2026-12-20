@@ -387,6 +387,26 @@ try {
     s = await site(['status', 'rd', '--state', join(tmp, 'elsewhere')]);
     ok('S4 --state that disagrees with the recorded runDir is refused', s.thrown?.kind === 'refused' && /run directory/.test(s.thrown.message) && s.ran === 0, String(s.thrown?.message));
   }
+  // An explicit account state miss must not inherit another project's edge (#3490).
+  {
+    const dir = join(tmp, 'account-state');
+    const record = { schema: 1, site: 'isolated', edge: 'cloudflare-wfp', db: { engine: 'sqlite' }, credentials: {} };
+    S.writeRecord(S.DEFAULT_STATE, record);
+    s = await site(['status', record.site, '--state', dir, '--json']);
+    ok('an explicit miss uses the default edge despite a project WfP record',
+      s.r === 0 && s.ran === 1 && s.last.command === 'cloudflare' && JSON.parse(s.io.outL[0]).site === record.site);
+    s = await site(['update', record.site]);
+    ok('omitting --state still selects the project record', s.r === 0 && s.ran === 1 && s.last.command === record.edge);
+    S.writeRecord(dir, record);
+    S.writeRecord(S.DEFAULT_STATE, { ...record, edge: 'cloudflare' });
+    s = await site(['update', record.site, '--state', dir]);
+    ok('an explicit record still selects its own edge', s.r === 0 && s.ran === 1 && s.last.command === record.edge);
+    chmodSync(dir, 0o775);
+    s = await site(['status', record.site, '--state', dir]);
+    ok('a project account record cannot hide an invalid state directory',
+      s.thrown?.kind === 'refused' && /state directory/.test(s.thrown.message) && s.ran === 0);
+    chmodSync(dir, 0o700);
+  }
   // S5: the state dir must be ours, a real directory, and not writable by others
   {
     const real = join(tmp, 's5real'); mkdirSync(real, { mode: 0o700 });
