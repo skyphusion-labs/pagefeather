@@ -161,7 +161,8 @@ try {
         const result = await site(args, { env: flag ? env : { ...env, OBJECT_CACHE_BACKEND: 'redis' } });
         const error = JSON.parse(result.io.outL[0] ?? '{}').error;
         ok(`${edge} ${verb} refuses ${flag ?? 'Redis backend'} before dispatch`, result.r === 2 && !result.ran &&
-          error?.kind === 'unsupported' && /Upstash Redis/.test(error.message) && /issues\/3478/.test(error.message) &&
+          error?.kind === (flag ? 'usage' : 'unsupported') && error.message.includes(flag?.split('=')[0] ?? 'OBJECT_CACHE_BACKEND') &&
+          error.message.includes(`usage: pagefeather site ${verb} `) && /Upstash Redis/.test(error.message) && /issues\/3478/.test(error.message) &&
           !JSON.stringify(result.io).includes('private-value'), result.io.errL.join(' '));
       }
     }

@@ -175,10 +175,12 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     edge ??= DEFAULT_EDGE;
     if (verb === 'add' || verb === 'update') {
       const managed = edge === 'bunny' && verb === 'add';
-      const unsupported = p.rest.some(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)
+      const unsupported = p.rest.find(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)
         || (!managed && /^--terraform-upstash(?:=|$)/.test(arg)));
       if (unsupported || env.OBJECT_CACHE_BACKEND === 'redis') {
-        fail('unsupported', `site ${verb} on ${edge} cannot use that Redis setting. ${REDIS_HELP} Nothing was run.`);
+        const setting = unsupported ? unsupported.split('=')[0] : 'OBJECT_CACHE_BACKEND=redis';
+        fail(unsupported ? 'usage' : 'unsupported',
+          `site ${verb} on ${edge} cannot use ${setting}. ${REDIS_HELP} Nothing was run.\nusage: pagefeather site ${verb} <site> [options]`);
       }
     }
     const dir = recDir(edge);
