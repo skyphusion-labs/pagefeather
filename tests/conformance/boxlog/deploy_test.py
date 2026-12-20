@@ -49,9 +49,24 @@ def with_(**kw):
     return d
 
 
+VID = "2ec555b4-cf05-4110-b90e-2e81a3ebf84f"
+
+
+def rec(**kw):
+    d = {"version": 1, "type": "version-upload", "worker_name": D.C.SCRIPT, "worker_tag": "t" * 32, "version_id": VID}
+    d.update(kw)
+    return json.dumps(d).encode()
+
+
+SESSION = json.dumps({"version": "1", "type": "wrangler-session", "wrangler_version": "4.107.0"}).encode()
+GOOD_OUT = SESSION + b"\n" + rec() + b"\n"
+GOOD_SUB = {"enabled": True, "previews_enabled": False}
+
+
 class Fake:
-    def __init__(self, dry=0, dep=0, status=200, body=LIVE, write=True, settings=None, sstatus=200):
+    def __init__(self, dry=0, dep=0, status=200, body=LIVE, write=True, settings=None, sstatus=200, up=0, out=GOOD_OUT, sub=None, substatus=200, poststatus=200):
         self.settings, self.sstatus = GOOD_SETTINGS if settings is None else settings, sstatus
+        self.up, self.out, self.sub, self.substatus, self.poststatus = up, out, GOOD_SUB if sub is None else sub, substatus, poststatus
         self.calls, self.dry, self.dep, self.status, self.body, self.write, self.envs = [], dry, dep, status, body, write, []
 
     def wrangler(self, args, env):
@@ -61,39 +76,65 @@ class Fake:
             if self.write:
                 open(os.path.join(args[3], "index.js"), "wb").write(BUNDLE)
             return self.dry
+        if args == ["versions", "upload"]:
+            if self.out is not None:
+                open(env["WRANGLER_OUTPUT_FILE_PATH"], "wb").write(self.out)
+            return self.up
         return self.dep
+
+    def post(self, url, token, obj):
+        self.calls.append(["POST", url, obj])
+        return self.poststatus
 
     def get(self, url, token):
         self.calls.append(["GET", url])
         if url.endswith("/settings"):
             return self.sstatus, json.dumps({"result": self.settings}).encode()
+        if url.endswith("/subdomain"):
+            return self.substatus, json.dumps({"result": self.sub}).encode()
         return self.status, self.body
 
 
 def go(f, environ=None, pins_path=PINS):
-    return D.deploy({"PATH": "/usr/bin", "HOME": "/h", D.SECRET: TOKEN} if environ is None else environ, f.wrangler, f.get, pins_path, TMP)
+    return D.deploy({"PATH": "/usr/bin", "HOME": "/h", D.SECRET: TOKEN} if environ is None else environ, f.wrangler, f.get, pins_path, TMP, f.post)
 
 
-def go_calls_last_is_settings():
+def go_calls_tail():
     x = Fake()
     go(x)
-    return x.calls[-1][1].endswith("/workers/scripts/%s/settings" % D.C.SCRIPT)
+    return [c[1].rsplit("/", 1)[1] for c in x.calls[-3:]] == ["v2", "settings", "subdomain"] and x.calls[-1][1].endswith("/workers/scripts/%s/subdomain" % D.C.SCRIPT)
 
 
 f = Fake()
 check("a good deploy reads back the same bytes: ok", go(f) == ("ok", "BOXLOG_DEPLOYED"))
-check("it builds, then deploys, then reads the script of the constant account and name",
-      [c[0:2] for c in f.calls][:2] == [["deploy", "--dry-run"], ["deploy"]] and f.calls[-2] == ["GET", "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/content/v2" % (D.C.ACCOUNT, D.C.SCRIPT)])
-check("the dry-run build gets no token at all (pf#3354)", "CLOUDFLARE_API_TOKEN" not in f.envs[0] and f.envs[1].get("CLOUDFLARE_API_TOKEN") == TOKEN)
+check("it builds, uploads a version, deploys THAT version at 100%, then reads the script of the constant account and name (pf#3562)",
+      [c[0:2] for c in f.calls][:4] == [["deploy", "--dry-run"], ["POST", "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/subdomain" % (D.C.ACCOUNT, D.C.SCRIPT)], ["versions", "upload"], ["versions", "deploy"]]
+      and f.calls[1][2] == {"enabled": True, "previews_enabled": False} and f.calls[3] == ["versions", "deploy", VID + "@100%", "-y"] and f.calls[-3] == ["GET", "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/content/v2" % (D.C.ACCOUNT, D.C.SCRIPT)])
+check("the dry-run build gets no token at all (pf#3354)", "CLOUDFLARE_API_TOKEN" not in f.envs[0] and f.envs[1].get("CLOUDFLARE_API_TOKEN") == TOKEN and f.envs[2].get("CLOUDFLARE_API_TOKEN") == TOKEN)
+fk = Fake(poststatus=403)
+check("a refused subdomain set is failed at the subdomain step, before any upload", go(fk) == ("failed", "BOXLOG_DEPLOY_FAILED:subdomain") and not any(c[:1] == ["versions"] for c in fk.calls))
+check("only the upload gets an output file, and it is inside the run's temp dir", "WRANGLER_OUTPUT_FILE_PATH" not in f.envs[0] and "WRANGLER_OUTPUT_FILE_PATH" not in f.envs[2]
+      and f.envs[1]["WRANGLER_OUTPUT_FILE_PATH"].startswith(TMP + os.sep))
+check("no call is `wrangler deploy` itself (it reads the account subdomain, pf#3562)", ["deploy"] not in f.calls and not any(c[:1] == ["deploy"] and "--dry-run" not in c for c in f.calls))
 check("wrangler gets the token and the constant account and no other secret-shaped variable",
-      all(set(e) <= {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WRANGLER_SEND_METRICS", "CI", "NO_COLOR"} and e["CLOUDFLARE_ACCOUNT_ID"] == D.C.ACCOUNT for e in f.envs))
+      all(set(e) <= {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WRANGLER_SEND_METRICS", "CI", "NO_COLOR", "WRANGLER_OUTPUT_FILE_PATH"} and e["CLOUDFLARE_ACCOUNT_ID"] == D.C.ACCOUNT for e in f.envs))
 for label, st in (("a tail consumer left by an older round", with_(tail_consumers=[{"service": "x"}])), ("a streaming tail consumer", with_(streaming_tail_consumers=[{"service": "x"}])),
                   ("logpush on", with_(logpush=True)), ("invocation logs on", with_(observability={"logs": {"invocation_logs": True}})), ("invocation logs not stated", with_(observability={})),
                   ("an extra binding", with_(bindings=GOOD_SETTINGS["bindings"] + [{"type": "plain_text", "name": "X"}])), ("a missing binding", with_(bindings=GOOD_SETTINGS["bindings"][:1])),
                   ("a KV binding to another namespace", with_(bindings=[dict(GOOD_SETTINGS["bindings"][0], namespace_id="0" * 32), GOOD_SETTINGS["bindings"][1]])), ("settings that are not a dict", "x")):
     check("%s is failed at the settings step" % label, go(Fake(settings=st)) == ("failed", "BOXLOG_DEPLOY_FAILED:settings"))
 check("a settings read that is not 200 is failed at the settings step", go(Fake(sstatus=500)) == ("failed", "BOXLOG_DEPLOY_FAILED:settings"))
-check("settings are read after the script (the last call)", go_calls_last_is_settings())
+check("the script, then settings, then the subdomain are read (the last three calls)", go_calls_tail())
+for label, fk in (("workers.dev off", Fake(sub={"enabled": False, "previews_enabled": False})), ("previews on", Fake(sub={"enabled": True, "previews_enabled": True})),
+                  ("previews not stated", Fake(sub={"enabled": True})), ("a subdomain answer that is not a dict", Fake(sub="x")),
+                  ("a subdomain read that is not 200", Fake(substatus=403))):
+    check("%s is failed at the subdomain step" % label, go(fk) == ("failed", "BOXLOG_DEPLOY_FAILED:subdomain"))
+for label, fk in (("an upload failure", Fake(up=1)), ("no output file", Fake(out=None)), ("an output file with no upload record", Fake(out=SESSION + b"\n")),
+                  ("two upload records", Fake(out=GOOD_OUT + rec(version_id="3" * 8 + VID[8:]) + b"\n")), ("an upload record of another Worker", Fake(out=rec(worker_name="pf-purge-budget") + b"\n")),
+                  ("a version id that is not a uuid", Fake(out=rec(version_id="x@100% -y") + b"\n")), ("a version id that is not a string", Fake(out=rec(version_id=7) + b"\n")),
+                  ("a line that is not JSON", Fake(out=GOOD_OUT + b"oops\n")), ("an output file over the cap", Fake(out=GOOD_OUT + b" " * (D.OUTPUT_MAX + 1)))):
+    fk_calls = (go(fk), fk.calls)
+    check("%s is failed at the upload step, before any deploy" % label, fk_calls[0] == ("failed", "BOXLOG_DEPLOY_FAILED:upload") and not any(c[:2] == ["versions", "deploy"] for c in fk_calls[1]))
 for label, fk, want in (("a build failure", Fake(dry=1), "build"), ("a missing bundle", Fake(write=False), "build"), ("a deploy failure", Fake(dep=1), "deploy"),
                         ("a read-back that is not 200", Fake(status=404), "readback"), ("a read-back of other bytes (an older Worker)", Fake(body=b"old"), "readback"),
                         ("a read-back of an empty body", Fake(body=b""), "readback"),
@@ -107,7 +148,7 @@ for label, fk, want in (("a build failure", Fake(dry=1), "build"), ("a missing b
                         ("a read-back over the size cap", Fake(body=mp((b"index.js", BUNDLE + b" " * (D.READBACK_MAX + 1)))), "readback")):
     r = go(fk)
     check("%s is failed, not an exception, and names its step" % label, r == ("failed", "BOXLOG_DEPLOY_FAILED:" + want))
-check("a failed build never reaches the deploy", len([c for c in (lambda x: (go(x), x.calls)[1])(Fake(dry=1)) if c == ["deploy"]]) == 0)
+check("a failed build never reaches the upload or the deploy", len([c for c in (lambda x: (go(x), x.calls)[1])(Fake(dry=1)) if c[:1] == ["versions"]]) == 0)
 for label, environ in (("a missing token", {"PATH": "/usr/bin"}), ("an empty token", {D.SECRET: ""}), ("a token that is not pinned", {D.SECRET: TOKEN + "x"})):
     fk = Fake()
     check("%s is failed at the pin, before wrangler and before any call" % label, go(fk, environ) == ("failed", "BOXLOG_DEPLOY_FAILED:pin") and fk.calls == [])

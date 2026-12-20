@@ -3,10 +3,17 @@
 
 Run by the `boxlog-deploy` job of .github/workflows/conformance-start.yml, before the START job. That job holds ONE secret,
 CF_BOXLOG_DEPLOY_TOKEN, and nothing else. Steps: the secret through its pin (pins.load_secret), wrangler at the version of
-the Worker's own lockfile (installed by `npm ci --ignore-scripts`, called by path, never npx) builds a bundle with --dry-run, deploys,
-the deployed script is read back (content/v2, a multipart answer with one module part) and compared byte for byte with the bundle, and its settings are read back (N14: no tail consumer, no logpush, invocation logs off, exactly the two bindings). The job result is ONE word on the step output
+the Worker's own lockfile (installed by `npm ci --ignore-scripts`, called by path, never npx) builds a bundle with --dry-run, uploads a
+version (`versions upload`) and deploys that one version at 100% (`versions deploy`), the deployed script is read back (content/v2, a multipart answer with one module part) and compared byte for byte with the bundle, and its settings are read back (N14: no tail consumer, no logpush, invocation logs off, exactly the two bindings), and the Worker's own workers.dev state is read back (on, no previews). The job result is ONE word on the step output
 `result`: `ok` or `failed`. It never fails the job: a failed deploy means no stream for the round, never a stream through an old Worker (N4).
 The output holds no wrangler text, no API text and no value: only `result` and a fixed code on stdout.
+
+Why two version commands, not `wrangler deploy` (pf#3562): the token is `Individual Workers Editor` on pf-box-log only. With
+`workers_dev = true`, `wrangler deploy` also reads the ACCOUNT subdomain (GET /accounts/{id}/workers/subdomain), which an
+Editor token on one Worker cannot read (code 10000, measured 2026-12-20). `versions upload` reads it too while the Worker's
+version previews are on, so deploy.py first sets the Worker's own workers.dev state (POST .../scripts/pf-box-log/subdomain,
+on, previews off), which the Editor token may do. Then `versions upload` and `versions deploy` make no account-level call. The version id comes from wrangler's ND-JSON output file
+(WRANGLER_OUTPUT_FILE_PATH, record type `version-upload`), never from its text.
 
   python3 -I tests/conformance/boxlog/deploy.py
 """
@@ -36,6 +43,8 @@ WRANGLER = os.path.join(WORKER_DIR, "node_modules", ".bin", "wrangler")
 WRANGLER_TIMEOUT = 300
 HTTP_TIMEOUT = 30
 READBACK_MAX = 1 << 20
+OUTPUT_MAX = 1 << 16
+VERSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 API = "https://api.cloudflare.com/client/v4"
 
 
@@ -56,6 +65,22 @@ def http_get(url, token):
         return 0, b""
 
 
+def http_post_json(url, token, obj):
+    """status of a JSON POST with the token. Same rules as http_get. A network failure is 0."""
+    rq = urllib.request.Request(url, data=json.dumps(obj).encode(), method="POST", headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(rq, timeout=HTTP_TIMEOUT) as r:
+            r.read(READBACK_MAX + 1)
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (urllib.error.URLError, OSError):
+        return 0
+
+
+SUBDOMAIN_STATE = {"enabled": True, "previews_enabled": False}
+
+
 def run_wrangler(args, env):
     """Exit code of wrangler. Its output is discarded: it is never printed (a deploy log is not ours to relay)."""
     try:
@@ -64,11 +89,14 @@ def run_wrangler(args, env):
         return 127
 
 
-def wrangler_env(token, environ):
-    """The deploy env. token None is the dry-run build env: the build needs no credential (pf#3354)."""
+def wrangler_env(token, environ, output_file=None):
+    """The deploy env. token None is the dry-run build env: the build needs no credential (pf#3354). output_file is where
+    wrangler writes its ND-JSON records (the upload's version id)."""
     env = {k: environ[k] for k in ("PATH", "HOME", "TMPDIR", "RUNNER_TEMP") if environ.get(k)}
     if token is not None:
         env["CLOUDFLARE_API_TOKEN"] = token
+    if output_file is not None:
+        env["WRANGLER_OUTPUT_FILE_PATH"] = output_file
     env.update({"CLOUDFLARE_ACCOUNT_ID": C.ACCOUNT, "WRANGLER_SEND_METRICS": "false", "CI": "1", "NO_COLOR": "1"})
     return env
 
@@ -96,6 +124,40 @@ def readback_module(body):
     except Exception:   # a hostile or odd answer is a failed read-back, never an exception out of deploy()
         return None
     return got if isinstance(got, bytes) and got else None
+
+
+def uploaded_version(path):
+    """The version id of the ONE `version-upload` record for C.SCRIPT in wrangler's ND-JSON output file, or None."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(OUTPUT_MAX + 1)
+    except OSError:
+        return None
+    if len(raw) > OUTPUT_MAX:
+        return None
+    found = []
+    for line in raw.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            return None
+        if isinstance(rec, dict) and rec.get("type") == "version-upload":
+            found.append(rec)
+    if len(found) != 1 or found[0].get("worker_name") != C.SCRIPT:
+        return None
+    vid = found[0].get("version_id")
+    return vid if isinstance(vid, str) and VERSION_ID.fullmatch(vid) else None
+
+
+def subdomain_problem(body):
+    """The Worker's own workers.dev state, read back: on (boxes post to that one URL) and no version previews."""
+    try:
+        r = json.loads(body)["result"]
+    except (ValueError, KeyError, TypeError):
+        return "unreadable"
+    if not isinstance(r, dict) or r.get("enabled") is not True or r.get("previews_enabled") is not False:
+        return "subdomain"
+    return None
 
 
 def settings_problem(body):
@@ -126,7 +188,7 @@ def settings_problem(body):
     return None
 
 
-def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=None):
+def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=None, post=http_post_json):
     """Returns (result, code): ("ok", "BOXLOG_DEPLOYED") or ("failed", "BOXLOG_DEPLOY_FAILED:<step>"). Never raises."""
     try:
         token = pins.load_secret(SECRET, environ, pins_path)
@@ -143,7 +205,15 @@ def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=
             return "failed", "BOXLOG_DEPLOY_FAILED:build"
         if not want:
             return "failed", "BOXLOG_DEPLOY_FAILED:build"
-        if wrangler(["deploy"], env) != 0:
+        if post("%s/accounts/%s/workers/scripts/%s/subdomain" % (API, C.ACCOUNT, C.SCRIPT), token, SUBDOMAIN_STATE) != 200:
+            return "failed", "BOXLOG_DEPLOY_FAILED:subdomain"
+        outfile = os.path.join(out, "wrangler-output.ndjson")
+        if wrangler(["versions", "upload"], wrangler_env(token, environ, outfile)) != 0:
+            return "failed", "BOXLOG_DEPLOY_FAILED:upload"
+        vid = uploaded_version(outfile)
+        if vid is None:
+            return "failed", "BOXLOG_DEPLOY_FAILED:upload"
+        if wrangler(["versions", "deploy", vid + "@100%", "-y"], env) != 0:
             return "failed", "BOXLOG_DEPLOY_FAILED:deploy"
         status, got = get("%s/accounts/%s/workers/scripts/%s/content/v2" % (API, C.ACCOUNT, C.SCRIPT), token)
     got = readback_module(got) if status == 200 else None
@@ -152,6 +222,9 @@ def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=
     status, body = get("%s/accounts/%s/workers/scripts/%s/settings" % (API, C.ACCOUNT, C.SCRIPT), token)
     if status != 200 or settings_problem(body) is not None:
         return "failed", "BOXLOG_DEPLOY_FAILED:settings"
+    status, body = get("%s/accounts/%s/workers/scripts/%s/subdomain" % (API, C.ACCOUNT, C.SCRIPT), token)
+    if status != 200 or subdomain_problem(body) is not None:
+        return "failed", "BOXLOG_DEPLOY_FAILED:subdomain"
     return "ok", "BOXLOG_DEPLOYED"
 
 
