@@ -2,7 +2,7 @@
 
 New runs go to `docs/results/runs/<issue>-<slug>.md`, one file per run. This file is the history. Do not add a section here.
 
-The live CLI smoke matrix of the published `pagefeather` 0.7.1 (#3469) is in [runs/ls1220-cli-0.7.1.md](results/runs/ls1220-cli-0.7.1.md).
+The live CLI smoke matrix of the published `pagefeather` 0.7.1 (#3469) is in [runs/3469-ls1220-cli-matrix.md](results/runs/3469-ls1220-cli-matrix.md).
 
 Each row is one deploy and one test run.
 
