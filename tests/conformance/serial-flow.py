@@ -16,7 +16,7 @@ Environment: B (the site origin; https, or http for a loopback host only), ADMIN
 Usage: python3 -I serial-flow.py --out FILE [--rounds N] [--sleep-ms MS]     (N 1..50, default 10; MS 0..5000, default 300)
 Output FILE: CSV, one line per request: round,step,method,path,status,wall_ms. The path has no query and numeric ids are
 {id}. Nothing else is written there, and no nonce, cookie, body, password or query goes to the file, stdout or stderr.
-Exit: 0 all steps as expected; 1 a step failed (stderr names the step and the status, never a value); 2 bad usage.
+Exit: 0 all steps as expected; 1 a step failed (stderr names the step and the status, and for a 3xx the Location path and the NAMES of its query keys, never a value); 2 bad usage.
 """
 import argparse
 import csv
@@ -121,6 +121,25 @@ def scrub_path(target):
     return p if re.fullmatch(r"/[A-Za-z0-9._/{}-]*", p) else "/?"
 
 
+def redirect_where(location, own_host):
+    """Where a 3xx goes, for the failure line: the path, then the NAMES of the query keys (never a value, #2116/#2382). Plain characters only,
+    bounded: at most 6 keys of 24 characters. A Location on another host is named 'other host' and nothing else of it."""
+    try:
+        u = urllib.parse.urlsplit(location or "")
+    except ValueError:
+        return "an unreadable Location"
+    if u.hostname and u.hostname.lower() != (own_host or "").lower():
+        return "other host"
+    out = scrub_path(u.path or "/")
+    keys = []
+    for part in u.query.split("&"):
+        k = urllib.parse.unquote_plus(part.split("=", 1)[0])
+        k = re.sub(r"[^A-Za-z0-9_.-]", "", k)[:24]
+        if k and k not in keys:
+            keys.append(k)
+    return out + (" keys=" + ",".join(keys[:6]) if keys else "")
+
+
 class Session:
     def __init__(self, base, sleep_ms, writer, flush):
         u = urllib.parse.urlsplit(base)
@@ -155,7 +174,7 @@ class Session:
             h["Cookie"] = "; ".join("%s=%s" % (k, v) for k, v in self.jar.items())
         h.update(headers or {})
         conn = self.conn_cls(self.host, self.port, timeout=120)
-        status, data, cookies = 0, b"", []
+        status, data, cookies, loc = 0, b"", [], ""
         t0 = time.perf_counter()
         err = None
         try:
@@ -163,6 +182,7 @@ class Session:
             r = conn.getresponse()
             data, status = r.read(), r.status
             cookies = [v for k, v in r.getheaders() if k.lower() == "set-cookie"]
+            loc = r.getheader("Location") or ""
         except (OSError, http.client.HTTPException) as e:
             err = type(e).__name__   # the class only: a message can carry the target
         finally:
@@ -174,7 +194,8 @@ class Session:
         if err:
             raise Fail("round %d step %s: no answer (%s)" % (rnd, step, err))
         if status not in expect:
-            raise Fail("round %d step %s: HTTP %d, expected %s" % (rnd, step, status, "/".join(str(x) for x in expect)))
+            go = (", redirect to " + redirect_where(loc, self.host)) if 300 <= status < 400 else ""
+            raise Fail("round %d step %s: HTTP %d, expected %s%s" % (rnd, step, status, "/".join(str(x) for x in expect), go))
         return status, data
 
 

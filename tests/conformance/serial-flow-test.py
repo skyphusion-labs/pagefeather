@@ -78,9 +78,9 @@ ok("scrub_path: no query, no fragment, ids templated",
 
 # ---- the stub WordPress ---------------------------------------------------------------------------------------------
 class Stub:
-    def __init__(self, break_step=None, login_cookie=True, rest_id=91):
+    def __init__(self, break_step=None, login_cookie=True, rest_id=91, dash_loc=None):
         self.log, self.inflight, self.max_inflight, self.lock, self.break_step = [], 0, 0, threading.Lock(), break_step
-        self.login_cookie, self.rest_id = login_cookie, rest_id
+        self.login_cookie, self.rest_id, self.dash_loc = login_cookie, rest_id, dash_loc
         self.bad = []   # requests the driver should never make
 
 
@@ -134,6 +134,8 @@ def make_handler(st):
                     code, extra = 302, [("Location", "/wp-login.php")]
                 elif method == "GET" and u.path == "/wp-admin/":
                     step, code, resp = "dashboard", 200, DASH.encode()
+                    if st.dash_loc:
+                        code, resp, extra = 302, b"", [("Location", st.dash_loc)]
                 elif method == "POST" and u.path == "/wp-admin/post.php" and not u.query:
                     f = urllib.parse.parse_qs(body.decode())
                     step = "quickdraft"
@@ -228,6 +230,20 @@ for brk in ("rest_save", "dashboard", "trash"):
     ok("%s answers 500: exit 1, stderr names step %s and HTTP 500, no planted value" % (brk, brk if brk != "trash" else "trash"),
        p.returncode == 1 and ("step %s" % brk) in p.stderr and "HTTP 500" in p.stderr and not leaked("\n".join(rows), p.stdout, p.stderr))
     ok("%s: the row of the failed request is in the CSV, with status 500" % brk, rows[-1].split(",")[1] == brk and rows[-1].split(",")[4] == "500")
+print("-- a 3xx names WHERE it goes: the path and the NAMES of the query keys, never a value (#2116, #2382)")
+PLANT = "PLANTEDvalue9Zk3"
+LOC = "/wp-admin/upgrade.php?_wp_http_referer=%s&step=1&redirect_to=http%%3A%%2F%%2Fx.invalid%%2F%s" % (PLANT, PLANT)
+out = os.path.join(tmp, "r1.csv")
+p = drive(SRC, Stub(dash_loc=LOC), 1, 0, out)
+ok("a dashboard 302: exit 1, stderr names the Location path and the key names",
+   p.returncode == 1 and "HTTP 302, expected 200, redirect to /wp-admin/upgrade.php keys=_wp_http_referer,step,redirect_to" in p.stderr)
+ok("a planted value in the Location query never prints (stdout, stderr, CSV)", PLANT not in p.stdout + p.stderr + open(out).read() and "x.invalid" not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/wp-login.php?redirect_to=%s&reauth=1" % PLANT), 1, 0, os.path.join(tmp, "r2.csv"))
+ok("a login bounce reads as a login bounce, with its key names", "redirect to /wp-login.php keys=redirect_to,reauth" in p.stderr and PLANT not in p.stderr)
+p = drive(SRC, Stub(dash_loc="https://evil.invalid/%s?k=%s" % (PLANT, PLANT)), 1, 0, os.path.join(tmp, "r3.csv"))
+ok("a Location on another host says only 'other host'", "redirect to other host" in p.stderr and PLANT not in p.stderr and "evil" not in p.stderr)
+p = drive(SRC, Stub(dash_loc="/wp-admin/x.php?" + "&".join("k%d=v" % i for i in range(20)) + "&" + "L" * 300 + "=v"), 1, 0, os.path.join(tmp, "r4.csv"))
+ok("at most 6 key names, each cut at 24 characters", "keys=k0,k1,k2,k3,k4,k5" in p.stderr and "k6" not in p.stderr and "L" * 25 not in p.stderr)
 p = drive(SRC, Stub(), 1, 0, os.path.join(tmp, "bad-pw.csv"), password="notThePassword")
 ok("a wrong password: exit 1, step login, the password is not in the output", p.returncode == 1 and "login" in p.stderr and "notThePassword" not in p.stdout + p.stderr)
 
@@ -306,12 +322,24 @@ if m:
     out = os.path.join(tmp, "m1.csv")
     p = drive(m, Stub(), 1, 0, out)
     ok("MUTANT the CSV writes the request target: the trash nonce LEAKS into the CSV (the scrub test can go red)", NONCE_TRASH in open(out).read())
-m = mutant("failmsg", 'raise Fail("round %d step %s: HTTP %d, expected %s" % (rnd, step, status, "/".join(str(x) for x in expect)))',
+m = mutant("failmsg", 'raise Fail("round %d step %s: HTTP %d, expected %s%s" % (rnd, step, status, "/".join(str(x) for x in expect), go))',
            'raise Fail("round %d step %s: HTTP %d, target %s" % (rnd, step, status, target))')
 if m:
     out = os.path.join(tmp, "m2.csv")
     p = drive(m, Stub(break_step="trash"), 1, 0, out)
     ok("MUTANT the failure message carries the target: the nonce LEAKS to stderr", bool(leaked(p.stderr)))
+m = mutant("loc-values", 'out + (" keys=" + ",".join(keys[:6]) if keys else "")', 'out + ("?" + u.query)')
+if m:
+    p = drive(m, Stub(dash_loc=LOC), 1, 0, os.path.join(tmp, "m5.csv"))
+    ok("MUTANT the Location query is printed: the planted value LEAKS to stderr (the no-value test can go red)", PLANT in p.stderr)
+m = mutant("loc-host", 'return "other host"', 'return location')
+if m:
+    p = drive(m, Stub(dash_loc="https://evil.invalid/%s?k=%s" % (PLANT, PLANT)), 1, 0, os.path.join(tmp, "m6.csv"))
+    ok("MUTANT another host is printed whole: the planted value LEAKS (the host test can go red)", PLANT in p.stderr)
+m = mutant("loc-nokey", 'out + (" keys=" + ",".join(keys[:6]) if keys else "")', 'out')
+if m:
+    p = drive(m, Stub(dash_loc=LOC), 1, 0, os.path.join(tmp, "m7.csv"))
+    ok("MUTANT the key names dropped: the key-name assertion goes red", "keys=_wp_http_referer" not in p.stderr)
 m = mutant("cookie", 'self.writer.writerow([rnd, step, method, scrub_path(target), status, "%.1f" % ms])',
            'self.writer.writerow([rnd, step, method, scrub_path(target), status, "%.1f" % ms, h.get("Cookie")])')
 if m:
