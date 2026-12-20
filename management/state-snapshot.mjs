@@ -116,6 +116,7 @@ const payload = ({ format, version, storeId, cutoff, tables, counts }) => ({ for
 
 export async function validateSnapshot(snapshot) {
   try {
+    snapshot = structuredClone(snapshot);
     if (!exact(snapshot, ['format', 'version', 'storeId', 'cutoff', 'tables', 'counts', 'digest']) ||
         snapshot.format !== SNAPSHOT_FORMAT || snapshot.version !== SNAPSHOT_VERSION ||
         !id(snapshot.storeId) || !exact(snapshot.cutoff, ['generation', 'at']) ||
@@ -157,12 +158,15 @@ export function stagingTables(snapshot) {
 }
 
 export async function stageSnapshot(adapter, snapshot, options = {}) {
-  await validateSnapshot(snapshot);
+  snapshot = await validateSnapshot(snapshot);
   const { expectedStoreId } = options;
   try {
     const identity = await adapter.identity();
-    if (!id(expectedStoreId) || identity.storeId !== expectedStoreId) transferError('authority');
+    if (!id(expectedStoreId) || identity.storeId !== expectedStoreId || identity.generation !== 0) transferError('authority');
     if (snapshot.tables.operations.some(row => row.state === 'running')) transferError('busy');
+    const existing = await adapter.readTables();
+    if (Object.entries(existing).some(([name, rows]) =>
+      !['schema_version', 'grant_actions'].includes(name) && rows.length > 0)) transferError('stage');
     const tables = stagingTables(snapshot);
     await adapter.stageTables(tables, { expectedStoreId });
     const actual = normalizeTables(await adapter.readTables());

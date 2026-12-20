@@ -42,12 +42,23 @@ The migration functions preview the source, destination and required site
 bindings. Pause requires an exclusive authority and no running operations.
 After pausing, export and stage, compare the records and grants, confirm
 the site bindings, then transfer the authority to the destination
-controller and increment the generation. A shared store transfers authority
-without copying rows and revokes its existing tokens. A stale lease cannot
+controller and increment the generation. Both shared and separate store
+handoffs revoke source tokens. A shared store transfers authority
+without copying rows. A stale lease cannot
 write through the adapter. Every write and claim must use the same
 authority and `runWrite` fence. A controller with direct database access
 can bypass this fence, so activation is unsafe until all write paths
 are covered and access to the coordinator is controlled.
+
+The lease is a plain state record and is not a secret or authentication
+credential. Restrict coordinator access to trusted controllers. Provision a
+unique store ID for each physical store. Reusing an ID can make a separate
+database appear to hold authority and prevent staging.
+
+The snapshot layer checks that a destination reports generation zero and
+contains no controller rows before staging. The adapter must repeat both
+checks atomically with its import. Validation returns a detached copy so
+the caller cannot change the validated data while staging is in progress.
 
 If export or import fails, leave the source paused while investigating.
 Resume the source with a new generation and revoke its tokens when it is

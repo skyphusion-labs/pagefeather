@@ -2393,6 +2393,11 @@ jobs:
           unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
           export PATH="$deno_dir:$PATH"
           bash management/run-tests.sh
+      - name: Controller state transfer guards, named mutants (#3592)
+        run: |
+          set -euo pipefail
+          node tests/management/state-mutations.mjs --check
+          node tests/management/state-mutations.mjs
       - name: Independent integration checks on merged components
         run: |
           set -euo pipefail

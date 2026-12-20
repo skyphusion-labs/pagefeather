@@ -38,13 +38,23 @@ export function initializeAuthority(db, { storeId, controllerId }) {
 // bypasses this fence. Do not activate a controller until all write paths use this adapter.
 export function sqliteAuthority(db, { fixtureActivation = false } = {}) {
   let changing = false;
+  const assertFixtureActivation = (...adapters) => {
+    const memory = handle => handle.prepare('PRAGMA database_list').all().every(row => !row.file);
+    if (!fixtureActivation || !memory(db) || adapters.some(a => {
+      const handle = storeHandles.get(a);
+      return !handle || !memory(handle.db);
+    })) transferError('authority');
+  };
+  const validState = s => s && validId(s.storeId) && validId(s.controllerId) &&
+    Number.isSafeInteger(s.generation) && s.generation >= 1 &&
+    ['active', 'paused'].includes(s.phase) && typeof s.dirty === 'boolean' &&
+    (s.previous === null || (validId(s.previous?.storeId) && validId(s.previous?.controllerId)));
   const read = () => {
     try {
       const row = db.prepare('SELECT state FROM controller_authority WHERE singleton = 1').get();
       if (!row) transferError('authority');
       const s = JSON.parse(row.state);
-      if (!validId(s.storeId) || !validId(s.controllerId) || !Number.isSafeInteger(s.generation) ||
-          s.generation < 1 || !['active', 'paused'].includes(s.phase)) transferError('authority');
+      if (!validState(s)) transferError('authority');
       return s;
     } catch { transferError('authority'); }
   };
@@ -54,21 +64,24 @@ export function sqliteAuthority(db, { fixtureActivation = false } = {}) {
   };
   return {
     status: read,
-    assertFixtureActivation(...adapters) {
-      // Production activation remains disabled pending independent review. Only in-memory fixtures may transfer.
-      const memory = handle => handle.prepare('PRAGMA database_list').all().every(row => !row.file);
-      if (!fixtureActivation || !memory(db) || adapters.some(a => {
-        const handle = storeHandles.get(a);
-        return !handle || !memory(handle.db);
-      })) transferError('authority');
-    },
+    assertFixtureActivation,
     assertChanging() { if (!changing) transferError('authority'); },
     change(lease, phase, fn) {
+      assertFixtureActivation();
       return transaction(db, () => {
         const state = read();
         if (!leaseMatches(state, lease, phase)) transferError('authority');
+        const before = structuredClone(state);
         changing = true;
-        try { return save(sync(fn(state))); } finally { changing = false; }
+        try {
+          const next = sync(fn(state));
+          const pause = validState(next) && before.phase === 'active' && next.phase === 'paused' &&
+            next.generation === before.generation && next.storeId === before.storeId &&
+            next.controllerId === before.controllerId;
+          const advance = validState(next) && next.phase === 'active' && next.generation === before.generation + 1;
+          if (!pause && !advance) transferError('authority');
+          return save(next);
+        } finally { changing = false; }
       });
     },
     inactive(storeId, fn) {

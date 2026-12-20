@@ -65,7 +65,7 @@ export async function pausedSnapshot({ authority, source, lease, at = Date.now()
 }
 
 export async function activateMigration({ authority, source, destination, lease, snapshot, controllerId, bindings, at = Date.now() }) {
-  await validateSnapshot(snapshot);
+  snapshot = await validateSnapshot(snapshot);
   authority.assertFixtureActivation(source, destination);
   if (!validId(controllerId) || !Number.isSafeInteger(at) || at < 0 ||
       !destination?.boundTo?.(authority) || destination.controllerId !== controllerId) transferError('authority');
@@ -78,11 +78,11 @@ export async function activateMigration({ authority, source, destination, lease,
     const target = destination.identity();
     if (target.storeId === lease.storeId) {
       if (!source.sameStore(destination)) transferError('authority');
-      // Invalidate old approvals before a new controller can claim queued work.
-      source.revokeTokens(at);
     } else {
       if (!sameRows(destination.readTables(), stagingTables(snapshot))) transferError('integrity');
     }
+    // The old controller can still read its store after a cross-store handoff.
+    source.revokeTokens(at);
     return { storeId: target.storeId, controllerId, generation: state.generation + 1,
       phase: 'active', dirty: false, previous: { storeId: state.storeId, controllerId: state.controllerId } };
   });

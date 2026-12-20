@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sqliteAuthority } from './state-sqlite.mjs';
+import { initializeAuthority, sqliteAuthority } from './state-sqlite.mjs';
 import { previewMigration, pauseMigration, pausedSnapshot, activateMigration, resumeSource, rollbackMigration } from './state-migration.mjs';
 import { operationStore } from './operations.mjs';
 
@@ -51,8 +51,12 @@ test('activation is disabled by default and cannot be enabled for a file-backed 
   const scratch = mkdtempSync(join(tmpdir(), 'pf-state-test-'));
   const fileDb = new DatabaseSync(join(scratch, 'authority.sqlite'));
   try {
+    const lease = initializeAuthority(fileDb, { storeId: 'store-a', controllerId: 'local-a' });
     assert.throws(() => sqliteAuthority(db).assertFixtureActivation(f.source), refused('authority'));
-    assert.throws(() => sqliteAuthority(fileDb, { fixtureActivation: true }).assertFixtureActivation(f.source), refused('authority'));
+    const fileAuthority = sqliteAuthority(fileDb, { fixtureActivation: true });
+    assert.throws(() => fileAuthority.assertFixtureActivation(f.source), refused('authority'));
+    assert.throws(() => fileAuthority.change(lease, 'active', s => ({ ...s, generation: 2 })), refused('authority'));
+    assert.deepEqual(fileAuthority.status(), lease);
   } finally { fileDb.close(); db.close(); f.close(); rmSync(scratch, { recursive: true }); }
 });
 
