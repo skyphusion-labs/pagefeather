@@ -352,6 +352,10 @@ def fn_text(name):
     m = re.search(r"^%s\(\) \{.*?^\}\n" % name, JOB, re.M | re.S)
     return m.group(0) if m else ""
 
+LAST_SLEPT = None  # the settle wait the last run_sweep asked for (sleep is stubbed, so the wait costs nothing)
+
+NOW = 1_700_000_000  # the fixed epoch second every run_sweep runs at
+
 def run_sweep(fetch_ok, deadline_in=1000, join_json='{"rows_with_id":1,"joined":1,"cpu_joined":1,"join_rate":1.0,"truncated_windows":0}', settle="0"):
     root = tempfile.mkdtemp(prefix="mr1214s.")
     try:
@@ -364,7 +368,8 @@ def run_sweep(fetch_ok, deadline_in=1000, join_json='{"rows_with_id":1,"joined":
         open(os.path.join(RT, "rows.jsonl"), "w").write('{"id": "a1", "total": 1}\n')
         script = "\n".join([
             "set -u", "O=%s" % O, "RT=%s" % RT, "NAME=mr1214l-a70", "LOGSVC=mr1214l-a70", "ATT=/x/attrib.py", "RAW_ROWS=$RT/rows.jsonl; export RAW_ROWS",
-            "LOGS_SETTLE_S=%s" % settle, "epoch() { date -u +%s; }", "DEADLINE=$(( $(epoch) + %d ))" % deadline_in,
+            "LOGS_SETTLE_S=%s" % settle, "epoch() { echo %d; }" % NOW, "DEADLINE=$(( $(epoch) + %d ))" % deadline_in,   # a fixed clock: the budget is a function of deadline_in alone
+            "sleep() { echo \"$1\" > \"$RT/slept\"; }",
             "note() { echo \"$*\" >> \"$O/notes.txt\"; }", ": > \"$O/notes.txt\"",
             "fetch_logs() { echo called >> \"$RT/fetch-called\"; echo \"$5\" >> \"$RT/fetch-budget\"; " + ("echo '{\"headers\": {\"cf-connecting-ip\": \"203.0.113.9\"}}' >> \"$4\"; return 0; }" if fetch_ok else "return 1; }"),
             fn_text("sweep_join"), "sweep_join a-c70 $RT/rows.jsonl $RT/logs-a-c70.jsonl 1; echo rc=$?"])
@@ -373,6 +378,8 @@ def run_sweep(fetch_ok, deadline_in=1000, join_json='{"rows_with_id":1,"joined":
         for d, _, fs in os.walk(O):
             for f in fs:
                 files[f] = open(os.path.join(d, f)).read()
+        global LAST_SLEPT
+        LAST_SLEPT = open(os.path.join(RT, "slept")).read().strip() if os.path.exists(os.path.join(RT, "slept")) else None
         called = os.path.exists(os.path.join(RT, "fetch-called"))
         bud = open(os.path.join(RT, "fetch-budget")).read().strip() if os.path.exists(os.path.join(RT, "fetch-budget")) else None
         return r.stdout.strip(), r.stderr, files, called, bud
@@ -494,7 +501,12 @@ if BASH:
     out, err, files, called, bud = run_sweep(True, deadline_in=10000)
     check("sweep_join: the read budget is at most 300 s", (called, bud), (True, "300"))
     out, err, files, called, bud = run_sweep(True, deadline_in=-420 + 100 + 60, settle="90")
-    check("sweep_join: near the end the budget is the room that is left after the settle wait, under 300 and at least 20 (room 160 s, settle clipped to 53 s)", (called, bud), (True, "107"))
+    check("sweep_join: near the end the budget is the room that is left after the settle wait, under 300 and at least 20 (room 160 s, settle clipped to 53 s)", (called, bud, LAST_SLEPT), (True, "107", "53"))
+    # the boundary second, fixed clock: room = DEADLINE + 420 - now. room 29 -> settle 9, budget 20 (the least that starts a read); room 28 -> settle 9, budget 19 (NOT RUN).
+    out, err, files, called, bud = run_sweep(True, deadline_in=-420 + 29, settle="90")
+    check("sweep_join: boundary, room 29 s gives budget 20 and the read starts", (called, bud, LAST_SLEPT), (True, "20", "9"))
+    out, err, files, called, bud = run_sweep(True, deadline_in=-420 + 28, settle="90")
+    check("sweep_join: boundary, room 28 s gives budget 19 and no read starts (NOT RUN)", (called, "NOT RUN" in files.get("notes.txt", "")), (False, True))
 check("job.sh: no logs-query output goes to $O (the probe answer and the sweep are written under $RT)", [l for l in JOB.splitlines() if "logs-query" in l and re.search(r">\s*\"\$O/", l.split("2>")[0])], [])
 check("job.sh: the probe answer file is under $RT only", sorted(set(re.findall(r"\"(\$[A-Z]+)/logs-probe-\$cfg\.json\"", JOB))), ["$RT"])
 
