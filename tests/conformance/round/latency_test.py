@@ -345,6 +345,58 @@ def good_with(latency_bytes, hold=False):
     return o
 
 
+class PageLines(unittest.TestCase):
+    """#3318: the per page lines of latency.txt, `p4xx <label> <n>` and `drop <label> <status>`. The reader stays strict: a line of no shape refuses the whole file."""
+
+    def read(self, extra, over=None):
+        return L.read_all(cells_file(over=over, extra=extra))
+
+    def test_3318_page_lines_are_read_and_reach_the_verdict(self):
+        cells, paths = self.read("p4xx home 0\np4xx p1 7\ndrop page2 404\ndrop feed EXC\n", over={("browse", 1): (112, 240, 3021, 7, 0, 0)})
+        self.assertEqual(paths, {"p4xx": {"home": 0, "p1": 7}, "drop": {"page2": "404", "feed": "EXC"}})
+        self.assertEqual({c["state"] for c in cells.values()}, {"MEASURED"})
+        v = L.box_verdict(files={L.FILE_NAME: cells_file(over={("browse", 1): (112, 240, 3021, 7, 0, 0)}, extra="p4xx p1 7\ndrop page2 404\n")})
+        self.assertEqual(v["paths"], {"p4xx": {"p1": 7}, "drop": {"page2": "404"}})
+        self.assertTrue(L.verdict_ok(v))
+
+    def test_3318_a_file_with_no_page_lines_has_empty_paths(self):
+        self.assertEqual(L.read_all(cells_file())[1], {"p4xx": {}, "drop": {}})
+        self.assertEqual(L.box_verdict(files={L.FILE_NAME: cells_file()})["paths"], {"p4xx": {}, "drop": {}})
+
+    def test_3318_a_bad_page_line_refuses_the_whole_file(self):
+        for bad in ("p4xx nosuch 1\n", "p4xx /?p=1 1\n", "p4xx p1 01\n", "p4xx p1 -1\n", "p4xx p1\n", "drop p1 99\n", "drop p1 404 extra\n", "drop p1 600\n", "drop p1 4xx\n",
+                    "p4xx p1 1\np4xx p1 1\n", "drop p1 404\ndrop p1 404\n", "p4xx p1 1 \n", "drop p1\ttab\n"):
+            with self.subTest(bad=bad):
+                cells, paths = self.read(bad)
+                self.assertEqual({c["state"] for c in cells.values()}, {"PARSE"}, bad)
+                self.assertEqual(paths, {"p4xx": {}, "drop": {}})
+
+    def test_3318_4xx_named_by_page_cannot_exceed_the_4xx_of_the_cells(self):
+        cells, _ = self.read("p4xx p1 1\n")   # the cells hold no 4xx
+        self.assertEqual({c["state"] for c in cells.values()}, {"PARSE"})
+
+    def test_3318_page_lines_count_toward_the_4_kib_limit(self):
+        data = cells_file(extra="drop p1 404\n" * 400)
+        self.assertGreater(len(data), L.MAX_FILE)
+        self.assertEqual({c["state"] for c in L.read_all(data)[0].values()}, {"PARSE"})
+
+    def test_3318_verdict_ok_checks_the_paths_it_stores(self):
+        good = L.box_verdict(files={L.FILE_NAME: cells_file(over={("browse", 1): (112, 240, 3021, 7, 0, 0)}, extra="p4xx p1 7\n")})
+        self.assertTrue(L.verdict_ok(good))
+        for mutate in (lambda v: v["paths"]["p4xx"].update({"zz": 1}), lambda v: v["paths"]["p4xx"].update({"p1": 8}), lambda v: v["paths"]["drop"].update({"p1": "40"}),
+                       lambda v: v["paths"].update({"extra": {}}), lambda v: v.update({"paths": []}), lambda v: v["paths"]["p4xx"].update({"p1": True})):
+            v = copy.deepcopy(good)
+            mutate(v)
+            self.assertFalse(L.verdict_ok(v))
+        old = copy.deepcopy(good)
+        del old["paths"]
+        self.assertTrue(L.verdict_ok(old))   # a state written before the paths existed has none
+
+    def test_3318_a_scan_hold_or_a_deadline_reads_no_page_line(self):
+        self.assertEqual(L.box_verdict(scan="hold", files={L.FILE_NAME: cells_file(extra="drop p1 404\n")})["paths"], {"p4xx": {}, "drop": {}})
+        self.assertEqual(L.box_verdict(deadline=True, files={L.FILE_NAME: cells_file(extra="drop p1 404\n")})["paths"], {"p4xx": {}, "drop": {}})
+
+
 class CollectEndToEnd(unittest.TestCase):
     def run_file(self, out):
         self.assertEqual((out["status"], out["closed"]), ("closed", True))

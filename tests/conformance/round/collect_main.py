@@ -20,7 +20,7 @@ import kinds as K  # noqa: E402
 import results as R  # noqa: E402
 
 GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CONSTANT here, not a secret (ernst MUST 31.5); same value as start.GH_APP_ID
-CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
+CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "CF_BOXLOG_KV_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
                  "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
                  "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1", "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1",
                  "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3")
@@ -102,6 +102,7 @@ def _ops(sec, store):
     root = os.environ.get("RUNNER_TEMP") or "/tmp"
     ops = IO.BrokerOps(broker, tag, inputs, os.path.join(root, "pf-collect"), arm)
     ops.arm = arm
+    broker.configure_boxlog(None, rec["run_id"], sec["CF_BOXLOG_KV_TOKEN"])   # teardown deletes the registry key of every stem (pf#3323)
     return ops.prime()
 
 

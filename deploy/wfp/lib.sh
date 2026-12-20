@@ -2409,9 +2409,9 @@ down_empty_bucket() {
 # Carry an enrolled inventory only after both records have been written.
 # Legacy sites have no inventory and need no additional write.
 carry_package_manifest() {
-  local b=$1 w=$2
+  local b=$1 w=$2 site=$3 dbref=$4
   [ -f "$w/inputs.json" ] || return 0
   python3 -I -c 'import json,sys; sys.exit(0 if "package_manifest" in json.load(open(sys.argv[1])) else 1)' "$w/inputs.json" || return 0
-  python3 -I "$WFP/build_inputs.py" manifest-carry "$w/inputs.json" "$w/record.json" "$w/settings-rec.json" > "$w/carried.json" || return 1
+  python3 -I "$WFP/build_inputs.py" manifest-carry "$w/inputs.json" "$w/record.json" "$w/settings-rec.json" "$site" "$dbref" > "$w/carried.json" || return 1
   python3 -I "$WFP/build_inputs.py" put "$b" "$w/carried.json" || return 1
 }

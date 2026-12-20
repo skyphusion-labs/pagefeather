@@ -446,8 +446,7 @@ class Store(unittest.TestCase):
             n[0] += 1
             return None if n[0] == 1 else real(k, d)
         r.put_if_absent = flaky
-        with self.assertRaises(CO.RecordBad):
-            CO.run_collect(st, ops, F.NOW)   # the state is saved, the history create answers nothing usable
+        CO.run_collect(st, ops, F.NOW)   # the end save: the state is saved, the history create answers nothing usable. The pass goes on (the counters are stepped back, #3319 F1), the box stays up and the final save lands
         reads = len([c for c in ops.log if c[0] == "box_status"])
         o = CO.run_collect(st, ops, F.CREATED + F.DEADLINE_OFF + 1)   # the next pass is past the deadline: the saved end still stands
         self.assertTrue(o["closed"], o)
@@ -621,6 +620,10 @@ class FakeBroker:
     def load_round_state(self):
         self.calls.append(("state",))
 
+    def boxlog_unregister(self, stem):
+        self.calls.append(("boxlog_unregister", stem))
+        return {"delete": 200, "get": 404, "gone": True}
+
     def vultr_api(self, m, p):
         self.calls.append((m, p))
         return 200, {"instance": {"label": "pfbox-x"}, "firewall_group": {"description": "d"}}
@@ -687,6 +690,10 @@ class Ops(unittest.TestCase):
             self.require_lane(key.split("/")[1])
             return super().s3(method, key, query)
 
+        def boxlog_unregister(self, stem):
+            self.require_lane(stem)
+            return super().boxlog_unregister(stem)
+
         def diff_and_sweep(self, *, sweep, stem):
             self.require_lane(stem)
             return {"clean": True}
@@ -706,7 +713,7 @@ class Ops(unittest.TestCase):
                 CO.run_collect(st, ops, F.NOW)
             status.assert_not_called()
         result = st.cstate()["boxes"][stem]["teardown"]
-        for item in ("r2", "creds", "cf"):
+        for item in ("r2", "creds", "cf", "boxlog"):
             self.assertTrue(result.get(item) == "gone", item)
         self.assertTrue(st.record()["stems"][0]["state"] == "torn_down")
 
@@ -896,6 +903,28 @@ class Ops(unittest.TestCase):
             open(os.path.join(d, FakeBroker.STOP_FILE), "w").write("S")
             got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
         self.assertEqual(got, {"job.log": b"j"})
+
+    def test_a_released_summarize_log_is_read_a_held_or_repeated_one_costs_only_itself(self):   # #3319
+        def tgz(names):
+            d = tempfile.mkdtemp()
+            with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                for name in names:
+                    ti = tarfile.TarInfo(name)
+                    ti.size = 8
+                    t.addfile(ti, io.BytesIO(b"STOP: x\n"))
+            return d
+        rel = {"results/summarize-wp.log", "results/summarize-wc.log", "results/job.log"}
+        got = IO._read_members(tgz(["summarize-wp.log", "job.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel)
+        self.assertEqual(sorted(got), ["job.log", "summarize-wp.log"])
+        got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
+        self.assertEqual(got, {})   # not released: not read
+        got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel, {"summarize-wp.log"})
+        self.assertEqual(got, {})   # held back: not read, and the row is not held
+        for alias in ("./summarize-wp.log", "x/../summarize-wp.log"):   # #3347: the function normalises `held` itself, as it says
+            got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel, {alias})
+            self.assertEqual(got, {}, alias)
+        got = IO._read_members(tgz(["summarize-wp.log", "summarize-wp.log", "summarize-wc.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel)
+        self.assertEqual(sorted(got), ["summarize-wc.log"])   # a repeated name is dropped
 
     def test_released_job_log_and_conditions_still_reach_classify(self):
         members = {"job.log": b"finalize start (job rc 0)\n", "conditions.txt": b"job failures: none\n"}

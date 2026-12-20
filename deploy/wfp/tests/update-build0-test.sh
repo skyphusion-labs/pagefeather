@@ -204,7 +204,7 @@ enrolled_case() {
   fi
   port=$(cat "$T/port")
   export WFP_S3_ENDPOINT="http://127.0.0.1:$port" WFP_S3_KEY_ID=test WFP_S3_SECRET=test
-  export ENROLLED_TEST=1 FIXTURE="$T/enrolled"
+  export ENROLLED_TEST=1 FIXTURE="$T/enrolled" WFP_MANIFEST_DATABASE_REF=db
   mkdir -p "$FIXTURE"
   python3 -I - "$WFP" "$FIXTURE" <<'PYFIX'
 import json, pathlib, sys
@@ -217,7 +217,7 @@ inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="", IMPORT_THEMES="",
 build = dict(v=1, inputs=inputs, engine="", build="r1", written="old", tree="", content_id="")
 settings = dict(v=1, settings={}, secrets=[])
 packages = [dict(kind="plugin", slug="alpha", version="1", source="local:alpha", sha256="a"*64)]
-manifest = enroll("example", build, settings, "db", "r1", "wp", packages)
+manifest = enroll("shop", build, settings, "db", "r1", "wp", packages)
 for name, data in (("previous", attach(build, manifest)), ("current", dict(build, build="r2")),
                    ("settings", settings)):
     (d / (name + ".json")).write_text(json.dumps(data))
@@ -226,7 +226,7 @@ PYFIX
   if [ "${rc:-}" != 0 ] || [ "$DEPLOYED" != 1 ]; then
     echo "  FAIL enrolled update did not finish (rc ${rc:-none})"; echo "$OUT"; fails=$((fails + 1))
   elif python3 -I "$WFP/build_inputs.py" get bkt "$FIXTURE/stored.json" &&
-       python3 -I "$WFP/build_inputs.py" manifest-read "$FIXTURE/stored.json" "$FIXTURE/settings.json" > "$FIXTURE/read.json" &&
+       python3 -I "$WFP/build_inputs.py" manifest-read "$FIXTURE/stored.json" "$FIXTURE/settings.json" shop db > "$FIXTURE/read.json" &&
        python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["base_release"] != "r2")' "$FIXTURE/read.json"; then
     echo "  ok   enrolled update deploys and stores the verified inventory"
   else

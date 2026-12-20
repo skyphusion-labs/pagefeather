@@ -63,8 +63,40 @@ jobs:
       - name: an unmerged sha waits here for a reviewer
         run: echo "approved by the conformance-unmerged reviewers"
 
-  start:
+  boxlog-deploy:
+    # pf-box-log, the box log ingest Worker (#3322, ernst TM-BS1219 N4, N13): deployed from this workflow's own commit before the first mint.
+    # Its OWN job: the one third-party tool (wrangler, at the exact version of its lockfile, `npm ci --ignore-scripts`, called by path, no npx)
+    # runs here and sees ONE secret, the deploy token, never the mint token, the Vultr key or a MySQL password. contents: read only.
+    # It never fails the round: the result is `ok` or `failed`, and START puts no BOXLOG_* key anywhere unless it reads `ok`.
     needs: [gate, approve]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: conformance
+    concurrency:
+      group: conformance-round
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.deploy.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0   # the dispatched ref (main only, by the environment): the Worker is deployed from this commit, never the sha under test
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: install the locked wrangler (no secret in this step)
+        run: npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts --no-audit --no-fund
+      - name: deploy pf-box-log and read it back (a failure is a result, not a failed round)
+        id: deploy
+        env:
+          CF_BOXLOG_DEPLOY_TOKEN: ${{ secrets.CF_BOXLOG_DEPLOY_TOKEN }}
+        run: python3 -I tests/conformance/boxlog/deploy.py
+
+  start:
+    needs: [gate, approve, boxlog-deploy]
     if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -93,8 +125,10 @@ jobs:
           START_TAG: ${{ needs.gate.outputs.tag }}
           START_RUN_ID: ${{ needs.gate.outputs.run_id }}
           START_MERGED: ${{ needs.gate.outputs.merged }}
+          START_BOXLOG_DEPLOY: ${{ needs.boxlog-deploy.outputs.result }}     # `ok` or `failed`; START trusts only the exact word `ok` (N4)
           CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
           CF_READ_TOKEN: ${{ secrets.CF_READ_TOKEN }}
+          CF_BOXLOG_KV_TOKEN: ${{ secrets.CF_BOXLOG_KV_TOKEN }}
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
           RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
           RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}
@@ -120,6 +154,7 @@ jobs:
           START_MERGED: ${{ needs.gate.outputs.merged }}
           CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
           CF_READ_TOKEN: ${{ secrets.CF_READ_TOKEN }}
+          CF_BOXLOG_KV_TOKEN: ${{ secrets.CF_BOXLOG_KV_TOKEN }}
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
           RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
           RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}

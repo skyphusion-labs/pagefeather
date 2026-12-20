@@ -44,6 +44,7 @@ import { createRetirer } from './runtime-drop.mjs';
 import { createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
 import { createSpare, moduleImportsMemory } from './memory-reuse.mjs'; // #598 / #603
 import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
+import { createEvictDrain } from './evict.mjs'; // #3294
 import { withDbRun } from './db-lifecycle.mjs';
 import { createDbClock } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
@@ -226,6 +227,14 @@ const phpLock = createPhpLock({ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, 
 // closes the NEW run's frame. Without it the lock was freed (or not) while the old run still owned module state (sqlDb, stats,
 // the armed frame) and its late statements landed in the next request.
 let runEpoch = 0;
+// #3294 (REVIEW-3312-ERNST F4): the PHP runs executing in THIS epoch (0 or 1: the lock serializes them). An ended run (abandonRun)
+// no longer counts: the epoch moves on and the count is reset, so a run whose finally never comes cannot hold /_evict's drain or
+// the counts for the life of the isolate. The retirer's own count (rt.retirer.running) is unchanged: the stale run still counts
+// there, so its runtime is released when it ends. runRelease ends the head page request's phpPending hold (object-request.mjs).
+let liveRuns = 0;
+let runRelease = null;
+// #3294: the /_evict drain of this isolate (evict.mjs). Module state outlives ctx.abort(), so it ends itself before the abort.
+const evictDrain = createEvictDrain({ counts: () => ({ pending: phpPending, running: liveRuns }), log: (e) => console.log(JSON.stringify({ ...e, iso: ISOLATE_ID })) });
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
 let ovHeld = 0;
@@ -281,6 +290,8 @@ function holdEndedRunMail() {
 async function abandonRun(info = {}) {
 	runEpoch++;
 	holdEndedRunMail();
+	liveRuns = 0; // #3294 F4: the ended run no longer counts as running
+	if (runRelease) { const release = runRelease; runRelease = null; release(); } // #3294 F4: nor its request as pending
 	let rb = null;
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
@@ -301,11 +312,14 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			// #1277 (the main measurement): with PF_TRACE_PHP_RUNS=1 only, one m: php-run line per run (php-run-trace.mjs).
 			const runTrace = phpRunTraceOn(ENV);
 			const runStart = runTrace ? Date.now() : 0;
+			const runEp = runEpoch; // #3294 F4: counted in this epoch only
+			liveRuns++;
 			rt.retirer.runStart();
 			try {
 				return await withDbRun(dbHandler, fn); // #1087: approach A's MySQL connection lives exactly this run
 			} finally {
 				rt.retirer.runEnd();
+				if (runEp === runEpoch) liveRuns--;
 				if (runTrace) console.log(JSON.stringify(phpRunLine(ISOLATE_ID, runStart, Date.now(), tag)));
 			}
 		},
@@ -489,6 +503,7 @@ export class PhpRuntime extends DurableObject {
 			await this.ctx.storage.put(CRON_VERSION_ABORT_KEY, Date.now());
 			await this.ctx.storage.delete(CRON_VERSION_PENDING_KEY);
 			console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
+			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
 			this.ctx.abort('cron-version');
 			return;
 		}
@@ -977,6 +992,10 @@ const objectRequestContext = {
 	get dbHandler() { return dbHandler; },
 	get phpPending() { return phpPending; },
 	set phpPending(value) { phpPending = value; },
+	get phpRunning() { return liveRuns; }, // #3294: PHP runs executing now in this epoch (cron legs too), for /_evict
+	get evictDrain() { return evictDrain; }, // #3294: the drain of this isolate
+	get runRelease() { return runRelease; },
+	set runRelease(value) { runRelease = value; },
 	get lastSpikeEndAt() { return lastSpikeEndAt; },
 	set lastSpikeEndAt(value) { lastSpikeEndAt = value; },
 	get runEpoch() { return runEpoch; },
@@ -986,6 +1005,7 @@ const objectRequestContext = {
 
 const runtimeAlarmContext = {
 	dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot,
+	evictDrain, // #3294 (REVIEW-3312-ERNST F7): no cron leg starts while the object drains for /_evict
 	mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo,
 	get ENV() { return ENV; },
 	set ENV(value) { ENV = value; },

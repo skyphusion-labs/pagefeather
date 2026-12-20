@@ -102,6 +102,11 @@ class ArmCut(unittest.TestCase):
     def test_a_cut_arm_that_ran_zero_tests_is_not_a_cut(self):
         self.assertFalse(self.cut(arms=dict(self.C1, wp=(0, 0, 0, 0, 1800 * 1000, 22))))
 
+    def test_a_cut_with_no_report_is_not_a_cut_but_a_cut_with_a_partial_report_is(self):   # #3317: cqm3n5 lost the report in the pw pipe
+        none = "arm wp run exit 124;arm wp summarize exit 1;arm wp: no report"
+        self.assertFalse(C.arm_cut_only(C.parse_conditions(b"job failures: " + none.encode() + b"\n"), self.CAP, self.LOG))
+        self.assertTrue(self.cut())   # the same cut, with the partial report counted (10 + 2 of 22): ARM_CUT
+
     def test_zero_or_two_job_FAILED_lines_is_not_a_cut(self):
         self.assertFalse(self.cut(log="arm wp_run_exit:124 end\n"))
         self.assertFalse(self.cut(log=self.LOG + "job FAILED: again\n"))
@@ -177,6 +182,37 @@ class End(unittest.TestCase):
         r = C.classify_end(ctx({"STOP.txt": "STOPPED: @team #1 `x` ::error::boom job exit code 22", "job.log": ""}, status="FAILED"))
         for bad in ("@", "#", "`", "::"):
             self.assertNotIn(bad, r["line"])
+
+
+class SummarizeStop(unittest.TestCase):
+    """#3319: a setup failure of `runner.py summarize` (exit 3) is diagnosable after teardown purges summarize-<arm>.log: its first fixed-form STOP line is kept in the end line."""
+    FILES = {"STOP.txt": "STOPPED: arm wp summarize exit 3; job exit code 22", "job.log": "finalize start (job rc 22)\njob FAILED: arm wp summarize exit 3",
+             "summarize-wp.log": "noise first\nSTOP: the report has 1 top-level error(s), so the run did not reach its tests: @x `login` #1 failed\nSTOP: a second line\n"}
+
+    def test_the_first_stop_line_of_the_summarize_log_is_the_line_of_the_end(self):   # red without summarize_stop in _classify_suite
+        r = C.classify_end(ctx(self.FILES, status="FAILED"))
+        self.assertTrue(r["line"].startswith("wp summarize STOP: the report has 1 top-level error(s)"), r["line"])
+        self.assertNotIn("second line", r["line"])
+
+    def test_the_stop_line_is_clean_short_and_passes_the_state_check(self):
+        import cstate as CS
+        r = C.classify_end(ctx(dict(self.FILES, **{"summarize-wp.log": "STOP: " + "x @ # ` :: y" * 40}), status="FAILED"))
+        for bad in ("@", "#", "`", "::"):
+            self.assertNotIn(bad, r["line"])
+        self.assertLessEqual(len(r["line"]), C.LINE_LEN)
+        self.assertEqual(CS._end_bad({k: r[k] for k in ("end", "code", "line", "arms", "rc")}), None)
+
+    def test_the_summarize_line_is_used_only_when_the_stop_names_a_summarize_exit(self):   # #3347, red before: the line won for every cause
+        files = dict(self.FILES, **{"STOP.txt": "STOPPED: job exit code 22", "job.log": "finalize start (job rc 22)\nnode v18.1 is too old\n"})
+        r = C.classify_end(ctx(files, status="FAILED"))
+        self.assertEqual(r["code"], "NODE_V18")
+        self.assertFalse(r["line"].startswith("wp summarize STOP"), r["line"])
+        r = C.classify_end(ctx(dict(files, **{"STOP.txt": "STOPPED: arm wc summarize exit 3; job exit code 22"}), status="FAILED"))
+        self.assertFalse(r["line"].startswith("wp summarize STOP"), r["line"])   # the wc arm names the cause, the wp log is not it
+
+    def test_a_summarize_log_with_no_stop_line_leaves_the_old_line(self):
+        r = C.classify_end(ctx(dict(self.FILES, **{"summarize-wp.log": "summarize: 12 tests: expected 12\n"}), status="FAILED"))
+        self.assertTrue(r["line"].startswith("STOPPED: arm wp summarize exit 3"), r["line"])
 
 
 class ExpectedTotal(unittest.TestCase):

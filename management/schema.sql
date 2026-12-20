@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS sites (
   id TEXT NOT NULL,
   PRIMARY KEY (tenant, id)
 );
+-- Keep this seed in sync with actions.mjs. Existing stores retain their grants.
+CREATE TABLE IF NOT EXISTS grant_actions (action TEXT PRIMARY KEY);
+INSERT OR IGNORE INTO grant_actions VALUES
+  ('operations.read'), ('sites.read'), ('sites.preflight'), ('sites.write'),
+  ('sites.restore'), ('sites.remove'), ('sites.delete_data'), ('operations.approve');
 CREATE TABLE IF NOT EXISTS grants (
   tenant TEXT NOT NULL,
   principal TEXT NOT NULL,
@@ -29,3 +34,13 @@ CREATE TABLE IF NOT EXISTS grants (
   FOREIGN KEY (tenant, site) REFERENCES sites(tenant, id)
 );
 CREATE INDEX IF NOT EXISTS grants_principal ON grants(tenant, principal);
+
+-- Triggers also apply to stores created before this constraint existed.
+CREATE TRIGGER IF NOT EXISTS grants_action_insert
+BEFORE INSERT ON grants
+WHEN NOT EXISTS (SELECT 1 FROM grant_actions WHERE action = NEW.action)
+BEGIN SELECT RAISE(ABORT, 'Unknown grant action'); END;
+CREATE TRIGGER IF NOT EXISTS grants_action_update
+BEFORE UPDATE OF action ON grants
+WHEN NOT EXISTS (SELECT 1 FROM grant_actions WHERE action = NEW.action)
+BEGIN SELECT RAISE(ABORT, 'Unknown grant action'); END;

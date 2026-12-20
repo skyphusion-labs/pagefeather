@@ -24,7 +24,7 @@ BOX_JOB = open(os.path.join(HERE, "box-job.sh")).read()
 class Site(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, redirect_to=None, answer=200, store_products=None, port=0):
+    def __init__(self, redirect_to=None, answer=200, store_products=None, port=0, path_codes=None):
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
@@ -42,6 +42,10 @@ class Site(ThreadingHTTPServer):
                     body, code = (b"[]", 404) if self.server.store_products is None else (json.dumps(self.server.store_products).encode(), 200)
                 else:
                     body, code = b"<html>ok</html>", self.server.answer
+                    seq = self.server.path_codes.get(self.path)   # #3318: a list of codes answers one per request, the last one for ever
+                    if seq:
+                        with self.server.lock:
+                            code = seq.pop(0) if len(seq) > 1 else seq[0]
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -51,6 +55,7 @@ class Site(ThreadingHTTPServer):
             do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = handle_any
         ThreadingHTTPServer.__init__(self, ("127.0.0.1", port), H)
         self.seen, self.lock, self.redirect_to, self.answer, self.store_products = [], threading.Lock(), redirect_to, answer, store_products
+        self.path_codes = dict((k, list(v)) for k, v in (path_codes or {}).items())
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -343,7 +348,83 @@ class Traffic(unittest.TestCase):
                 text = open(out).read()
         finally:
             site.shutdown()
-        self.assertEqual(text, "state ARM_FAILED\n")
+        self.assertEqual(text, "".join("drop %s 500\n" % lb for lb in ("home", "p1", "page2", "search", "cat", "feed")) + "state ARM_FAILED\n")   # nothing measured, and every page named
+
+    def test_3318_a_deleted_page_is_dropped_and_named_and_never_counted_as_a_site_4xx(self):
+        # the cqm3n5 defect: the wp suite deleted /?p=1, and 1 request in 6 of the profile was a 404 that the site did not deserve
+        site = Site(path_codes={"/?p=1": [404]})
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "latency.txt")
+                ok = A.measure(site.base, out, short("1"), woo="0")
+                text = open(out).read()
+        finally:
+            site.shutdown()
+        self.assertTrue(ok, text)
+        self.cells_answered(text)
+        lines = text.splitlines()
+        self.assertIn("drop p1 404", lines)
+        self.assertEqual([ln for ln in lines if ln.startswith("drop ")], ["drop p1 404"])
+        self.assertTrue(all(c["state"] in self.SAMPLE_STATES for c in L.read_box(text.encode()).values()))
+        e4 = [int(ln.split()[6]) for ln in lines if ln.startswith("cell ")]
+        self.assertEqual(e4, [0] * 6, text)                                            # no 4xx is measured
+        self.assertFalse([ln for ln in lines if ln.startswith("p4xx p1")], text)       # the dropped page has no count
+        self.assertEqual([p for _, p, _, _ in site.seen if p == "/?p=1"], ["/?p=1"] * 6)   # asked once per step (the probe), never in the load
+        got = L.read_all(text.encode())[1]
+        self.assertEqual(got["drop"], {"p1": "404"})
+        self.assertEqual(sum(got["p4xx"].values()), 0)
+
+    def test_3318_a_page_that_fails_after_the_probe_is_counted_by_page_and_the_counts_add_up(self):
+        site = Site()
+        shorter = short("1")
+
+        def runner(env, timeout):   # every step is a new load.py: its probe sees 200, then the page goes bad (a page the suite or a job removes during the arm)
+            with site.lock:
+                site.path_codes = {"/?p=1": [200, 404], "/?s=hello": [200, 403]}
+            return shorter(env, timeout)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "latency.txt")
+                A.measure(site.base, out, runner, woo="0")
+                text = open(out).read()
+        finally:
+            site.shutdown()
+        cells, paths = L.read_all(text.encode())
+        self.assertEqual(paths["drop"], {}, text)
+        self.assertGreater(paths["p4xx"].get("p1", 0), 0, text)
+        self.assertGreater(paths["p4xx"].get("search", 0), 0, text)
+        self.assertEqual(set(paths["p4xx"]) - {"p1", "search"}, {x for x in paths["p4xx"] if paths["p4xx"][x] == 0})
+        e4 = sum(int(ln.split()[6]) for ln in text.splitlines() if ln.startswith("cell "))
+        self.assertEqual(sum(paths["p4xx"].values()), e4, text)
+
+    def test_3318_when_no_page_answers_2xx_every_page_is_named_and_the_arm_is_ARM_FAILED(self):
+        site = Site(path_codes=dict((p, [404]) for p in ("/", "/?p=1", "/?page_id=2", "/?s=hello", "/?cat=1", "/?feed=rss2")))
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "latency.txt")
+                ok = A.measure(site.base, out, short("1"), woo="0")
+                text = open(out).read()
+        finally:
+            site.shutdown()
+        self.assertFalse(ok)
+        self.assertEqual(L.read_all(text.encode())[1]["drop"], dict((lb, "404") for lb in ("home", "p1", "page2", "search", "cat", "feed")))
+        self.assertTrue(text.endswith("state ARM_FAILED\n"))
+        self.assertEqual({c["state"] for c in L.read_box(text.encode()).values()}, {"ARM_FAILED"})
+
+    def test_3318_the_woo_pages_are_counted_by_page_too(self):
+        res = lambda p4, status: (0, json.dumps({"steps": [{"requests": 100, "status": status, "p4xx": p4, "answered": {"n": 100, "p50": 0.1, "p95": 0.2}}]}).encode())
+        self.assertEqual(A.parse_cell(res({"product": 3}, {"200": 97, "404": 3})), ([100, 200, 100, 3, 0, 0], {"product": 3}))
+        self.assertIsNone(A.parse_cell(res({"product": 2}, {"200": 97, "404": 3})))   # a count that does not add up to the cell is no cell
+        self.assertIsNone(A.parse_cell(res({"/?p=1": 3}, {"200": 97, "404": 3})))      # a label that is not a constant of the repo is no cell
+
+    def test_3318_labels_of_load_py_are_the_labels_of_the_reader(self):
+        import importlib.util
+        os.environ["B"] = "http://127.0.0.1:1"
+        spec = importlib.util.spec_from_file_location("load_labels", LOAD)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        self.assertEqual(set(m.PLAIN_LABELS) | set(m.WOO_LABELS.values()), set(L.PATH_LABELS))
+        self.assertEqual(len(m.PLAIN_LABELS), len(m.PLAIN))
 
     def test_must_7_a_step_ends_at_the_request_ceiling_before_its_seconds(self):
         site = Site()
@@ -378,7 +459,8 @@ class Traffic(unittest.TestCase):
 
     def test_cell_from_never_clamps_or_repairs(self):
         def res(req, status, n, p50, p95):
-            return (0, json.dumps({"steps": [{"requests": req, "status": status, "answered": {"n": n, "p50": p50, "p95": p95}}]}).encode())
+            e4 = sum(v for k, v in status.items() if k.isdigit() and 400 <= int(k) <= 499 and v > 0)
+            return (0, json.dumps({"steps": [{"requests": req, "status": status, "p4xx": {"home": e4} if e4 else {}, "answered": {"n": n, "p50": p50, "p95": p95}}]}).encode())
         self.assertEqual(A.cell_from(res(100, {"200": 90, "404": 5, "503": 3, "EXC": 2}, 98, 0.1234, 0.5)), [123, 500, 100, 5, 3, 2])
         self.assertIsNone(A.cell_from(res(100, {"200": 100}, 100, 200.0, 300.0)))   # 200000 ms is over the limit: no cell
         self.assertIsNone(A.cell_from(res(100, {"503": 100}, 100, 0.1, 0.2)))

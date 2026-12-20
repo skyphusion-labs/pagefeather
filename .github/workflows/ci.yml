@@ -879,6 +879,9 @@ jobs:
           bash tests/conformance/vps-collect-test.sh
           python3 -I tests/conformance/redact-test.py
           python3 -I tests/conformance/scan-test.py
+          python3 -I tests/conformance/boxlog/contract_test.py
+          python3 -I tests/conformance/boxlog_ship_test.py
+          python3 -I tests/conformance/boxlog/register_test.py
           python3 -I tests/conformance/scan.py control
       - name: Conformance box job, offline (#759)
         # tests/conformance/box-job-test.sh, split out of the step above and below it, same command, same place in the order (#2635): it is 210 to 300 s of the old step.
@@ -945,6 +948,7 @@ jobs:
         # The rest of the old "Conformance content and runner" step, after box-job-test.sh, in the same order (#2635).
         run: |
           bash tests/conformance/vps-gb-browsers-test.sh
+          bash tests/conformance/vps-pw-cut-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
           python3 -I tests/conformance/gaps_test.py
@@ -956,6 +960,11 @@ jobs:
           python3 -I tests/conformance/upgrade-check-test.py
           python3 -I tests/conformance/broker/run_tests.py
           python3 -I tests/conformance/broker/broker.py --selftest
+          npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts --no-audit --no-fund
+          npm --prefix tests/conformance/boxlog/worker run typecheck
+          node --test tests/conformance/boxlog/worker/tests/worker.test.mjs
+          python3 -I tests/conformance/boxlog/worker_static_test.py
+          python3 -I tests/conformance/boxlog/deploy_test.py
           python3 -I tests/conformance/preflight-test.py
           python3 -I tests/conformance/round/plan_test.py
           python3 -I tests/conformance/round/sha_test.py
@@ -975,6 +984,7 @@ jobs:
           python3 -I tests/conformance/round/preflight_canary_test.py
           python3 -I tests/conformance/round/latency_test.py
           python3 -I tests/conformance/round/failures_test.py
+          python3 -I tests/conformance/round/boxlog_test.py
           python3 -I tests/conformance/latency_arm_test.py
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
@@ -1250,6 +1260,8 @@ jobs:
         run: node --test runtime/tests/headroom.test.mjs
       - name: b-dosql a dropped runtime is released once nothing uses it (issue #566)
         run: node --expose-gc --test runtime/tests/drop-runtime.test.mjs
+      - name: b-dosql /_evict keeps the runtime and drains before it aborts; the run counts end on every exit (issue #3294)
+        run: node --test runtime/tests/evict.test.mjs runtime/tests/run-counts.test.mjs
       - name: WordPress uses the selected Hyperdrive origin schema (#1501)
         run: bash tests/a/db-name-test.sh
       - name: Approach A's MySQL connection lives exactly one PHP run, never shared across contexts (#1087)
@@ -2259,6 +2271,11 @@ jobs:
         # cron leg or the request binds outside the lock, a failed late write logs the object of now.
         working-directory: runtime
         run: bash tests/pack-store-mutations.sh
+      - name: The /_evict drain and route, mutants (pagefeather#3294)
+        # Five mutants, each must make its NAMED test not ok: no busy refusal, a running run ignored, the abort in the same turn as
+        # the answer, every evict drops the runtime, no 501 without ctx.abort.
+        working-directory: runtime
+        run: bash tests/evict-mutations.sh
       - name: The persistent object cache keeps a site namespace and drops options on every store, mutants (pagefeather#3357, #3358, TM-CC1219)
         # The fakes of Workers KV and Upstash Redis, then twenty-eight mutants, each must make its NAMED test not ok: no namespace in the
         # key, the name alone, the namespace from a header, no name or host validation, a skipped Redis or KV drop, a writer that

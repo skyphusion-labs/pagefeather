@@ -17,6 +17,7 @@ Usage: python3 -I broker.py --selftest   planted controls go red, a clean set go
        python3 -I broker.py --scan P --tag cqXXXX --lane LETTER --receipt PATH   scan a file or a directory with the pinned secrets in the environment (inputs_from_env): exit 0 clean, 1 hit, 2 control failed
 """
 import base64, datetime, fnmatch, hashlib, hmac, io, json, os, posixpath, re, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse, urllib.request, urllib.error
+from secrets import token_hex as _token_hex   # not `import secrets`: this module defines secrets() below
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.append(HERE)   # python3 -I keeps the script directory out of sys.path; parallel.py sits beside this file (appended, so it can never shadow the standard library)
@@ -64,7 +65,8 @@ AZ_SECRET_KEY = "AZ_MYSQL_ADMIN_PASSWORD"
 AZ_KEYS = AZ_PUBLIC_KEYS + (AZ_SECRET_KEY,)
 BOX_NAME_KEYS = ("NAMESPACE", "WFP_OUTBOUND", "WFP_SITEMAP_TITLE", "WFP_PROBE", "WFP_STATE_BUCKET")   # the broker writes these (MUST 4); a kind or a job cannot
 PUBLIC_KEYS = ("CLOUDFLARE_ACCOUNT_ID", "WFP_SAAS_ZONE_ID", "PSCALE_ORG") + AZ_PUBLIC_KEYS + BOX_NAME_KEYS   # TM-v3-12, TM-RC1212-5, TM-MR1214-4
-SECRET_KEYS = ("CLOUDFLARE_API_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID", "PLANETSCALE_SERVICE_TOKEN", AZ_SECRET_KEY)
+SECRET_KEYS = ("CLOUDFLARE_API_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID", "PLANETSCALE_SERVICE_TOKEN", AZ_SECRET_KEY, "BOXLOG_TOKEN")   # BOXLOG_TOKEN: a secret by name (SM-10), so masking and the secret lists see it
+BOXLOG_KEYS = ("BOXLOG_TOKEN", "BOXLOG_URL")        # pf#3323: the box log stream; the broker writes them, only when the deploy result is "ok" (N4), never a kind or a job
 KIND_PUBLIC_KEYS = ("WFP_SAAS_ZONE_ID",)           # what kinds.json "public" may name; the Azure keys come only from azure-admin-<server>.env, the names from box_env
 PS_ALLOWED_ACCESS = ("create_databases",)          # never delete_databases (TM-v3-5)
 SLEEP = time.sleep
@@ -1467,7 +1469,7 @@ def validate_creds(kv, known_secrets=(), azure=False, stem=None):
             raise Refused("creds key %s is Azure management material (TM-RC1212-4)" % k)
         if live_server_ref(k) or live_server_ref(v):
             raise Refused("creds key %s names the live server (MUST 3)" % k)
-    allowed = set(PUBLIC_KEYS) | set(SECRET_KEYS)
+    allowed = set(PUBLIC_KEYS) | set(SECRET_KEYS) | set(BOXLOG_KEYS)
     for k in kv:
         if k not in allowed:
             raise Refused("creds key %s is not allowed" % k)
@@ -1476,6 +1478,8 @@ def validate_creds(kv, known_secrets=(), azure=False, stem=None):
     for k in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
         if not kv.get(k):
             raise Refused("creds key %s missing" % k)
+    if any(k in kv for k in BOXLOG_KEYS):
+        check_boxlog_creds(kv, stem)
     if kv["CLOUDFLARE_ACCOUNT_ID"] != JOB_ACCT:
         raise Refused("CLOUDFLARE_ACCOUNT_ID is not the job account")
     if "PSCALE_ORG" in kv or "PLANETSCALE_SERVICE_TOKEN" in kv:
@@ -1496,6 +1500,74 @@ def validate_creds(kv, known_secrets=(), azure=False, stem=None):
         if any(v == s for s in known_secrets):
             raise Refused("creds value of %s equals a broker-held secret" % k)
     return True
+
+
+# ---- the box log stream (pf#3323, ernst TM-BS1219): a per-box bearer, registered in KV `box:<stem>`, dropped with the token values --------------
+BOXLOG = {"deploy": None, "run": None, "kv": None, "transport": None}   # the deploy result ("ok" or anything else), the run id, CF_BOXLOG_KV_TOKEN, an injectable transport
+
+
+_BK_LOCK = threading.Lock()
+
+
+def _bk():
+    """tests/conformance/boxlog/boxlog_kv.py, loaded on first use (a copy of this file in a test directory never needs it unless a stream is on)."""
+    import importlib.util
+    with _BK_LOCK:   # two box threads load it once; a half-run module is never visible
+        m = sys.modules.get("pf_boxlog_kv")
+        if m is None:
+            spec = importlib.util.spec_from_file_location("pf_boxlog_kv", os.path.join(os.path.dirname(HERE), "boxlog", "boxlog_kv.py"))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            sys.modules["pf_boxlog_kv"] = m
+        return m
+
+
+def configure_boxlog(deploy, run_id, kv_token, transport=None):
+    """START and COLLECT call this once per process. `deploy` is the result of the boxlog-deploy job; only the exact word "ok" turns the stream on (N4)."""
+    BOXLOG.update({"deploy": deploy, "run": run_id, "kv": kv_token, "transport": transport})
+
+
+def check_boxlog_creds(kv, stem):
+    """N1, N4, SM-03: BOXLOG_TOKEN and BOXLOG_URL come as a pair, only for a box of a round whose deploy read "ok", the URL is the contract's own and nothing else, the token is 64 lowercase hex."""
+    bk = _bk()
+    if BOXLOG["deploy"] != "ok" or not stem:
+        raise Refused("BOXLOG_* creds are refused: the box log Worker did not deploy this round (BOXLOG_DEPLOY_FAILED)")
+    if set(k for k in kv if k in BOXLOG_KEYS) != set(BOXLOG_KEYS):
+        raise Refused("BOXLOG_TOKEN and BOXLOG_URL come as a pair")
+    if kv["BOXLOG_URL"] != bk.C.URL:
+        raise Refused("BOXLOG_URL is not the box log contract URL")
+    if not isinstance(kv["BOXLOG_TOKEN"], str) or bk.BEARER_RE.fullmatch(kv["BOXLOG_TOKEN"]) is None:
+        raise Refused("BOXLOG_TOKEN is not 64 lowercase hex")
+
+
+def boxlog_creds(stem, expires_on, now=None):
+    """The BOXLOG_* creds of one box: {} when the deploy result is not "ok" (no key, no KV write). Otherwise a fresh bearer (secrets.token_hex(32)) is registered in KV with the box token's own end and
+    read back. A refusal or a failure gives {} and a fixed log word: the box runs and streams nothing (COLLECT names STREAM_LOST). The bearer joins the token values (dropped by release_creds, N2, N9)."""
+    if BOXLOG["deploy"] != "ok":
+        return {}
+    bk = _bk()
+    bearer = _token_hex(32)
+    LIVE["tokvals"].append(bearer)
+    try:
+        bk.register(BOXLOG["kv"], stem, BOXLOG["run"], bearer, parse_iso(expires_on), now or time.time(), BOXLOG["transport"] or bk.urllib_transport)
+    except (bk.Refused, ValueError):
+        log(stem, "BOXLOG_REGISTER_FAILED")
+        try:
+            bk.unregister(BOXLOG["kv"], stem, BOXLOG["transport"] or bk.urllib_transport)   # a key that may have been half written does not stay
+        except Exception:
+            pass
+        return {}
+    return {"BOXLOG_TOKEN": bearer, "BOXLOG_URL": bk.C.URL}
+
+
+def boxlog_unregister(stem):
+    """Teardown of one box's registry key (N9, SM-18, SM-19): DELETE then read back; {"gone"} only on a 404. A stem outside the owned grammar or this lane is refused before any API call.
+    With no KV token loaded nothing is proven, so the answer is not gone."""
+    _delete_stem_of_lane(stem)
+    if not BOXLOG["kv"]:
+        return {"delete": None, "get": None, "gone": False}
+    bk = _bk()
+    return bk.unregister(BOXLOG["kv"], stem, BOXLOG["transport"] or bk.urllib_transport)
 
 
 def write_creds(run, kv):
@@ -1542,6 +1614,7 @@ def mint_set(run, cfg, known_secrets=()):  # run is the box stem
     kv.update(cfg.get("public") or {})
     kv.update(par.box_env(run))   # MUST 4: the names a box makes are the broker's, written into its environment
     kv.update(azkv)
+    kv.update(boxlog_creds(run, exp))   # {} unless the Worker deployed this round and the key registered (a failed register never stops the box)
     validate_creds(kv, [s for s in known_secrets if s != azkv.get(AZ_SECRET_KEY)], az, stem=run)   # the Azure password is the lead's by design: it is known to the scan, not a leak
     return write_creds(run, kv), meta
 

@@ -509,11 +509,13 @@ def user(stop, prods, rec, abort):
             # path is post. A Store API permalink is product. The two fixed Woo
             # paths stay home and shop, the names the #628 scorer reads.
             if not WOO:
-                path, source = own, "plain"
+                path, source, label = own, "plain", p.get("label")
             else:
                 path, source = random.choice((("/", "home"), ("/?post_type=product", "shop"), (own, "store")))
+                label = WOO_LABELS[source]
             b = browse_req(o, path)
             b["pc"] = page_class(source)
+            b["lbl"] = label
             rec("browse", b)
             backoff(b, stop)
 
@@ -575,7 +577,7 @@ def step(n, prods):
         h = r["h"] or {}
         row = {"k": kind, "c": r["code"], "s": r["s"], "ok": (r["code"] in (200, 201) if ok is None else ok),
                "e1102": is_1102(r), "mib": h.get("x-wasm-mib"), "rec": h.get("x-runtime-recycled"), "boot": h.get("x-boot"),
-               "cf": h.get("cf-cache-status"), "pc": r.get("pc"), "stamp": h.get("x-pf-rendered"), "t0": r.get("t0"), "shed": r["code"] == 503 and bool(h.get("x-c1-shed")), "ec": error_code(r)}
+               "cf": h.get("cf-cache-status"), "pc": r.get("pc"), "stamp": h.get("x-pf-rendered"), "lbl": r.get("lbl"), "t0": r.get("t0"), "shed": r["code"] == 503 and bool(h.get("x-c1-shed")), "ec": error_code(r)}
         if r["s"] >= SLOW_S:
             row["slow"] = {"t0": round(r.get("t0") or 0, 3), "k": kind, "c": r["code"], "s": round(r["s"], 3),
                            "ttfb": round(r["ttfb"], 3) if r.get("ttfb") is not None else None, "ray": h.get("cf-ray")}
@@ -656,6 +658,11 @@ def step(n, prods):
                                "p50": pct(xs, .5), "p95": pct(xs, .95), "p99": pct(xs, .99), "max": round(max(xs), 3)}
     # The browse requests that were answered (any HTTP status). A request with no answer (a timeout or a broken connection, code EXC) has no latency (TM-LT1218 MUST 18).
     ans = [r["s"] for r in rows if r["k"] == "browse" and r["c"] != "EXC"]
+    # #3318: the 4xx answers of the browse requests per page label. A label is a constant of this file, so a count is never keyed by text from the site.
+    out["p4xx"] = {}
+    for r in rows:
+        if r["k"] == "browse" and r["lbl"] and type(r["c"]) is int and 400 <= r["c"] <= 499:
+            out["p4xx"][r["lbl"]] = out["p4xx"].get(r["lbl"], 0) + 1
     out["answered"] = {"n": len(ans), "p50": pct(ans, .5), "p95": pct(ans, .95)}
     return out
 
@@ -668,6 +675,12 @@ def has_woo():
 # WOO=1 or 0 forces the mode; unset, the site decides (its Store API answers or not).
 WOO = {"1": True, "0": False}.get(os.environ.get("WOO", ""), None)
 PLAIN = ["/", "/?p=1", "/?page_id=2", "/?s=hello", "/?cat=1", "/?feed=rss2"]
+# One fixed label per PLAIN path, in the same order (#3318). A label is what a count or a drop is NAMED by, never the path text: a path comes from the site (a redirect
+# target), a label is a constant of this file. The WooCommerce pages have the labels home, shop and product. round/latency.py PATH_LABELS holds the same words (a test compares).
+PLAIN_LABELS = ["home", "p1", "page2", "search", "cat", "feed"]
+WOO_LABELS = {"home": "home", "shop": "shop", "store": "product"}
+# PLAIN_PROBE=1 (the latency arm sets it): a PLAIN path whose final answer is not a 2xx is DROPPED from the run and named in one `plain-probe` line, never measured as the site.
+PLAIN_PROBE = os.environ.get("PLAIN_PROBE", "") == "1"
 
 
 def resolve_plain(paths, hops=5):
@@ -680,6 +693,11 @@ def resolve_plain(paths, hops=5):
     the query string WordPress put there. A path that does not redirect is kept as it is (plain
     permalinks, or search). A redirect off this site, or one that never settles, exits: the run
     would not be measuring this site's pages."""
+    return [cur for cur, _ in resolve_plain_codes(paths, hops)]
+
+
+def resolve_plain_codes(paths, hops=5):
+    """resolve_plain, and the status the settled path answered (#3318): [(path, code)]. The last request of a path is the one whose code is kept, so the probe asks nothing more."""
     host = urllib.parse.urlparse(B).netloc
     out = []
     for p in paths:
@@ -694,7 +712,7 @@ def resolve_plain(paths, hops=5):
             cur = loc.path + ("?" + loc.query if loc.query else "")
         else:
             sys.exit("PLAIN path %s did not settle in %d redirects" % (p, hops))
-        out.append(cur)
+        out.append((cur, r["code"]))
     return out
 
 if __name__ == "__main__":
@@ -709,7 +727,15 @@ if __name__ == "__main__":
     else:
         BUYERS = 0.0
         # #760: where each page renders, so a redirect is never measured as the page.
-        prods = [{"permalink": B + p} for p in resolve_plain(PLAIN)]
+        resolved = resolve_plain_codes(PLAIN)
+        prods = [{"permalink": B + p, "label": lb} for lb, (p, _) in zip(PLAIN_LABELS, resolved)]
+        if PLAIN_PROBE:
+            # #3318: measure only the paths that answered 2xx once. The others are named, with the status they gave, and are never in the profile.
+            dropped = dict((lb, c) for lb, (_, c) in zip(PLAIN_LABELS, resolved) if not (isinstance(c, int) and 200 <= c <= 299))
+            prods = [x for x in prods if x["label"] not in dropped]
+            print(json.dumps({"@event": "plain-probe", "kept": [x["label"] for x in prods], "dropped": dropped}), flush=True)
+            if not prods:
+                sys.exit("no PLAIN path answered 2xx: nothing to measure")
     if (ADMINS > 0 or CLEANUP) and not os.environ.get("ADMIN_PASSWORD"):
         sys.exit("ADMINS and CLEANUP need ADMIN_PASSWORD")
     before = {}

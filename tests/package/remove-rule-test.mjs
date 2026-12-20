@@ -65,7 +65,7 @@ globalThis.fetch = async (u) => { live.push(`${current}: fetch ${String(u).slice
 const realCp = { ...childProcess };
 const guardCp = () => {
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
-    childProcess[name] = (...a) => { live.push(`${current}: ${name} ${String(a[0]).slice(0, 60)}`); throw new Error('spawn refused by the remove-rule test'); };
+    childProcess[name] = (...a) => { if (name === 'spawnSync' && a[0] === 'ps') return realCp.spawnSync(...a); /* the lock reads a start time with ps (#3250); not an edge call */ live.push(`${current}: ${name} ${String(a[0]).slice(0, 60)}`); throw new Error('spawn refused by the remove-rule test'); };
   }
   syncBuiltinESMExports();
 };
@@ -201,6 +201,22 @@ r = await runCf(['worker', 'remove', 'blog', '--keep-data']);
 ok('worker --keep-data prints no note', !r.text.includes(NOTE) && r.fetched > 0, `${r.code} ${r.text.slice(0, 200)}`);
 r = await runCf(['wfp', 'site', 'remove', 'blog', '--keep-data']);
 ok('wfp --keep-data prints no note', !r.text.includes(NOTE), `${r.code} ${r.text.slice(0, 200)}`);
+
+// pagefeather#3250: the direct door of deploy/provision/cli.mjs (main). The shell rewrites the old spellings before cli.mjs sees
+// them, so the shell tests never reach the old --keep-database handling or the no-flag note in cli.mjs; these call main itself.
+const cliMain = (await imp('deploy/provision/cli.mjs')).main;
+const runDirect = async (argv) => {
+  const o = [], e = []; fetched.length = 0; let code = 0; const realErr = console.error; const realLog = console.log;
+  console.error = () => {}; console.log = () => {};
+  try { code = await cliMain(argv, cfEnv, { out: (m) => o.push(m), err: (m) => e.push(m) }); } catch (x) { e.push(String(x.message)); } finally { console.error = realErr; console.log = realLog; }
+  return { code, fetched: fetched.length, text: `${o.join('\n')}\n${e.join('\n')}` };
+};
+r = await runDirect(['remove', 'blog', '--keep-database']);
+ok('direct cli.mjs: the old --keep-database spelling keeps data and does not become --delete-data (no --confirm needed, a request is reached)', r.fetched > 0 && !ruleMsg.test(r.text), `${r.code} ${r.fetched} ${r.text.slice(0, 300)}`);
+r = await runDirect(['remove', 'blog']);
+ok('direct cli.mjs: remove with no flag prints the no-flag note exactly once', r.text.split(NOTE).length === 2 && r.fetched > 0, `${r.code} ${r.fetched} ${r.text.slice(0, 300)}`);
+r = await runDirect(['remove', 'blog', '--keep-data']);
+ok('direct cli.mjs: --keep-data prints no note', !r.text.includes(NOTE), r.text.slice(0, 200));
 globalThis.fetch = realFetch;
 rmSync(tmp, { recursive: true, force: true });
 done();

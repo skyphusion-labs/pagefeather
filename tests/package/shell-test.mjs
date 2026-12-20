@@ -54,7 +54,7 @@ const go = async (argv, env = {}, subcommands) => {
   ok('worker add with no token explains how to obtain and set one', standalone.code === 2 &&
     standalone.err.includes('Create a Cloudflare API token') && standalone.err.includes('CLOUDFLARE_API_TOKEN'));
   const wfp = await go(['wfp', 'site', 'add', '--kind', 'wp', 'my-blog']);
-  ok('WfP site add with no zone names the setting without fabricating a hostname', wfp.code === 1 &&
+  ok('WfP site add with no zone names the setting without fabricating a hostname', wfp.code === 2 &&
     wfp.err.includes('WFP_SAAS_ZONE_ID') && !wfp.err.includes('undefined.workers.dev'));
   // pagefeather#3154: wfp site reads --flag=value, as worker does. Same refusal, at the same place, for both spellings.
   const wfpEq = await go(['wfp', 'site', 'add', '--kind=wp', 'my-blog']);
@@ -219,7 +219,7 @@ const go = async (argv, env = {}, subcommands) => {
   ok('an error exitCode is the bin exit code', ex.code === 3 && /error: plain/.test(ex.err));
   // The real cli.mjs path: an unknown flag that is the token text is echoed by parseArgs; the scrub removes it.
   const real = await go(['wfp', 'site', 'add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
-  ok('through the real site code, a parse error that echoes the token is scrubbed', real.code === 1 && /unknown flag/.test(real.err) && !/--tokval/.test(real.err) && /\[hidden\]/.test(real.err), real.err);
+  ok('through the real site code, a parse error that echoes the token is scrubbed', real.code === 2 && /unknown flag/.test(real.err) && !/--tokval/.test(real.err) && /\[hidden\]/.test(real.err), real.err);
 }
 
 // TM-NP1209-17: no secret on argv

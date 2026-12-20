@@ -28,6 +28,7 @@ class FakeOps:
         self.calls = []
         self.creds = 404
         self.r2_ok = True
+        self.boxlog = {"delete": 200, "get": 404, "gone": True}   # the answer of boxlog_delete (pf#3323)
         self.cf_clean = True
         self.cf_detail = "not-at-baseline modified"
         self.unreadable = set()
@@ -101,6 +102,10 @@ class FakeOps:
     def creds_status(self, stem):
         self.calls.append(("creds_status", stem))
         return self.creds
+
+    def boxlog_delete(self, stem):
+        self.calls.append(("boxlog_delete", stem))
+        return self.boxlog
 
     def r2_purge(self, stem):
         self.calls.append(("r2_purge", stem))

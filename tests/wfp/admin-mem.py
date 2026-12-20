@@ -86,7 +86,8 @@ def run(label, n):
     for page, method, path, offs in PAGES:
         for off in ["none"] + offs:
             for i in range(n):
-                req(o, "/_evict", b"", None, "POST")  # a fresh runtime for the next request
+                req(o, "/_evict", b"", {"x-pf-evict-drop": "1"}, "POST")  # a fresh runtime for the next request (#3294: the opt-in drop)
+                time.sleep(1.0)  # #3294: the drain before the abort; a page sent before it answers 503
                 h = {"x-mem-trace": "1", "x-perf-id": "%s.%s.%s.%d.%d" % (label, page, off, i, int(time.time()))}
                 if off != "none":
                     h["x-mem-off"] = off

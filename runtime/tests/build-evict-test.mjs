@@ -34,13 +34,38 @@ if (m) {
 	ok('PAGE_CACHE_NO_PATH matches /_evict', re.test('/_evict'));
 	ok('PAGE_CACHE_NO_PATH does not match a normal page', !re.test('/hello-world/'));
 }
-ok('/_evict guards on typeof this.ctx.abort', /typeof this\.ctx\.abort !== 'function'/.test(src));
-// #279: /_evict drops the module-level PHP runtime, BEFORE the abort (abort resets the object only).
+// #3294 (Part of #1572): the decision and the drain are evict.mjs's (tests/evict.test.mjs). The route hands it the abort test and the
+// drain state, never drops the runtime itself (#279 did, and the dropped memory stayed beside the next boot), and passes the drop
+// opt-in to the drain, which runs it at the abort.
 {
 	const h = src.indexOf("if (url.pathname === '/_evict') {");
-	const drop = src.indexOf('dropRuntime();', h); // #566: the drop releases the runtime too
-	const abort = src.indexOf("this.ctx.abort('evict", h);
-	ok('/_evict drops the runtime (dropRuntime) before it aborts the object', h >= 0 && drop > h && abort > drop);
+	const end = src.indexOf('const maxBody', h);
+	const block = h >= 0 && end > h ? src.slice(h, end) : '';
+	ok('/_evict asks evictPlan, with typeof this.ctx.abort and the drain state', /evictPlan\(\{ abortable: typeof this\.ctx\.abort === 'function', draining: drain\.draining/.test(block));
+	ok('/_evict never drops the runtime itself (#3294)', block.length > 0 && !/dropRuntime\(\)/.test(block) && /drop: plan\.drop \? dropRuntime : null/.test(block) && /drop: req\.headers\.get\('x-pf-evict-drop'\) === '1'/.test(block));
+	ok('/_evict starts the drain, which aborts (no abort in the route)', /if \(plan\.start\) this\.ctx\.waitUntil\(drain\.start\(\{ abort: \(why\) => this\.ctx\.abort\(why\)/.test(block) && !/scheduleAbort|setTimeout/.test(block));
+}
+// #3294 F2: a page request that arrives while the object drains is refused before it writes (the origin, the alarm) and again right
+// before it counts as pending, with no await between that check and phpPending++.
+{
+	const arrive = src.indexOf("if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'arrive'");
+	const write = src.indexOf('await this.ctx.storage.put(ORIGIN_KEY, origin);');
+	const queue = src.indexOf("if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'queue'");
+	const count = src.indexOf('workerState.phpPending++;', queue);
+	ok('the drain refuses a request before its first write', arrive > 0 && write > arrive);
+	ok('the drain refuses again right before the pending count, with no await between', queue > write && count > queue && !/await/.test(src.slice(queue, count)));
+}
+// REVIEW-3312-ERNST F6, F7: the cron version abort ends a drain (its own abort must not follow), and no cron leg starts while the
+// object drains. The next tick is armed before the leg (armBeforeRun), so a skipped leg runs at the next alarm.
+{
+	const va = src.indexOf("this.ctx.abort('cron-version');");
+	const before = va > 0 ? src.slice(src.lastIndexOf('if (vp && phpPending === 0', va), va) : '';
+	ok('the cron version abort cancels the drain first', /evictDrain\.cancel\(\);/.test(before));
+	ok('the alarm context carries the drain', /const runtimeAlarmContext = \{[^}]*\n\tevictDrain,/.test(src));
+	const go = src.indexOf('const cronGo = (legDue || emailRush)');
+	const decl = src.lastIndexOf('const evicting = !!(workerState.evictDrain && workerState.evictDrain.draining);', go);
+	const line = go > 0 ? src.slice(go, src.indexOf('\n', go)) : '';
+	ok('no cron leg starts while the object drains', decl > 0 && go - decl < 400 && /&& !evicting;$/.test(line));
 }
 console.log(`${fails} failing check(s)`);
 process.exit(fails ? 1 : 0);

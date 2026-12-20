@@ -11,6 +11,7 @@ auto_manifest_case() {
   fi
   port=$(cat "$d/port")
   export WFP_S3_ENDPOINT="http://127.0.0.1:$port" WFP_S3_KEY_ID=test WFP_S3_SECRET=test
+  export WFP_MANIFEST_DATABASE_REF=db
   export AUTO_MANIFEST_TEST=1 AUTO_FUNCTIONS="$d/functions.sh" CONTENT_ID_TEST=c12345678 FIXTURE="$d"
   export PLUGINS="" THEMES="" IMPORT_PLUGINS="" IMPORT_THEMES="" IMPORT_MU_PLUGINS="" IMPORT_CONTENT="" WOO_ACTIVE="" SUITE="" THEME_SUITE=""
   export PF_ENGINE_JS="" PF_ENGINE_WASM=""
@@ -28,15 +29,15 @@ from package_manifest import enroll, attach
 d = pathlib.Path(sys.argv[2])
 build = json.loads((d / "build.json").read_text())
 settings = json.loads((d / "settings.json").read_text())
-packages = [dict(kind="plugin", slug="alpha", version="1", source="fixture:alpha", sha256="a"*64)]
-manifest = enroll("shop", build, settings, "db-ref", "r1", "wp", packages)
+packages = [dict(kind="plugin", slug="alpha", version="1", source="local:alpha", sha256="a"*64)]
+manifest = enroll("shop", build, settings, "db", "r1", "wp", packages)
 (d / "previous.json").write_text(json.dumps(attach(build, manifest)))
 PYFIX
   run_case b good 1
   if [ "${rc:-}" = 0 ] && [ "$DEPLOYED" = 1 ] &&
      has '^build_dosql' &&
      python3 -I "$WFP/build_inputs.py" get "$b" "$d/read.json" &&
-     python3 -I "$WFP/build_inputs.py" manifest-read "$d/read.json" "$d/settings.json" > "$d/manifest.json" &&
+     python3 -I "$WFP/build_inputs.py" manifest-read "$d/read.json" "$d/settings.json" shop db > "$d/manifest.json" &&
      python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["base_release"] != "rebuilt-a-1")' "$d/manifest.json"; then
     echo "  ok   BUILD=1 writes and carries the unchanged inventory"
   else
@@ -47,7 +48,7 @@ PYFIX
   if [ "${rc:-}" = 1 ] && [ "$DEPLOYED" = 1 ] &&
      python3 -I "$WFP/build_inputs.py" get "$b" "$d/stale.json" &&
      python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d["package_manifest"]["manifest"]["base_release"] != "r1")' "$d/stale.json" &&
-     ! python3 -I "$WFP/build_inputs.py" manifest-read "$d/stale.json" "$d/settings.json" > /dev/null 2>&1; then
+     ! python3 -I "$WFP/build_inputs.py" manifest-read "$d/stale.json" "$d/settings.json" shop db > /dev/null 2>&1; then
     echo "  ok   changed inputs retain the prior inventory and report incomplete recording"
   else
     echo "  FAIL changed input record handling (rc ${rc:-none})"; echo "$OUT"; fails=$((fails + 1))

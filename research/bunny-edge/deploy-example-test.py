@@ -687,6 +687,70 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(json.loads((self.directory / 'run.json').read_text())['script_zone_id'], 7)
         self.assertFalse(self.run.state.get('removed'))
 
+    # pagefeather#3207: the exit codes of `down`, through main(): 0 done, 1 failed, 2 refused before any write, 3 partly done.
+    def main_code(self, *argv):
+        key = self.directory / 'bunny.key'
+        example.private_write(key, 'test-account-key')
+        self.run.save()
+        err = io.StringIO()
+        with (patch.object(sys, 'argv', ['deploy-example.py', 'down', str(self.directory), '--bunny-key-file', str(key), *argv]),
+              patch('sys.stderr', err)):
+            return example.main(), err.getvalue()
+
+    def test_a_partial_teardown_exits_3(self):
+        self.run.state.update(script_id=3, asset_id=4, asset_zone_id=6, media_id=5)
+        with (patch.object(example.Deployment, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'}),
+              patch.object(example.Deployment, 'owned_bunny', return_value={'Name': self.name}),
+              patch.object(example.Deployment, 'remove_bunny', side_effect=RuntimeError('Bunny error')),
+              patch.object(example.Deployment, 'down_azure')):
+            code, err = self.main_code()
+        self.assertEqual(code, 3)
+        self.assertIn('Teardown incomplete', err)
+
+    def test_a_teardown_that_needs_the_qstash_token_is_refused_with_exit_2(self):
+        self.run.state.update(jobs={'region': 'us-east-1'})
+        with patch.object(example.Deployment, 'down_bunny') as bunny:
+            code, err = self.main_code()
+        self.assertEqual(code, 2)
+        self.assertIn('Supply the QStash token', err)
+        bunny.assert_not_called()
+
+    def test_a_failure_that_is_not_a_partial_teardown_stays_exit_1(self):
+        with patch.object(example.Deployment, 'down', side_effect=OSError('disk')):
+            code, err = self.main_code()
+        self.assertEqual(code, 1)
+
+    def test_a_teardown_that_finishes_exits_0(self):
+        with (patch.object(example.Deployment, 'down_bunny'), patch.object(example.Deployment, 'down_sqlite'),
+              patch.object(example.Deployment, 'down_azure')):
+            code, err = self.main_code('--keep-data')
+        self.assertEqual(code, 0)
+
+    def test_a_bad_run_directory_or_credential_is_refused_with_exit_2(self):
+        key = self.directory / 'bunny.key'
+        example.private_write(key, 'two words')
+        with (patch.object(sys, 'argv', ['deploy-example.py', 'down', str(self.directory), '--bunny-key-file', str(key)]),
+              patch('sys.stderr', io.StringIO())):
+            self.assertEqual(example.main(), 2)
+
+    # pagefeather#3207: `up` that stops after it made something is PARTLY done (exit 3); one that made nothing is a plain failure.
+    def test_an_up_that_stops_after_it_made_resources_exits_3(self):
+        self.run.save(script_id=3, asset_id=4)
+        self.assertEqual(example.failure_code(RuntimeError('Bunny error'), 'up', self.directory), 3)
+
+    def test_an_up_that_stops_before_it_made_anything_exits_1(self):
+        self.run.save(install_intent='x')
+        self.assertEqual(example.failure_code(RuntimeError('Bunny error'), 'up', self.directory), 1)
+        self.assertEqual(example.failure_code(RuntimeError('x'), 'up', self.directory / 'missing'), 1)
+
+    def test_a_refused_up_stays_exit_2_even_with_a_ledger(self):
+        self.run.save(script_id=3)
+        self.assertEqual(example.failure_code(example.Refused('no'), 'up', self.directory), 2)
+
+    def test_a_failed_check_with_a_ledger_is_not_a_partial_install(self):
+        self.run.save(script_id=3)
+        self.assertEqual(example.failure_code(RuntimeError('check'), 'check', self.directory), 1)
+
     def test_teardown_refuses_unowned_resources(self):
         with patch.object(self.run, 'bunny_api', return_value=(200, {'Name': 'different'})) as api:
             with self.assertRaisesRegex(RuntimeError, 'unexpected name'):

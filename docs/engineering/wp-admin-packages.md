@@ -29,6 +29,62 @@ all original inputs. Enrollment must check for missing inputs and request
 operator-supplied originals when needed. Never infer a complete manifest from
 the currently active plugin list.
 
+## Offline manifest recovery
+
+The WfP build record can contain a `package_manifest` with a manifest and its
+revision. Read it using local copies of the two records and the expected site and
+database reference:
+
+```sh
+python3 -I deploy/wfp/build_inputs.py manifest-read inputs.json settings.json site-name database-ref
+```
+
+The reader checks the manifest hash, the expected site and database reference,
+the saved build and settings records, the release and engine references, and
+the required package metadata. Supply the expected identities from a trusted
+source independent of the record. The hash detects changes. It does not
+authenticate a record against a writer who can replace it and recompute the hash.
+The site bucket remains the trust root. The reader refuses
+incomplete or changed records. Keep the prior records when a new build cannot
+carry the inventory. A retained inventory can describe the prior release and
+must not be treated as the current release.
+
+The planner takes the recovered manifest, its revision and explicit package
+changes. It returns `base_revision`, `revision`, `manifest` and `changes`.
+The revision hashes canonical manifest JSON. Each package has a kind, slug,
+version, source reference and SHA-256 of the original ZIP. A theme may also
+name its parent. Use `private:<id>` or `local:<id>` for an opaque reference.
+An ID uses lowercase letters, digits, underscores or hyphens, with an optional
+`.php` suffix. A plain HTTPS host and path is also accepted. User information,
+URL parameters, fragments, encoded characters and signed URLs are refused.
+Do not put credentials in an opaque ID. The manifest, database and package
+objects reject unknown fields. Site, release, engine, WordPress, database and
+package version identifiers use short tokens of letters, digits, dots,
+underscores, colons and hyphens. A stale base revision is refused before planning.
+
+The manifest and a site ZIP cannot recreate the original package ZIP bytes.
+For verification of an existing release, the operator must supply the
+original archives and the matching site ZIP. The verifier checks each original
+digest and compares its files with the site ZIP. Missing originals, mismatched
+digests or changed contents require the correct originals or a newly verified
+inventory. A release reference identifies the recorded build. A site snapshot
+is not an original package archive. A planner revision does not identify a
+built artifact. This offline check does not verify a live site or restore a
+database.
+
+For an enrolled WfP site, the caller must supply
+`WFP_MANIFEST_DATABASE_REF` from the trusted site configuration when running
+an update. The site name comes from the update target. Carry refuses if the
+reference is absent or differs from the saved record. Do not copy the expected
+reference from the manifest being checked. For updates of multiple sites, run
+each enrolled site with its own expected reference. Legacy sites without a
+manifest do not require this input.
+
+The local regression checks are
+`python3 -I deploy/wfp/tests/package-manifest-test.py` and
+`bash deploy/wfp/tests/update-build0-test.sh --cases`. They use synthetic
+records and local storage. Enrollment and staging remain subject to #3243.
+
 ## Proposed contract
 
 Extend the existing site record with a versioned manifest reference. Record the

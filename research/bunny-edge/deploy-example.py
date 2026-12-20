@@ -50,6 +50,15 @@ DNS_NAME = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 SYSTEM_ORIGIN = re.compile(r'https://[a-z0-9-]+\.bunny\.run')
 
 
+# The exit codes of this script are the shell's (pagefeather#3207): 0 done, 1 failed, 2 refused before any write, 3 partly done.
+class Refused(ValueError, RuntimeError):
+    """The command was refused before it changed anything: exit 2."""
+
+
+class PartialTeardown(RuntimeError):
+    """A teardown that left a resource behind: exit 3."""
+
+
 def site_origin(state):
     system = state.get('system_origin', state.get('origin'))
     host = state.get('hostname')
@@ -90,20 +99,39 @@ def private_write(path, content):
 def secret_file(path):
     value = path.read_text().strip()
     if not value or any(c.isspace() for c in value):
-        raise ValueError('A credential file must contain one token')
+        raise Refused('A credential file must contain one token')
     return value
+
+
+RESOURCE_KEYS = ('script_id', 'script_zone_id', 'asset_id', 'asset_zone_id', 'media_id', 'jobs')
+
+
+def failure_code(error, action, path):
+    """Exit code of a command that stopped: 2 refused before any write, 3 partly done, 1 failed."""
+    if isinstance(error, Refused):
+        return 2
+    if isinstance(error, PartialTeardown):
+        return 3
+    if action == 'up':
+        try:
+            state = json.loads((path / 'run.json').read_text())
+        except (OSError, ValueError):
+            return 1
+        if isinstance(state, dict) and any(state.get(key) for key in RESOURCE_KEYS):
+            return 3
+    return 1
 
 
 @contextmanager
 def lock_run(path):
     info = path.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError('Use the private Bunny run directory owned by the current user')
+        raise Refused('Use the private Bunny run directory owned by the current user')
     with (path / '.operation.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise RuntimeError('Another command is operating on this Bunny site') from error
+            raise Refused('Another command is operating on this Bunny site') from error
         yield
 
 
@@ -973,7 +1001,7 @@ class Deployment:
             return
         if self.state.get('jobs'):
             if not qstash_token:
-                raise RuntimeError('Supply the QStash token to remove the recorded schedules first')
+                raise Refused('Supply the QStash token to remove the recorded schedules first')
             self.jobs('stop', qstash_token, self.state['jobs']['region'])
         errors = []
         cleanup = [('Bunny', lambda: self.down_bunny(keep_data))]
@@ -987,7 +1015,7 @@ class Deployment:
             except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
                 errors.append(f'{label}: {error}')
         if errors:
-            raise RuntimeError('Teardown incomplete. ' + '. '.join(errors))
+            raise PartialTeardown('Teardown incomplete. ' + '. '.join(errors))
         for name in (() if keep_data else ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json',
                      'sqlite-token', 'wordpress.sqlite', 'wordpress.sqlite-wal', 'wordpress.sqlite-shm')):
             (self.directory / name).unlink(missing_ok=True)
@@ -1300,57 +1328,57 @@ def main():
             if args.terraform_storage or args.terraform_upstash:
                 programs += ('terraform',)
             if args.terraform_storage and not (external or args.sqlite):
-                raise ValueError('Terraform-backed storage requires --mysql-config or --sqlite')
+                raise Refused('Terraform-backed storage requires --mysql-config or --sqlite')
             missing = [name for name in programs if not shutil.which(name)]
             if missing:
-                raise ValueError('Missing required programs: ' + ', '.join(missing))
+                raise Refused('Missing required programs: ' + ', '.join(missing))
             azure_options = (args.subscription, args.azure_ca, args.workstation_ip, args.bunny_network or args.all_bunny_networks)
             if (args.sqlite or external) and any(azure_options):
-                raise ValueError('SQLite and operator-owned MySQL accept no Azure provisioning options')
+                raise Refused('SQLite and operator-owned MySQL accept no Azure provisioning options')
             if external != bool(args.mysql_ca):
-                raise ValueError('--mysql-config and --mysql-ca must be used together')
+                raise Refused('--mysql-config and --mysql-ca must be used together')
             if not args.sqlite and not external and (
                     not all(azure_options) or not SUBSCRIPTION.fullmatch(args.subscription) or args.workstation_ip.is_unspecified):
-                raise ValueError('Azure MySQL needs a subscription, CA bundle, workstation IP and Bunny firewall coverage')
+                raise Refused('Azure MySQL needs a subscription, CA bundle, workstation IP and Bunny firewall coverage')
             if args.snapshot and not (args.sqlite and args.qstash_token):
-                raise ValueError('Daily snapshots need SQLite and a QStash token')
+                raise Refused('Daily snapshots need SQLite and a QStash token')
             if args.qstash_external_schedules and not args.qstash_token:
-                raise ValueError('External schedules require a QStash token to configure the receiver')
+                raise Refused('External schedules require a QStash token to configure the receiver')
             if args.smtp_plugin_relay and not SMTP_RELAY.fullmatch(args.smtp_plugin_relay):
-                raise ValueError('--smtp-plugin-relay requires a DNS hostname followed by :465 or :587')
+                raise Refused('--smtp-plugin-relay requires a DNS hostname followed by :465 or :587')
             if args.smtp_plugin_relay and (args.resend_token_file or args.mail_from):
-                raise ValueError('Choose either a WordPress SMTP relay or Resend for this fixture')
+                raise Refused('Choose either a WordPress SMTP relay or Resend for this fixture')
             if bool(args.resend_token_file) != bool(args.mail_from) or (args.mail_from and not args.qstash_token):
-                raise ValueError('Resend requires a token file, a verified sender and a QStash token')
+                raise Refused('Resend requires a token file, a verified sender and a QStash token')
             if args.mail_allowed_to and not (args.mail_from or args.smtp_plugin_relay):
-                raise ValueError('--mail-allowed-to requires an SMTP relay or a Resend sender')
+                raise Refused('--mail-allowed-to requires an SMTP relay or a Resend sender')
             args.resend_token = secret_file(args.resend_token_file) if args.resend_token_file else None
             args.optimizer = optimizer_config(args.optimizer_config) if args.optimizer_config else {}
             for asset in ('php.wasm', 'site.zip'):
                 if not (args.assets / asset).is_file():
-                    raise ValueError(f'Missing {asset} in the asset directory')
+                    raise Refused(f'Missing {asset} in the asset directory')
             if args.azure_ca:
                 mysql_ca_payload(args.azure_ca)
             if args.public_assets:
                 if not (args.public_assets / 'wp-includes/js/jquery/jquery.min.js').is_file():
-                    raise ValueError('Use a generated WordPress public asset directory')
+                    raise Refused('Use a generated WordPress public asset directory')
             if args.hostname and (not DNS_NAME.fullmatch(args.hostname) or not args.public
                                   or args.hostname.endswith(('.bunny.run', '.b-cdn.net'))):
-                raise ValueError('Use a custom DNS hostname with --public')
+                raise Refused('Use a custom DNS hostname with --public')
             if args.resume and not (path / 'run.json').is_file():
-                raise ValueError('Resume requires the original Bunny run directory')
+                raise Refused('Resume requires the original Bunny run directory')
             if args.public and not args.public_assets:
-                raise ValueError('A public Bunny site requires --public-assets from its WordPress build')
+                raise Refused('A public Bunny site requires --public-assets from its WordPress build')
             if args.guest_cache and not (args.public and args.terraform_upstash):
-                raise ValueError('Guest caching requires --public and Redis from --terraform-upstash')
+                raise Refused('Guest caching requires --public and Redis from --terraform-upstash')
             if args.restore_bundle and not args.restore_bundle.is_file():
-                raise ValueError('Use a readable Pagefeather transfer archive')
+                raise Refused('Use a readable Pagefeather transfer archive')
             if args.hostname and args.font:
-                raise ValueError('The disposable media harness uses the Bunny system hostname. Run check --verify-admin on the custom hostname.')
+                raise Refused('The disposable media harness uses the Bunny system hostname. Run check --verify-admin on the custom hostname.')
             if args.restore_bundle and args.font:
-                raise ValueError('The fixture smoke uses a fresh site installation. Run site checks after restoring the archive')
+                raise Refused('The fixture smoke uses a fresh site installation. Run site checks after restoring the archive')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
-                raise ValueError('Use a WOFF2 test font')
+                raise Refused('Use a WOFF2 test font')
             ranges = []
             if external:
                 args.external_mysql = external_mysql_config(args.mysql_config, args.mysql_ca)
@@ -1368,7 +1396,7 @@ def main():
             if args.terraform_upstash:
                 upstash_name, args.redis = terraform_upstash(args.terraform_upstash)
                 if args.terraform_storage and upstash_name != name:
-                    raise ValueError('Bunny Storage and Upstash Terraform roots must use the same site name')
+                    raise Refused('Bunny Storage and Upstash Terraform roots must use the same site name')
                 name = upstash_name
             intent = install_intent(args)
             if not args.resume:
@@ -1377,7 +1405,7 @@ def main():
                 if args.resume:
                     state = private_json(path / 'run.json', 'Bunny ledger')
                     if state.get('install_intent') != intent or state.get('removed'):
-                        raise ValueError('Resume requires the original install inputs and an active ledger')
+                        raise Refused('Resume requires the original install inputs and an active ledger')
                     if state.get('install_complete'):
                         print(f"WordPress is already installed at {state['origin']}", flush=True)
                         return 0
@@ -1399,7 +1427,7 @@ def main():
                     if args.archive_dir:
                         archive = args.archive_dir.resolve()
                         if not archive.is_dir() or archive.stat().st_uid != os.getuid() or archive.stat().st_mode & 0o077:
-                            raise ValueError('Use an existing private backup directory owned by the current user')
+                            raise Refused('Use an existing private backup directory owned by the current user')
                         stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
                         output = archive / f'{deployment.name}-{stamp}-{secrets.token_hex(4)}.tar.gz'
                     deployment.backup(output, args.quiesce_script.resolve(strict=True) if args.quiesce_script else None)
@@ -1408,16 +1436,16 @@ def main():
                     if args.action == 'check':
                         checks = []
                         if args.admin_user != 'admin' and not args.admin_app_password_file:
-                            raise ValueError('--admin-user requires --admin-app-password-file')
+                            raise Refused('--admin-user requires --admin-app-password-file')
                         if args.verify_admin or args.admin_app_password_file:
                             checks.append(('admin', lambda: deployment.check_admin(args.admin_app_password_file, args.admin_user)))
                         if args.backup_max_age_hours is not None:
                             if not 1 <= args.backup_max_age_hours <= 8760:
-                                raise ValueError('Backup age must be 1 to 8760 hours')
+                                raise Refused('Backup age must be 1 to 8760 hours')
                             checks.append(('backup', lambda: deployment.check_backup(args.backup_max_age_hours)))
                         if args.azure_firewall_id or args.bunny_network:
                             if deployment.backend != 'mysql' or not args.azure_firewall_id or not args.bunny_network:
-                                raise ValueError('Azure firewall check needs MySQL, an Azure resource ID and Bunny networks')
+                                raise Refused('Azure firewall check needs MySQL, an Azure resource ID and Bunny networks')
                             checks.append(('azureFirewall', lambda: deployment.check_firewall(args.azure_firewall_id, args.bunny_network)))
                         releases.check(args.qstash_token, checks)
                     elif args.action == 'update':
@@ -1433,7 +1461,7 @@ def main():
         print(f'{args.action} stopped: {error}', file=sys.stderr)
         if args.action in ('up', 'down') and (path / 'run.json').is_file():
             print(f'Keep the run ledger at {path}.', file=sys.stderr)
-        return 1
+        return failure_code(error, args.action, path)
     if alert:
         try:
             http('POST', alert, body={}, statuses=(200, 201, 202, 204))
