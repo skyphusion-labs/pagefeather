@@ -66,5 +66,28 @@ case("control: an older pin that is not in the table is UNCHECKED, not a failure
 case("the package.json version missing from the table is UNCHECKED", "npx pagefeather@0.7.0 worker list\n", False, "UNCHECKED", pkg="0.7.0")
 case("a verb after a leading flag is read", "npx pagefeather@0.6.0 --version\n", False)
 
+# #3428: release_verbs.py reads sub-verbs from the usage line when a help has no `commands:` section (0.7.0 `site --help`).
+sys.path.insert(0, HERE)
+import release_verbs  # noqa: E402
+
+
+def subs(name, text, verb, want):
+    global runs, fails
+    runs += 1
+    got = release_verbs.usage_subverbs(text, verb)
+    if got == want:
+        print(f"ok   {name}")
+    else:
+        fails += 1
+        print(f"FAIL {name}: got {got}, wanted {want}")
+
+
+SITE_HELP = "usage: pagefeather site <add|list|status|check|remove> [<site>] [--edge <edge>] [options]\n  --edge <cloudflare|bunny>   default cloudflare\n"
+subs("a usage-line-only help gives the verbs of its alternation", SITE_HELP, "site", ["add", "check", "list", "remove", "status"])
+subs("a plain word after the verb is a sub-verb, a <placeholder> and a flag are not",
+     "usage: pagefeather db create <planetscale|azure> --name <n>\n       pagefeather db attach <external|aws> --name <n>\n       pagefeather db <name> --x\n", "db", ["attach", "create"])
+subs("control: another verb's usage line is not read", SITE_HELP, "edge", [])
+subs("an alternation after a plain word is not split into sub-verbs", "usage: pagefeather auth cloudflare <login|status> [--json]\n", "auth", ["cloudflare"])
+
 print(f"doc_pins_test: {runs} case(s), {fails} failure(s)")
 sys.exit(1 if fails else 0)
