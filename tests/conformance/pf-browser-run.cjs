@@ -2,6 +2,7 @@
 // Run (hosted Chromium over CDP) instead of a local browser. Loaded with NODE_OPTIONS=--require into the Playwright
 // runner and every worker. It replaces BrowserType.launch for chromium with connectOverCDP; firefox and webkit are
 // refused (Browser Run is Chromium only). The token is read from PF_BROWSER_RUN_TOKEN_FILE and never printed.
+// It also makes every new context report navigator.deviceMemory = 8 (#3661; see DEVICE_MEMORY_SCRIPT).
 // Each worker prints one line to stderr: "@event browser-run {...}" with the remote browser version.
 'use strict';
 if (process.env.PF_BROWSER === 'browser-run') {
@@ -13,6 +14,7 @@ if (process.env.PF_BROWSER === 'browser-run') {
 	let token = '';
 	try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch (e) { throw new Error('pf-browser-run: cannot read PF_BROWSER_RUN_TOKEN_FILE'); }
 	if (!token) throw new Error('pf-browser-run: the token file is empty');
+	const DEVICE_MEMORY_SCRIPT = 'Object.defineProperty(Navigator.prototype, "deviceMemory", { get: () => 8, configurable: true });';
 	const keepAlive = Number(process.env.PF_BROWSER_RUN_KEEPALIVE_MS || 600000);
 	const ws = process.env.PF_BROWSER_RUN_WS ||
 		'wss://api.cloudflare.com/client/v4/accounts/' + account + '/browser-run/devtools/browser?keep_alive=' + keepAlive;
@@ -41,6 +43,19 @@ if (process.env.PF_BROWSER === 'browser-run') {
 			const dropped = Object.keys(options || {}).filter((k) => k !== 'timeout' && options[k] !== undefined).sort();
 			const args = Array.isArray(options && options.args) ? options.args.map(String) : [];
 			process.stderr.write('@event browser-run ' + JSON.stringify({ pid: process.pid, version: browser.version(), endpoint: ws.replace(/accounts\/[0-9a-f]+/, 'accounts/<account>'), dropped_launch_options: dropped, dropped_args: args }) + '\n');
+			// Browser Run reports navigator.deviceMemory = 2. WordPress 7.2 (upload-media.js:634, at 7.2.0) turns the
+			// client-side media pipeline off at <= 2, so the specs would test the classic uploader instead (#3661). Every new
+			// context reports 8, the value of a local browser on a 7 GB runner. The browser reports a capability it lacks;
+			// the server under test is unchanged. docs/engineering/conformance.md says so.
+			if (typeof browser.newContext === 'function') {
+				const newContext = browser.newContext.bind(browser);
+				browser.newContext = async function (...args) {
+					const context = await newContext(...args);
+					await context.addInitScript(DEVICE_MEMORY_SCRIPT);
+					return context;
+				};
+				process.stderr.write('@event browser_override ' + JSON.stringify({ deviceMemory: 8, reason: 'wp upload-media.js:634 gate' }) + '\n');
+			}
 			return browser;
 		};
 		proto.launch.pfOriginal = launch;

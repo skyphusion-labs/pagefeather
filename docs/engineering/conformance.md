@@ -111,6 +111,19 @@ always 1.
   `channel: 'chromium'`, so locally wc runs Chrome for Testing in new headless mode, while on Browser Run it is
   Cloudflare's Chromium. No suite passes `args` (no `--disable-web-security` or similar). Context options (viewport,
   locale, `ignoreHTTPSErrors`, `reducedMotion`, `strictSelectors`) are per context and still apply.
+- **The browser reports a capability it lacks (#3661).** Browser Run reports `navigator.deviceMemory = 2`. WordPress 7.2
+  turns the client-side media pipeline off at 2 or less (`wp-includes/js/dist/upload-media.js:634` at 7.2.0:
+  `"deviceMemory" in navigator && navigator.deviceMemory <= 2`), and the upload then goes through the classic
+  `async-upload.php`. Twenty client-side upload specs (`media-new-`, `media-library-` and `media-modal-client-side-upload`)
+  need the pipeline, so on Browser Run without the override they fail at their first REST assertion.
+  `pf-browser-run.cjs` therefore adds an init script to every new context that makes `deviceMemory` read 8, and each
+  launch logs one `@event browser_override {"deviceMemory":8,"reason":"wp upload-media.js:634 gate"}`. The specs then run the
+  path a user with more than 2 GB of RAM gets. The browser says it has memory it does not have; the server under test is
+  unchanged. Measured 2026-12-20 on a b-dosql site, Chromium 159: local Chrome for Testing 159.0.8154.6 reports
+  `deviceMemory` 8, Browser Run 159.0.8154.107 reports 2, and both are cross-origin isolated with the
+  `Document-Isolation-Policy` header, so isolation is not the cause. The stock WordPress baseline (`wp-stock-baseline`, 118
+  of 118) ran on `ubuntu-latest` with that local Chrome for Testing 159.0.8154.6, not on Browser Run, so it never met this
+  gate. `tests/conformance/browser-run.test.mjs` fails if the override is removed.
 - The baseline of this instrument (`cf759p`, the wp suite, 2026-11-20; [results.md](../results.md) row "Browser Run
   baseline"): Browser Run at 1 worker 18 of 18, local at 1 worker 17 of 18 (the one difference a #1022 memory reset on
   the site, not the browser), Browser Run at 4 workers 15 of 18 (interference). Browser Run is the default suite

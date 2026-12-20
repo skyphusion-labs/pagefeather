@@ -3,7 +3,7 @@
 // stderr; firefox and webkit are refused; a missing account or token file stops before any connect.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,7 @@ function stubSite() {
 	writeFileSync(join(d, 'node_modules', 'playwright-core', 'index.js'), `
 class BrowserType { constructor(n) { this._n = n; } name() { return this._n; }
   async launch() { return { version: () => 'LOCAL' }; }
-  async connectOverCDP(ws, opts) { globalThis.__calls = (globalThis.__calls || []).concat([{ ws, auth: opts.headers.Authorization }]); return { version: () => '152.0.0.0' }; } }
+  async connectOverCDP(ws, opts) { globalThis.__calls = (globalThis.__calls || []).concat([{ ws, auth: opts.headers.Authorization }]); return { version: () => '152.0.0.0', newContext: async () => ({ addInitScript: async (src) => { globalThis.__scripts = (globalThis.__scripts || []).concat([String(src)]); } }) }; } }
 module.exports = { chromium: new BrowserType('chromium'), firefox: new BrowserType('firefox'), webkit: new BrowserType('webkit') };`);
 	writeFileSync(join(d, 'tok'), TOKEN + '\n');
 	writeFileSync(join(d, 'probe.cjs'), `
@@ -28,13 +28,15 @@ const pw = require('playwright-core');
   const c = globalThis.__calls || [];
   let ff = 'launched';
   try { await pw.firefox.launch(); } catch (e) { ff = e.message; }
-  console.log(JSON.stringify({ version: b.version(), calls: c.map((x) => ({ ws: x.ws, bearer: x.auth === 'Bearer ${TOKEN}' })), ff }));
+  if (typeof b.newContext === 'function') { await b.newContext(); await b.newContext(); }
+  const scripts = globalThis.__scripts || [];
+  console.log(JSON.stringify({ version: b.version(), calls: c.map((x) => ({ ws: x.ws, bearer: x.auth === 'Bearer ${TOKEN}' })), ff, scripts }));
 })().catch((e) => { console.log(JSON.stringify({ error: e.message })); });`);
 	return d;
 }
 
-function run(d, env) {
-	return spawnSync(process.execPath, ['--require', PRELOAD, join(d, 'probe.cjs')], { cwd: d, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+function run(d, env, preload = PRELOAD) {
+	return spawnSync(process.execPath, ['--require', preload, join(d, 'probe.cjs')], { cwd: d, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
 }
 
 test('browser-run: chromium.launch is connectOverCDP to the account endpoint, with the Bearer token', () => {
@@ -70,5 +72,47 @@ test('a missing account or token file stops before any connect', () => {
 	const t = run(d, { PF_BROWSER: 'browser-run', PF_BROWSER_RUN_ACCOUNT: ACCOUNT, PF_BROWSER_RUN_TOKEN_FILE: join(d, 'none') });
 	assert.notEqual(t.status, 0);
 	assert.match(t.stderr, /cannot read PF_BROWSER_RUN_TOKEN_FILE/);
+	rmSync(d, { recursive: true });
+});
+
+// #3661: Browser Run reports navigator.deviceMemory = 2, and wp upload-media.js:634 (7.2.0) then drops the client-side
+// media pipeline. Every new context gets an init script that makes deviceMemory 8, and one @event names it.
+const BR_ENV = (d) => ({ PF_BROWSER: 'browser-run', PF_BROWSER_RUN_ACCOUNT: ACCOUNT, PF_BROWSER_RUN_TOKEN_FILE: join(d, 'tok') });
+
+function deviceMemoryOf(script) {
+	// Run the init script against a fake Navigator, the way the page would.
+	const Navigator = function () {};
+	new Function('Object', 'Navigator', script.replace(/Navigator\.prototype/g, 'Navigator.prototype'))(Object, Navigator);
+	return new Navigator().deviceMemory;
+}
+
+test('browser-run: every new context reports navigator.deviceMemory 8, and one event says so (#3661)', () => {
+	const d = stubSite();
+	const p = run(d, BR_ENV(d));
+	const out = JSON.parse(p.stdout.trim());
+	assert.equal(out.scripts.length, 2, 'both contexts got the init script');
+	assert.equal(deviceMemoryOf(out.scripts[0]), 8);
+	assert.match(p.stderr, /@event browser_override \{"deviceMemory":8,"reason":"wp upload-media\.js:634 gate"\}/);
+	assert.equal((p.stderr.match(/@event browser_override/g) || []).length, 1, 'one event per launch');
+	rmSync(d, { recursive: true });
+});
+
+test('a local launch gets no deviceMemory override (#3661)', () => {
+	const d = stubSite();
+	const p = run(d, {});
+	assert.deepEqual(JSON.parse(p.stdout.trim()).scripts, []);
+	assert.ok(!p.stderr.includes('browser_override'));
+	rmSync(d, { recursive: true });
+});
+
+test('MUTANT: a preload without the override fails the check above (the guard can go red) (#3661)', () => {
+	const d = stubSite();
+	const src = readFileSync(PRELOAD, 'utf8');
+	const cut = src.replace(/await context\.addInitScript\(DEVICE_MEMORY_SCRIPT\);/, '');
+	assert.notEqual(cut, src, 'the mutant edit did not apply');
+	const mutant = join(d, 'mutant-preload.cjs');
+	writeFileSync(mutant, cut);
+	const out = JSON.parse(run(d, BR_ENV(d), mutant).stdout.trim());
+	assert.equal(out.scripts.length, 0, 'the mutant adds no init script, so the guard above would fail');
 	rmSync(d, { recursive: true });
 });
