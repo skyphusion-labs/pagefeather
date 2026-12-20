@@ -60,13 +60,13 @@ const verb = (action, options, extend) => ({
   options,
   run: async (site) => {
     const { options: values, positionals, env, io } = site;
-    if (!values['bunny-key-file']) refuse(USAGE);
+    if (!values['bunny-key-file']) refuse(site.usage);
 
     const installerArgs = [action, resolve(positionals[0]), '--bunny-key-file', resolve(values['bunny-key-file'])];
     if (values['alert-url-file']) installerArgs.push('--alert-url-file', resolve(values['alert-url-file']));
     if (values['qstash-token-file']) installerArgs.push('--qstash-token-file', resolve(values['qstash-token-file']));
     if (action === 'up' || action === 'update') {
-      if (!values.assets) refuse(USAGE);
+      if (!values.assets) refuse(site.usage);
       installerArgs.push('--assets', resolve(values.assets));
     }
     extend(values, installerArgs, resolve(positionals[0]));

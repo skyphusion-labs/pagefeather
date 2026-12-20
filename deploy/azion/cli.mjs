@@ -39,8 +39,8 @@ const verb = (action, options, required, check = () => {}, before = () => {}) =>
   run: async (site) => {
     const { options: values, positionals, env, io } = site;
     before(values, positionals);
-    if (required.some((name) => !values[name])) refuse(USAGE);
-    check(values);
+    if (required.some((name) => !values[name])) refuse(site.usage);
+    check(values, site.usage);
     const { root, script } = await site.requireCheckout();
 
     const pythonArgs = ['-I', '-u', script, action, resolve(positionals[0])];
@@ -80,12 +80,12 @@ const edge = defineEdge({
     add: verb('up', release, Object.keys({ ...azion, ...cloudflare })),
     update: verb('release', release, Object.keys({ ...azion, ...cloudflare })),
     status: verb('status', source, []),
-    check: verb('verify', { ...source, ...archiveDir, 'backup-max-age-hours': { type: 'string' } }, [], (values) => {
-      if (Boolean(values['archive-dir']) !== Boolean(values['backup-max-age-hours'])) refuse(USAGE);
+    check: verb('verify', { ...source, ...archiveDir, 'backup-max-age-hours': { type: 'string' } }, [], (values, usage) => {
+      if (Boolean(values['archive-dir']) !== Boolean(values['backup-max-age-hours'])) refuse(usage);
     }),
     rollback: verb('rollback', { ...source, ...azion }, Object.keys(azion)),
-    backup: verb('backup-sqlite', { ...source, ...out, ...archiveDir }, [], (values) => {
-      if (Boolean(values.out) === Boolean(values['archive-dir'])) refuse(USAGE);
+    backup: verb('backup-sqlite', { ...source, ...out, ...archiveDir }, [], (values, usage) => {
+      if (Boolean(values.out) === Boolean(values['archive-dir'])) refuse(usage);
     }),
     remove: {
       ...verb('remove', { ...source, ...azion, ...cloudflare, 'keep-data': { type: 'boolean' }, 'delete-data': { type: 'boolean' }, confirm: { type: 'string' } },

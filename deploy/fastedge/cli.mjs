@@ -30,7 +30,7 @@ const verb = (command, options, extra = {}) => ({
         del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false, noFlag: 'keep', warn: () => io.err(NO_FLAG_NOTE),
         example: 'pagefeather site remove <site> --edge fastedge --state <run-dir> --keep-data', refuse });
     }
-    if (!values['gcore-token-file']) refuse(USAGE);
+    if (!values['gcore-token-file']) refuse(site.usage);
     const { root, script } = await site.requireCheckout();
     const pythonArgs = [script, command, resolve(positionals[0])];
     for (const [name, value] of Object.entries(values)) {

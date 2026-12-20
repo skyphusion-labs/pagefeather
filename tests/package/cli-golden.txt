@@ -1189,17 +1189,6 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
          [--qstash-external-schedules] [--snapshot]
          [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
          MySQL requires --mysql-config <file> --mysql-ca <pem>.
-       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
-         [--admin-user <name> --admin-app-password-file <file>]
-         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
-       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
-       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
-       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
-
-Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
-Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add","--kind=sqlite","run-dir"]
 code: 2
@@ -2861,17 +2850,6 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
          [--qstash-external-schedules] [--snapshot]
          [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
          MySQL requires --mysql-config <file> --mysql-ca <pem>.
-       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
-         [--admin-user <name> --admin-app-password-file <file>]
-         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
-       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
-       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
-       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
-
-Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
-Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny-jobs","start","--ledger","my-blog/run.json"]
 code: 2

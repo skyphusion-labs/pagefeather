@@ -127,6 +127,52 @@ ok('the verb run code is the result', code === 5);
   ok('an unknown verb also goes to parseFailure', failures.includes('nope'), failures.join('|'));
 }
 
+// Golden first lines from the four adapters. Keep the run directory syntax
+// of their CLI. The site envelope must also name the requested verb.
+const golden = {
+  bunny: {
+    check: '<run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]',
+    update: '<run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]',
+    rollback: '<run-dir> --bunny-key-file <file>',
+    backup: '<run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]',
+    remove: '<run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]',
+  },
+  fastedge: {
+    check: '<run-dir> --gcore-token-file <file> [--source <checkout>]',
+    update: '<run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]',
+    rollback: '<run-dir> --gcore-token-file <file> [--source <checkout>]',
+    remove: '<run-dir> --gcore-token-file <file> [--source <checkout>]',
+  },
+  azion: {
+    add: '<run-dir> --source <checkout>',
+    update: '<run-dir> --source <checkout>',
+    rollback: '<run-dir> --source <checkout> --azion-token-file <file>',
+    backup: '<run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)',
+    restore: '<new-run-dir> --source <checkout> --wordpress-archive <file>',
+  },
+  wasmer: { update: '<run-dir> <candidate-dir>' },
+};
+const { siteMain } = await imp('deploy/provision/site-command.mjs');
+const state = mkdtempSync(join(tmpdir(), 'pf-usage-'));
+try {
+  for (const [name, verbs] of Object.entries(golden)) {
+    const adapter = (await imp(`deploy/${name}/cli.mjs`)).default;
+    for (const [verb, args] of Object.entries(verbs)) {
+      const expected = `usage: pagefeather ${name} ${verb} ${args}`;
+      const usage = await A.usageOf(adapter, verb);
+      const io = sink();
+      const code = await siteMain([verb, 'demo', '--edge', name, '--state', state,
+        ...(verb === 'remove' ? ['--keep-data'] : []), '--json'], {}, io);
+      const body = JSON.parse(io.outL.join('\n'));
+      const message = body.error?.message ?? '';
+      ok(`${name} ${verb} refusal matches the verb golden`, usage.split('\n')[0] === expected
+        && !usage.includes('\n       pagefeather ') && code === 2 && body.code === 2 && body.command === 'site ' + verb
+        && body.error?.kind === 'refused' && message === usage,
+        message.split('\n')[0]);
+    }
+  }
+} finally { rmSync(state, { recursive: true, force: true }); }
+
 // ---------- the checkout, once, for every edge
 const base = mkdtempSync(join(tmpdir(), 'pf-edge-adapter-'));
 try {
