@@ -30,7 +30,7 @@ Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `cla
 
 ## The box log reader (`boxlog.py`, pf#3325)
 
-`python3 -I tests/conformance/round/boxlog.py read --stem <stem> [--last N] [--since <unix>] [--run <runid>]` prints the lines a box shipped to `pf-box-log`, read through the Workers Observability query API. The token is `CF_OBS_READ_TOKEN` in the environment (never argv), checked against its pin before the first call. `CF_OBS_READ_TOKEN` holds two pins in `secret_pins.json`: the CI token and the lead-only reader `lead-boxlog-read` (TM-BS1219 N12, epic #3327); each is a separate read-only token, not a rotation pair.
+`python3 -I tests/conformance/round/boxlog.py read --stem <stem> [--last N] [--since <unix>] [--run <runid>]` prints the lines a box shipped to `pf-box-log`, read through the Workers Observability query API. The token is `CF_OBS_READ_TOKEN_LEAD` in the environment (never argv), checked against its pin before the first call. It is the lead-only reader `lead-boxlog-read` (TM-BS1219 N12, epic #3327) and has its own name in `secret_pins.json`: `CF_OBS_READ_TOKEN` is the CI token (COLLECT), a separate token, and the two never share a pin list (pf#3413). Until the lead adds the pin for `CF_OBS_READ_TOKEN_LEAD`, `boxlog.py` refuses `PIN_NOT_DEFINED` (fail closed).
 
 - Exit codes: 0 lines, 2 usage, 3 no lines, 4 API error (HTTP status and a fixed code, never the body), 5 refused (token pin, stem or run), 6 `--public` from the command line (a command line cannot prove a round state).
 - Every line is data written by a box. It prints behind `box> ` under a fixed header, and it is never an input to a verdict (TM-BS1219 N3).

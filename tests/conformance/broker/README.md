@@ -18,7 +18,7 @@ lead directory and `lanes.json` are gone. No `sudo`, no `stat -f`, no laptop pat
 * Steps (each pure, each with its refusals): `verify_job`, `mint_box_token`, `create_box`, `release_creds`, `revoke_box_token` (list by exact name, delete by verified id, then list again), `fetch_outputs` (requires proof in this process that the token name is absent), `scan_outputs`, `sweep_by_grammar`, `owned_delete`, `owned_vultr_delete` (label must be `pfbox-<stem>`), `owned_azure_rule_delete` (rule name must equal the stem),
   `destroy_box`. `run_job` composes them in one process.
 * Secrets are checked against pinned hashes (MUST 31): `pins.load_secret(NAME)` is the one entry point that reads a secret from the environment. The pin is
-  `sha256("pf-conformance-pin-v1" NUL NAME NUL value)` in `tests/conformance/round/secret_pins.json` ({NAME: [pin, ...]}, at most 2 per name). A missing, empty or unpinned value is refused with a
+  `sha256("pf-conformance-pin-v1" NUL NAME NUL value)` in `tests/conformance/round/secret_pins.json` ({NAME: [pin, ...]}, at most 2 per name, current and next of ONE secret; a second token gets its own name). A missing, empty or unpinned value is refused with a
   fixed code and the NAME. `python3 -I pins.py NAME < value` prints a pin.
 * Logs cut every id to 8 characters (`clip_ids`) and never print an API response.
 
