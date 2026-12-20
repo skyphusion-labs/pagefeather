@@ -36,7 +36,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['site-grammar-test.mjs', 'exit-gaps-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -514,5 +514,25 @@ mutant('a null in a summary prints as the word null (pagefeather#3306)', ST_T, [
 mutant('a list in a summary is not joined on one line (pagefeather#3306)', ST_T, [[SHARED, "lines.push(`${key}: ${v.map(show).join(', ')}`)", "lines.push(`${key}: ${v.length}`)"]]);
 mutant('an empty list in a summary is not shown as none (pagefeather#3306)', ST_T, [[SHARED, "if (v.length === 0) lines.push(`${key}: none`);", "if (v.length === 0) continue;"]]);
 mutant('a nested key in a summary loses its parent (pagefeather#3306)', ST_T, [[SHARED, "lines.push(...humanLines(v, key));", "lines.push(...humanLines(v, ''));"]]);
+// pagefeather#3307: the exit-code gaps (tests/package/exit-gaps-test.mjs)
+const XG = 'exit-gaps-test.mjs';
+const BJ = 'deploy/provision/bunny-jobs.mjs';
+mutant('bare pagefeather exits 1 again', XG, [['bin/shell.mjs', '{ out(helpText(subcommands)); return 0; }', '{ out(helpText(subcommands)); return 1; }']]);
+mutant('an empty command word is read as no command', XG, [['bin/shell.mjs', "if (cmd === undefined || cmd === '--help'", "if (!cmd || cmd === '--help'"]]);
+mutant('a group with no verb prints its usage on stdout and exits 1', XG, [['bin/shell.mjs', 'if (!g) throw Object.assign(new Error(groupHelpText(cmd, sub)), { [REFUSAL]: true });', 'if (!g) { out(groupHelpText(cmd, sub)); return 1; }']]);
+mutant('a shell refusal is exit 2 only under --json', XG, [['bin/shell.mjs', 'const code = refused ? 2 : exitCodeOf(e && e.exitCode) || 1;', "const code = refused && argv.includes('--json') ? 2 : exitCodeOf(e && e.exitCode) || 1;"]]);
+mutant('site list for a record edge ignores a stray flag', XG, [[SC, 'if (p.rest.length) fail(', 'if (false) fail(']]);
+mutant('--json reports an error with no exit code as ok:true', XG, [[SC, 'code = exitOf(e?.exitCode) || 1;', 'code = exitOf(e?.exitCode);']]);
+mutant('db create with no --name is exit 1 again', XG, [['deploy/onboard/onboard.mjs', "throw Object.assign(new Error('set --name <config-name> (or ONBOARD_NAME)'), { exitCode: 2 });", "throw new Error('set --name <config-name> (or ONBOARD_NAME)');"]]);
+mutant('db create with a malformed --name is exit 1 again', XG, [['deploy/onboard/onboard.mjs', 'no leading or trailing hyphen`), { exitCode: 2 });', 'no leading or trailing hyphen`));']]);
+mutant('wfp site list with no zone does not point to --zone-name', XG, [['deploy/provision/cli.mjs', "parsed.cmd === 'list' ? `${refusal} To make", "false ? `${refusal} To make"]]);
+mutant('bunny-jobs: an unknown flag is exit 1', XG, [[BJ, '} catch (error) { throw refuse(error.message); }', '} catch (error) { throw error; }']]);
+mutant('bunny-jobs: an unreadable ledger is exit 1', XG, [[BJ, 'throw refuse(`the ledger ${values.ledger}', 'throw new Error(`the ledger ${values.ledger}']]);
+mutant('bunny-jobs: no usage line refusal for a missing --ledger', XG, [[BJ, "/^\\d{1,6}$/.test(values['max-age-seconds'])) throw refuse(USAGE);", "/^\\d{1,6}$/.test(values['max-age-seconds'])) throw new Error(USAGE);"]]);
+mutant('bunny-jobs: no probe token is exit 1', XG, [[BJ, "throw refuse('Set BUNNY_PROBE_TOKEN", "throw new Error('Set BUNNY_PROBE_TOKEN"]]);
+mutant('bunny-jobs: a missing QSTASH_TOKEN is exit 1', XG, [[BJ, "throw refuse('A Bunny fixture ledger, QSTASH_TOKEN, and supported region are required')", "throw new Error('A Bunny fixture ledger, QSTASH_TOKEN, and supported region are required')"]]);
+mutant('bunny-jobs: a start that stopped after a create was sent is exit 1', XG, [[BJ, 'error.exitCode = 3;', 'error.exitCode = 1;']]);
+mutant('bunny-jobs: the create is not marked as sent', XG, [[BJ, "sent = true;\n\t\t\tconst response = await request('POST'", "const response = await request('POST'"]]);
+mutant('bunny-jobs: the delete is not marked as sent', XG, [[BJ, "sent = true;\n\t\t\t\tconst response = await request('DELETE'", "const response = await request('DELETE'"]]);
 
 if (!STATIC) done();

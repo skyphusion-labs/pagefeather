@@ -1452,7 +1452,7 @@ def main():
                         releases.update(args.assets, args.public_assets)
                     else:
                         releases.rollback()
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+    except (Exception, KeyboardInterrupt) as error:  # any stop, so a surprise (KeyError, TypeError) after resources exist still exits 3, never a bare traceback with exit 1 (pagefeather#3307)
         if alert:
             try:
                 http('POST', monitor_url(alert, True), body={}, statuses=(200, 201, 202, 204))

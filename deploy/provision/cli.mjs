@@ -1076,7 +1076,7 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   // Before any API call: a reference-deployment site belongs to deploy/wfp/site (#294).
   if (parsed.cmd !== 'hostname') {
     const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
-    if (refusal) throw refused(refusal);
+    if (refusal) throw refused(parsed.cmd === 'list' ? `${refusal} To make a SaaS zone, run: pagefeather edge setup --edge cloudflare-wfp --zone-name <zone>.` : refusal);
   }
   // #1777: the account is CLOUDFLARE_ACCOUNT_ID, else the one account the token sees (as `site add` does, #1745).
   const acct = await resolveAccount(env);

@@ -21,7 +21,7 @@ const lines = (s) => s.split('\n').filter((l) => l !== '');
 // 1 to 4: a bad command word is one line, a hint, and where to look; never the whole help.
 {
   const u = await go(['frobnicate']);
-  ok('an unknown command exits 1 with at most 3 lines of stderr', u.code === 1 && lines(u.err).length <= 3, u.err);
+  ok('an unknown command exits 2 with at most 3 lines of stderr', u.code === 2 && lines(u.err).length <= 3, u.err);
   ok('an unknown command names the word and points at pagefeather --help', /unknown command "frobnicate"/.test(u.err) && /pagefeather --help/.test(u.err), u.err);
   ok('an unknown command prints no command table', !/commands:/.test(u.err) && !/commands:/.test(u.out), u.err);
   ok('a word that is far from every command gets no suggestion', !/Did you mean/.test(u.err), u.err);
@@ -32,9 +32,9 @@ const lines = (s) => s.split('\n').filter((l) => l !== '');
   const w = await go(['wokrer']);
   ok('a swapped-letter near miss is found too', /Did you mean "worker"\?/.test(w.err), w.err);
   const b = await go(['--bogus']);
-  ok('an option in the command place says unknown option', b.code === 1 && /unknown option --bogus/.test(b.err) && !/unknown command/.test(b.err) && lines(b.err).length <= 3, b.err);
+  ok('an option in the command place says unknown option', b.code === 2 && /unknown option --bogus/.test(b.err) && !/unknown command/.test(b.err) && lines(b.err).length <= 3, b.err);
   const g = await go(['wfp', 'bogus']);
-  ok('a bad word under a group is at most 3 lines', g.code === 1 && /unknown wfp command "bogus"/.test(g.err) && lines(g.err).length <= 3 && /pagefeather wfp --help/.test(g.err), g.err);
+  ok('a bad word under a group is at most 3 lines', g.code === 2 && /unknown wfp command "bogus"/.test(g.err) && lines(g.err).length <= 3 && /pagefeather wfp --help/.test(g.err), g.err);
 }
 
 // 5 and 4: site verb errors are short; a flag in the name place is an unknown option, not a name.
