@@ -137,14 +137,14 @@ const refsOf = (edge, shell, rest, env) => {
   return refs;
 };
 
-const loadEdge = async (command) => {
+const loadEdge = async (command, options) => {
   switch (command) {
     case 'cloudflare': return (argv, env, io) => import('./cloudflare-edges.mjs').then((m) => m.runCloudflare(argv, env, io));
     case 'cloudflare-wfp': return (argv, env, io) => import('./cloudflare-edges.mjs').then((m) => m.runCloudflareWfp(argv, env, io));
     case 'bunny-jobs': return (argv, env, io) => import('./bunny-jobs.mjs').then((m) => m.main(argv, env, io));
     default: {
       const adapter = (await import(`../${command}/cli.mjs`)).default;
-      return (argv, env, io) => import('./edge-adapter.mjs').then((m) => m.runEdge(adapter, argv, env, io));
+      return (argv, env, io) => import('./edge-adapter.mjs').then((m) => m.runEdge(adapter, argv, env, io, options));
     }
   }
 };
@@ -200,7 +200,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
         const pre = await import('./preflight-command.mjs');
         code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, { ...cio, summary: true });
       } else {
-        const runner = await load(command);
+        const runner = await load(command, { siteCommand: true });
         const lines = [];
         // pagefeather#3306: a message names the command the user typed. The Cloudflare edge runs the old `worker` code, so its messages say
         // `worker remove`; under `site` they are said as `site remove`. Only the verbs that exist under both spellings are mapped.

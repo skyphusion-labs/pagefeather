@@ -72,8 +72,28 @@ export function defineEdge(spec) {
 
 const textOf = async (u) => (typeof u === 'function' ? u() : u);
 
-// The usage text of one verb (a verb may carry its own), else the edge's.
-export const usageOf = (edge, verb) => textOf(edge.verbs[verb]?.usage ?? edge.usage);
+// The legacy commands show the complete edge help. For a site refusal,
+// select the requested synopsis, including its wrapped option lines.
+const commandUsage = (edge, verb) => textOf(edge.verbs[verb]?.usage ?? edge.usage);
+export async function usageOf(edge, verb) {
+  const text = await commandUsage(edge, verb);
+  if (!Object.hasOwn(edge.verbs, verb) || edge.verbs[verb].usage != null) return text;
+  const prefix = `pagefeather ${edge.edge} `;
+  const entries = text.split('\n\n')[0].replace(/^usage: /, '').split(/\n +(?=pagefeather )/);
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const names = entry.slice(prefix.length).split(/\s/, 1)[0];
+    if (!names.split('|').includes(verb)) continue;
+    const args = entry.slice(prefix.length + names.length);
+    // A continuation scoped to one member of a grouped synopsis belongs only to that member.
+    const lines = args.split('\n').filter((line, index) => {
+      const first = line.trimStart().split(' ', 1)[0];
+      return !index || first === verb || !names.split('|').includes(first);
+    });
+    return `usage: ${prefix}${verb}${lines.join('\n')}`;
+  }
+  return text;
+}
 
 // Look up the installer of a checkout edge, once, for every edge. values.source is the operator's --source.
 async function findInstaller(edge, source) {
@@ -111,9 +131,24 @@ export function spawnChild(command, args, { cwd, env, io, notFound, buffered = f
 }
 
 // The one parser. Every refusal here happens before the verb's run, so before any request or spawn.
-export async function runEdge(edge, argv, env, io) {
+export async function runEdge(edge, argv, env, io, { siteCommand = false } = {}) {
+  if (!siteCommand) return dispatch(edge, argv, env, io);
+  const [verb] = argv;
+  try {
+    return await dispatch(edge, argv, env, io);
+  } catch (error) {
+    // Older adapters refuse with the literal edge help. Only redirect that
+    // exact refusal when it leads with a different command. Keep specific
+    // diagnostics, provider failures and the original command help intact.
+    if (error?.exitCode !== EXIT.REFUSED || error.message !== edge.usage ||
+        error.message.startsWith(`usage: pagefeather ${edge.edge} ${verb} `)) throw error;
+    refuse(await usageOf(edge, verb));
+  }
+}
+
+async function dispatch(edge, argv, env, io) {
   const [verb, ...args] = argv;
-  const usage = await usageOf(edge, verb);
+  const usage = await commandUsage(edge, verb);
   // A bad argv ends here. The edge's own older text (refusalOf) wins; it may throw its own error.
   const fail = async (text) => {
     const r = await edge.parseFailure?.(verb, args, io, env);
