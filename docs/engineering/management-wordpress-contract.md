@@ -22,6 +22,7 @@ in bytes. Digests identify the algorithm and value. Package kind is
 plugin or theme. Validation findings and proposed changes require
 producer schemas before publication.
 
+Follow the [enrollment and authority design](wp-admin-packages.md#enrollment-and-authority).
 The operator enrolls a site and controls grants. The WordPress
 administrator needs the dedicated capability and CSRF protection.
 The service binds upload grants to one private object and an expiry.
@@ -29,8 +30,9 @@ The browser receives only the scoped upload URL and required headers.
 The service checks the stored object and digest before registration.
 
 The manifest revision identifies the source manifest used to build
-the candidate. The candidate digest identifies the resulting build
-input. The producer must define both formats and how to detect a stale
+the candidate. The candidate digest identifies the verified build
+outputs. The preview ID binds those outputs to the reviewed inputs.
+The producer must define both formats and how to detect a stale
 manifest. A batch preview covers the complete ordered set of artifacts.
 The producer must confirm ordering and whether conflicting packages
 are refused.

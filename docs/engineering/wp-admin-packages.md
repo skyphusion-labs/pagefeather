@@ -111,6 +111,161 @@ the management service if wp-admin cannot load. Code rollback cannot undo
 database migrations. Require a backup and an explicit recovery plan when
 migration effects are unknown.
 
+## Enrollment and authority
+
+This is a proposal for [#3243](https://github.com/skyphusion-labs/pagefeather/issues/3243).
+It does not enable submission. Apply the [management authorization rules](management-authorization.md)
+and the [WordPress exchanges](management-wordpress-contract.md) together.
+Start with one operator and one disposable Cloudflare site. Keep enrollment
+off until independent review of this design and #3229. Keep uploads and
+writes off until their controls below pass. A missing check denies the action.
+
+### WordPress dashboard
+
+Start from **Plugins** or **Appearance > Themes**. On an enrolled site
+offer **Add with Pagefeather** and a review of pending changes. Explain
+why a rebuild is needed. Keep the code lock and existing notice on
+unenrolled sites. Return from management confirmation to the same screen.
+Persist each stage with its timestamp and result in management. Show upload,
+validation, build, approval, deployment and verification separately. On
+reopen, fetch authorized history by change ID, linked to the operation ID
+once submitted. A lost connection means progress is unavailable. Show
+the last confirmed step and time. Never infer success from elapsed time.
+
+Show the verified serving version or **Unknown**. Give an accessible status
+announcement and a safe action for each failure. For example, replace a
+rejected ZIP, refresh a stale preview or ask the operator to reconcile an
+unknown deployment. Include a support reference. Never echo provider logs,
+credentials or raw package errors. Only after live
+verification link to the normal WordPress **Activate** action or theme
+selector. Check native permissions there. Keep existing activation choices
+on updates. Deployment grants never authorize activation or uninstall.
+
+### Who can do what
+
+| Actor | Allowed action | Boundary |
+| --- | --- | --- |
+| Operator outside WordPress | Enroll, suspend, rotate or revoke a site. Select its target, policy and recovery point. | Authenticate separately to management. A WordPress role cannot do this. |
+| Must-use plugin | Request staging, preview, deployment or progress for the current user. | Treat PHP, other plugins, the browser and all package metadata as untrusted. No general service token or approval authority. |
+| Site requester | Use an operator-linked management identity to confirm one package request. | Require the exact tenant and site grant plus enrollment policy. Never pass a general write or history token through WordPress. |
+| Independent approver | Review the change in management and approve the stored operation. | A different principal with `operations.approve` on that site. No approval through WordPress. |
+| Isolated builder | Read selected inputs, boot the candidate on disposable data and return artifacts. | Assume uploaded PHP runs. No production data, deployment keys, shared writable cache or unrestricted network access. |
+| Deployment service | Run the pinned CLI for a claimed operation. | Select the profile, paths, bindings and credentials from server configuration. Never execute an uploaded script in this process. |
+
+### Enroll and request a change
+
+1. The operator selects an existing tenant and site from the trusted site
+   record. Verify the target, allowed admin origin, complete source manifest
+   and last known good release. Refuse missing originals or an ambiguous
+   target. Never enroll on the strength of a hostname or a callback from PHP.
+2. Record an opaque enrollment ID, revision, expiry, allowed package actions,
+   quotas and explicit mappings from site-local WordPress user IDs to
+   management principals. Start with no mappings. The operator confirms
+   each mapping outside WordPress. Store only the public enrollment reference
+   in WordPress. Copies of the site must enroll separately.
+3. The plugin checks the current login, a dedicated site capability
+   (proposed `pagefeather_deploy_packages`) and the relevant native package
+   permission. Use POST and verify an action nonce bound to the site and
+   change on every mutation. Reject a missing or wrong origin on browser
+   writes. Recheck permissions on reads. A nonce limits cross-site request
+   forgery. It proves neither identity to management nor single use.
+4. Open the trusted management origin for confirmation. Authenticate there
+   independently of WordPress. Use a separate session, exact origin checks
+   and a server-issued, single-use CSRF token for each change. Bind the
+   pending request to the enrollment revision, site, mapped user, authenticated
+   principal, action, exact inputs and expiry. Reject mismatches. Return only
+   opaque references to the registered origin. Never send session credentials
+   or approvals in a redirect. Enforce these checks again on each new request.
+5. Show the target and changes from the service record. Escape package names
+   and diagnostics as text. For the first release require separate approval
+   for every deployment, including an update to active code. The approver
+   must see the site, requester, package sources, versions, changes, digests
+   and migration risk on a trusted screen. Refuse an unknown migration risk
+   without a verified backup and recovery plan.
+
+A compromised site can forge local capability checks, display false progress,
+read local data and act with any authority present in PHP. It cannot prove
+that a user is still an administrator. Treat the WordPress user ID as a local
+claim only. A role change must also revoke the management mapping. Until
+then the mapped principal retains its separate management rights. A stolen
+requester session can spend that user's staging quota and submit requests.
+It must never suffice to deploy. Approval of harmful code can still expose
+all data available to the running site. A successful boot cannot rule this out.
+
+### Bound the work
+
+- Before issuing a grant, reserve capacity per principal, site and tenant.
+  Require finite limits on request rate, bytes, file count, expansion, build
+  time, concurrent jobs and storage lifetime. Refuse at capacity or if policy
+  is missing. Count failed attempts. Release reservations on completion or
+  expiry. Apply these limits across service instances.
+- For #3245 allow one short-lived create at a fresh private object key.
+  An upload URL is a bearer capability. Keep it out of logs and history.
+  Enforce create-only writes and byte limits at ingress. Use a controlled
+  upload service if storage cannot enforce them. Registration consumes the
+  grant once and checks the stored version, size and service-computed hash.
+  An expired or revoked grant cannot register even if a late upload succeeds.
+  Quarantine and expire unclaimed objects. Keep originals needed by retained
+  releases private and separate from public packs and media.
+- Validate paths, links, duplicate entries and expansion in isolation.
+  Recheck the original ZIP hash at build. Bind the ordered changes, base
+  manifest revision, enrollment revision, mapped user, preview ID and digest
+  of the **built artifacts** to the canonical request. Keep the ZIP hash,
+  manifest revision and build output digest distinct.
+- Use the existing CLI metadata and approval transaction. A package apply
+  needs `sites.write` and the narrower package policy. Use the stored action
+  to select the command (#3446). Never accept arbitrary CLI arguments.
+  Record the operation before approval. Scope retries to the same tenant,
+  site, principal, credential and idempotency key. Reject changed input.
+  Serialize writes per site. Before claim, under the site lock, recheck the
+  base, artifacts, enrollment, policy, grants and expiry. Include enrollment
+  changes in the server configuration revision. Order revocation and claim
+  atomically. Consume approval once, within the existing five-minute limit.
+  Never dispatch on an uncertain claim.
+- The plugin must request a filtered view through management. The existing
+  `operations.read` grant covers all users on a site. Check that grant,
+  the current mapping and operation ownership on every lookup and page.
+  Expose only package progress and sanitized outcomes. Rate-limit polling.
+  Record actor and approver IDs, scope, revisions, digests, times, decisions
+  and recovery events in a restricted audit log with operator-set retention.
+  Exclude ZIP contents, URLs, tokens, raw exceptions and provider output.
+
+### Revoke and recover
+
+An operator can disable the enrollment even when WordPress is down.
+Invalidate the old revision on suspension, rotation, mapping or target
+changes. Refuse old sessions for that enrollment, pending grants, previews,
+approvals and queued work. Re-enrollment requires new confirmation. A
+browser disconnect alone leaves accepted work intact.
+
+If claim won the race, stop further steps where safe and reconcile any
+provider call already in flight. Block conflicting writes while the result
+is unknown. Verify the serving digest and bindings outside WordPress.
+Never repeat an uncertain write. Recovery requires a fresh, independently
+approved operator request with `sites.restore` and a verified recovery
+point. Check database compatibility first. Data restoration or deletion
+requires its own authorization. A code rollback cannot restore data.
+
+### Independent review and evidence
+
+Record the reviewer, revision, decision and unresolved limits on #3243.
+Review the compromised-site case, identity mapping, approval and revocation
+order, credential isolation, quotas and recovery before enabling sensitive
+work. The implementation must demonstrate these cases with a valid control
+for each refusal.
+
+- Wrong site, tenant, origin, nonce, mapping, capability or history cursor
+  reveals no protected record and starts no job. A forged local administrator
+  cannot approve or deploy.
+- Replayed upload, changed bytes, exhausted quota and failed build leave
+  production unchanged. Check cleanup after expiry and revocation.
+- Race two clicks, a base change and revocation against claim. Verify one
+  dispatch at most, no dispatch after prior revocation and reconciliation
+  after a prior claim. Refuse self-approval and expired credentials.
+- Close the tab, lose the provider reply and disable wp-admin. Verify
+  operator recovery, actual serving version, code locks and redaction
+  across the CLI, API, logs and plugin. Record target-specific proof in #3249.
+
 ## Execution and targets
 
 The existing [hosted build](../../.github/workflows/opcache-build.yml) uses
