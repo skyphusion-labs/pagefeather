@@ -46,7 +46,7 @@ async function barrier(req) {
   return new Response(null);
 }
 const mf = new Miniflare({
-  host: '127.0.0.1', port: 0,
+  host: '127.0.0.1', port: 0, cf: false,
   workers: ['primary', 'left', 'right'].map(name => ({
     name, compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat', 'enable_request_signal'],
     modules: [{ type: 'ESModule', path: 'entry.mjs', contents: outputFiles[0].text },
