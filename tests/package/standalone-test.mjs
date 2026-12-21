@@ -411,6 +411,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     wp.code === 0 && st.writes().length === 0 && observed.length === 2 && observed.every(({ init }) => !init.headers && init.redirect === 'manual')
       && !(wp.out + a.out).includes(TOKEN));
   const absent = await go(['status', 'missing'], st, { extra });
+  const { siteMain } = await imp('deploy/provision/site-command.mjs');
+  for (const json of [true, false]) {
+    const result = await go(['status', 'missing', '--edge', 'cloudflare', ...(json ? ['--json'] : [])], st, {
+      main: (args, env, io) => siteMain(args, env, io, {
+        load: () => (argv, vars, streams) => sa.main(argv, vars, { ...io, ...streams }),
+      }),
+    });
+    const body = json ? jp(result.out, 'missing site') : null;
+    ok('site status names the absent site and keeps exit 2 in ' + (json ? 'JSON' : 'text'),
+      result.code === 2 && /no site named missing on this account/i.test(result.err) &&
+      (json ? body.code === 2 && body.result.report.state === 'absent' && body.error.message === result.err
+        : /^state: absent$/m.test(result.out)) && st.writes().length === 0, result.err);
+  }
   const unowned = await go(['status', 'blog-other'], st, { extra });
   const unreadable = makeCf({ tagsFail: true });
   seed(unreadable, 'blog', [sa.TAG], WP);

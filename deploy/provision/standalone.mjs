@@ -1082,7 +1082,10 @@ async function statusCmd(ctx, a, io) {
     return code;
   };
   const own = await ownership(ctx, a.name);
-  if (own.state === 'absent') return report('absent', {}, EXIT_REFUSED);
+  if (own.state === 'absent') {
+    io.err(`No site named ${a.name} on this account.`);
+    return report('absent', {}, EXIT_REFUSED);
+  }
   if (own.state === 'foreign') return report('unowned', {}, EXIT_REFUSED);
   if (own.state !== 'ours') return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);
 
