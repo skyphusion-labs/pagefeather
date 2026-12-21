@@ -188,6 +188,9 @@ static const zend_function_entry mysql_functions[] = {
 };
 
 static const char *active_object_cache_key;
+static pf_http_types_own_future_incoming_response_t theme_future;
+static bool theme_pending;
+static uint64_t theme_deadline;
 static const char *active_woo_snapshot_key;
 static const char *active_mail_key;
 static uint16_t mail_reply_status;
@@ -609,9 +612,9 @@ static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct 
         && read_http_body(body, upload->input, limit) && upload->input->length > 0;
 }
 
-static uint16_t fetch_bridge_payload(const char *authority, const char *key, const char *route, uint8_t method_tag,
-                                     struct response_body *upload, struct response_body *download, char *revision,
-                                     uint8_t *asset, size_t asset_length, uint64_t first_byte_ns)
+static bool begin_bridge(const char *authority, const char *key, const char *route, uint8_t method_tag,
+                                     struct response_body *upload, char *revision,
+                                     uint8_t *asset, size_t asset_length, uint64_t first_byte_ns, pf_http_types_own_future_incoming_response_t *future)
 {
     char authorization[sizeof("Bearer ") + 512];
     if (strlen(key) > 512) return 0;
@@ -651,9 +654,8 @@ static uint16_t fetch_bridge_payload(const char *authority, const char *key, con
     pf_http_types_method_request_options_set_connect_timeout(opts, &limit);
     pf_http_types_method_request_options_set_first_byte_timeout(opts, &first_byte_ns);
     pf_http_types_method_request_options_set_between_bytes_timeout(opts, &limit);
-    pf_http_types_own_future_incoming_response_t future;
     pf_http_types_error_code_t error;
-    if (!pf_http_outgoing_handle(request, &options, &future, &error)) {
+    if (!pf_http_outgoing_handle(request, &options, future, &error)) {
         pf_http_types_error_code_free(&error);
         if (upload) {
             pf_http_types_outgoing_body_drop_own(request_body);
@@ -661,16 +663,34 @@ static uint16_t fetch_bridge_payload(const char *authority, const char *key, con
         return 0;
     }
     if (upload && !write_http_payload(request_body, upload->bytes, upload->length, asset, asset_length)) {
-        pf_http_types_future_incoming_response_drop_own(future);
+        pf_http_types_future_incoming_response_drop_own(*future);
         return 0;
     }
+    return true;
+}
+
+static uint16_t finish_bridge(pf_http_types_own_future_incoming_response_t future, bool upload,
+                              struct response_body *download, char *revision, uint64_t deadline)
+{
     pf_http_types_borrow_future_incoming_response_t future_ref = pf_http_types_borrow_future_incoming_response(future);
     pf_io_poll_own_pollable_t ready = pf_http_types_method_future_incoming_response_subscribe(future_ref);
-    pf_io_poll_method_pollable_block(pf_io_poll_borrow_pollable(ready));
+    bool available = true;
+    if (deadline) {
+        pf_io_poll_own_pollable_t timer = pf_monotonic_clock_subscribe_instant(deadline);
+        pf_io_poll_borrow_pollable_t waits[] = {pf_io_poll_borrow_pollable(ready), pf_io_poll_borrow_pollable(timer)};
+        pf_io_poll_list_borrow_pollable_t list = {waits, 2};
+        proxy_list_u32_t fired;
+        pf_io_poll_poll(&list, &fired);
+        available = pf_io_poll_method_pollable_ready(waits[0]);
+        proxy_list_u32_free(&fired);
+        pf_io_poll_pollable_drop_own(timer);
+    } else {
+        pf_io_poll_method_pollable_block(pf_io_poll_borrow_pollable(ready));
+    }
     pf_io_poll_pollable_drop_own(ready);
 
     pf_http_types_result_result_own_incoming_response_error_code_void_t result = {0};
-    bool received = pf_http_types_method_future_incoming_response_get(future_ref, &result);
+    bool received = available && pf_http_types_method_future_incoming_response_get(future_ref, &result);
     pf_http_types_future_incoming_response_drop_own(future);
     if (!received || result.is_err || result.val.ok.is_err) {
         pf_http_types_result_result_own_incoming_response_error_code_void_free(&result);
@@ -688,6 +708,15 @@ static uint16_t fetch_bridge_payload(const char *authority, const char *key, con
     }
     pf_http_types_incoming_response_drop_own(response);
     return status;
+}
+
+static uint16_t fetch_bridge_payload(const char *authority, const char *key, const char *route, uint8_t method_tag,
+                                     struct response_body *upload, struct response_body *download, char *revision,
+                                     uint8_t *asset, size_t asset_length, uint64_t first_byte_ns)
+{
+    pf_http_types_own_future_incoming_response_t future;
+    if (!begin_bridge(authority, key, route, method_tag, upload, revision, asset, asset_length, first_byte_ns, &future)) return 0;
+    return finish_bridge(future, upload != NULL, download, revision, 0);
 }
 
 static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route, uint8_t method_tag,
@@ -824,10 +853,41 @@ PHP_FUNCTION(pf_wasi_object_cache_call)
     struct response_body *upload = calloc(1, sizeof(*upload));
     struct response_body *download = calloc(1, sizeof(*download));
     if (upload && download) {
-        memcpy(upload->bytes, message, length);
-        upload->length = length;
-        uint16_t status = fetch_bridge(authority, active_object_cache_key, direct ? "/" : "/fixture/object-cache",
-                                       PF_HTTP_TYPES_METHOD_POST, upload, download, NULL);
+        uint16_t status = 0;
+        if (direct && length == 5 && !memcmp(message, "await", 5)) {
+            if (theme_pending) status = finish_bridge(theme_future, true, download, NULL, theme_deadline);
+            theme_pending = false;
+        } else if (direct && pf_monotonic_clock_now() < theme_deadline) {
+            bool async = message[0] == '+';
+            upload->length = length - async;
+            memcpy(upload->bytes, message + async, upload->length);
+            pf_http_types_own_future_incoming_response_t future;
+            if (!theme_pending && begin_bridge(authority, active_object_cache_key, "/", PF_HTTP_TYPES_METHOD_POST,
+                                               upload, NULL, NULL, 0, 600000000, &future)) {
+                if (async) {
+                    // Drive lazy HTTP implementations before handing control back to PHP.
+                    pf_io_poll_own_pollable_t ready = pf_http_types_method_future_incoming_response_subscribe(
+                        pf_http_types_borrow_future_incoming_response(future));
+                    pf_io_poll_own_pollable_t timer = pf_monotonic_clock_subscribe_duration(1000000);
+                    pf_io_poll_borrow_pollable_t waits[] = {pf_io_poll_borrow_pollable(ready), pf_io_poll_borrow_pollable(timer)};
+                    pf_io_poll_list_borrow_pollable_t list = {waits, 2};
+                    proxy_list_u32_t fired;
+                    pf_io_poll_poll(&list, &fired);
+                    proxy_list_u32_free(&fired);
+                    pf_io_poll_pollable_drop_own(timer);
+                    pf_io_poll_pollable_drop_own(ready);
+                    theme_future = future;
+                    theme_pending = true;
+                } else {
+                    status = finish_bridge(future, true, download, NULL, theme_deadline);
+                }
+            }
+        } else if (!direct) {
+            memcpy(upload->bytes, message, length);
+            upload->length = length;
+            status = fetch_bridge(authority, active_object_cache_key, "/fixture/object-cache",
+                                  PF_HTTP_TYPES_METHOD_POST, upload, download, NULL);
+        }
         if (status == 200) {
             RETVAL_STRINGL((const char *) download->bytes, download->length);
         } else {
@@ -1284,8 +1344,12 @@ static void send_object_cache_proof(pf_http_types_own_response_outparam_t out,
         : dynamic ? "define('PF_WASI_DYNAMIC_THEME', true); require '/pf-site/object-cache-proof.php';"
         : "require '/pf-site/object-cache-proof.php';";
     struct response_body *body = calloc(1, sizeof(*body));
+    // Leave time for PHP shutdown and the response inside the host's one second window.
+    theme_deadline = pf_monotonic_clock_now() + 910000000;
     active_object_cache_key = key;
     bool ok = body && run_php(body, program, strlen(program), NULL);
+    if (theme_pending) pf_http_types_future_incoming_response_drop_own(theme_future);
+    theme_pending = false;
     active_object_cache_key = NULL;
     if (ok) {
         send_response(out, 200, "application/json", body->bytes, body->length);
