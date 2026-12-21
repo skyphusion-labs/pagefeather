@@ -1,6 +1,7 @@
 import { emailDedupeKey } from '../../runtime/email-handoff.mjs';
 import { emailBackoffDelay } from '../../runtime/email-queue.mjs';
 import { allowedTo, parseAddress, precheckRecipients, replyTo, undeliverable } from '../../runtime/mail-from.mjs';
+import { parseSmtpRelay } from '../../runtime/smtp.mjs';
 import { jobQuery } from './cron-claim.mjs';
 
 const table = '_pagefeather_mail_outbox';
@@ -11,7 +12,14 @@ export function mailConfig(env) {
 	const token = env.get('BUNNY_RESEND_TOKEN');
 	const from = env.get('MAIL_FROM');
 	const recipients = env.get('MAIL_ALLOWED_TO');
-	if (!token && !from && !recipients) return null;
+	if (!token && !from) {
+		if (!recipients) return null;
+		if (parseSmtpRelay(env.get('SMTP_PLUGIN_RELAY'))) {
+			// The plugin bridge checks each envelope recipient before it dials.
+			if (!allowedTo({ MAIL_ALLOWED_TO: recipients }).length) throw new Error('Empty MAIL_ALLOWED_TO');
+			return null;
+		}
+	}
 	if (!token || !from || !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(from) || undeliverable(from)) {
 		throw new Error('Bunny mail requires a Resend token and a verified sender address');
 	}
