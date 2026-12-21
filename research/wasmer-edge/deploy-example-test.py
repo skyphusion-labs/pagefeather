@@ -310,6 +310,39 @@ class DeploymentTest(unittest.TestCase):
                 example.operation(self.args())
         provider.cli.assert_not_called()
 
+    def test_restore_and_rollback_preflight_exit_two_without_provider_writes(self):
+        self.record_app()
+        provider = Mock()
+        provider.origin.return_value = self.origin
+        cases = [
+            (['restore', str(self.run), str(self.run / 'unused.bundle')], {'public': True}, 'fresh prepared'),
+            (['rollback', str(self.run)], {'current': {'version': 'dav_fixture', 'release': 'a' * 24}},
+             'no previous verified'),
+        ]
+        for argv, progress, message in cases:
+            bundle.save_private(self.run / 'progress.json', progress)
+            with (self.subTest(command=argv[0]),
+                  patch.object(example, 'token', return_value='fixture'),
+                  patch.object(example, 'Wasmer', return_value=provider),
+                  patch.object(example, 'transfer_environment', return_value={}),
+                  patch('sys.argv', ['deploy-example.py', *argv]),
+                  redirect_stderr(io.StringIO()) as stderr):
+                with self.assertRaises(SystemExit) as result:
+                    example.main()
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                provider.cli.assert_not_called()
+                provider.activate.assert_not_called()
+
+    def test_unclassified_failure_remains_exit_one(self):
+        with (patch.object(example, 'operation', side_effect=ValueError('failure after write')),
+              patch('sys.argv', ['deploy-example.py', 'rollback', str(self.run)]),
+              redirect_stderr(io.StringIO()) as stderr):
+            with self.assertRaises(SystemExit) as result:
+                example.main()
+            self.assertEqual(result.exception.code, 1)
+            self.assertIn('failure after write', stderr.getvalue())
+
     def test_remove_requires_confirmation_and_verifies_absence(self):
         self.record_app()
         provider = Mock()

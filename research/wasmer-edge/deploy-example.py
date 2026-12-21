@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 sys.dont_write_bytecode = True
-from bundle import DbError, HOST_RE, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
+from bundle import BeforeWriteRefusal, DbError, HOST_RE, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
 from diagnostics import diagnose, wordpress_checks  # noqa: E402
 from firewall import plan as firewall_plan  # noqa: E402
 from releases import Releases  # noqa: E402
@@ -349,6 +349,8 @@ def main():
                 except BlockingIOError as error:
                     raise RuntimeError('Another operation is using this Wasmer run') from error
                 return operation(args)
+    except BeforeWriteRefusal as error:
+        parser.exit(2, f'{error}\n')
     except (DbError, OSError, RuntimeError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f'{error}\n')
 

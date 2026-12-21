@@ -29,6 +29,10 @@ REGIONS = ('us-ashburn', 'us-losa1', 'us-hillsboro', 'fr-roub1', 'de-falkenstein
 OPCACHE_ARGS = ['-n', '-d', 'opcache.enable_cli=1', '-d', 'display_errors=0', '-d', 'log_errors=1']
 
 
+class BeforeWriteRefusal(ValueError):
+    """A request rejected before any provider write."""
+
+
 def private_json(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as source:
         info = os.fstat(source.fileno())
