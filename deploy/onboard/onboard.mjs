@@ -492,6 +492,10 @@ function planFor(provider, name, env, tlsUpgrade = false) {
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
 // out, dryRun, mysqlTfDir }. Returns the Phase 2 contract object.
 export async function onboard(provider, io) {
+  // An empty expansion is ambiguous. Only an absent ID selects creation (#3151).
+  if (provider === 'azure' && io.env.HYPERDRIVE_ID === '') {
+    throw Object.assign(new Error('azure: HYPERDRIVE_ID is set but empty. Set it to an existing config ID to reuse it, or unset it to create a database. Nothing was made.'), { exitCode: 2 });
+  }
   // --check: the preflight alone. It creates nothing and needs no --name.
   if (io.check) {
     if (provider === 'azure') return azureCheck(io);
