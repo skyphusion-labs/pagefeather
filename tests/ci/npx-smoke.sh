@@ -291,7 +291,7 @@ globalThis.fetch = async (input, init) => {
     return Response.json({out: JSON.stringify({installed: true, user_id: 1})});
   }
   assert.equal(url.origin, 'https://api.cloudflare.com');
-  assert.equal(init.redirect, 'error');
+  assert.equal(init.redirect, 'manual');
   assert.equal(headers.get('authorization'), free ? 'Bearer fixture-api-value' : 'Bearer fixture-oauth-value');
   if (url.pathname === '/client/v4/accounts' && init.method === 'GET') {
     const accounts = [{id: '1'.repeat(32), name: 'Fixture One'}];

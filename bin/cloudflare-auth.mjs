@@ -110,7 +110,8 @@ async function readToken(profile, env) {
 
 function cloudflareFetch(url, options) {
   if (!String(url).startsWith(CF_API + '/')) throw new Error('The browser credential is scoped to the Cloudflare API.');
-  return fetch(url, { ...options, redirect: 'error' });
+  // cfFetch checks manual responses itself. Keep refusing redirects for other callers.
+  return fetch(url, { ...options, redirect: options?.redirect === 'manual' ? 'manual' : 'error' });
 }
 
 async function confirmAccount(session) {
