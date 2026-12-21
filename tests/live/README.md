@@ -109,7 +109,7 @@ Run files and their new private log directories are disposable evidence. The dri
 
 Each source case runs in a fresh temporary clone under scratch. The original checkout and the clone must match the pinned revision and have no tracked, untracked or ignored changes before execution. Case build files are discarded with the clone.
 
-A Cloudflare site remove refusal probe may use the fixed invalid confirmation
+A Cloudflare or Cloudflare WfP site remove refusal probe may use the fixed invalid confirmation
 `ls1220-wrong-confirm` with `--delete-data`, an explicit `refusal_probe` and
 integer `expect_exit: 2`. The site must have an earlier add in this run or its
 record. The driver requires JSON, reads back the same site, and stops the run

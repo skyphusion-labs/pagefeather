@@ -75,7 +75,12 @@ if os.environ.get("STUB_CONFIRM_RC") and args[:2] == ["site", "remove"]:
     rc = int(os.environ["STUB_CONFIRM_RC"])
     out(env(rc, rc == 0, None if rc == 0 else err)); sys.exit(rc)
 if os.environ.get("STUB_CONFIRM_RC") and args[:2] == ["site", "status"]:
-    o = env(0, True); o["site"] = args[2]; out(o); sys.exit(0)
+    status = os.environ.get("STUB_CONFIRM_STATUS")
+    if status == "failed":
+        out(env(2, False, err)); sys.exit(2)
+    o = env(0, True)
+    o["site"] = None if status == "missing" else "ls1220-other" if status == "different" else args[2]
+    out(o); sys.exit(0)
 if mode == "ls1220-kill1" and args[1] == "add":
     os.kill(os.getppid(), 9)
     import time; time.sleep(5)
@@ -1752,6 +1757,15 @@ for code in ("2", "0", "1"):
     ok("wrong confirm exit %s has mandatory readback" % code, row["readback"] == "pass")
     ok("wrong confirm exit %s stops on unexpected result" % code,
        (rc == 0 and "after-probe" in rows) if code == "2" else (rc == 1 and "after-probe" not in rows))
+os.environ["STUB_CONFIRM_RC"] = "2"
+probe_status = dict(probe_remove, env_pass=["STUB_LOG", "STUB_CONFIRM_RC", "STUB_CONFIRM_STATUS"])
+for status in ("missing", "different", "failed"):
+    os.environ["STUB_CONFIRM_STATUS"] = status
+    reset_log()
+    rc, rows, _, _ = drive([probe_add, probe_status, case("after-probe", "ok")])
+    ok("readback %s fails and stops the run" % status,
+       rc == 1 and rows["probe-remove"]["readback"] == "fail" and "after-probe" not in rows)
+os.environ.pop("STUB_CONFIRM_STATUS")
 os.environ.pop("STUB_CONFIRM_RC")
 
 print("wasmer verbs and flags (#3606)")
