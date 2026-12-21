@@ -11,10 +11,10 @@
 #
 # The rule:
 #   - Retried, bounded (CF_RETRY_TRIES, 4 tries in all), with backoff (CF_RETRY_BASE_S, 2 s, doubled each time):
-#       HTTP 5xx; Cloudflare error code 10002 in the answer (any HTTP status); HTTP 429; a dropped connection; a timeout;
+#       HTTP 5xx; Cloudflare error code 10002 in the answer (except 3xx); HTTP 429; a dropped connection; a timeout;
 #       a connection that could not be made.
 #   - HTTP 429 waits Retry-After seconds when the answer gives it, capped at CF_RETRY_AFTER_MAX_S (60).
-#   - Never retried: any other 4xx, and any 2xx or 3xx without 10002.
+#   - Never retried: any 3xx, any other 4xx, and any 2xx without 10002.
 #   - A call that may have changed something is retried only when it is idempotent. GET, HEAD, PUT, DELETE and OPTIONS
 #     are; POST and PATCH are not, unless the caller says so with --cf-idempotent (a PATCH that sets the same values, a
 #     POST that is read back). A non-idempotent call is still retried on 429 and on a connection that was never made,
@@ -144,6 +144,7 @@ cf_curl() {
         16|18|52|55|56|92) why="a dropped connection (exit $rc from the transfer)" ;;
       esac
       if [ -z "$why" ]; then
+        case "$code" in 3??) break ;; esac # Never retry a redirect, even with code 10002.
         if [ "$code" = 429 ]; then
           why="HTTP 429"; any=1
         elif grep -Eqs '"code"[[:space:]]*:[[:space:]]*10002([^0-9]|$)' "$w/out" "$w/body"; then

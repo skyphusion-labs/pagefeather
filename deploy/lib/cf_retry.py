@@ -147,7 +147,7 @@ def urlopen(req, data=None, timeout=60, *, idempotent=False, opener=None, sleep=
             anytime = kind == "connect"
         elif status == 429:
             why, anytime = "HTTP 429", True
-        elif _CODE_10002.search(body or b""):
+        elif not 300 <= status < 400 and _CODE_10002.search(body or b""):
             why = "HTTP %d (Cloudflare code 10002)" % status
         elif 500 <= status <= 599:
             why = "HTTP %d" % status

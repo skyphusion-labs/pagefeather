@@ -23,7 +23,8 @@ const ERR = {
   timeout: () => Object.assign(new Error('timed out'), { name: 'TimeoutError' }),
   drop: () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }),
 };
-const fakeFetch = (answers, sent) => async (url, init) => {
+const fakeFetch = (answers, sent, via) => async (url, init) => {
+  if (via === 'cfFetch') check(`cfFetch: ${init.method} attempt ${sent.length + 1} refuses redirects`, init.redirect, 'manual');
   sent.push(init.method);
   const a = answers[Math.min(sent.length, answers.length) - 1];
   if (a.error) throw ERR[a.error]();
@@ -35,7 +36,7 @@ const fakeFetch = (answers, sent) => async (url, init) => {
 for (const via of ['cfRetryFetch', 'cfFetch']) {
   for (const c of vec.cases) {
     const sent = [], sleeps = [], logs = [];
-    const opts = { fetchImpl: fakeFetch(c.answers, sent), idempotent: Boolean(c.idempotent), sleep: async (ms) => { sleeps.push(ms / 1000); }, log: (m) => logs.push(m) };
+    const opts = { fetchImpl: fakeFetch(c.answers, sent, via), idempotent: Boolean(c.idempotent), sleep: async (ms) => { sleeps.push(ms / 1000); }, log: (m) => logs.push(m) };
     let seen;
     try {
       if (via === 'cfRetryFetch') {
@@ -47,11 +48,13 @@ for (const via of ['cfRetryFetch', 'cfFetch']) {
       }
     } catch (e) {
       seen = ['error', mod.cfErrorKind(e)];
+      if (via === 'cfFetch' && c.expect.status === 307) seen = ['refused', e.message];
     }
     const ex = c.expect, n = `${via}: ${c.name}`;
     check(`${n}: requests sent`, sent.length, ex.tries);
     check(`${n}: waits`, sleeps, ex.sleeps);
-    if (via === 'cfFetch' && ex.error) check(`${n}: cfFetch throws its safe error`, seen[0], 'error');
+    if (via === 'cfFetch' && ex.status === 307) check(n, seen, ['refused', 'Cloudflare API answered a redirect (refused)']);
+    else if (via === 'cfFetch' && ex.error) check(`${n}: cfFetch throws its safe error`, seen[0], 'error');
     else check(`${n}: the caller sees`, seen, ex.error ? ['error', ex.error] : ['status', ex.status]);
     const retries = logs.filter((m) => m.includes('retrying in'));
     check(`${n}: one log line per retry`, retries.length, ex.sleeps.length);
@@ -62,6 +65,16 @@ for (const via of ['cfRetryFetch', 'cfFetch']) {
     });
     check(`${n}: no line holds the token, the account id or the query`, logs.some((m) => m.includes(TOKEN) || m.includes('0123abcd') || m.includes('x=1')), false);
   }
+}
+for (const status of [0, 300, 301, 302, 303, 304, 308, 399]) {
+  let attempts = 0, message;
+  try {
+    await mod.cfFetch(TOKEN, 'GET', PATH, {
+      fetchImpl: async () => { attempts++; return { status }; },
+      sleep: async () => {}, log: () => {},
+    });
+  } catch (e) { message = e.message; }
+  check(`terminal redirect ${status}`, [attempts, message], [1, 'Cloudflare API answered a redirect (refused)']);
 }
 for (const when of ['before fetch', 'during fetch', 'during backoff']) {
   const controller = new AbortController();

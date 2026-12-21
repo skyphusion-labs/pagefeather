@@ -125,6 +125,9 @@ const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 const defaultLog = (m) => console.error(m);
 
+// Manual redirects can be opaque (status 0). Never read or retry a redirect body.
+const isRedirect = status => status === 0 || (status >= 300 && status < 400);
+
 // cfRetryFetch(url, init, opts): a drop-in for fetch(url, init) on a Cloudflare API URL. It reads the body to look for
 // 10002 and returns a new Response with the same status, headers and body text. opts: fetchImpl, idempotent, sleep,
 // log, tries, baseMs, afterMaxMs. Set raw on calls whose successful body is binary.
@@ -143,7 +146,7 @@ export async function cfRetryFetch(url, init = {}, opts = {}) {
     let res = null, text = '', err = null;
     try {
       res = await fetchImpl(url, init);
-      if (opts.raw && res.ok) return res;
+      if (isRedirect(res.status) || (opts.raw && res.ok)) return res;
       text = await res.text();
     } catch (e) { err = e; }
     if (signal?.aborted) throw signal.reason;
@@ -196,13 +199,17 @@ export async function cfFetch(token, method, path, { body, headers, fetchImpl = 
     payload = JSON.stringify(body);
   }
   let r;
-  try { r = await cfRetryFetch(`${CF_API}${path}`, { method, headers: h, body: payload }, { fetchImpl, idempotent, sleep, log }); }
+  try { r = await cfRetryFetch(`${CF_API}${path}`, { method, headers: h, body: payload, redirect: 'manual' }, { fetchImpl, idempotent, sleep, log }); }
   catch (e) {
     // A fetch error can quote the request headers (the token): keep only a safe code, never the message.
     const code = safeErrCode(e);
     const err = new Error(`Cloudflare request failed (${code})`);
     err.netCode = code;
     throw err;
+  }
+  if (isRedirect(r.status)) {
+    if (r.body) await r.body.cancel().catch(() => {});
+    throw new Error('Cloudflare API answered a redirect (refused)');
   }
   const raw = await r.text();
   let json = null;
