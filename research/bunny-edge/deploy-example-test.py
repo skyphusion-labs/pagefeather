@@ -57,6 +57,63 @@ class ExampleTest(unittest.TestCase):
                                       'https://fixture.bunny.run', 'sqlite', self.name):
                 self.fail('an unrelated endpoint must be rejected')
 
+    def test_resume_preserves_terraform_identity(self):
+        for storage, upstash in ((False, True), (True, False), (True, True), (False, False)):
+            with self.subTest(storage=storage, upstash=upstash):
+                state = {'name': self.name, 'backend': 'sqlite', 'script_id': 9, 'asset_id': 4,
+                         'storage_owner': 'terraform' if storage else 'fixture'}
+                run = example.Deployment(self.directory, 'test-key', state)
+                args = SimpleNamespace(resume=True, prepare_only=True,
+                                       terraform_upstash=self.directory if upstash else None,
+                                       terraform_storage=self.directory if storage else None)
+                with (patch.object(run, 'down_bunny'), patch.object(run, 'down_sqlite'),
+                      patch.object(run, 'prepare_site') as prepare,
+                      patch.object(example.secrets, 'token_hex', return_value='a' * 16)):
+                    run.up(args, [])
+                prepare.assert_called_once()
+                expected = self.name if storage or upstash else 'pf-edge-' + 'a' * 16
+                self.assertEqual(run.name, expected)
+                self.assertEqual(run.group, expected + '-rg')
+                ledger = json.loads((self.directory / 'run.json').read_text())
+                self.assertEqual(ledger['name'], expected)
+                self.assertEqual(ledger.get('asset_id'), 4 if storage else None)
+                self.assertNotIn('script_id', ledger)
+
+    def test_resume_refuses_changed_terraform_name_before_cleanup(self):
+        key = self.directory / 'key'
+        example.private_write(key, 'test-key')
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).write_bytes(b'fixture')
+        self.run.save(install_intent='unchanged', script_id=9)
+        before = (self.directory / 'run.json').read_bytes()
+        other = 'pf-edge-' + 'a' * 16
+        for flag in ('--terraform-storage', '--terraform-upstash'):
+            argv = ['deploy-example.py', 'up', str(self.directory), '--resume', '--sqlite',
+                    '--bunny-key-file', str(key), '--assets', str(self.directory), flag, str(self.directory)]
+            with (patch.object(sys, 'argv', argv), patch.object(example.shutil, 'which', return_value='fixture'),
+                  patch.object(example, 'terraform_storage', return_value={'site_name': other}),
+                  patch.object(example, 'terraform_upstash', return_value=(other, {})),
+                  patch.object(example, 'install_intent', return_value='unchanged'),
+                  patch.object(example.Deployment, 'up') as up, patch('sys.stderr', io.StringIO()) as err):
+                self.assertEqual(example.main(), 2)
+                self.assertIn('Terraform', err.getvalue())
+                up.assert_not_called()
+                self.assertEqual((self.directory / 'run.json').read_bytes(), before)
+
+    def test_storage_name_diagnostic_is_allowlisted(self):
+        reason = 'The storage zone is currently being deleted.'
+        detail = 'test-key private diagnostics ' + reason
+        for stdout, stderr in ((detail, ''), ('', detail), ('', 'test-key other')):
+            result = CompletedProcess([], 1, stdout, stderr)
+            with (patch.object(example.subprocess, 'run', return_value=result),
+                  self.assertRaises(RuntimeError) as caught):
+                self.run.bunny('storage', 'zones', 'create', self.name + '-assets')
+            message = str(caught.exception)
+            self.assertEqual(reason in message, detail in (stdout, stderr))
+            self.assertNotIn('test-key', message)
+            self.assertNotIn('private diagnostics', message)
+            self.assertIn('exited 1', message)
+
     def test_resume_from_prepared_inputs_skips_provisioning_and_database_writes(self):
         self.run.state.update(install_prepared=True, install_database_started=True, install_database_ready=True,
                               origin='https://fixture.bunny.run', script_id=7)
