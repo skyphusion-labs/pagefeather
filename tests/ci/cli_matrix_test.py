@@ -97,6 +97,11 @@ if mode == "cap":
     out(env(0, True, None, {"info": {"site": "ls1220-cap1"}})); sys.exit(0)
 if mode == "noleak":
     sys.exit(3 if "LEAK_PARENT" in os.environ else 0)
+if mode == "env-paths":
+    keys = ("HOME", "TMPDIR", "XDG_CACHE_HOME", "npm_config_cache")
+    paths = {k: os.environ.get(k) for k in keys}
+    out(env(0, True, None, {"paths": paths, "modes": {k: os.stat(v).st_mode & 0o777 for k, v in paths.items() if v}}))
+    sys.exit(0)
 if mode == "cwd":
     out(env(0, True, None, {"cwd": os.getcwd()})); sys.exit(0)
 if mode == "exit1":
@@ -199,7 +204,7 @@ with open(gh_py, "w") as f:
     f.write(STUB_GH)
 GH = "%s %s" % (sys.executable, gh_py)
 SCR = os.path.realpath(os.path.join(tmp, "scratch"))
-os.makedirs(SCR)
+os.makedirs(SCR, mode=0o700)
 
 
 def drive(cases, accounts=None, extra=None, vantage="test-vantage", out=None, header=None):
@@ -833,6 +838,22 @@ os.makedirs(os.path.join(gitroot, ".git"))
 os.makedirs(os.path.join(gitroot, "s"))
 ok("a scratch_root inside a git work tree is refused", refused_file([case("n8-git", "ok")], "git work tree",
                                                                     header={"scratch_root": os.path.join(gitroot, "s")}))
+private_bad = os.path.join(tmp, "public-scratch")
+os.mkdir(private_bad, 0o755)
+os.chmod(private_bad, 0o755)
+ok("N8 refuses a group-readable scratch root", refused_file([case("n8-mode", "ok")], "permissions",
+                                                         header={"scratch_root": private_bad}))
+git_out = os.path.join(gitroot, "s", "out.jsonl")
+reset_log()
+rc, rows, _, msg = drive([case("n8-out", "ok")], out=git_out)
+ok("N8 refuses output in a git work tree before spawning", rc == 2 and not rows and not os.path.exists(git_out)
+   and "git work tree" in msg and not stub_calls())
+reset_log()
+rc, rows, out, _ = drive([case("n8-env", "env-paths")])
+paths = json.loads(open(out + ".logs/n8-env.out").read())["result"]
+ok("N8 child home and caches are private under scratch", rc == 0 and all(
+    paths["paths"][k].startswith(SCR + os.sep) and paths["modes"][k] == 0o700
+    for k in ("HOME", "TMPDIR", "XDG_CACHE_HOME", "npm_config_cache")))
 run_g = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.1", {"A": ID_A}, {"scratch_root": SCR})
 try:
     run_g.execute(["pagefeather", "site", "add", "ls1220-p1", "--state", SCR + "/link/ls1220-p1"], True, {}, None, 5,

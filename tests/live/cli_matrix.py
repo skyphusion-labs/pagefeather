@@ -164,7 +164,8 @@ UPSTASH_MEMBER_OK = ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN")
 PS_VAR_RE = re.compile(r"DELETE_DATABASE|PSCALE_ORG|(PSCALE|PLANETSCALE)_[A-Z0-9_]*(DELETE|CONFIRM|ORG)[A-Z0-9_]*")
 WFP_VAR_RE = re.compile(r"WFP_[A-Z0-9_]*|WP_HOSTNAME")
 # The only names a prod WfP write may carry in its environment, besides the names that the header hashes (prod_env_sha256).
-PROD_ENV_OK = BASE_ENV + ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WFP_SAAS_ZONE_ID")
+PRIVATE_ENV_KEYS = ("HOME", "TMPDIR", "XDG_CACHE_HOME", "npm_config_cache")
+PROD_ENV_OK = BASE_ENV + PRIVATE_ENV_KEYS + ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WFP_SAAS_ZONE_ID")
 
 
 class FileRefused(Exception):
@@ -609,6 +610,8 @@ def validate_header(header):
             raise FileRefused("scratch_root must be an existing directory that is not /")
         if in_git_tree(real):
             raise FileRefused("scratch_root is inside a git work tree (N8)")
+        if os.stat(real).st_mode & 0o077:
+            raise FileRefused("scratch_root permissions must exclude group and other access (N8)")
         out["scratch_root"] = real
     sh = header.get("source_sha")
     if sh is not None:
@@ -1381,6 +1384,7 @@ class Run:
         self.cr_issue = None
         self.databases = set()
         self.overrides = None
+        self.private_env = {}
 
     def guard(self, case, p, env=None):
         """N4, N6, N8 and N10 at the moment of the spawn: the disk and the environment may differ from the file."""
@@ -1626,7 +1630,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     static = case["_p"]
     row["kind"] = static.kind
     try:
-        env = child_env(case, accounts, scrub)
+        env = apply_private_env(child_env(case, accounts, scrub), run.private_env)
         lookup = dict(env)
         lookup.update(run.captures)
         argv = expand(case["argv"], lookup, scrub)
@@ -1741,13 +1745,29 @@ def record_databases(path):
     return out
 
 
+def apply_private_env(env, private_env):
+    # Do not allow an inherited spelling of npm's cache setting to override it.
+    keys = {n.lower() for n in PRIVATE_ENV_KEYS}
+    return {**{k: v for k, v in env.items() if k.lower() not in keys}, **private_env}
+
+
+def private_env_dirs(root):
+    """Make private directories for tools that use HOME, temporary files or caches."""
+    paths = {}
+    for key, dirname in zip(PRIVATE_ENV_KEYS, ("home", "tmp", "cache", "npm-cache")):
+        path = os.path.join(root, dirname)
+        os.mkdir(path, 0o700)
+        paths[key] = path
+    return paths
+
+
 def pack_sha(version, words, root):
     """N6: sha256 of the tarball that `npm pack pagefeather@<version>` fetches into a new temp directory. Returns None
     when the pack failed (the caller compares it with the header and so refuses)."""
     d = tempfile.mkdtemp(prefix="cli-matrix-pack-", dir=root)
     try:
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
-        env["TMPDIR"] = d
+        env.update(private_env_dirs(d))
         rc, _, _, _, err = run_child(words + ["pagefeather@" + version, "--ignore-scripts", "--pack-destination", d], env, d, 600)
         files = [f for f in os.listdir(d) if f.endswith(".tgz")]
         if err or rc != 0 or len(files) != 1:
@@ -1804,6 +1824,9 @@ def management_problem(cases, vantage):
 
 
 def cmd_run(a):
+    if in_git_tree(os.path.dirname(os.path.realpath(a.out))):
+        eprint("the out file is inside a git work tree (N8)")
+        return 2
     if not VANTAGE_RE.fullmatch(a.vantage):
         eprint("vantage has bad characters")
         return 2
@@ -1824,6 +1847,14 @@ def cmd_run(a):
     except (FileRefused, OSError, ValueError) as e:
         eprint("cases file refused: %s" % (e if isinstance(e, FileRefused) else type(e).__name__))
         return 2
+    root = header.get("scratch_root")
+    if root:
+        with tempfile.TemporaryDirectory(prefix="cli-matrix-env-", dir=root) as private:
+            return execute_cases(a, accounts, cases, header, private_env_dirs(private))
+    return execute_cases(a, accounts, cases, header, {})
+
+
+def execute_cases(a, accounts, cases, header, private_env):
     record_sites = set()
     record_dbs = set()
     if a.record:
@@ -1870,6 +1901,7 @@ def cmd_run(a):
     scrub = Scrubber()
     preload_needles(cases, scrub)
     run = Run(npx, scrub, record_sites, a.version, accounts, header)
+    run.private_env = private_env
     run.tarball = tarball
     run.cr_issue = cr_issue
     run.databases = record_dbs
