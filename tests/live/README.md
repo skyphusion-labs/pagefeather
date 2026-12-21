@@ -23,8 +23,8 @@ The default still runs the published package. For the 0.7.1 failure replay only,
 fields in the cases header. The driver checks both against constants, even for a
 case without `--source`.
 
-- `source_sha` must be `72c0823864d4be67d5ff1d86b5740c48b816fcd6`.
-- `tarball_shasum` must be `6485171e47b9265c0600a6a86375447d1145574ee016931bfe1112c235a05613`.
+- `source_sha` must be `a01c9aa36077fa4386147d0f478c7baf801a4e72`.
+- `tarball_shasum` must be `4eec038b5fb175470512ff678c9171133b0ff126378b53d0ebe0b893f4c98344`.
 
 When changing either pin, run the recipe below and include the source revision,
 tool versions and checksum output in the PR. Reviewers should reproduce the
@@ -42,7 +42,7 @@ different runtime.
 (
   set -eu
   umask 022
-  rev=72c0823864d4be67d5ff1d86b5740c48b816fcd6
+  rev=a01c9aa36077fa4386147d0f478c7baf801a4e72
   git diff --exit-code bc3a6543d63ba6938811b329fe396f2a2f05e614 "$rev" -- runtime engine deploy/wfp
   mkdir "$out/src" "$out/published"
   git archive "$rev" -o "$out/source.tar"
@@ -53,7 +53,7 @@ different runtime.
   tar -xOf pagefeather-0.7.1.tgz package/deploy/provision/bundle-pin.json > ../src/deploy/provision/bundle-pin.json
   cd ../src
   npm pack --offline --ignore-scripts
-  echo '6485171e47b9265c0600a6a86375447d1145574ee016931bfe1112c235a05613  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
+  echo '4eec038b5fb175470512ff678c9171133b0ff126378b53d0ebe0b893f4c98344  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
 )
 ```
 
