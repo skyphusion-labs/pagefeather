@@ -6,7 +6,7 @@
 
 **A multi-edge framework for WordPress and WooCommerce, in your own accounts.**
 
-You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on edge platforms instead. It builds PHP as WebAssembly and gives each platform a thin host layer: the request path, the database, media, cache, cron and mail. Your wp-admin, plugins and themes work the way you expect. You keep your own accounts, data and bills. There is no hosted Pagefeather service, and nothing here sells you one.
+You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on edge platforms instead. It builds PHP as WebAssembly and gives each platform a thin host layer: the request path, the database, media, cache, cron and mail. Use wp-admin for content and settings. Add or update [plugins and themes at deploy time](docs/guide/plugins-and-themes.md). You keep your own accounts, data and bills. There is no hosted Pagefeather service, and nothing here sells you one.
 
 Edge compute is stateless, but a WordPress site is not: it holds posts, orders, media and users that must survive every change. Pagefeather is built so you can trust that state through the whole life of the site, from install through updates, backups, restores and rollbacks to removal, on compute that keeps nothing between requests. That is why Pagefeather has more parts than a runtime that only starts WordPress: each step of a site's life needs its own path for the database, storage, backups and cleanup, and its own test. The [results](#does-it-behave-like-real-wordpress) say what we measured, and on which builds.
 
@@ -14,18 +14,20 @@ Edge compute is stateless, but a WordPress site is not: it holds posts, orders, 
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** In release 0.7.1: `npx pagefeather@0.7.1 site add <site>`. Measured against stock WordPress with the official test suites on builds before 0.7.0 (the runs and builds are [listed below](#does-it-behave-like-real-wordpress)); not re-run on 0.7.0 or 0.7.1. | [Guide](#install-on-cloudflare-the-supported-path) |
-| **Bunny.net Edge Scripting** | **Preview.** In 0.7.1 `npx pagefeather@0.7.1 site add <site> --edge bunny` installs a site. The `pagefeather bunny` command still works. | [Guide](deploy/bunny/README.md) |
-| **Azion Functions** | **Preview.** In 0.7.1 `npx pagefeather@0.7.1 site add <site> --edge azion` installs a site. The `pagefeather azion` command still works. | [Guide](deploy/azion/README.md) |
-| **Wasmer Edge (WASIX)** | **Research.** In 0.7.1 `npx pagefeather@0.7.1 site add <site> --edge wasmer` is experimental. The `pagefeather wasmer` command still works. | [Guide](research/wasmer-edge/README.md) |
-| **Gcore FastEdge (standard WASI)** | **Research.** In 0.7.1 `npx pagefeather@0.7.1 site add <site> --edge fastedge` is experimental. The `pagefeather fastedge` command still works. | [Guide](deploy/fastedge/README.md) |
+| **Cloudflare Workers** | **Supported.** For 0.7.2 use `npx pagefeather@0.7.2 site add <site>`. The [comparison](#does-it-behave-like-real-wordpress) names the builds it measures. The latest canary covers selected suites. It does not certify the 0.7.2 package. | [Guide](#install-on-cloudflare-the-supported-path) |
+| **Bunny.net Edge Scripting** | **Preview.** In 0.7.2 `npx pagefeather@0.7.2 site add <site> --edge bunny` installs a site. The `pagefeather bunny` command still works. | [Guide](deploy/bunny/README.md) |
+| **Azion Functions** | **Preview.** In 0.7.2 `npx pagefeather@0.7.2 site add <site> --edge azion` installs a site. The `pagefeather azion` command still works. | [Guide](deploy/azion/README.md) |
+| **Wasmer Edge (WASIX)** | **Research.** In 0.7.2 `npx pagefeather@0.7.2 site add <site> --edge wasmer --db mysql --create wasmer` requests a managed MySQL database. Provider charges can apply. The `pagefeather wasmer` command still works. | [Guide](research/wasmer-edge/README.md) |
+| **Gcore FastEdge (standard WASI)** | **Research.** In 0.7.2 `npx pagefeather@0.7.2 site add <site> --edge fastedge` is experimental. The `pagefeather fastedge` command still works. | [Guide](deploy/fastedge/README.md) |
 | **Deno (local)** | **Research.** Not released. Run it from a clone, on your own machine only. | [Guide](runtime/deno/README.md) |
+
+The commands above show the edge selection. Bunny, Azion and FastEdge also need a trusted checkout (`--source <checkout>`) and the inputs in each guide. For Azion, run setup before add. The unified Azion add command uses SQLite.
 
 Each platform has one of three tiers:
 
 - **Supported.** In a release. Measured against stock WordPress with the official test suites, installed by a stranger from the docs alone, and a results row for every claim. Cloudflare is the reference target.
 - **Preview.** A `pagefeather` command installs a site in your own account, and installs, checkouts and recovery are measured. The conformance suites have not run on it yet, and it is not on the supported path. Read its limits and keep a backup.
-- **Research.** The engine runs there and we measure it, but there is no install path for a real site yet. Each guide says what blocks it.
+- **Research.** These are experiments. Use only disposable sites. Each guide says what blocks it.
 
 A platform moves up a tier the way Cloudflare did: conformance against stock, a stranger run from the docs alone, and a results row for every claim. Details: [other edge platforms](#other-edge-platforms-preview-and-research).
 
@@ -35,10 +37,10 @@ Pick the plan your Cloudflare account is on. Each start page states its plan, it
 
 | Your plan | Start | Cost a month |
 | --- | --- | --- |
-| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): one command, `npx pagefeather@0.7.1 site add <site>`, makes a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
-| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@0.7.1 site add <site> --db mysql ...`, with your database choice: `--attach <id> --placement <aws|gcp|azure>:<region>` for your own MySQL (we recommend Azure Database for MySQL), or `--create planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
+| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): one command, `npx pagefeather@0.7.2 site add <site>`, makes a site with the built-in database, the try-it path. Use plain WordPress. For WooCommerce, read the [pack store and memory limits](docs/guide/limits.md#woocommerce-on-workers-free-with-the-pack-store-3212). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
+| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@0.7.2 site add <site> --db mysql ...`, with your database choice: `--attach <id> --placement <aws|gcp|azure>:<region>` for your own MySQL (we recommend Azure Database for MySQL), or `--create planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
 
-In 0.7.1 `worker` is the old spelling of `site`. It works with a note and is removed in 0.8.0.
+In 0.7.2 `worker` is the old spelling of `site`. It works with a note and is removed in 0.8.0.
 
 Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first. Every other way to install (many sites, a clone with `deploy.sh`, import, the site manager, a SaaS zone) is on [Other ways to install](docs/guide/other-ways-to-install.md).
 
@@ -48,7 +50,7 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 | | Workers Free | Workers Paid ($5 a month) |
 | --- | --- | --- |
-| **Built-in database.** The database lives inside Cloudflare, next to the site. No MySQL server. | WordPress. WooCommerce needs Workers Paid: Free allows 50 subrequests for each request and WooCommerce needs 57 to 123 ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | WordPress. We do not recommend WooCommerce here until the write-loss defects are fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). [Start here](docs/guide/start-here.md). |
+| **Built-in database.** The database lives inside Cloudflare, next to the site. No MySQL server. | WordPress. WooCommerce activated in a [Free shell deployment](docs/results/runs/3212-woo-shop-free.md) with the pack store. Memory resets can still lose writes (#1572). | WordPress. We do not recommend WooCommerce here until the write-loss defects are fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). [Start here](docs/guide/start-here.md). |
 | **MySQL.** The site uses a MySQL server you run somewhere else. Use this for a real store. | No. Measured on Free: Cloudflare refuses the Worker upload (code 100328), and without that setting PHP stops at the 10 ms CPU limit ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195)). | WordPress and a real store. [Start here: MySQL](docs/guide/start-here-mysql.md), listed on [Other ways to install](docs/guide/other-ways-to-install.md). You also pay for the MySQL server. |
 
 **Which tier do we recommend?** MySQL on Azure Database for MySQL, Flexible Server (WfP kind a, or approach A). Reason: speed. Azure has triggers, so the object cache versions stay on. In a paired run on 2026-12-12 a page made a mean of 31 statements on Azure and 62 on PlanetScale ([#2300](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841)). Azure Burstable has no high availability ([sources](docs/results.md#1837-load-on-azure-eastus-approach-a-control-sprint-azctl1206)), and Azure bills apart from Cloudflare. PlanetScale is a supported, slower option: one Cloudflare bill, a primary and 2 replicas with automatic failover, and `deploy/onboard/onboard.mjs` makes it ([onboarding](docs/guide/onboarding.md#get-planetscale-through-cloudflare)). PlanetScale was last measured in run #2068, on main f3622c64 ([section](docs/results.md#2068-conformance-on-every-tier-sprint-cf1209)). You name the host yourself; no tool picks one. Put the database in the same region as the Worker's placement. **The built-in database (b-dosql)** is for WordPress sites, not stores. In run rc1212 it passed 171 of 229 WooCommerce tests, against 192 to 193 for the MySQL tiers on Azure ([rows](docs/results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)), and it has open defects ([limits](docs/guide/limits.md#which-tier-and-the-b-dosql-limits)). Speed on PlanetScale: [results](docs/results.md), sections #1706 and #1819 (load) and rows #1738 (admin).
@@ -57,7 +59,24 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 ## Does it behave like real WordPress?
 
-We run the official WordPress and WooCommerce test suites against every supported way of running a site on Cloudflare, and against stock WordPress with the same versions. The goal is to match stock. CI builds this table from the [measured results](docs/results.md), so it cannot drift.
+### Latest canary with suite results
+
+A canary checks selected deployments and suites on one build. Each count shows how many tests had the expected outcome out of the suite total. Missing or incomplete suites stay unmeasured. This run did not test stock WordPress.
+
+<!-- canary:begin latest -->
+| Tier | Plan | WordPress | WooCommerce | WooCommerce REST API |
+| --- | --- | --- | --- | --- |
+| approach A | Paid (approach A, Hyperdrive, Azure eastus) | 103 of 118 | 214 of 229 | 213 of 214 |
+| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured |
+| WfP kind a | Paid (WfP, kind a, Azure eastus) | 104 of 118 | 214 of 229 | 213 of 214 |
+| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 104 of 118 | not measured | not measured |
+
+[Run ca1216-cq61u7](docs/results.md), 2026-12-21 UTC, build `d273d4ba`. [Failing tests](docs/results/failures/cq61u7.md).
+<!-- canary:end -->
+
+### Comparison with stock WordPress
+
+We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the named [baseline runs](docs/results.md). A new canary does not replace those measurements. Different test totals prevent a direct comparison.
 
 <!-- conformance:begin run=#3133:stock,rc1212-b11,rc1212-b12,rc1212-b13,#2548 -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |

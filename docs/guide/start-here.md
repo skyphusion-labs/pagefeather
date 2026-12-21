@@ -1,11 +1,11 @@
 # Start here: put a WordPress site on Cloudflare
 
-**The short version.** Pagefeather runs WordPress on your own Cloudflare account. Today you install it from a terminal: set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
+**The short version.** Pagefeather runs WordPress on your own Cloudflare account. For a single site, use the [npm steps below](#install-one-wordpress-site-with-npm). The longer checkout path uses a terminal: set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
 
 ## Install one WordPress site with npm
 
-Use this path for a small WordPress site with built-in SQLite. It runs on the
-published package, Pagefeather 0.7.1. You need Node.js 22 or later, a Workers
+Use this path for a small WordPress site with built-in SQLite. These examples
+target Pagefeather 0.7.2 on npm. You need Node.js 22 or later, a Workers
 Free or Workers Paid account with a workers.dev name, and R2 enabled. Free runs
 plain WordPress with the [plan limits below](#free-or-paid).
 
@@ -31,7 +31,7 @@ letters, numbers, and hyphens.
 ```sh
 printf 'Cloudflare API token: '; IFS= read -r -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
 export CLOUDFLARE_ACCOUNT_ID=your-account-id
-npx --yes pagefeather@0.7.1 site add my-blog --token-file ./my-blog.token
+npx --yes pagefeather@0.7.2 site add my-blog --token-file ./my-blog.token
 ```
 
 `--token-file` names a NEW file where the command saves the site token. It is
@@ -51,12 +51,14 @@ Read the admin password from `my-blog.admin.json`, log in, change the
 password and delete the admin file. Keep `my-blog.token` private.
 Both files are saved with mode 600.
 
+Run the next commands in the same directory. The CLI keeps a local site record in `.pagefeather/sites/my-blog.json`. It stores references to credentials. Keep your token files separate from that record.
+
 To look at your sites, run these:
 
 ```sh
-npx --yes pagefeather@0.7.1 site list
-npx --yes pagefeather@0.7.1 site status my-blog
-npx --yes pagefeather@0.7.1 site check my-blog
+npx --yes pagefeather@0.7.2 site list
+npx --yes pagefeather@0.7.2 site status my-blog
+npx --yes pagefeather@0.7.2 site check my-blog
 ```
 
 `site status` reads the deployment and tries the public homepage. If the
@@ -65,18 +67,18 @@ status before you try another install. `site check` also checks the bundle.
 A working homepage alone does not prove that the database or admin login works.
 
 To remove this site and its built-in database, run
-`npx --yes pagefeather@0.7.1 site remove my-blog --delete-data --confirm my-blog`. This
+`npx --yes pagefeather@0.7.2 site remove my-blog --delete-data --confirm my-blog`. This
 deletes the SQLite database with the Worker. It also deletes the media bucket
 and the cache namespace, but only when it can prove that nothing else uses
 them. With a token that cannot read your Pages projects (no Pages Read), the
 command deletes the Worker and the database, keeps the bucket and the KV
 namespace, prints `LEFT BEHIND` for each with the command to delete it by hand,
 and exits 3. The 0.6.0 message did not name the missing permission; the 0.7.0 message names the list it could not read
-([#3297](https://github.com/skyphusion-labs/pagefeather/issues/3297), read from the code, not run on a live account). `--confirm <site>` is new in 0.7.0: it
+([#3297](https://github.com/skyphusion-labs/pagefeather/pull/3297), read from the code, not run on a live account). `--confirm <site>` is new in 0.7.0: it
 is the site name again, to show you mean it. See
 [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
 
-In 0.7.1 `worker` is the old spelling of `site`. It works with a note and is
+In 0.7.2 `worker` is the old spelling of `site`. It works with a note and is
 removed in 0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
 
 For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
@@ -87,7 +89,7 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 - **What it costs a month.** Workers Free: $0. Workers Paid: $5 ([cost](cost.md#plan-limits), read 2026-11-03). Images and files use R2's free tier, 10 GB a month, then a small metered charge.
 - **Limits, measured.**
   - On Workers Free: 100,000 Worker requests a day, 5 million database rows read and 100,000 rows written a day, 10 ms of CPU time for each request ([Free or Paid](#free-or-paid)).
-  - WooCommerce does not install on Workers Free ([limits: #2178](limits.md#woocommerce-does-not-install-on-workers-free-2178)).
+  - WooCommerce activated with the [pack store](limits.md#woocommerce-on-workers-free-with-the-pack-store-3212), but memory resets can lose writes.
   - The built-in database passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option ([limits](limits.md#which-tier-and-the-b-dosql-limits)).
   - A site resets under heavy WooCommerce load ([limits: #1022](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)). Memory decides how many plugins fit ([limits](limits.md#how-many-plugins-fit)).
   - More: [3. What are my limits?](#3-what-are-my-limits) and the [known limitations](limits.md).
@@ -142,7 +144,7 @@ This page installs the built-in database option. It runs on both plans. The plan
 
 What is different on Workers Free ([plan limits](cost.md#plan-limits)):
 
-- **WooCommerce does not install on Workers Free today ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)).** A deploy with `WOO_ACTIVE=1` failed, activating WooCommerce from wp-admin gave a 500, and `/shop/` gave a 500 (fi1211 stranger run, main d9360b24, rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A plain WordPress site does install and serve on Free. Before that, WooCommerce editing was already measured as not fitting Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for WooCommerce. On Workers Paid it installs: the deploy ended with exit 0, WooCommerce 11.2.1 was active, and the shop pages answered ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358), pi1211 stranger run, main 3d8fb89b, `WOO_ACTIVE=1 VARIANT=b-dosql`; see step 4 and "How do I get to my site?").
+- **WooCommerce on Free.** The [Free store run](../results/runs/3212-woo-shop-free.md) completed eight orders with the pack store on. That shell test did not cover this npm package. Use MySQL on Workers Paid for a store. Before the pack store ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)), a deploy with `WOO_ACTIVE=1` failed, activating WooCommerce from wp-admin gave a 500, and `/shop/` gave a 500 (fi1211 stranger run, main d9360b24, rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A plain WordPress site does install and serve on Free. Before that, WooCommerce editing was already measured as not fitting Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for WooCommerce. On Workers Paid it installs: the deploy ended with exit 0, WooCommerce 11.2.1 was active, and the shop pages answered ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358), pi1211 stranger run, main 3d8fb89b, `WOO_ACTIVE=1 VARIANT=b-dosql`; see step 4 and "How do I get to my site?").
 - **Daily caps.** 100,000 Worker requests a day, and 5 million rows read and 100,000 rows written a day in the site's database ([deploy reference](../../deploy/README.md)). A page served from the cache costs none of the database rows.
 - **The Worker has 10 ms of CPU time for each request.** The site's Worker used 1 to 4 ms when measured; PHP runs in a Durable Object ([deploy reference](../../deploy/README.md)).
 - **The object cache is off on Workers Free ([#3201](https://github.com/skyphusion-labs/pagefeather/issues/3201)).** `worker add` reads your plan with one probe upload before it makes anything. On Free (and when the plan cannot be read, the safe side) the site gets `OBJECT_CACHE=off` and `OBJECT_CACHE_L2=off`, and no `OC_KV` namespace is made. Reason: the L2 object cache writes and deletes KV keys, and Workers Free allows 1,000 KV writes and 1,000 KV deletes a day ([KV limits](https://developers.cloudflare.com/kv/platform/limits/), [plan limits](cost.md#plan-limits)); a small site can reach those caps and then errors. The SQLite database, the media bucket and the public page cache stay on. `add` prints one line with the plan it read and the defaults it chose. To choose yourself, set `OBJECT_CACHE` or `OBJECT_CACHE_L2` to `on` or `off` in the environment of `worker add`; your value wins. It applies to new sites only: `worker update` does not change an existing site. Limit: measured by fetch fixtures, not yet on a live Free account.
@@ -220,7 +222,7 @@ VARIANT=b-dosql MEDIA=1 BENCH=0 NAME=my-site ./deploy/deploy.sh
 
 It builds WordPress, makes the site in your account, and installs WordPress. At the end it prints your site's address. On our test machine (Linux, 4 CPUs) this took 90 seconds. On a 2 vCPU, 2 GB box a plain WordPress site took 219 s and 256 s in two runs (fi1211 stranger run, [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A slower computer takes longer.
 
-**WooCommerce at deploy time (`WOO_ACTIVE=1`).** Add `WOO_ACTIVE=1` to the command above to activate WooCommerce when the site is made. The MySQL option's command uses it ([Start here: MySQL](start-here-mysql.md)). On Workers Free with this page's built-in database it fails ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)); leave it out on Free.
+**WooCommerce at deploy time (`WOO_ACTIVE=1`).** Add `WOO_ACTIVE=1` to the command above to activate WooCommerce when the site is made. The MySQL option's command uses it ([Start here: MySQL](start-here-mysql.md)). For this plain WordPress tutorial leave it out. For the Free test with WooCommerce, see the [pack store limits](limits.md#woocommerce-on-workers-free-with-the-pack-store-3212).
 
 On Workers Paid it works. What to expect, measured on a 2 vCPU, 2 GB box ([row woo1 and woo2](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358)):
 
@@ -247,7 +249,7 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 - **A real WooCommerce store from a clone:** the MySQL option, in [its own Start here](start-here-mysql.md).
 - **All other ways:** [Other ways to install](other-ways-to-install.md).
 - **Move an existing site here:** [import from a mysqldump](../../deploy/import/README.md).
-- **Move this Free blog to the MySQL option on Azure:** [Move a Free blog to Azure MySQL](move-to-azure.md). It is optional and not yet proven end to end.
+- **Move this Free blog to the MySQL option on Azure:** [Move a Free blog to Azure MySQL](move-to-azure.md). The move ran end to end from Workers Paid. A move from Free remains unmeasured.
 - **Every setting, for engineers:** the [full reference](../../deploy/README.md).
 
 ## 2. How do I get to my site?

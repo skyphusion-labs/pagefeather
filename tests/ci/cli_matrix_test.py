@@ -1008,9 +1008,12 @@ def candidate_cases():
 
     # Check the executable recipe as well as the prose. The first checksum
     # verifies the published input, the second verifies the local build (#3778).
-    section = readme.partition("## Replay a reviewed build from main")[2].partition("\n## ")[0]
+    section = readme.partition("## Replay a reviewed pull request build")[2].partition("\n## ")[0]
     block = section.partition("```sh\n")[2].partition("\n```")[0]
     lines = [line.strip() for line in block.splitlines()]
+    fetch = "git fetch origin refs/pull/3802/head"
+    ok("recipe fetches the reviewed PR head before checking the runtime",
+       fetch in lines and lines.index(fetch) < next((i for i, line in enumerate(lines) if line.startswith("git diff ")), -1))
     ok("recipe pins the candidate revision",
        [line for line in lines if line.startswith("rev=")] == [f"rev={cm.CANDIDATE_SOURCE}"])
     ok("recipe checks the published archive then the candidate archive",

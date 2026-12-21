@@ -11,7 +11,7 @@ If a step is wrong, fix this file in the same PR as the run.
 
 First written for sprint cf1209 (epic #2068, 2026-12-09). The v0.3.0 baseline it replaces is #1558 (stock) and #1682 (Pagefeather).
 
-Status: sections 1 to 10 are complete for sprint cf1209. Its results are the `#2068` rows in `docs/results.md`. The round and sections 11 to 13 are written for sprint ca1216. They are tested against fakes only; the first canary round is the real check (see "Limits of the round").
+Status: sections 1 to 10 are complete for sprint cf1209. Its results are the `#2068` rows in `docs/results.md`. The [round results](../results.md) include canaries `cq5a23` on main `3d4f4236` (2026-12-20) and `cq61u7` on `d273d4ba` (2026-12-21). Each result covers the named build, tier and test arms. A canary does not qualify a release.
 
 ## The round: dispatch, collect, read the result
 
@@ -120,7 +120,7 @@ Limits. The signed input does not compare the new token's policies with the old 
 
 ### Limits of the round
 
-- The fakes prove the decision path, not the shipped artifact. They cannot show the R2 conditional PUT answer, the Azure firewall calls, the GitHub OIDC exchange or the Vultr API shapes. The first canary round is the real check of every item.
+- The fakes prove the decision path, not the shipped artifact. They cannot show the R2 conditional PUT answer, the Azure firewall calls, the GitHub OIDC exchange or the Vultr API shapes. Check the run evidence for each live dependency.
 - A round holds one lock at a time (MUST 26). A queued run can replace an older pending run in the same concurrency group, so re-dispatch if a dispatch seems lost.
 - No rotation date is in this repository. The end date of each token is in the lead's ledger and the CR issue of the sprint.
 
@@ -352,7 +352,7 @@ Why: GitHub counts the last push. The approver must be someone other than the la
 
 Scoring is a port written from `box-job.sh` (what it writes to `conditions.txt` and when it calls a total a MISMATCH): the lead diffed it against the kit (`canary.py`, lead 19's rule) and its three missing guards and the exit 124 evidence are in. The kit counts tests from `run-<arm>.log`; COLLECT reads the report stats instead (at least one expected, unexpected or flaky test).
 
-Limits: the fakes prove the decision path, not the shipped artifact; the first canary is the real check. The collect state is signed but has no history keys, so an old signed state put back is not detected (the record's replay check is).
+Limits: fixtures test the decision path. Check the result for the actual build and arms used. The collect state is signed but has no history keys, so an old signed state put back is not detected (the record's replay check is).
 
 Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word, never an API text):
 
@@ -401,7 +401,7 @@ Refusal codes (a step and a code, never a value):
 | `CREDS_NOT_RELEASED`, `BOX_NO_CREDS_READ` | the box did not read its creds | stem kept, record open, COLLECT sweeps |
 | `RECORD_*`, `PLAN_RECORD_MISMATCH` | a record in R2 failed its MAC, run binding, chain or plan rebuild | never acted on; the lead reads R2 by hand |
 
-What fakes cannot show (checked by the first canary round): the R2 conditional PUT answer, the ARM firewall calls, the GitHub OIDC exchange, and Vultr API shapes.
+Check these live dependencies against the round record: the R2 conditional PUT answer, the ARM firewall calls, the GitHub OIDC exchange, and Vultr API shapes.
 
 
 ## Known failures and their causes

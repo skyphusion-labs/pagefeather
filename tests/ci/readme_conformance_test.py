@@ -263,5 +263,39 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     ok("3215: a symlink is not a failing-test file", rc == 0 and "failing tests" not in open(os.path.join(d, "R.md")).read())
 
+# Canary cells come from one round, never from the comparison or another canary.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp = os.path.join(d, "R.md"), os.path.join(d, "res.md")
+    old = "| ca1216-cqaaaa x wc | Paid (x) | 2026-02-01 | n/a | Main `12345678`, box `cqaaaap-b01`, mode canary, SITE_KIND a, ARMS wc | **5 expected, 0 unexpected of 5**, skipped 0. |\n"
+    new = old.replace("cqaaaa", "cqbbbb").replace("2026-02-01", "2026-02-02").replace(" wc", " wp")
+    def write(rows):
+        with open(sp, "w") as f:
+            f.write(RES + rows)
+    open(rp, "w").write(README + "<!-- canary:begin latest -->\nold\n<!-- canary:end -->\n")
+    write(new + old)
+    rc, out = run(d)
+    text = open(rp).read()
+    block = text.split("<!-- canary:begin latest -->")[1]
+    ok("latest suite canary only, with no backfill or stock", rc == 0 and "cqbbbb" in block and "cqaaaa" not in block
+       and "stock" not in block and "| 5 of 5 | not measured | not measured |" in block)
+    ok("baseline unchanged", "4 of 5" in text and run(d, "--check")[0] == 0)
+    write(new + old.replace("02-01", "02-02").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
+    ok("same-day later round invalidates a stale block", run(d, "--check")[0] == 1)
+    rc, out = run(d)
+    block = open(rp).read().split("<!-- canary:begin latest -->")[1]
+    ok("unmeasured latest suite does not restore an older pass", rc == 0 and "cqaaaa" in block and "5 of 5" not in block)
+    write(new + new)
+    ok("duplicate canary suite is refused", run(d)[0] == 2)
+    write(new.replace("cqbbbbp", "cqaaaap"))
+    ok("a mismatched canary box is refused", run(d)[0] == 2)
+    write(new + new.replace(" wp ", " wc ").replace("12345678", "deadbeef"))
+    ok("mixed builds are refused", run(d)[0] == 2)
+    write("")
+    ok("no suite canary cannot preserve stale figures", run(d)[0] == 2)
+
+    write(new)
+    open(rp, "w").write(text.replace("<!-- canary:end -->", ""))
+    ok("a missing canary end marker is refused", run(d)[0] == 2)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

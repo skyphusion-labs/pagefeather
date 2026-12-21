@@ -56,9 +56,9 @@ overdue or exhausted mail, or a missing or stale configured snapshot. The defaul
 fail until the scheduler records a successful tick and any configured backup.
 
 ```sh
-npx pagefeather bunny-jobs start --ledger /path/to/run.json
-npx pagefeather bunny-jobs check --ledger /path/to/run.json --max-age-seconds 900
-npx pagefeather bunny-jobs stop --ledger /path/to/run.json
+npx pagefeather@0.7.2 bunny-jobs start --ledger /path/to/run.json
+npx pagefeather@0.7.2 bunny-jobs check --ledger /path/to/run.json --max-age-seconds 900
+npx pagefeather@0.7.2 bunny-jobs stop --ledger /path/to/run.json
 ```
 
 The signed `POST /_jobs/tick` verifies the request body and destination.

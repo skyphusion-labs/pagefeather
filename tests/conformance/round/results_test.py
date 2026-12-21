@@ -279,7 +279,8 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
                 f.write(readme)
             with open(sp, "w") as f:
                 f.write(results)
-            r = subprocess.run([sys.executable, "-I", os.path.join(REPO_ROOT, "tests", "ci", "readme_conformance.py"), "--runs", os.path.join(REPO_ROOT, "docs", "results", "runs"), rp, sp],
+            r = subprocess.run([sys.executable, "-I", os.path.join(REPO_ROOT, "tests", "ci", "readme_conformance.py"), "--runs", os.path.join(REPO_ROOT, "docs", "results", "runs"),
+                                "--failures", os.path.join(REPO_ROOT, "docs", "results", "failures"), rp, sp],
                                capture_output=True, text=True, timeout=120, cwd=d)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(rp) as f:
@@ -307,7 +308,19 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
         self.assertEqual(R.apply_readme(out, results), out)
 
-    def test_canary_rows_leave_the_readme_unchanged(self):
+    def test_suite_canary_regenerates_only_the_canary_block(self):
+        rows, _ = R.build_rows(dict(INFO, mode="canary"))
+        latest = rows[0].replace("2026-12-17", "2099-01-01")
+        results = R.apply_rows(self.results, [latest])
+        out = R.apply_readme(self.readme, results, failures_tag=INFO["tag"])
+        self.assertIn("<!-- canary:begin latest -->", out)
+        self.assertIn("[Run ca1216-cq7k2m]", out)
+        self.assertIn("19 of 22 | not measured | not measured |", out)
+        self.assertIn("docs/results/failures/%s.md" % INFO["tag"], out)
+        self.assertEqual(out.split("<!-- canary:end -->")[1], self.readme.split("<!-- canary:end -->")[1])
+        self.assertEqual(R.apply_readme(out, results, failures_tag=INFO["tag"]), out)
+
+    def test_non_suite_canary_rows_leave_the_readme_unchanged(self):
         new = R.apply_rows(self.results, CANARY)
         self.assertEqual(R.apply_readme(self.readme, new), self.readme)
 
