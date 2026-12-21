@@ -95,8 +95,23 @@ We use two names on this page:
 
 ## Latency
 
-<!-- latency:begin run=none -->
-No automated run has measured this yet. Latency is being worked on, and it is one reason Pagefeather is alpha.
+<!-- latency:begin run=cq5a23 -->
+**Latency, run cq5a23** (2026-12-20, build 3d4f4236, mode canary, 60 s per step). Tier: Paid, built-in database (`p-paid-dosql`).
+
+| Route | Clients | p50 ms | p95 ms | Requests | 4xx | 5xx | Timeouts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| browse | 1 | 53 | 100 | 731 | 0 | 0 | 0 |
+| browse | 100 | 724 | 1732 | 3144 | 0 | 0 | 0 |
+| cached | 1 | 34 | 68 | 1010 | 0 | 0 | 0 |
+| cached | 100 | 613 | 1806 | 3308 | 0 | 0 | 0 |
+| uncached | 1 | 485 | 779 | 104 | 0 | 0 | 0 |
+| uncached | 100 | 32218 | 33246 | 279 | 0 | 0 | 0 |
+
+The p50 and p95 cover answered requests (any HTTP status). A request with no HTTP answer (a timeout or a broken connection) has no latency and counts only under Timeouts.
+
+The numbers come from one test box in one region at one time. The run file: [`docs/results/latency/cq5a23.md`](../results/latency/cq5a23.md).
+
+Latency is being worked on, and it is one reason Pagefeather is alpha.
 <!-- latency:end -->
 
 ## 1. How do I install it?
