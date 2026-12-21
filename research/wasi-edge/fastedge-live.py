@@ -22,6 +22,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 sys.dont_write_bytecode = True
 from smoke import checked_request, verify
+from relay_origin import bridge_binding, valid_origin
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -1172,7 +1173,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             write_state()
             app_params['secrets'][key_name] = {'id': secret_id}
         if bridge:
-            app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
+            app_params['env'] = {bridge_binding('sqlite', bridge): bridge['origin']}
             if not site:
                 app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
             if object_cache:
@@ -1459,9 +1460,10 @@ def main():
     try:
         fixture = args.durable_config or args.mail_config or args.object_cache_config
         config = json.loads(fixture.read_text()) if fixture else None
-        if fixture and (not isinstance(config, dict)
-                        or not re.fullmatch(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev', config.get('origin', ''))
-                        or not re.fullmatch(r'[a-f0-9]{64}', config.get('secret', ''))):
+        if fixture and (not valid_origin(config)
+                        or ('adapter' in config and (not args.durable_config or not args.site or args.site_cron))
+                        or not isinstance(config.get('secret'), str)
+                        or not re.fullmatch(r'[a-f0-9]{64}', config['secret'])):
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,

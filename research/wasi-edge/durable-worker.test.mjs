@@ -102,3 +102,38 @@ try {
 } finally {
   Date.now = frozenNow;
 }
+
+// Exercise the operator-hosted adapter on disk across a real connection close.
+const { openRelay } = await import('./sqlite-deno-relay.mjs');
+const { mkdtempSync, rmSync } = await import('node:fs');
+const { tmpdir } = await import('node:os');
+const { join } = await import('node:path');
+const dir = mkdtempSync(join(tmpdir(), 'pf-sqlite-relay-'));
+const file = join(dir, 'site.sqlite');
+const key = 'a'.repeat(64);
+assert.throws(() => openRelay(file, ''));
+const request = (path, method = 'GET', body, version = 0) => new Request('https://relay.example' + path, {
+  method, body, headers: { authorization: 'Bearer ' + key, 'if-match': '"' + version + '"' },
+});
+let relay;
+try {
+  relay = openRelay(file, key);
+  assert.equal((await relay.fetch(new Request('https://relay.example/fixture'))).status, 404);
+  assert.equal((await relay.fetch(request('/fixture', 'HEAD'))).headers.get('etag'), '"0"');
+  assert.equal((await relay.fetch(request(first.committed, 'POST', payload('{"v":1}', first)))).status, 201);
+  relay.close();
+  relay = openRelay(file, key);
+  assert.equal((await relay.fetch(request('/fixture', 'HEAD'))).headers.get('etag'), '"1"');
+  assert.deepEqual(await (await relay.fetch(request('/fixture'))).json(), { v: 1 });
+  assert.deepEqual(Buffer.from(await (await relay.fetch(request(first.download))).arrayBuffer()), first.bytes);
+  const writes = await Promise.all([second, third].map(item =>
+    relay.fetch(request(item.committed, 'POST', payload('{"v":2}', item), 1))));
+  assert.deepEqual(writes.map(r => r.status).sort(), [204, 412]);
+  assert.equal((await relay.fetch(request((writes[0].status === 204 ? third : second).download))).status, 404);
+  assert.equal((await relay.fetch(request('/fixture/login-budget', 'POST'))).status, 204);
+  assert.equal((await relay.fetch(request('/fixture/cron'))).status, 404);
+} finally {
+  relay?.close();
+  rmSync(dir, { recursive: true });
+}
+console.log('SQLite relay kept snapshot and media across restart and rejected a stale writer');

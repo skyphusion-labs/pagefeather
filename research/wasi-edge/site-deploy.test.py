@@ -100,6 +100,15 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     config.write_text(json.dumps({**mysql, "origin": "https://relay.example.com"}))
     rejected(lambda: deploy.bridge_settings(config, "sqlite"), "bare HTTPS origin")
 
+    relay = {"adapter": "sqlite", "secret": "a" * 64, "origin": "https://state.example.com"}
+    config.write_text(json.dumps(relay))
+    assert deploy.bridge_settings(config, "sqlite") == relay
+    assert deploy.bridge_binding("sqlite", relay) == "PF_SQLITE_ORIGIN"
+    for invalid in ("http://state.example.com", "https://127.0.0.1", "https://state.example.com/path",
+                    "https://state.example.com:443", "https://user@state.example.com"):
+        config.write_text(json.dumps({**relay, "origin": invalid}))
+        rejected(lambda: deploy.bridge_settings(config, "sqlite"), "bare HTTPS origin")
+
     state = {"name": "pagefeather-wasi-123456789012", "secret_ids": {"PF_PROBE_SECRET": None}}
     secret_name = deploy.secret_name(state, "PF_PROBE_SECRET")
     api = Mock()
