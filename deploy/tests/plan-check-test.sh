@@ -203,6 +203,13 @@ ok "plan_check_a (the refusal) runs only for variant a: b-dosql only asks plan_s
 # The stub terraform exits 97, so a run that gets past the probe and the local checks ends at the first terraform call.
 echo "PACK_STORE default (#3212): b-dosql"
 bd() { XENV="VARIANT=b-dosql ${1:-}"; DBENV=; }  # b-dosql takes no MySQL input and no PLACEMENT
+# Use an empty runtime so the stub npm stops the dry run before any build, even in a developer checkout.
+mkdir -p "$T/dry/runtime"
+ln -s "$ROOT/deploy" "$T/dry/deploy"
+cp "$ROOT/runtime/engine.sh" "$ROOT/runtime/engine.lock" "$T/dry/runtime/"
+bd "CODE_ONLY=1 DRY_RUN=1 SITE_ORIGIN=https://example.workers.dev"
+ROOT="$T/dry" run paid; XENV=; unset DBENV
+ok "B-DOSQL DRY RUN: no plan API calls before the build and Free-safe default disclosed" "$([ -z "$(alog)" ] && calls | grep -q '^npm ' && [ "$(has 'dry run: plan not probed')" = 1 ] && echo 1 || echo 0)"
 bd; run free; XENV=; unset DBENV
 ok "B-DOSQL FREE: default on, says Workers Free, goes on to Terraform (rc $rc)" "$([ "$(has 'PACK_STORE default: on, because the plan is Workers Free')" = 1 ] && calls | grep -q '^terraform' && ! grep -q 'Variant a needs Workers Paid' "$T/out" && echo 1 || echo 0)"
 ok "B-DOSQL FREE: one probe PUT and no DELETE (nothing was made)" "$([ "$(alog | grep -c '^PUT')" = 1 ] && ! alog | grep -q '^DELETE' && echo 1 || echo 0)"

@@ -446,7 +446,9 @@ For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (
 `CODE_ONLY=1` (fleet-chezmoi#2620) redeploys the code of a b-dosql site that already exists, from any
 clone, with no Terraform state: `MEDIA_BUCKET` and `SITE_ORIGIN` replace the one Terraform output and
 the origin; the secrets persist; the install and the measurements are skipped. `DRY_RUN=1` with it
-builds and renders and deploys nothing. The live sites it serves are pinned in `deploy/live-sites/`, and
+builds and renders without uploading a Worker. It skips the plan probe because the probe
+writes a temporary Worker. It defaults to `PACK_STORE=on` for Free. Set `PACK_STORE=off`
+to preview the Paid default. The live sites it serves are pinned in `deploy/live-sites/`, and
 `.github/workflows/deploy-workers.yml` runs it (manual dispatch from main), after checking the live Worker
 matches the site file. `deploy/tests/code-only-test.sh` and `deploy/live-sites/tests/check-live-test.py`
 hold the refusals.
