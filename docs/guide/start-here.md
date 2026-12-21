@@ -38,14 +38,18 @@ npx --yes pagefeather@0.7.1 site add my-blog --token-file ./my-blog.token
 not your Cloudflare token: that one stays in `CLOUDFLARE_API_TOKEN`. With no
 `--token-file`, the file is `./my-blog.token`.
 
-The command downloads the pinned SQLite bundle, then waits at least two minutes
-to confirm the Worker name is unused ([npm limits](limits.md#the-npm-package-npx-pagefeather)).
-It prints one line that says it is waiting, and nothing more for about two
-minutes. That is normal. On a Workers Free account the run took 179 seconds
-(measured on version 0.6.0 with `worker add`, 2026-12-19; not measured again on 0.7.0 or 0.7.1). When it ends, it prints a JSON summary with the
-site address. Read the admin password from `my-blog.admin.json`, log in, and
-change the password. Keep `my-blog.token` private. Both files are saved with
-mode 600.
+The command checks the Worker name twice, at least two minutes apart.
+During the wait it prints the time left about every 15 seconds. On Workers
+Free the run took 179 seconds with `worker add` on version 0.6.0
+(2026-12-19). That timing applies only to that run.
+
+When the install finishes, look for `url:` in the text summary. To get JSON
+instead, add `--json` to the original command. The address is then in
+`result.report.url`. You do not need to run the install again.
+
+Read the admin password from `my-blog.admin.json`, log in, change the
+password and delete the admin file. Keep `my-blog.token` private.
+Both files are saved with mode 600.
 
 To look at your sites, run these:
 
@@ -55,7 +59,10 @@ npx --yes pagefeather@0.7.1 site status my-blog
 npx --yes pagefeather@0.7.1 site check my-blog
 ```
 
-`site check` loads the site page and checks the bundle. `site status` only reads your account.
+`site status` reads the deployment and tries the public homepage. If the
+site is present but the homepage is unhealthy, check the address and HTTP
+status before you try another install. `site check` also checks the bundle.
+A working homepage alone does not prove that the database or admin login works.
 
 To remove this site and its built-in database, run
 `npx --yes pagefeather@0.7.1 site remove my-blog --delete-data --confirm my-blog`. This

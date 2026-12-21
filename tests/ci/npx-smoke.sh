@@ -263,11 +263,13 @@ JS
 chmod +x "$work/fixture-bin/wrangler"
 cat > "$work/auth-fetch.mjs" <<'JS'
 import assert from 'node:assert/strict';
-const provisioning = process.env.PF_AUTH_CASE === 'provision';
+const free = process.env.PF_AUTH_CASE === 'free';
+const provisioning = free || process.env.PF_AUTH_CASE === 'provision';
 const steps = [];
 let probe = '';
 const account = '/client/v4/accounts/' + '1'.repeat(32);
-const site = account + '/workers/scripts/fixture-blog';
+const blog = free ? 'my-blog' : 'fixture-blog';
+const site = account + '/workers/scripts/' + blog;
 const ok = (result) => Response.json({success: true, result});
 if (provisioning) {
   let time = Date.now();
@@ -276,17 +278,17 @@ if (provisioning) {
 globalThis.fetch = async (input, init) => {
   const url = new URL(input);
   const headers = new Headers(init.headers);
-  if (provisioning && url.origin === 'https://fixture-blog.fixture-account.workers.dev') {
+  if (provisioning && url.origin === 'https://' + blog + '.fixture-account.workers.dev') {
     assert.equal(url.pathname, '/_install');
     assert.equal(init.method, 'POST');
     assert.equal(headers.has('authorization'), false);
     assert.ok(headers.get('x-spike-token'));
-    assert.deepEqual(steps, ['account', 'bucket', 'cache', 'upload', 'route']);
+    assert.deepEqual(steps, free ? ['bucket', 'upload', 'route'] : ['account', 'bucket', 'cache', 'upload', 'route']);
     return Response.json({out: JSON.stringify({installed: true, user_id: 1})});
   }
   assert.equal(url.origin, 'https://api.cloudflare.com');
-  assert.equal(init.redirect, 'error');
-  assert.equal(headers.get('authorization'), 'Bearer fixture-oauth-value');
+  if (!free) assert.equal(init.redirect, 'error'); // The browser profile enforces this option.
+  assert.equal(headers.get('authorization'), free ? 'Bearer fixture-api-value' : 'Bearer fixture-oauth-value');
   if (url.pathname === '/client/v4/accounts' && init.method === 'GET') {
     const accounts = [{id: '1'.repeat(32), name: 'Fixture One'}];
     if (process.env.PF_AUTH_CASE === 'ambiguous') accounts.push({id: '2'.repeat(32), name: 'Fixture Two'});
@@ -304,6 +306,10 @@ globalThis.fetch = async (input, init) => {
   // The plan probe (pagefeather#2197): on Workers Paid Cloudflare takes the probe Worker (PUT 200), deletes it (DELETE 200) and then
   // answers 404 code 10007 for it. The probe never touches the site steps, so the order check above stays exact.
   if (url.pathname.startsWith(account + '/workers/scripts/pf-plancheck-')) {
+    if (free) {
+      assert.equal(init.method, 'PUT');
+      return Response.json({success: false, errors: [{code: 100328}]}, {status: 400});
+    }
     if (init.method === 'PUT') { probe = 'put'; return ok({}); }
     if (init.method === 'DELETE') { assert.equal(probe, 'put'); probe = 'deleted'; return ok({}); }
     if (init.method === 'GET') {
@@ -398,6 +404,29 @@ out=$(PF_AUTH_CASE=provision BDOSQL_BUNDLE_DIR="$work/local-bundle" \
 check "npx worker add provisions WordPress through the verified browser session" 0 "$rc"
 case "$out" in *'https://fixture-blog.fixture-account.workers.dev'*) echo "PASS browser session provisions the expected site";; *) echo "FAIL browser session site result"; cat "$work/auth-err"; fail=1;; esac
 case "$(cat "$work/auth-err")" in *'object cache OBJECT_CACHE='*'The plan read is Workers Paid'*) echo "PASS browser session add reports the object cache on a Paid plan";; *) echo "FAIL browser session add reports the object cache on a Paid plan"; cat "$work/auth-err"; fail=1;; esac
+
+# Follow the Free quickstart from an empty directory using an API token, not a Wrangler profile.
+mkdir "$work/free-blog"
+free_cli() (
+  cd "$work/free-blog" || exit 1
+  env -i HOME="$work/free-blog" PATH="$PATH" npm_config_cache="$work/npm-cache" npm_config_offline=true \
+    PF_AUTH_CASE=free CF_RETRY_BASE_S=0 BDOSQL_BUNDLE_DIR="$work/local-bundle" NODE_OPTIONS="--import=$auth_fixture" \
+    CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 CLOUDFLARE_API_TOKEN=fixture-api-value \
+    npx --yes "$spec" site add my-blog --token-file ./my-blog.token 2>"$work/free-err"
+)
+out=$(free_cli); rc=$?
+check "Free quickstart site add succeeds" 0 "$rc"
+if ! grep -q "The plan read is Workers Free" "$work/free-err"; then echo "FAIL Free quickstart plan detection"; fail=1; fi
+case "$out" in *'url: https://my-blog.fixture-account.workers.dev'*) echo "PASS Free quickstart prints the site URL in text";; *) echo "FAIL Free quickstart URL"; fail=1;; esac
+if grep -q 'token-file is now' "$work/free-err"; then echo "FAIL Free quickstart deprecated the documented flag"; fail=1; fi
+node - "$work/free-blog" <<'JS' || fail=1
+const fs = require('node:fs');
+for (const file of ['my-blog.admin.json', 'my-blog.token']) {
+  const stat = fs.lstatSync(process.argv[2] + '/' + file);
+  if (!stat.isFile() || stat.size === 0 || (stat.mode & 0o777) !== 0o600) throw Error('Expected a private file: ' + file);
+}
+console.log('PASS Free quickstart creates private admin and site token files');
+JS
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)
