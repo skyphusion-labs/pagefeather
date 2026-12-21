@@ -998,6 +998,127 @@ reset_log()
 rc, r, _, _ = drive([{"id": "tb-5", "argv": ["pagefeather", "site", "status", "x"], "not_run": "no account"}], header={"tarball_shasum": None})
 ok("a file of only not-run cases needs no tarball", rc == 0 and r["tb-5"]["status"] == "not_run")
 
+# #3755: candidate mode must run the bytes it verified, never the default npm release.
+def candidate_cases():
+    import tarfile
+    readme = (Path(LIVE) / "README.md").read_text()
+    ok("candidate source matches the documented build", f"`source_sha` must be `{cm.CANDIDATE_SOURCE}`" in readme)
+    ok("candidate digest matches the documented build", f"`tarball_shasum` must be `{cm.CANDIDATE_SHA256}`" in readme)
+
+    def make_archive(label, name="pagefeather", version=cm.GRAMMAR_VERSION, extra=None):
+        path = os.path.join(tmp, label + ".tgz")
+        manifest = json.dumps({"name": name, "version": version})
+        entry = """console.log(JSON.stringify({schema:1,ok:true,code:0,command:'site status',
+              site:'x',result:{candidate:true},error:null}));"""
+        with tarfile.open(path, "w:gz") as tar:
+            for member, payload in [("package/package.json", manifest), ("package/bin/pagefeather.mjs", entry)]:
+                info = tarfile.TarInfo(member)
+                data = payload.encode()
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            if extra:
+                tar.addfile(extra)
+        return path, hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    def refuses(label, fn, message, error=cm.FileRefused):
+        try:
+            fn()
+        except error as exc:
+            ok(label, message in str(exc))
+        else:
+            ok(label, False)
+
+    archive, digest = make_archive("candidate")
+    changed, changed_digest = make_archive("changed", extra=tarfile.TarInfo("package/NOTICE"))
+    ok("alternate candidate has a different digest", digest != changed_digest)
+    # The alternate archive is usable when pinned. Only its digest rules it out below.
+    with tempfile.TemporaryDirectory(dir=tmp) as private, patch.object(cm, "CANDIDATE_SHA256", changed_digest):
+        ok("alternate candidate stages with its own digest", bool(cm.stage_candidate(changed, private)))
+
+    directory = tarfile.TarInfo("package/assets")
+    directory.type = tarfile.DIRTYPE
+    for label, extra in [
+        ("prefix", tarfile.TarInfo("other/file")), ("directory", directory),
+        ("empty segment", tarfile.TarInfo("package//file")), ("dot", tarfile.TarInfo("package/./file")),
+        ("parent", tarfile.TarInfo("package/bin/../file")),
+    ]:
+        path, pin = make_archive(label, extra=extra)
+        with tempfile.TemporaryDirectory(dir=tmp) as private, patch.object(cm, "CANDIDATE_SHA256", pin):
+            refuses("candidate rejects " + label, lambda: cm.stage_candidate(path, private), "unexpected candidate archive member")
+    for label, fields in [("name", {"name": "other"}), ("version", {"version": "0.0.0"})]:
+        path, pin = make_archive(label, **fields)
+        with tempfile.TemporaryDirectory(dir=tmp) as private, patch.object(cm, "CANDIDATE_SHA256", pin):
+            refuses("candidate rejects manifest " + label, lambda: cm.stage_candidate(path, private), "does not match the CLI grammar")
+    with tempfile.TemporaryDirectory(dir=tmp) as private, patch.object(cm, "CANDIDATE_SHA256", digest):
+        link = Path(private) / "link"
+        link.symlink_to(archive)
+        refuses("candidate rejects symlink to pinned bytes", lambda: cm.stage_candidate(link, private), "regular archive")
+        manifest = Path(private) / "package/package.json"
+        manifest.parent.mkdir()
+        manifest.write_text("preserve")
+        refuses("candidate requires exclusive creation", lambda: cm.stage_candidate(archive, private), "", FileExistsError)
+        ok("existing manifest unchanged", manifest.read_text() == "preserve")
+
+    source = "a" * 40
+    with patch.object(cm, "CANDIDATE_SHA256", digest), patch.object(cm, "CANDIDATE_SOURCE", source), \
+            patch.object(cm, "check_group") as checked:
+        header = dict(scratch_root=SCR, source_sha=source, tarball_shasum=digest)
+        for field in header:
+            missing = header.copy()
+            del missing[field]
+            refuses("candidate needs " + field, lambda: cm.validate_header(missing, candidate=True), "candidate needs")
+        refuses("candidate record needs the exact source", lambda: cm.check_build(
+            dict(candidate_sha=SRCSHA, tarball=digest), True), "does not match the reviewed candidate")
+        for label, record in [("source", dict(candidate_sha=source, tarball=TARBALL)), ("digest", dict(tarball=digest))]:
+            refuses("published record refuses candidate " + label, lambda: cm.check_build(record, False), "cannot mix")
+
+        def attempt(label, file=archive, extra=(), **replace):
+            doc = dict(accounts={"A": ID_A}, cases=[case("fresh", "x")], scratch_root=SCR,
+                       source_sha=source, tarball_shasum=digest)
+            doc.update(replace)
+            cf = mkenv("candidate-" + label + ".json", json.dumps(doc))
+            out = cf + ".jsonl"
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                rc = cm.main(["run", "--cases", cf, "--out", out, "--vantage", "offline",
+                              "--candidate-tarball", file, *extra])
+            if label == "changed":
+                ok("different archive refused for digest mismatch", "does not match the reviewed digest" in errors.getvalue())
+            return rc, out
+
+        rc, path = attempt("ok")
+        row = last_rows(path).get("fresh", {})
+        ok("candidate ran and recorded both pins", rc == 0 and checked.called and row.get("candidate_sha") == source
+           and row.get("tarball") == digest and row.get("status") == "pass")
+        output = json.loads((Path(path + ".logs") / "fresh.out").read_text())
+        ok("verified entry point emitted its marker", output["result"].get("candidate") is True)
+        rc, _ = attempt("history", extra=["--record", path])
+        ok("candidate accepts its own record", rc == 0)
+        md = os.path.join(tmp, "candidate.md")
+        ok("candidate renders with source", cm.main(["render", "--in", path, "--out", md]) == 0
+           and source[:12] in Path(md).read_text() and digest[:12] in Path(md).read_text())
+        published = dict(row, tarball=TARBALL)
+        del published["candidate_sha"]
+        release = mkenv("release.jsonl", json.dumps(published) + "\n")
+        mixed = mkenv("mixed.jsonl", Path(release).read_text() + Path(path).read_text())
+        other = mkenv("other.jsonl", json.dumps(dict(row, tarball=TARBALL)) + "\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = cm.main(["render", "--in", mixed, "--out", md + ".mix"])
+        ok("mixed builds refused before dropping a duplicate id", rc == 2)
+        for label, kwargs in [
+            ("source", dict(source_sha=SRCSHA)), ("digest", dict(tarball_shasum=TARBALL)),
+            ("missing", dict(source_sha=None)), ("changed", dict(file=changed)),
+            ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
+            ("record", dict(extra=["--record", release])), ("artifact", dict(extra=["--record", other])),
+            ("pack", dict(extra=["--pack-cmd", PACK])), ("gh", dict(extra=["--gh-cmd", GH])),
+        ]:
+            checked.reset_mock()
+            rc, out = attempt(label, **kwargs)
+            ok("candidate refuses " + label + " before credentials", rc == 2 and not checked.called and not os.path.exists(out))
+
+
+candidate_cases()
+
+
 print("N8 every path is under the scratch_root")
 bad_paths = [
     ("--state", ["site", "add", "ls1220-p1", "--state", OUTSIDE + "/ls1220-p1"]),
