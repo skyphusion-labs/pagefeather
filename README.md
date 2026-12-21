@@ -6,6 +6,8 @@
 
 **A multi-edge framework for WordPress and WooCommerce, in your own accounts.**
 
+**[Pagefeather 0.7.2](https://github.com/skyphusion-labs/pagefeather/releases/tag/v0.7.2) is out** (pre-alpha, 2026-12-21). The CLI now distinguishes a failed `workers.dev` lookup from an unreachable site, reports incomplete MySQL installs and checks Cloudflare Pages deployment history before it deletes storage. Before you restore a SQLite backup, read the [first-import 404 and recovery steps](https://github.com/skyphusion-labs/pagefeather/blob/v0.7.2/docs/guide/limits.md#L262).
+
 You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on edge platforms instead. It builds PHP as WebAssembly and gives each platform a thin host layer: the request path, the database, media, cache, cron and mail. Use wp-admin for content and settings. Add or update [plugins and themes at deploy time](docs/guide/plugins-and-themes.md). You keep your own accounts, data and bills. There is no hosted Pagefeather service, and nothing here sells you one.
 
 Edge compute is stateless, but a WordPress site is not: it holds posts, orders, media and users that must survive every change. Pagefeather is built so you can trust that state through the whole life of the site, from install through updates, backups, restores and rollbacks to removal, on compute that keeps nothing between requests. That is why Pagefeather has more parts than a runtime that only starts WordPress: each step of a site's life needs its own path for the database, storage, backups and cleanup, and its own test. The [results](#does-it-behave-like-real-wordpress) say what we measured, and on which builds.
