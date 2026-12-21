@@ -457,7 +457,80 @@ class Staging:
         self.finish_rollout(lifecycle)
         self.status()
 
-    def remove(self, token_file):
+    def namespaces(self):
+        rows = []
+        for page in range(1, 10001):
+            code, body = self.cloudflare(f"/workers/durable_objects/namespaces?page={page}&per_page=1000")
+            info = body.get("result_info", {})
+            total = info.get("total_pages")
+            if (code != 200 or body.get("success") is not True or not isinstance(body.get("result"), list)
+                    or type(total) is not int or total < 0 or total > 10000
+                    or info.get("page", page) != page):
+                raise RuntimeError("Cannot verify Durable Object namespace inventory")
+            rows.extend(body["result"])
+            if page >= total:
+                return rows
+        raise RuntimeError("Durable Object namespace inventory exceeded the page limit")
+
+    def data_workers(self):
+        roles = [
+            ("ops_worker", self.name + "-ops", "PF_STATE", "StagingState", "PF_ORIGIN_TOKEN"),
+            (("snapshot_worker", self.name + "-db", "FIXTURE", "Snapshot", "PF_SQLITE_RELAY_TOKEN")
+             if self.backend == "sqlite" else
+             ("mysql_worker", self.name + "-db", "MYSQL", None, "PF_MYSQL_RELAY_TOKEN")),
+        ]
+        plan = []
+        for role, name, binding, cls, secret in roles:
+            recorded = self.state.get(role)
+            if recorded is None:
+                continue
+            if recorded != name:
+                raise RuntimeError(f"Worker ownership mismatch for {role}")
+            status, settings = self.cf_path(name)
+            if status == 404:
+                plan.append((name, cls, False))
+                continue
+            bindings = settings.get("result", {}).get("bindings", [])
+            expected = "durable_object_namespace" if cls else "hyperdrive"
+            matching = [b for b in bindings if b.get("name") == binding and b.get("type") == expected]
+            if (status != 200 or len(matching) != 1
+                    or (cls and (matching[0].get("class_name") != cls
+                                 or matching[0].get("script_name") not in (None, name)))
+                    or (not cls and matching[0].get("id") != self.spec.get("hyperdrive_id"))
+                    or not any(b.get("name") == secret and b.get("type") == "secret_text" for b in bindings)):
+                raise RuntimeError(f"Cannot verify Worker ownership for {role}")
+            plan.append((name, cls, True))
+        if plan:
+            namespaces = self.namespaces()
+            for name, cls, exists in plan:
+                owned = [row for row in namespaces if row.get("script") == name]
+                if cls and exists:
+                    if len(owned) != 1 or owned[0].get("class") != cls or not owned[0].get("id"):
+                        raise RuntimeError("Cannot verify Durable Object namespace ownership")
+                elif owned:
+                    raise RuntimeError("Unexpected Durable Object namespace for the recorded Worker")
+        return plan
+
+    def remove_data_workers(self, plan):
+        for name, cls, exists in plan:
+            if not exists:
+                continue
+            # Recheck all remaining ownership before each deletion. Only verified DO owners use force.
+            current = {n: live for n, _, live in self.data_workers()}
+            if not current.get(name):
+                continue
+            suffix = "?force=true" if cls else ""
+            code, body = self.cloudflare(f"/workers/scripts/{name}{suffix}", method="DELETE")
+            if code not in (200, 204, 404) or (code == 200 and body.get("success") is not True):
+                raise RuntimeError(f"Worker removal returned HTTP {code}")
+            poll("data Worker removal", lambda: self.cf_path(name)[0] == 404, seconds=90)
+            if cls:
+                poll("data namespace removal", lambda: not any(row.get("script") == name for row in self.namespaces()), seconds=90)
+        if any(live for _, _, live in self.data_workers()):
+            raise RuntimeError("A recorded data Worker remains after removal")
+
+    def remove(self, token_file, *, delete_data=False):
+        plan = self.data_workers() if delete_data else []
         ledger = self.directory / "azion.json"
         lifecycle = Lifecycle(token_file, ledger) if ledger.is_file() else None
         gateway = self.state.get("gateway_worker")
@@ -484,8 +557,12 @@ class Staging:
         self.save(removing=True)
         if lifecycle is not None:
             lifecycle.cleanup()
-        self.save(removed=True, removing=False)
-        if gateway or lifecycle is not None:
+        if delete_data:
+            self.remove_data_workers(plan)
+        self.save(removed=True, removing=False, **({"data_removed": True} if delete_data else {}))
+        if delete_data:
+            print("Removed the owned staging Workers and their Durable Object namespaces. Namespace data is permanently deleted and any consumers lose access. Media, external databases, and local backups are retained.")
+        elif gateway or lifecycle is not None:
             print("Removed the owned gateway and Azion workload. Data services and backups are retained.")
         else:
             print("No gateway or Azion workload was deployed. Data services and backups are retained.")
@@ -691,6 +768,8 @@ def main():
     parser.add_argument("--cloudflare-token-file", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--keep-data", action="store_true")
+    parser.add_argument("--delete-data", action="store_true")
+    parser.add_argument("--confirm")
     parser.add_argument("--marker")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--archive-dir", type=Path)
@@ -714,14 +793,22 @@ def main():
     if args.action in ("up", "release", "rollback", "remove"):
         if args.token_file is None:
             parser.error(f"{args.action} requires --token-file")
-        if args.action == "remove" and not args.keep_data:
-            parser.error("remove requires --keep-data")
+        if args.action == "remove":
+            if args.keep_data == args.delete_data:
+                parser.error("remove requires exactly one of --keep-data or --delete-data")
+            if args.delete_data and not args.confirm:
+                parser.error("remove --delete-data requires --confirm")
+            if args.keep_data and args.confirm is not None:
+                parser.error("--confirm goes only with --delete-data")
+    directory = args.directory.resolve(strict=True)
+    private_directory(directory)
+    if args.action == "remove" and args.delete_data:
+        if args.confirm != read_json(directory / "site.json").get("name"):
+            parser.error("--confirm must name the site in site.json")
+    if args.action in ("up", "release", "rollback", "remove"):
         credential(args.token_file)
     if args.cloudflare_token_file is not None:
         os.environ["CLOUDFLARE_API_TOKEN"] = credential(args.cloudflare_token_file)
-
-    directory = args.directory.resolve(strict=True)
-    private_directory(directory)
     lock = directory / ".staging.lock"
     with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as handle:
         try:
@@ -745,7 +832,7 @@ def run(args, site):
     elif args.action == "rollback":
         site.rollback(args.token_file)
     elif args.action == "remove":
-        site.remove(args.token_file)
+        site.remove(args.token_file, delete_data=args.delete_data)
     elif args.action == "deliver-proof":
         site.deliver_proof()
     elif args.action == "verify-admin":

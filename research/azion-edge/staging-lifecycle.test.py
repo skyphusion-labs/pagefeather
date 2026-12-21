@@ -373,6 +373,86 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         self.assertEqual(self.site.state["snapshot_worker"], snapshot)
         self.assertTrue(self.site.state["removed"])
 
+    def test_delete_data_checks_owned_workers_and_namespaces(self):
+        ops = self.site.name + "-ops"
+        db = self.site.name + "-db"
+        self.site.save(ops_worker=ops, snapshot_worker=db)
+        bindings = {
+            ops: [{"name": "PF_STATE", "type": "durable_object_namespace", "class_name": "StagingState"},
+                  {"name": "PF_ORIGIN_TOKEN", "type": "secret_text"}],
+            db: [{"name": "FIXTURE", "type": "durable_object_namespace", "class_name": "Snapshot"},
+                 {"name": "PF_SQLITE_RELAY_TOKEN", "type": "secret_text"}],
+        }
+        namespaces = [{"script": ops, "class": "StagingState", "id": "a"},
+                      {"script": db, "class": "Snapshot", "id": "b"}]
+        deleted = []
+        delete_paths = []
+        linger = {}
+
+        def remote(path, method="GET", payload=None):
+            if path.startswith("/workers/durable_objects/namespaces?"):
+                for name in list(linger):
+                    linger[name] -= 1
+                    if linger[name] <= 0:
+                        namespaces[:] = [row for row in namespaces if row["script"] != name]
+                        del linger[name]
+                return 200, {"success": True, "result": namespaces, "result_info": {"total_pages": 1}}
+            if method == "DELETE":
+                delete_paths.append(path)
+                name = path.removeprefix("/workers/scripts/").removesuffix("?force=true")
+                deleted.append(name)
+                bindings.pop(name)
+                linger[name] = 3
+                return 200, {"success": True}
+            raise AssertionError(path)
+
+        self.site.cf_path = lambda name: (200, {"result": {"bindings": bindings[name]}}) if name in bindings else (404, {})
+        self.site.cloudflare = remote
+        def fast_poll(label, read, seconds):
+            for _ in range(5):
+                if read():
+                    return
+            raise RuntimeError("Timed out waiting for " + label)
+        with patch("staging.poll", fast_poll):
+            self.site.remove(Path("fixture-token"), delete_data=True)
+        self.assertEqual(deleted, [ops, db])
+        self.assertEqual(delete_paths, [f"/workers/scripts/{ops}?force=true", f"/workers/scripts/{db}?force=true"])
+        self.assertTrue(self.site.state["data_removed"])
+        self.assertEqual(namespaces, [])
+
+    def test_delete_data_refuses_unowned_binding_before_any_delete(self):
+        ops = self.site.name + "-ops"
+        self.site.save(ops_worker=ops)
+        self.site.cf_path = Mock(return_value=(200, {"result": {"bindings": []}}))
+        self.site.cloudflare = Mock()
+        with self.assertRaisesRegex(RuntimeError, "ownership"):
+            self.site.remove(Path("fixture-token"), delete_data=True)
+        self.site.cloudflare.assert_not_called()
+        self.assertFalse(self.site.state.get("removing"))
+
+    def test_delete_data_refuses_namespace_mismatch(self):
+        ops = self.site.name + "-ops"
+        self.site.save(ops_worker=ops)
+        self.site.cf_path = Mock(return_value=(200, {"result": {"bindings": [
+            {"name": "PF_STATE", "type": "durable_object_namespace", "class_name": "StagingState"},
+            {"name": "PF_ORIGIN_TOKEN", "type": "secret_text"},
+        ]}}))
+        self.site.cloudflare = Mock(return_value=(200, {
+            "success": True, "result_info": {"total_pages": 1},
+            "result": [{"script": ops, "class": "Other", "id": "a"}],
+        }))
+        with self.assertRaisesRegex(RuntimeError, "namespace ownership"):
+            self.site.remove(Path("fixture-token"), delete_data=True)
+        self.assertTrue(all(c.kwargs.get("method", "GET") == "GET" for c in self.site.cloudflare.call_args_list))
+
+    def test_delete_confirm_precedes_credential_read(self):
+        command = [sys.executable, "-B", str(Path(__file__).with_name("staging.py")),
+                   "remove", str(self.path), "--token-file", str(self.path / "missing"),
+                   "--delete-data", "--confirm", "wrong"]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--confirm must name the site", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

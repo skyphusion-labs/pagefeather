@@ -159,10 +159,19 @@ checks ownership, removes the gateway and its schedule, then removes the
 owned Azion Workload, Deployment, Application, and Function. Use the same
 run directory when retrying interrupted removal.
 
-To retire the retained resources, use the private site records and the
+To remove the recorded operations and database Workers and their Durable
+Object namespaces as well, use `--delete-data --confirm` with the name in
+`site.json`. This permanently deletes the namespaces. Consumers lose access.
+The command uses forced deletion only for the verified namespace-owning
+Workers. Gateway and non-DO Workers use ordinary deletion. See the
+[CLI example](../../deploy/azion/README.md#remove-a-run). The command leaves
+media, external databases and local backups intact.
+
+To retire other retained resources, use the private site records and the
 applicable infrastructure change process.
 
-1. Remove the site's operations and database Workers. Check their
+1. If you used `--keep-data`, remove the site's operations and database
+   Workers with `--delete-data --confirm` as described above. Check their
    Durable Object namespaces and bindings.
 2. Keep any uploads you need before emptying and deleting that site's
    media bucket. Remove the asset Worker when its archives are unused.
