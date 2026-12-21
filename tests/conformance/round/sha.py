@@ -24,7 +24,7 @@ from kinds import Refused, SHA_RE  # noqa: E402
 # The pinned floor: the commit where this sprint's box and scan code lands. NOT PINNED YET. The lead pins it when the box code lands (#2758 item 4); until then
 # every check_sha refuses with FLOOR_UNPINNED, so a workflow built on this file cannot run by accident. The placeholder is 40 hex on purpose so the shape test holds.
 FLOOR_SHA_PLACEHOLDER = "0" * 40
-FLOOR_SHA = "cc6e36e6c161a922d1b13e6fd9c4e72131b30b36"   # #2780 (START) squash on main: the first main commit with the box, START and COLLECT code (lead ca1216, 2026-12-17)
+FLOOR_SHA = "d273d4bad52508bca4c575541cd55691a5a5d8d4"   # #3670 squash on main: the first main commit where Browser Run reports the device memory WordPress 7.2 needs, so wp media rows are valid (lead lt1218, 2026-12-21; was cc6e36e6, #2780)
 # The FULL ref name. A short name like origin/main is resolved tags first, then heads, then remotes, so a tag or branch named origin/main would shadow the real
 # remote-tracking branch and make an unreviewed commit read "merged" (ernst r2766 blocking 1). Nothing can shadow refs/remotes/.
 MAIN_REF = "refs/remotes/origin/main"
