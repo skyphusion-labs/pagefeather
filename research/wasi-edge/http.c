@@ -609,13 +609,13 @@ static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct 
         && read_http_body(body, upload->input, limit) && upload->input->length > 0;
 }
 
-static uint16_t fetch_bridge_payload(const char *authority, const char key[65], const char *route, uint8_t method_tag,
+static uint16_t fetch_bridge_payload(const char *authority, const char *key, const char *route, uint8_t method_tag,
                                      struct response_body *upload, struct response_body *download, char *revision,
                                      uint8_t *asset, size_t asset_length, uint64_t first_byte_ns)
 {
-    char authorization[sizeof("Bearer ") + 64];
-    memcpy(authorization, "Bearer ", sizeof("Bearer ") - 1);
-    memcpy(authorization + sizeof("Bearer ") - 1, key, 65);
+    char authorization[sizeof("Bearer ") + 512];
+    if (strlen(key) > 512) return 0;
+    snprintf(authorization, sizeof(authorization), "Bearer %s", key);
 
     pf_http_types_own_fields_t headers = pf_http_types_constructor_fields();
     append_header(headers, "authorization", authorization);
@@ -773,6 +773,41 @@ PHP_FUNCTION(pf_wasi_mysql_call)
     free(reply);
 }
 
+// Direct Redis is opt-in and has a separate secret. Never send the fixture
+// bridge credential to a database host, or the Redis token to a relay.
+static const char *redis_authority(void)
+{
+    const char *url = getenv("UPSTASH_REDIS_REST_URL");
+    if (!url || strncmp(url, "https://", 8)) return NULL;
+    const char *host = url + 8;
+    size_t n = strspn(host, "abcdefghijklmnopqrstuvwxyz0123456789-");
+    if (!n || n > 63 || *host == '-' || strcmp(host + n, ".upstash.io")) return NULL;
+    return host;
+}
+
+static bool redis_token(char token[513])
+{
+#ifdef PF_FASTEDGE_SECRET
+    char binding[] = "UPSTASH_REDIS_REST_TOKEN";
+    proxy_string_t name = { (uint8_t *) binding, sizeof(binding) - 1 };
+    proxy_option_string_t secret;
+    gcore_fastedge_secret_error_t error;
+    if (!gcore_fastedge_secret_get(&name, &secret, &error)) {
+        gcore_fastedge_secret_error_free(&error);
+        return false;
+    }
+    if (!secret.is_some) return false;
+    size_t n = secret.val.len;
+    if (n > 0 && n <= 512) memcpy(token, secret.val.ptr, n);
+    proxy_string_free(&secret.val);
+    if (!n || n > 512) return false;
+    token[n] = 0;
+    return strspn(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+=/.-") == n;
+#else
+    return false;
+#endif
+}
+
 PHP_FUNCTION(pf_wasi_object_cache_call)
 {
     char *message;
@@ -781,8 +816,9 @@ PHP_FUNCTION(pf_wasi_object_cache_call)
         Z_PARAM_STRING(message, length)
     ZEND_PARSE_PARAMETERS_END();
 
-    const char *authority = durable_authority();
-    if (!active_object_cache_key || !authority || length == 0 || length >= sizeof(((struct response_body *) 0)->bytes)) {
+    bool direct = getenv("PF_WASI_THEME_CACHE") && !strcmp(getenv("PF_WASI_THEME_CACHE"), "upstash");
+    const char *authority = direct ? redis_authority() : durable_authority();
+    if (!active_object_cache_key || !*active_object_cache_key || !authority || length == 0 || length >= sizeof(((struct response_body *) 0)->bytes)) {
         RETURN_EMPTY_STRING();
     }
     struct response_body *upload = calloc(1, sizeof(*upload));
@@ -790,7 +826,7 @@ PHP_FUNCTION(pf_wasi_object_cache_call)
     if (upload && download) {
         memcpy(upload->bytes, message, length);
         upload->length = length;
-        uint16_t status = fetch_bridge(authority, active_object_cache_key, "/fixture/object-cache",
+        uint16_t status = fetch_bridge(authority, active_object_cache_key, direct ? "/" : "/fixture/object-cache",
                                        PF_HTTP_TYPES_METHOD_POST, upload, download, NULL);
         if (status == 200) {
             RETVAL_STRINGL((const char *) download->bytes, download->length);
@@ -1780,8 +1816,9 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_object_dynamic = is_get && matches_route(uri, "/wordpress/object-cache/dynamic");
     bool is_object_flush = is_post && matches_route(uri, "/wordpress/object-cache/flush");
     const char *object_cache = getenv("PF_WASI_THEME_CACHE");
+    bool direct_redis = object_cache && !strcmp(object_cache, "upstash");
     bool is_object_probe = (is_object_cache || is_object_dynamic || is_object_flush)
-        && object_cache && strcmp(object_cache, "1") == 0;
+        && object_cache && (direct_redis || strcmp(object_cache, "1") == 0);
     bool is_mail = is_post && matches_route(uri, "/wordpress/mail");
     bool is_smtp_probe = is_get && matches_route(uri, "/wordpress/mail/probe");
     enum fixture_route route = FIXTURE_NONE;
@@ -1807,7 +1844,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
         ? authorized_cron(request_ref) : authorized_probe(request_ref));
     bool needs_bridge = route != FIXTURE_NONE || is_object_probe || is_mail || is_smtp_probe;
     bool authorized = (needs_bridge || woo_stage || is_guest_purge || is_proof || is_outbound)
-        && (is_get || is_post) && permitted && (!needs_bridge || read_durable_key(durable_key));
+        && (is_get || is_post) && permitted && (!needs_bridge || (is_object_probe && direct_redis) || read_durable_key(durable_key));
     bool durable_access = authorized && route != FIXTURE_NONE;
     char revision[REVISION_SIZE];
     bool needs_precondition = durable_access && is_post && route != FIXTURE_CRON;
@@ -1848,7 +1885,9 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     }
 
     if (authorized && is_object_probe) {
-        send_object_cache_proof(out, durable_key, is_object_dynamic, is_object_flush);
+        char token[513] = {0};
+        if (direct_redis && !redis_token(token)) token[0] = 0;
+        send_object_cache_proof(out, direct_redis ? token : durable_key, is_object_dynamic, is_object_flush);
         return;
     }
 

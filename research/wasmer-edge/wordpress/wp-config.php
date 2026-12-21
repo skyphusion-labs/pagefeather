@@ -21,6 +21,9 @@ foreach (['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY',
           'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT'] as $key) {
     define($key, hash_hmac('sha256', $key, getenv('PF_WP_SALT')));
 }
+if (is_file('/pf/redis.php')) {
+    require_once '/pf/redis.php';
+}
 $table_prefix = 'wp_';
 define('ABSPATH', __DIR__ . '/');
 require_once ABSPATH . 'wp-settings.php';

@@ -103,6 +103,7 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
         shutil.copyfile(fixture / name, output / name)
 
     content = site / 'wp-content'
+    shutil.copyfile(HERE.parent / 'theme-redis.php', output / 'theme-redis.php')
     for name in ('object-cache.php', 'object-cache-js.php', 'theme-json-cache.php'):
         shutil.copyfile(RUNTIME / 'php' / name, content / name)
     mu_plugins = content / 'mu-plugins'

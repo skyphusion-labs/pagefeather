@@ -1109,7 +1109,7 @@ def verify_site_lifecycle(client, app_path, original, replacement, origin, key, 
     evidence['rollback']['updated_post_read'] = verify_post(changed_title, original['build'])
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False, site_cache=False, *, woo_step_logging=True, woo_deferred_mail=False):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False, site_cache=False, *, woo_step_logging=True, woo_deferred_mail=False, redis=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -1160,6 +1160,11 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         key_values = {'PF_PROBE_SECRET': app_key}
         if bridge:
             key_values['PF_DURABLE_SECRET'] = bridge['secret']
+        if redis:
+            key_values['UPSTASH_REDIS_REST_TOKEN'] = redis['UPSTASH_REDIS_REST_TOKEN']
+            app_params['env'] = {'PF_WASI_THEME_CACHE': 'upstash', 'PF_REDIS_NAMESPACE': name,
+                                 'UPSTASH_REDIS_REST_URL': redis['UPSTASH_REDIS_REST_URL']}
+            app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
         if cron_key:
             key_values['PF_CRON_SECRET'] = cron_key
         app_params['secrets'] = {}
@@ -1271,7 +1276,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if cache_revisions:
             state['cache_revisions'] = {}
             verify_cache_revisions(origin, app_key, state['cache_revisions'])
-        if object_cache:
+        if object_cache or redis:
             peer_name = 'pagefeather-wasi-' + secrets.token_hex(6)
             peer = client.call('/apps', 'POST', {**app_params, 'name': peer_name})
             peer_path = f'/apps/{resource_id(peer)}'
@@ -1377,6 +1382,7 @@ def main():
     parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
     bridge = parser.add_mutually_exclusive_group()
     bridge.add_argument('--durable-config', type=Path, help='Private file with the snapshot bridge origin and secret')
+    bridge.add_argument('--redis-config', type=Path, help='Private Upstash REST config for the direct theme probe')
     bridge.add_argument('--object-cache-config', type=Path, help='Private file with the object cache bridge origin and secret')
     bridge.add_argument('--mail-config', type=Path, help='Private file with the mail bridge origin and secret')
     parser.add_argument('--cron', action='store_true', help='Verify a configured Worker Cron Trigger')
@@ -1436,12 +1442,14 @@ def main():
     if args.site and (not args.durable_config or args.woocommerce or args.woo_stages or args.guest_cache
                       or args.cron or args.uploads or args.cache_revisions):
         parser.error('--site requires its own --durable-config run')
-    if args.binary_seed and not (args.woo_stages or args.site):
-        parser.error('--binary-seed requires --woo-stages or --site')
+    if args.binary_seed and not (args.woo_stages or args.site or args.redis_config):
+        parser.error('--binary-seed requires --woo-stages, --site or --redis-config')
     if args.woo_stages and (not args.woocommerce or args.durable_config or args.object_cache_config or args.mail_config or args.guest_cache):
         parser.error('--woo-stages requires --woocommerce and its own run')
     if args.system_allocator and not args.woocommerce:
         parser.error('--system-allocator requires --woocommerce')
+    if args.redis_config and (args.guest_cache or args.woocommerce or args.site or args.woo_stages):
+        parser.error('--redis-config requires its own theme probe')
     if args.object_cache_config and args.guest_cache:
         parser.error('--object-cache-config and --guest-cache use separate fixtures')
     if args.cache_revisions and (not args.durable_config or args.cron or args.uploads or args.guest_cache):
@@ -1457,6 +1465,11 @@ def main():
     if args.cron and not args.durable_config:
         parser.error('--cron requires --durable-config')
     try:
+        redis = None
+        if args.redis_config:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from theme_redis import read_redis
+            redis = read_redis(args.redis_config)
         fixture = args.durable_config or args.mail_config or args.object_cache_config
         config = json.loads(fixture.read_text()) if fixture else None
         if fixture and (not isinstance(config, dict)
@@ -1469,7 +1482,7 @@ def main():
             site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
             site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site,
             replacement_artifact=args.replacement_artifact, build_ids=args.build_ids, site_cron=args.site_cron, site_cache=args.site_cache,
-            woo_step_logging=args.woo_step_logging == 'on', woo_deferred_mail=args.woo_deferred_mail)
+            woo_step_logging=args.woo_step_logging == 'on', woo_deferred_mail=args.woo_deferred_mail, redis=redis)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 
