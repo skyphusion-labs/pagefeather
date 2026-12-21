@@ -196,7 +196,7 @@ export async function cfFetch(token, method, path, { body, headers, fetchImpl = 
     payload = JSON.stringify(body);
   }
   let r;
-  try { r = await cfRetryFetch(`${CF_API}${path}`, { method, headers: h, body: payload }, { fetchImpl, idempotent, sleep, log }); }
+  try { r = await cfRetryFetch(`${CF_API}${path}`, { method, headers: h, body: payload, redirect: 'error' }, { fetchImpl, idempotent, sleep, log }); }
   catch (e) {
     // A fetch error can quote the request headers (the token): keep only a safe code, never the message.
     const code = safeErrCode(e);

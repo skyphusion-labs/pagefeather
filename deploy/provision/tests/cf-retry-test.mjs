@@ -23,7 +23,8 @@ const ERR = {
   timeout: () => Object.assign(new Error('timed out'), { name: 'TimeoutError' }),
   drop: () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }),
 };
-const fakeFetch = (answers, sent) => async (url, init) => {
+const fakeFetch = (answers, sent, via) => async (url, init) => {
+  if (via === 'cfFetch') check(`cfFetch: ${init.method} attempt ${sent.length + 1} refuses redirects`, init.redirect, 'error');
   sent.push(init.method);
   const a = answers[Math.min(sent.length, answers.length) - 1];
   if (a.error) throw ERR[a.error]();
@@ -35,7 +36,7 @@ const fakeFetch = (answers, sent) => async (url, init) => {
 for (const via of ['cfRetryFetch', 'cfFetch']) {
   for (const c of vec.cases) {
     const sent = [], sleeps = [], logs = [];
-    const opts = { fetchImpl: fakeFetch(c.answers, sent), idempotent: Boolean(c.idempotent), sleep: async (ms) => { sleeps.push(ms / 1000); }, log: (m) => logs.push(m) };
+    const opts = { fetchImpl: fakeFetch(c.answers, sent, via), idempotent: Boolean(c.idempotent), sleep: async (ms) => { sleeps.push(ms / 1000); }, log: (m) => logs.push(m) };
     let seen;
     try {
       if (via === 'cfRetryFetch') {
