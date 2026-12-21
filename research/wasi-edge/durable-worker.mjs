@@ -71,7 +71,7 @@ async function siteAsset(request, database, digest) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context, equal = (a, b) => crypto.subtle.timingSafeEqual(a, b)) {
     const method = request.method;
     const path = new URL(request.url).pathname;
     const asset = /^\/fixture\/asset\/([0-9a-f]{64})$/.exec(path);
@@ -87,7 +87,7 @@ export default {
     const input = request.headers.get('authorization') ?? '';
     const a = new TextEncoder().encode(input);
     const b = new TextEncoder().encode('Bearer ' + env.PF_DURABLE_SECRET);
-    if (!env.PF_DURABLE_SECRET || a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
+    if (!env.PF_DURABLE_SECRET || a.length !== b.length || !equal(a, b)) {
       return new Response(null, { status: 404, headers });
     }
     if (loginBudget) {

@@ -492,32 +492,8 @@ static bool read_revision_header(pf_http_types_own_fields_t headers, const char 
     return valid;
 }
 
-static const char *durable_authority(void)
+static const char *relay_authority(const char *origin)
 {
-    const char *origin = getenv("PF_DURABLE_ORIGIN");
-    const char prefix[] = "https://pf-wasi-db-";
-    if (!origin || strncmp(origin, prefix, sizeof(prefix) - 1) != 0) {
-        return NULL;
-    }
-    const char *run_id = origin + sizeof(prefix) - 1;
-    if (strspn(run_id, "0123456789abcdef") != 12 || run_id[12] != '.') {
-        return NULL;
-    }
-    const char *subdomain = run_id + 13;
-    size_t length = strspn(subdomain, "abcdefghijklmnopqrstuvwxyz0123456789-");
-    if (length == 0 || length > 63 || strcmp(subdomain + length, ".workers.dev") != 0) {
-        return NULL;
-    }
-    return origin + sizeof("https://") - 1;
-}
-
-static const char *mysql_authority(void)
-{
-    const char *origin = getenv("PF_MYSQL_ORIGIN");
-    if (!origin) {
-        return durable_authority();
-    }
-
     const char scheme[] = "https://";
     if (strncmp(origin, scheme, sizeof(scheme) - 1) != 0) {
         return NULL;
@@ -542,6 +518,34 @@ static const char *mysql_authority(void)
         label = end + 1;
     }
     return NULL;
+}
+
+static const char *durable_authority(void)
+{
+    const char *origin = getenv("PF_DURABLE_ORIGIN");
+    const char *sqlite = getenv("PF_SQLITE_ORIGIN");
+    if (sqlite) return origin ? NULL : relay_authority(sqlite);
+    const char prefix[] = "https://pf-wasi-db-";
+    if (!origin || strncmp(origin, prefix, sizeof(prefix) - 1) != 0) {
+        return NULL;
+    }
+    const char *run_id = origin + sizeof(prefix) - 1;
+    if (strspn(run_id, "0123456789abcdef") != 12 || run_id[12] != '.') {
+        return NULL;
+    }
+    const char *subdomain = run_id + 13;
+    size_t length = strspn(subdomain, "abcdefghijklmnopqrstuvwxyz0123456789-");
+    if (length == 0 || length > 63 || strcmp(subdomain + length, ".workers.dev") != 0) {
+        return NULL;
+    }
+    return origin + sizeof("https://") - 1;
+}
+
+static const char *mysql_authority(void)
+{
+    if (getenv("PF_SQLITE_ORIGIN")) return NULL;
+    const char *origin = getenv("PF_MYSQL_ORIGIN");
+    return origin ? relay_authority(origin) : durable_authority();
 }
 
 static bool read_http_body(pf_http_types_own_incoming_body_t body, struct response_body *output, size_t limit)

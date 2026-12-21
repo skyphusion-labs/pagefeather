@@ -15,13 +15,14 @@ import tempfile
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from relay_origin import valid_origin
+
 IMPORT = Path(__file__).resolve().parents[2] / 'deploy' / 'import'
 SNAPSHOT_LIMIT = 256 * 1024 - 1
 ASSET_LIMIT = 64 * 1024
 TRANSFER_LIMIT = 2 * SNAPSHOT_LIMIT + 128 * 1024
 HANDOFF_ROUTE = '/fixture/site-jobs/handoff'
 HANDOFF_TABLE = 'pagefeather_wasi_handoff'
-BRIDGE_ORIGIN = re.compile(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev')
 ATTACHMENT = re.compile(r'(?:[0-9]{4}/[0-9]{2}/)?([a-f0-9]{64})\.png')
 FONT = re.compile(r'([a-f0-9]{64})\.woff2')
 
@@ -38,7 +39,7 @@ class Bridge:
             raise ValueError('Invalid disposable bridge settings')
         self.origin = config.get('origin')
         secret = config.get('secret')
-        if (not isinstance(self.origin, str) or not BRIDGE_ORIGIN.fullmatch(self.origin)
+        if (not valid_origin(config)
                 or not isinstance(secret, str) or not re.fullmatch(r'[a-f0-9]{64}', secret)):
             raise ValueError('Invalid disposable bridge settings')
         self.authorization = 'Bearer ' + secret
