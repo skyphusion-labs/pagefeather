@@ -92,7 +92,9 @@ def run(mode,n,seconds):
    events.append((t-start,end-start,op,status,error,ver,info))
    if error:
     failures.append(dict(start=round(t-start,5),end=round(end-start,5),op=op,slot=slot,lane=i,status=status,error=error,stage=stage,reader=info.get('reader'),
-      version=number if writer else None,ray=r.getheader('cf-ray') if status!='exception' else None))
+      version=number if writer else None,
+      fallback=r.getheader('x-pf-fallback') if r else None,loss=r.getheader('x-write-loss') if r else None,
+      reset=r.getheader('x-isolate-reset') if r else None,ray=r.getheader('cf-ray') if status!='exception' else None))
     time.sleep(.2)
   conn.close()
  with cf.ThreadPoolExecutor(n) as ex:

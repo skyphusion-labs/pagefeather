@@ -177,7 +177,11 @@ export async function observe(object, version, schedule, snapshot) {
 	if (!batch) {
 		batch = {};
 		object.pendingSnapshot = batch;
-		batch.pending = Promise.resolve().then(() => schedule(() => {
+		// One event-loop turn admits other replicas even when the previous
+		// PHP turn had no I/O. Do not hold the primary lock during this wait.
+		const ready = object.env?.DOSQL_OBSERVE_YIELD === 'on'
+			? new Promise(resolve => setTimeout(resolve,0)) : Promise.resolve();
+		batch.pending = ready.then(() => schedule(() => {
 			object.pendingSnapshot = null;
 			batch.start = Date.now();
 			const image = snapshot();

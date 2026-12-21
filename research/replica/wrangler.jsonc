@@ -25,6 +25,7 @@
     "OBJECT_CACHE": "on",
     "SITE_ORIGIN": "https://site.invalid",
     "DOSQL_READERS": "16",
+    "DOSQL_OBSERVE_YIELD": "on",
     "DOSQL_READER_METRICS": "on",
     "PAGE_CACHE_TTL": "0",
     "OBJECT_CACHE_L2": "off",

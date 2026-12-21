@@ -773,6 +773,7 @@ const site = {
 			if (forwardYield) await new Promise((resolve) => setTimeout(resolve, forwardYield));
 			const readers = readerCount(env);
 			if (readers && eligible(req)) {
+				let reason = 'refused';
 				const {index, release} = takeReader(readers);
 				const id = env.PHP_RUNTIME.idFromName('pf-reader-' + index);
 				const reader = env.PHP_RUNTIME.get(id, env.PHP_LOCATION ? { locationHint:env.PHP_LOCATION } : undefined);
@@ -792,9 +793,16 @@ const site = {
 						}
 						return read.response;
 					}
-				} catch {
-					console.log(JSON.stringify({m:'replica',event:'primary-fallback'}));
+				} catch (e) {
+					reason = e?.overloaded ? 'overloaded' : e?.retryable ? 'retryable' : 'exception';
+					console.log(JSON.stringify({m:'replica',event:'primary-fallback',reason}));
 				} finally { release(); }
+				if (env.DOSQL_READER_METRICS === 'on') {
+					const primary = await toPhpObject(req, env, url, ctx);
+					const out = new Response(primary.body,primary);
+					out.headers.set('x-pf-fallback',reason);
+					return out;
+				}
 			}
 			return toPhpObject(req, env, url, ctx);
 		}

@@ -310,3 +310,20 @@ test('only exact single-site autoloaded options survive a posts-only patch from 
  entry.exp=1;
  assert.equal(nextCache(object,{id:'a'},patch).objectCache.size,0);
 });
+
+test('optional yield admits another observer before acquiring the lock',async()=>{
+ const {observe}=await import('../replica.mjs');
+ const a=store(),object={env:{DOSQL_OBSERVE_YIELD:'on'}};
+ a.sql.exec('CREATE TABLE t(v)');
+ const image=capture(a.sql);
+ let grants=0;
+ const read=()=>observe(object,null,fn=>{grants++;return fn();},()=>image);
+ const first=read();
+ await Promise.resolve();
+ assert.equal(grants,0);
+ const other=read();
+ assert.deepEqual((await Promise.all([first,other])).map(r=>r.joined),[false,true]);
+ assert.equal(grants,1);
+ assert.equal((await read()).joined,false);
+ assert.equal(grants,2);
+});
