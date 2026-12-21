@@ -19,11 +19,18 @@ const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v
 const CLOUDFLARE_EDGES = ['cloudflare', 'cloudflare-wfp'];
 const FILE_FLAGS = { '--bunny-key-file': 'bunny', '--qstash-token-file': 'qstash', '--azion-token-file': 'azion', '--gcore-token-file': 'gcore' };
 
-// The reason a command that returned a code gave: what it wrote to stderr (already scrubbed), the last 2000 characters at most.
-// With nothing on stderr the text says so, never a bare code.
+// Keep short scrubbed stderr intact. A long usage appendix can crowd the
+// actual refusal out of the tail. Keep the final error before it instead.
 const reasonOf = (errLines, code) => {
   const text = errLines.join('\n').trim();
-  return text ? text.slice(-2000) : `the command ended with exit code ${code} and wrote no reason`;
+  if (!text) return `the command ended with exit code ${code} and wrote no reason`;
+  const limit = 2000;
+  if (text.length <= limit) return text;
+  const usage = text.lastIndexOf('\nusage:');
+  const error = text.lastIndexOf('\nerror:');
+  if (usage > error) return text.slice(error + 1, usage).trim().slice(0, limit);
+  if (error < 0 && text.startsWith('usage:')) return text.slice(0, limit);
+  return text.slice(-limit);
 };
 
 // Run `body(io, ctx)` and print the envelope when --json is set. Without --json an error is rethrown to the shell's one catch.

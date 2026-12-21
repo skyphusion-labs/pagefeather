@@ -143,6 +143,46 @@ test('help and version remain text by the #3304 contract', () => {
     assert.throws(() => JSON.parse(r.stdout));
   }
 });
+test('packed worker preview keeps the refusal before long usage in JSON', () => {
+  for (const verb of ['update', 'remove']) {
+    const r = run(['worker', 'preview', verb, 'my-blog', '--site-token-out', 'chosen.token']);
+    assert.equal(r.status, 2);
+    assert.equal(r.envelope.error.kind, 'refused');
+    assert.ok(r.stderr.length > 2000);
+    assert.match(r.stderr, /\nusage: pagefeather worker/);
+    assert.match(r.envelope.error.message, /argument is not understood/);
+    assert.equal(r.envelope.error.message, r.stderr.split('\n')[0]);
+  }
+});
+
+test('packed worker JSON keeps short reasons and bounds scrubbed diagnostics', async () => {
+  const secret = 'fixture-only-sensitive-value-723';
+  async function message(lines) {
+    const output = [], errors = [];
+    const worker = { about: 'fixture', run: async (_args, _env, io) => {
+      for (const line of lines) io.err(line);
+      return 2;
+    } };
+    const code = await shell.run(['worker', 'preview', '--json'], { ...env, CLOUDFLARE_API_TOKEN: secret }, {
+      out: line => output.push(line), err: line => errors.push(line), subcommands: { worker },
+    });
+    assert.equal(code, 2);
+    assert.equal(output.length, 1);
+    assert.ok(![...output, ...errors].join('').includes(secret));
+    const reason = JSON.parse(output[0]).error.message;
+    assert.ok(reason.length > 0 && reason.length <= 2000);
+    return reason;
+  }
+  const long = 'x'.repeat(2500);
+  assert.equal(await message(['short reason']), 'short reason');
+  assert.equal(await message(['error: invalid ' + secret, 'usage: pagefeather ' + long]), 'error: invalid [hidden]');
+  assert.equal(await message([long, 'error: invalid option', 'usage: pagefeather ' + long]), 'error: invalid option');
+  assert.match(await message(['usage: pagefeather ' + long, 'error: final failure']), /error: final failure$/);
+  assert.equal(await message([long]), long.slice(-2000));
+  assert.match(await message(['usage: pagefeather ' + long]), /^usage: pagefeather/);
+  assert.match(await message([]), /wrote no reason/);
+});
+
 test('packed shell preserves a partial provider outcome with an offline adapter', async () => {
   const output = [];
   const errors = [];
