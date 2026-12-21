@@ -1219,6 +1219,39 @@ const unreadText = (key, r, note) => {
   return `${label} could not be read (${got}). If the token lacks the permission, give it "${grant}" and run again`;
 };
 
+// #3799: a static Pages deployment cannot run a Function with an old binding.
+// Require the complete history across production and preview, including both
+// deployment pointers from the project. A missing flag is not evidence.
+async function staticPagesHistory(ctx, project) {
+  if (typeof project.name !== 'string' || !/^[a-z0-9-]+$/.test(project.name)) return false;
+  const path = `/accounts/${ctx.acct}/pages/projects/${project.name}/deployments`;
+  const ids = new Set();
+  let total, size;
+  for (let page = 1; page <= 1000; page++) {
+    const r = await call(ctx, 'GET', `${path}?page=${page}&per_page=25`);
+    const info = r.json?.result_info;
+    if (!r.ok || r.json?.success !== true || !Array.isArray(r.result) || !r.result.length ||
+        info?.page !== page || info.count !== r.result.length || !Number.isSafeInteger(info.total_count) ||
+        !Number.isSafeInteger(info.total_pages) || info.total_pages < page || info.cursor) return false;
+    if (page === 1) {
+      total = info.total_count;
+      size = info.per_page;
+    }
+    if (!Number.isSafeInteger(size) || size < 1 || info.per_page !== size || info.total_count !== total ||
+        info.total_pages !== Math.ceil(total / size) || info.count !== Math.min(size, total - ids.size)) return false;
+    for (const row of r.result) {
+      if (row?.uses_functions !== false || typeof row.id !== 'string' || !row.id || ids.has(row.id)) return false;
+      ids.add(row.id);
+    }
+    if (page === info.total_pages) {
+      return ids.size === total && [project.latest_deployment, project.canonical_deployment]
+        .every((ref) => ref == null || ids.has(ref.id));
+    }
+    if (ids.size >= total) return false;
+  }
+  return false;
+}
+
 async function bindingsOfOthers(ctx, name) {
   const base = `/accounts/${ctx.acct}`;
   const unread = [];
@@ -1270,10 +1303,13 @@ async function bindingsOfOthers(ctx, name) {
     unread.push(`a script or project in those lists could not be read${e && e.message ? ` (${String(e.message).slice(0, 200)})` : ''}. Give the token Workers Scripts Read and Pages Read, and run again`);
     return { complete: false, bindings, unread };
   }
-  // Project settings can change before a redeploy. The Pages deployment API does not expose historical bindings.
-  const deployed = pages.some((p) => p.latest_deployment || p.canonical_deployment);
-  if (deployed) unread.push('a Pages project has deployments, and Cloudflare does not expose the bindings of past deployments, so sharing cannot be ruled out from the project settings');
-  return { complete: !deployed, bindings, unread };
+  for (const project of pages) {
+    if ((project.latest_deployment || project.canonical_deployment) && !await staticPagesHistory(ctx, project)) {
+      unread.push('a Pages project has deployments whose history could not be verified as entirely static');
+      return { complete: false, bindings, unread };
+    }
+  }
+  return { complete: true, bindings, unread };
 }
 
 const removalResourceTypes = { 'R2 bucket': 'r2_bucket', 'KV namespace': 'kv_namespace' };
