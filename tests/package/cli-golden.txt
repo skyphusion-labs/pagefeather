@@ -575,6 +575,34 @@ code: 2
 --- err
 error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
 
+=== ["site","update","my-blog","--edge","azion","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site update","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"site update --edge azion needs --azion-token-file and --cloudflare-token-file. Nothing was run."}}
+--- err
+error: site update --edge azion needs --azion-token-file and --cloudflare-token-file. Nothing was run.
+
+=== ["site","rollback","my-blog","--edge","azion","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site rollback","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"site rollback --edge azion needs --azion-token-file. Nothing was run."}}
+--- err
+error: site rollback --edge azion needs --azion-token-file. Nothing was run.
+
+=== ["site","backup","my-blog","--edge","azion","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site backup","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"site backup --edge azion needs exactly one of --out or --archive-dir. Nothing was run."}}
+--- err
+error: site backup --edge azion needs exactly one of --out or --archive-dir. Nothing was run.
+
+=== ["site","check","my-blog","--edge","azion","--archive-dir","archive","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site check","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"site check --edge azion needs --backup-max-age-hours with --archive-dir. Nothing was run."}}
+--- err
+error: site check --edge azion needs --backup-max-age-hours with --archive-dir. Nothing was run.
+
 === ["auth"]
 code: 2
 --- out

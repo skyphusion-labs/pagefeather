@@ -51,6 +51,11 @@ export const CORPUS = [
   [], ['--help'], ['-h'], ['help'], ['--version'], ['-v'], ['frobnicate'], ['-x'], ['', 'x'],
   ['worker', 'add', 'my-blog', '--token', KEYISH],
   ...WORKER_USAGE_LINES,
+  // Missing Azion options, before checkout lookup or any installer.
+  ['site', 'update', 'my-blog', '--edge', 'azion', '--json'],
+  ['site', 'rollback', 'my-blog', '--edge', 'azion', '--json'],
+  ['site', 'backup', 'my-blog', '--edge', 'azion', '--json'],
+  ['site', 'check', 'my-blog', '--edge', 'azion', '--archive-dir', 'archive', '--json'],
   // auth: usage and refusals only; login and status spawn Wrangler
   ['auth'], ['auth', '--help'], ['auth', 'bogus'], ['auth', 'login', '--profile', 'bad name'],
   // wfp group

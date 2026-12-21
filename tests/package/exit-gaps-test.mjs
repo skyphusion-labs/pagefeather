@@ -29,6 +29,29 @@ writeFileSync(ledgerPath, JSON.stringify({ name: 'pf-edge-0123456789abcdef', ori
 const badJson = join(work, 'bad.json');
 writeFileSync(badJson, '{ not json');
 
+// Azion site refusals identify the missing half before looking for an installer.
+const cfFile = join(work, 'cf-fixture');
+writeFileSync(cfFile, FAKE.CLOUDFLARE_API_TOKEN, { mode: 0o600 });
+for (const [verb, flags, need] of [
+  ['update', [], '--azion-token-file and --cloudflare-token-file'],
+  ['update', ['--azion-token-file', 'fixture'], '--cloudflare-token-file'],
+  ['update', ['--cloudflare-token-file', cfFile], '--azion-token-file'],
+  ['rollback', [], '--azion-token-file'],
+  ['backup', [], 'exactly one of --out or --archive-dir'],
+  ['backup', ['--out', 'file', '--archive-dir', 'dir'], 'exactly one of --out or --archive-dir'],
+  ['check', ['--archive-dir', 'dir'], '--backup-max-age-hours with --archive-dir'],
+  ['check', ['--backup-max-age-hours', '24'], '--archive-dir with --backup-max-age-hours'],
+]) {
+  const argv = ['site', verb, 'example', '--edge', 'azion', '--source', join(work, 'missing'), ...flags];
+  const text = await go(argv);
+  const json = await go([...argv, '--json']);
+  const body = JSON.parse(json.out);
+  const reason = `site ${verb} --edge azion needs ${need}. Nothing was run.`;
+  ok('Azion ' + verb + ' names ' + need, text.code === 2 && text.err === 'error: ' + reason
+    && json.code === 2 && body.code === 2 && body.command === 'site ' + verb && body.error?.kind === 'refused'
+    && body.error.message === reason && json.err === text.err, json.out.slice(0, 180));
+}
+
 // [label, argv, env, expected code, json too?]
 const table = [
   ['1 bare pagefeather prints help and is done', [], {}, 0, false],

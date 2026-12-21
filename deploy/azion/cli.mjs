@@ -33,13 +33,21 @@ const out = { out: { type: 'string' } };
 const toolEnvironment = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy'];
 
+const needs = (verb, flags) => refuse(`site ${verb} --edge azion needs ${flags}. Nothing was run.`);
+
 // One verb: its parseArgs options, the staging.py action, the options it must carry, and a check that runs before the lookup.
 const verb = (action, options, required, check = () => {}, before = () => {}) => ({
   options,
   run: async (site) => {
     const { options: values, positionals, env, io } = site;
     before(values, positionals);
-    if (required.some((name) => !values[name])) refuse(USAGE);
+    const missing = required.filter(name => !values[name]);
+    if (missing.length) {
+      if (site.verb === 'update' || site.verb === 'rollback') {
+        needs(site.verb, missing.map(name => '--' + name).join(' and '));
+      }
+      refuse(USAGE);
+    }
     check(values);
     const { root, script } = await site.requireCheckout();
 
@@ -81,11 +89,12 @@ const edge = defineEdge({
     update: verb('release', release, Object.keys({ ...azion, ...cloudflare })),
     status: verb('status', source, []),
     check: verb('verify', { ...source, ...archiveDir, 'backup-max-age-hours': { type: 'string' } }, [], (values) => {
-      if (Boolean(values['archive-dir']) !== Boolean(values['backup-max-age-hours'])) refuse(USAGE);
+      if (values['archive-dir'] && !values['backup-max-age-hours']) needs('check', '--backup-max-age-hours with --archive-dir');
+      if (values['backup-max-age-hours'] && !values['archive-dir']) needs('check', '--archive-dir with --backup-max-age-hours');
     }),
     rollback: verb('rollback', { ...source, ...azion }, Object.keys(azion)),
     backup: verb('backup-sqlite', { ...source, ...out, ...archiveDir }, [], (values) => {
-      if (Boolean(values.out) === Boolean(values['archive-dir'])) refuse(USAGE);
+      if (Boolean(values.out) === Boolean(values['archive-dir'])) needs('backup', 'exactly one of --out or --archive-dir');
     }),
     remove: {
       ...verb('remove', { ...source, ...azion, ...cloudflare, 'keep-data': { type: 'boolean' }, 'delete-data': { type: 'boolean' }, confirm: { type: 'string' } },
