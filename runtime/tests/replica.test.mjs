@@ -149,3 +149,38 @@ test('serial reader queue releases after failed sync, refused PHP and a cancelle
  for(const m of [{http:{}},{pluginSmtp:{}},{txn:{}},{oc:{}},{sql:'SELECT 1',http:{}},{sql:'DELETE FROM t'}])assert(!allowMessage(m));
  assert(allowMessage({sql:'SELECT ?',params:[1]}));
 });
+
+test('point updates never scan other tables and a slow reader gets the changed rows only',()=>{
+ const a=store(),b=store(),queries=[];
+ const q=a.sql.exec;
+ a.sql.exec=(sql,...args)=>{queries.push(sql);return q(sql,...args);};
+ q('CREATE TABLE products(id INTEGER PRIMARY KEY, price INTEGER)');
+ q('INSERT INTO products VALUES (1,10),(2,20),(3,30)');
+ q('CREATE TABLE orders(id INTEGER PRIMARY KEY)');
+ const first=capture(a.sql);install(b,delta(first,null));
+ queries.length=0;
+ q('UPDATE products SET price=15 WHERE id=1');
+ const v=capture(a.sql,first);
+ q('UPDATE products SET price=25 WHERE id=2');
+ const w=capture(a.sql,v);
+ assert.deepEqual(queries.filter(s=>s.startsWith('SELECT _rowid_')),Array(2).fill('SELECT _rowid_,* FROM "products" WHERE _rowid_=?'));
+ const patch=delta(w,first.version);
+ assert.equal(patch.tables.length,1);
+ assert.equal(patch.tables[0].partial,true);
+ assert.equal(patch.tables[0].rows.length,2);
+ install(b,patch);
+ assert.deepEqual(b.sql.exec('SELECT * FROM products').raw(),q('SELECT * FROM products').raw());
+ q('BEGIN');q('UPDATE products SET price=99');q('ROLLBACK');
+ assert.equal(capture(a.sql,w),w);
+ q('DROP TABLE products');q('CREATE TABLE products(id INTEGER PRIMARY KEY, price INTEGER)');
+ assert(delta(capture(a.sql,w),w.version).full);
+});
+test('replacement with a secondary unique key cannot leave an implicitly deleted row',()=>{
+ const a=store(),b=store(),q=a.sql.exec;
+ q('CREATE TABLE p(id INTEGER PRIMARY KEY, sku TEXT UNIQUE)');
+ q("INSERT INTO p VALUES(1,'x'),(2,'y')");
+ const v=capture(a.sql);install(b,delta(v,null));
+ q("UPDATE OR REPLACE p SET sku='x' WHERE id=2");
+ install(b,delta(capture(a.sql,v),v.version));
+ assert.deepEqual(b.sql.exec('SELECT * FROM p').raw(),[[2,'x']]);
+});

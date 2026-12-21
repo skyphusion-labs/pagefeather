@@ -8,7 +8,7 @@ import { aiEmbedOp, vectorizeOp } from '../cf-bridge.mjs';
 import { hostIsPublic } from '../dns-public.mjs';
 import { sqlShape } from '../write-loss.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
-import { objectCacheOp } from './object-cache.mjs';
+import { objectCacheOp, ocReqBegin } from './object-cache.mjs';
 import { countTable, txnOp, sqlStatement } from './db-bridge.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
@@ -39,6 +39,15 @@ export async function routePhpMessage(workerState, raw, epoch) {
 			return JSON.stringify({ok:false,error:'primary required'});
 		}
 		if (m.sql !== undefined) reader.queries++;
+		if (m.oc) {
+			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+			if (!reader.calls) ocReqBegin(reader.cache);
+			const hits=stats.ocHits;
+			const result=await objectCacheOp(m.oc, () => ({OBJECT_CACHE_L2:'off'}), reader.cache, stats, () => null, ISOLATE_ID);
+			reader.calls++;
+			reader.hits+=stats.ocHits-hits;
+			return JSON.stringify(result);
+		}
 	}
 	if (m.pluginSmtp) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;

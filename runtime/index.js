@@ -1,4 +1,4 @@
-import { readerCount, eligible, capture, delta, serveReader } from './replica.mjs';
+import { takeReader, readerCount, eligible, capture, delta, serveReader } from './replica.mjs';
 // Spike B2: WordPress in a Worker, database on D1.
 import { toPhpObject as forwardPhpRequest, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
 import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
@@ -773,7 +773,7 @@ const site = {
 			if (forwardYield) await new Promise((resolve) => setTimeout(resolve, forwardYield));
 			const readers = readerCount(env);
 			if (readers && eligible(req)) {
-				const index = Math.floor(Math.random() * readers);
+				const {index, release} = takeReader(readers);
 				const id = env.PHP_RUNTIME.idFromName('pf-reader-' + index);
 				const reader = env.PHP_RUNTIME.get(id, env.PHP_LOCATION ? { locationHint:env.PHP_LOCATION } : undefined);
 				const copy = new Request(req.url, { headers:req.headers });
@@ -785,6 +785,7 @@ const site = {
 						if (env.DOSQL_READER_METRICS === 'on') {
 							const out = new Response(read.response.body, read.response);
 							out.headers.set('x-pf-reader',String(index));
+							out.headers.set('x-pf-reader-metrics',JSON.stringify(read.metrics));
 							out.headers.set('x-pf-reader-tables',String(read.tables));
 							out.headers.set('x-pf-reader-queries',String(read.queries));
 							return out;
@@ -793,7 +794,7 @@ const site = {
 					}
 				} catch {
 					console.log(JSON.stringify({m:'replica',event:'primary-fallback'}));
-				}
+				} finally { release(); }
 			}
 			return toPhpObject(req, env, url, ctx);
 		}

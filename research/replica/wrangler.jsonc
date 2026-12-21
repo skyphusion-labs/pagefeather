@@ -1,12 +1,51 @@
 {
- "name": "pf-repl-3793-c8e",
- "main": "harness.mjs",
- "compatibility_date": "2026-07-01",
- "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
- "workers_dev": true, "preview_urls": false,
- "rules": [{"type":"Data","globs":["**/*.zip"],"fallthrough":false}],
- "vars": {"PHP_IN_DO":"on","DB_IN_DO":"on","REQUEST_FRAMES":"on","PHP_ENV":"{\"USE_ZEND_ALLOC\":\"0\"}","OBJECT_CACHE":"off","SITE_ORIGIN":"https://site.invalid","DOSQL_READERS":"4","DOSQL_READER_METRICS":"on","PAGE_CACHE_TTL":"0"},
- "limits":{"cpu_ms":30000},
- "durable_objects":{"bindings":[{"name":"PHP_RUNTIME","class_name":"PhpRuntime"}]},
- "migrations":[{"tag":"v1","new_sqlite_classes":["PhpRuntime"]}]
+  "name": "pf-tail-3793-r1",
+  "main": "harness.mjs",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enable_request_signal"
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "rules": [
+    {
+      "type": "Data",
+      "globs": [
+        "**/*.zip"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "vars": {
+    "PHP_IN_DO": "on",
+    "DB_IN_DO": "on",
+    "REQUEST_FRAMES": "on",
+    "PHP_ENV": "{\"USE_ZEND_ALLOC\":\"0\"}",
+    "OBJECT_CACHE": "on",
+    "SITE_ORIGIN": "https://site.invalid",
+    "DOSQL_READERS": "16",
+    "DOSQL_READER_METRICS": "on",
+    "PAGE_CACHE_TTL": "0",
+    "OBJECT_CACHE_L2": "off"
+  },
+  "limits": {
+    "cpu_ms": 30000
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PHP_RUNTIME",
+        "class_name": "PhpRuntime"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PhpRuntime"
+      ]
+    }
+  ]
 }

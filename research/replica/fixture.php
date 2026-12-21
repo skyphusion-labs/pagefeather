@@ -10,6 +10,29 @@ add_action( 'init', function () {
 	$op = $_SERVER['HTTP_X_TRIAL_OP'] ?? '';
 	if ( ! $op || 'POST' !== $_SERVER['REQUEST_METHOD'] ) return;
 	$n = (int) $_SERVER['HTTP_X_TRIAL_ID'];
+	if ( 'catalog' === $op ) {
+		if ( ! class_exists( 'WC_Product_Simple' ) ) wp_send_json( array( 'active' => false ) );
+		for ( $i = 1; $i <= 4; ++$i ) {
+			$number = $n * 4 + $i;
+			$sku = 'WC-TRIAL-' . $number;
+			if ( wc_get_product_id_by_sku( $sku ) ) continue;
+			$item = new WC_Product_Simple();
+			$item->set_name( 'Sample ' . $number );
+			$item->set_sku( $sku );
+			$item->set_regular_price( (string) ( 10 + $number ) );
+			$item->set_description( 'Sample product ' . $number );
+			$item->set_manage_stock( true );
+			$item->set_stock_quantity( 75 );
+			$item->set_status( 'publish' );
+			$item->save();
+		}
+		// Warm the durable attribute transient after import, including on a hot primary.
+		wp_cache_delete( WC_Cache_Helper::get_cache_prefix( 'woocommerce-attributes' ) . 'attributes', 'woocommerce-attributes' );
+		wc_get_attribute_taxonomies();
+		$pid = wc_get_product_id_by_sku( 'WC-TRIAL-1' );
+		update_option( 'trial_product', $pid );
+		wp_send_json( array( 'active' => true, 'wc' => WC_VERSION, 'id' => $pid, 'count' => (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->posts WHERE post_type='product' AND post_status='publish'" ) ) );
+	}
 	// Force an over-budget image, then recover. The payload is fixed, never client input.
 	if ( 'inflate' === $op || 'shrink' === $op ) {
 		for ( $i = 0; $i < 16; ++$i ) {
@@ -24,8 +47,9 @@ add_action( 'init', function () {
 		wp_send_json( array( 'rows' => (int) $rows, 'error' => $wpdb->last_error ) );
 	}
 	$posts = $wpdb->posts;
-	$title = function () use ( $wpdb, $posts ) {
-		return $wpdb->get_var( "SELECT post_title FROM $posts WHERE ID=1" );
+	$target = (int) get_option( 'trial_product', 1 );
+	$title = function () use ( $wpdb, $posts, $target ) {
+		return $wpdb->get_var( "SELECT post_title FROM $posts WHERE ID=$target" );
 	};
 	$before = $title();
 	$wpdb->query( 'START TRANSACTION' );
@@ -35,15 +59,16 @@ add_action( 'init', function () {
 	} elseif ( 'delete' === $op ) {
 		wp_delete_post( $n, true );
 	} else {
-		$wpdb->update( $posts, array( 'post_title' => $marker ), array( 'ID' => 1 ) );
+		$wpdb->update( $posts, array( 'post_title' => $marker ), array( 'ID' => $target ) );
 		if ( 'savepoint' === $op ) {
 			$wpdb->query( 'SAVEPOINT trial' );
-			$wpdb->update( $posts, array( 'post_title' => 'Forbidden' ), array( 'ID' => 1 ) );
+			$wpdb->update( $posts, array( 'post_title' => 'Forbidden' ), array( 'ID' => $target ) );
 			$wpdb->query( 'ROLLBACK TO SAVEPOINT trial' );
 		}
-		$wpdb->update( $posts, array( 'post_content' => 'Pair' . $n ), array( 'ID' => 1 ) );
+		$wpdb->update( $posts, array( 'post_content' => 'Pair' . $n ), array( 'ID' => $target ) );
 	}
 	$during = $title();
 	$wpdb->query( 'abort' === $op ? 'ROLLBACK' : 'COMMIT' );
-	wp_send_json( array( 'before' => $before, 'during' => $during, 'after' => $title(), 'id' => $id ?? null, 'error' => $wpdb->last_error ) );
+	if ( $target > 1 ) clean_post_cache( $target );
+	wp_send_json( array( 'before' => $before, 'during' => $during, 'after' => $title(), 'trans' => (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->options WHERE option_name='_transient_wc_attribute_taxonomies'" ), 'id' => $id ?? null, 'error' => $wpdb->last_error ) );
 }, 99 );

@@ -13,6 +13,9 @@ import ssl,re
 tls=ssl.create_default_context()
 def pair(b):
  j=json.loads(b)
+ if 'sku' in j:
+  assert j['sku']=='WC-TRIAL-1' and j['id']==product_id and j['prices']['price']=='1100'
+  j={'title':{'rendered':j['name']},'content':{'rendered':j['description']}}
  n=int(re.fullmatch('Version([0-9]+)',j['title']['rendered'])[1])
  assert int(re.search(r'Pair([0-9]+)',j['content']['rendered'])[1])==n and n<90000
  return n
@@ -21,7 +24,7 @@ def summary(v):
  return {str(p):round(v[math.ceil(p*len(v)/100)-1],2) for p in (50,95,99,100)} if v else {}
 def run(mode,n,seconds):
  events=[];loads=[];start=0
- mixed=mode=='mixed'
+ mixed=mode in ('mixed','woo')
  host=hosts[mode]
  def ready():
   nonlocal start
@@ -35,7 +38,7 @@ def run(mode,n,seconds):
    k+=1
    op=['commit','savepoint','abort'][(k+i)%3] if writer else 'read'
    number=(90000 if op=='abort' else 1000)+4*k+i
-   path='/'+op+'/'+str(number) if writer else '/wp-json/wp/v2/posts/1' if mixed else '/'
+   path='/'+op+'/'+str(number) if writer else '/wp-json/wc/store/v1/products/'+str(product_id) if mode=='woo' else '/wp-json/wp/v2/posts/1' if mixed else '/'
    t=time.monotonic();status='exception';info={};error='';ver=None
    try:
     conn.request('POST' if writer else 'GET',path,b'n=1' if writer else None,headers={'Authorization':'Bearer '+key,'User-Agent':'Pagefeather-Research/1.0'})
@@ -48,6 +51,9 @@ def run(mode,n,seconds):
      info=dict(before=int(j['before'][7:]),after=int(j['after'][7:]))
     elif mixed:
      ver=pair(b);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
+     if mode=='woo':
+      info.update(json.loads(r.getheader('x-pf-reader-metrics') or '{}'))
+      assert info['calls']>0
      assert info['reader'] in [str(j) for j in range(reader_count)]
     else:
      info=json.loads(r.getheader('x-trial') or '{}')
@@ -70,6 +76,8 @@ def run(mode,n,seconds):
   group=[e for e in valid if e[2]==op];result['latency_ms'][op]=dict(count=len(group),ms=summary([1000*(e[1]-e[0]) for e in group]))
  if mixed:
   reads=[e for e in valid if e[2]=='read'];writes=[e for e in valid if e[2]!='read']
+  if mode=='woo':
+   result.update(phases={k:summary([e[6][k] for e in reads]) for k in ['queue','sync','render','hits','calls','rows']},cacheHits=sum(e[6]['hits'] for e in reads),warmReads=sum(e[6]['hits']>0 for e in reads),partial=sum(e[6]['partial']>0 for e in reads))
   result.update(readers=dict(collections.Counter(e[6]['reader'] for e in reads)),tables=dict(collections.Counter(e[6]['tables'] for e in reads)),overlap=sum(any(e[0]<w[1] and e[1]>w[0] for w in writes) for e in reads),timeline=[[round(t,5),round(end,5),op,v,info] for t,end,op,_,_,v,info in valid])
  else:
   result.update(metrics={k:summary([e[6][k] for e in valid if isinstance(e[6].get(k),(float,int))]) for k in ['php','db','lock','n']},served=dict(collections.Counter(str(e[6]['served']) for e in valid)),boots=sum(e[6]['boot'] for e in valid))

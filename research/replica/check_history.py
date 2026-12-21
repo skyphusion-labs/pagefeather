@@ -37,4 +37,4 @@ def check(run):
 if __name__=='__main__':
     for file in sys.argv[1:]:
         for run in json.load(open(file))['runs']:
-            if run['mode']=='mixed':print(check(run))
+            if run['mode'] in ('mixed','woo'):print(check(run))

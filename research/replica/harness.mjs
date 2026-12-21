@@ -14,6 +14,13 @@ export default {
 		if (req.method === 'POST' && url.pathname === '/_install' && admin) {
 			headers.set('x-spike-token',env.SPIKE_TOKEN);
 			headers.set('x-admin-password',crypto.randomUUID());
+		} else if (admin && req.method === 'POST' && url.pathname==='/_activate') {
+			headers.set('x-spike-token',env.SPIKE_TOKEN);
+			url.searchParams.set('plugin','woocommerce/woocommerce.php');
+		} else if (admin && req.method === 'POST' && /^\/catalog\/[0-9]$/.test(url.pathname)) {
+			headers.set('x-trial-op','catalog');
+			headers.set('x-trial-id',url.pathname.split('/')[2]);
+			url.pathname='/';
 		} else if (admin && req.method === 'POST' && ['/inflate','/shrink'].includes(url.pathname)) {
 			headers.set('x-trial-op',url.pathname.slice(1));
 			headers.set('x-trial-id','0');
@@ -23,14 +30,16 @@ export default {
 			headers.set('x-trial-op',op);
 			headers.set('x-trial-id',n);
 			url.pathname='/';
-		} else if (req.method !== 'GET' || !['/','/wp-json/wp/v2/posts/1','/wp-json/wp/v2/posts','/primary'].includes(url.pathname)) {
+		} else if (req.method !== 'GET' || !/^\/wp-json\/wc\/store\/v1\/products\/[0-9]+$/.test(url.pathname) && !['/','/wp-json/wp/v2/posts/1','/wp-json/wp/v2/posts','/primary'].includes(url.pathname)) {
 			return new Response(null,{status:404});
 		}
+		if (admin && req.headers.get('x-probe-primary')==='1') headers.set('cookie','probe=primary');
 		if (url.pathname==='/primary') {
 			url.pathname='/';
 			headers.set('cookie','probe=primary');
 		}
 		const response=await site.fetch(new Request(url,{method:req.method,headers}),env,ctx);
+		if (url.pathname==='/_activate') return Response.json({active:(await response.json()).out.includes('"active":true')});
 		if (url.pathname==='/_install') return Response.json({installed: (await response.json()).out.includes('"installed":true')});
 		return response;
 	}

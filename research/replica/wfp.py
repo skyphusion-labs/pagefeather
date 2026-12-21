@@ -8,7 +8,7 @@ import json,sys
 base=Path(__file__).resolve().parent
 def render(ns,kv,arms,out):
     out.mkdir()
-    for arm in ('sql','base','cold','warm'):
+    for arm in (('sql',) if str(arms)=='-' else ('sql','base','cold','warm')):
         src=base/'wrangler.jsonc' if arm=='sql' else arms/(arm+'.jsonc')
         user=json.loads(src.read_text())
         user['name']='site-'+arm
@@ -16,7 +16,7 @@ def render(ns,kv,arms,out):
         for field in ('workers_dev','preview_urls','placement'):
             user.pop(field,None)
         if arm=='sql':user['vars']['DOSQL_READERS']='16'
-        assert user['vars']['PAGE_CACHE_TTL']=='0' and user['vars']['OBJECT_CACHE']=='off'
+        assert user['vars']['PAGE_CACHE_TTL']=='0' and user['vars']['OBJECT_CACHE']==('on' if arm=='sql' else 'off')
         dispatcher=dict(name=ns+'-'+arm,workers_dev=True,preview_urls=False,
             main=str((base/'../../deploy/wfp/dispatcher/worker.js').resolve()),
             compatibility_date=user['compatibility_date'],
