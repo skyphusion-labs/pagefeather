@@ -17,7 +17,7 @@ Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 commands:
   site        add, list, check, update, back up, restore and remove a site on any edge
   db          create or attach the MySQL database of a site
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
@@ -56,7 +56,7 @@ Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 commands:
   site        add, list, check, update, back up, restore and remove a site on any edge
   db          create or attach the MySQL database of a site
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
@@ -95,7 +95,7 @@ Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 commands:
   site        add, list, check, update, back up, restore and remove a site on any edge
   db          create or attach the MySQL database of a site
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
@@ -134,7 +134,7 @@ Sign in first: pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN.
 commands:
   site        add, list, check, update, back up, restore and remove a site on any edge
   db          create or attach the MySQL database of a site
-  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
@@ -590,7 +590,9 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
+pagefeather auth azure <login|status> [--json]
+Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -600,7 +602,9 @@ code: 0
 usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
+pagefeather auth azure <login|status> [--json]
+Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 --- err
@@ -614,7 +618,9 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
+pagefeather auth azure <login|status> [--json]
+Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -2884,7 +2890,9 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
+pagefeather auth azure <login|status> [--json]
+Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
@@ -2896,16 +2904,32 @@ code: 2
 error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Sign-in is per provider: auth <provider>. Cloudflare is the first; the rest take a token from the environment or a file.
+pagefeather auth azure <login|status> [--json]
+Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
-=== ["auth","azure","status"]
+=== ["auth","azure","--help"]
+code: 0
+--- out
+usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
+Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
+Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
+pagefeather auth azure <login|status> [--json]
+Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
+auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
+Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
+--- err
+
+
+=== ["auth","azure","status","--profile","demo"]
 code: 2
 --- out
 
 --- err
-error: pagefeather auth azure is not available yet. Today azure reads its credential from the Azure CLI session or the environment. Nothing was run.
+error: Azure does not support --profile. Select the default subscription with az account set.
 
 === ["auth","cloudflare","status","--profile","bad name"]
 code: 2

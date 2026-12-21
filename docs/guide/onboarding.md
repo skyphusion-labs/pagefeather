@@ -71,6 +71,12 @@ export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
 
+**Azure CLI sign-in (unreleased checkout).** Install the Azure CLI and run `pagefeather auth azure login` in an interactive terminal. Pagefeather runs [Azure CLI interactive login](https://learn.microsoft.com/en-us/cli/azure/authenticate-azure-cli-interactively) with subscription selection disabled for that command. Complete sign-in in the browser. Pagefeather hides the CLI output, including any device code. If no browser opens, run `az login --use-device-code` directly in a trusted terminal. Sign-in does not supply your MySQL password.
+
+Run `pagefeather auth azure status --json` to see the cached default subscription ID and tenant ID. It reads [az account list](https://learn.microsoft.com/en-us/cli/azure/account#az-account-list) without a refresh. This cannot prove the session is still valid. Sign in again if it expires. Use `az account set --subscription <id>` to change the default. Pagefeather refuses `--profile` for Azure.
+
+The Azure CLI owns the [credential cache](https://learn.microsoft.com/en-us/cli/azure/msal-based-azure-cli). Protect the [configuration directory](https://learn.microsoft.com/en-us/cli/azure/azure-cli-configuration) at `~/.azure` or the absolute path in `AZURE_CONFIG_DIR`. The cache is plaintext on macOS and Linux and encrypted on Windows. Pagefeather stores no copy. Run [az logout](https://learn.microsoft.com/en-us/cli/azure/reference-index#az-logout) to sign out.
+
 **Azure checks the server name.** `onboard azure` makes the config with Hyperdrive TLS mode `VERIFY_IDENTITY` and the DigiCert Global Root G2 CA certificate. If Azure moves the server to a chain under another root, connections fail until the CA changes; the CA certificate cannot be deleted once used. Read [TLS to Hyperdrive](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371) before you rely on it.
 
 **Azure needs the region.** The region is not in the host name, so `onboard azure` cannot work it out. Give it with `--placement azure:<region>` (or `PLACEMENT=azure:<region>`), the region of your Azure MySQL server. It is required. With none, or a value that is not `<aws|gcp|azure>:<region>`, the command exits 2 and makes nothing: no request, no database. The command writes it to `onboard.env`, and step 3 reads it from there:

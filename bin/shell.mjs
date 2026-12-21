@@ -97,15 +97,14 @@ const onboardRun = async (argv, env, io) => {
 
 export const SUBCOMMANDS = {
   auth: {
-    about: 'sign in to a provider from this machine (auth cloudflare login|status)',
+    about: 'sign in to a provider from this machine (auth <provider> login|status)',
     json: 'own', // calls machine() itself (site-command.mjs): one envelope
     usage: async () => (await import('./cloudflare-auth.mjs')).AUTH_USAGE,
     run: async (argv, env, io) => {
       const { machine } = await import('../deploy/provision/site-command.mjs');
       return machine('auth', argv, env, io, async (cio, ctx) => {
         const args = argv.filter((a) => a !== '--json');
-        ctx.command = `auth ${args.filter((a) => !a.startsWith('-')).slice(0, 2).join(' ')}`.trim();
-        return (await import('./cloudflare-auth.mjs')).authMain(args, env, cio);
+        return (await import('./cloudflare-auth.mjs')).authMain(args, env, cio, ctx);
       });
     },
   },

@@ -20,6 +20,7 @@
     "url": "https://github.com/skyphusion-labs/pagefeather/issues"
   },
   "files": [
+    "bin/azure-auth.mjs",
     "bin/cloudflare-auth.mjs",
     "bin/pagefeather.mjs",
     "bin/shell.mjs",

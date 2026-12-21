@@ -431,8 +431,10 @@ try {
   ok('an old spelling through the dispatcher prints exactly one note and runs the new command', g.errL.filter((l) => l.startsWith('note:')).length === 1 && g.errL[0].includes('"pagefeather site jobs check nope --edge bunny'), g.err.slice(0, 300));
   g = await go(['worker', 'add', 'Bad_Name']);
   ok('an old spelling with no faithful translation prints no note', !/^note:/m.test(g.err));
-  g = await go(['auth', 'azure', 'status']);
-  ok('auth azure is refused with the issue and where the credential comes from (no auth --edge)', g.code === 2 && g.err.includes('is not available yet'));
+  g = await go(['auth', 'azure', 'status'], { HOME: tmp, PATH: tmp });
+  ok('auth azure needs the installed CLI', g.code === 2 && /Install the Azure CLI/.test(g.err));
+  g = await go(['auth', 'aws', 'status']);
+  ok('auth aws is refused with the issue and where the credential comes from (no auth --edge)', g.code === 2 && g.err.includes('is not available yet'));
   g = await go(['auth', 'cloudflare', 'bogus']);
   ok('auth cloudflare with a bad verb prints the auth usage, exit 2', g.code === 2 && g.err.includes('usage: pagefeather auth cloudflare'));
   g = await go(['auth', 'login']);
