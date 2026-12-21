@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { constants, createWriteStream } from 'node:fs';
+import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -59,6 +59,35 @@ async function downloadOperator(tag, digest, archive) {
   if (hash.digest('hex') !== digest) throw new Error('The Wasmer operator download failed its SHA-256 check.');
 }
 
+// Check the private run record before downloading or starting the installer.
+export async function checkRemovalData(runDir, values) {
+  let config;
+  let file;
+  try {
+    file = await open(join(runDir, 'deployment.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = await file.stat();
+    if (!info.isFile() || (process.getuid && info.uid !== process.getuid()) || (info.mode & 0o077)) throw new Error();
+    config = JSON.parse(await file.readFile('utf8'));
+    if (!config || typeof config !== 'object' || Array.isArray(config)
+      || typeof config.owner !== 'string' || typeof config.name !== 'string'
+      || (config.managed_mysql !== undefined && typeof config.managed_mysql !== 'boolean')) throw new Error();
+  } catch {
+    refuse('Wasmer remove needs a valid private deployment.json for this run. Nothing was changed.');
+  } finally {
+    await file?.close();
+  }
+  const identity = `${config.owner}/${config.name}`;
+  if (Boolean(values['discard-database']) !== Boolean(config.managed_mysql)) {
+    refuse(config.managed_mysql
+      ? `A managed MySQL database cannot be kept. Export it first, then use --delete-data --confirm ${identity}. Nothing was changed.`
+      : `The external MySQL database is retained. Use --keep-data --confirm ${identity}. Nothing was changed.`);
+  }
+  if (values.confirm !== identity) refuse(`Use --confirm ${identity} to remove this app. Nothing was changed.`);
+  if (config.persistent_uploads && !values['discard-uploads']) {
+    refuse('Export the upload volume before using --discard-uploads. Nothing was changed.');
+  }
+}
+
 // One verb. check(values) holds the refusals of that verb; every one runs before the token read, the download or a spawn.
 const verb = (command, options, { positionals = 1, check = () => {}, ...extra } = {}) => ({
   options,
@@ -68,6 +97,7 @@ const verb = (command, options, { positionals = 1, check = () => {}, ...extra } 
   run: async (site) => {
     const { verb: name, options: values, positionals: paths, env, io } = site;
     check(values);
+    if (name === 'remove') await checkRemovalData(resolve(paths[0]), values);
     if (!['darwin', 'linux'].includes(process.platform)) refuse('Wasmer deployment requires macOS or Linux.');
     const token = env.WASMER_TOKEN?.trim();
     const prepareOnly = name === 'add' && values['prepare-only'];
