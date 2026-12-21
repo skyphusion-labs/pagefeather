@@ -3,7 +3,7 @@
 Epic [#3242](https://github.com/skyphusion-labs/pagefeather/issues/3242) adds a
 site-scoped deployment request to WordPress. The running site stays code-locked.
 The CLI owns deployment. The management API owns authorization and operation
-tracking. The MU plugin presents the request and its status.
+tracking. The MU plugin opens the management UI and displays limited progress.
 
 ## Current build path
 
@@ -116,7 +116,9 @@ migration effects are unknown.
 This is a proposal for [#3243](https://github.com/skyphusion-labs/pagefeather/issues/3243).
 It does not enable submission. Apply the [management authorization rules](management-authorization.md)
 and the [WordPress exchanges](management-wordpress-contract.md) together.
-Start with one operator and one disposable Cloudflare site. Keep enrollment
+Start with one disposable Cloudflare site. Before enabling changes, enroll
+at least two management principals held by different people, a requester
+and an independent approver. Separate tokens for one person do not qualify. Keep enrollment
 off until independent review of this design and #3229. Keep uploads and
 writes off until their controls below pass. A missing check denies the action.
 
@@ -128,7 +130,7 @@ why a rebuild is needed. Keep the code lock and existing notice on
 unenrolled sites. Return from management confirmation to the same screen.
 Persist each stage with its timestamp and result in management. Show upload,
 validation, build, approval, deployment and verification separately. On
-reopen, fetch authorized history by change ID, linked to the operation ID
+reopen, use management to fetch history by change ID, linked to the operation ID
 once submitted. A lost connection means progress is unavailable. Show
 the last confirmed step and time. Never infer success from elapsed time.
 
@@ -146,7 +148,7 @@ on updates. Deployment grants never authorize activation or uninstall.
 | Actor | Allowed action | Boundary |
 | --- | --- | --- |
 | Operator outside WordPress | Enroll, suspend, rotate or revoke a site. Select its target, policy and recovery point. | Authenticate separately to management. A WordPress role cannot do this. |
-| Must-use plugin | Request staging, preview, deployment or progress for the current user. | Treat PHP, other plugins, the browser and all package metadata as untrusted. No general service token or approval authority. |
+| Must-use plugin | Open management for the user and display a status summary. | Treat PHP, other plugins, the browser and all package metadata as untrusted. No general service token or approval authority. |
 | Site requester | Use an operator-linked management identity to confirm one package request. | Require the exact tenant and site grant plus enrollment policy. Never pass a general write or history token through WordPress. |
 | Independent approver | Review the change in management and approve the stored operation. | A different principal with `operations.approve` on that site. No approval through WordPress. |
 | Isolated builder | Read selected inputs, boot the candidate on disposable data and return artifacts. | Assume uploaded PHP runs. No production data, deployment keys, shared writable cache or unrestricted network access. |
@@ -163,10 +165,13 @@ on updates. Deployment grants never authorize activation or uninstall.
    management principals. Start with no mappings. The operator confirms
    each mapping outside WordPress. Store only the public enrollment reference
    in WordPress. Copies of the site must enroll separately.
-3. The plugin checks the current login, a dedicated site capability
-   (proposed `pagefeather_deploy_packages`) and the relevant native package
-   permission. Use POST and verify an action nonce bound to the site and
-   change on every mutation. Reject a missing or wrong origin on browser
+3. The plugin checks the current login, the dedicated site capability
+   `current_user_can( 'pagefeather_deploy_packages' )` and the local
+   enrollment reference. Grant this capability explicitly per site.
+   Do not require native install, upload, update or delete capabilities.
+   WordPress denies those under `DISALLOW_FILE_MODS`. Keep that lock and
+   `DISALLOW_FILE_EDIT` enabled. Never filter `file_mod_allowed`. Use POST and verify an action nonce bound to the site and
+   change (or a new request ID before creation) on every local mutation. Reject a missing or wrong origin on browser
    writes. Recheck permissions on reads. A nonce limits cross-site request
    forgery. It proves neither identity to management nor single use.
 4. Open the trusted management origin for confirmation. Authenticate there
@@ -191,6 +196,36 @@ then the mapped principal retains its separate management rights. A stolen
 requester session can spend that user's staging quota and submit requests.
 It must never suffice to deploy. Approval of harmful code can still expose
 all data available to the running site. A successful boot cannot rule this out.
+
+### Browser and service boundary
+
+The plugin has **no management credential**. PHP never calls the package
+API. A local action opens the configured management origin in a separate
+top-level window. Treat all hints from WordPress as untrusted. Select the
+site and confirm the mapped identity on that origin. Only management-origin
+code requests staging, selects the ZIP, uploads it, previews, submits or
+reads status and history. Keep approval in a separate approver session.
+
+This requires the future browser session support in #3234. After independent
+login, management issues an opaque, host-only Secure, HttpOnly, SameSite=Strict
+cookie. Store the session server-side with tenant, site, principal, mapping,
+enrollment revision and allowed actions. Bind each change to this owner.
+Expire the session after 15 minutes or at enrollment or credential expiry,
+whichever comes first. Invalidate it on logout or revocation. Recheck live
+grants on every call. Reauthenticate to resume. A session cannot substitute
+for approval. Never enable cross-origin API reads from WordPress.
+
+For optional dashboard feedback, the management window may send a one-way
+status summary via `postMessage` to the exact registered admin origin after
+the user confirms sharing. Both windows check the expected peer window,
+exact origin and a fresh channel ID before linking. Accept no commands from
+the admin window. Limit the summary to change ID, stage, time, outcome,
+verified version or **Unknown**, safe action code and support reference.
+Treat the summary as visible to compromised PHP and scripts. It grants no
+access. Never relay credentials, filenames, logs, upload grants or history.
+If the window closes or the channel fails, mark the display stale and offer
+**View progress** to reopen management. Verify authoritative results there.
+Do not require the channel for the job to finish.
 
 ### Bound the work
 
@@ -222,7 +257,7 @@ all data available to the running site. A successful boot cannot rule this out.
   changes in the server configuration revision. Order revocation and claim
   atomically. Consume approval once, within the existing five-minute limit.
   Never dispatch on an uncertain claim.
-- The plugin must request a filtered view through management. The existing
+- Management must filter the view before returning it. The existing
   `operations.read` grant covers all users on a site. Check that grant,
   the current mapping and operation ownership on every lookup and page.
   Expose only package progress and sanitized outcomes. Rate-limit polling.
@@ -246,6 +281,12 @@ approved operator request with `sites.restore` and a verified recovery
 point. Check database compatibility first. Data restoration or deletion
 requires its own authorization. A code rollback cannot restore data.
 
+If the approver is unavailable, keep recovery blocked. Use another
+preauthorized independent person or wait for an authorized replacement
+through the operator's identity process. Recheck the mapping and submit a
+fresh recovery for approval. Never allow self-approval or reuse an earlier
+approval. Keep suspension and read-only reconciliation available.
+
 ### Independent review and evidence
 
 Record the reviewer, revision, decision and unresolved limits on #3243.
@@ -254,6 +295,9 @@ order, credential isolation, quotas and recovery before enabling sensitive
 work. The implementation must demonstrate these cases with a valid control
 for each refusal.
 
+- With both locks enabled, a mapped user with the dedicated capability can
+  open management. A user without it cannot use the plugin action. Native
+  file changes remain denied. Refuse stale channels and expired sessions.
 - Wrong site, tenant, origin, nonce, mapping, capability or history cursor
   reveals no protected record and starts no job. A forged local administrator
   cannot approve or deploy.
