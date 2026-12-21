@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,22 @@ def rejected(action, fragment):
     else:
         raise AssertionError(f"Expected refusal: {fragment}")
 
+
+# Opting into the rehearsal must be explicit and must never reconfigure a normal site.
+adapter = runpy.run_path(str(deploy.source.parent / 'edge-conformance.py'))
+with patch.dict(os.environ, {'CONFORMANCE': 'on', 'THROWAWAY': '1'}):
+    for edge, origin in [('wasmer', 'https://pf-wp-abcdef.wasmer.app'),
+                         ('fastedge', 'https://pagefeather-wasi-012345abcdef-92.fastedge.app/site')]:
+        adapter['validate'](edge, origin)
+        for other in [origin + '/extra', origin.replace('https:', 'http:'), origin + '.example.org',
+                      'https://site.example.org', 'https://www.wasmer.app']:
+            rejected(lambda: adapter['validate'](edge, other), 'generated rehearsal')
+    os.environ['THROWAWAY'] = '0'
+    rejected(lambda: adapter['validate']('wasmer', 'https://pf-wp-abcdef.wasmer.app'), 'disposable')
+    api = Mock()
+    rejected(lambda: deploy.add(None, api, None, Namespace(wp_rehearsal=True)), 'public rehearsal')
+    assert not api.mock_calls
+print("Conformance gate and generated origins passed")
 
 with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directory:
     work = Path(directory)
