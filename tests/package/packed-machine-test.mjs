@@ -319,6 +319,8 @@ test('packed Azure help, missing CLI, profile refusal and terminal requirement',
   const help = execFileSync(process.execPath, [entry, 'auth', 'azure', '--help'], { env, cwd: scratch, encoding: 'utf8' });
   assert.match(help, /auth azure <login\|status>/);
   assert.match(help, /az logout/);
+  assert.match(help, /status --live/);
+  assert.equal(run(['auth', 'azure', 'status', '--live']).envelope.code, 2);
   const missing = run(['auth', 'azure', 'status']).envelope;
   assert.equal(missing.code, 2);
   assert.match(missing.error.message, /Install.*Azure CLI/);
@@ -349,6 +351,14 @@ if (fs.realpathSync(process.env.HOME) !== __dirname || process.env.CLOUDFLARE_AP
 console.error('${sentinel}');
 if (mode === 'fail') { console.log('${sentinel}'); process.exit(7); }
 if (args[0] === 'login') { console.log('${sentinel}'); process.exit(0); }
+if (args[1] === 'get-access-token') {
+  const future = Math.floor(Date.now() / 1000) + 1200;
+  const results = { ok: future, expired: 1234567890, empty: '', bad: '${sentinel}',
+    full: JSON.stringify({accessToken:'${sentinel}', expires_on:future}), multiple: future + '\\n' + future,
+    oversized: '9'.repeat(9000), millis: Date.now() };
+  console.log(results[mode]);
+  process.exit(0);
+}
 const account = {subscriptionId:'${subscriptionId}', tenantId:'${tenantId}', extra:'${sentinel}'};
 if (mode === 'bad') account.tenantId = '${sentinel}';
 console.log(JSON.stringify(mode === 'empty' ? [] : mode === 'multiple' ? [account, account] : [account]));
@@ -371,6 +381,8 @@ console.log(JSON.stringify(mode === 'empty' ? [] : mode === 'multiple' ? [accoun
       if (args[0] === sentinel) assert.equal(bad.command, null);
     }
   }
+  for (const args of [['login', '--live'], ['status', '--live', '--live'], ['status', '--live', '--query', 'accessToken'],
+    ['status', '--live', '--profile', 'example'], ['status', '--live=true']]) assert.equal(invoke(args).code, 2);
   assert.equal(existsSync(calls), false);
   const status = ['account', 'list', '--query', '[?isDefault].{subscriptionId:id,tenantId:tenantId}', '--output', 'json', '--only-show-errors'];
   const login = ['login', '--output', 'none', '--only-show-errors'];
@@ -388,4 +400,15 @@ console.log(JSON.stringify(mode === 'empty' ? [] : mode === 'multiple' ? [accoun
   for (const scenario of ['bad', 'multiple', 'fail']) assert.equal(invoke(['status'], scenario).code, 1);
   assert.equal(invoke(['login'], 'fail').code, 1);
   assert.deepEqual(history(), [status, login, status, status, status, status, status, login]);
+  const live = ['account', 'get-access-token', '--query', 'expires_on', '--output', 'tsv', '--only-show-errors'];
+  const checked = invoke(['status', '--live']);
+  assert.equal(checked.code, 0);
+  assert.deepEqual(Object.keys(checked.result.report), ['expires_on']);
+  assert.ok(checked.result.report.expires_on > Date.now() / 1000);
+  for (const mode of ['expired', 'empty', 'bad', 'full', 'multiple', 'oversized', 'millis', 'fail']) {
+    const failed = invoke(['status', '--live'], mode);
+    assert.notEqual(failed.code, 0);
+    assert.equal(failed.ok, false);
+  }
+  assert.deepEqual(history().slice(8), Array(9).fill(live));
 });

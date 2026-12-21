@@ -4,10 +4,12 @@ import { fail } from '../deploy/provision/site-state.mjs';
 
 export const AZURE_USAGE = 'pagefeather auth azure <login|status> [--json]\n'
   + 'Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.\n'
+  + 'pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).\n'
   + 'Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.';
 
 const LOGIN = ['login', '--output', 'none', '--only-show-errors'];
 const STATUS = ['account', 'list', '--query', '[?isDefault].{subscriptionId:id,tenantId:tenantId}', '--output', 'json', '--only-show-errors'];
+const LIVE = ['account', 'get-access-token', '--query', 'expires_on', '--output', 'tsv', '--only-show-errors'];
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const missing = 'Install the Azure CLI (az) on PATH, then retry.';
 const retry = 'Run pagefeather auth azure login to sign in again.';
@@ -21,11 +23,12 @@ function azureEnv(env) {
   return { ...child, AZURE_CORE_LOGIN_EXPERIENCE_V2: 'off', AZURE_CORE_COLLECT_TELEMETRY: 'no' };
 }
 
-// Discard both login streams and all diagnostics. Only the fixed metadata
-// query has a stdout pipe. Never ask az for a token or echo its errors.
+// Discard both login streams and all diagnostics. Only fixed queries have
+// stdout pipes. Azure CLI projects expiry before writing to stdout.
 function azure(args, env) {
   const login = args === LOGIN;
   const failure = login ? 'Azure sign-in failed. If no browser opened, run az login in a terminal and retry status.'
+    : args === LIVE ? 'Azure CLI could not check token expiry. ' + retry
     : 'Azure CLI could not read the default subscription. ' + retry;
   return new Promise((resolve, reject) => {
     const child = spawn('az', args, { env, stdio: ['ignore', login ? 'ignore' : 'pipe', 'ignore'],
@@ -50,13 +53,22 @@ export async function azureAuth(args, env, io) {
   if (args.some(a => a === '--profile' || a.startsWith('--profile='))) {
     fail('usage', 'Azure does not support --profile. Select the default subscription with az account set.');
   }
-  if (args.length !== 1 || !['login', 'status'].includes(verb)) fail('usage', 'usage: ' + AZURE_USAGE);
+  const live = verb === 'status' && args.length === 2 && args[1] === '--live';
+  if (!live && (args.length !== 1 || !['login', 'status'].includes(verb))) fail('usage', 'usage: ' + AZURE_USAGE);
   if (verb === 'login' && (!process.stdin.isTTY || !process.stderr.isTTY || (env.CI && env.CI !== 'false'))) {
     fail('refused', 'Azure browser sign-in requires an interactive terminal. Run pagefeather auth azure login there.');
   }
   if (!env.PATH) fail('refused', missing);
   if (env.AZURE_CONFIG_DIR && !isAbsolute(env.AZURE_CONFIG_DIR)) fail('refused', 'Use an absolute AZURE_CONFIG_DIR.');
   const childEnv = azureEnv(env);
+  if (live) {
+    const raw = await azure(LIVE, childEnv);
+    if (!/^[0-9]{10}(?:\r?\n)?$/.test(raw)) fail('auth', 'Azure CLI returned no valid expiry. Update the Azure CLI and retry.');
+    const expiry = Number(raw);
+    if (expiry <= Math.floor(Date.now() / 1000)) fail('auth', 'Azure token expired. ' + retry);
+    io.out(JSON.stringify({ expires_on: expiry }));
+    return;
+  }
   if (verb === 'login') await azure(LOGIN, childEnv);
   const output = await azure(STATUS, childEnv);
   let rows;

@@ -592,6 +592,7 @@ Use an installed Wrangler and OS credential storage to sign in to Cloudflare. Th
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
 pagefeather auth azure <login|status> [--json]
 Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).
 Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
@@ -604,6 +605,7 @@ Use an installed Wrangler and OS credential storage to sign in to Cloudflare. Th
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
 pagefeather auth azure <login|status> [--json]
 Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).
 Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
@@ -620,6 +622,7 @@ Use an installed Wrangler and OS credential storage to sign in to Cloudflare. Th
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
 pagefeather auth azure <login|status> [--json]
 Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).
 Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
@@ -2892,6 +2895,7 @@ Use an installed Wrangler and OS credential storage to sign in to Cloudflare. Th
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
 pagefeather auth azure <login|status> [--json]
 Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).
 Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
@@ -2906,6 +2910,7 @@ Use an installed Wrangler and OS credential storage to sign in to Cloudflare. Th
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
 pagefeather auth azure <login|status> [--json]
 Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).
 Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
@@ -2918,6 +2923,7 @@ Use an installed Wrangler and OS credential storage to sign in to Cloudflare. Th
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
 pagefeather auth azure <login|status> [--json]
 Use the installed Azure CLI. Login opens an interactive sign-in. Status reads the cached default subscription.
+pagefeather auth azure status --live [--json] checks token availability and returns only expiry (expires_on, UTC seconds).
 Azure uses the current CLI configuration and does not support --profile here. Sign out with az logout.
 auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
 Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
