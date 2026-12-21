@@ -101,7 +101,7 @@ const NEW_DEL = /--delete-data also needs --confirm/;
 await refused('worker --delete-data without --confirm', ['worker', 'remove', 'blog', '--delete-data'], NEW_DEL);
 await refused('worker mismatched --confirm', ['worker', 'remove', 'blog', '--delete-data', '--confirm', 'other'], /names "other", but this site is "blog"/);
 await refused('worker both flags', ['worker', 'remove', 'blog', '--keep-data', '--delete-data', '--confirm', 'blog'], /opposites/);
-await refused('worker --confirm with no flag', ['worker', 'remove', 'blog', '--confirm', 'blog'], /goes only with --delete-data/);
+await refused('worker --confirm with no flag', ['worker', 'remove', 'blog', '--confirm', 'blog'], /requires exactly one of --keep-data or --delete-data/);
 await refused('wfp --delete-data without --confirm', ['wfp', 'site', 'remove', 'blog', '--delete-data'], NEW_DEL);
 await refused('wfp mismatched --confirm', ['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm', 'other'], /names "other"/);
 await refused('wfp both flags', ['wfp', 'site', 'remove', 'blog', '--keep-data', '--delete-data', '--confirm', 'blog'], /opposites/);
@@ -220,13 +220,22 @@ ok('worker --confirm=<name> passes the rule and reaches a request', r.fetched > 
 r = await runCf(['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm=blog']);
 ok('wfp --confirm=<name> passes the rule and reaches a request', r.fetched > 0 && !ruleMsg.test(r.text), `${r.code} ${r.fetched} ${r.text.slice(0, 200)}`);
 r = await runCf(['worker', 'remove', 'blog']);
-ok('worker remove with no flag keeps data, prints the note once on stderr, and reaches a request', r.fetched > 0 && r.text.split(NOTE).length === 2, `${r.code} ${r.fetched} ${r.text.slice(0, 300)}`);
+ok('worker remove with no flag refuses before a request', r.code === 2 && r.fetched === 0 && /requires exactly one of --keep-data or --delete-data/.test(r.text) && !r.text.includes(NOTE), `${r.code} ${r.fetched} ${r.text.slice(0, 300)}`);
 r = await runCf(['wfp', 'site', 'remove', 'blog']);
 ok('wfp site remove with no flag is translated to --keep-data (pagefeather#3157), so the data is kept and #3159 cannot refuse it', r.text.includes('"pagefeather site remove blog --edge cloudflare-wfp --keep-data"') && !r.text.includes('--delete-data'), `${r.code} ${r.text.slice(0, 300)}`);
 r = await runCf(['worker', 'remove', 'blog', '--keep-data']);
 ok('worker --keep-data prints no note', !r.text.includes(NOTE) && r.fetched > 0, `${r.code} ${r.text.slice(0, 200)}`);
 r = await runCf(['wfp', 'site', 'remove', 'blog', '--keep-data']);
 ok('wfp --keep-data prints no note', !r.text.includes(NOTE), `${r.code} ${r.text.slice(0, 200)}`);
+
+// The direct standalone entry still accepts a missing flag for MySQL.
+{
+  const standalone = await imp('deploy/provision/standalone.mjs');
+  const out = [], err = [];
+  await standalone.main(['remove', 'blog'], { HOME: tmp }, { out: m => out.push(m), err: m => err.push(m) });
+  const text = err.join('\n');
+  ok('direct worker: remove with no flag prints the no-flag note once', text.split(NOTE).length === 2, text);
+}
 
 // pagefeather#3250: the direct door of deploy/provision/cli.mjs (main). The shell rewrites the old spellings before cli.mjs sees
 // them, so the shell tests never reach the old --keep-database handling or the no-flag note in cli.mjs; these call main itself.
@@ -245,4 +254,6 @@ r = await runDirect(['remove', 'blog', '--keep-data']);
 ok('direct cli.mjs: --keep-data prints no note', !r.text.includes(NOTE), r.text.slice(0, 200));
 globalThis.fetch = realFetch;
 rmSync(tmp, { recursive: true, force: true });
+try { await import('./remove-choice-cases.mjs'); ok('site remove requires an explicit data choice before any edge runs', true); }
+catch (e) { ok('site remove requires an explicit data choice before any edge runs', false, e.message); }
 done();

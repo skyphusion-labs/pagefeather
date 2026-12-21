@@ -521,8 +521,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
-note: you gave no data flag, so the data was kept. Say so with --keep-data, or delete it with --delete-data --confirm <site>. A later release refuses a remove with neither flag.
-error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
+error: site remove my-blog requires exactly one of --keep-data or --delete-data. Nothing was run.
 
 === ["worker","remove","my-blog","--delete-data"]
 code: 2
@@ -2091,7 +2090,7 @@ code: 2
 
 --- err
 note: "pagefeather worker remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --confirm my-blog"; the old spelling is removed in 0.8.0
-error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+error: site remove my-blog requires exactly one of --keep-data or --delete-data. Nothing was run.
 
 === ["worker","remove","my-blog","--keep-data","--confirm","my-blog"]
 code: 2
@@ -2574,7 +2573,7 @@ example: pagefeather site add my-blog --edge cloudflare
 code: 0
 --- out
 usage: pagefeather site remove <site> --keep-data | --delete-data --confirm <site>
-Remove a site that pagefeather made. Choose what happens to its data. There is no undo.
+Remove a site that pagefeather made. Exactly one of --keep-data or --delete-data is required. There is no undo.
 A site with the built-in SQLite database keeps the database inside its Worker, so removing it deletes the data: use --delete-data --confirm <site>.
 
   --keep-data          remove the Worker; leave a separate database as it is

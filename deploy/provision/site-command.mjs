@@ -182,6 +182,9 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (shell.tokenFile !== undefined && edge !== 'azion' && !CLOUDFLARE_EDGES.includes(edge)) fail('usage', `--cloudflare-token-file is not a ${edge} flag. Nothing was run.`);
     if (shell.profile !== undefined && edge !== 'cloudflare') fail('unsupported', `--profile (a browser session) works with --edge cloudflare list and add. Nothing was run.`);
     let { command, argv: legacy } = toLegacy({ edge, verb, sub, site, shell, db: rec?.db?.engine, rest: p.rest }, runDir);
+    if (verb === 'remove' && !p.rest.includes('--keep-data') && !p.rest.includes('--delete-data')) {
+      fail('usage', `site remove ${site} requires exactly one of --keep-data or --delete-data. Nothing was run.`);
+    }
     checkAttachShape(edge, shell.attach); // after the grammar's own checks, before anything runs or is recorded
     if (edge === 'azion' && shell.tokenFile !== undefined) {
       legacy = [...legacy, '--cloudflare-token-file', shell.tokenFile];

@@ -111,7 +111,7 @@ export const VERB_HELP = {
   },
   remove: {
     args: '<site> --keep-data | --delete-data --confirm <site>',
-    about: ['Remove a site that pagefeather made. Choose what happens to its data. There is no undo.',
+    about: ['Remove a site that pagefeather made. Exactly one of --keep-data or --delete-data is required. There is no undo.',
       'A site with the built-in SQLite database keeps the database inside its Worker, so removing it deletes the data: use --delete-data --confirm <site>.'],
     flags: [['--keep-data', 'remove the Worker; leave a separate database as it is'],
       ['--delete-data', 'delete the data too; it needs --confirm <site>'], ['--confirm <site>', 'the site name again, to show you mean it'],

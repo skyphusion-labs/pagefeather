@@ -461,7 +461,7 @@ mutant("worker is no longer marked as the old spelling of site (pagefeather#3305
 mutant("onboard is no longer marked as the old spelling of db (pagefeather#3305)", "help-test.mjs", [["bin/shell.mjs", "old spelling of \"db create\" and \"db attach\"", "make a Hyperdrive config"]]);
 mutant("a verb help has no example (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "`example: ${h.example}`", "''"]]);
 mutant("site add help forgets the 2 minute wait (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "The first install takes about 2 minutes.", "The first install takes a while."]]);
-mutant("site remove help forgets that there is no undo (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "Choose what happens to its data. There is no undo.", "Choose what happens to its data."]]);
+mutant("site remove help forgets that there is no undo (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "There is no undo.", ""]]);
 mutant("site status help does not say it is read-only (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "['Read-only. Say whether", "['Say whether"]]);
 mutant("site add help lists a flag the parser does not have (pagefeather#3305)", "help-test.mjs", [["deploy/provision/grammar.mjs", "['--retry-file <path>',", "['--retry-flie <path>',"]]);
 // pagefeather#3306: what a newcomer reads (tests/package/messages-test.mjs).

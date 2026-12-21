@@ -116,6 +116,7 @@ FastEdge) or `--create <provider>` (PlanetScale, Azure, Wasmer managed). That ke
 **Remove:** every edge requires exactly one of `--keep-data` or `--delete-data`. An edge that cannot delete its data
 refuses `--delete-data` with a plain message, rather than having no flag at all. `--delete-data` on any edge also needs
 `--confirm <site>` (Wasmer's rule, made general). This is the one place the design makes the CLI stricter.
+The `site remove` command refuses with exit 2 before loading an edge when both data flags are absent.
 
 **Auth:** `<provider>` names whoever holds the credential, an edge or a database provider (`cloudflare`, `azure`, `aws`,
 `gcp`, `planetscale`, `bunny`, `azion`, `gcore`, `wasmer`). #3157 ships `auth cloudflare`; the others follow one per PR
