@@ -1047,7 +1047,6 @@ rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
                      wcase("q-stop2", ["site", "jobs", "stop", "ls1220-u1", "--edge", "bunny", "--state", UD], "ls1220-u1",
                            upstash_id="pf-edge-0123456789abcdef-wp-cron")])
 ok("bunny-jobs stop and site jobs stop with a ledger id run", r["q-stop"]["status"] == "pass" and r["q-stop2"]["status"] == "pass")
-ok("bunny-jobs start needs no upstash_id", refused_file([wcase("q-s", ["bunny-jobs", "start", "--ledger", UD + "/run.json"], "ls1220-u1")]) is False)
 qsenv = mkenv("qsenv.env", "QSTASH_TOKEN=qstash-token-from-env-123\n")
 reset_log()
 rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
@@ -1061,6 +1060,23 @@ rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
                      wcase("q-env2", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1", "--state", UD], "ls1220-u1",
                            env_files=[cred, qsenv], upstash_id="pf-edge-0123456789abcdef-wp-cron")])
 ok("the same delete with a ledger id runs", r["q-env2"]["status"] == "pass")
+for action in ("start", "stop"):
+    for form, words in (("ledger", ["bunny-jobs", action, "--ledger", UD + "/run.json"]),
+                        ("state", ["site", "jobs", action, "ls1220-u1", "--edge", "bunny", "--state", UD])):
+        label = "QStash " + action + " via " + form
+        schedule = wcase("q-job", words, "ls1220-u1", env_files=[cred, qsenv])
+        reset_log()
+        ok(label + " needs an id even for family site", refused_file([schedule], "N10") and not stub_calls())
+        ok(label + " refuses a region as id", refused_file([dict(schedule, upstash_id="us-east-1")], "N10"))
+        reset_log()
+        rc, rows, _, _ = drive([up_pair(None)[0], dict(schedule, family="upstash", upstash_id=BN["ls1220-u1"] + "-wp-cron")],
+                                header={"bunny_names": {"ls1220-u1": BN["ls1220-u1"]}})
+        ok(label + " uses the installer name with the child token", rc == 0 and rows["q-job"]["status"] == "pass"
+           and action in stub_calls())
+for key in ("Upstash_Email", "tf_var_UPSTASH_api_key"):
+    ok("mixed-case management names require the lead in env_pass " + key,
+       cm.management_problem([{"id": "mixed", "env_pass": [key]}], "test-vantage") is not None)
+
 upun = mkenv("upun.env", "UPSTASH_API_KEY=management-key-123\n")
 for v_ in ("test-vantage", "lead"):
     reset_log()
