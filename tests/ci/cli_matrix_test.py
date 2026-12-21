@@ -50,6 +50,10 @@ ERRTEXT = "UNIQUE-ERROR-TEXT-xyzzy"
 STUB_PF = r'''
 import base64, json, os, sys
 args = sys.argv[1:]
+if "--source" in args:
+    source = args[args.index("--source") + 1]
+    with open(os.path.join(source, "ignored-build"), "w") as f:
+        f.write("case output")
 log = os.environ.get("STUB_LOG")
 if log:
     with open(log, "a") as f:
@@ -916,6 +920,9 @@ ok("--source with no source_sha in the header is refused", refused_file([src_cas
 reset_log()
 rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
 ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
+rc, r, _, _ = drive([src_case("seq-a", "ls1220-s1"), src_case("seq-b", "ls1220-s2")], header={"source_sha": SRCSHA})
+ok("source writes stay in each case checkout", rc == 0 and all(x["status"] == "pass" for x in r.values())
+   and not os.path.exists(os.path.join(SRC, "ignored-build")))
 dirty = os.path.join(SRC, "dirty.txt")
 with open(dirty, "w") as f:
     f.write("y\n")

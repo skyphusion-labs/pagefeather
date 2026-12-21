@@ -1539,6 +1539,30 @@ class Run:
             raise CaseRefused("refused: this command is not allowed in this place")
         self.guard(case or {}, p, env)
         self.check_wasmer_identity(case or {}, p)
+        source = p.first("--source")
+        if source:
+            # Each case gets a fresh checkout. The CLI may write ignored build
+            # files into it, so never share it with subsequent cases.
+            root = self.header.get("scratch_root")
+            with tempfile.TemporaryDirectory(prefix="cli-matrix-source-", dir=root) as tmp:
+                checkout = os.path.join(tmp, "source")
+                git_env = {"PATH": os.environ.get("PATH", ""), "GIT_OPTIONAL_LOCKS": "0"}
+                try:
+                    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--no-local",
+                                    os.path.expanduser(source), checkout], env=git_env, stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=600, check=True)
+                except (OSError, subprocess.SubprocessError):
+                    raise CaseRefused("refused: could not create the case source checkout")
+                bad = source_problem(checkout, self.header.get("source_sha"))
+                if bad:
+                    raise CaseRefused(bad)
+                args = list(argv)
+                for i, arg in enumerate(args):
+                    if arg == "--source":
+                        args[i + 1] = checkout
+                    elif arg.startswith("--source="):
+                        args[i] = "--source=" + checkout
+                return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):

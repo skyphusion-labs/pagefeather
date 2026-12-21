@@ -98,3 +98,5 @@ Wasmer `add --prepare-only` prepares a candidate under the named run directory. 
 ## File handling
 
 Run files and their new private log directories are disposable evidence. The driver refuses existing log files and linked or publicly accessible log directories. Use a new output name for each run. In a Git work tree, `render --out` may write only the Markdown report intended for commit. The run file and logs do not belong in the work tree. `scan` reads its input files and never writes a report.
+
+Each source case runs in a fresh temporary clone under scratch. The original checkout and the clone must match the pinned revision and have no tracked, untracked or ignored changes before execution. Case build files are discarded with the clone.
