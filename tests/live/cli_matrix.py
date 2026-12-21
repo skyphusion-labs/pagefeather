@@ -1383,9 +1383,12 @@ def stop_child_group(child, grace=0.5):
         out, err = e.stdout or out, e.stderr or err
         child.stdout.close()
         child.stderr.close()
-        if child.poll() is None:
-            child.kill()
-        child.wait(timeout=1)
+        try:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError):
+            stopped = False
     return out, err, stopped
 
 

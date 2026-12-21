@@ -1675,6 +1675,21 @@ except KeyboardInterrupt:
     interrupted = True
 ok("cancellation reaps the owned child", interrupted and owned and owned[0].poll() is not None)
 
+def unreaped_timeout_control():
+    from unittest.mock import Mock
+    child = Mock(pid=12345)
+    child.communicate.side_effect = subprocess.TimeoutExpired("owned fixture", 1)
+    child.wait.side_effect = subprocess.TimeoutExpired("owned fixture", 1)
+    child.poll.return_value = None
+    with patch.object(cm.os, "killpg", side_effect=ProcessLookupError):
+        try:
+            _, _, stopped = cm.stop_child_group(child, grace=0)
+            return not stopped
+        except subprocess.TimeoutExpired:
+            return False
+
+ok("an unreaped owned child reports cleanup failure", unreaped_timeout_control())
+
 print("owned timeout process group")
 ready = os.path.join(tmp, "timeout-ready")
 late = os.path.join(tmp, "timeout-late")
