@@ -1949,7 +1949,14 @@ function recoveryMedia(cf, sourceBucket) {
       && existsSync(join(archive, 'manifest.json')) && !backup.out.includes('site-recovery-fixture-token'), backup.thrown?.message || backup.err);
 
   const refused = await go(['restore', 'blog', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'], cf);
-  ok('restore refuses to overwrite an existing Worker', refused.code === 2 && !existsSync(join(work, 'restore-new.token')), refused.thrown?.message || refused.err);
+  ok('restore refuses to overwrite an existing Worker', refused.code === 2 && /worker restore:/.test(refused.err) && !existsSync(join(work, 'restore-new.token')), refused.thrown?.message || refused.err);
+
+  for (const [label, fixture] of [['foreign', makeCf()], ['unknown', makeCf({ tagsNull: ['blog'] })]]) {
+    seed(fixture, 'blog', [], WP);
+    const result = await go(['restore', 'blog', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'], fixture);
+    ok('restore names its verb for ' + label + ' ownership', result.code === 2 && /worker restore:/.test(result.err)
+      && !/worker add:/.test(result.err) && fixture.writes().length === 0, result.thrown?.message || result.err);
+  }
 
   const inspect = await go(['doctor', 'blog', '--backup'], cf);
   ok('inspection reads the provider backup record from the owned media bucket',
