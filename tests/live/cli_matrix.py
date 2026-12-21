@@ -1681,7 +1681,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             row["database"] = created_database(p)
             if wasmer_prepare(p):
                 row["prepared_only"] = True
-            if p.edge == "wasmer" and p.kind == ADD:
+            if p.edge == "wasmer" and p.kind == ADD and not probe_ok(case) and p.first("--prepare-only") is None:
                 row["wasmer_run_dir"] = os.path.realpath(os.path.expanduser(wasmer_rundir(p)))
             started = dict(row)
             started["status"] = "started"
@@ -1702,6 +1702,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         return row
     if defer and rc != 2:
         run.note_add(case, p)
+        if p.edge == "wasmer":
+            row["wasmer_run_dir"] = run.rundirs[case["site"]]
         if row.get("database"):
             run.databases.add(row["database"])
     row["duration_s"] = round(dur, 3)
@@ -1766,6 +1768,10 @@ def record_wasmer_dirs(path):
             if not ln.strip():
                 continue
             r = json.loads(ln)
+            # Older records also wrote the intent row before a probe could be refused.
+            if r.get("prepared_only") or (r.get("expect_exit") == 2 and
+                                          (r.get("status") == "started" or r.get("exit") == 2)):
+                continue
             site, rd = r.get("site"), r.get("wasmer_run_dir")
             if r.get("kind") != ADD or r.get("status") not in ("started", "pass", "fail") or not isinstance(site, str):
                 continue
@@ -1901,10 +1907,15 @@ def cmd_run(a):
 def execute_cases(a, accounts, cases, header, private_env):
     record_sites = set()
     record_dbs = set()
+    wasmer_dirs = {}
     if a.record:
         try:
             record_sites = load_record(a.record)
             record_dbs = record_databases(a.record)
+            wasmer_dirs = record_wasmer_dirs(a.record)
+        except FileRefused as error:
+            eprint("record file refused: %s" % error)
+            return 2
         except (OSError, ValueError):
             eprint("record file could not be read")
             return 2
@@ -1949,8 +1960,7 @@ def execute_cases(a, accounts, cases, header, private_env):
     run.tarball = tarball
     run.cr_issue = cr_issue
     run.databases = record_dbs
-    if a.record:
-        run.rundirs = record_wasmer_dirs(a.record)
+    run.rundirs = wasmer_dirs
     run.overrides = [n for n, v in (("npx-cmd", a.npx_cmd), ("pack-cmd", a.pack_cmd), ("gh-cmd", a.gh_cmd),
                                     ("cf-api", a.cf_api if a.cf_api != CF_API_DEFAULT else None)) if v] or None
     logdir = a.out + ".logs"
