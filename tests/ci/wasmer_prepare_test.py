@@ -72,8 +72,10 @@ class WasmerStage(unittest.TestCase):
         }
 
     def step(self, action, *, refused=False, code=0, **options):
+        added_before = self.run_state.added.copy()
         args = self.argv[action]
-        case = dict(id=action, site=self.site, argv=["pagefeather"] + args, _p=cm.classify(args), json=False, **options)
+        case = dict(id=f"{action}-{len(self.rows)}", site=self.site, argv=["pagefeather"] + args,
+                    _p=cm.classify(args), json=False, **options)
 
         def child(*unused):
             if action == "prepare":
@@ -88,8 +90,13 @@ class WasmerStage(unittest.TestCase):
             self.assertEqual(row["error_kind"], "refused")
         else:
             self.assertEqual(stub.call_count, 1, row.get("error_message"))
-            self.assertEqual(row["status"], "pass")
-        self.assertNotIn(self.site, self.run_state.added)
+            if "readback" in options:
+                self.assertEqual(row["status"], "fail")
+                self.assertEqual(row["readback"], "fail")
+                self.assertIn("no Wasmer add records", row["readback_error"])
+            else:
+                self.assertEqual(row["status"], "pass")
+        self.assertEqual(self.run_state.added, added_before)
         self.assertNotIn(self.site, self.run_state.rundirs)
         self.assertFalse(self.run_state.databases)
 
@@ -114,6 +121,31 @@ class WasmerStage(unittest.TestCase):
         self.assertEqual(cm.load_record(str(record)), set())
         self.assertEqual(cm.record_wasmer_dirs(str(record)), {})
         self.assertEqual(cm.record_databases(str(record)), set())
+
+    def test_probe_preparation_cannot_stage_even_on_success(self):
+        self.step("prepare", refusal_probe=True)
+        self.step("stage", refused=True)
+
+    def test_probe_cannot_spend_stage_permission(self):
+        self.step("prepare")
+        self.step("stage", refusal_probe=True, expect_exit=2, refused=True)
+        self.step("stage")
+
+    def test_recorded_site_cannot_gain_staging_permission(self):
+        # A record can list a site without a Wasmer run directory.
+        self.run_state.added.add(self.site)
+        self.step("prepare")
+        self.step("stage", refused=True)
+
+    def test_second_prepare_revokes_first_even_if_it_fails(self):
+        self.step("prepare")
+        self.step("prepare", code=1, expect_exit=1)
+        self.step("stage", refused=True)
+
+    def test_attached_check_stops_stage_after_dispatch(self):
+        self.step("prepare")
+        self.step("stage", readback=["pagefeather"] + self.argv["check"])
+        self.step("restore", refused=True)
 
     def test_failed_preparation(self):
         self.step("prepare", code=1, expect_exit=1)
