@@ -408,7 +408,8 @@ for (const [kind, tok] of Object.entries(BADTOKENS)) {
     await ok(`token ${kind}: onboard ${provider} refuses before any provider step or request, with no token text`, async () => {
       const f = strictFetch(cfFake());
       const run = async () => { throw new Error('a provider step ran'); };
-      const env = { HYPERDRIVE_ID: 'abc', MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd', AZ_MYSQL_PASSWORD: 'p', VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', PLACEMENT: 'azure:westus2' };
+      // Keep the reuse ID valid so Azure reaches the malformed token check.
+      const env = { HYPERDRIVE_ID: 'a'.repeat(32), MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd', AZ_MYSQL_PASSWORD: 'p', VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', PLACEMENT: 'azure:westus2' };
       const io = { env, run, fetchImpl: f, acct: 'ACCT', token: tok, log: () => {}, name: 'wp-x', mysqlTfDir: '/nonexistent' };
       let msg = null;
       try { await onboard(provider, io); } catch (e) { msg = e.message; }
