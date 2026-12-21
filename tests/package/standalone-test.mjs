@@ -406,7 +406,38 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const noSubReport = noSub.out ? jp(noSub.out, 'status without subdomain') : {};
   ok('3019 an unreadable subdomain leaves homepage health unknown with a reason',
     noSub.code === 3 && noSubReport.edge.url === null && noSubReport.health.state === 'unknown'
-      && !!noSubReport.health.reason && noSubReport.health.httpStatus === null, noSub.out);
+      && /no workers\.dev subdomain/.test(noSubReport.health.reason) && noSubReport.health.httpStatus === null, noSub.out);
+  const privateText = 'fixture-private-provider-detail';
+  for (const [status, reason] of [
+    [401, /access denied/], [403, /access denied/], [0, /network/],
+    [200, /no workers\.dev subdomain/], [500, /lookup failed/],
+  ]) {
+    const cf = makeCf();
+    seed(cf, 'blog', [sa.TAG], WP);
+    const fetchImpl = async (url, init) => {
+      if (!url.endsWith('/workers/subdomain')) return cf.fetchImpl(url, init);
+      if (!status) throw new Error(privateText);
+      if (status === 200) return okJ({ subdomain: null });
+      return res(status, { success: false, errors: [{ code: 10000, message: privateText }] });
+    };
+    const result = await go(['status', 'blog'], cf, { extra: { ...extra, fetchImpl } });
+    const report = jp(result.out, 'subdomain lookup failure');
+    ok(`3727 safe subdomain failure reason for status ${status}`,
+      result.code === 3 && report.edge.url === null && report.health.state === 'unknown'
+        && report.health.httpStatus === null && reason.test(report.health.reason)
+        && !(result.out + result.err).includes(privateText) && cf.writes().length === 0);
+  }
+  const attempted = [];
+  const offline = await go(['status', 'blog'], st, { extra: { siteFetchImpl: async url => {
+    attempted.push(url);
+    throw new Error(privateText);
+  } } });
+  const offlineReport = jp(offline.out, 'known URL unreachable');
+  ok('3727 a failed homepage fetch at a known URL is unreachable and incomplete',
+    offline.code === 3 && offlineReport.edge.url === 'https://blog.acme.workers.dev/'
+      && attempted.length === 1 && attempted[0] === offlineReport.edge.url
+      && offlineReport.health.state === 'unreachable' && offlineReport.health.httpStatus === null
+      && !(offline.out + offline.err).includes(privateText));
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'

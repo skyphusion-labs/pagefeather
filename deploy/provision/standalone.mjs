@@ -395,10 +395,15 @@ export async function defaultLoadBundle(kind, env, io) {
 
 // ---------------------------------------------------------------- shared pieces
 
-async function readSubdomain(ctx) {
+async function lookupSubdomain(ctx) {
   const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/workers/subdomain`);
   const sub = r.ok && r.result && typeof r.result.subdomain === 'string' ? r.result.subdomain : '';
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(sub)) refuse(`this account has no workers.dev subdomain, or it could not be read (${why(r)}). Make one in the Cloudflare dashboard (Workers and Pages) and run again. Nothing was made.`);
+  return { response: r, subdomain: /^[a-z0-9][a-z0-9-]{0,62}$/.test(sub) ? sub : null };
+}
+
+async function readSubdomain(ctx) {
+  const { response: r, subdomain: sub } = await lookupSubdomain(ctx);
+  if (!sub) refuse(`this account has no workers.dev subdomain, or it could not be read (${why(r)}). Make one in the Cloudflare dashboard (Workers and Pages) and run again. Nothing was made.`);
   return sub;
 }
 
@@ -1058,6 +1063,14 @@ async function updateCmd(ctx, a, env, io) {
   return 0;
 }
 
+// Do not copy provider messages or fetch exceptions into the public report.
+function subdomainFailure(r) {
+  if (r.status === 401 || r.status === 403) return 'workers.dev subdomain lookup: access denied.';
+  if (r.status === 0) return 'workers.dev subdomain lookup failed due to a network error.';
+  if (r.status === 404 || (r.ok && r.result && !r.result.subdomain)) return 'This account has no workers.dev subdomain configured.';
+  return 'The workers.dev subdomain lookup failed.';
+}
+
 async function readHomepage(url, io) {
   try {
     const response = await (io.siteFetchImpl || globalThis.fetch)(url, {
@@ -1102,11 +1115,9 @@ async function statusCmd(ctx, a, io) {
       namespaceId: active.bindings.find((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime').namespace_id || null }
     : { type: 'mysql-hyperdrive', hyperdriveId: active.bindings.find((b) => b.type === 'hyperdrive').id || null };
   const deployment = { id: active.deploymentId, versionId: active.id, createdAt: active.deployedAt };
-  let url = null;
-  let subdomainReason;
-  try { url = `https://${a.name}.${await readSubdomain(ctx)}.workers.dev/`; } catch {
-    subdomainReason = 'The workers.dev subdomain could not be read or is not configured.';
-  }
+  const { response, subdomain } = await lookupSubdomain(ctx);
+  const url = subdomain ? `https://${a.name}.${subdomain}.workers.dev/` : null;
+  const subdomainReason = url ? undefined : subdomainFailure(response);
   const httpStatus = url ? await readHomepage(url, io) : null;
   const health = { check: 'public-homepage', state: subdomainReason ? 'unknown' : httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus, ...(subdomainReason ? { reason: subdomainReason } : {}) };
   return report('present', {
