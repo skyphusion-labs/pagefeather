@@ -1,5 +1,5 @@
 // Opt-in b-dosql readers. A version identifies a complete committed image.
-// Keep one predecessor for changed-table transfers. A missed version, schema
+// Compare per-table generations even across missed versions. A schema
 // change or primary restart forces a full rebuild. No log to truncate on disk.
 const internal = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
 const quote = s => '"' + s.replaceAll('"', '""') + '"';
@@ -37,7 +37,9 @@ export function capture(db, previous) {
 		db.exec('SELECT 1 FROM _wp_plugin_hold LIMIT 1').toArray().length) throw new Error('active hold');
 	const schema = catalog(db);
 	const same = previous && equal(schema, previous.schema);
-	const tables = [], changed = [];
+	const tables = [];
+	const id = crypto.randomUUID();
+	let changed = false;
 	let bytes = 0, count = 0;
 	for (const [type,name,sql] of schema) {
 		if (type === 'index') continue;
@@ -54,18 +56,21 @@ export function capture(db, previous) {
 			rows.push(row);
 		}
 		const old = same && previous.tables[tables.length];
-		const table = old && equal(rows,old.rows) ? old : {name,cols,rows};
+		const table = old && equal(rows,old.rows) ? old : {name,cols,rows,generation:id};
 		tables.push(table);
-		if (table !== old) changed.push(table);
+		if (table !== old) changed = true;
 	}
-	if (same && !changed.length) return previous;
-	return { id:crypto.randomUUID(), base:same ? previous.id : null, schema, tables, changed };
+	if (same && !changed) return previous;
+	const version = { id, schemaId:same ? previous.version.schemaId : id, revisions:tables.map(t => t.generation) };
+	return { version, schema, tables };
 }
 
 export function delta(image, version) {
-	if (version === image.id) return {id:version, tables:[], full:false};
-	const full = !version || version !== image.base;
-	return { id:image.id, full, schema:full ? image.schema : [], tables:full ? image.tables : image.changed };
+	const current = image.version;
+	const full = version?.schemaId !== current.schemaId || !Array.isArray(version?.revisions) ||
+		version.revisions.length !== current.revisions.length;
+	const tables = full ? image.tables : image.tables.filter((t,i) => t.generation !== version.revisions[i]);
+	return { version:current, full, schema:full ? image.schema : [], tables };
 }
 
 export function install(storage, patch) {
@@ -82,7 +87,7 @@ export function install(storage, patch) {
 			for (const row of rows) db.exec(insert,...row);
 		}
 		if (patch.full) for (const [type,,sql] of patch.schema) if (type === 'index') db.exec(sql);
-		storage.kv?.put('pf-reader-version',patch.id);
+		storage.kv.put('pf-reader-version',patch.version);
 	});
 }
 
@@ -110,7 +115,7 @@ export async function serveReader(object, request, handle) {
 		const primary = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName('php-0'), env.PHP_LOCATION ? {locationHint:env.PHP_LOCATION} : undefined);
 		const patch = await primary.committedImage(version);
 		if (!patch) return null;
-		if (patch.id !== version) install(ctx.storage,patch);
+		if (patch.full || patch.tables.length || patch.version.id !== version?.id) install(ctx.storage,patch);
 		const guard = { refused:false, queries:0 };
 		rendering.set(ctx.storage.sql,guard);
 		const response = await handle({ctx, env:{...env, OBJECT_CACHE:'off', REAL_TRANSACTIONS:'off', REQUEST_FRAMES:'off'}});
@@ -118,7 +123,7 @@ export async function serveReader(object, request, handle) {
 			await response.body?.cancel();
 			return null;
 		}
-		return {response, version:patch.id, tables:patch.tables.length, queries:guard.queries};
+		return {response, version:patch.version.id, tables:patch.tables.length, queries:guard.queries};
 	} finally {
 		rendering.delete(ctx.storage.sql);
 		release();

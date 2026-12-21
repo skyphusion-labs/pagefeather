@@ -308,6 +308,10 @@ ok "SITE_HOLD_KIB without SITE_REMOTE=1 fails the render" "$(SITE_HOLD_KIB=8192 
 for bad in "REMOTE_FETCH_CAP=1001" "REMOTE_FETCH_CAP=-1" "REMOTE_FETCH_CAP=6e1" "REMOTE_HOLD_KIB=65537" "SITE_FETCH_CAP=x" "SITE_HOLD_KIB=1.5" "SITE_RETRY_MS=5001"; do
   ok "$bad fails the render" "$(env "$bad" OPCACHE_REMOTE=1 SITE_REMOTE=1 OPCACHE_SPLIT=0 bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" >/dev/null 2>&1 && echo 0 || echo 1)"
 done
+ok "four committed readers on a throwaway" "$(THROWAWAY=1 DOSQL_READERS=4 render_user one https://wp-one.sub.workers.dev | grep -x 'DOSQL_READERS = "4"' >/dev/null && echo 1 || echo 0)"
+ok "readers require frames" "$(THROWAWAY=1 REQUEST_FRAMES=off DOSQL_READERS=4 render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "readers require a disposable site" "$(THROWAWAY=0 DOSQL_READERS=4 render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"
+for bad in 0 yes 17 01; do ok "DOSQL_READERS=$bad fails the render" "$(THROWAWAY=1 DOSQL_READERS=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
 # REQUEST_FRAMES (#352, #589 part 1): on by DEFAULT (unset renders on), off the escape hatch, anything else refused.
 rqf() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("REQUEST_FRAMES")))'; }
 ok "REQUEST_FRAMES on by default (unset renders on)" "$(env -u REQUEST_FRAMES bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | rqf | grep -qx '"on"' && echo 1 || echo 0)"

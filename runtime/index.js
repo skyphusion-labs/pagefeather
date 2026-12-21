@@ -319,11 +319,11 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			const runStart = runTrace ? Date.now() : 0;
 			const runEp = runEpoch; // #3294 F4: counted in this epoch only
 			liveRuns++;
+			if (tag !== replicaSnapshotTag) replicaTurn++;
 			rt.retirer.runStart();
 			try {
 				return await withDbRun(dbHandler, fn); // #1087: approach A's MySQL connection lives exactly this run
 			} finally {
-				if (tag !== replicaSnapshotTag) replicaTurn++;
 				rt.retirer.runEnd();
 				if (runEp === runEpoch) liveRuns--;
 				if (runTrace) console.log(JSON.stringify(phpRunLine(ISOLATE_ID, runStart, Date.now(), tag)));

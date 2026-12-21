@@ -1,0 +1,89 @@
+import json,time,threading,concurrent.futures as cf,os,statistics,urllib.request as u,http.client as http,collections,math,platform
+def put(key,data):
+ for n in range(4):
+  try:
+   with u.urlopen(u.Request(urls[key],method='PUT',data=json.dumps(data).encode()),timeout=15) as r:
+    if r.status==200:return
+  except Exception:time.sleep(2)
+ raise RuntimeError('upload')
+def cpu():
+ v=list(map(int,open('/proc/stat').readline().split()[1:9]))
+ return sum(v),v[3]+v[4]
+import ssl,re
+tls=ssl.create_default_context()
+def pair(b):
+ j=json.loads(b)
+ n=int(re.fullmatch('Version([0-9]+)',j['title']['rendered'])[1])
+ assert int(re.search(r'Pair([0-9]+)',j['content']['rendered'])[1])==n and n<90000
+ return n
+def summary(v):
+ v=sorted(v)
+ return {str(p):round(v[math.ceil(p*len(v)/100)-1],2) for p in (50,95,99,100)} if v else {}
+def run(mode,n,seconds):
+ events=[];loads=[];start=0
+ mixed=mode=='mixed'
+ host=('pf-repl-3793-c8e' if mixed else 'pf-a3794-'+mode)+'.skyphusion.workers.dev'
+ def ready():
+  nonlocal start
+  start=time.monotonic()
+ gate=threading.Barrier(n+1,action=ready)
+ def lane(i):
+  conn=http.HTTPSConnection(host,timeout=35,context=tls)
+  writer=mixed and i<4
+  gate.wait();k=0
+  while not stop.is_set() and time.monotonic()<start+seconds:
+   k+=1
+   op=['commit','savepoint','abort'][(k+i)%3] if writer else 'read'
+   number=(90000 if op=='abort' else 1000)+4*k+i
+   path='/'+op+'/'+str(number) if writer else '/wp-json/wp/v2/posts/1' if mixed else '/'
+   t=time.monotonic();status='exception';info={};error='';ver=None
+   try:
+    conn.request('POST' if writer else 'GET',path,b'n=1' if writer else None,headers={'Authorization':'Bearer '+key,'User-Agent':'Pagefeather-Research/1.0'})
+    r=conn.getresponse();b=r.read();status=r.status
+    if status==429 or b'quota exceeded' in b.lower() or b'error code: 1027' in b:stop.set()
+    if status!=200:error='http'+str(status)+' '+str(b[:28]) if len(b)<100 else 'http'+str(status)
+    elif writer:
+     j=json.loads(b);ver=number
+     assert not j['error'] and j['during']=='Version'+str(number) and j['after']==(j['before'] if op=='abort' else j['during'])
+     info=dict(before=int(j['before'][7:]),after=int(j['after'][7:]))
+    elif mixed:
+     ver=pair(b);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
+     assert info['reader'] in ['0','1','2','3']
+    else:
+     info=json.loads(r.getheader('x-trial') or '{}')
+     assert b'Hello world!' in b and b'wp-block-post-title' in b and 'served' in info and info['n']>0
+   except Exception as e:
+    error=type(e).__name__;conn.close()
+   end=time.monotonic()
+   events.append((t-start,end-start,op,status,error,ver,info))
+   if error:time.sleep(.2)
+  conn.close()
+ with cf.ThreadPoolExecutor(n) as ex:
+  tasks=[ex.submit(lane,i) for i in range(n)]
+  gate.wait();a,b=cpu()
+  while not all(f.done() for f in tasks):
+   time.sleep(1);c,d=cpu();loads.append(round(100*(1-(d-b)/max(1,c-a)),1));a,b=c,d
+  for f in tasks:f.result()
+ valid=[e for e in events if not e[4]]
+ result=dict(mode=mode,clients=n,seconds=seconds,admitted=len(events),valid=len(valid),drain=round(max([e[1] for e in events]+[seconds])-seconds,2),rps=round(sum(e[1]<=seconds for e in valid)/seconds,2),cpu=summary(loads),status=dict(collections.Counter(e[3] for e in events)),errors=dict(collections.Counter(e[4] for e in events if e[4])),latency_ms={})
+ for op in sorted(set(e[2] for e in events)):
+  group=[e for e in valid if e[2]==op];result['latency_ms'][op]=dict(count=len(group),ms=summary([1000*(e[1]-e[0]) for e in group]))
+ if mixed:
+  reads=[e for e in valid if e[2]=='read'];writes=[e for e in valid if e[2]!='read']
+  result.update(readers=dict(collections.Counter(e[6]['reader'] for e in reads)),tables=dict(collections.Counter(e[6]['tables'] for e in reads)),overlap=sum(any(e[0]<w[1] and e[1]>w[0] for w in writes) for e in reads),timeline=[[round(t,5),round(end,5),op,v,info] for t,end,op,_,_,v,info in valid])
+ else:
+  result.update(metrics={k:summary([e[6][k] for e in valid if isinstance(e[6].get(k),(float,int))]) for k in ['php','db','lock','n']},served=dict(collections.Counter(str(e[6]['served']) for e in valid)),boots=sum(e[6]['boot'] for e in valid))
+ return result
+try:
+ stop=threading.Event()
+ try:pair(b'{"title":{"rendered":"Version3"},"content":{"rendered":"Pair4"}}')
+ except AssertionError:pass
+ else:raise RuntimeError('negative control')
+ results=dict(cpu_count=os.cpu_count(),utc=time.strftime('%FT%TZ',time.gmtime()),runs=[])
+ put('start',results)
+ for mode,n,seconds in plan:
+  if stop.is_set():break
+  results['runs'].append(run(mode,n,seconds));results['quota_stop']=stop.is_set()
+  put('progress',results)
+ put('result',results)
+except Exception as e:put('error',type(e).__name__)

@@ -32,7 +32,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		return JSON.stringify({ ok: false, error: parsed.error });
 	}
 	const m = parsed.m;
-	const reader = dbState.sqlDb && rendering.get(dbState.sqlDb);
+	const reader = dbState?.sqlDb && rendering.get(dbState.sqlDb);
 	if (reader) {
 		if (!allowMessage(m)) {
 			reader.refused = true;

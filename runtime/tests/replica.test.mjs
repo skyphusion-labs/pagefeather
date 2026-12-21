@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { capture, delta, install, readerCount, eligible, readerQuery } from '../replica.mjs';
 
+class MapStorage extends Map { put(k,v) { this.set(k,v); } }
 function store() {
  const db = new DatabaseSync(':memory:');
- return {sql:{exec(sql,...p) {
+ return {kv:new MapStorage(),sql:{exec(sql,...p) {
   const stmt=db.prepare(sql);
   stmt.setReturnArrays(true);
   const rows=stmt.all(...p);
@@ -29,19 +30,20 @@ test('committed rows, blobs, deletes, schema and stale base', () => {
  assert.deepEqual(b.sql.exec('SELECT rowid,v FROM other').raw(),[[8,'x']]);
  assert.deepEqual(b.sql.exec('SELECT * FROM t').raw(),q('SELECT * FROM t').raw());
  q('BEGIN'); q('DELETE FROM t'); q('ROLLBACK');
- assert.equal(capture(a.sql,v).id,v.id);
+ assert.equal(capture(a.sql,v).version,v.version);
  q('DELETE FROM t WHERE id=1'); q("UPDATE t SET data=x'0011'"); q("INSERT INTO t VALUES(3,'aa')");
  const next=capture(a.sql,v);
- const patch=delta(next,v.id);
+ const patch=delta(next,v.version);
  assert.equal(patch.tables.length,1);
  assert.throws(()=>install(b,{...patch,tables:[...patch.tables,{name:'missing',rows:[]}]}));
+ assert.deepEqual(b.kv.get('pf-reader-version'),v.version);
  assert.equal(b.sql.exec('SELECT id FROM t').raw()[0][0],1);
  install(b,patch);
  assert.deepEqual(b.sql.exec('SELECT * FROM t').raw(),q('SELECT * FROM t').raw());
  q('ALTER TABLE t ADD COLUMN c TEXT'); q('DROP TABLE other');
  const newer=capture(a.sql,next);
- assert(delta(newer,v.id).full);
- install(b,delta(newer,v.id));
+ assert(delta(newer,v.version).full);
+ install(b,delta(newer,v.version));
  assert.throws(()=>b.sql.exec('SELECT * FROM other'));
  assert.deepEqual(b.sql.exec('SELECT * FROM t').raw(),q('SELECT * FROM t').raw());
  q('CREATE TABLE _wp_undo_state(id INTEGER PRIMARY KEY, active INTEGER)');
@@ -57,4 +59,93 @@ test('anonymous reads only, never execute ambiguous SQL',()=>{
  for(const r of [req('/wp-admin/'),req('/?preview=1'),req('/',{cookie:'a=b'}),req('/',{authorization:'test'}),req('/',{},'POST')]) assert(!eligible(r));
  assert(readerQuery('SELECT * FROM t'));
  for(const sql of ['DELETE FROM t','SELECT 1; DELETE FROM t','PRAGMA writable_schema=1','WITH t AS (SELECT 1) DELETE FROM x']) assert(!readerQuery(sql));
+});
+
+test('lagged and restarted readers recover even if a full rebuild failed after dropping tables',()=>{
+ const a=store(),b=store();
+ a.sql.exec('CREATE TABLE t(v TEXT)');
+ a.sql.exec("INSERT INTO t VALUES('first')");
+ const first=capture(a.sql);
+ install(b,delta(first,null));
+ a.sql.exec("UPDATE t SET v='second'");
+ const second=capture(a.sql,first);
+ a.sql.exec("UPDATE t SET v='third'");
+ const third=capture(a.sql,second);
+ const gap=delta(third,first.version);
+ assert.equal(gap.full,false);
+ assert.equal(gap.tables.length,1);
+ assert(delta(third,'old-format').full);
+ const rebuild=delta(third,null);
+ assert.throws(()=>install(b,{...rebuild,schema:[...rebuild.schema,['index','broken','CREATE INDEX broken ON missing(v)']]}));
+ assert.deepEqual(b.sql.exec('SELECT v FROM t').raw(),[['first']]);
+ install(b,gap);
+ assert.deepEqual(b.sql.exec('SELECT v FROM t').raw(),[['third']]);
+ const restart=capture(a.sql);
+ assert.notEqual(restart.version,third.version);
+ assert(delta(restart,third.version).full);
+ assert.deepEqual(delta(restart,restart.version).tables,[]);
+});
+test('unsafe sources refuse publication and recover after the hold clears',()=>{
+ for(const [sql,why] of [
+  ['CREATE TABLE t(_rowid_ TEXT)',/shadowed/],
+  ['CREATE TABLE t(i PRIMARY KEY) WITHOUT ROWID',/unsupported/],
+  ['CREATE VIEW v AS SELECT 1',/unsupported/],
+  ['CREATE TABLE t(v INTEGER);INSERT INTO t VALUES(9007199254740992)',/integer|too large|range/i],
+  ['CREATE TABLE t(v);INSERT INTO t VALUES(zeroblob(4194305))',/budget/],
+  ['CREATE TABLE t(v);WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20001) INSERT INTO t SELECT i FROM n',/budget/]
+ ]){
+  const a=store();
+  for(const statement of sql.split(';'))a.sql.exec(statement);
+  assert.throws(()=>capture(a.sql),why);
+ }
+ const a=store();
+ a.sql.exec('CREATE TABLE _wp_plugin_hold(v)');
+ a.sql.exec('INSERT INTO _wp_plugin_hold VALUES(1)');
+ assert.throws(()=>capture(a.sql),/hold/);
+ a.sql.exec('DELETE FROM _wp_plugin_hold');
+ assert.deepEqual(capture(a.sql).tables,[]);
+});
+
+test('serial reader queue releases after failed sync, refused PHP and a cancelled response', async()=>{
+ const {serveReader,rendering,allowMessage}=await import('../replica.mjs');
+ const a=store(),b=store();
+ a.sql.exec('CREATE TABLE t(v)');
+ a.sql.exec('INSERT INTO t VALUES(1)');
+ let image=capture(a.sql),fail=true,active=0;
+ const primary={committedImage(version){
+  assert.equal(active,0);
+  if(fail){fail=false;throw Error('offline');}
+  return delta(image,version);
+ }};
+ const object={env:{DB_IN_DO:'on',PHP_IN_DO:'on',REQUEST_FRAMES:'on',DOSQL_READERS:'4',
+  PHP_RUNTIME:{idFromName:n=>n,get:()=>primary}},ctx:{storage:b,id:{equals:()=>false}}};
+ const render=fn=>serveReader(object,new Request('https://example.org/'),fn);
+ const normal=async ({env})=>{
+  assert.equal(env.OBJECT_CACHE,'off');
+  assert.equal(env.REQUEST_FRAMES,'off');
+  assert.equal(active++,0);
+  rendering.get(b.sql).queries++;
+  await new Promise(resolve=>setTimeout(resolve,2));
+  active--;
+  return new Response('ok');
+ };
+ const offline=render(normal);
+ const denied=render(()=>{rendering.get(b.sql).refused=true;return new Response('private');});
+ const ok=render(normal);
+ await assert.rejects(offline,/offline/);
+ assert.equal(await denied,null);
+ assert.equal(await (await ok).response.text(),'ok');
+ for(const headers of [{'set-cookie':'test=1'},{}]){
+  assert.equal(await render(()=>{
+   if(headers['set-cookie'])rendering.get(b.sql).queries++;
+   return new Response('discard',{headers});
+  }),null);
+ }
+ await assert.rejects(render(()=>{throw Error('cancelled');}),/cancelled/);
+ assert.equal(rendering.has(b.sql),false);
+ a.sql.exec('UPDATE t SET v=2');image=capture(a.sql,image);
+ assert.equal((await render(normal)).tables,1);
+ assert.equal(b.sql.exec('SELECT v FROM t').one()[0],2);
+ for(const m of [{http:{}},{pluginSmtp:{}},{txn:{}},{oc:{}},{sql:'SELECT 1',http:{}},{sql:'DELETE FROM t'}])assert(!allowMessage(m));
+ assert(allowMessage({sql:'SELECT ?',params:[1]}));
 });
