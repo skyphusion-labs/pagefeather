@@ -996,6 +996,67 @@ reset_log()
 rc, r, _, _ = drive([{"id": "tb-5", "argv": ["pagefeather", "site", "status", "x"], "not_run": "no account"}], header={"tarball_shasum": None})
 ok("a file of only not-run cases needs no tarball", rc == 0 and r["tb-5"]["status"] == "not_run")
 
+# #3755: candidate mode must run the bytes it verified, never the default npm release.
+def candidate_cases():
+    import tarfile
+    archive = os.path.join(tmp, "candidate.tgz")
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, payload in [
+            ("package/package.json", json.dumps({"name": "pagefeather", "version": cm.GRAMMAR_VERSION})),
+            ("package/bin/pagefeather.mjs", """console.log(JSON.stringify({schema:1,ok:true,code:0,command:'site status',
+              site:'x',result:{candidate:true},error:null}));"""),
+        ]:
+            f = tarfile.TarInfo(name)
+            data = payload.encode()
+            f.size = len(data)
+            tar.addfile(f, io.BytesIO(data))
+    digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+    source = "a" * 40
+    with patch.object(cm, "CANDIDATE_SHA256", digest), patch.object(cm, "CANDIDATE_SOURCE", source), \
+            patch.object(cm, "check_group") as checked:
+        def attempt(label, file=archive, extra=(), **replace):
+            doc = dict(accounts={"A": ID_A}, cases=[case("fresh", "x")], scratch_root=SCR,
+                       source_sha=source, tarball_shasum=digest)
+            doc.update(replace)
+            cf = mkenv("candidate-" + label + ".json", json.dumps(doc))
+            out = cf + ".jsonl"
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = cm.main(["run", "--cases", cf, "--out", out, "--vantage", "offline",
+                              "--candidate-tarball", file, *extra])
+            return rc, out
+
+        rc, path = attempt("ok")
+        row = last_rows(path).get("fresh", {})
+        ok("candidate ran and recorded both pins", rc == 0 and checked.called and row.get("candidate_sha") == source
+           and row.get("tarball") == digest and row.get("status") == "pass")
+        rc, _ = attempt("history", extra=["--record", path])
+        ok("candidate accepts its own record", rc == 0)
+        md = os.path.join(tmp, "candidate.md")
+        ok("candidate renders with source", cm.main(["render", "--in", path, "--out", md]) == 0
+           and source[:12] in Path(md).read_text() and digest[:12] in Path(md).read_text())
+        published = dict(row, tarball=TARBALL)
+        del published["candidate_sha"]
+        release = mkenv("release.jsonl", json.dumps(published) + "\n")
+        mixed = mkenv("mixed.jsonl", Path(release).read_text() + Path(path).read_text())
+        other = mkenv("other.jsonl", json.dumps(dict(row, tarball=TARBALL)) + "\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = cm.main(["render", "--in", mixed, "--out", md + ".mix"])
+        ok("mixed builds refused before dropping a duplicate id", rc == 2)
+        for label, kwargs in [
+            ("source", dict(source_sha=SRCSHA)), ("digest", dict(tarball_shasum=TARBALL)),
+            ("missing", dict(source_sha=None)), ("changed", dict(file=mkenv("wrong.tgz", "wrong"))),
+            ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
+            ("record", dict(extra=["--record", release])), ("artifact", dict(extra=["--record", other])),
+            ("pack", dict(extra=["--pack-cmd", PACK])), ("gh", dict(extra=["--gh-cmd", GH])),
+        ]:
+            checked.reset_mock()
+            rc, out = attempt(label, **kwargs)
+            ok("candidate refuses " + label + " before credentials", rc == 2 and not checked.called and not os.path.exists(out))
+
+
+candidate_cases()
+
+
 print("N8 every path is under the scratch_root")
 bad_paths = [
     ("--state", ["site", "add", "ls1220-p1", "--state", OUTSIDE + "/ls1220-p1"]),
@@ -1235,67 +1296,6 @@ rc, r, _, _ = drive([wcase("m4-up-add", ["site", "add", "ls1220-u1", "--db", "my
                     header={"planetscale_org_sha256": sha("org-x")})
 ok("#3723: delete confirmation on an update is refused before spawn",
    r["m4-up"]["status"] == "fail" and r["m4-up"]["error_kind"] == "refused" and "update" not in stub_calls())
-
-# #3755: candidate mode must run the bytes it verified, never the default npm release.
-def candidate_cases():
-    import tarfile
-    archive = os.path.join(tmp, "candidate.tgz")
-    with tarfile.open(archive, "w:gz") as tar:
-        for name, payload in [
-            ("package/package.json", json.dumps({"name": "pagefeather", "version": cm.GRAMMAR_VERSION})),
-            ("package/bin/pagefeather.mjs", """console.log(JSON.stringify({schema:1,ok:true,code:0,command:'site status',
-              site:'x',result:{candidate:true},error:null}));"""),
-        ]:
-            f = tarfile.TarInfo(name)
-            data = payload.encode()
-            f.size = len(data)
-            tar.addfile(f, io.BytesIO(data))
-    digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
-    source = "a" * 40
-    with patch.object(cm, "CANDIDATE_SHA256", digest), patch.object(cm, "CANDIDATE_SOURCE", source), \
-            patch.object(cm, "check_group") as checked:
-        def attempt(label, file=archive, extra=(), **replace):
-            doc = dict(accounts={"A": ID_A}, cases=[case("fresh", "x")], scratch_root=SCR,
-                       source_sha=source, tarball_shasum=digest)
-            doc.update(replace)
-            cf = mkenv("candidate-" + label + ".json", json.dumps(doc))
-            out = cf + ".jsonl"
-            with contextlib.redirect_stderr(io.StringIO()):
-                rc = cm.main(["run", "--cases", cf, "--out", out, "--vantage", "offline",
-                              "--candidate-tarball", file, *extra])
-            return rc, out
-
-        rc, path = attempt("ok")
-        row = last_rows(path).get("fresh", {})
-        ok("candidate ran and recorded both pins", rc == 0 and checked.called and row.get("candidate_sha") == source
-           and row.get("tarball") == digest and row.get("status") == "pass")
-        rc, _ = attempt("history", extra=["--record", path])
-        ok("candidate accepts its own record", rc == 0)
-        md = os.path.join(tmp, "candidate.md")
-        ok("candidate renders with source", cm.main(["render", "--in", path, "--out", md]) == 0
-           and source[:12] in Path(md).read_text() and digest[:12] in Path(md).read_text())
-        published = dict(row, tarball=TARBALL)
-        del published["candidate_sha"]
-        release = mkenv("release.jsonl", json.dumps(published) + "\n")
-        mixed = mkenv("mixed.jsonl", Path(release).read_text() + Path(path).read_text())
-        other = mkenv("other.jsonl", json.dumps(dict(row, tarball=TARBALL)) + "\n")
-        with contextlib.redirect_stderr(io.StringIO()):
-            rc = cm.main(["render", "--in", mixed, "--out", md + ".mix"])
-        ok("mixed builds refused before dropping a duplicate id", rc == 2)
-        for label, kwargs in [
-            ("source", dict(source_sha=SRCSHA)), ("digest", dict(tarball_shasum=TARBALL)),
-            ("missing", dict(source_sha=None)), ("changed", dict(file=mkenv("wrong.tgz", "wrong"))),
-            ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
-            ("record", dict(extra=["--record", release])), ("artifact", dict(extra=["--record", other])),
-            ("pack", dict(extra=["--pack-cmd", PACK])), ("gh", dict(extra=["--gh-cmd", GH])),
-        ]:
-            checked.reset_mock()
-            rc, out = attempt(label, **kwargs)
-            ok("candidate refuses " + label + " before credentials", rc == 2 and not checked.called and not os.path.exists(out))
-
-
-candidate_cases()
-
 
 print("ernst M5, the CR repo, upstash names, overrides")
 ok("M5: --cust-zone on prod that does not hash to the cr_zone is refused", refused_file(
