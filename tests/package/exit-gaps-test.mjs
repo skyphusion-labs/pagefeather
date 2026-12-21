@@ -46,6 +46,17 @@ const FAKE = { CLOUDFLARE_API_TOKEN: 'tok_' + 'Q7x'.repeat(14) };
 }
 const ledgerPath = join(work, 'run.json');
 writeFileSync(ledgerPath, JSON.stringify({ name: 'pf-edge-0123456789abcdef', origin: 'https://x1.bunny.run', backend: 'sqlite' }));
+// Exercise the parser directly. The shell can also refuse an argv before it
+// reaches bunny-jobs, so the shell exit code alone cannot prove this catch.
+{
+  let error;
+  try { await jobs.main(['start', '--ledger', ledgerPath, '--bogus'], {}, { out() {} }); }
+  catch (e) { error = e; }
+  ok('bunny-jobs parser refuses an unknown flag with exit 2 and names the flag',
+    error?.exitCode === 2 && typeof error.message === 'string'
+      && /unknown option/i.test(error.message) && error.message.includes('--bogus'),
+    String(error?.message ?? 'no error'));
+}
 const badJson = join(work, 'bad.json');
 writeFileSync(badJson, '{ not json');
 
