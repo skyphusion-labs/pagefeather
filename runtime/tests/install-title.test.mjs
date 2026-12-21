@@ -107,3 +107,48 @@ test('#1098 SITE_TITLE toml line escapes a quote and refuses a control character
 	assert.equal(bad.status, 1);
 	assert.match(bad.stderr.toString(), /SITE_TITLE must be one line/);
 });
+
+// Exercise the shipped installer on both branches without touching host /tmp.
+for (const existing of [false, true]) {
+	for (const [label, prefix, mode, partial, accepted] of [
+		['#3798 complete', 'shop_', null, false, true],
+		['#3798 incomplete', 'shop_', '1', true, false],
+		['#3804 folded names', 'Shop_', '1', false, true],
+		['#3804 case insensitive', 'Shop_', '2', false, true],
+		['#3804 case sensitive', 'Shop_', '0', false, false],
+		['#3804 unreadable mode', 'Shop_', null, false, false],
+		['#3804 incomplete despite folding', 'Shop_', '1', true, false],
+	]) {
+		test(`${label} existing=${existing}`, () => {
+			const php = install.replace(/^require.*$/gm, '')
+				.replaceAll('@file_get_contents', 'fixture_input')
+				.replaceAll('@unlink', 'fixture_unlink');
+			const fixture = `<?php
+class Hyperdrive_WPDB {
+	function tables() { return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
+	function get_var($sql) {
+		if ($sql !== 'SELECT @@lower_case_table_names') exit(13);
+		return ${JSON.stringify(mode)};
+	}
+	function get_col($sql) {
+		if ($sql !== 'SHOW TABLES') exit(11);
+		return ${partial ? "array('shop_options','wp_posts','wp_users')" : "array('shop_options','shop_posts','shop_users')"};
+	}
+}
+$wpdb = new Hyperdrive_WPDB();
+function is_blog_installed() { return ${existing}; }
+function wp_install(...$args) { if (is_blog_installed()) exit(12); return array('user_id'=>1); }
+function fixture_input($file) { return 'fixture-test-input'; }
+function fixture_unlink($file) {}
+function is_email($email) { return false; }
+function update_option(...$args) {}
+function get_option($name) { return 'America/Detroit'; }
+?>`;
+			const run = spawnSync('php', [], { input: fixture + php, encoding: 'utf8' });
+			assert.equal(run.status, 0, run.stderr);
+			const result = JSON.parse(run.stdout);
+			assert.equal(result.installed, !accepted ? false : existing ? 'already' : true);
+			if (!accepted) assert.match(result.error, /incomplete/i);
+		});
+	}
+}
