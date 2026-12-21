@@ -48,7 +48,7 @@ def run(mode,n,seconds):
      info=dict(before=int(j['before'][7:]),after=int(j['after'][7:]))
     elif mixed:
      ver=pair(b);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
-     assert info['reader'] in ['0','1','2','3']
+     assert info['reader'] in [str(j) for j in range(reader_count)]
     else:
      info=json.loads(r.getheader('x-trial') or '{}')
      assert b'Hello world!' in b and b'wp-block-post-title' in b and 'served' in info and info['n']>0

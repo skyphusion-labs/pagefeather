@@ -317,9 +317,9 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			// #1277 (the main measurement): with PF_TRACE_PHP_RUNS=1 only, one m: php-run line per run (php-run-trace.mjs).
 			const runTrace = phpRunTraceOn(ENV);
 			const runStart = runTrace ? Date.now() : 0;
+			if (tag !== replicaSnapshotTag) replicaTurn++;
 			const runEp = runEpoch; // #3294 F4: counted in this epoch only
 			liveRuns++;
-			if (tag !== replicaSnapshotTag) replicaTurn++;
 			rt.retirer.runStart();
 			try {
 				return await withDbRun(dbHandler, fn); // #1087: approach A's MySQL connection lives exactly this run
