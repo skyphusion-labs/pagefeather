@@ -63,7 +63,8 @@ if args[:2] == ["bunny", "add"] and len(args) > 4:
     directory = args[4]
 elif args[:2] == ["site", "add"] and "bunny" in args and "--state" in args:
     directory = args[args.index("--state") + 1]
-fresh = {"ls1220-owned", "ls1220-u4", "ls1220-b1", "ls1220-b2", "ls1220-b3", "ls1220-b4", "ls1220-s1"}
+fresh = {"ls1220-owned", "ls1220-u4", "ls1220-b1", "ls1220-b2", "ls1220-b3", "ls1220-b4", "ls1220-s1",
+         "ls1220-seqa", "ls1220-seqb"}
 if directory and os.path.basename(directory) in fresh:
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "run.json"), "x") as ledger:
@@ -935,8 +936,11 @@ ok("--source with no source_sha in the header is refused", refused_file([src_cas
 reset_log()
 rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
 ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
-rc, r, _, _ = drive([src_case("seq-a", "ls1220-s1"), src_case("seq-b", "ls1220-s2")], header={"source_sha": SRCSHA})
-ok("source writes stay in each case checkout", rc == 0 and all(x["status"] == "pass" for x in r.values())
+# Share the pinned source, never the run directory or ledger from n6-ok (#3726).
+rc, r, _, _ = drive([src_case("seq-a", "ls1220-seqa"), src_case("seq-b", "ls1220-seqb")], header={"source_sha": SRCSHA})
+ok("source writes stay in each case checkout", rc == 0 and set(r) == {"seq-a", "seq-b"}
+   and all(x["status"] == "pass" and x.get("bunny_name") for x in r.values())
+   and r["seq-a"]["bunny_name"] != r["seq-b"]["bunny_name"]
    and not os.path.exists(os.path.join(SRC, "ignored-build")))
 dirty = os.path.join(SRC, "dirty.txt")
 with open(dirty, "w") as f:
