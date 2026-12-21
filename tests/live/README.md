@@ -34,6 +34,14 @@ stdout must be one JSON object with exactly the keys `schema`, `ok`, `code`, `co
 
 ## Output
 
+Each row records `driver_sha`, the first 12 hex characters of the driver checkout's HEAD at run start, or null if Git cannot identify it. Use a clean checkout for measurements. This field is separate from the CLI version and `source_sha`.
+
+For each attempted read-back, the driver saves scrubbed stdout in `<out>.logs/<id>.readback.out` and stderr in `<out>.logs/<id>.readback.err`, including partial output on timeout. A refusal before launch leaves empty streams. The driver rejects overlapping log names before starting any case, ignoring case differences.
+
+- `readback_exit` holds the child return code, including zero. It is null when there is no child result.
+- `readback_error` holds a scrubbed driver error for a refusal, timeout or launch failure. A nonzero CLI exit alone leaves it null.
+- `readback_note` keeps the first scrubbed stdout line, or the driver error if stdout is empty. Skipped read-backs produce no logs.
+
 Each row of the `.jsonl` file has the fields `id`, `edge`, `plan`, `family`, `verb`, `command`, `expect_exit`, `exit`, `exit_ok`, `envelope_ok`, `envelope_reason`, `error_kind`, `error_message`, `readback`, `readback_note`, `vantage`, `version`, `started_utc`, `duration_s`, `status`, and four extra fields: `site`, `not_run_reason`, `tarball` (the sha256 the run checked) and `kind` (read, add or delete, as the driver read the argv). Scrubbed stdout and stderr of each case go to `<out>.logs/<id>.out` and `<id>.err` (the directory is mode 700). No environment value is written anywhere. Every value from `env_files` and every `env_pass` value (except PATH, HOME, TMPDIR, LANG and the explicitly safe `OBJECT_CACHE_L2=on|off` settings), and its base64, is replaced with `[REDACTED]`. Credential file values are always scrubbed regardless of length or name. A `${VAR}` that holds such a value is refused. Any run of 32 or more hex characters in a row, a log or a table is cut to its first 8. A needle is a needle whatever its length, so do not put a short common word in a credential file.
 
 `render` draws one table from a closed set of fields: id, edge, plan, verb, command, numbers, true and false, the fixed status words, and the not-run reason. It never prints `error_message` or `readback_note`. It replaces U+2013 and U+2014 with `--`. It refuses (exit 2, no file) when any cell holds a run of 32 or more hex characters.
