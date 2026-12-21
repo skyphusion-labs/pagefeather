@@ -271,6 +271,7 @@ checks the project record convention described below. The eight contract points 
 - `--attach` takes a reference: a Hyperdrive id on Cloudflare, a file path on a run-dir edge. A connection string (`scheme://` or `user:pass@host`) is refused before anything runs, and a value that is not a Hyperdrive id is never written as the database reference of the record.
 - `--x-file=path` and `--x-file path` are the same flag for every credential file flag. A token file is opened once and checked on the open file. A token read from `--cloudflare-token-file` (also for `--edge azion`) is scrubbed from every line and error.
 - With no `--edge`, a `--state` that is a run directory (it fails the state directory checks) falls back to the record in the default state directory; if there is none, the refusal says to add `--edge`.
+- On a miss in an explicit state directory, check the project record for a run-directory edge. Its recorded run directory must match the resolved `--state`. If the project record is corrupt or the project directory is unsafe, explain the lookup and stop before loading an edge. For run-directory edges, `site list --edge <edge> --state <dir>` shows valid project records matching that run directory. Omit `--state` to list all project records for the edge.
 - The direct program door `node deploy/onboard/onboard.mjs` has no `--json` and refuses it with exit 2. It exits 0, 2 or 1.
 - Error kinds: `usage`, `refused`, `locked`, `unsupported`, `auth`, `provider`, `partial`.
 
