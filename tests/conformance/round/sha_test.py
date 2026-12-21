@@ -76,7 +76,7 @@ try:
 
     # the pinned floor constant
     check("FLOOR_SHA is 40 lowercase hex", S.is_sha(S.FLOOR_SHA) and S.is_sha(S.FLOOR_SHA_PLACEHOLDER))
-    check("FLOOR_SHA is pinned (the #2780 squash on main) and floor_is_pinned says so", S.FLOOR_SHA == "cc6e36e6c161a922d1b13e6fd9c4e72131b30b36" and S.floor_is_pinned())
+    check("FLOOR_SHA is pinned (the #3670 squash on main) and floor_is_pinned says so", S.FLOOR_SHA == "d273d4bad52508bca4c575541cd55691a5a5d8d4" and S.floor_is_pinned())
     refuses("the placeholder floor refuses every sha (the workflow cannot run by accident)", "FLOOR_UNPINNED", S.check_sha, repo, C, floor=S.FLOOR_SHA_PLACEHOLDER)
     refuses("the shipped floor, not held by this clone, refuses a sha as not above it", "SHA_NOT_ABOVE_FLOOR", S.check_sha, repo, C)
     check("floor_is_pinned is true for a real floor", S.floor_is_pinned(B))
