@@ -51,3 +51,22 @@ one replica while another observes 34 commits, restarts a replica and the
 primary, then interrupts transfer after capture. Check the post-restart
 version, full image reload and rollback. Fault injection exists only in this
 gated research harness. Never point it at a live customer database.
+
+## Separate timing probe
+
+The normal Worker clock can stand still through a PHP turn. The gateway
+and object can also disagree about time. Negative inbox values and zeros
+from that clock cannot explain client latency. For a separate diagnostic
+run only, use `python3 research/replica/probe.py SOURCE EMPTY_DESTINATION`
+with a built control or candidate source tree and a new destination path.
+Deploy the generated WfP user script to the disposable namespace. Repeat
+the hot-product test after priming. No new binding is needed. The harness
+uses a separate object named trial-clock. All timestamps come from that
+one object. The probe takes two readings before requesting the lock, one
+at grant and one after the whole PHP turn, including frame processing.
+
+The client records floorMs (back-to-back clock calls), queueMs (until
+grant) and turnMs (through completion). Every interval includes observer
+overhead. None measures pure CPU time. Keep diagnostic timings separate
+from the uninstrumented throughput results. Require coherent timestamps
+and a positive control before interpreting them.

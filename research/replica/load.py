@@ -35,7 +35,7 @@ def reset_store(mode):
    assert r.status==200 and json.loads(b)['after']=='Version6'
  finally:conn.close()
 def run(mode,n,seconds):
- events=[];loads=[];start=0
+ events=[];loads=[];start=0;failures=[]
  wide=mode=='wide'
  store=wide or mode=='woo'
  mixed=mode=='mixed' or store
@@ -56,27 +56,28 @@ def run(mode,n,seconds):
    if writer:path='/'+op+'/'+str(number)+('/'+str(slot) if wide else '')
    elif store:path='/wp-json/wc/store/v1/products/'+str(product_ids[slot] if wide else product_id)
    else:path='/wp-json/wp/v2/posts/1' if mixed else '/'
-   t=time.monotonic();status='exception';info={};error='';ver=None
+   t=time.monotonic();status='exception';info={};error='';ver=None;stage='connect';r=None
    try:
     conn.request('POST' if writer else 'GET',path,b'n=1' if writer else None,headers={'Authorization':'Bearer '+key,'User-Agent':'Pagefeather-Research/1.0'})
-    r=conn.getresponse();b=r.read();status=r.status
+    stage='headers';r=conn.getresponse();stage='body';b=r.read();status=r.status;stage='validate'
     if status==429 or b'quota exceeded' in b.lower() or b'error code: 1027' in b:stop.set()
-    if status!=200:error='http'+str(status)+' '+str(b[:28]) if len(b)<100 else 'http'+str(status)
+    if status!=200:error='http'+str(status)
     elif writer:
      j=json.loads(b);ver=number
      assert not j['error'] and j['during']=='Version'+str(number) and j['after']==(j['before'] if op=='abort' else j['during'])
      info=dict(before=int(j['before'][7:]),after=int(j['after'][7:]))
      if store:
       q=json.loads(r.getheader('x-trial-timing') or '{}')
-      for field in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms']:
+      for field in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms','floorMs','queueMs','turnMs']:
        if isinstance(q.get(field),(float,int)):info[field]=q[field]
       assert 'waitMs' in info and 'x-php-ms' in info
-      for field in ['x-php-ms','x-d1-ms']:
-       if r.getheader(field):info[field]=float(r.getheader(field))
+      if 'floorMs' in q:
+       assert min(info[k] for k in ('floorMs','queueMs','turnMs'))>=0
     elif mixed:
      ver=pair(b,slot);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
      if store:
       info.update(json.loads(r.getheader('x-pf-reader-metrics') or '{}'))
+      stage='reader-metrics'
       assert info['calls']>0
      assert info['reader'] in [str(j) for j in range(reader_count)]
     else:
@@ -84,10 +85,15 @@ def run(mode,n,seconds):
      assert b'Hello world!' in b and b'wp-block-post-title' in b and 'served' in info and info['n']>0
     if wide:info['slot']=slot
    except Exception as e:
-    error=type(e).__name__;conn.close()
+    error=type(e).__name__
+    if isinstance(e,KeyError) and e.args[0] in ('calls','sku','price','prices','name','description','id','title','before','during','after','error'):error+=':'+e.args[0]
+    conn.close()
    end=time.monotonic()
    events.append((t-start,end-start,op,status,error,ver,info))
-   if error:time.sleep(.2)
+   if error:
+    failures.append(dict(start=round(t-start,5),end=round(end-start,5),op=op,slot=slot,lane=i,status=status,error=error,stage=stage,reader=info.get('reader'),
+      version=number if writer else None,ray=r.getheader('cf-ray') if status!='exception' else None))
+    time.sleep(.2)
   conn.close()
  with cf.ThreadPoolExecutor(n) as ex:
   tasks=[ex.submit(lane,i) for i in range(n)]
@@ -96,13 +102,13 @@ def run(mode,n,seconds):
    time.sleep(1);c,d=cpu();loads.append(round(100*(1-(d-b)/max(1,c-a)),1));a,b=c,d
   for f in tasks:f.result()
  valid=[e for e in events if not e[4]]
- result=dict(mode=mode,clients=n,seconds=seconds,admitted=len(events),valid=len(valid),drain=round(max([e[1] for e in events]+[seconds])-seconds,2),rps=round(sum(e[1]<=seconds for e in valid)/seconds,2),cpu=summary(loads),status=dict(collections.Counter(e[3] for e in events)),errors=dict(collections.Counter(e[4] for e in events if e[4])),latency_ms={})
+ result=dict(failures=failures,mode=mode,clients=n,seconds=seconds,admitted=len(events),valid=len(valid),drain=round(max([e[1] for e in events]+[seconds])-seconds,2),rps=round(sum(e[1]<=seconds for e in valid)/seconds,2),cpu=summary(loads),status=dict(collections.Counter(e[3] for e in events)),errors=dict(collections.Counter(e[4] for e in events if e[4])),latency_ms={})
  for op in sorted(set(e[2] for e in events)):
   group=[e for e in valid if e[2]==op];result['latency_ms'][op]=dict(count=len(group),ms=summary([1000*(e[1]-e[0]) for e in group]))
  if mixed:
   reads=[e for e in valid if e[2]=='read'];writes=[e for e in valid if e[2]!='read']
   if store:
-   result['writerTiming']={key:summary([e[6][key] for e in writes if key in e[6]]) for key in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms']}
+   result['writerTiming']={key:summary([e[6][key] for e in writes if key in e[6]]) for key in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms','floorMs','queueMs','turnMs']}
    result['retained']=sum(e[6].get('retained',0) for e in reads)
    result['joined']=sum(bool(e[6].get('joined')) for e in reads)
    result.update(phases={k:summary([e[6][k] for e in reads]) for k in ['queue','sync','render','hits','calls','rows']},cacheHits=sum(e[6]['hits'] for e in reads),warmReads=sum(e[6]['hits']>0 for e in reads),partial=sum(e[6]['partial']>0 for e in reads))
