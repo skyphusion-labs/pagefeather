@@ -14,6 +14,10 @@ export default {
 		if (req.method === 'POST' && url.pathname === '/_install' && admin) {
 			headers.set('x-spike-token',env.SPIKE_TOKEN);
 			headers.set('x-admin-password',crypto.randomUUID());
+		} else if (admin && req.method === 'POST' && ['/inflate','/shrink'].includes(url.pathname)) {
+			headers.set('x-trial-op',url.pathname.slice(1));
+			headers.set('x-trial-id','0');
+			url.pathname='/';
 		} else if (req.method === 'POST' && /^\/(commit|abort|savepoint|delete|insert)\/[0-9]{1,5}$/.test(url.pathname)) {
 			const [,op,n] = url.pathname.split('/');
 			headers.set('x-trial-op',op);

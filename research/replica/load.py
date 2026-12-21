@@ -22,7 +22,7 @@ def summary(v):
 def run(mode,n,seconds):
  events=[];loads=[];start=0
  mixed=mode=='mixed'
- host=('pf-repl-3793-c8e' if mixed else 'pf-a3794-'+mode)+'.skyphusion.workers.dev'
+ host=hosts[mode]
  def ready():
   nonlocal start
   start=time.monotonic()

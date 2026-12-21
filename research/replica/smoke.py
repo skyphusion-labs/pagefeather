@@ -44,4 +44,12 @@ if __name__=='__main__':
     for count in range(int(os.getenv('PRIOR_COUNT','0'))+1,int(os.getenv('PRIOR_COUNT','0'))+3):
         reply,reader=hit('/wp-json/wp/v2/posts')
         assert reader is None and reply['count']==count
+    try:
+        assert hit('/inflate')[0]=={'rows':16,'error':''}
+        page,reader=hit('/')
+        assert reader is None and 'Version6' in page
+        assert hit('/abort/998')[0]['after']=='Version6'
+    finally:
+        assert hit('/shrink')[0]=={'rows':0,'error':''}
+    verify(6)
     print('verified',sorted(observed))

@@ -10,6 +10,19 @@ add_action( 'init', function () {
 	$op = $_SERVER['HTTP_X_TRIAL_OP'] ?? '';
 	if ( ! $op || 'POST' !== $_SERVER['REQUEST_METHOD'] ) return;
 	$n = (int) $_SERVER['HTTP_X_TRIAL_ID'];
+	// Force an over-budget image, then recover. The payload is fixed, never client input.
+	if ( 'inflate' === $op || 'shrink' === $op ) {
+		for ( $i = 0; $i < 16; ++$i ) {
+			$name = 'replica_budget_' . $i;
+			if ( 'inflate' === $op ) {
+				update_option( $name, str_repeat( 'a', 100000 ), false );
+			} else {
+				delete_option( $name );
+			}
+		}
+		$rows = $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->options WHERE option_name LIKE 'replica_budget_%'" );
+		wp_send_json( array( 'rows' => (int) $rows, 'error' => $wpdb->last_error ) );
+	}
 	$posts = $wpdb->posts;
 	$title = function () use ( $wpdb, $posts ) {
 		return $wpdb->get_var( "SELECT post_title FROM $posts WHERE ID=1" );
