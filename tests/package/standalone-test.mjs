@@ -36,7 +36,7 @@ const bad = (status, code) => res(status, { success: false, errors: [{ code, mes
 // scripts: name -> { tags, bindings, meta }. Knobs on st: missCode (the code of a settings 404), listHides (names the plain list omits), tagsNull (names whose settings answer tags null), breakOnDelete (a deleted Worker's settings read answers 500), doShared (names whose DELETE without force is 403 code 10064), plan ('paid'|'free'|'weird'), listFail, tagsFail (the settings read), dropTags (an upload drops the tags), tagStuck (a PATCH is ignored), patchDrops (a PATCH empties the tags), filterOmits (the list filter hides marked Workers), filterAll (the list filter shows every Worker),
 // deleteStuck, probeDeleteFail, untag { name, afterReads }, subdomain.
 function makeCf(init = {}) {
-  const st = { calls: [], scripts: new Map(), reservations: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
+  const st = { hyperdrive: { id: HD, origin: { scheme: 'mysql', host: 'db.example.test' } }, calls: [], scripts: new Map(), reservations: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
   st.writes = () => st.calls.filter((c) => !c.startsWith('GET '));
   st.fetchImpl = async (url, init2 = {}) => {
     st.urls = (st.urls || []).concat(String(url));
@@ -296,13 +296,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const collision = await go(['preview', 'add', '--kind', 'wp', 'blog', '--json'], occupied);
   ok('preview refuses an existing bucket and makes no writes', collision.code === 2 && /already exists/.test(collision.err)
     && occupied.writes().length === 0, collision.err);
-  // #2898 review: add never reads the Hyperdrive config, so preview reports what it could read and does not refuse.
-  const missingCf = makeCf();
+  // Preview still reports missing prerequisites without making changes.
+  const missingCf = makeCf({ hyperdrive: null });
   const missing = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none', '--json'], missingCf);
   const missingPlan = missing.out ? JSON.parse(missing.out) : {};
-  ok('preview reports an unreadable Hyperdrive configuration as unverified and does not refuse what add would run',
+  ok('preview reports an unreadable Hyperdrive configuration as unverified without writing',
     missing.code === 0 && missingPlan.database?.configRead === 'unverified' && missingCf.writes().length === 0, missing.err);
-  const human = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], makeCf());
+  const human = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], missingCf);
   ok('human preview names the unread Hyperdrive config', human.code === 0 && /could not be read/.test(human.out), human.err);
   const postgres = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'],
     makeCf({ hyperdrive: { id: HD, origin: { scheme: 'postgres' } } }));
@@ -1187,13 +1187,52 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     };
     return { st, fetchImpl };
   };
+  // #3539: --attach must get the same trigger and SQL defaults as --create planetscale.
+  const attach = ['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1'];
+  const origin = host => ({ id: HD, origin: { scheme: 'mysql', host, password: 'private-origin' } });
+  for (const host of ['aws-us-east-1.connect.psdb.cloud', 'US-EAST.connect.psdb.cloud.']) {
+    const st = makeCf({ hyperdrive: origin(host) });
+    const site = verSite({ noTriggers: true });
+    const result = await go(attach, st, { extra: { siteFetchImpl: site.fetchImpl, checkFetch: site.fetchImpl } });
+    const bindings = st.scripts.get('mystore')?.meta.bindings || [];
+    ok('attached PlanetScale uses Vitess settings and skips trigger creation', result.code === 0 &&
+      !site.st.calls.some(c => c.startsWith('POST /_ocversions')) &&
+      !bindings.some(b => b.name === 'OBJECT_CACHE_VERSIONS' && b.text === 'on') &&
+      bindings.some(b => b.name === 'HYPERDRIVE_SQL_MODE' && b.text === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION') &&
+      !result.out.includes('private-origin') && !result.err.includes('private-origin'), result.err);
+  }
+  const other = makeCf({ hyperdrive: origin('east.connect.psdb.cloud.example.org') });
+  const ordinary = verSite();
+  const normal = await go(attach, other, { extra: { siteFetchImpl: ordinary.fetchImpl, checkFetch: ordinary.fetchImpl } });
+  ok('a lookalike suffix keeps the default MySQL triggers and mode', normal.code === 0 && ordinary.st.table &&
+    !other.scripts.get('mystore').meta.bindings.some(b => b.name === 'HYPERDRIVE_SQL_MODE'), normal.err);
+  for (const config of [null, { id: HD }, { ...origin('db.example.test'), id: 'f'.repeat(32) }]) {
+    const st = makeCf({ hyperdrive: config });
+    const result = await go(attach, st);
+    ok('an unreadable or different origin stops attach before even the plan probe', result.code === 2 &&
+      /Hyperdrive/.test(result.err) && !st.writes().length && !result.err.includes('private-origin'), result.err);
+  }
+  const conflict = makeCf({ hyperdrive: origin('east.connect.psdb.cloud') });
+  const refused = await go(attach, conflict, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'external' } });
+  ok('a conflicting provider cannot enable triggers on PlanetScale', refused.code === 2 && !conflict.writes().length, refused.err);
   const vOk = verSite(); const cv1 = makeCf();
   const rv1 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv1, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'azure' }, extra: { siteFetchImpl: vOk.fetchImpl, checkFetch: vOk.fetchImpl } });
   ok('#2366 azure add: the table is installed (status, install, status) and the check passes', rv1.code === 0 && vOk.st.table === true && vOk.st.calls.filter((c) => c.startsWith('POST /_ocversions?op=install')).length === 1 && JSON.parse(rv1.out).check === 'passed', `${rv1.code} ${rv1.err} ${vOk.st.calls.join(' | ')}`);
   const vBad = verSite({ noTriggers: true }); const cv2 = makeCf();
   const rv2 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv2, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'azure' }, extra: { siteFetchImpl: vBad.fetchImpl, checkFetch: vBad.fetchImpl } });
   ok('#2366 the table cannot be made: exit 1, check failed, the message names /_ocversions', rv2.code === 1 && JSON.parse(rv2.out).check === 'failed' && /FAIL\s+\/_ocversions: .*no versions table/.test(rv2.err), `${rv2.code} ${rv2.out} ${rv2.err}`);
-  const vPs = verSite(); const cv3 = makeCf();
+  // Run the public site check against the very Worker whose install check failed.
+  const { siteMain } = await imp('deploy/provision/site-command.mjs');
+  const out = [], err = [], writes = cv2.writes().length;
+  const code = await siteMain(['check', 'mystore', '--edge', 'cloudflare', '--state', work, '--json'], baseEnv,
+    { out: line => out.push(line), err: line => err.push(line) },
+    { load: async () => (argv, env, io) => sa.main(argv, env, { ...io, fetchImpl: cv2.fetchImpl,
+      siteFetchImpl: vBad.fetchImpl, loadBundle: bundle }) });
+  const checked = JSON.parse(out.join('')).result?.report?.site;
+  ok('site check after a failed install reports the limited scope alongside HTTP 200',
+    rv2.code === 1 && code === 0 && checked?.homepageStatus === 200 && checked.checkScope === 'public-homepage' &&
+    checked.postInstallCheck === 'not-run' && err.join('').includes('post-install checks') && cv2.writes().length === writes, err.join(''));
+  const vPs = verSite(); const cv3 = makeCf({ hyperdrive: origin('east.connect.psdb.cloud') });
   const rv3 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv3, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'planetscale', HYPERDRIVE_SQL_MODE: undefined }, extra: { siteFetchImpl: vPs.fetchImpl, checkFetch: async (u, i) => (new URL(u).pathname === '/_ocversions' ? new Response(JSON.stringify({ ok: true, table: false, complete: false }), { status: 200 }) : vPs.fetchImpl(u, i)) } });
   ok('#2366 planetscale (versions off): no /_ocversions call is made by the add, and a missing table is not a failure', !vPs.st.calls.some((c) => c.includes('/_ocversions') && c.startsWith('POST')) && rv3.code === 0, `${rv3.code} ${rv3.err} ${vPs.st.calls.join(' | ')}`);
 }
@@ -1487,6 +1526,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   };
   const r = await go(['doctor', 'blog'], cf, { extra });
   const report = r.out ? JSON.parse(r.out) : {};
+  ok('doctor scopes HTTP 200 to the public homepage and disclaims the install check',
+    report.site?.checkScope === 'public-homepage' && report.site?.postInstallCheck === 'not-run' &&
+    /does not run the post-install checks/.test(r.err), r.err);
   ok('worker doctor reports active version, pinned bundle and public homepage with reads only',
     r.code === 0 && report.site?.version === 'v1' && report.bundle?.tag === 'v9.9.9'
     && report.site?.homepageStatus === 200 && report.site?.bindings.some((b) => b.name === 'PHP_RUNTIME')
