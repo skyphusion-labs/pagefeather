@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mutation run of the `onboard planetscale` spend and TLS-upgrade guards (pagefeather#3111, #3112, #3119, #3121, #3122).
+# Mutation run of the Azure and PlanetScale creation and TLS-upgrade guards (pagefeather#3111, #3112, #3119, #3121, #3122).
 # The original and an unmutated copy must pass. Each edit must change the copy exactly once, and onboard-test.mjs must
 # report a failed assertion for every mutant. Offline: the suite uses a fake fetch and a fake runner; nothing is made.
 #   deploy/onboard/tests/onboard-mutations.sh
@@ -55,6 +55,8 @@ PY
 }
 mutate "#3111: HYPERDRIVE_ID without --tls-upgrade is not refused" \
   "if (provider === 'planetscale' && io.env.HYPERDRIVE_ID !== undefined && !io.tlsUpgrade) {" "if (false) {"
+mutate "#3151: an empty Azure HYPERDRIVE_ID is read as unset" \
+  "if (provider === 'azure' && io.env.HYPERDRIVE_ID === '') {" "if (false) {"
 mutate "#3121: an empty HYPERDRIVE_ID is read as unset" \
   "if (provider === 'planetscale' && io.env.HYPERDRIVE_ID === '' && !io.tlsUpgrade) {" "if (false) {"
 mutate "#3121: --name and --out take a flag as their value" \

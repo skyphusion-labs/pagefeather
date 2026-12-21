@@ -386,6 +386,27 @@ await ok('azure: the run never writes a server parameter: no az command, no sql_
   await onboard('azure', makeIo({ env: azEnv({ AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 'srv' }), fetchImpl: fakeFetch(cfHandler), run }));
   return run.calls.every((c) => c.cmd === 'python3') && !JSON.stringify(run.calls).includes('sql_mode');
 });
+// #3151: an empty expansion must never select Azure database creation.
+for (const dryRun of [false, true]) {
+  for (const tlsUpgrade of [false, true]) {
+    await ok(`#3151 azure empty HYPERDRIVE_ID refuses before IO (dryRun=${dryRun}, tlsUpgrade=${tlsUpgrade})`, async () => {
+      const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+      const io = makeIo({ env: azEnv({ HYPERDRIVE_ID: '' }), fetchImpl, run, dryRun });
+      await assert.rejects(onboard('azure', { ...io, tlsUpgrade }),
+        { exitCode: 2, message: /HYPERDRIVE_ID is set but empty/ });
+      return fetchImpl.calls.length === 0 && run.calls.length === 0;
+    });
+  }
+}
+await ok('#3151 azure dry run distinguishes an absent ID from reuse', async () => {
+  const id = 'fedcba9876543210fedcba9876543210';
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const plan = env => onboard('azure', makeIo({ env, fetchImpl, run, dryRun: true }));
+  const create = await plan(azEnv());
+  const reuse = await plan(azEnv({ HYPERDRIVE_ID: id }));
+  return create.database === azureDatabaseFor('wp-site') && !create.reuse_hyperdrive_id
+    && reuse.reuse_hyperdrive_id === id && !reuse.database && fetchImpl.calls.length === 0 && run.calls.length === 0;
+});
 await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate, runs no command, and the file has no MADE_BY', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun(), dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
   const id = 'fedcba9876543210fedcba9876543210';
