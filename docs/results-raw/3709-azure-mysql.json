@@ -172,7 +172,71 @@
         [5.56, 37.41, 6.63525390625, 1114.15, 37782550, 605441],
         [5.59, 4.3, 6.103515625, 476.14, 3166483, 38143]
       ],
-      "origin_connection_limit": 60
+      "origin_connection_limit": 60,
+      "telemetry_counts": {
+        "service": "lat1221hd",
+        "window_epoch_ms": [
+          1797855848310,
+          1797856238450
+        ],
+        "perf_total": 2633,
+        "perf_by_status_queried": {
+          "200": 2633,
+          "500": 0,
+          "502": 0,
+          "503": 0,
+          "504": 0
+        }
+      },
+      "deployment_readback": {
+        "placement_mode": "targeted",
+        "workers_dev_enabled": true,
+        "custom_domains": [],
+        "versions": [
+          {
+            "version_id": "63e2f379-5767-467b-af98-3989a6c77f99",
+            "percentage": 100
+          }
+        ]
+      },
+      "azure_setup_stdout": [
+        "lat1221-hd",
+        "Ready",
+        "Standard_D2ds_v4",
+        "East US",
+        "128",
+        "max_connections 1365",
+        "require_secure_transport ON",
+        "16 firewall rules"
+      ],
+      "mysql_site_readback": {
+        "max_connections": 1365,
+        "max_user_connections": 500,
+        "require_secure_transport": 1,
+        "Ssl_cipher": "TLS_AES_128_GCM_SHA256"
+      },
+      "store": {
+        "import_target": "lat1221-hd",
+        "import_schema": "lat1221hd",
+        "loader_stdout": [
+          "sample store: admin password replaced (kind a /_sqlimport, user ID 1, admin)",
+          "ok   admin login (302): 302",
+          "ok   published products (Store API x-wp-total): 2609",
+          "ok   orders (wp_wc_orders): 900",
+          "ok   users (wp_users): 1"
+        ],
+        "prep_stdout": [
+          "purchasable 5"
+        ],
+        "timed_server": "lat1221-hd",
+        "sql_after_setup": {
+          "published_products": 2614,
+          "orders": 900,
+          "users": 1
+        }
+      },
+      "intervals_marker": "Client sampler records system counters on the load host. The final interval can be shorter than the regular samples.",
+      "hyperdrive_query_cache_disabled": true
     },
     "direct": {
       "site": "lat1221direct",
@@ -339,7 +403,140 @@
         "LAT_USER",
         "LAT_PASSWORD",
         "LAT_DB"
-      ]
+      ],
+      "telemetry_counts": {
+        "service": "lat1221direct",
+        "window_epoch_ms": [
+          1797856435580,
+          1797856823740
+        ],
+        "perf_total": 2772,
+        "perf_by_status_queried": {
+          "200": 2772,
+          "500": 0,
+          "502": 0,
+          "503": 0,
+          "504": 0
+        }
+      },
+      "deployment_readback": {
+        "placement_mode": "targeted",
+        "workers_dev_enabled": true,
+        "custom_domains": [],
+        "versions": [
+          {
+            "version_id": "8298b82e-b31d-4ac7-9388-c88260d9439c",
+            "percentage": 100
+          }
+        ]
+      },
+      "azure_setup_stdout": [
+        "lat1221-direct",
+        "Ready",
+        "Standard_D2ds_v4",
+        "East US",
+        "128",
+        "max_connections 1365",
+        "require_secure_transport ON",
+        "1 firewall rules"
+      ],
+      "mysql_site_readback": {
+        "max_connections": 1365,
+        "max_user_connections": 500,
+        "require_secure_transport": 1,
+        "Ssl_cipher": "TLS_AES_128_GCM_SHA256"
+      },
+      "store": {
+        "import_target": "lat1221-hd",
+        "import_schema": "lat1221direct",
+        "loader_stdout": [
+          "sample store: admin password replaced (kind a /_sqlimport, user ID 1, admin)",
+          "ok   admin login (302): 302",
+          "ok   published products (Store API x-wp-total): 2609",
+          "ok   orders (wp_wc_orders): 900",
+          "ok   users (wp_users): 1"
+        ],
+        "prep_stdout": [
+          "purchasable 5"
+        ],
+        "timed_server": "lat1221-direct",
+        "sql_after_setup": {
+          "published_products": 2614,
+          "orders": 900,
+          "users": 1
+        }
+      },
+      "intervals_marker": "Client sampler records system counters on the load host. The final interval can be shorter than the regular samples.",
+      "copy_checks": {
+        "from": "lat1221-hd",
+        "to": "lat1221-direct",
+        "schema": "lat1221direct",
+        "before_reconciliation": "Full row comparison of wp_posts found zero changed or missing rows and one extra row on direct, ID 25 (auto-draft). It was absent from staging at readback. Deleted that one row from the direct copy.",
+        "method": "CHECKSUM TABLE on staging and direct for each table. Required two equal, non-NULL results. Output recorded equality only, not the numeric checksums.",
+        "stdout": [
+          "stale draft removed 1",
+          "wp_users matches",
+          "wp_wc_orders matches",
+          "wp_posts matches"
+        ]
+      },
+      "firewall": {
+        "wrapper_exit_code": 0,
+        "wrapper_stderr": "Verified direct firewall closure: []",
+        "independent_command": "az mysql flexible-server firewall-rule list -g rg-lat1221-direct -n lat1221-direct -o json",
+        "independent_exit_code": 0,
+        "independent_result": []
+      }
     }
+  },
+  "evidence_sources": {
+    "scope": "Redacted summaries of live readbacks and checks. No credential values or full account responses are stored.",
+    "worker": "GET workers/scripts/{site}/settings for placement and bindings, GET workers/scripts/{site}/subdomain for enabled, GET workers/domains for custom domains. GET workers/scripts/{site}/deployments, assert exactly one version in deployments[0].versions with percentage 100 before starting the client.",
+    "mysql": "Azure CLI flexible-server show and parameter show at setup. Site SQL over VERIFY_IDENTITY: SELECT @@max_connections, @@max_user_connections, @@require_secure_transport and SHOW SESSION STATUS LIKE Ssl_cipher.",
+    "store": "Loader output for each import, then site SQL on the timed server. Counts of published products in wp_posts, rows in wp_wc_orders and wp_users.",
+    "telemetry": "Cloudflare Workers telemetry via deploy/doctor-lib/facts.py, filtered by service over the whole client window. Count grouped by m for the perf total. Separate numeric status counts for m=perf. Percentiles use m=perf across all six steps.",
+    "cpu": "Mean non-idle CPU is sum(elapsed_s * non_idle_cpu_pct) / sum(elapsed_s) across all intervals. Peak is the highest interval value."
+  },
+  "post_run_upgrade": {
+    "site": "lat1221hd",
+    "function": "tests/conformance/box-job.sh store_db_update",
+    "expected_db_version": 64486,
+    "fresh_import_stdout": [
+      "ok   wp-admin-load: wp-admin/ settled at /wp-admin/upgrade.php (HTTP 200); upgrade.php step 1 answered HTTP 200",
+      "ok   wp-admin-settled: HTTP 200 at /wp-admin/",
+      "ok   db-version: stored 64486, expected 64486",
+      "db-update: PASS"
+    ],
+    "repeat_stdout": [
+      "ok   wp-admin-load: wp-admin/ settled at /wp-admin/ (HTTP 200); no upgrade page was offered",
+      "ok   wp-admin-settled: HTTP 200 at /wp-admin/",
+      "ok   db-version: stored 64486, expected 64486",
+      "db-update: PASS"
+    ],
+    "sql_db_version": [
+      61833,
+      64486,
+      64486
+    ]
+  },
+  "teardown": {
+    "hd": {
+      "terraform_destroy": "Apply complete! Resources: 0 added, 0 changed, 23 destroyed.",
+      "state_list_exit_code": 0,
+      "state_list": [],
+      "resource_group_exists": false
+    },
+    "direct": {
+      "terraform_destroy": "Apply complete! Resources: 0 added, 0 changed, 7 destroyed.",
+      "state_list_exit_code": 0,
+      "state_list": [],
+      "resource_group_exists": false
+    }
+  },
+  "matching_config": {
+    "OPCACHE_REMOTE": "on",
+    "SITE_REMOTE": "on",
+    "OBJECT_CACHE": "on",
+    "OBJECT_CACHE_L2": "off"
   }
 }

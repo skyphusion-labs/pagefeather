@@ -1,6 +1,6 @@
 ## Direct MySQL and Hyperdrive at 100 WooCommerce clients (#3709)
 
-Both Workers ran in Ashburn (IAD) in the placement probes. At 100 clients, direct MySQL had a lower p95 on all three routes in this run. The largest gap was 280 ms on uncached requests. The uncached medians differed by 11 ms. The direct run had one HTTP 5xx (#3746). The load client reached full CPU use in both runs. This pair cannot establish a throughput limit or a reliable winner.
+Both Workers ran in Ashburn (IAD) in the placement probes. At 100 clients, direct MySQL had a lower p95 on all three routes in this run. The largest gap was 280 ms on uncached requests. At 100 clients, the uncached medians differed by 11 ms. At one client, direct had a higher p95 for browse (3,518 vs 2,819 ms) and cached requests (520 vs 453 ms), but a lower uncached p95 by 554 ms. The uncached median was 43 ms higher with one client on direct. The direct run had one HTTP 5xx (#3746). The load client used nearly all available CPU in both runs. This pair cannot establish a throughput limit or a reliable winner.
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -9,7 +9,7 @@ Both Workers ran in Ashburn (IAD) in the placement probes. At 100 clients, direc
 
 ### What connected to MySQL
 
-The [experiment](../../../research/lat1221/README.md) used revision `720ef46643f870d587f9b11d3159df46e1174dd5` (#3710). The two Workers used the lean driver. Both served only on workers.dev. Cloudflare reported targeted placement in `azure:eastus` and a single version serving all traffic for each test.
+The [experiment](../../../research/lat1221/README.md) used revision `720ef46643f870d587f9b11d3159df46e1174dd5` (#3710). The two Workers used the lean driver. Both had workers.dev enabled. The account reported no custom Worker domains. The client used the workers.dev addresses. Cloudflare reported targeted placement in `azure:eastus` and a single version serving all traffic for each test.
 
 | Live check at the start of load | Hyperdrive | Direct |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ The [experiment](../../../research/lat1221/README.md) used revision `720ef46643f
 | Database access | Approach A, origin pool limit 60, query cache disabled | MySQL over TCP with STARTTLS and the site secrets `LAT_USER`, `LAT_PASSWORD` and `LAT_DB` |
 | Execution header on three operator probes | `remote-IAD` | `remote-IAD` |
 
-The direct site used a separate staging database behind Hyperdrive for the import and store setup. We copied that database to the direct server over verified TLS. WordPress removed an old auto-draft during the copy. After removing that same draft from the copy, MySQL checksums matched staging for posts, orders and users. We replaced the staging Worker with the [direct transport](../../../research/lat1221/direct.mjs) and removed the staging Hyperdrive config before either timed run.
+The direct site used a separate staging database behind Hyperdrive for the import and store setup. We copied that database to the direct server over verified TLS. An old auto-draft was present in the copy and absent from staging at readback. After removing that same draft from the copy, MySQL checksums matched staging for posts, orders and users. We replaced the staging Worker with the [direct transport](../../../research/lat1221/direct.mjs) and removed the staging Hyperdrive config before either timed run.
 
 A warmup with `LAT_PREFLIGHT=1` logged `lat1221-tls` with session cipher `TLS_AES_128_GCM_SHA256`, 45 ms to connect and 25 ms for ten sequential `SELECT 1` queries. We removed the flag and checked the live settings again before timing. The direct firewall wrapper returned exit 0. An independent Azure read returned `[]` after the test.
 
@@ -46,7 +46,7 @@ The operator probes entered Cloudflare in Detroit (DTW). The [placement header](
 | Worker connection time p50 / p95 during the run | 4 / 33 | 31 / 67 |
 | Worker total database time p50 / p95 during the run | 296 / 1,622 | 251 / 1,704 |
 
-The last two rows use Cloudflare telemetry for application `perf` events across all six steps. Both runs had a median of one connection and 37 queries per logged request. The Worker connected faster through Hyperdrive. The direct path had faster repeated reads in these probes. The application logged 2,633 performance events for Hyperdrive and 2,772 for direct. All matched status 200. The client saw one 5xx outside that evidence. The cause remains unknown.
+The last two rows use Cloudflare telemetry for application `perf` events across all six steps. Both runs had a median of one connection and 37 queries per logged request. The Worker connected faster through Hyperdrive. The direct path had faster repeated reads in these probes. The application logged 2,633 performance events for Hyperdrive and 2,772 for direct. All matched status 200. The performance logs do not account for the one 5xx the client saw. The cause remains unknown.
 
 ### Controls and limits
 
@@ -56,11 +56,11 @@ Both imports matched the [fixture pin](../../../tests/fixtures/sample-store.env)
 
 | Client measurement | Hyperdrive | Direct |
 | --- | ---: | ---: |
-| Mean / peak non-idle CPU | 39.7% / 100% | 40.3% / 99.9% |
+| Time-weighted mean / peak non-idle CPU | 39.7% / 100% | 40.3% / 99.9% |
 | Peak one-minute load on 3 vCPUs | 42.6 | 37.5 |
 | Peak memory used (MiB) | 1,651 | 1,644 |
 | Received / sent (MiB) | 1,566 / 29 | 1,616 / 30 |
 
-Client CPU reached at least 95% in 17 of 70 intervals on each pass. Samples include the time to report progress. Only one run per path was made. Different servers, the fixed test order and client load can affect the result. This experiment does not compare cloud providers or establish conformance.
+The mean weights each interval by its elapsed seconds. Client CPU reached at least 95% in 17 of 70 intervals on each pass. Samples include the time to report progress. Only one run per path was made. Different servers, the fixed test order and client load can affect the result. This experiment does not compare cloud providers or establish conformance.
 
-The six raw lines per run, settings checks, probes, telemetry summaries and client samples are in `docs/results-raw/3709-azure-mysql.json`. Both outputs passed the latency reader. Cleanup is tracked in #3709.
+The six raw lines per run, settings checks, probes, telemetry summaries and client samples are in `docs/results-raw/3709-azure-mysql.json`. Both outputs passed the latency reader. Both Azure state lists were empty after destroy and both resource groups were absent. See #3709 for cleanup.
