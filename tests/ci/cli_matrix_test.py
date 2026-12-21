@@ -1743,7 +1743,15 @@ negative = bc("bad-key", ["bunny", "add", "--kind", "sqlite", missing] + BKEY, "
               readback=["pagefeather", "bunny", "check", missing] + BKEY)
 keep = bc("no-owner", ["bunny", "remove", missing, "--keep-data"] + BKEY, "ls1220-nokey")
 reset_log()
-_, rows, negative_record, _ = drive([negative, keep])
+# The ledger also blocks removal. Observe note_add directly to distinguish the two guards (#3712).
+with patch.object(cm.Run, "note_add", autospec=True, side_effect=cm.Run.note_add) as noted:
+    _, rows, negative_record, _ = drive([negative, keep])
+ok("an unconfirmed Bunny add never calls note_add", not noted.called)
+ok("the pending Bunny add reached started",
+   any(row["status"] == "started" and row.get("bunny_pending") for row in raw_rows(negative_record)))
+refusal = rows["no-owner"]
+ok("the following Bunny write is refused for lack of an earlier add",
+   refusal["error_kind"] == "refused" and "no earlier case of this run added" in refusal["error_message"])
 result = rows["bad-key"]
 ok("expected Bunny failure without a ledger keeps its envelope and readback",
    result["status"] == "pass" and result["error_kind"] == "boom" and result["envelope_ok"]
@@ -1760,7 +1768,9 @@ ok("later ledger cannot gain authority from a negative add", rc != 0 and not stu
 owned_dir = DD + "ls1220-owned"
 owned_add = bc("owner-add", ["bunny", "add", "--kind", "sqlite", owned_dir] + BKEY, "ls1220-owned")
 owned_keep = bc("owner-keep", ["bunny", "remove", owned_dir, "--keep-data"] + BKEY, "ls1220-owned")
-rc, rows, owned_record, _ = drive([owned_add, owned_keep])
+with patch.object(cm.Run, "note_add", autospec=True, side_effect=cm.Run.note_add) as noted:
+    rc, rows, owned_record, _ = drive([owned_add, owned_keep])
+ok("a confirmed Bunny add calls note_add once", noted.call_count == 1 and noted.call_args.args[1]["site"] == "ls1220-owned")
 ok("Bunny ledger created by add is recorded and permits keep-data",
    rc == 0 and rows["owner-add"].get("bunny_name") == "pf-edge-" + hashlib.sha256(owned_dir.encode()).hexdigest()[:16])
 rc, rows, _, _ = drive([owned_keep], extra=["--record", owned_record])
