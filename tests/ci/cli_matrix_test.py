@@ -1655,6 +1655,26 @@ ok("a wasmer remove with its owner/app and --keep-data still needs --confirm wit
     [w3("v-nc", ["site", "remove", "ls1220-wv", "--keep-data"] + S3)]))
 
 
+from unittest.mock import patch
+real_popen = subprocess.Popen
+owned = []
+def interrupt_popen(*args, **kwargs):
+    child = real_popen(*args, **kwargs)
+    owned.append(child)
+    communicate = child.communicate
+    def interrupt_once(*a, **kw):
+        child.communicate = communicate
+        raise KeyboardInterrupt()
+    child.communicate = interrupt_once
+    return child
+try:
+    with patch.object(cm.subprocess, "Popen", interrupt_popen):
+        cm.run_child([sys.executable, "-c", "import time; time.sleep(30)"], {}, SCR, 5)
+    interrupted = False
+except KeyboardInterrupt:
+    interrupted = True
+ok("cancellation reaps the owned child", interrupted and owned and owned[0].poll() is not None)
+
 print("owned timeout process group")
 ready = os.path.join(tmp, "timeout-ready")
 late = os.path.join(tmp, "timeout-late")

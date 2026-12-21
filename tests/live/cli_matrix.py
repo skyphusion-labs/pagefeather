@@ -1402,6 +1402,9 @@ def run_child(cmd, env, cwd, timeout):
             out, err, stopped = stop_child_group(p)
             return None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), time.time() - t0, (
                 "timeout" if stopped else "timeout_cleanup_failed")
+        except BaseException:
+            stop_child_group(p)
+            raise
     except OSError as e:
         return None, "", "", time.time() - t0, "could not start: %s" % type(e).__name__
 
