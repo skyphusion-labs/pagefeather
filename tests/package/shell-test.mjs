@@ -32,10 +32,12 @@ const go = async (argv, env = {}, subcommands) => {
   const env = { HOME: home, PATH: home, CLOUDFLARE_API_TOKEN: TOKEN };
   const status = ['auth', 'cloudflare', 'status', '--json'];
   const calls = [];
-  let deny = false;
+  let deny = false, redirect = false;
+  const location = 'https://redirect.invalid/target';
   try {
     globalThis.fetch = async (url, init) => {
       calls.push([url, init.method, init.redirect, init.headers.authorization === 'Bearer ' + TOKEN]);
+      if (redirect) return new Response(TOKEN, { status: 307, headers: { Location: location } });
       if (deny) return Response.json({ success: false, errors: [{ code: 10000, message: TOKEN }] }, { status: 403 });
       return Response.json({ success: true, result: url.endsWith('/' + id) ? { id } : [{ id }] });
     };
@@ -43,12 +45,20 @@ const go = async (argv, env = {}, subcommands) => {
     const report = JSON.parse(r.out).result?.report;
     ok('auth status confirms an environment token without Wrangler', r.code === 0 && report?.accountId === id &&
       report.provider === 'cloudflare' && report.source === 'environment' && !('profile' in report) && !(r.out + r.err).includes(TOKEN));
-    const expected = ['?per_page=50', '/' + id].map(s => ['https://api.cloudflare.com/client/v4/accounts' + s, 'GET', 'error', true]);
+    const expected = ['?per_page=50', '/' + id].map(s => ['https://api.cloudflare.com/client/v4/accounts' + s, 'GET', 'manual', true]);
     ok('auth status derives then verifies the account with scoped reads', JSON.stringify(calls) === JSON.stringify(expected));
     calls.length = 0;
     const selected = await go(['auth', 'status'], { ...env, ACCOUNT_ID: id });
     ok('auth status alias verifies only the selected account', selected.code === 0 && JSON.parse(selected.out).accountId === id &&
       JSON.stringify(calls) === JSON.stringify(expected.slice(1)));
+    calls.length = 0;
+    redirect = true;
+    const refused = await go(status, { ...env, ACCOUNT_ID: id });
+    ok('auth status refuses a redirect once without exposing the destination or token',
+      refused.code === 1 && JSON.parse(refused.out).error.message.includes('redirect (refused)') &&
+      JSON.stringify(calls) === JSON.stringify(expected.slice(1)) &&
+      !(refused.out + refused.err).includes(location) && !(refused.out + refused.err).includes(TOKEN));
+    redirect = false;
     deny = true;
     for (const extra of [{}, { CLOUDFLARE_ACCOUNT_ID: id }]) {
       const bad = await go(status, { ...env, ...extra });
