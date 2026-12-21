@@ -64,26 +64,32 @@ def run(mode,n,seconds):
     if status!=200:error='http'+str(status)
     elif writer:
      j=json.loads(b);ver=number
-     assert not j['error'] and j['during']=='Version'+str(number) and j['after']==(j['before'] if op=='abort' else j['during'])
+     assert (not globals().get('ledger_trial') or j.get('intent')==number) and not j['error'] and j['during']=='Version'+str(number) and j['after']==(j['before'] if op=='abort' else j['during'])
      info=dict(before=int(j['before'][7:]),after=int(j['after'][7:]))
      if store:
       q=json.loads(r.getheader('x-trial-timing') or '{}')
       for field in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms','floorMs','queueMs','turnMs']:
        if isinstance(q.get(field),(float,int)):info[field]=q[field]
-      assert 'waitMs' in info and 'x-php-ms' in info
+      if globals().get('ledger_trial'):
+       assert r.getheader('x-d1-failures','0')=='0'
+      else:assert 'waitMs' in info and 'x-php-ms' in info
       if 'floorMs' in q:
        assert min(info[k] for k in ('floorMs','queueMs','turnMs'))>=0
     elif mixed:
      ver=pair(b,slot);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
      if store:
-      info.update(json.loads(r.getheader('x-pf-reader-metrics') or '{}'))
+      if globals().get('ledger_trial') and reader_count==0:
+       info.update(json.loads(r.getheader('x-load-cache') or '{}'))
+       assert info['reader'] is None
+      else:info.update(json.loads(r.getheader('x-pf-reader-metrics') or '{}'))
       stage='reader-metrics'
       assert info['calls']>0
-     assert info['reader'] in [str(j) for j in range(reader_count)]
+     if reader_count:assert info['reader'] in [str(j) for j in range(reader_count)]
     else:
      info=json.loads(r.getheader('x-trial') or '{}')
      assert b'Hello world!' in b and b'wp-block-post-title' in b and 'served' in info and info['n']>0
     if wide:info['slot']=slot
+    if globals().get('ledger_trial') and status==200:info['boot']=r.getheader('x-boot')
    except Exception as e:
     error=type(e).__name__
     if isinstance(e,KeyError) and e.args[0] in ('calls','sku','price','prices','name','description','id','title','before','during','after','error'):error+=':'+e.args[0]
@@ -113,7 +119,7 @@ def run(mode,n,seconds):
    result['writerTiming']={key:summary([e[6][key] for e in writes if key in e[6]]) for key in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms','floorMs','queueMs','turnMs']}
    result['retained']=sum(e[6].get('retained',0) for e in reads)
    result['joined']=sum(bool(e[6].get('joined')) for e in reads)
-   result.update(phases={k:summary([e[6][k] for e in reads]) for k in ['queue','sync','render','hits','calls','rows']},cacheHits=sum(e[6]['hits'] for e in reads),warmReads=sum(e[6]['hits']>0 for e in reads),partial=sum(e[6]['partial']>0 for e in reads))
+   result.update(phases={k:summary([e[6][k] for e in reads if k in e[6]]) for k in ['queue','sync','render','hits','calls','rows']},cacheHits=sum(e[6]['hits'] for e in reads),warmReads=sum(e[6]['hits']>0 for e in reads),partial=sum(e[6].get('partial',0)>0 for e in reads))
   result.update(readers=dict(collections.Counter(e[6]['reader'] for e in reads)),tables=dict(collections.Counter(e[6]['tables'] for e in reads)),overlap=sum(any(e[0]<w[1] and e[1]>w[0] for w in writes) for e in reads),timeline=[[round(t,5),round(end,5),op,v,info] for t,end,op,_,_,v,info in valid])
  else:
   result.update(metrics={k:summary([e[6][k] for e in valid if isinstance(e[6].get(k),(float,int))]) for k in ['php','db','lock','n']},served=dict(collections.Counter(str(e[6]['served']) for e in valid)),boots=sum(e[6]['boot'] for e in valid))

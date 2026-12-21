@@ -1,0 +1,16 @@
+diff --git a/runtime/index/php-request.mjs b/runtime/index/php-request.mjs
+index 2350819b..3fafad9e 100644
+--- a/runtime/index/php-request.mjs
++++ b/runtime/index/php-request.mjs
+@@ -677,0 +678 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody,
++			out.set('x-load-cache',JSON.stringify({calls:stats.ocCalls-start.ocCalls,hits:stats.ocHits-start.ocHits}));
+diff --git a/runtime/replica.mjs b/runtime/replica.mjs
+index 003012a0..a830c833 100644
+--- a/runtime/replica.mjs
++++ b/runtime/replica.mjs
+@@ -70 +70 @@ function budget(bytes,count) {
+-	if (bytes > 4*1024*1024 || count > 20000) throw new Error('reader budget');
++	if (bytes > 24*1024*1024 || count > 110000) throw new Error('reader budget');
+@@ -78 +78 @@ export function capture(db, previous) {
+-	const schema = catalog(db);
++	const schema = catalog(db).filter(([,name]) => name !== 'pf_trial_receipts');

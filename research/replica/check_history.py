@@ -1,13 +1,13 @@
 """Check successful mixed runs against a single serial order of unique commits."""
 import json,sys
-def check(run):
+def check(run, replicas=True):
     assert run['admitted']==run['valid']==len(run['timeline']) and not run['errors']
     if run['mode']=='wide':
         assert {event[4]['slot'] for event in run['timeline']}==set(range(8))
         results=[]
         for slot in range(8):
             events=[e for e in run['timeline'] if e[4]['slot']==slot]
-            results.append(check(dict(mode='woo',admitted=len(events),valid=len(events),timeline=events,errors={})))
+            results.append(check(dict(mode='woo',admitted=len(events),valid=len(events),timeline=events,errors={}), replicas=replicas))
         return results
     writes={}
     others=[]
@@ -20,7 +20,7 @@ def check(run):
             assert info['before']==info['after'] and v>=90000
             others.append((start,end,info['after']))
         else:
-            assert op=='read' and info['reader'] is not None
+            assert op=='read' and (info['reader'] is not None) == replicas
             others.append((start,end,v))
     # Establish each value's valid window, including overlapping requests.
     rank={6:0}
