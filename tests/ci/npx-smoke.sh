@@ -12,6 +12,10 @@ if [ -n "$artifact" ]; then
 fi
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD
+# Guard the synthetic account before any provisioning command (#3769).
+. "$root/tests/prod-guard.sh" || exit 23
+fixture_account=11111111111111111111111111111111
+pg_check_account "$fixture_account" || exit 23
 work=$(mktemp -d "${TMPDIR:-/tmp}/npx-smoke.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
 fail=0
@@ -210,7 +214,7 @@ wfp_list() {
   local mode=$1 kv_id=$2
   shift 2
   env NODE_OPTIONS="--import=$wfp_fixture" PF_WFP_LIST_FIXTURE="$mode" \
-    CLOUDFLARE_API_TOKEN=fixture-token CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 \
+    CLOUDFLARE_API_TOKEN=fixture-token CLOUDFLARE_ACCOUNT_ID="$fixture_account" \
     WFP_SAAS_ZONE_ID=33333333333333333333333333333333 WFP_KV_ID="$kv_id" \
     npx --yes "$spec" "$@" 2>"$work/err"
 }
@@ -344,7 +348,7 @@ auth_fixture=$(node -p "require('node:url').pathToFileURL(process.argv[1]).href"
 private_cli() {
   env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_EMAIL -u ACCOUNT_ID \
     PATH="$work/fixture-bin:$PATH" BUNNYNET_API_KEY=fixture-unrelated \
-    CLOUDFLARE_ACCOUNT_ID="${PF_AUTH_ACCOUNT-11111111111111111111111111111111}" NODE_OPTIONS="--import=$auth_fixture" \
+    CLOUDFLARE_ACCOUNT_ID="${PF_AUTH_ACCOUNT-$fixture_account}" NODE_OPTIONS="--import=$auth_fixture" \
     npx --yes "$spec" "$@" 2>"$work/auth-err"
 }
 out=$(private_cli auth status --profile fixture); rc=$?
@@ -369,7 +373,7 @@ out=$(private_cli auth login --profile fixture </dev/null); rc=$?
 check "npx auth login refuses input without a terminal" 2 "$rc"
 out=$(env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_EMAIL -u ACCOUNT_ID \
   PATH="$work/fixture-bin:$PATH" NODE_OPTIONS="--import=$auth_fixture" CI=false \
-  CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 python3 - "$spec" <<'PYLOGIN'
+  CLOUDFLARE_ACCOUNT_ID="$fixture_account" python3 - "$spec" <<'PYLOGIN'
 import os
 import pty
 import subprocess
@@ -411,7 +415,7 @@ free_cli() (
   cd "$work/free-blog" || exit 1
   env -i HOME="$work/free-blog" PATH="$PATH" npm_config_cache="$work/npm-cache" npm_config_offline=true \
     PF_AUTH_CASE=free CF_RETRY_BASE_S=0 BDOSQL_BUNDLE_DIR="$work/local-bundle" NODE_OPTIONS="--import=$auth_fixture" \
-    CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 CLOUDFLARE_API_TOKEN=fixture-api-value \
+    CLOUDFLARE_ACCOUNT_ID="$fixture_account" CLOUDFLARE_API_TOKEN=fixture-api-value \
     npx --yes "$spec" site add my-blog --token-file ./my-blog.token 2>"$work/free-err"
 )
 out=$(free_cli); rc=$?
