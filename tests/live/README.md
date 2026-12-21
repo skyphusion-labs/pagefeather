@@ -111,3 +111,11 @@ For a fresh restore target (#3718), start with a directory that does not exist. 
 Run files and their new private log directories are disposable evidence. The driver refuses existing log files and linked or publicly accessible log directories. Use a new output name for each run. In a Git work tree, `render --out` may write only the Markdown report intended for commit. The run file and logs do not belong in the work tree. `scan` reads its input files and never writes a report.
 
 Each source case runs in a fresh temporary clone under scratch. The original checkout and the clone must match the pinned revision and have no tracked, untracked or ignored changes before execution. Case build files are discarded with the clone.
+
+A Cloudflare or Cloudflare WfP site remove refusal probe may use the fixed invalid confirmation
+`ls1220-wrong-confirm` with `--delete-data`, an explicit `refusal_probe` and
+integer `expect_exit: 2`. The site must have an earlier add in this run or its
+record. The driver requires JSON, reads back the same site, and stops the run
+if the exit or read-back is unexpected. Other confirmation values retain the
+normal exact-site check. The Cloudflare site restore spelling
+`--site-token-out` takes a path under `scratch_root`.

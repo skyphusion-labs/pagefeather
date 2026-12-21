@@ -100,7 +100,7 @@ RUNDIR_EDGES = ("bunny", "azion", "fastedge", "wasmer")
 CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Cloudflare credential
 VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile", "--cloudflare-token-file", "--confirm",
                "--name", "--report", "--zone-name", "--ledger", "--out", "--version", "--from", "--token-file",
-               "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
+               "--admin-file", "--site-token-out", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
                "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca",
                "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
                "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours",
@@ -117,7 +117,7 @@ DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-databas
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
 # Flags whose value is a path the CLI writes or reads in the run. Each must resolve under the header scratch_root (N8).
-PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger",
+PATH_FLAGS = ("--state", "--out", "--token-file", "--site-token-out", "--admin-file", "--retry-file", "--report", "--ledger",
               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
               "--archive-dir", "--assets", "--public-assets", "--bunny-key-file", "--terraform-upstash", "--restore-bundle",
               "--alert-url-file", "--quiesce-script", "--qstash-token-file", "--admin-app-password-file", "--uploads-dir", "--uploads-out")
@@ -1205,6 +1205,9 @@ def ps_problem(p, env, header, databases):
 
 def cell_problem(case, p, accounts, header):
     """N3, N4, N5, N6, N8, N10 at read time of the file. Returns the first problem or None."""
+    if "--site-token-out" in p.flags and not (p.pos[:2] == ["site", "restore"] and p.edge == "cloudflare"
+                                              and "--token-file" not in p.flags):
+        return "--site-token-out is only supported for a Cloudflare site restore without --token-file"
     prod = is_prod(accounts, case.get("account"))
     if prod and p.kind != READ and p.tag in ("setup", "teardown"):
         return "edge setup and edge teardown --yes are refused on the prod account (N3)"
@@ -1328,6 +1331,14 @@ def ledger_problem(case, p, header):
     return None
 
 
+def site_confirm_probe(case, p):
+    """Only the fixed invalid name on a site remove with an explicit refusal expectation."""
+    return (p.pos[:2] == ["site", "remove"] and p.edge in ("cloudflare", "cloudflare-wfp")
+            and probe_ok(case) and p.first("--confirm") == WRONG_CONFIRM
+            and "--delete-data" in p.flags and "--keep-data" not in p.flags
+            and set(p.flags) <= {"--edge", "--delete-data", "--confirm"})
+
+
 def check_write(case, p, raw_argv, header=None):
     """N2: a write names an account and an ls1220 site, and the parsed target, --confirm and --name equal it."""
     cid = case["id"]
@@ -1345,6 +1356,8 @@ def check_write(case, p, raw_argv, header=None):
                 raise CaseRefused("case %s: a bunny --confirm is the run name pf-edge-<16 hex> (bunny_names when listed) (#3584)" % cid)
             continue
         want = site
+        if flag == "--confirm" and site_confirm_probe(case, p):
+            continue
         if flag == "--confirm" and p.edge == "wasmer":
             if owner is None:
                 raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
@@ -1381,6 +1394,8 @@ def validate_argv(case, argv, what, accounts, header):
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or argv[0] != "pagefeather":
         raise FileRefused("case %s %s must be a list that starts with the word pagefeather" % (cid, what))
     p = classify(argv[1:])
+    if what == "argv" and site_confirm_probe(case, p) and (case.get("readback") is not None or not case.get("json", True)):
+        raise FileRefused("case %s: the confirmation probe requires JSON and its automatic read-back" % cid)
     if what == "argv" and case.get("json", True) and "--json" in p.flags:
         raise FileRefused("case %s: the driver adds --json; remove it from argv" % cid)
     if "--cloudflare-token-file" in p.flags:
@@ -1417,7 +1432,7 @@ def validate_cases(accounts, cases, header):
         # IDs may contain dots. Reserve both stems before any case runs,
         # including on case-insensitive filesystems.
         stems = {cid.lower()}
-        if c.get("readback") is not None:
+        if c.get("readback") is not None or probe_ok(c):
             stems.add(cid.lower() + ".readback")
         if stems & log_names:
             raise FileRefused("case %s has a conflicting log name" % cid)
@@ -1997,7 +2012,26 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         row["error_message"] = capture_error
         row["status"] = "fail"
         return row
-    rb = case.get("readback")
+    if site_confirm_probe(case, p):
+        # A surprising result leaves the site state uncertain. Stop the run.
+        row["stop_run"] = rc != 2 or bool(err)
+        rb = ["pagefeather", "site", "status", case["site"], "--edge", p.edge]
+        try:
+            rrc, rso, rse, _, rerr = run.execute(rb, True, env, cwd, timeout, allow=(READ,), case=case)
+            valid, _, obj = check_envelope(rso, rrc)
+            present = valid and rrc == 0 and not rerr and obj.get("site") == case["site"]
+        except (CaseRefused, ParseError):
+            rrc, rso, rse, rerr, present = None, "", "", "refused", False
+        row["readback_exit"] = rrc
+        row["readback_error"] = scrub(rerr)[:200] if rerr else None
+        row["readback"] = "pass" if present else "fail"
+        write_log(logdir, case["id"], "readback.out", scrub(rso))
+        write_log(logdir, case["id"], "readback.err", scrub(rse))
+        row["stop_run"] = row["stop_run"] or not present
+        if row["stop_run"]:
+            row["status"] = "fail"
+            return row
+    rb = None if site_confirm_probe(case, p) else case.get("readback")
     if rb is not None:
         if row["exit_ok"]:
             try:
@@ -2280,6 +2314,9 @@ def execute_cases(a, accounts, cases, header, private_env):
             print("%-6s %s" % (row["status"], row["id"]))
             if row["status"] == "fail":
                 failed += 1
+            if row.get("stop_run"):
+                eprint("refusal probe did not establish the expected result; stopping")
+                return 1
     print("%d failed" % failed)
     return 1 if failed else 0
 

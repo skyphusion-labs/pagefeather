@@ -83,6 +83,16 @@ err = {"kind": "boom", "message": "UNIQUE-ERROR-TEXT-xyzzy"}
 if "--cloudflare-token-file" in args and os.environ.get("CLOUDFLARE_API_TOKEN") and (args[0] == "azion" or "azion" in args):
     out(env(2, False, {"kind": "refused", "message": "Use one credential source."}))
     sys.exit(2)
+if os.environ.get("STUB_CONFIRM_RC") and args[:2] == ["site", "remove"]:
+    rc = int(os.environ["STUB_CONFIRM_RC"])
+    out(env(rc, rc == 0, None if rc == 0 else err)); sys.exit(rc)
+if os.environ.get("STUB_CONFIRM_RC") and args[:2] == ["site", "status"]:
+    status = os.environ.get("STUB_CONFIRM_STATUS")
+    if status == "failed":
+        out(env(2, False, err)); sys.exit(2)
+    o = env(0, True)
+    o["site"] = None if status == "missing" else "ls1220-other" if status == "different" else args[2]
+    out(o); sys.exit(0)
 if mode == "ls1220-kill1" and args[1] == "add":
     os.kill(os.getppid(), 9)
     import time; time.sleep(5)
@@ -1792,6 +1802,33 @@ ok("an env_pass name cf_token on an account-free case is refused at the file", r
     "cf-p", B_ADD, "ls1220-bn", env_pass=["STUB_LOG", "cf_token"])], "Cloudflare variable"))
 ok("a name that only contains cf (CFG_X) is not a Cloudflare name", not cm.is_cf_name("CFG_X") and not cm.is_cf_name("MY_CF_TOKEN")
    and cm.is_cf_name("CF_X") and cm.is_cf_name("cloudflare"))
+
+print("wrong confirm refusal (#3519)")
+probe_site = "ls1220-probe"
+probe_add = wcase("probe-add", ["site", "add", probe_site, "--edge", "cloudflare", "--db", "sqlite"], probe_site)
+probe_remove = wcase("probe-remove", ["site", "remove", probe_site, "--edge", "cloudflare", "--delete-data",
+                                    "--confirm", cm.WRONG_CONFIRM], probe_site,
+                     refusal_probe=True, expect_exit=2, env_pass=["STUB_LOG", "STUB_CONFIRM_RC"])
+ok("wrong confirmation expecting success is refused at file read",
+   refused_file([dict(probe_remove, expect_exit=0)], "--confirm"))
+for code in ("2", "0", "1"):
+    os.environ["STUB_CONFIRM_RC"] = code
+    reset_log()
+    rc, rows, _, _ = drive([probe_add, probe_remove, case("after-probe", "ok")])
+    row = rows["probe-remove"]
+    ok("wrong confirm exit %s has mandatory readback" % code, row["readback"] == "pass")
+    ok("wrong confirm exit %s stops on unexpected result" % code,
+       (rc == 0 and "after-probe" in rows) if code == "2" else (rc == 1 and "after-probe" not in rows))
+os.environ["STUB_CONFIRM_RC"] = "2"
+probe_status = dict(probe_remove, env_pass=["STUB_LOG", "STUB_CONFIRM_RC", "STUB_CONFIRM_STATUS"])
+for status in ("missing", "different", "failed"):
+    os.environ["STUB_CONFIRM_STATUS"] = status
+    reset_log()
+    rc, rows, _, _ = drive([probe_add, probe_status, case("after-probe", "ok")])
+    ok("readback %s fails and stops the run" % status,
+       rc == 1 and rows["probe-remove"]["readback"] == "fail" and "after-probe" not in rows)
+os.environ.pop("STUB_CONFIRM_STATUS")
+os.environ.pop("STUB_CONFIRM_RC")
 
 print("wasmer verbs and flags (#3606)")
 LK = SCR + "/lk/"
