@@ -1,6 +1,7 @@
 LICENSE
 README.md
 bin/azure-auth.mjs
+bin/azure-cli-launch.mjs
 bin/cloudflare-auth.mjs
 bin/command-metadata.mjs
 bin/pagefeather.mjs

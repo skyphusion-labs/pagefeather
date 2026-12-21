@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
+import { azureCliLaunch } from './azure-cli-launch.mjs';
 import { fail } from '../deploy/provision/site-state.mjs';
 
 export const AZURE_USAGE = 'pagefeather auth azure <login|status> [--json]\n'
@@ -27,8 +28,11 @@ function azure(args, env) {
   const login = args === LOGIN;
   const failure = login ? 'Azure sign-in failed. If no browser opened, run az login in a terminal and retry status.'
     : 'Azure CLI could not read the default subscription. ' + retry;
+  const launch = azureCliLaunch(args, { pathValue: env.PATH });
+  if (!launch) return Promise.reject(Object.assign(new Error(missing), { exitCode: 2 }));
+  const childEnv = process.platform === 'win32' ? { ...env, AZ_INSTALLER: 'MSI' } : env;
   return new Promise((resolve, reject) => {
-    const child = spawn('az', args, { env, stdio: ['ignore', login ? 'ignore' : 'pipe', 'ignore'],
+    const child = spawn(launch.file, launch.args, { env: childEnv, shell: false, stdio: ['ignore', login ? 'ignore' : 'pipe', 'ignore'],
       timeout: login ? 180000 : 15000, killSignal: 'SIGKILL', windowsHide: true });
     let output = '';
     child.stdout?.setEncoding('utf8').on('data', chunk => {

@@ -21,6 +21,7 @@
   },
   "files": [
     "bin/azure-auth.mjs",
+    "bin/azure-cli-launch.mjs",
     "bin/cloudflare-auth.mjs",
     "bin/pagefeather.mjs",
     "bin/shell.mjs",
