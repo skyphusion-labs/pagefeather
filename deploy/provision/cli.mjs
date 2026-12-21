@@ -1094,7 +1094,11 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
     const map = await resolveSiteMap(ctx, env);
     if (map.stop) throw stopped(map);
     const hosts = await listSites(ctx, { kvId: map.value });
-    console.log(JSON.stringify([...new Set(hosts)].sort()));
+    const names = [...new Set(hosts)].sort();
+    const out = io.out ?? console.log;
+    if (io.json) {
+      for (const name of names) out(name);
+    } else out(JSON.stringify(names));
     return;
   }
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).

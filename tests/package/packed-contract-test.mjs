@@ -35,6 +35,31 @@ try {
     assert.equal(result.status, test.code, test.args.join(' '));
     assert(result[test.stream].includes(test.expected), test.args.join(' '));
   }
+  // Exercise the installed bin without contacting Cloudflare. Only KV key reads are valid.
+  const shim = 'data:text/javascript,' + encodeURIComponent(`
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(input);
+      if (url.origin !== 'https://api.cloudflare.com' || !url.pathname.endsWith('/keys') ||
+          (init.method ?? 'GET') !== 'GET') throw Error('Unexpected request');
+      const names = JSON.parse(process.env.FIXTURE_NAMES);
+      return Response.json({ success: true, result: names.map(name => ({ name })) });
+    };
+  `);
+  for (const names of [[], ['z.example.org', 'a.example.org', 'z.example.org']]) {
+    const expected = [...new Set(names)].sort();
+    for (const json of [false, true]) {
+      const args = ['site', 'list', '--edge', 'cloudflare-wfp', ...(json ? ['--json'] : [])];
+      const result = spawnSync(process.execPath, ['--import', shim, entry, ...args], {
+        cwd: scratch, encoding: 'utf8', timeout: 15000,
+        env: { HOME: scratch, FIXTURE_NAMES: JSON.stringify(names), CLOUDFLARE_API_TOKEN: 'offline',
+          CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), WFP_SAAS_ZONE_ID: 'b'.repeat(32), WFP_KV_ID: 'c'.repeat(32) },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), json ? { schema: 1, ok: true, code: 0,
+        command: 'site list', site: null, result: { output: expected }, error: null } : expected);
+    }
+  }
   console.log(JSON.stringify({ version, sha256: digest, files: packed.files.map(file => file.path),
     cases: cases.map(({ args, code }) => ({ args, code, status: 'passed' })) }));
 } finally {
