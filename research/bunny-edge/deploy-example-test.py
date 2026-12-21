@@ -679,6 +679,55 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(calls.count(('POST', '/shield/shield-zone')), 1)
         self.assertEqual(calls.count(('POST', '/shield/rate-limit')), 1)
 
+    def test_qstash_region_checked_before_run_creation(self):
+        key, token = self.directory / 'key', self.directory / 'token'
+        example.private_write(key, 'fixture-key')
+        example.private_write(token, 'fixture-token')
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).write_bytes(b'fixture')
+        run = self.directory / 'fresh'
+        argv = ['deploy-example.py', 'up', str(run), '--assets', str(self.directory), '--sqlite',
+                '--bunny-key-file', str(key), '--qstash-token-file', str(token), '--qstash-region', 'eu-central-1']
+        base = 'https://qstash-eu-central-1.upstash.io/v2/'
+        headers = {'Authorization': 'Bearer fixture-token'}
+        schedules = (200, b'[]')
+        keys = (200, b'{"current":"first","next":"second"}')
+        for responses in ([RuntimeError('HTTP 404 fixture-token')], [OSError('fixture-token')],
+                          [schedules, RuntimeError('HTTP 403')], [schedules, (200, b'{}')], [schedules, keys]):
+            with (self.subTest(responses=len(responses)), patch.object(sys, 'argv', argv),
+                  patch.object(example.shutil, 'which', return_value='fixture'),
+                  patch.object(example, 'http', side_effect=responses) as read,
+                  patch.object(example.Deployment, 'up') as up, patch('sys.stderr', io.StringIO()) as err):
+                code = example.main()
+                self.assertNotIn('fixture-token', err.getvalue())
+                if responses[-1] == keys:
+                    self.assertEqual(code, 0)
+                    up.assert_called_once()
+                    self.assertEqual(up.call_args.args[0].qstash_keys['current'], 'first')
+                    self.assertNotIn('first', (run / 'run.json').read_text())
+                else:
+                    self.assertEqual(code, 2)
+                    self.assertIn('eu-central-1', err.getvalue())
+                    up.assert_not_called()
+                    self.assertFalse(run.exists())
+                self.assertEqual(read.call_count, len(responses))
+                for call, endpoint in zip(read.call_args_list, ['schedules', 'keys']):
+                    self.assertEqual(call.args, ('GET', base + endpoint))
+                    self.assertEqual(call.kwargs, {'headers': headers})
+
+        ledger = (run / 'run.json').read_bytes()
+        with (patch.object(sys, 'argv', argv), patch.object(example.shutil, 'which', return_value='fixture'),
+              patch.object(example, 'http', side_effect=RuntimeError('denied')) as read,
+              patch.object(example.Deployment, 'up') as up, patch('sys.stderr', io.StringIO()) as err):
+            self.assertEqual(example.main(), 2)
+            self.assertIn('does not exist', err.getvalue())
+            read.assert_not_called()
+            with patch.object(sys, 'argv', [*argv, '--resume']):
+                self.assertEqual(example.main(), 2)
+            read.assert_called_once_with('GET', base + 'schedules', headers=headers)
+            up.assert_not_called()
+            self.assertEqual((run / 'run.json').read_bytes(), ledger)
+
     def test_up_packages_fixture_secrets_and_publishes_after_install(self):
         for name in ('php.wasm', 'site.zip', 'ca.pem'):
             (self.directory / name).write_bytes(b'fixture')
@@ -699,6 +748,8 @@ class ExampleTest(unittest.TestCase):
         media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
         steps = []
         def http(_method, url, **_kwargs):
+            if url == 'https://qstash-eu-central-1.upstash.io/v2/schedules':
+                return 200, b'[]'
             if url == 'https://qstash-eu-central-1.upstash.io/v2/keys':
                 return 200, b'{"current":"current-test-key","next":"next-test-key"}'
             return 200, b'Pagefeather Bunny research'
@@ -709,6 +760,7 @@ class ExampleTest(unittest.TestCase):
               patch.object(example, 'command', side_effect=lambda args, label, **kw: steps.append((label, args))),
               patch.object(example, 'http', side_effect=http),
               patch.object(self.run, 'jobs') as jobs):
+            example.qstash_preflight(args)
             self.run.up(args, [])
         jobs.assert_not_called()
         self.assertEqual(steps[-3][0], 'Prepare WordPress and WooCommerce')

@@ -17,7 +17,7 @@ export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir>
   + '       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]\n'
   + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]\n\n'
   + 'Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.\n'
-  + 'Add installs WordPress by default. Use a fresh private run path and keep it for removal.\n'
+  + 'Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.\n'
   + 'Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.';
 
 const shared = {

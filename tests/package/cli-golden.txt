@@ -1097,7 +1097,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","--help"]
@@ -1118,7 +1118,7 @@ usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunn
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 --- err
 
@@ -1143,7 +1143,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add"]
@@ -1166,7 +1166,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add","run-dir"]
@@ -1189,7 +1189,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add","--kind","sqlite","run-dir"]
@@ -1213,7 +1213,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add","--kind=sqlite","run-dir"]
@@ -1236,7 +1236,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","add","--unknown-flag","run-dir"]
@@ -1266,7 +1266,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","remove","run-dir"]
@@ -1289,7 +1289,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","remove","run-dir","--keep-data","--delete-data"]
@@ -1312,7 +1312,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","backup","run-dir"]
@@ -1335,7 +1335,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny","remove","run-dir","--bunny-key-file","key","--keep-data","--delete-data"]
@@ -2902,7 +2902,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
-Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Add installs WordPress by default. For a new site, use a private run path that does not exist yet. Keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
 === ["bunny-jobs","start","--ledger","my-blog/run.json"]
