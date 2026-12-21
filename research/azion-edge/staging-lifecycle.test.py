@@ -386,6 +386,7 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         namespaces = [{"script": ops, "class": "StagingState", "id": "a"},
                       {"script": db, "class": "Snapshot", "id": "b"}]
         deleted = []
+        delete_paths = []
         linger = {}
 
         def remote(path, method="GET", payload=None):
@@ -397,7 +398,8 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
                         del linger[name]
                 return 200, {"success": True, "result": namespaces, "result_info": {"total_pages": 1}}
             if method == "DELETE":
-                name = path.removeprefix("/workers/scripts/")
+                delete_paths.append(path)
+                name = path.removeprefix("/workers/scripts/").removesuffix("?force=true")
                 deleted.append(name)
                 bindings.pop(name)
                 linger[name] = 3
@@ -414,6 +416,7 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         with patch("staging.poll", fast_poll):
             self.site.remove(Path("fixture-token"), delete_data=True)
         self.assertEqual(deleted, [ops, db])
+        self.assertEqual(delete_paths, [f"/workers/scripts/{ops}?force=true", f"/workers/scripts/{db}?force=true"])
         self.assertTrue(self.site.state["data_removed"])
         self.assertEqual(namespaces, [])
 

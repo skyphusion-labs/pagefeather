@@ -515,11 +515,12 @@ class Staging:
         for name, cls, exists in plan:
             if not exists:
                 continue
-            # Recheck all remaining ownership before each deletion. Never use force.
+            # Recheck all remaining ownership before each deletion. Only verified DO owners use force.
             current = {n: live for n, _, live in self.data_workers()}
             if not current.get(name):
                 continue
-            code, body = self.cloudflare(f"/workers/scripts/{name}", method="DELETE")
+            suffix = "?force=true" if cls else ""
+            code, body = self.cloudflare(f"/workers/scripts/{name}{suffix}", method="DELETE")
             if code not in (200, 204, 404) or (code == 200 and body.get("success") is not True):
                 raise RuntimeError(f"Worker removal returned HTTP {code}")
             poll("data Worker removal", lambda: self.cf_path(name)[0] == 404, seconds=90)
@@ -560,7 +561,7 @@ class Staging:
             self.remove_data_workers(plan)
         self.save(removed=True, removing=False, **({"data_removed": True} if delete_data else {}))
         if delete_data:
-            print("Removed the owned staging Workers and their Durable Object namespaces. Media, external databases, and local backups are retained.")
+            print("Removed the owned staging Workers and their Durable Object namespaces. Namespace data is permanently deleted and any consumers lose access. Media, external databases, and local backups are retained.")
         elif gateway or lifecycle is not None:
             print("Removed the owned gateway and Azion workload. Data services and backups are retained.")
         else:

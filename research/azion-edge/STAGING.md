@@ -161,7 +161,9 @@ run directory when retrying interrupted removal.
 
 To remove the recorded operations and database Workers and their Durable
 Object namespaces as well, use `--delete-data --confirm` with the name in
-`site.json`. This permanently deletes the namespaces. See the
+`site.json`. This permanently deletes the namespaces. Consumers lose access.
+The command uses forced deletion only for the verified namespace-owning
+Workers. Gateway and non-DO Workers use ordinary deletion. See the
 [CLI example](../../deploy/azion/README.md#remove-a-run). The command leaves
 media, external databases and local backups intact.
 
