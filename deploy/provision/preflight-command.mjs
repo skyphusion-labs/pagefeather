@@ -3,6 +3,7 @@
 import { cfFetch, cfTokenShapeOk, NO_CREDENTIAL, BAD_TOKEN_SHAPE } from './cf.mjs';
 import { DOMAIN_RE, findKvMapId, hostInZone, resolveAccount } from './preflight.mjs';
 import { humanLines } from './shared.mjs';
+import { fail } from './site-state.mjs';
 
 export const USAGE = 'usage: pagefeather preflight worker <add|list|doctor|update|remove> [arguments]\n'
   + '       pagefeather preflight wfp site <add|list|update|remove|hostname> [arguments]\n'
@@ -28,8 +29,13 @@ async function getOperation([scope, command, ...args]) {
     return { scope, operation: [command, parsed.cmd, parsed.sub].filter(Boolean).join(' '), parsed };
   }
   if (scope === 'wfp' && ['setup', 'teardown'].includes(command)) {
-    const { parseArgs } = await import('./setup.mjs');
-    return { scope, operation: command, parsed: parseArgs([command, ...args]) };
+    const { parseArgs, Refusal } = await import('./setup.mjs');
+    try {
+      return { scope, operation: command, parsed: parseArgs([command, ...args]) };
+    } catch (error) {
+      if (error instanceof Refusal) fail('usage', error.message);
+      throw error;
+    }
   }
   throw Object.assign(new Error(USAGE), { exitCode: 2 });
 }

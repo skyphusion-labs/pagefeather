@@ -24,6 +24,26 @@ const go = async (argv, env = {}) => {
 };
 
 const FAKE = { CLOUDFLARE_API_TOKEN: 'tok_' + 'Q7x'.repeat(14) };
+// Missing WfP zone names must fail at argument parsing, even with a token.
+{
+  const fetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw Error('unexpected provider request'); };
+  try {
+    for (const verb of ['setup', 'teardown']) {
+      for (const argv of [['preflight', 'wfp', verb], ['edge', verb, '--edge', 'cloudflare-wfp', '--preflight'],
+        ['wfp', verb], ['edge', verb, '--edge', 'cloudflare-wfp']]) {
+        const text = await go(argv, FAKE);
+        const json = await go([...argv, '--json'], FAKE);
+        const body = JSON.parse(json.out);
+        const kind = argv.includes('preflight') || argv.includes('--preflight') ? 'usage' : 'refused';
+        ok(argv.join(' ') + ' requires a zone before dispatch', text.code === 2 && /--zone-name is required/.test(text.err)
+          && json.code === 2 && body.code === 2 && body.error?.kind === kind && /--zone-name is required/.test(body.error.message)
+          && calls === 0, json.out.slice(0, 200));
+      }
+    }
+  } finally { globalThis.fetch = fetch; }
+}
 const ledgerPath = join(work, 'run.json');
 writeFileSync(ledgerPath, JSON.stringify({ name: 'pf-edge-0123456789abcdef', origin: 'https://x1.bunny.run', backend: 'sqlite' }));
 const badJson = join(work, 'bad.json');

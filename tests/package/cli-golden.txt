@@ -2397,7 +2397,7 @@ error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set C
 preflight wfp site list: missing-credential. The report is above. Nothing was run.
 
 === ["preflight","wfp","setup"]
-code: 1
+code: 2
 --- out
 
 --- err
