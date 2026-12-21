@@ -122,7 +122,7 @@ mutant("worker preview refuses an unreadable Hyperdrive config that add never re
 mutant("worker preview ignores the reservation this attempt saved (#2898)", SA, [[SF, "  if (!claimed) requireAbsent(await ownership(ctx, a.name), a);", "  requireAbsent(await ownership(ctx, a.name), a);"]]);
 mutant("worker preview ignores the retry upload marker (#2898)", SA, [[SF, "  if (readOptionalRecord(`${path}.upload`)) {", "  if (false) {"]]);
 mutant("worker add and preview adopt an existing bucket or namespace without a retry file", SA, [[SF, "  if (!exists || retry) return;", "  return;"]]);
-mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
+mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker \${a.verb === 'restore' ? 'restore' : 'add'}:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
 mutant('worker remove never follows the next inventory page', SA, [[SF, 'if (morePages) {', 'if (false) {']]);
