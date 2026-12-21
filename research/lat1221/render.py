@@ -6,7 +6,7 @@ import sys
 import tomllib
 
 
-def verify_server(tf_dir):
+def verify_server(tf_dir, *, subscription=None):
     """Require both the applied direct state and a live Azure control plane read."""
     name = "lat1221-direct"
     group = "rg-" + name
@@ -17,7 +17,8 @@ def verify_server(tf_dir):
     if any(state.get(k, {}).get("value") != v for k, v in expected.items()):
         raise ValueError("wrong Terraform state for direct test")
     server = json.loads(subprocess.check_output([
-        "az", "mysql", "flexible-server", "show", "-g", group, "-n", name, "-o", "json"]))
+        "az", "mysql", "flexible-server", "show", "-g", group, "-n", name, "-o", "json",
+        *(["--subscription", subscription] if subscription else [])]))
     tags = server.get("tags") or {}
     if (server.get("name") != name or server.get("resourceGroup") != group
             or server.get("fullyQualifiedDomainName") != host or server.get("state") != "Ready"

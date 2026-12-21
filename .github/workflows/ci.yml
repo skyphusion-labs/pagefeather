@@ -1599,6 +1599,7 @@ jobs:
         run: |
           node --test research/lat1221/direct.test.mjs
           python3 research/lat1221/render_test.py
+          python3 research/lat1221/window_test.py
       - name: research/bunny-edge tests (#1867)
         # Each test is named, not globbed: tests/ci/tests_wired.py counts a name, so a new test file turns it red until it is added here.
         # Node 26, set just above: the tests use Uint8Array.toHex, which Node 22 lacks (seen in the first run of this PR; the Bunny runtime is Deno, which has it). The part
