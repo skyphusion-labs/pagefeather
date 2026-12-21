@@ -127,3 +127,29 @@ test('QStash verifies the original body and destination before dispatching a nam
 	assert.deepEqual(await qstashJob(make(url, '{"job":"wp-cron","extra":true}', signed), url, origin, async () => true),
 		{ error: 'invalid-job', status: 400 });
 });
+
+test('managed Redis isolates identical sites and preserves release separation', async () => {
+	const hashes = new Map();
+	const rest = async (_, request) => {
+		const [op, key, ...args] = JSON.parse(request.body);
+		if (op === 'HMGET') return Response.json({ result: [hashes.get(key)?.get(args[0]) ?? null] });
+		assert.equal(op, 'HSETEX');
+		if (!hashes.has(key)) hashes.set(key, new Map());
+		hashes.get(key).set(args[4], args[5]);
+		return Response.json({ result: 1 });
+	};
+	const config = id => redisCacheConfig(new Map([
+		['UPSTASH_REDIS_REST_URL', redis.endpoint], ['UPSTASH_REDIS_REST_TOKEN', redis.token],
+		['BUNNY_CACHE_NAMESPACE', 'pf-edge-' + id.repeat(16) + ':' + 'a'.repeat(32)],
+	]));
+	assert.throws(() => config('*'));
+	const open = async (id, version) => (await createRedisObjectCache(config(id), [origin, version, 'salt'], rest))();
+	for (const id of ['1', '2']) {
+		const cache = await open(id, 'v1');
+		assert.deepEqual(await cache({ op: 'get', k: [field] }), { v: [null] });
+		await cache({ op: 'set', k: field, v: id });
+		assert.deepEqual(await (await open(id, 'v2'))({ op: 'get', k: [field] }), { v: [null] });
+		assert.deepEqual(await cache({ op: 'get', k: [field] }), { v: [id] });
+	}
+	assert.deepEqual([...hashes.keys()], ['1', '2'].map(id => 'pagefeather:bunny:' + config(id).namespace + ':theme-json'));
+});

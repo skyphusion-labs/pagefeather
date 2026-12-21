@@ -70,6 +70,47 @@ class ExampleTest(unittest.TestCase):
         publish.assert_called_once()
         self.assertTrue(self.run.state['install_complete'])
 
+    def test_cache_removal(self):
+        namespace = self.name + ':' + 'a' * 32
+        endpoint = 'https://cache.upstash.io'
+        self.run.state.update(cache_namespace=namespace, cache_endpoint=endpoint)
+        path = self.directory / 'site.env'
+        settings = f'UPSTASH_REDIS_REST_URL={endpoint}\nUPSTASH_REDIS_REST_TOKEN=test-only\n'
+        path.write_text(settings + 'BUNNY_CACHE_NAMESPACE=wrong\n')
+        prefix = 'pagefeather:bunny:' + namespace
+        owned = {prefix + ':theme-json', prefix + ':guest', prefix + ':guest:31'}
+        retained = {key.replace(self.name, 'pf-edge-' + '2' * 16) for key in owned}
+        retained.update({'pagefeather:theme-json:v1:old', prefix + ':other'})
+        keys = owned | retained
+
+        def pipeline(method, url, headers, body):
+            self.assertEqual((method, url), ('POST', endpoint + '/pipeline'))
+            self.assertEqual(headers['Authorization'], 'Bearer test-only')
+            replies = []
+            for op, key in body:
+                self.assertIn(op, ('DEL', 'EXISTS'))
+                replies.append({'result': int(key in keys)})
+                if op == 'DEL':
+                    keys.discard(key)
+            return 200, json.dumps(replies).encode()
+
+        with (patch.object(self.run, 'down_bunny'), patch.object(self.run, 'down_azure'),
+              patch.object(example, 'http') as call):
+            self.run.down(keep_data=True)
+            with self.assertRaises(example.PartialTeardown):
+                self.run.down()
+            call.assert_not_called()
+            path.write_text(settings + f'BUNNY_CACHE_NAMESPACE={namespace}\n')
+            call.return_value = (200, json.dumps([{'result': 1}] * 34).encode())
+            with self.assertRaises(example.PartialTeardown):
+                self.run.down()
+            self.assertTrue(path.exists())
+            call.side_effect = pipeline
+            self.run.down()
+            self.assertEqual(call.call_args.kwargs['body'][0][0], 'EXISTS')
+            self.assertEqual(keys, retained)
+            self.assertFalse(path.exists())
+
     def test_remove_keeps_database_and_private_media_configuration(self):
         self.run.state.update(backend='sqlite', database_owner='bunny')
         self.run.database_owner = 'bunny'
@@ -625,6 +666,8 @@ class ExampleTest(unittest.TestCase):
         env = dict(line.split('=', 1) for line in (run_dir / 'site.env').read_text().splitlines())
         self.assertEqual(env['SMTP_PLUGIN_RELAY'], 'smtp.example.com:587')
         self.assertEqual(env['MAIL_ALLOWED_TO'], 'tester@example.com')
+        self.assertRegex(env['BUNNY_CACHE_NAMESPACE'], '^' + self.name + ':[0-9a-f]{32}$')
+        self.assertEqual(self.run.state['cache_namespace'], env['BUNNY_CACHE_NAMESPACE'])
         self.assertEqual(env['UPSTASH_REDIS_REST_TOKEN'], 'test-redis-key')
         self.assertEqual(env['QSTASH_CURRENT_SIGNING_KEY'], 'current-test-key')
         self.assertEqual(env['QSTASH_REGION'], 'eu-central-1')
