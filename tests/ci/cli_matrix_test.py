@@ -523,12 +523,29 @@ SPELLINGS = [
     ["wfp", "site", "remove", "T", "--keep-data"],
     ["edge", "teardown", "--edge", "azion", "--yes", "--state", SCR + "/d/T"],
 ]
+def spelling_target(word, scratch, target):
+    # Replace only the synthetic target. A real macOS temp path contains /T/.
+    if word == "T":
+        return target
+    if word == "own/T":
+        return "own/" + target
+    prefix = scratch + "/d/T"
+    if word == prefix or word.startswith(prefix + "/"):
+        return scratch + "/d/" + target + word[len(prefix):]
+    return word
+
+
+mac_scratch = "/private/var/folders/example/T/cli-matrix-test/scratch"
+ok("delete spelling preserves the macOS temp parent", spelling_target(mac_scratch + "/d/T/run.json", mac_scratch, "ggc")
+   == mac_scratch + "/d/ggc/run.json")
+ok("delete spelling replaces only the target", spelling_target("T", mac_scratch, "ggc") == "ggc"
+   and spelling_target("own/T", mac_scratch, "ggc") == "own/ggc")
 for sp in SPELLINGS:
     label = " ".join(sp)
-    ggc = ["ggc" if w == "T" else w.replace("/T", "/ggc").replace("T/", "ggc/") for w in sp]
+    ggc = [spelling_target(w, SCR, "ggc") for w in sp]
     ok("0.7.1 delete spelling, wrong target: refuses the file: %s" % label, refused_file([
         wcase("sp", [w for w in ggc], "ls1220-a", json=("--json" not in sp))]))
-    real = [("ls1220-a" if w == "T" else w.replace("/T", "/ls1220-a").replace("T/", "ls1220-a/")) for w in sp]
+    real = [spelling_target(w, SCR, "ls1220-a") for w in sp]
     real = [w if w != "--confirm" else w for w in real]
     ok("0.7.1 delete spelling, site not added: refused before spawn: %s" % label,
        refused_row([wcase("sp", real, "ls1220-a", json=("--json" not in sp),
