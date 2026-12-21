@@ -26,10 +26,6 @@ const reasonOf = (errLines, code) => {
   return text ? text.slice(-2000) : `the command ended with exit code ${code} and wrote no reason`;
 };
 
-// pagefeather#3306: a message names the command the user typed. The Cloudflare edge runs the old `worker` code, so its messages say
-// `worker remove`; under `site` they are said as `site remove`. Only the verbs that exist under both spellings are mapped.
-const asSiteWords = (m) => String(m).replace(/\b(pagefeather )?worker (add|remove|update|status|list|backup|restore|rollback)(?![\w-])/g, (_, p = '', v) => `${p}site ${v}`);
-
 // Run `body(io, ctx)` and print the envelope when --json is set. Without --json an error is rethrown to the shell's one catch.
 export async function machine(command, argv, env, io, body) {
   const json = argv.includes('--json');
@@ -202,6 +198,11 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       } else {
         const runner = await load(command);
         const lines = [];
+        // pagefeather#3306: a message names the command the user typed. The Cloudflare edge runs the old `worker` code, so its messages say
+        // `worker remove`; under `site` they are said as `site remove`. Only the verbs that exist under both spellings are mapped.
+        const asSiteWords = (m) => String(m)
+          .replace('pagefeather worker add --kind wp <name>', `pagefeather site add ${site} --db sqlite`)
+          .replace(/\b(pagefeather )?worker (add|remove|update|status|list|backup|restore|rollback)(?![\w-])/g, (_, p = '', v) => `${p}site ${v}`);
         const sio = edge === 'cloudflare' ? { ...cio, err: (m) => cio.err(asSiteWords(m)) } : cio;
         const rio = verb === 'list' && edge === 'cloudflare' ? { ...sio, out: (m) => { lines.push(String(m)); cio.out(m); } } : sio;
         code = exitOf(await runner(shell.profile !== undefined ? ['--profile', shell.profile, ...legacy] : legacy, cenv, rio));
