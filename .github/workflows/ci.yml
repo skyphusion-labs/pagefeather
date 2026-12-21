@@ -2349,6 +2349,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/package/cli-golden-test.mjs
+          node --test tests/package/cli-golden-version-test.mjs
           node tests/package/cli-docs-test.mjs
           node tests/package/edge-adapter-test.mjs
           node tests/package/remove-rule-test.mjs
