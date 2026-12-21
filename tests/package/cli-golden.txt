@@ -915,6 +915,14 @@ usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|re
 Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
 Each verb has its own help: pagefeather site <verb> --help. The default edge, cloudflare, is also pagefeather worker --help.
 Another edge has its own flags: pagefeather <bunny|azion|fastedge|wasmer> --help.
+
+Site verbs by edge (including preview and research paths, availability depends on the database)
+  cloudflare  add, list, status, check, update, rollback, backup, restore, remove
+  cloudflare-wfp  add, list, update, remove, hostname
+  bunny  add, list, check, update, rollback, backup, remove, jobs
+  azion  add, list, status, check, update, rollback, backup, restore, remove
+  fastedge  add, list, check, update, rollback, remove
+  wasmer  add, list, check, update, rollback, backup, restore, remove
 --- err
 
 
@@ -2594,6 +2602,14 @@ usage: pagefeather site status <site>
 Read-only. Say whether the site exists and is yours (state: present, absent, unowned or unreadable) and which version is live.
 It reads your account and does not load the site. To load the site page, use site check.
 
+Site verbs by edge (including preview and research paths, availability depends on the database)
+  cloudflare  add, list, status, check, update, rollback, backup, restore, remove
+  cloudflare-wfp  add, list, update, remove, hostname
+  bunny  add, list, check, update, rollback, backup, remove, jobs
+  azion  add, list, status, check, update, rollback, backup, restore, remove
+  fastedge  add, list, check, update, rollback, remove
+  wasmer  add, list, check, update, rollback, backup, restore, remove
+
 Also on every verb: --edge <edge>, --state <dir>, --cloudflare-token-file <path>, --profile <name>, --preflight, --json
 (what each does: pagefeather site --help). The flags above are the default edge's (cloudflare); another edge has its own.
 example: pagefeather site status my-blog --json
@@ -2606,6 +2622,14 @@ code: 0
 usage: pagefeather site check <site> [--backup]
 Check that a live site works: load its homepage (it must answer 2xx) and verify the WordPress bundle. Exit 1 when it does not.
 site status only reads your account; check makes a request to the site itself.
+
+Site verbs by edge (including preview and research paths, availability depends on the database)
+  cloudflare  add, list, status, check, update, rollback, backup, restore, remove
+  cloudflare-wfp  add, list, update, remove, hostname
+  bunny  add, list, check, update, rollback, backup, remove, jobs
+  azion  add, list, status, check, update, rollback, backup, restore, remove
+  fastedge  add, list, check, update, rollback, remove
+  wasmer  add, list, check, update, rollback, backup, restore, remove
 
   --backup  also inspect the backup record of the site
 
