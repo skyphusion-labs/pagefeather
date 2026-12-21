@@ -890,6 +890,28 @@ def env_carriers(case, name):
     return out
 
 
+def azion_token_problem(case, entries):
+    """Check every carrier before environment overrides can hide a shared value."""
+    azion, cloudflare = set(), set()
+    for key in case.get("env_pass") or []:
+        if key == "CLOUDFLARE_API_TOKEN" and os.environ.get(key):
+            cloudflare.add(os.environ[key].strip())
+    for spec in entries:
+        path, name = (spec, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"))
+        try:
+            pairs = parse_env_file(os.path.expanduser(path), name)
+        except (OSError, TypeError, ValueError, FileRefused):
+            return "cannot verify separate Azion and Cloudflare credentials (#3582)"
+        for key, value in pairs:
+            if isinstance(spec, dict) and spec.get("label") == "azion":
+                azion.add(value.strip())
+            if key.upper() == "CLOUDFLARE_API_TOKEN":
+                cloudflare.add(value.strip())
+    if azion & cloudflare:
+        return "Azion and Cloudflare must use separate credentials (#3582)"
+    return None
+
+
 def azion_problem(case, p, header):
     """#3523, #3526: the Azion cell rules. Each token flag is bound to its own named env_files entry, secret files live
     under <scratch_root>/creds, the run is SQLite only, and the WooCommerce URL is a gateway host over https."""
@@ -948,7 +970,7 @@ def azion_problem(case, p, header):
         carriers = env_carriers(case, "CLOUDFLARE_API_TOKEN")
         if len(carriers) != 1:
             return "exactly one env_files entry may carry CLOUDFLARE_API_TOKEN on an Azion case (M1)"
-    return None
+    return azion_token_problem(case, entries)
 
 
 def bunny_problem(case, p, header):
