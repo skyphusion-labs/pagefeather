@@ -3,7 +3,8 @@
 Epic [#3242](https://github.com/skyphusion-labs/pagefeather/issues/3242) adds a
 site-scoped deployment request to WordPress. The running site stays code-locked.
 The CLI owns deployment. The management API owns authorization and operation
-tracking. The MU plugin opens the management UI and displays limited progress.
+tracking. The MU plugin keeps the install steps and the progress in wp-admin. A
+passkey on the management origin confirms each change.
 
 ## Current build path
 
@@ -99,8 +100,9 @@ The API grants one short-lived upload to a server-selected private R2 object.
 The validation service checks archive limits and identity and computes the
 digest. The builder verifies the bytes again. It receives no production database
 or deployment credentials. The operator controls enrollment and revocation.
-A dedicated WordPress capability and nonce protect the UI request. A site
-credential alone must not authorize unrestricted deployments.
+A dedicated WordPress capability and nonce protect the UI request. The site
+holds a key that opens drafts and reads their status. Only a passkey outside
+WordPress confirms a change.
 
 Build a candidate from the full base manifest plus the reviewed changes. Refuse
 a stale base. Serialize deployment per site and deduplicate submissions. The
@@ -111,204 +113,254 @@ the management service if wp-admin cannot load. Code rollback cannot undo
 database migrations. Require a backup and an explicit recovery plan when
 migration effects are unknown.
 
-## Enrollment and authority
+## Install from the dashboard
 
 This is a proposal for [#3243](https://github.com/skyphusion-labs/pagefeather/issues/3243).
-It does not enable submission. Apply the [management authorization rules](management-authorization.md)
-and the [WordPress exchanges](management-wordpress-contract.md) together.
-Start with one disposable Cloudflare site. Before enabling changes, enroll
-at least two management principals held by different people, a requester
-and an independent approver. Separate tokens for one person do not qualify. Keep enrollment
-off until independent review of this design and #3229. Keep uploads and
-writes off until their controls below pass. A missing check denies the action.
+It enables nothing. Read it with the [management authorization rules](management-authorization.md)
+and the [WordPress exchanges](management-wordpress-contract.md).
+Keep the feature off until an independent review accepts this design and
+the controls of #3229 that it uses. A missing check denies the action.
 
-### WordPress dashboard
+The person keeps the WordPress experience. The site stays immutable. The
+button starts a rebuild. Nothing installs on the running site.
 
-Start from **Plugins** or **Appearance > Themes**. On an enrolled site
-offer **Add with Pagefeather** and a review of pending changes. Explain
-why a rebuild is needed. Keep the code lock and existing notice on
-unenrolled sites. Return from management confirmation to the same screen.
-Persist each stage with its timestamp and result in management. Show upload,
-validation, build, approval, deployment and verification separately. On
-reopen, use management to fetch history by change ID, linked to the operation ID
-once submitted. A lost connection means progress is unavailable. Show
-the last confirmed step and time. Never infer success from elapsed time.
+### What the person sees
 
-Show the verified serving version or **Unknown**. Give an accessible status
-announcement and a safe action for each failure. For example, replace a
-rejected ZIP, refresh a stale preview or ask the operator to reconcile an
-unknown deployment. Include a support reference. Never echo provider logs,
-credentials or raw package errors. Only after live
-verification link to the normal WordPress **Activate** action or theme
-selector. Check native permissions there. Keep existing activation choices
-on updates. Deployment grants never authorize activation or uninstall.
+Plugins and themes use the same steps.
+
+| Step | Plugins | Themes |
+| --- | --- | --- |
+| 1. Find it | **Plugins > Add**: search WordPress.org or drop in a ZIP. | **Appearance > Themes > Add**: search WordPress.org or drop in a ZIP. |
+| 2. Ask for it | Click **Install** or **Update**. A ZIP uploads on this screen. | The same. |
+| 3. Confirm | The browser goes to a short Pagefeather page. It names the package and the site. Use a passkey (for example a fingerprint). The browser returns. | The same. |
+| 4. Watch | The same screen shows confirmation, build, deployment and verification. | The same. |
+| 5. Use it | Click the normal **Activate**. | Click the normal **Activate**. |
+
+One change can hold several packages and needs one confirmation. The screen
+says that the site is rebuilt and that visitors keep the current version
+during the build. We have not measured the build time for this flow. Record
+it in #3249 before a page states a figure.
+
+- **Updates.** An update of an active plugin, the active theme or its parent
+  changes the live site when the deployment ends. Say so before step 3.
+  Keep the activation state.
+- **Child themes.** Refuse a child theme when its parent is not on the site
+  or in the same change. Offer to add the parent.
+- **Removal.** Use the same steps. Refuse an active plugin, the active theme,
+  the parent of the active theme and a package that another one requires.
+  Removal of code does not delete its data and does not run an uninstall hook.
+- **Closing the tab.** The job continues. The screen shows it again on return.
+- **Failure.** Say which version serves, what failed and one safe next step.
+  Show **Unknown** when the serving version is not verified. Never infer
+  success from elapsed time. Never show raw provider or package errors.
+
+WordPress hides its own **Add New** and update controls under
+`DISALLOW_FILE_MODS`. The must-use plugin adds these screens and actions.
+Keep `DISALLOW_FILE_MODS` and `DISALLOW_FILE_EDIT` on. Never filter
+`file_mod_allowed`. The screens check `pagefeather_deploy_packages`, because
+WordPress denies the native install, upload, update and delete capabilities
+under the lock. Activation and theme selection keep their native checks.
+Make the screens accessible and announce each status change. On a site that
+is not enrolled, keep the current notice.
 
 ### Who can do what
 
-| Actor | Allowed action | Boundary |
+| Actor | Allowed | Not allowed |
 | --- | --- | --- |
-| Operator outside WordPress | Enroll, suspend, rotate or revoke a site. Select its target, policy and recovery point. | Authenticate separately to management. A WordPress role cannot do this. |
-| Must-use plugin | Open management for the user and display a status summary. | Treat PHP, other plugins, the browser and all package metadata as untrusted. No general service token or approval authority. |
-| Site requester | Use an operator-linked management identity to confirm one package request. | Require the exact tenant and site grant plus enrollment policy. Never pass a general write or history token through WordPress. |
-| Independent approver | Review the change in management and approve the stored operation. | A different principal with `operations.approve` on that site. No approval through WordPress. |
-| Isolated builder | Read selected inputs, boot the candidate on disposable data and return artifacts. | Assume uploaded PHP runs. No production data, deployment keys, shared writable cache or unrestricted network access. |
-| Deployment service | Run the pinned CLI for a claimed operation. | Select the profile, paths, bindings and credentials from server configuration. Never execute an uploaded script in this process. |
+| Operator | Enroll, set policy, issue passkey links, suspend, rotate and revoke, with the local CLI on the management store. | No HTTP route does this work in the first release. |
+| WordPress and its plugins | Open a draft, upload a ZIP to it, read the status of package changes on this site. | Confirm, approve, deploy, recover or read any other operation. |
+| Confirming person | Confirm one exact change with a passkey. | Change the site, target, bindings or command. |
+| Second approver (optional) | Approve the same change with their own passkey. | Approve a change that they confirmed. |
+| Builder | Build from the recorded inputs on disposable data. | Hold production data, deployment credentials, a shared writable cache or open network access. |
+| Deployment service | Deploy the recorded build output for a claimed operation. | Run an uploaded script, or take a path, profile or argument from a request. |
 
-### Enroll and request a change
+A solo owner confirms their own changes. The operator can require a second
+approver for a site, for example when an agency runs it for a client. The
+default is one person. The operator sets the policy outside WordPress. A
+draft cannot select or relax it. The service can prove that two principals
+differ. It cannot prove that they are two people.
 
-1. The operator selects an existing tenant and site from the trusted site
-   record. Verify the target, allowed admin origin, complete source manifest
-   and last known good release. Refuse missing originals or an ambiguous
-   target. Never enroll on the strength of a hostname or a callback from PHP.
-2. Record an opaque enrollment ID, revision, expiry, allowed package actions,
-   quotas and explicit mappings from site-local WordPress user IDs to
-   management principals. Start with no mappings. The operator confirms
-   each mapping outside WordPress. Store only the public enrollment reference
-   in WordPress. Copies of the site must enroll separately.
-3. The plugin checks the current login, the dedicated site capability
-   `current_user_can( 'pagefeather_deploy_packages' )` and the local
-   enrollment reference. Grant this capability explicitly per site.
-   Do not require native install, upload, update or delete capabilities.
-   WordPress denies those under `DISALLOW_FILE_MODS`. Keep that lock and
-   `DISALLOW_FILE_EDIT` enabled. Never filter `file_mod_allowed`. Use POST and verify an action nonce bound to the site and
-   change (or a new request ID before creation) on every local mutation. Reject a missing or wrong origin on browser
-   writes. Recheck permissions on reads. A nonce limits cross-site request
-   forgery. It proves neither identity to management nor single use.
-4. Open the trusted management origin for confirmation. Authenticate there
-   independently of WordPress. Use a separate session, exact origin checks
-   and a server-issued, single-use CSRF token for each change. Bind the
-   pending request to the enrollment revision, site, mapped user, authenticated
-   principal, action, exact inputs and expiry. Reject mismatches. Return only
-   opaque references to the registered origin. Never send session credentials
-   or approvals in a redirect. Enforce these checks again on each new request.
-5. Show the target and changes from the service record. Escape package names
-   and diagnostics as text. For the first release require separate approval
-   for every deployment, including an update to active code. The approver
-   must see the site, requester, package sources, versions, changes, digests
-   and migration risk on a trusted screen. Refuse an unknown migration risk
-   without a verified backup and recovery plan.
+### Two limited site credentials
 
-A compromised site can forge local capability checks, display false progress,
-read local data and act with any authority present in PHP. It cannot prove
-that a user is still an administrator. Treat the WordPress user ID as a local
-claim only. A role change must also revoke the management mapping. Until
-then the mapped principal retains its separate management rights. A stolen
-requester session can spend that user's staging quota and submit requests.
-It must never suffice to deploy. Approval of harmful code can still expose
-all data available to the running site. A successful boot cannot rule this out.
+PHP holds an **intake key**. It belongs to one enrollment. It can open a
+draft, get an upload grant for that draft and read the package changes of
+this site. Store it as a deployment secret of the site, never in the
+database, an option, a page or a log. A copied site must enroll again.
 
-### Browser and service boundary
+The browser gets a **status pass** for one change. It can read the stages of
+that change and nothing else. It expires one hour after the change ends and
+at most 24 hours after issue. The browser sends it in a header. PHP can use
+the intake key to issue a new one after the current user passes the
+capability check.
 
-The plugin has **no management credential**. PHP never calls the package
-API. A local action opens the configured management origin in a separate
-top-level window. Treat all hints from WordPress as untrusted. Select the
-site and confirm the mapped identity on that origin. Only management-origin
-code requests staging, selects the ZIP, uploads it, previews, submits or
-reads status and history. Keep approval in a separate approver session.
+Status contains the change ID, package names and versions, stages, times,
+outcome, verified version or **Unknown**, a safe next step and a support
+reference. It never contains ZIP content, grants, provider output or
+operations from outside this flow.
 
-This requires the future browser session support in #3234. After independent
-login, management issues an opaque, host-only Secure, HttpOnly, SameSite=Strict
-cookie. Store the session server-side with tenant, site, principal, mapping,
-enrollment revision and allowed actions. Bind each change to this owner.
-Expire the session after 15 minutes or at enrollment or credential expiry,
-whichever comes first. Invalidate it on logout or revocation. Recheck live
-grants on every call. Reauthenticate to resume. A session cannot substitute
-for approval. Never enable cross-origin API reads from WordPress.
+Cross-origin access is limited to the upload and status routes. Allow the
+exact registered admin origin, refuse cookies and require the grant or pass.
 
-For optional dashboard feedback, the management window may send a one-way
-status summary via `postMessage` to the exact registered admin origin after
-the user confirms sharing. Both windows check the expected peer window,
-exact origin and a fresh channel ID before linking. Accept no commands from
-the admin window. Limit the summary to change ID, stage, time, outcome,
-verified version or **Unknown**, safe action code and support reference.
-Treat the summary as visible to compromised PHP and scripts. It grants no
-access. Never relay credentials, filenames, logs, upload grants or history.
-If the window closes or the channel fails, mark the display stale and offer
-**View progress** to reopen management. Verify authoritative results there.
-Do not require the channel for the job to finish.
+### Confirm with a passkey
+
+1. WordPress checks the login, `pagefeather_deploy_packages` and an action
+   nonce bound to the site. It opens a draft with a kind, slug and version, or
+   uploads the ZIP to a controlled upload service.
+2. The service resolves the packages. For WordPress.org it downloads the
+   named version itself and never takes the file from the site. It computes
+   every SHA-256, reads the package headers in isolation and freezes the
+   change. An edit makes a new change with a new ID.
+3. The tab goes to the management origin with the change ID only. The ID is
+   random with at least 128 bits. The page reads the stored record. It shows the
+   site address, each action, package name, slug, version, source and SHA-256,
+   the replaced version, whether live code changes, and that a code rollback
+   cannot undo database changes. Show the author that WordPress.org reports.
+   Mark an uploaded ZIP as **not checked by WordPress.org**. Escape all
+   package text.
+4. The person uses a passkey. The challenge is random, single use, expires
+   in five minutes and belongs to the digest of the frozen change. Verify the
+   signature, challenge, exact origin, RP ID and user verification. Refuse a
+   cross-origin ceremony. Then map the credential to a principal and check
+   its grant on the tenant and site.
+5. Record the confirmation. Return to the admin URL from the enrollment, never
+   to a URL from the request. Add the change ID only.
+
+The passkey signs one change. There is no login session, password, cookie or
+emailed code in this flow. So there is no session for a site to steal,
+plant or reuse. A management console with sessions (#3237) needs its own review.
+
+- Use the full management host as the RP ID. Refuse to enroll an admin host
+  that equals it or is below it. Publish no related origins.
+- Send `Cross-Origin-Opener-Policy: same-origin`,
+  `Content-Security-Policy: frame-ancestors 'none'` and
+  `Referrer-Policy: no-referrer` on every management page. A site that opened the
+  page in a window then loses its handle.
+- The operator CLI issues a single-use, short-lived link to register a
+  passkey for a named principal. Ask for two passkeys, so one lost device
+  does not lock out a solo owner. A lost passkey is revoked and replaced
+  through the CLI. WordPress never starts registration.
+- A second approver opens management directly or from a message of the
+  service, never from a link in WordPress.
+
+### What a hacked site can still do
+
+- It can use up its draft quota, read the package changes of this site, show
+  false status and send the person to a false page. A passkey does not sign
+  for a false origin, so that page gets nothing that confirms a change.
+- It can swap the package before the confirmation. The confirmation page
+  shows the swapped package, so the person can refuse it. WordPress.org
+  packages show the name and author from WordPress.org. For a custom ZIP the
+  name and version come from the file, and an attacker can copy them. **This
+  is the main open risk of ZIP upload.** The SHA-256 detects it only if the
+  person compares it. Offer **Check my file** on the confirmation page: the
+  person selects the ZIP again and the page compares the hash locally.
+- A person who confirms a harmful package gives it all data that the site can
+  read. A successful build does not prove that a package is safe.
+- The attacker already runs code on that site. A confirmed swap would make
+  that code survive a clean rebuild. That is what this design protects.
+
+The local capability and the WordPress user ID are hints for display. Any
+code on the site can change them. The passkey and its grant decide. Removing
+a WordPress administrator does not remove their passkey. The operator must
+revoke it. Give each grant an expiry.
+
+### Build and deploy after confirmation
+
+The confirmation covers the exact inputs: tenant, site, enrollment revision,
+base manifest revision, ordered actions and package digests. It does not cover
+the build output, which does not exist yet. Claim the operation immediately,
+within the five-minute limit. The build is its first stage, so a slow build
+does not outlive the confirmation.
+
+- With a second approver, claim only after both decisions. If either one
+  expires, ask again.
+- Recheck every package digest at build. Compute the output digest outside the
+  process that ran package code. Deploy only that output, for that operation.
+- Before deployment, recheck the enrollment, the policy, the grant and the base
+  revision. A revocation or a changed base stops the job and leaves the live
+  site as it was.
+- Take the command from the stored action (#3446). Accept no CLI arguments.
+- Deduplicate two clicks to one operation. Never repeat an uncertain write.
+- Verify the serving release before reporting success.
+
+If the live check fails after a change that only added inactive code, return
+to the last verified release. The original confirmation covers this. If the
+change updated active code, its database changes can make the old code unsafe.
+Stop, report it and ask the operator to recover.
 
 ### Bound the work
 
-- Before issuing a grant, reserve capacity per principal, site and tenant.
-  Require finite limits on request rate, bytes, file count, expansion, build
-  time, concurrent jobs and storage lifetime. Refuse at capacity or if policy
-  is missing. Count failed attempts. Release reservations on completion or
-  expiry. Apply these limits across service instances.
-- For #3245 allow one short-lived create at a fresh private object key.
-  An upload URL is a bearer capability. Keep it out of logs and history.
-  Enforce create-only writes and byte limits at ingress. Use a controlled
-  upload service if storage cannot enforce them. Registration consumes the
-  grant once and checks the stored version, size and service-computed hash.
-  An expired or revoked grant cannot register even if a late upload succeeds.
-  Quarantine and expire unclaimed objects. Keep originals needed by retained
-  releases private and separate from public packs and media.
-- Validate paths, links, duplicate entries and expansion in isolation.
-  Recheck the original ZIP hash at build. Bind the ordered changes, base
-  manifest revision, enrollment revision, mapped user, preview ID and digest
-  of the **built artifacts** to the canonical request. Keep the ZIP hash,
-  manifest revision and build output digest distinct.
-- Use the existing CLI metadata and approval transaction. A package apply
-  needs `sites.write` and the narrower package policy. Use the stored action
-  to select the command (#3446). Never accept arbitrary CLI arguments.
-  Record the operation before approval. Scope retries to the same tenant,
-  site, principal, credential and idempotency key. Reject changed input.
-  Serialize writes per site. Before claim, under the site lock, recheck the
-  base, artifacts, enrollment, policy, grants and expiry. Include enrollment
-  changes in the server configuration revision. Order revocation and claim
-  atomically. Consume approval once, within the existing five-minute limit.
-  Never dispatch on an uncertain claim.
-- Management must filter the view before returning it. The existing
-  `operations.read` grant covers all users on a site. Check that grant,
-  the current mapping and operation ownership on every lookup and page.
-  Expose only package progress and sanitized outcomes. Rate-limit polling.
-  Record actor and approver IDs, scope, revisions, digests, times, decisions
-  and recovery events in a restricted audit log with operator-set retention.
-  Exclude ZIP contents, URLs, tokens, raw exceptions and provider output.
+- Set finite limits per site and tenant for drafts, bytes, file count,
+  expansion, build time, concurrent jobs and retention. Refuse when a limit is
+  missing or reached. Count failures. Hold the limits across service instances.
+- Recovery and suspension never use the draft quota.
+- An upload grant is for one create at a new private key, with a size and an
+  expiry. Enforce both at the upload service. A presigned R2 PUT works again
+  until it expires, so it is not enough alone.
+- Keep staged and original ZIPs in a bucket that the site Worker does not bind.
+  Quarantine and expire unclaimed files.
+- Check paths, links, duplicate entries and expansion in isolation.
+- Record actor, change, digests, decisions, times and recovery in a restricted
+  audit log. Exclude ZIP content, URLs, keys, passes and provider output.
 
-### Revoke and recover
+### Enroll, revoke and recover
 
-An operator can disable the enrollment even when WordPress is down.
-Invalidate the old revision on suspension, rotation, mapping or target
-changes. Refuse old sessions for that enrollment, pending grants, previews,
-approvals and queued work. Re-enrollment requires new confirmation. A
-browser disconnect alone leaves accepted work intact.
+The operator enrolls with the local CLI. Check the target, the exact admin origin,
+the complete source manifest and the last verified release. Refuse missing
+originals. Never enroll from a hostname or a callback alone. No exchange in
+the contract creates a principal, a credential or a grant, except that a
+registration link adds a passkey to the principal it names.
 
-If claim won the race, stop further steps where safe and reconcile any
-provider call already in flight. Block conflicting writes while the result
-is unknown. Verify the serving digest and bindings outside WordPress.
-Never repeat an uncertain write. Recovery requires a fresh, independently
-approved operator request with `sites.restore` and a verified recovery
-point. Check database compatibility first. Data restoration or deletion
-requires its own authorization. A code rollback cannot restore data.
+Suspension works when WordPress is down. It moves the enrollment revision and
+refuses the intake key, status passes, drafts, confirmations and queued work
+of the old one. If a claim came first, stop where that is safe and reconcile
+the provider state before the next write.
 
-If the approver is unavailable, keep recovery blocked. Use another
-preauthorized independent person or wait for an authorized replacement
-through the operator's identity process. Recheck the mapping and submit a
-fresh recovery for approval. Never allow self-approval or reuse an earlier
-approval. Keep suspension and read-only reconciliation available.
+Cancellation: a person can cancel a change until it is claimed. After the
+claim, closing the page or losing the connection does not cancel it.
 
-### Independent review and evidence
+Recovery does not need WordPress. A person with `sites.restore` confirms it
+with a passkey, under the same approver policy as the site. The local CLI
+of the operator remains the break-glass path. It uses the operator's own
+provider credentials and no approver can stop it. Suspend the enrollment
+first, record the act and verify the serving digest before new writes. Data
+restore and data deletion need their own authorization.
 
-Record the reviewer, revision, decision and unresolved limits on #3243.
-Review the compromised-site case, identity mapping, approval and revocation
-order, credential isolation, quotas and recovery before enabling sensitive
-work. The implementation must demonstrate these cases with a valid control
-for each refusal.
+### What the current code does not provide
 
-- With both locks enabled, a mapped user with the dedicated capability can
-  open management. A user without it cannot use the plugin action. Native
-  file changes remain denied. Refuse stale channels and expired sessions.
-- Wrong site, tenant, origin, nonce, mapping, capability or history cursor
-  reveals no protected record and starts no job. A forged local administrator
-  cannot approve or deploy.
-- Replayed upload, changed bytes, exhausted quota and failed build leave
-  production unchanged. Check cleanup after expiry and revocation.
-- Race two clicks, a base change and revocation against claim. Verify one
-  dispatch at most, no dispatch after prior revocation and reconciliation
-  after a prior claim. Refuse self-approval and expired credentials.
-- Close the tab, lose the provider reply and disable wp-admin. Verify
-  operator recovery, actual serving version, code locks and redaction
-  across the CLI, API, logs and plugin. Record target-specific proof in #3249.
+`management/approvals.mjs`, `operations.mjs` and `schema.sql` are a base, not
+the whole mechanism. Build and test each item before the feature is on.
+
+| Need | Today | Owner |
+| --- | --- | --- |
+| One person confirms their own change, only when the site policy allows it | `issue` and `claim` always refuse the same principal. | #3231 |
+| A passkey confirmation bound to the change digest | `issue` and `claim` read bearer tokens from `tokens`. | #3231 |
+| A package action, proposed `packages.write` | `write` maps to the general `sites.write`. Do not grant that for this flow. | #3231 |
+| Enrollment revision per tenant and site, read inside the claim transaction | The caller supplies one revision string. No enrollment table exists. | #3231 |
+| One running or unknown operation per site | `claim` guards one operation row. | #3233 |
+| Expiry and cancellation of queued work | A queued operation has neither. | #3233 |
+| Intake key, upload and status routes with exact-origin access | No such routes. | #3234, #3245 |
+| Builder with no open network access | A GitHub-hosted runner has open egress. | #3246 |
+| A management service that a solo owner can install in their own account | Not part of any site install command. | #3242 |
+
+### Evidence before it is on
+
+Record the reviewer, revision, decision and open limits on #3243. Give each
+refusal a valid control.
+
+- Add, update and remove a plugin and a theme with both locks on. Include
+  a child theme with a missing parent. Native file changes stay denied.
+- Use the intake key and a status pass against every other route, another
+  site and another change. Refuse all of them.
+- Refuse a passkey from another principal, origin or RP ID, without user
+  verification, for another digest, and a replayed or expired challenge.
+- Refuse self-confirmation when the policy requires a second approver.
+- Swap a package after the freeze, replay an upload and exceed each limit.
+  The live site does not change.
+- Race two clicks, a base change and a revocation against the claim. See one
+  dispatch at most and none after an earlier revocation.
+- Close the tab, lose a provider reply and disable wp-admin. The status is
+  honest and the operator can recover. Record live proof per target in #3249.
 
 ## Execution and targets
 

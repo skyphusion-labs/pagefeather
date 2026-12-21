@@ -1,69 +1,60 @@
 # WordPress management API integration
 
-This is a proposed data contract for #3242. Confirm field names and
-schemas with the WordPress producer before publishing routes. The
-package service owns validation, manifests and candidate generation.
+This is a proposed data contract for #3242. No route here exists. Confirm field
+names and schemas with the WordPress producer before publishing routes. The
+package service owns validation, manifests and candidate generation. The
+rules are in [Install from the dashboard](wp-admin-packages.md#install-from-the-dashboard).
+Plugins and themes use the same exchanges.
 
-Only the management origin makes these calls. PHP and the wp-admin origin
-receive no API credential. See the [browser boundary](wp-admin-packages.md#browser-and-service-boundary).
-Derive tenant and principal from the authenticated session. For each call
-check the site grant and policy. **Scope** means site ID, enrollment ID and
-expected enrollment revision. **Change** means scope plus change ID.
-Validate ownership and the current mapping on each change lookup.
-Identifiers alone grant no rights.
+| Exchange | Caller and credential | Request fields | Response fields |
+| --- | --- | --- | --- |
+| Open draft | PHP, intake key | ordered items (action, kind, slug, version, source), local user hint, idempotency key | change ID, status pass, expiry, state |
+| Upload grant | PHP, intake key | change ID, item, size, digest | grant, upload URL, expiry, required headers |
+| Upload | Browser, grant | ZIP bytes | item state, service-computed digest |
+| Freeze | PHP, intake key | change ID | state, findings, proposed changes, confirmation URL |
+| Status | Browser, status pass | change ID | state, stages, serving version or unknown, safe next step, support reference |
+| Package history | PHP, intake key | limit, cursor | package changes of this site, next cursor or null |
+| Renew status pass | PHP, intake key | change ID | status pass, expiry |
+| Cancel | PHP, intake key | change ID | state, or refused if claimed |
+| Read confirmation | Management page, change ID | change ID | frozen change, site address, policy, passkey challenge, expiry |
+| Confirm | Management page, passkey | change ID, assertion | operation ID, state, return URL from the enrollment |
+| Approve or refuse | Management page, second passkey | change ID, assertion, decision | decision, state |
+| Confirm recovery | Management page, passkey and `sites.restore` | prior operation ID, recovery point, assertion | operation ID, state |
 
-| Exchange | Request fields | Response fields |
-| --- | --- | --- |
-| Enroll | site ID, target, admin origin, manifest revision, recovery point, expiry, allowed actions, quotas, independent approver policy | scope, state, confirmed policy, empty user mappings |
-| Add, replace or remove mapping | scope, action, WordPress user ID, management principal ID | new scope, mapping result, effective time |
-| Suspend, rotate or revoke | scope, action, reason, replacement policy or target if rotating | new scope, state, effective time |
-| Open change | scope, mapped user ID, action, base manifest revision, idempotency key | change ID, scope, expiry, state |
-| Upload grant | change, package kind, size, digest | grant ID, upload URL, expiry, required headers |
-| Register artifact | change, grant ID, object reference, digest | artifact ID, validation state |
-| Inspect | change, artifact ID | package identity, version, validation findings |
-| Batch preview | change, base manifest revision, ordered artifact IDs | preview ID, manifest revision, candidate digest, proposed changes, risk, expiry |
-| Submit deployment | change, preview ID, manifest revision, candidate digest, idempotency key | operation ID, state awaiting approval |
-| Submit recovery | fresh change, prior operation ID, verified recovery point, compatibility evidence, idempotency key | new operation ID, state awaiting approval |
-| Approve | change, operation ID, reviewed request digest, decision, independent approver session | decision ID, state, expiry |
-| Deploy or recover (service only) | change, operation ID, decision ID, stored request digest | operation ID, claim result, state |
-| Status | change | change ID, operation ID if assigned, state, stages, serving version or unknown, safe next action, support reference |
-| History | scope, optional change ID, limit, cursor | authorized status records, next cursor or null |
+Enroll, set policy, issue a passkey link, suspend, rotate and revoke are local
+CLI operations on the management store. They are not HTTP exchanges in the
+first release.
 
-Each stage records its name, state, UTC update time and sanitized outcome.
-Track upload, validation, build, approval, deployment and verification
-separately. Persist stages before an operation exists. The approver needs
-a separate site grant and reads the exact stored request for review.
-A revision change invalidates old sessions and pending work. Serialize
-invalidation with claim. Reconcile a prior claim before another write.
+The service derives the tenant and site from the intake key, never from a
+request field. The local user hint is for display and audit. It grants
+nothing. A cancel through the intake key can only stop work. It cannot
+start or approve any. An assertion for refusal or recovery uses its own
+challenge, so it cannot confirm a change.
 
-All identifiers are opaque strings. Times use UTC. Size is an integer
-in bytes. Digests identify the algorithm and value. Package kind is
-plugin or theme. Validation findings and proposed changes require
-producer schemas before publication.
+All identifiers are opaque strings. An identifier alone grants no write.
+A person with the confirmation link can read that frozen change, so a
+change ID is random with at least 128 bits. Times use UTC. Size is an integer
+in bytes. Digests identify the algorithm and value. Kind is plugin or
+theme. Action is add, update or remove. Source is WordPress.org or an
+uploaded ZIP. Findings and proposed changes require producer schemas before
+publication.
 
-Follow the [enrollment and authority design](wp-admin-packages.md#enrollment-and-authority).
-The operator enrolls a site and controls grants. The WordPress
-administrator needs the dedicated capability and CSRF protection.
-The service binds upload grants to one private object and an expiry.
-Keep the scoped upload URL and required headers on the management origin.
-The service checks the stored object and digest before registration.
+A frozen change records the enrollment revision, the base manifest revision,
+the ordered items and every package digest. Its digest is what the passkey
+confirms. The output digest identifies the verified build. The service
+records it on the operation after the build and before deployment. The
+producer must define these formats, the order of items, how conflicts are
+refused and how a stale base is detected.
 
-The manifest revision identifies the source manifest used to build
-the candidate. The candidate digest identifies the verified build
-outputs. The preview ID binds those outputs to the reviewed inputs.
-The producer must define both formats and how to detect a stale
-manifest. A batch preview covers the complete ordered set of artifacts.
-The producer must confirm ordering and whether conflicting packages
-are refused.
+Stages are upload, validation, confirmation, build, deployment and
+verification. Approval is a stage when the site requires it. Each stage has a
+name, state, UTC update time and sanitized outcome. Stages exist before an
+operation does.
 
-History uses an opaque cursor and a bounded limit. Return a null next
-cursor at the end. Use the change ID for status even before submission. Recheck site grants on every page.
-
-Bind approval to the principal, tenant, site, preview, manifest revision
-and candidate digest. Recheck authorization at dispatch. Submission creates a durable operation before approval. Polling and history require current site grants. Recovery
-uses the same authorization boundary from an external operator client.
-Executable changes use versioned builds and deployments.
+Package history uses an opaque cursor and a bounded limit. Return a null next
+cursor at the end. It lists changes from this flow only. Recheck the
+enrollment on every page.
 
 The WordPress owner defines the package-specific payloads in #3244
 through #3247. The API owner defines transport and operation envelopes.
-Neither side may expose provider credentials to the browser.
+Neither side may expose provider credentials to WordPress or the browser.
