@@ -126,7 +126,7 @@ mutant("worker preview ignores the reservation this attempt saved (#2898)", SA, 
 mutant("worker preview ignores the retry upload marker (#2898)", SA, [[SF, "  if (readOptionalRecord(`${path}.upload`)) {", "  if (false) {"]]);
 mutant("worker add and preview adopt an existing bucket or namespace without a retry file", SA, [[SF, "  if (!exists || retry) return;", "  return;"]]);
 mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker \${a.verb === 'restore' ? 'restore' : 'add'}:", "  if (false) {\n    refuse(`worker add:"]]);
-mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
+mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e?.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
 mutant('worker remove never follows the next inventory page', SA, [[SF, 'if (morePages) {', 'if (false) {']]);
 mutant('worker remove ignores Pages R2 bindings', SA, [[SF, "bindings.push({ type: 'r2_bucket', bucket_name: bucket.name });", 'void bucket;']]);
@@ -137,7 +137,7 @@ mutant('worker resume accepts another reservation', SA, [[SF,
 
 mutant('worker retry rejects its own lost bucket response', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, b.created !== true, null);"]]);
 mutant('worker retry never records the Worker upload', SA, [[SF, '    retry?.beforeUpload();', '    void retry;']]);
-mutant('worker status ignores unreadable ownership', SA, [[SF, "if (own.state !== 'ours') return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);", "if (false) return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);"]]);
+mutant('worker status ignores unreadable ownership', SA, [[SF, "if (own.state !== 'ours') return report('unreadable', { reason: 'Worker ownership could not be verified.' }, EXIT_INCOMPLETE);", "if (false) return report('unreadable', { reason: 'Worker ownership could not be verified.' }, EXIT_INCOMPLETE);"]]);
 mutant('worker status passes Cloudflare credentials to the homepage', SA, [[SF, 'await readHomepage(url, io) : null;', "await readHomepage(url, { ...io, siteFetchImpl: (url, init) => io.siteFetchImpl(url, { ...init, headers: { Authorization: ctx.token } }) }) : null;"]]);
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
 mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
@@ -180,7 +180,7 @@ mutant('worker update: the other tags are dropped (ernst note 5)', SA, [[SF, "co
 mutant('worker add: the token file of a refused add is left (ernst note 4)', SA, [[SF, "if (!uploadStarted) { try { unlinkSync(a.tokenFile); }", "if (false) { try { unlinkSync(a.tokenFile); }"]]);
 mutant('worker add: the finish hint is the site group text (ernst note 3)', SA, [[SF, ": siteFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile);", ": siteFinishHint(a.name, `${a.name}.${sub}.workers.dev`, '');"]]);
 mutant('worker: ownership asks the plain-script /tags route again', SA, [[SF, "const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/settings`;", "const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/tags`;"]]);
-mutant('worker T1: any 404 of the settings read counts as absent', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => r.status === 404;"]]);
+mutant('worker T1: any 404 of the settings read counts as absent', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e?.code === 10007);", "const isAbsentRead = (r) => r.status === 404;"]]);
 mutant('worker T2: unlisted with an answering settings read counts as absent', SA, [[SF, "    if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but", "    if (false) return { state: 'unknown', note: `${name} is not in the Worker list but"]]);
 mutant('worker T3: listed with unreadable tags counts as absent', SA, [[SF, "  if (!tags) return { state: 'unknown', note: `${name} exists and its tags could not be read", "  if (!tags) return { state: 'absent', note: `${name} exists and its tags could not be read"]]);
 mutant('worker T4: the read back after the Worker delete takes any state but ours as gone', SA, [[SF, "(await ownership(ctx, name)).state === 'absent');\n  if (!gone)", "(await ownership(ctx, name)).state !== 'ours');\n  if (!gone)"]]);
@@ -424,7 +424,7 @@ mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.m
 mutant('ps prints a start time in the system zone and it is read in the zone of the command', SG_T, [[SS, "LC_ALL: 'C', TZ: 'UTC' }", "LC_ALL: 'C' }"], [SS, "Date.parse(`${r.stdout.trim().replace(/\\s+/g, ' ')} UTC`)", "Date.parse(r.stdout.trim().replace(/\\s+/g, ' '))"]]);
 
 mutant('worker status: the backup field is always unrecorded (pagefeather#2967)', SA, [[SF, 'backup: await backupRecord(ctx, a.name, kind, active.bindings),', "backup: { state: 'unrecorded' },"]]);
-mutant('worker status: an unreadable backup record is reported as unrecorded (pagefeather#2967)', SA, [[SF, "catch (e) { return { state: 'unreadable', reason: String((e && e.message)", "catch (e) { return { state: 'unrecorded', reason: String((e && e.message)"]]);
+mutant('worker status: an unreadable backup record is reported as unrecorded (pagefeather#2967)', SA, [[SF, "catch { return { state: 'unreadable', reason: 'The backup record could not be read.'", "catch { return { state: 'unrecorded', reason: 'The backup record could not be read.'"]]);
 
 mutant('worker remove: an unread list is not named in the message (pagefeather#3214)', SA, [[SF, "sharing is not ruled out: ${others.unread.join('; ')}`", "sharing is not ruled out`"]]);
 mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "const got = r ? `HTTP ${r.status}", "const got = r ? `HTTP"]]);

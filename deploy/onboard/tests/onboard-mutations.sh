@@ -57,6 +57,8 @@ mutate "#3111: HYPERDRIVE_ID without --tls-upgrade is not refused" \
   "if (provider === 'planetscale' && io.env.HYPERDRIVE_ID !== undefined && !io.tlsUpgrade) {" "if (false) {"
 mutate "#3151: an empty Azure HYPERDRIVE_ID is read as unset" \
   "if (provider === 'azure' && io.env.HYPERDRIVE_ID === '') {" "if (false) {"
+mutate "#3749: skip the Azure ID shape check before IO" \
+  "if (provider === 'azure' && io.env.HYPERDRIVE_ID !== undefined && !isHyperdriveId(io.env.HYPERDRIVE_ID)) {" "if (false) {"
 mutate "#3121: an empty HYPERDRIVE_ID is read as unset" \
   "if (provider === 'planetscale' && io.env.HYPERDRIVE_ID === '' && !io.tlsUpgrade) {" "if (false) {"
 mutate "#3121: --name and --out take a flag as their value" \

@@ -389,6 +389,17 @@ await ok('azure: the run never writes a server parameter: no az command, no sql_
 // #3151: an empty expansion must never select Azure database creation.
 for (const dryRun of [false, true]) {
   for (const tlsUpgrade of [false, true]) {
+    await ok(`#3749 azure malformed ID refuses before IO (dryRun=${dryRun}, tlsUpgrade=${tlsUpgrade})`, async () => {
+      const id = 'a'.repeat(32);
+      for (const value of [' ', '\t', '\n', id + '\n', id + ' ', id.slice(1), id + 'a', id.toUpperCase(), '/', '?', 'g'.repeat(32)]) {
+        const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+        const io = makeIo({ env: azEnv({ HYPERDRIVE_ID: value }), fetchImpl, run, dryRun });
+        await assert.rejects(onboard('azure', { ...io, tlsUpgrade }),
+          { exitCode: 2, message: /HYPERDRIVE_ID must be 32 lowercase hexadecimal characters/ });
+        assert.equal(fetchImpl.calls.length + run.calls.length, 0);
+      }
+      return true;
+    });
     await ok(`#3151 azure empty HYPERDRIVE_ID refuses before IO (dryRun=${dryRun}, tlsUpgrade=${tlsUpgrade})`, async () => {
       const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
       const io = makeIo({ env: azEnv({ HYPERDRIVE_ID: '' }), fetchImpl, run, dryRun });

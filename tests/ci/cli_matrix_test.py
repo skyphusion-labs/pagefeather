@@ -1497,10 +1497,13 @@ ok("#3531: --site-url https on a plain host runs", drive([azc("az-31s2", az("set
 # A second filename, a second label or a different carrier must not mix providers.
 # K6 uses the same file on a case-insensitive volume. Else stage the same synthetic value under both names.
 upper = os.path.join(SCR, "creds", "CF.TOKEN")
-if not os.path.exists(upper):
+if os.path.exists(upper) and os.path.samefile(cftok, upper):
+    case_label = "K6 on a case-insensitive volume: refuse two spellings of the same token file"
+else:
+    case_label = "case-sensitive volume: refuse a copied token under an alternate spelling"
     with open(upper, "x") as fh_:
         fh_.write("tokgood\n")
-ok("#3730 K6: refuse the alternate case token spelling", refused_file([
+ok("#3730 " + case_label, refused_file([
     azc("az-k6", az("rollback", "--azion-token-file", upper),
         env_files=[CFE, dict(AZE, path=upper)])], "must use separate credentials"))
 missing_az = os.path.join(SCR, "creds", "later.token")

@@ -489,12 +489,19 @@ function planFor(provider, name, env, tlsUpgrade = false) {
   return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: psCreateHost(env), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: `would reuse or upload the ISRG Root X1 CA certificate (by fingerprint), CF-sign, pscale database+password create, then a config to the direct host with TLS mode ${PS_SSLMODE}` };
 }
 
+function isHyperdriveId(id) {
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
+}
+
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
 // out, dryRun, mysqlTfDir }. Returns the Phase 2 contract object.
 export async function onboard(provider, io) {
   // An empty expansion is ambiguous. Only an absent ID selects creation (#3151).
   if (provider === 'azure' && io.env.HYPERDRIVE_ID === '') {
     throw Object.assign(new Error('azure: HYPERDRIVE_ID is set but empty. Set it to an existing config ID to reuse it, or unset it to create a database. Nothing was made.'), { exitCode: 2 });
+  }
+  if (provider === 'azure' && io.env.HYPERDRIVE_ID !== undefined && !isHyperdriveId(io.env.HYPERDRIVE_ID)) {
+    throw Object.assign(new Error('azure: HYPERDRIVE_ID must be 32 lowercase hexadecimal characters. Nothing was made.'), { exitCode: 2 });
   }
   // --check: the preflight alone. It creates nothing and needs no --name.
   if (io.check) {
@@ -701,7 +708,7 @@ export async function outPathFree(out) {
 const PS_ID_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export function contractFile(result) {
   const id = String(result.hyperdrive_id), mode = String(result.sql_mode), provider = String(result.provider);
-  if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');
+  if (!isHyperdriveId(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');
   if (!sqlModeOk(mode)) throw new Error('refusing to write the contract file: SQL_MODE is not a list of allowed mode names');
   if (!providerCaps(provider)) throw new Error('refusing to write the contract file: PROVIDER is not in the fixed set');
   // psi1205 (#1745): PLACEMENT (the Worker region next to the database) rides along when onboard derived or was given one.

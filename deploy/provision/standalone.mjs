@@ -249,7 +249,7 @@ async function listInventory(ctx, path, noneWhen = null, onFail = null) {
   }
 }
 
-const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);
+const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e?.code === 10007);
 // pagefeather#3306: a long wait says so about every 15 s on stderr, so a newcomer can tell a wait from a hang.
 export const PROGRESS_MS = 15000;
 export async function sleepWithProgress(io, ms, err) {
@@ -403,7 +403,7 @@ async function lookupSubdomain(ctx) {
 
 async function readSubdomain(ctx) {
   const { response: r, subdomain: sub } = await lookupSubdomain(ctx);
-  if (!sub) refuse(`this account has no workers.dev subdomain, or it could not be read (${why(r)}). Make one in the Cloudflare dashboard (Workers and Pages) and run again. Nothing was made.`);
+  if (!sub) refuse(`${subdomainFailure(r)} Check the subdomain in the Cloudflare dashboard (Workers and Pages) and run again. Nothing was made.`);
   return sub;
 }
 
@@ -1067,7 +1067,7 @@ async function updateCmd(ctx, a, env, io) {
 function subdomainFailure(r) {
   if (r.status === 401 || r.status === 403) return 'workers.dev subdomain lookup: access denied.';
   if (r.status === 0) return 'workers.dev subdomain lookup failed due to a network error.';
-  if (r.status === 404 || (r.ok && r.result && !r.result.subdomain)) return 'This account has no workers.dev subdomain configured.';
+  if (isAbsentRead(r) || (r.ok && (r.result?.subdomain === null || r.result?.subdomain === ''))) return 'This account has no workers.dev subdomain configured.';
   return 'The workers.dev subdomain lookup failed.';
 }
 
@@ -1087,7 +1087,7 @@ async function backupRecord(ctx, name, kind, bindings) {
   const bucket = bindings.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA')?.bucket_name;
   if (typeof bucket !== 'string' || !bucket) return { state: 'unreadable', reason: 'The active bindings have no MEDIA bucket, so the backup record cannot be read.' };
   try { return (await inspectWorkerBackup(ctx, { name, bucket, kind })).backup; }
-  catch (e) { return { state: 'unreadable', reason: String((e && e.message) || 'the backup record could not be read').slice(0, 300) }; }
+  catch { return { state: 'unreadable', reason: 'The backup record could not be read.' }; }
 }
 
 async function statusCmd(ctx, a, io) {
@@ -1103,11 +1103,11 @@ async function statusCmd(ctx, a, io) {
     return report('absent', {}, EXIT_REFUSED);
   }
   if (own.state === 'foreign') return report('unowned', {}, EXIT_REFUSED);
-  if (own.state !== 'ours') return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);
+  if (own.state !== 'ours') return report('unreadable', { reason: 'Worker ownership could not be verified.' }, EXIT_INCOMPLETE);
 
   let active;
   try { active = await activeWorkerVersion(ctx, a.name, 'worker status'); }
-  catch (e) { return report('unreadable', { reason: e.message }, EXIT_INCOMPLETE); }
+  catch { return report('unreadable', { reason: 'The active Worker version could not be read.' }, EXIT_INCOMPLETE); }
   const kind = active.bindings.every((b) => typeof b?.type === 'string') ? kindOf(active.bindings) : null;
   if (!kind) return report('unreadable', { reason: 'The active bindings do not identify a standalone database.' }, EXIT_INCOMPLETE);
   const database = kind === 'wp'
