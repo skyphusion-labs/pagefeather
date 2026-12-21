@@ -1226,3 +1226,48 @@ test('#1039 nothing is recorded unarmed or with frames off; the record table has
 	const trig = [...db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '_wp_frame_r2'").raw()];
 	assert.deepEqual(trig, [], 'a rollback never erases its own record');
 });
+
+test('a reset reading the frame marker must block writes until the same isolate retries recovery', () => {
+	const { db, storage } = site();
+	const a = isolate();
+	a.u.arm(db, 'interrupted');
+	run(a.u, db, "UPDATE t SET v = 'partial'");
+	const b = isolate();
+	const broken = { ...db, exec(sql, ...args) {
+		if (sql.startsWith('SELECT active FROM _wp_undo_state')) throw new Error('storage reset');
+		return db.exec(sql, ...args);
+	} };
+	assert.throws(() => b.u.recover(broken, storage), /storage reset/);
+	assert.equal(b.u.stranded(), true);
+	assert.throws(() => run(b.u, db, "INSERT INTO t (v) VALUES ('late')"), /stranded/);
+	assert.equal(b.u.recover(db, storage).undone, 1);
+	assert.equal(b.u.stranded(), false);
+	assert.deepEqual(ids(db), ['seed']);
+	assert.equal(b.u.status(db, 'interrupted').state, 'rolled-back');
+	assert.equal(b.u.recover(db, storage), null);
+});
+
+test('a fresh site can recover and a failed schema check remains retryable', () => {
+	const { db, storage } = site();
+	const { u } = isolate();
+	const unavailable = { exec() { throw new Error('storage offline'); } };
+	assert.throws(() => u.recover(unavailable, storage), /storage offline/);
+	assert.equal(u.stranded(), true);
+	assert.equal(u.recover(db, storage), null);
+	assert.equal(u.stranded(), false);
+	u.arm(db, 'first-write');
+	run(u, db, "UPDATE t SET v = 'new'");
+	assert.equal(u.frameOpen(), true);
+});
+
+test('an existing undo table with a missing state row cannot masquerade as first boot', () => {
+	const { db, storage } = site();
+	const a = isolate();
+	a.u.arm(db, 'missing-marker');
+	run(a.u, db, "UPDATE t SET v = 'partial'");
+	db.exec('DELETE FROM _wp_undo_state');
+	const b = isolate();
+	assert.throws(() => b.u.recover(db, storage));
+	assert.equal(b.u.stranded(), true);
+	assert.equal(db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n, 1);
+});

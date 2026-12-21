@@ -23,13 +23,17 @@ The default still runs the published package. For the 0.7.1 failure replay only,
 fields in the cases header. The driver checks both against constants, even for a
 case without `--source`.
 
-- `source_sha` must be `a01c9aa36077fa4386147d0f478c7baf801a4e72`.
-- `tarball_shasum` must be `4eec038b5fb175470512ff678c9171133b0ff126378b53d0ebe0b893f4c98344`.
+- `source_sha` must be `7b7e4b73da2bf0ee9a62a31fa2ab8117cb85091d`.
+- `tarball_shasum` must be `6f73b835132499636682bd5a1db1c3a5b9740d2061e69753cdc7dcac4dbb6eb9`.
 
 When changing either pin, run the recipe below and include the source revision,
 tool versions and checksum output in the PR. Reviewers should reproduce the
 archive and check its digest. The offline driver test checks only that the
 pins in this guide agree with the code.
+
+This pin tests the CLI removal change in #3802. It uses the 0.7.1 runtime.
+It cannot qualify installer changes in #3801. For the earlier attempts in
+#3756, use the driver and pins at `2c3f9028`.
 
 To reproduce the input, run these commands from the repository root with
 Node 26.15.1 and npm 11.21.3. Set `out` to a new private directory outside
@@ -42,7 +46,7 @@ different runtime.
 (
   set -eu
   umask 022
-  rev=a01c9aa36077fa4386147d0f478c7baf801a4e72
+  rev=7b7e4b73da2bf0ee9a62a31fa2ab8117cb85091d
   git diff --exit-code bc3a6543d63ba6938811b329fe396f2a2f05e614 "$rev" -- runtime engine deploy/wfp
   mkdir "$out/src" "$out/published"
   git archive "$rev" -o "$out/source.tar"
@@ -53,7 +57,7 @@ different runtime.
   tar -xOf pagefeather-0.7.1.tgz package/deploy/provision/bundle-pin.json > ../src/deploy/provision/bundle-pin.json
   cd ../src
   npm pack --offline --ignore-scripts
-  echo '4eec038b5fb175470512ff678c9171133b0ff126378b53d0ebe0b893f4c98344  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
+  echo '6f73b835132499636682bd5a1db1c3a5b9740d2061e69753cdc7dcac4dbb6eb9  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
 )
 ```
 

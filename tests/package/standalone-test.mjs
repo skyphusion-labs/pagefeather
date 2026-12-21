@@ -75,6 +75,14 @@ function makeCf(init = {}) {
       if (!want && st.listHides) return okJ([...st.scripts.keys()].filter((id) => !st.listHides.includes(id)).map((id) => ({ id })));
       return okJ([...st.scripts.entries()].filter(([, s]) => !want || st.filterAll || s.tags.includes(want[1])).map(([id]) => ({ id })));
     }
+    if (method === 'GET' && path === `${A}/pages/projects/docs/deployments`) {
+      const page = Number(new URLSearchParams(query).get('page') || 1);
+      if (!st.history.length) return bad(403, 10000);
+      const total = st.history.length;
+      const result_info = st.noInfo ? undefined : { page, count: 1, total_pages: total, per_page: 1,
+        total_count: total + (st.drift && page > 1 ? 1 : 0) };
+      return res(200, { success: true, errors: [], result: [st.history[page - 1]], result_info });
+    }
     if (method === 'GET' && path === `${A}/pages/projects`) return st.pagesDenied ? bad(403, 10000) : okJ(st.pages || []);
     if (method === 'GET' && path === `${A}/workers/dispatch/namespaces`) {
       if (st.dispatchAnswer === 'network') throw new TypeError('fetch failed');
@@ -1662,6 +1670,34 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 
   const failed = await go(['doctor', 'blog'], cf, { extra: { ...extra, siteFetchImpl: async () => new Response(null, { status: 503 }) } });
   ok('worker doctor returns nonzero and reports the homepage failure', failed.code === 1 && JSON.parse(failed.out).site.homepageStatus === 503, failed.err);
+}
+
+// #3799: current settings alone cannot prove what historical deployments ran.
+{
+  const kvId = '1'.repeat(32);
+  const project = { name: 'docs', deployment_configs: {}, latest_deployment: { id: 'new' }, canonical_deployment: { id: 'old' } };
+  const older = { id: 'old', uses_functions: false };
+  const latest = { id: 'new', uses_functions: false };
+  for (const [label, rows, allow, extra = {}] of [
+    ['all static', [latest, older], true],
+    ['older Function', [latest, { ...older, uses_functions: true }], false],
+    ['missing flag', [latest, { id: 'old' }], false],
+    ['missing canonical', [latest], false],
+    ['duplicate', [latest, older, older], false],
+    ['no metadata', [latest, older], false, { noInfo: true }],
+    ['count changed', [latest, older], false, { drift: true }],
+    ['unreadable', [], false],
+    ['current binding', [latest, older], false, { bound: true }],
+  ]) {
+    const deployment_configs = extra.bound ? { preview: { r2_buckets: { MEDIA: { name: 'pf-sa-blog-media' } } } } : {};
+    const cf = makeCf({ pages: [{ ...project, deployment_configs }], history: rows, ...extra });
+    seed(cf, 'blog', [sa.TAG], [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]);
+    cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    cf.buckets.add('pf-sa-blog-media');
+    const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
+    ok('#3799 Pages history: ' + label, r.code === (allow ? 0 : 3) &&
+      cf.buckets.has('pf-sa-blog-media') === !allow && cf.kvs.has(kvId) === !(allow || extra.bound), r.err);
+  }
 }
 
 // A proof of exclusive use includes later account pages, dispatch namespaces and Pages.

@@ -1,8 +1,33 @@
 export const INSTALL = `<?php
+// #3798: siteurl can exist after MySQL rejected part of the schema.
+// Check the active prefix on both the first install and subsequent retries.
+function pagefeather_check_install_schema() {
+	global $wpdb;
+	if ( ! ( $wpdb instanceof Hyperdrive_WPDB ) ) { return; }
+	$required = $wpdb->tables();
+	$found = $wpdb->get_col( 'SHOW TABLES' );
+	// #3804: only fold a mismatch when MySQL confirms case-insensitive names.
+	$missing = $required && is_array( $found ) ? array_diff( $required, $found ) : null;
+	if ( $missing ) {
+		$mode = (string) $wpdb->get_var( 'SELECT @@lower_case_table_names' );
+		if ( '1' === $mode || '2' === $mode ) {
+			$missing = array_diff( array_map( 'strtolower', $missing ), array_map( 'strtolower', $found ) );
+		}
+	}
+	if ( array() !== $missing ) {
+		echo json_encode( array( 'installed' => false, 'error' => 'WordPress core tables are incomplete or could not be read.' ) );
+		exit;
+	}
+}
+
 define( 'WP_INSTALLING', true );
 require '/wordpress/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-if ( is_blog_installed() ) { echo json_encode( array( 'installed' => 'already' ) ); exit; }
+if ( is_blog_installed() ) {
+	pagefeather_check_install_schema();
+	echo json_encode( array( 'installed' => 'already' ) );
+	exit;
+}
 $pw = trim( (string) @file_get_contents( '/tmp/admin-password' ) );
 @unlink( '/tmp/admin-password' );
 if ( strlen( $pw ) < 12 ) { echo json_encode( array( 'installed' => false, 'error' => 'admin password missing or shorter than 12' ) ); exit; }
@@ -19,6 +44,7 @@ $title = trim( (string) @file_get_contents( '/tmp/site-title' ) );
 @unlink( '/tmp/site-title' );
 if ( $title === '' ) { echo json_encode( array( 'installed' => false, 'error' => 'site title missing' ) ); exit; }
 $r = wp_install( $title, 'admin', $admin_email, false, '', $pw );
+pagefeather_check_install_schema();
 $tz = trim( (string) @file_get_contents( '/tmp/site-timezone' ) );
 @unlink( '/tmp/site-timezone' );
 if ( $tz === '' || ! in_array( $tz, timezone_identifiers_list(), true ) ) {
