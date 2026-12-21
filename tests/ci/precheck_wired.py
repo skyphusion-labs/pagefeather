@@ -5,7 +5,7 @@ precheck.sh is the one local command that runs main's fast checks before a push.
 in it must name a step of a ci part (exactly, as the step is named in ci.yml), and every path in its command (a word with a
 `/`) must be a file that exists and that the step's own `run:` text names (comment lines do not count). So a ci step that is
 renamed, or stops calling a script, turns this red until precheck.sh follows, and a check cannot be added to precheck.sh that
-CI does not run.
+CI does not run. The required commands below also have to appear in precheck.sh, including their arguments (#3751).
 
   python3 -I tests/ci/precheck_wired.py    check the repo (exit 1 on a failure)
 """
@@ -15,6 +15,28 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXEMPT = ("ci", "coverage")
+# Keep the fast local minimum independent of precheck.sh. One CI step may cover multiple commands.
+REQUIRED_COMMANDS = (
+    "bash deploy/tests/curl-q-test.sh",
+    "bash deploy/tests/curl-argv-test.sh",
+    "bash tests/ci/shell-syntax.sh",
+    "bash tests/ci/js-syntax.sh",
+    "bash tests/ci/no-em-en-dash-test.sh",
+    "bash tests/ci/no-em-en-dash.sh",
+    "python3 -I tests/ci/pipe_grep_q_test.py",
+    "python3 -I tests/ci/pipe_grep_q.py",
+    "python3 -I tests/ci/rehearsal_gate_test.py --cases",
+    "bash tests/ci/secret-scan.sh",
+    "python3 -I tests/ci/doc_links_test.py",
+    "python3 -I tests/ci/doc_links.py .",
+    "python3 -I tests/ci/doc_pins_test.py",
+    "python3 -I tests/ci/doc_pins.py .",
+    "python3 -I tests/ci/results_runs_test.py",
+    "python3 -I tests/ci/results_runs.py .",
+    "python3 -I tests/ci/ci_split_test.py",
+    "python3 -I tests/ci/ci_balance_test.py",
+    "python3 -I tests/ci/precheck_wired.py",
+)
 
 
 def precheck_entries(text):
@@ -60,6 +82,10 @@ def check(precheck_text, ci_text, exists=os.path.exists):
     entries = precheck_entries(precheck_text)
     if not entries:
         errs.append("precheck.sh lists no check")
+    listed = {" ".join(words) for _, words in entries}
+    for command in REQUIRED_COMMANDS:
+        if command not in listed:
+            errs.append("precheck.sh missing required command: " + command)
     steps = ci_steps(ci_text)
     for name, words in entries:
         if name not in steps:

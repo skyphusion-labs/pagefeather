@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs tests/ci/precheck_wired.py on the real tree (the control: green), then plants each drift on a copy and demands a
 failure: a ci step renamed, a ci step that stops calling the script, a check precheck.sh lists that is no ci step, a check
-whose script does not exist, and an emptied list.  python3 -I tests/ci/precheck_wired_test.py"""
+whose script does not exist, a missing required command, and an emptied list.  python3 -I tests/ci/precheck_wired_test.py"""
 import os
 import sys
 
@@ -29,6 +29,22 @@ check("precheck.sh lists at least 8 checks (%d)" % len(entries), len(entries) >=
 def red(label, p, c, want):
     errs = pw.check(p, c)
     check("%s -> red (%s)" % (label, want), any(want in e for e in errs))
+
+
+# Remove each required command from the real script, keeping siblings with the same CI step name.
+missing = "precheck.sh missing required command: "
+lines = pre.splitlines()
+commands = {line: " ".join(words) for line in lines for _, words in pw.precheck_entries(line)}
+for command in pw.REQUIRED_COMMANDS:
+    kept = [line for line in lines if commands.get(line) != command]
+    errs = pw.check("\n".join(kept), ci)
+    check("remove only " + command, errs == [missing + command])
+
+results = "python3 -I tests/ci/results_runs_test.py"
+commented = "\n".join("# " + line if commands.get(line) == results else line for line in lines)
+red("comment out only the results test", commented, ci, missing + results)
+red("duplicate the sibling instead of the test", pre.replace(results, "python3 -I tests/ci/results_runs.py ."), ci, missing + results)
+red("drop the isolation flag", pre.replace(results, results.replace(" -I", "")), ci, missing + results)
 
 
 name, words = entries[0]
