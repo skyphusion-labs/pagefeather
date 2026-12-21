@@ -41,6 +41,7 @@ import re
 import shlex
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1706,10 +1707,19 @@ def preload_needles(cases, scrub):
 
 
 def write_log(logdir, cid, suffix, text):
-    p = os.path.join(logdir, "%s.%s" % (cid, suffix))
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
+    if not ID_RE.fullmatch(cid) or not re.fullmatch(r"[a-z.]+", suffix):
+        raise OSError("invalid log name")
+    dfd = os.open(logdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(dfd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError("log directory must be private and owned by the current user")
+        fd = os.open("%s.%s" % (cid, suffix), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=dfd)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    finally:
+        os.close(dfd)
 
 
 def run_case(case, run, cf_api, vantage, logdir, emit):
@@ -2050,12 +2060,16 @@ def execute_cases(a, accounts, cases, header, private_env):
                                     ("cf-api", a.cf_api if a.cf_api != CF_API_DEFAULT else None)) if v] or None
     logdir = a.out + ".logs"
     try:
-        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never truncate an earlier run
         os.mkdir(logdir, 0o700)
-    except FileExistsError:
-        eprint("the out file or its logs directory exists; use a new file for each run")
+    except OSError:
+        eprint("the logs directory could not be created; use a new file for each run")
         return 2
-    os.chmod(logdir, 0o700)
+    try:
+        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        os.rmdir(logdir)  # This invocation created the empty directory.
+        eprint("the out file could not be created; use a new file for each run")
+        return 2
     failed = 0
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         def emit(row):
@@ -2065,7 +2079,11 @@ def execute_cases(a, accounts, cases, header, private_env):
         for c in cases:
             if only is not None and c["id"] not in only:
                 continue
-            row = run_case(c, run, a.cf_api, a.vantage, logdir, emit)
+            try:
+                row = run_case(c, run, a.cf_api, a.vantage, logdir, emit)
+            except OSError:
+                eprint("could not safely write the case log")
+                return 2
             emit(row)
             print("%-6s %s" % (row["status"], row["id"]))
             if row["status"] == "fail":
@@ -2128,8 +2146,24 @@ def cmd_render(a):
     if HEX_RUN.search(text):
         eprint("render refused: a cell holds a run of 32 or more hex characters; nothing was written")
         return 2
-    with open(a.out, "w", encoding="utf-8") as f:
-        f.write(text)
+    if os.path.islink(a.out) or (in_git_tree(os.path.dirname(os.path.realpath(a.out))) and not a.out.endswith(".md")):
+        eprint("render refused: use a regular Markdown report in a work tree")
+        return 2
+    tmp = None
+    try:
+        if os.path.exists(a.out) and not stat.S_ISREG(os.lstat(a.out).st_mode):
+            raise OSError("not a regular file")
+        fd, tmp = tempfile.mkstemp(prefix=".cli-matrix-render-", dir=os.path.dirname(os.path.abspath(a.out)))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, a.out)
+        tmp = None
+    except OSError:
+        eprint("render refused: could not write the report")
+        return 2
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
     return 0
 
 

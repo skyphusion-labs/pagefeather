@@ -683,6 +683,50 @@ blob = open(out).read() + open(out + ".logs/hex-1.out").read() + (open(mdh).read
 ok("a 32-hex id is cut to 8 characters in the row, the log and the render", ID_A not in blob and "aaaaaaaa" in blob and hrc == 0)
 ok("the child still got the full id", ("--domain " + ID_A) in stub_calls())
 
+print("#3484 log and render paths")
+logroot = os.path.join(tmp, "log-root")
+os.mkdir(logroot, 0o700)
+target = os.path.join(tmp, "owned-target")
+with open(target, "w") as f:
+    f.write("original")
+os.symlink(target, os.path.join(logroot, "case.out"))
+try:
+    cm.write_log(logroot, "case", "out", "changed")
+    log_refused = False
+except OSError:
+    log_refused = True
+ok("a linked log is refused and its target stays intact", log_refused and open(target).read() == "original")
+linked_dir = os.path.join(tmp, "linked-logs")
+os.symlink(logroot, linked_dir)
+try:
+    cm.write_log(linked_dir, "other", "out", "changed")
+    dir_refused = False
+except OSError:
+    dir_refused = True
+ok("a linked log directory is refused", dir_refused and not os.path.exists(os.path.join(logroot, "other.out")))
+os.chmod(logroot, 0o755)
+try:
+    cm.write_log(logroot, "other", "out", "changed")
+    mode_refused = False
+except OSError:
+    mode_refused = True
+ok("a public log directory is refused", mode_refused)
+with open(target, "w") as f:
+    f.write("original")
+render_gitroot = os.path.join(tmp, "render-git")
+os.makedirs(os.path.join(render_gitroot, ".git"))
+os.makedirs(os.path.join(render_gitroot, "s"))
+render_link = os.path.join(tmp, "render-link.md")
+os.symlink(target, render_link)
+render_input = mkenv("render-input.jsonl", json.dumps({"id": "a", "status": "pass"}) + "\n")
+rc = cm.main(["render", "--in", render_input, "--out", render_link])
+ok("render refuses a linked output", rc == 2 and open(target).read() == "original")
+git_render = os.path.join(render_gitroot, "s", "output.jsonl")
+rc = cm.main(["render", "--in", render_input, "--out", git_render])
+ok("render in a work tree only writes Markdown", rc == 2 and not os.path.exists(git_render))
+rc = cm.main(["render", "--in", render_input, "--out", os.path.join(render_gitroot, "s", "output.md")])
+ok("render permits a Markdown report in a work tree", rc == 0)
+
 print("M5 the run record")
 reset_log()
 rc, r, out, _ = drive([wcase("rec-1", ["site", "add", "ls1220-r1"], "ls1220-r1")])

@@ -90,3 +90,7 @@ It exits 1 when a staged value, or its base64, or a 32-hex string (the shape of 
 The driver cannot see what the CLI does inside a case; it sees the exit status, the envelope and the read-back. A scrub finds only the values it was given and their base64 forms; a derived form (a hash, a slice) passes. The account check proves the token reaches one expected account at the start of a group, not at every later case.
 
 Wasmer `add --prepare-only` prepares a candidate under the named run directory. It does not authorize deletion of an app or database. The directory must resolve under `scratch_root` and end in the case site name. The flag is accepted for Wasmer add and retains its existing Bunny support.
+
+## File handling
+
+Run files and their new private log directories are disposable evidence. The driver refuses existing log files and linked or publicly accessible log directories. Use a new output name for each run. In a Git work tree, `render --out` may write only the Markdown report intended for commit. The run file and logs do not belong in the work tree. `scan` reads its input files and never writes a report.
