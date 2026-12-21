@@ -1499,6 +1499,7 @@ class Run:
         self.npx = shlex.split(npx_cmd)
         self.scrub = scrub
         self.added = set(record_sites)
+        self.wasmer_steps = {}  # In-memory only. A prepared target never grants cleanup authority.
         self.rundirs = {}  # site -> realpath of the Wasmer run directory its add used (#3614)
         self.bunny_dirs = {}  # site -> exact directory of the Bunny add in this run
         self.captures = {}
@@ -1548,8 +1549,16 @@ class Run:
             return {k: v for k, v in env.items() if not is_cf_name(k)}
         return env
 
+    @staticmethod
+    def wasmer_directory(path):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (path, st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
+
     def check_wasmer_identity(self, case, p):
-        """Bind Wasmer commands to the explicit directory recorded by the add."""
+        """Return the permitted one-shot restore step, if any. Normal writes still require an add."""
         verb = wasmer_verb(p)
         if verb is None or (p.kind not in (ADD, DELETE) and verb != "check"):
             return
@@ -1564,6 +1573,10 @@ class Run:
         if want is not None and actual != want:
             raise CaseRefused("refused: the Wasmer run directory is not the one the add of this site used (#3616)")
         if verb != "add" and want is None:
+            step = self.wasmer_steps.get(case.get("site"))
+            action = "stage" if verb == "resume" and "--stage-only" in p.flags else verb
+            if step and step == (action, self.wasmer_directory(actual)) and not case.get("refusal_probe"):
+                return step if p.kind == DELETE else None
             raise CaseRefused("refused: no Wasmer add records this run directory (#3616)")
 
     def note_add(self, case, p):
@@ -1593,7 +1606,7 @@ class Run:
             raise CaseRefused("refused: not a delete-class command")
         check_write(case, p, argv, self.header)
         self.guard(case, p, env)
-        self.check_wasmer_identity(case, p)
+        step = self.check_wasmer_identity(case, p)
         acct = case.get("account")
         if account_free(p) and acct is None:
             if any(is_cf_name(k) for k in env):
@@ -1603,12 +1616,14 @@ class Run:
                 raise CaseRefused("refused: the delete has no checked account")
             if (acct, env.get("CLOUDFLARE_API_TOKEN", "")) not in self.checked:
                 raise CaseRefused("refused: the account group of this delete was not checked")
-        if case["site"] not in self.added:
+        if not step and case["site"] not in self.added:
             raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
         rd = wasmer_rundir(p)
         want = self.rundirs.get(case["site"])
         if rd is not None and want is not None and os.path.realpath(os.path.expanduser(rd)) != want:
             raise CaseRefused("refused: the Wasmer run directory is not the one the add of this site used (#3614)")
+        if step:
+            del self.wasmer_steps[case["site"]]  # Consume before dispatch, including on timeout or failure.
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
@@ -1805,7 +1820,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             raise CaseRefused("refused: the expanded argv is not in the grammar (%s)" % e)
         if p.key() != static.key():
             raise CaseRefused("refused: the expanded argv reads differently from the file")
-        run.check_wasmer_identity(case, p)
+        step = run.check_wasmer_identity(case, p)
+        fresh = None
         if p.kind != READ:
             check_write(case, p, argv, run.header)
         acct = case.get("account")
@@ -1819,11 +1835,15 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         cwd = case.get("cwd") or run.header.get("scratch_root")
         timeout = case.get("timeout_s", 900)
         if p.kind != READ:
-            if p.kind == DELETE and case["site"] not in run.added:
+            if p.kind == DELETE and not step and case["site"] not in run.added:
                 raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
             row["database"] = created_database(p)
             if wasmer_prepare(p):
                 row["prepared_only"] = True
+                run.wasmer_steps.pop(case["site"], None)
+                path = _real(wasmer_rundir(p))
+                if case["site"] not in run.added and not os.path.lexists(path) and not case.get("refusal_probe"):
+                    fresh = path
             if p.edge == "wasmer" and p.kind == ADD and not probe_ok(case) and p.first("--prepare-only") is None:
                 row["wasmer_run_dir"] = os.path.realpath(os.path.expanduser(wasmer_rundir(p)))
             started = dict(row)
@@ -1916,6 +1936,14 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             row["readback"] = "not_run"
     good = row["exit_ok"] and row["envelope_ok"] is not False and row["readback"] in ("pass", "none")
     row["status"] = "pass" if good else "fail"
+    if good and rc == 0 and not err:
+        if fresh and _real(wasmer_rundir(p)) == fresh:
+            directory = run.wasmer_directory(fresh)
+            if directory:
+                run.wasmer_steps[case["site"]] = ("stage", directory)
+        elif step:
+            following = {"stage": "restore", "restore": "resume", "resume": "check"}
+            run.wasmer_steps[case["site"]] = (following[step[0]], step[1])
     return row
 
 
