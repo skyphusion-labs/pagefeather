@@ -2012,7 +2012,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         row["error_message"] = capture_error
         row["status"] = "fail"
         return row
-    if site_confirm_probe(case, p):
+    confirm_probe = site_confirm_probe(case, p)
+    if confirm_probe:
         # A surprising result leaves the site state uncertain. Stop the run.
         row["stop_run"] = rc != 2 or bool(err)
         rb = ["pagefeather", "site", "status", case["site"], "--edge", p.edge]
@@ -2031,7 +2032,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if row["stop_run"]:
             row["status"] = "fail"
             return row
-    rb = None if site_confirm_probe(case, p) else case.get("readback")
+    rb = None if confirm_probe else case.get("readback")
     if rb is not None:
         if row["exit_ok"]:
             try:

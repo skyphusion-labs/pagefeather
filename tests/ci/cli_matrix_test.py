@@ -1815,8 +1815,8 @@ for code in ("2", "0", "1"):
     os.environ["STUB_CONFIRM_RC"] = code
     reset_log()
     rc, rows, _, _ = drive([probe_add, probe_remove, case("after-probe", "ok")])
-    row = rows["probe-remove"]
-    ok("wrong confirm exit %s has mandatory readback" % code, row["readback"] == "pass")
+    row = rows.get("probe-remove", {})
+    ok("wrong confirm exit %s has mandatory readback" % code, row.get("readback") == "pass")
     ok("wrong confirm exit %s stops on unexpected result" % code,
        (rc == 0 and "after-probe" in rows) if code == "2" else (rc == 1 and "after-probe" not in rows))
 os.environ["STUB_CONFIRM_RC"] = "2"
@@ -1826,7 +1826,7 @@ for status in ("missing", "different", "failed"):
     reset_log()
     rc, rows, _, _ = drive([probe_add, probe_status, case("after-probe", "ok")])
     ok("readback %s fails and stops the run" % status,
-       rc == 1 and rows["probe-remove"]["readback"] == "fail" and "after-probe" not in rows)
+       rc == 1 and rows.get("probe-remove", {}).get("readback") == "fail" and "after-probe" not in rows)
 os.environ.pop("STUB_CONFIRM_STATUS")
 os.environ.pop("STUB_CONFIRM_RC")
 
