@@ -102,6 +102,8 @@ if mode == "hex":
 if mode == "echoerr":
     s = os.environ["PF_SECRET"]
     out(env(2, False, {"kind": "k", "message": "bad " + s + " UNIQUE-ERROR-TEXT-xyzzy"})); sys.exit(2)
+if mode == "cap-short":
+    out(env(0, True, None, {"value": "Q7"})); sys.exit(0)
 if mode == "cap":
     out(env(0, True, None, {"info": {"site": "ls1220-cap1"}})); sys.exit(0)
 if mode == "noleak":
@@ -1907,6 +1909,43 @@ ok("the owned grandchild is gone or no longer runnable", bool(pid) and (not stat
 _, timed, _, _ = drive([case("timeout-row", "slow", timeout_s=1)])
 ok("timeout row records the stopped process group", timed["timeout-row"]["envelope_reason"] == "timeout"
    and timed["timeout-row"].get("timeout_tree_stopped") is True)
+print("#3483 scrub and scan")
+url = "mysql://user:p%40ss@example.invalid/db"
+sc = cm.Scrubber()
+sc.add_value(url)
+ok("URL components and escaped forms are scrubbed", all(
+    "p%40ss" not in sc("p%40ss") and "[REDACTED]" in sc(v)
+    for v in (url, "p@ss", "example.invalid", "p%40ss", "mysql%3A%2F%2Fuser%3Ap%2540ss%40example.invalid%2Fdb",
+              url.replace("/", "\\/"))))
+reset_log()
+rc, rows, out, _ = drive([case("short-cap", "cap-short", capture={"CAP": {"path": "result.value", "secret": True}})])
+ok("a short secret capture fails without logging its value", rows["short-cap"]["status"] == "fail" and
+   "CAP" in (rows["short-cap"]["error_message"] or "") and "Q7" not in open(out + ".logs/short-cap.out").read())
+config_file = mkenv("config.env", "EDGE=bunny\nUNKNOWN=Q7\n")
+cs = cm.Scrubber()
+cm.preload_needles([{"env_files": [{"path": config_file, "config": True}]}], cs)
+ok("explicit safe config is visible and unknown values stay secret", cs("bunny Q7") == "bunny [REDACTED]")
+cs = cm.Scrubber()
+cm.preload_needles([{"env_files": [config_file]}], cs)
+ok("credential files do not inherit the config exemption", cs("bunny") == "[REDACTED]")
+rc, rows, out, _ = drive([case("missing-cap", "cap", capture={"CAP": {"path": "result.missing", "secret": True}})])
+ok("an unresolved secret capture suppresses both logs", rows["missing-cap"]["status"] == "fail" and
+   open(out + ".logs/missing-cap.out").read() == "[REDACTED]" and
+   open(out + ".logs/missing-cap.err").read() == "[REDACTED]")
+reset_log()
+rc, rows, out, _ = drive([case("public-cap", "cap", capture={"CAP": "result.info.site"}),
+                         case("use-cap", "ok", argv=["pagefeather", "site", "status", "${CAP}"])])
+ok("public captures remain visible", "ls1220-cap1" in rows["use-cap"]["command"])
+scan_cases = mkenv("scan-cases.json", json.dumps({"cases": [{"env_files": [cred]}]}))
+scan_data = mkenv("scan-data.txt", SECRET)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+    scan_rc = cm.main(["scan", "--in", scan_data, "--cases", scan_cases])
+ok("scan reads cases env files without printing values", scan_rc == 1 and SECRET not in buf.getvalue())
+empty_needle = mkenv("empty-needle", "# empty\n")
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+    empty_rc = cm.main(["scan", "--in", scan_data, "--needles-from", cred, empty_needle])
+ok("each needles file must yield a needle", empty_rc == 2)
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"
