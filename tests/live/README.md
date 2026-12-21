@@ -16,6 +16,50 @@ Options of `run`: `--only ID,ID` runs only those ids; `--version 0.7.1` picks th
 
 The driver exits 0 when every executed case passes, and 1 when one fails. It exits 2 when it refuses the cases file.
 
+## Replay a reviewed build from main (#3755)
+
+The default still runs the published package. For the 0.7.1 failure replay only, add
+`--candidate-tarball /absolute/path/pagefeather-0.7.1.tgz` to `run`. Set these two
+fields in the cases header. The driver checks both against constants, even for a
+case without `--source`.
+
+- `source_sha` must be `bf8878b6f49ff205bed7499c212a50792c451ca7`.
+- `tarball_shasum` must be `4367eb22f025bfdd57dff03608c43a0061fe598f29fe5bc8770507acc01dc529`.
+
+To reproduce the input, run these commands from the repository root with
+Node 26.15.1 and npm 11.21.3. Set `out` to a new private directory outside
+the repository. The runtime and engine trees match v0.7.1. The only packaging
+change to the candidate is the bundle pin from the verified public package.
+It selects the existing release assets. Do not use this procedure for a
+different runtime.
+
+```sh
+(
+  set -eu
+  umask 022
+  rev=bf8878b6f49ff205bed7499c212a50792c451ca7
+  git diff --exit-code bc3a6543d63ba6938811b329fe396f2a2f05e614 "$rev" -- runtime engine deploy/wfp
+  mkdir "$out/src" "$out/published"
+  git archive "$rev" -o "$out/source.tar"
+  tar -xf "$out/source.tar" -C "$out/src"
+  cd "$out/published"
+  npm pack --ignore-scripts pagefeather@0.7.1
+  echo '0140f727b340a12a1d75c04660b4a563a145e73a5d8bd47445fab7b253289678  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
+  tar -xOf pagefeather-0.7.1.tgz package/deploy/provision/bundle-pin.json > ../src/deploy/provision/bundle-pin.json
+  cd ../src
+  npm pack --offline --ignore-scripts
+  echo '4367eb22f025bfdd57dff03608c43a0061fe598f29fe5bc8770507acc01dc529  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
+)
+```
+
+The driver hashes the archive before unpacking the same bytes into a private
+directory. It invokes the packaged CLI with Node. It refuses test overrides,
+mixed records and mixed reports. JSON rows carry `candidate_sha` and `tarball`
+separately from `driver_sha`. The report title shows 12 characters of each
+candidate pin. Keep a unique ID for every attempt. Keep input files private.
+This mode grants no permission to write. All account, ownership, change
+request, read-back and cleanup rules still apply.
+
 ## Cases file
 
 A JSON object with an `accounts` header (`{label: id}`), a `cases` list, and these header facts: `scratch_root` (required by any file that has a case to run; an absolute directory that is not in a git work tree), `tarball_shasum` (sha256 of the `pagefeather` tarball, 64 lowercase hex), `source_sha` (40 lowercase hex, needed by a case with `--source`) and `cr_zone` (`{"zone": "<dns name>", "issue": <number>, "zone_id_sha256": "<sha256 of the zone id>", "repo": "<skyphusion-labs/name, optional, default skyphusion-labs/pagefeather>"}`, needed by a Cloudflare for SaaS write on prod and by a prod `--domain`), `prod_env_sha256` (`{NAME: sha256 of the value}`, extra environment names that a prod WfP write may carry), `planetscale_org_sha256` (sha256 of `PSCALE_ORG`) and `wasmer_owner` (`[a-z0-9-]{1,39}`, needed by every Wasmer write). `tests/live/cases/example.json` has placeholders only. Keep a real cases file out of the repository if it holds an account id; the id is checked by hash, so it must not be in a public file.

@@ -35,6 +35,7 @@ No environment value is ever written to the out file, the logs or the rendered t
 import argparse
 import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -44,6 +45,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -57,6 +59,9 @@ GRAMMAR_VERSION = "0.7.1"
 # Published 0.7.1 tarball and source revision (#3505). Update with the grammar version.
 PINNED_TARBALL_SHA256 = "0140f727b340a12a1d75c04660b4a563a145e73a5d8bd47445fab7b253289678"
 PINNED_SOURCE_SHA = "bc3a6543d63ba6938811b329fe396f2a2f05e614"
+# Separate opt-in candidate for the 0.7.1 failure replay (#3755). See README for the build.
+CANDIDATE_SOURCE = "bf8878b6f49ff205bed7499c212a50792c451ca7"
+CANDIDATE_SHA256 = "4367eb22f025bfdd57dff03608c43a0061fe598f29fe5bc8770507acc01dc529"
 
 FROZEN_ALLOWED = {
     "teststrummer": "5cfe31e3e5e6ff1e5a312bbd3847345284821c5c3d2624b411e608c65f88fce8",
@@ -653,7 +658,7 @@ def in_git_tree(path):
         d = up
 
 
-def validate_header(header):
+def validate_header(header, candidate=False):
     """The header facts the cell rules need. Returns a normalised copy (scratch_root resolved with realpath)."""
     out = {}
     root = header.get("scratch_root")
@@ -669,17 +674,19 @@ def validate_header(header):
             raise FileRefused("scratch_root permissions must exclude group and other access (N8)")
         out["scratch_root"] = real
     sh = header.get("source_sha")
+    if candidate and not (root and sh and header.get("tarball_shasum")):
+        raise FileRefused("candidate needs scratch_root, source_sha and tarball_shasum (N6)")
     if sh is not None:
         if not isinstance(sh, str) or not SRC_SHA_RE.fullmatch(sh):
             raise FileRefused("source_sha must be 40 lowercase hex characters")
-        if sh != PINNED_SOURCE_SHA:
+        if sh != (CANDIDATE_SOURCE if candidate else PINNED_SOURCE_SHA):
             raise FileRefused("source_sha does not match the pinned release source (N6)")
         out["source_sha"] = sh
     ts = header.get("tarball_shasum")
     if ts is not None:
         if not isinstance(ts, str) or not TARBALL_RE.fullmatch(ts):
             raise FileRefused("tarball_shasum must be a sha256 (64 lowercase hex characters)")
-        if ts != PINNED_TARBALL_SHA256:
+        if ts != (CANDIDATE_SHA256 if candidate else PINNED_TARBALL_SHA256):
             raise FileRefused("tarball_shasum does not match the pinned release tarball (N6)")
         out["tarball_shasum"] = ts
     cz = header.get("cr_zone")
@@ -1881,6 +1888,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     row = base_row(case, vantage, run.version)
     row["driver_sha"] = run.driver_sha
     row["tarball"] = run.tarball
+    if run.tarball == CANDIDATE_SHA256:
+        row["candidate_sha"] = CANDIDATE_SOURCE
     row["cr_issue"] = run.cr_issue
     row["overrides"] = run.overrides
     scrub = run.scrub
@@ -2203,6 +2212,46 @@ def management_problem(cases, vantage):
     return None
 
 
+def check_build(row, candidate):
+    if not isinstance(row, dict):
+        raise FileRefused("expected a CLI row")
+    if candidate:
+        if row.get("candidate_sha") != CANDIDATE_SOURCE or row.get("tarball") != CANDIDATE_SHA256:
+            raise FileRefused("row does not match the reviewed candidate")
+    elif "candidate_sha" in row or row.get("tarball") == CANDIDATE_SHA256:
+        raise FileRefused("cannot mix published and candidate rows")
+
+
+def stage_candidate(path, private):
+    """Extract only the reviewed npm package, from the same buffer we hashed."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise FileRefused("candidate must be a regular archive")
+    with open(path, "rb") as f:
+        data = f.read(16 * 1024 * 1024 + 1)
+    if hashlib.sha256(data).hexdigest() != CANDIDATE_SHA256:
+        raise FileRefused("candidate tarball does not match the reviewed digest (N6)")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as package:
+        for member in package:
+            parts = member.name.split("/")
+            if parts[0] != "package" or not member.isfile() or any(p in ("", ".", "..") for p in parts):
+                raise FileRefused("unexpected candidate archive member")
+            target = os.path.join(private, *parts)
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            with package.extractfile(member) as src, open(target, "xb") as dst:
+                shutil.copyfileobj(src, dst)
+            if member.mode & 0o111:
+                os.chmod(target, 0o700)
+    with open(os.path.join(private, "package", "package.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    if manifest.get("name") != "pagefeather" or manifest.get("version") != GRAMMAR_VERSION:
+        raise FileRefused("candidate does not match the CLI grammar")
+    entry = os.path.join(private, "package", "bin", "pagefeather.mjs")
+    node = shutil.which("node")
+    if not node or not os.path.isfile(entry):
+        raise FileRefused("candidate needs node and the CLI entry point")
+    return shlex.join([os.path.abspath(node), entry])
+
+
 def cmd_run(a):
     if in_git_tree(os.path.dirname(os.path.realpath(a.out))):
         eprint("the out file is inside a git work tree (N8)")
@@ -2222,7 +2271,10 @@ def cmd_run(a):
     try:
         accounts, cases, header = load_cases(a.cases)
         check_accounts(accounts)
-        header = validate_header(header)
+        if a.candidate_tarball is not None and (a.npx_cmd is not None or a.pack_cmd is not None or
+                                                  a.gh_cmd is not None or a.cf_api != CF_API_DEFAULT):
+            raise FileRefused("candidate mode does not accept test overrides")
+        header = validate_header(header, a.candidate_tarball is not None)
         validate_cases(accounts, cases, header)
     except (FileRefused, OSError, ValueError) as e:
         eprint("cases file refused: %s" % (e if isinstance(e, FileRefused) else type(e).__name__))
@@ -2230,20 +2282,37 @@ def cmd_run(a):
     root = header.get("scratch_root")
     if root:
         with tempfile.TemporaryDirectory(prefix="cli-matrix-env-", dir=root) as private:
-            return execute_cases(a, accounts, cases, header, private_env_dirs(private))
+            candidate = None
+            if a.candidate_tarball is not None:
+                try:
+                    candidate = stage_candidate(a.candidate_tarball, private)
+                except (FileRefused, OSError, ValueError, tarfile.TarError) as e:
+                    eprint("candidate refused: " + (str(e) if isinstance(e, FileRefused) else type(e).__name__))
+                    return 2
+            return execute_cases(a, accounts, cases, header, private_env_dirs(private), candidate)
     return execute_cases(a, accounts, cases, header, {})
 
 
-def execute_cases(a, accounts, cases, header, private_env):
+def execute_cases(a, accounts, cases, header, private_env, candidate=None):
     bunny_names = {}
     record_sites = set()
     record_dbs = set()
     wasmer_dirs = {}
     if a.record:
         try:
-            record_sites = load_record(a.record, bunny_names)
-            record_dbs = record_databases(a.record)
-            wasmer_dirs = record_wasmer_dirs(a.record)
+            # All three ownership readers must see exactly the bytes checked here.
+            with tempfile.TemporaryDirectory(dir=header.get("scratch_root")) as d:
+                snapshot = os.path.join(d, "record")
+                with open(a.record, encoding="utf-8") as f, open(snapshot, "x", encoding="utf-8") as dst:
+                    for line in f:
+                        if not line.strip():
+                            continue
+                        row = json.loads(line)
+                        check_build(row, bool(candidate))
+                        dst.write(line)
+                record_sites = load_record(snapshot, bunny_names)
+                record_dbs = record_databases(snapshot)
+                wasmer_dirs = record_wasmer_dirs(snapshot)
         except FileRefused as error:
             eprint("record file refused: %s" % error)
             return 2
@@ -2273,8 +2342,8 @@ def execute_cases(a, accounts, cases, header, private_env):
         if why:
             eprint("cr_zone: %s; nothing ran (N4)" % why)
             return 2
-    tarball = None
-    if chosen:
+    tarball = CANDIDATE_SHA256 if candidate else None
+    if chosen and not candidate:
         want = header.get("tarball_shasum")
         if want is None:
             eprint("the cases header needs tarball_shasum (the sha256 of the pagefeather tarball) (N6)")
@@ -2283,7 +2352,7 @@ def execute_cases(a, accounts, cases, header, private_env):
         if tarball != want:
             eprint("the tarball of pagefeather@%s does not match tarball_shasum; nothing ran (N6)" % a.version)
             return 2
-    npx = a.npx_cmd or ("npx -y pagefeather@%s" % a.version)
+    npx = candidate or a.npx_cmd or ("npx -y pagefeather@%s" % a.version)
     scrub = Scrubber()
     preload_needles(cases, scrub)
     run = Run(npx, scrub, record_sites, a.version, accounts, header)
@@ -2348,18 +2417,22 @@ def cell(v):
 def cmd_render(a):
     last = {}
     order = []
+    candidate = None
     for p in a.inputs:
         try:
             with open(p, "r", encoding="utf-8") as f:
                 for ln in f:
                     if ln.strip():
                         r = json.loads(ln)
+                        if candidate is None:
+                            candidate = isinstance(r, dict) and "candidate_sha" in r
+                        check_build(r, candidate)
                         key = (p, r.get("id"))
                         if key not in last:
                             order.append(key)
                         last[key] = r  # a later row of the same id replaces its started row
-        except (OSError, ValueError):
-            eprint("could not read %s" % os.path.basename(p))
+        except (OSError, ValueError, FileRefused):
+            eprint("could not read %s or mixed CLI builds" % os.path.basename(p))
             return 2
     rows = [last[k] for k in order]
     if len({r.get("version") for r in rows}) > 1:
@@ -2379,7 +2452,8 @@ def cmd_render(a):
 
     ran = [r for r in rows if r.get("status") != "not_run"]
     skipped = [r for r in rows if r.get("status") == "not_run"]
-    lines = ["# CLI matrix", "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Overrides | Vantage | Status |",
+    title = "# CLI matrix" + (" (candidate %s, tarball %s)" % (CANDIDATE_SOURCE[:12], CANDIDATE_SHA256[:12]) if candidate else "")
+    lines = [title, "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Overrides | Vantage | Status |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in ran:
         ee = r.get("expect_exit")
@@ -2486,6 +2560,7 @@ def main(argv=None):
     r.add_argument("--vantage", required=True)
     r.add_argument("--only")
     r.add_argument("--version", default="0.7.1")
+    r.add_argument("--candidate-tarball", help="run only the reviewed local candidate archive")
     r.add_argument("--npx-cmd", dest="npx_cmd")
     r.add_argument("--record")
     r.add_argument("--pack-cmd", dest="pack_cmd")
