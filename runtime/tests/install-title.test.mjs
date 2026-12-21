@@ -110,14 +110,26 @@ test('#1098 SITE_TITLE toml line escapes a quote and refuses a control character
 
 // Exercise the shipped installer on both branches without touching host /tmp.
 for (const existing of [false, true]) {
-	for (const partial of [true, false]) {
-		test(`#3798 install existing=${existing} partial=${partial}`, () => {
+	for (const [label, prefix, mode, partial, accepted] of [
+		['#3798 complete', 'shop_', null, false, true],
+		['#3798 incomplete', 'shop_', '1', true, false],
+		['#3804 folded names', 'Shop_', '1', false, true],
+		['#3804 case insensitive', 'Shop_', '2', false, true],
+		['#3804 case sensitive', 'Shop_', '0', false, false],
+		['#3804 unreadable mode', 'Shop_', null, false, false],
+		['#3804 incomplete despite folding', 'Shop_', '1', true, false],
+	]) {
+		test(`${label} existing=${existing}`, () => {
 			const php = install.replace(/^require.*$/gm, '')
 				.replaceAll('@file_get_contents', 'fixture_input')
 				.replaceAll('@unlink', 'fixture_unlink');
 			const fixture = `<?php
 class Hyperdrive_WPDB {
-	function tables() { return array('posts'=>'shop_posts', 'users'=>'shop_users', 'options'=>'shop_options'); }
+	function tables() { return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
+	function get_var($sql) {
+		if ($sql !== 'SELECT @@lower_case_table_names') exit(13);
+		return ${JSON.stringify(mode)};
+	}
 	function get_col($sql) {
 		if ($sql !== 'SHOW TABLES') exit(11);
 		return ${partial ? "array('shop_options','wp_posts','wp_users')" : "array('shop_options','shop_posts','shop_users')"};
@@ -135,8 +147,8 @@ function get_option($name) { return 'America/Detroit'; }
 			const run = spawnSync('php', [], { input: fixture + php, encoding: 'utf8' });
 			assert.equal(run.status, 0, run.stderr);
 			const result = JSON.parse(run.stdout);
-			assert.equal(result.installed, partial ? false : existing ? 'already' : true);
-			if (partial) assert.match(result.error, /incomplete/i);
+			assert.equal(result.installed, !accepted ? false : existing ? 'already' : true);
+			if (!accepted) assert.match(result.error, /incomplete/i);
 		});
 	}
 }

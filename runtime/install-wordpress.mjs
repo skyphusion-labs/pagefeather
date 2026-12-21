@@ -6,7 +6,15 @@ function pagefeather_check_install_schema() {
 	if ( ! ( $wpdb instanceof Hyperdrive_WPDB ) ) { return; }
 	$required = $wpdb->tables();
 	$found = $wpdb->get_col( 'SHOW TABLES' );
-	if ( ! $required || ! is_array( $found ) || array_diff( $required, $found ) ) {
+	// #3804: only fold a mismatch when MySQL confirms case-insensitive names.
+	$missing = $required && is_array( $found ) ? array_diff( $required, $found ) : null;
+	if ( $missing ) {
+		$mode = (string) $wpdb->get_var( 'SELECT @@lower_case_table_names' );
+		if ( '1' === $mode || '2' === $mode ) {
+			$missing = array_diff( array_map( 'strtolower', $missing ), array_map( 'strtolower', $found ) );
+		}
+	}
+	if ( array() !== $missing ) {
 		echo json_encode( array( 'installed' => false, 'error' => 'WordPress core tables are incomplete or could not be read.' ) );
 		exit;
 	}
