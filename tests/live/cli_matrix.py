@@ -998,7 +998,7 @@ def bunny_identity(case, p, header, observed, after=False):
     path = os.path.expanduser(path)
     if os.path.islink(path) or os.path.abspath(path) != os.path.realpath(path):
         return None, "Bunny run directory and ledger must not use symlinks (#3598)"
-    if p.kind == ADD and not after and not os.path.lexists(path):
+    if p.kind == ADD and not os.path.lexists(path):
         return None, None
     if not os.path.isfile(path):
         return None, "missing or invalid Bunny run ledger (#3598)"
@@ -1866,6 +1866,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             if p.kind == DELETE and case["site"] not in run.added:
                 raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
             row["database"] = created_database(p)
+            if p.kind == ADD and p.edge == "bunny":
+                row["bunny_pending"] = True  # Intent alone cannot authorize cleanup.
             if wasmer_prepare(p):
                 row["prepared_only"] = True
             if p.edge == "wasmer" and p.kind == ADD and not probe_ok(case) and p.first("--prepare-only") is None:
@@ -1874,7 +1876,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
             defer = p.kind == ADD and probe_ok(case) and not wasmer_prepare(p)  # #3606: a probe add makes nothing unless its exit says it did
-            if p.kind == ADD and not defer and not wasmer_prepare(p):
+            if p.kind == ADD and not defer and not wasmer_prepare(p) and not row.get("bunny_pending"):
                 run.note_add(case, p)
                 if row["database"]:
                     run.databases.add(row["database"])
@@ -1887,7 +1889,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         row["error_message"] = scrub(str(e))[:200]
         row["status"] = "fail"
         return row
-    if defer and rc != 2:
+    if defer and rc != 2 and not row.get("bunny_pending"):
         run.note_add(case, p)
         if p.edge == "wasmer":
             row["wasmer_run_dir"] = run.rundirs[case["site"]]
@@ -1930,8 +1932,11 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             row["error_message"] = bad
             row["status"] = "fail"
             return row
-        row["bunny_name"] = name
-        run.bunny_names[case["site"]] = name
+        if name is not None:
+            del row["bunny_pending"]
+            run.note_add(case, p)
+            row["bunny_name"] = name
+            run.bunny_names[case["site"]] = name
     if err:
         row["envelope_ok"] = False
         row["envelope_reason"] = err
@@ -1979,7 +1984,7 @@ def load_record(path, bunny_names=None):
         for ln in f:
             if ln.strip():
                 r = json.loads(ln)
-                if r.get("kind") == ADD and not r.get("prepared_only") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
+                if r.get("kind") == ADD and not r.get("prepared_only") and not r.get("bunny_pending") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
                         and SITE_RE.fullmatch(r["site"]):
                     sites.add(r["site"])
                     if bunny_names is not None and r["status"] != "started" and "bunny_name" in r:
@@ -2020,7 +2025,7 @@ def record_databases(path):
         for ln in f:
             if ln.strip():
                 r = json.loads(ln)
-                if r.get("kind") == ADD and not r.get("prepared_only") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
+                if r.get("kind") == ADD and not r.get("prepared_only") and not r.get("bunny_pending") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
                     out.add(r["database"])
     return out
 

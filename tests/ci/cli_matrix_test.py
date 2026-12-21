@@ -89,6 +89,8 @@ if mode == "slow":
     import time
     print("partial stub output", flush=True)
     time.sleep(5)
+if directory and directory.endswith("/ls1220-nokey"):
+    out(env(1, False, err)); sys.exit(1)
 if mode == "rc2":
     out(env(2, False, err)); sys.exit(2)
 if mode == "codemismatch":
@@ -1679,7 +1681,7 @@ rc, r, _, _ = drive([bc("bnm6-add", ["bunny", "add", "--kind", "sqlite", MDIR, "
                      bc("bnm6", ["bunny", "update", MDIR, "--assets", SCR + "/assets"] + BKEY, "ls1220-bm")],
                     header={"bunny_names": {"ls1220-bm": "pf-edge-dddddddddddddddd"}})
 ok("a bunny write on a run whose ledger name is not bunny_names is refused before the child", r["bnm6"]["status"] == "fail"
-   and r["bnm6"]["error_kind"] == "refused" and "bunny_names" in r["bnm6"]["error_message"] and "update" not in stub_calls())
+   and r["bnm6"]["error_kind"] == "refused" and "bunny_names" in r["bnm6-add"]["error_message"] and "update" not in stub_calls())
 ok("bunny_names with an upstash_id of another name is refused", refused_file([bc(
     "bnm7", ["site", "jobs", "stop", "ls1220-bn", "--edge", "bunny", "--state", BDIR, "--qstash-token-file", qtok], "ls1220-bn",
     env_files=[BE, QE], upstash_id="pf-edge-bbbbbbbbbbbbbbbb-wp-cron")], header=BNH))
@@ -1689,6 +1691,25 @@ for why, bn in (("a bad name", {"ls1220-bn": "ls1220-bn"}), ("a bad site", {"ggc
     ok("bunny_names with %s refuses the file" % why, refused_file([bc("bnh", B_ADD, "ls1220-bn")], "bunny_names", header={"bunny_names": bn}))
 
 print("Bunny ledger ownership (#3598)")
+missing = DD + "ls1220-nokey"
+negative = bc("bad-key", ["bunny", "add", "--kind", "sqlite", missing] + BKEY, "ls1220-nokey", expect_exit=1,
+              readback=["pagefeather", "bunny", "check", missing] + BKEY)
+keep = bc("no-owner", ["bunny", "remove", missing, "--keep-data"] + BKEY, "ls1220-nokey")
+reset_log()
+_, rows, negative_record, _ = drive([negative, keep])
+result = rows["bad-key"]
+ok("expected Bunny failure without a ledger keeps its envelope and readback",
+   result["status"] == "pass" and result["error_kind"] == "boom" and result["envelope_ok"]
+   and result["readback"] == "pass" and "bunny_name" not in result)
+ok("missing Bunny ledger gives no authority", rows["no-owner"]["status"] == "fail"
+   and not cm.load_record(negative_record) and "remove" not in stub_calls())
+os.makedirs(missing, exist_ok=True)
+with open(missing + "/run.json", "w") as f:
+    json.dump({"name": "pf-edge-aaaaaaaaaaaaaaaa"}, f)
+reset_log()
+rc, rows, _, _ = drive([keep], extra=["--record", negative_record])
+ok("later ledger cannot gain authority from a negative add", rc != 0 and not stub_calls())
+
 owned_dir = DD + "ls1220-owned"
 owned_add = bc("owner-add", ["bunny", "add", "--kind", "sqlite", owned_dir] + BKEY, "ls1220-owned")
 owned_keep = bc("owner-keep", ["bunny", "remove", owned_dir, "--keep-data"] + BKEY, "ls1220-owned")
