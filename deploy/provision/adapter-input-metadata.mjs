@@ -3,7 +3,7 @@
 export const adapterInputMetadata = Object.freeze({
   "cloudflare": Object.freeze({
     value: ["backup", "confirm", "delete-data", "hyperdrive", "keep-data", "keep-source", "kind", "placement", "planetscale", "resume", "sample-store", "version", "writes-paused"],
-    secret: ["admin-file", "retry-file", "token-file"],
+    secret: ["admin-file", "retry-file", "site-token-out", "token-file"],
     path: ["from", "out", "report"],
   }),
   "cloudflare-wfp": Object.freeze({

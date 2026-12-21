@@ -41,6 +41,16 @@ const run = async (argv, env = { HOME: tmp }) => {
   ok('3306 2: restore takes --site-token-out too', restore.tokenFile === join(tmp, 'r.token'), restoreErr);
   const exists = join(tmp, 'cloudflare.token');
   writeFileSync(exists, 'not-read\n', { mode: 0o600 });
+  const { cloudflare, cloudflareWfp } = await imp('deploy/provision/cloudflare-edges.mjs');
+  for (const verb of ['add', 'restore']) {
+    const extra = verb === 'restore' ? ['--from', tmp, '--keep-source'] : [];
+    const result = await run(['site', verb, 'my-blog', '--edge', 'cloudflare', '--state', tmp,
+      ...extra, '--site-token-out', exists]);
+    ok(`3705: site ${verb} reaches the new-file guard`, result.code === 2 && /already exists/.test(result.err), result.err);
+    ok(`3705: standalone ${verb} declares the output path`, cloudflare.verbs[verb].options['site-token-out']?.type === 'string');
+  }
+  ok('3705: backup and WfP keep their own token-file semantics',
+    [cloudflare.verbs.backup, cloudflareWfp.verbs.site].every(v => v.options['token-file'] && !v.options['site-token-out']));
   const err = []; let fetched = 0;
   const code = await standalone.main(['add', 'my-blog', '--token-file', exists], { CLOUDFLARE_API_TOKEN: 'x'.repeat(40) }, { out: () => {}, err: (m) => err.push(m), fetchImpl: async () => { fetched++; throw new Error('no network'); } });
   const text = err.join('\n');
