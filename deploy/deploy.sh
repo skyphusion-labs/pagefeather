@@ -300,6 +300,10 @@ PACK_STORE_DEFAULT=
 if [ "$VARIANT" = b-dosql ]; then
   if [ -n "${PACK_STORE:-}" ]; then
     echo "PACK_STORE=$PACK_STORE: set by the operator, so the plan is not probed"
+  elif [ "$DRY_RUN" = 1 ]; then
+    # The plan probe writes a temporary Worker. Use the unknown-plan default here (#3775).
+    PACK_STORE_DEFAULT=on
+    echo "dry run: plan not probed. PACK_STORE defaults to on. Set PACK_STORE=off to preview the Paid default."
   else
     # shellcheck source=lib/plan-check.sh
     . "$ROOT/deploy/lib/plan-check.sh"
