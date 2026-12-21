@@ -289,3 +289,5 @@ Rules:
 - Before the first write, `site add|remove|update|hostname add` and `onboard` print the effective settings to stderr: the account, the zone, the hostname, the namespace, the site map id, and the names (never the values) of the overrides that are set. Read it before you go on.
 - The command writes nothing inside the package folder (the npx cache). It writes only to paths you name.
 - `pagefeather wfp site add --kind a` with no `A_BUNDLE_DIR` fetches the approach A release bundle for this package version and checks it against the pin in the package (#2004). A kind wp (b-dosql) site needs `BDOSQL_BUNDLE_DIR`, a bundle folder you built from a clone: the package ships none.
+
+Worker status reports public-homepage health as healthy, unhealthy, unreachable, or unknown. Unknown means the workers.dev subdomain could not be read or is not configured. Unknown and unreachable return exit 3 (incomplete).

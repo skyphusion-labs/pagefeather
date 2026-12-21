@@ -400,6 +400,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const a = await go(['status', 'store'], st, { extra });
   const blog = wp.out ? jp(wp.out, 'status blog') : {};
   const store = a.out ? jp(a.out, 'status store') : {};
+  const missingSub = makeCf({ subdomain: null });
+  seed(missingSub, 'blog', [sa.TAG], [{ ...WP[0], namespace_id: 'sqlite-namespace' }, ...WP.slice(1)]);
+  const noSub = await go(['status', 'blog'], missingSub, { extra });
+  const noSubReport = noSub.out ? jp(noSub.out, 'status without subdomain') : {};
+  ok('3019 an unreadable subdomain leaves homepage health unknown with a reason',
+    noSub.code === 3 && noSubReport.edge.url === null && noSubReport.health.state === 'unknown'
+      && !!noSubReport.health.reason && noSubReport.health.httpStatus === null, noSub.out);
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
