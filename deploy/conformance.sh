@@ -90,3 +90,22 @@ conformance_check() {
   conformance_turnstile || return 2
   return 0
 }
+
+# Experimental b-dosql arm. Never persist it as a live site's setting.
+dosql_readers_var() {
+  [ -n "${DOSQL_READERS:-}" ] || return 0
+  case "$DOSQL_READERS" in [1-9]|1[0-6]) ;; *) echo 'DOSQL_READERS must be 1 to 16' >&2; return 2 ;; esac
+  if [ "$1" != b-dosql ] || [ "${REQUEST_FRAMES:-on}" != on ] || [ "${THROWAWAY:-}" != 1 ] || [ -z "${2:-}" ]; then
+    echo 'DOSQL_READERS requires a named b-dosql throwaway with request frames on' >&2
+    return 2
+  fi
+  # shellcheck source=lib/live-site.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/live-site.sh"
+  if live_site_marker "$2" >/dev/null; then
+    echo 'DOSQL_READERS refused for a live site' >&2
+    return 2
+  elif [ "$?" != 1 ]; then
+    return 2
+  fi
+  printf 'DOSQL_READERS = "%s"\n' "$DOSQL_READERS"
+}

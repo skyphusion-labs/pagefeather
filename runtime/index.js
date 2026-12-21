@@ -1,3 +1,4 @@
+import { readerCount, eligible, capture, delta, serveReader } from './replica.mjs';
 // Spike B2: WordPress in a Worker, database on D1.
 import { toPhpObject as forwardPhpRequest, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
 import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
@@ -305,6 +306,10 @@ async function abandonRun(info = {}) {
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
 	phpLock.forceRelease({ epoch: runEpoch });
 }
+// Every PHP turn (including imports and alarms) invalidates the lazy primary
+// image before another lock holder can observe it. Restart always starts cold.
+const replicaSnapshotTag = Object.freeze({ replica: true });
+let replicaTurn = 0;
 function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, staleAction = 'wait' } = {}) {
 	if (held) return fn();
 	return phpLock.run(
@@ -318,6 +323,7 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			try {
 				return await withDbRun(dbHandler, fn); // #1087: approach A's MySQL connection lives exactly this run
 			} finally {
+				if (tag !== replicaSnapshotTag) replicaTurn++;
 				rt.retirer.runEnd();
 				if (runEp === runEpoch) liveRuns--;
 				if (runTrace) console.log(JSON.stringify(phpRunLine(ISOLATE_ID, runStart, Date.now(), tag)));
@@ -565,6 +571,26 @@ export class PhpRuntime extends DurableObject {
 		return { ...d, streak: Number(st.n) || 0, wp, as };
 	}
 
+	committedImage(version) {
+		if (!readerCount(this.env) || !this.ctx.id.equals(this.env.PHP_RUNTIME.idFromName('php-0'))) return null;
+		return withPhp(() => {
+			if (this.imageTurn !== replicaTurn) {
+				try {
+					this.image = capture(this.ctx.storage.sql, this.image);
+				} catch {
+					console.log(JSON.stringify({m:'replica',event:'image-unavailable'}));
+					this.image = null;
+				}
+				this.imageTurn = replicaTurn;
+			}
+			return this.image ? delta(this.image, version) : null;
+		}, {tag: replicaSnapshotTag});
+	}
+
+	replicaPage(request) {
+		return serveReader(this, request, target => fetchRuntimeObject.call(target, objectRequestContext, request));
+	}
+
 	fetch(raw) {
 		return fetchRuntimeObject.call(this, objectRequestContext, raw);
 	}
@@ -745,6 +771,30 @@ const site = {
 			// sent with it reaches the object first.
 			const forwardYield = templateLookupForwardYield(req.method, url);
 			if (forwardYield) await new Promise((resolve) => setTimeout(resolve, forwardYield));
+			const readers = readerCount(env);
+			if (readers && eligible(req)) {
+				const index = Math.floor(Math.random() * readers);
+				const id = env.PHP_RUNTIME.idFromName('pf-reader-' + index);
+				const reader = env.PHP_RUNTIME.get(id, env.PHP_LOCATION ? { locationHint:env.PHP_LOCATION } : undefined);
+				const copy = new Request(req.url, { headers:req.headers });
+				copy.headers.set(ORIGIN_HEADER, siteOrigin(env,url));
+				for (const key of [SENT_HEADER,OVERFLOW_HEADER,OVERFLOW_BUSY_OK_HEADER,CALL_HEADER,START_BY_HEADER,'x-pf-req','x-pf-turnstile-result']) copy.headers.delete(key);
+				try {
+					const read = await reader.replicaPage(copy);
+					if (read) {
+						if (env.DOSQL_READER_METRICS === 'on') {
+							const out = new Response(read.response.body, read.response);
+							out.headers.set('x-pf-reader',String(index));
+							out.headers.set('x-pf-reader-tables',String(read.tables));
+							out.headers.set('x-pf-reader-queries',String(read.queries));
+							return out;
+						}
+						return read.response;
+					}
+				} catch {
+					console.log(JSON.stringify({m:'replica',event:'primary-fallback'}));
+				}
+			}
 			return toPhpObject(req, env, url, ctx);
 		}
 		// Spike: time N sequential D1 statements from where this Worker runs.

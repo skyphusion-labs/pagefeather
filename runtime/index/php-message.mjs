@@ -1,3 +1,4 @@
+import { rendering, allowMessage } from '../replica.mjs';
 // Routes messages from the current PHP run through the Worker’s handlers.
 import { r2op } from './r2-ops.mjs';
 import { httpOp } from './http-op.mjs';
@@ -31,6 +32,14 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		return JSON.stringify({ ok: false, error: parsed.error });
 	}
 	const m = parsed.m;
+	const reader = dbState.sqlDb && rendering.get(dbState.sqlDb);
+	if (reader) {
+		if (!allowMessage(m)) {
+			reader.refused = true;
+			return JSON.stringify({ok:false,error:'primary required'});
+		}
+		if (m.sql !== undefined) reader.queries++;
+	}
 	if (m.pluginSmtp) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });
