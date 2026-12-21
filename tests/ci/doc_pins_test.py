@@ -17,8 +17,7 @@ TABLE = {"0.6.0": {"verbs": ["worker", "wfp"], "flags": {"worker": ["--delete-da
 runs = fails = 0
 
 
-def repo(doc, pkg="0.6.0", table=TABLE):
-    d = tempfile.mkdtemp(prefix="docpins-")
+def repo(d, doc, pkg="0.6.0", table=TABLE):
     os.makedirs(os.path.join(d, "docs", "guide"))
     os.makedirs(os.path.join(d, "tests", "ci"))
     with open(os.path.join(d, "package.json"), "w") as f:
@@ -29,14 +28,16 @@ def repo(doc, pkg="0.6.0", table=TABLE):
         f.write(doc)
     with open(os.path.join(d, "README.md"), "w") as f:
         f.write("# r\n")
-    return d
 
 
 def case(name, doc, want_fail, needle=None, **kw):
     global runs, fails
     runs += 1
-    d = repo(doc, **kw)
-    p = subprocess.run([sys.executable, "-I", CHECK, d], capture_output=True, text=True)
+    with tempfile.TemporaryDirectory(prefix="docpins-") as d:
+        repo(d, doc, **kw)
+        p = subprocess.run([sys.executable, "-I", CHECK, d], capture_output=True, text=True)
+    if os.path.lexists(d):
+        raise AssertionError(f"{name}: doc pins scratch directory remains")
     out = p.stdout + p.stderr
     ok = (p.returncode == 1) == want_fail and (needle is None or needle in out)
     if not ok:
