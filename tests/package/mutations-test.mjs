@@ -476,6 +476,8 @@ const CFM = 'deploy/provision/cf.mjs';
 const OPS = 'deploy/provision/ops.mjs';
 const PC = 'deploy/provision/preflight-command.mjs';
 const CE = 'deploy/provision/cloudflare-edges.mjs';
+mutant('add and preview lose --site-token-out from shared addOptions (#3730)', SA,
+  [[CE, "placement: str, 'site-token-out': str, 'token-file': str", "placement: str, 'token-file': str"]]);
 const SETUP = 'deploy/provision/setup.mjs';
 const CLI = 'deploy/provision/cli.mjs';
 mutant('a missing token no longer says what to do (pagefeather#3306)', MS_T, [[SF, 'if (!env.CLOUDFLARE_API_TOKEN) refuse(NO_CREDENTIAL);', "if (!env.CLOUDFLARE_API_TOKEN) refuse('a token is needed');"]]);

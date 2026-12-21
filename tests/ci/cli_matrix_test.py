@@ -1495,6 +1495,19 @@ for why, u in (("file:", "file:///etc/hosts"), ("http", "http://a.workers.dev"),
     ok("#3531: --site-url with %s is refused" % why, refused_file([azc("az-31s", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--site-url", u))]))
 ok("#3531: --site-url https on a plain host runs", drive([azc("az-31s2", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--site-url", "https://shop.example.invalid"))])[1]["az-31s2"]["status"] == "pass")
 # A second filename, a second label or a different carrier must not mix providers.
+# K6 uses the same file on a case-insensitive volume. Else stage the same synthetic value under both names.
+upper = os.path.join(SCR, "creds", "CF.TOKEN")
+if not os.path.exists(upper):
+    with open(upper, "x") as fh_:
+        fh_.write("tokgood\n")
+ok("#3730 K6: refuse the alternate case token spelling", refused_file([
+    azc("az-k6", az("rollback", "--azion-token-file", upper),
+        env_files=[CFE, dict(AZE, path=upper)])], "must use separate credentials"))
+missing_az = os.path.join(SCR, "creds", "later.token")
+ok("#3730: reject missing Azion credentials before any case runs", refused_file([
+    azc("az-valid", az("setup", "--wordpress-archive", SCR + "/wp.zip")),
+    azc("az-later", az("rollback", "--azion-token-file", missing_az),
+        env_files=[CFE, dict(AZE, path=missing_az)])], "cannot verify separate"))
 hard_link = os.path.join(SCR, "creds", "az-hard.token")
 os.link(cftok, hard_link)
 for label, path, carrier in (("two azion labels", cftok, dict(CFE, label="azion")),
