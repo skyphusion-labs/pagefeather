@@ -10,6 +10,8 @@ shutil.copytree(src/'research/replica',out/'research/replica',ignore=shutil.igno
 old=subprocess.check_output(['git','-C',str(src),'show','e579e08ad92028b530a6e10de5928a0263e3f1fa:runtime/replica.mjs'],text=True)
 p=out/'runtime/replica.mjs'
 new=p.read_text()
+assert new.count('const batch = object.waitingReaders ??= {};')==1
+new=new.replace('const batch = object.waitingReaders ??= {};','const batch = {};')
 p.write_text(new[:new.index('// A trigger shares')]+old[old.index('export function capture'):old.index('// Only a reader')]+new[new.index('// Only a reader'):])
 p=out/'runtime/index.js'
 s=p.read_text()

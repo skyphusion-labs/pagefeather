@@ -23,7 +23,7 @@ python3 research/replica/baseline.py "$S/baseline"
 ```
 
 The staged control replaces capture, transfer, installation and routing with the previous
-implementation. Both builds keep identical WooCommerce, remote packs, reader metrics and
+implementation and disables shared synchronization. Both builds keep identical WooCommerce, remote packs, reader metrics and
 L1 object caching. Keep the ASSETS binding private behind the Worker. Check that the actual
 site-hot.zip URL rejects anonymous requests before testing. Render the WfP configuration
 with `wfp.py NAMESPACE KV_ID - OUTPUT` from each arm. Give each path its own storage.

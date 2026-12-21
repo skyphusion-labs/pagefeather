@@ -233,3 +233,33 @@ test('cache survives only successful requests on the same committed image',async
  a.sql.exec('UPDATE t SET v=2');image=capture(a.sql,image);
  await run(false);assert.equal(await run(true,500),null);await run(false);
 });
+
+test('only readers queued before a snapshot share it across a concurrent commit',async()=>{
+ const {serveReader,rendering}=await import('../replica.mjs');
+ const a=store(),b=store();
+ a.sql.exec('CREATE TABLE t(v)');a.sql.exec('INSERT INTO t VALUES(1)');
+ let image=capture(a.sql),calls=0,release,started;
+ const blocked=new Promise(resolve=>{release=resolve;});
+ const syncing=new Promise(resolve=>{started=resolve;});
+ const primary={async committedImage(version){
+  calls++;
+  const patch=delta(image,version);
+  if(calls===1){started();await blocked;}
+  return patch;
+ }};
+ const object={env:{DB_IN_DO:'on',PHP_IN_DO:'on',REQUEST_FRAMES:'on',DOSQL_READERS:'4',
+  PHP_RUNTIME:{idFromName:n=>n,get:()=>primary}},ctx:{storage:b,id:{equals:()=>false}}};
+ const read=()=>serveReader(object,new Request('https://example.org/'),()=>{
+  rendering.get(b.sql).queries++;
+  return new Response(String(b.sql.exec('SELECT v FROM t').one()[0]));
+ });
+ const first=read(),second=read();
+ await syncing;
+ a.sql.exec('UPDATE t SET v=2');image=capture(a.sql,image);
+ const late=read(),alsoLate=read();
+ release();
+ const results=await Promise.all([first,second,late,alsoLate]);
+ assert.deepEqual(await Promise.all(results.map(r=>r.response.text())),['1','1','2','2']);
+ assert.deepEqual(results.map(r=>r.metrics.shared),[false,true,false,true]);
+ assert.equal(calls,2);
+});

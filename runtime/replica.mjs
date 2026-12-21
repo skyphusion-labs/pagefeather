@@ -185,17 +185,31 @@ export async function serveReader(object, request, handle) {
 	if (!count || !eligible(request) || ctx.id.equals(env.PHP_RUNTIME.idFromName('php-0'))) return null;
 	// Don't start a second sync while the previous turn can still read the old image.
 	const arrival = Date.now();
+	// Only requests already waiting when synchronization starts may share
+	// its committed image. They overlap that observation, even if a writer
+	// finishes during PHP. A later arrival always joins a fresh cohort.
+	const batch = object.waitingReaders ??= {};
 	const prior = object.readerTail;
 	let release;
 	object.readerTail = new Promise(resolve => { release = resolve; });
 	try {
 		await prior;
 		const begin = Date.now();
-		const version = ctx.storage.kv.get('pf-reader-version');
-		const primary = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName('php-0'), env.PHP_LOCATION ? {locationHint:env.PHP_LOCATION} : undefined);
-		const patch = await primary.committedImage(version);
-		if (!patch) return null;
-		if (patch.full || patch.tables.length || patch.version.id !== version?.id) install(ctx.storage,patch);
+		if (object.waitingReaders === batch) object.waitingReaders = null;
+		const shared = !!batch.version;
+		let patch;
+		if (shared) {
+			patch = {version:batch.version, tables:[]};
+		} else {
+			const version = ctx.storage.kv.get('pf-reader-version');
+			const primary = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName('php-0'), env.PHP_LOCATION ? {locationHint:env.PHP_LOCATION} : undefined);
+			patch = await primary.committedImage(version);
+			if (!patch) return null;
+			if (patch.full || patch.tables.length || patch.version.id !== version?.id) install(ctx.storage,patch);
+			// The FIFO queue prevents another batch from changing storage
+			// before the last member renders. Never reuse a failed install.
+			batch.version = patch.version;
+		}
 		const ready = Date.now();
 		// A reader never shares the primary's L1 or publishes into a shared L2.
 		// Detach the cache until the entire response succeeds.
@@ -213,7 +227,7 @@ export async function serveReader(object, request, handle) {
 		object.readerCache = cache;
 		object.cachedImage = patch.version.id;
 		return {response, version:patch.version.id, tables:patch.tables.length, queries:guard.queries,
-			metrics:{queue:begin-arrival,sync:ready-begin,render:Date.now()-ready,calls:guard.calls,hits:guard.hits,
+			metrics:{shared,queue:begin-arrival,sync:ready-begin,render:Date.now()-ready,calls:guard.calls,hits:guard.hits,
 				rows:patch.tables.reduce((n,t)=>n+t.rows.length,0),partial:patch.tables.filter(t=>t.partial).length}};
 	} finally {
 		rendering.delete(ctx.storage.sql);
