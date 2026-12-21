@@ -233,6 +233,7 @@ with open(pack_py, "w") as f:
     f.write(STUB_PACK)
 PACK = "%s %s" % (sys.executable, pack_py)
 TARBALL = hashlib.sha256(b"stub tarball bytes").hexdigest()
+PUBLISHED_SHA256 = cm.PINNED_TARBALL_SHA256  # Keep the real recipe input before installing the stub.
 cm.PINNED_TARBALL_SHA256 = TARBALL
 STUB_GH = r'''
 import json, sys
@@ -1004,6 +1005,19 @@ def candidate_cases():
     readme = (Path(LIVE) / "README.md").read_text()
     ok("candidate source matches the documented build", f"`source_sha` must be `{cm.CANDIDATE_SOURCE}`" in readme)
     ok("candidate digest matches the documented build", f"`tarball_shasum` must be `{cm.CANDIDATE_SHA256}`" in readme)
+
+    # Check the executable recipe as well as the prose. The first checksum
+    # verifies the published input, the second verifies the local build (#3778).
+    section = readme.partition("## Replay a reviewed build from main")[2].partition("\n## ")[0]
+    block = section.partition("```sh\n")[2].partition("\n```")[0]
+    lines = [line.strip() for line in block.splitlines()]
+    ok("recipe pins the candidate revision",
+       [line for line in lines if line.startswith("rev=")] == [f"rev={cm.CANDIDATE_SOURCE}"])
+    ok("recipe checks the published archive then the candidate archive",
+       [line for line in lines if "shasum -a 256 -c" in line] == [
+           f"echo '{digest}  pagefeather-{cm.GRAMMAR_VERSION}.tgz' | shasum -a 256 -c -"
+           for digest in (PUBLISHED_SHA256, cm.CANDIDATE_SHA256)
+       ])
 
     def make_archive(label, name="pagefeather", version=cm.GRAMMAR_VERSION, extra=None):
         path = os.path.join(tmp, label + ".tgz")
