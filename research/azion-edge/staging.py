@@ -512,7 +512,7 @@ class Staging:
         return plan
 
     def remove_data_workers(self, plan):
-        for name, _, exists in plan:
+        for name, cls, exists in plan:
             if not exists:
                 continue
             # Recheck all remaining ownership before each deletion. Never use force.
@@ -523,6 +523,8 @@ class Staging:
             if code not in (200, 204, 404) or (code == 200 and body.get("success") is not True):
                 raise RuntimeError(f"Worker removal returned HTTP {code}")
             poll("data Worker removal", lambda: self.cf_path(name)[0] == 404, seconds=90)
+            if cls:
+                poll("data namespace removal", lambda: not any(row.get("script") == name for row in self.namespaces()), seconds=90)
         if any(live for _, _, live in self.data_workers()):
             raise RuntimeError("A recorded data Worker remains after removal")
 

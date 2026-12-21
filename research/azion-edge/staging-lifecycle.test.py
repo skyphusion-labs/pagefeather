@@ -386,21 +386,33 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         namespaces = [{"script": ops, "class": "StagingState", "id": "a"},
                       {"script": db, "class": "Snapshot", "id": "b"}]
         deleted = []
+        linger = {}
 
         def remote(path, method="GET", payload=None):
             if path.startswith("/workers/durable_objects/namespaces?"):
+                for name in list(linger):
+                    linger[name] -= 1
+                    if linger[name] <= 0:
+                        namespaces[:] = [row for row in namespaces if row["script"] != name]
+                        del linger[name]
                 return 200, {"success": True, "result": namespaces, "result_info": {"total_pages": 1}}
             if method == "DELETE":
                 name = path.removeprefix("/workers/scripts/")
                 deleted.append(name)
                 bindings.pop(name)
-                namespaces[:] = [row for row in namespaces if row["script"] != name]
+                linger[name] = 3
                 return 200, {"success": True}
             raise AssertionError(path)
 
         self.site.cf_path = lambda name: (200, {"result": {"bindings": bindings[name]}}) if name in bindings else (404, {})
         self.site.cloudflare = remote
-        self.site.remove(Path("fixture-token"), delete_data=True)
+        def fast_poll(label, read, seconds):
+            for _ in range(5):
+                if read():
+                    return
+            raise RuntimeError("Timed out waiting for " + label)
+        with patch("staging.poll", fast_poll):
+            self.site.remove(Path("fixture-token"), delete_data=True)
         self.assertEqual(deleted, [ops, db])
         self.assertTrue(self.site.state["data_removed"])
         self.assertEqual(namespaces, [])
