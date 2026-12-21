@@ -2112,6 +2112,30 @@ function recoveryMedia(cf, sourceBucket) {
     restored.code === 0 && restored.installs.length === 0 && requests.some(([url, method]) => url.endsWith('/_dbimport') && method === 'POST')
       && getBucket('pf-sa-target-media').get('uploads/dog.txt')?.equals(binary) && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
     restored.thrown?.message || restored.err);
+  // #3807: a fresh route returned a 404 on the first import after an empty
+  // counts response. The client cannot tell whether the write took effect.
+  const attempts = [];
+  const routes = [];
+  const failedImport = await go(['restore', 'partial-sqlite', '--from', archive,
+    '--token-file', join(work, 'partial-sqlite.token'), '--keep-source'], cf, { extra: {
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/partial-sqlite/subdomain') && init.method === 'POST') routes.push(JSON.parse(init.body).enabled);
+      return cf.fetchImpl(url, init);
+    },
+    siteFetchImpl: async (url, init) => {
+      attempts.push([init.method, new URL(url).pathname]);
+      if (url.endsWith('/_dbcounts')) return Response.json({ rows: {} });
+      return new Response('Not found', { status: 404 });
+    },
+  } });
+  const stopped = failedImport.thrown?.message || failedImport.err;
+  ok('#3807 a 404 on SQLite import stops after one write, disables the target and gives cleanup steps',
+    failedImport.code !== 0 && /SQLite restore part 1 did not verify \(HTTP 404\)/.test(stopped)
+      && stopped.includes('worker remove partial-sqlite --delete-data --confirm partial-sqlite')
+      && JSON.stringify(attempts) === JSON.stringify([['GET', '/_dbcounts'], ['POST', '/_dbimport']])
+      && routes.length === 2 && routes[0] === true && routes[1] === false
+      && getBucket('pf-sa-partial-sqlite-media').size === 0 && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
+    stopped);
   const retired = await go(['backup', 'blog', '--out', join(work, 'bad-backup'), '--token-file', tokenFile, '--writes-paused'],
     cf, { extra: { siteFetchImpl: async (url) => url.endsWith('/_dbcounts') ? pub(url, {}) : new Response(metadata.split('{"end"')[0]) } });
   ok('backup refuses a truncated SQLite export',

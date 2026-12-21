@@ -16,7 +16,7 @@ Options of `run`: `--only ID,ID` runs only those ids; `--version 0.7.1` picks th
 
 The driver exits 0 when every executed case passes, and 1 when one fails. It exits 2 when it refuses the cases file.
 
-## Replay a reviewed build from main (#3755)
+## Replay a reviewed pull request build (#3755)
 
 The default still runs the published package. For the 0.7.1 failure replay only, add
 `--candidate-tarball /absolute/path/pagefeather-0.7.1.tgz` to `run`. Set these two
@@ -31,7 +31,10 @@ tool versions and checksum output in the PR. Reviewers should reproduce the
 archive and check its digest. The offline driver test checks only that the
 pins in this guide agree with the code.
 
-This pin tests the CLI removal change in #3802. It uses the 0.7.1 runtime.
+The pin is the reviewed head of #3802. A squash merge gives the change a
+different commit on main. The recipe fetches the pull request from the
+Pagefeather repository (assumed to be `origin`) and uses the exact pinned
+commit. It tests CLI removal with the 0.7.1 runtime.
 It cannot qualify installer changes in #3801. For the earlier attempts in
 #3756, use the driver and pins at `2c3f9028`.
 
@@ -47,6 +50,7 @@ different runtime.
   set -eu
   umask 022
   rev=7b7e4b73da2bf0ee9a62a31fa2ab8117cb85091d
+  git fetch origin refs/pull/3802/head
   git diff --exit-code bc3a6543d63ba6938811b329fe396f2a2f05e614 "$rev" -- runtime engine deploy/wfp
   mkdir "$out/src" "$out/published"
   git archive "$rev" -o "$out/source.tar"

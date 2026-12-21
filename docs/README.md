@@ -9,10 +9,10 @@ This page is the map. The repository holds a framework you run on your own Cloud
 | **WordPress / LAMP** | Install a site, log in, day-2 work, plain limits and cost | [Guide](guide/README.md) |
 | **Engineering** | Workers, Durable Objects, Hyperdrive, conformance, measured results, IaC | [Engineering](engineering/README.md) |
 
-The Preview and Research edge guides use a source checkout. The
+Start with the [CLI and platform list](../README.md#where-it-runs). The guides below cover the checkout tools and platform requirements. The
 [Bunny deployment guide](../deploy/bunny/README.md) covers Bunny.net Edge Scripting.
 The [Wasmer Edge guide](../research/wasmer-edge/README.md) covers the WASIX engine on
-Wasmer. The [standard WASI guide](../research/wasi-edge/README.md) covers Gcore
+Wasmer. The [FastEdge CLI guide](../deploy/fastedge/README.md) covers the deployment steps. The [standard WASI guide](../research/wasi-edge/README.md) covers Gcore
 FastEdge. The [Azion CLI guide](../deploy/azion/README.md) covers private WordPress
 and WooCommerce staging with SQLite or managed MySQL. The [local Deno runtime](../runtime/deno/README.md) runs one site on a loopback
 address. Each guide states its measured limits.
@@ -23,7 +23,7 @@ Friendly never means selling. Each capability states its limit next to it. Measu
 
 - [guide/start-here.md](guide/start-here.md). Install one site with the built-in database, log in, and know the limits.
 - [guide/start-here-mysql.md](guide/start-here-mysql.md). The MySQL option for a real WooCommerce store (pre-alpha, #1077).
-- [guide/move-to-azure.md](guide/move-to-azure.md). Move a Free blog to an approach A site on Azure MySQL (not yet proven end to end, #1750).
+- [guide/move-to-azure.md](guide/move-to-azure.md). Move a Free blog to an approach A site on Azure MySQL (tested from Paid only, #1750).
 - [guide/from-lamp.md](guide/from-lamp.md). A LAMP WordPress host, mapped onto this stack.
 - [guide/adopt-existing-site.md](guide/adopt-existing-site.md). Move an existing WordPress site from a LAMP host to an approach A site on Azure MySQL (not yet proven on a live account, #1748).
 - [guide/plugins-and-themes.md](guide/plugins-and-themes.md). How to add, update, and remove plugins and themes.

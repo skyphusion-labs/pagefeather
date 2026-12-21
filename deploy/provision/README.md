@@ -262,12 +262,12 @@ bucket (see `HARDENING.md`, bundle source).
 
 ## The `pagefeather` command (npm package shell)
 
-The same code runs as one command, with no clone: `npx pagefeather <command>`. Run it from the repository folder as `node bin/pagefeather.mjs <command>`.
+To list the commands without a clone, run `npx pagefeather@0.7.2 --help`. From a checkout, run `node bin/pagefeather.mjs --help`.
 
-- The standalone browser sign-in pilot uses the installed Wrangler CLI. Run `pagefeather auth login --profile work` in a terminal,
-  then `pagefeather auth status --profile work` to check the selected account. If the session can see several accounts,
+- The standalone browser sign-in pilot uses the installed Wrangler CLI. Run `pagefeather auth cloudflare login --profile work` in a terminal,
+  then `pagefeather auth cloudflare status --profile work` to check the selected account. If the session can see several accounts,
   set `CLOUDFLARE_ACCOUNT_ID` to the one you want. The status command only reads account information.
-- Run `pagefeather worker --profile work list` or `pagefeather worker --profile work add --kind wp <name>` to use that session.
+- Run `pagefeather site list --profile work` or `pagefeather site add <name> --profile work` to use that session.
   Use a Wrangler version with named profiles, the `auth token` command and OS credential storage, such as 4.107.0.
   Pagefeather requires that storage for interactive login and disables Wrangler telemetry and disk logs for these commands.
   The profile lives in Wrangler on your machine. Pagefeather reads the access token into memory for each run.
@@ -278,7 +278,7 @@ The same code runs as one command, with no clone: `npx pagefeather <command>`. R
   It requires `WFP_SAAS_ZONE_ID` and a Cloudflare API token with Workers KV Storage Read.
   Set `WFP_KV_ID` to select the map, or the CLI looks up `wp-wfp-sites` by title.
   For a Terraform-managed reference deployment, run `./deploy/wfp/site list` in the clone using the deployment's state backend.
-- `pagefeather onboard azure|external|planetscale ...` is `deploy/onboard/onboard.mjs`. `azure` needs an explicit host and placement. `vultr` is refused through the package: it runs Terraform from a folder the package does not ship. Use a clone for it.
+- `pagefeather db create azure|planetscale ...` or `pagefeather db attach external|aws|gcp ...` is `deploy/onboard/onboard.mjs`. `azure` needs an explicit host and placement. `vultr` is refused through the package: it runs Terraform from a folder the package does not ship. Use a clone for it.
 - `pagefeather --version` and `--help`.
 
 Rules:

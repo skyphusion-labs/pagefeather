@@ -157,7 +157,7 @@ TM-RC1212 and TM-v3 numbers.
 
 ## Known limits
 
-* Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. The first live box is the real check: it is the first canary round of the conformance workflows.
+* Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. For live canary evidence, see the [round results](../../../docs/results.md) for `cq5a23` and `cq61u7`.
 * The names of a box depend on the product reading `NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE`, `WFP_PROBE` and `WFP_STATE_BUCKET` and on `box-job.sh` building names that start with the
   stem. The broker checks the names it sees in the account after the fact (class b and d), not the names a job would have made.
 * The lead's read tokens and the baseline files are lead data; `make_lead_baselines.py` can only refuse a shape it can see.
