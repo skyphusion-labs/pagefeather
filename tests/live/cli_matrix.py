@@ -115,7 +115,7 @@ PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file"
 BUNNY_FLAGS = ("--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
                "--restore-bundle", "--smtp-plugin-relay", "--mail-allowed-to", "--alert-url-file", "--quiesce-script",
                "--admin-user", "--admin-app-password-file", "--region", "--cron", "--max-age-seconds", "--public",
-               "--woocommerce", "--guest-cache", "--prepare-only", "--qstash-external-schedules", "--verify-admin",
+               "--woocommerce", "--guest-cache", "--qstash-external-schedules", "--verify-admin",
                "--qstash-token-file")
 # Bunny flags whose file holds a secret: under <scratch_root>/creds and an env_files entry, so the value is a scrub needle.
 BUNNY_CRED_FLAGS = ("--bunny-key-file", "--qstash-token-file", "--admin-app-password-file", "--alert-url-file")
@@ -125,9 +125,9 @@ RELAY_RE = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
 MAIL_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
 # Wasmer verbs (0.7.1 deploy/wasmer/cli.mjs): the flags each verb takes among the ones the driver scopes (#3606). A scoped flag on
 # any other Wasmer verb is refused by the CLI ("Unknown option"), and the driver refuses it too. --confirm is a remove flag only.
-WASMER_SCOPED = ("--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
+WASMER_SCOPED = ("--prepare-only", "--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
                  "--uploads-out", "--from-origin", "--confirm", "--out", "--from")
-WASMER_VERB_FLAGS = {"add": ("--persistent-uploads",), "resume": ("--stage-only",), "check": ("--diagnose",),
+WASMER_VERB_FLAGS = {"add": ("--persistent-uploads", "--prepare-only"), "resume": ("--stage-only",), "check": ("--diagnose",),
                      "backup": ("--out", "--uploads-dir", "--wasmer-volume"),
                      "restore": ("--from", "--uploads-out", "--from-origin"), "restore-uploads": ("--verify-only",),
                      "remove": ("--confirm",)}
@@ -392,6 +392,8 @@ def _scope_check(p):
         raise ParseError("--snapshot is a switch on bunny and a path on azion")
     if any(f in fl for f in WASMER_ONLY_FLAGS) and p.edge != "wasmer":
         raise ParseError("a Wasmer flag needs the wasmer edge")
+    if "--prepare-only" in fl and not (p.edge == "bunny" or (p.edge == "wasmer" and wasmer_verb(p) == "add")):
+        raise ParseError("--prepare-only needs a Bunny command or a Wasmer add")
     if any(f in fl for f in BUNNY_FLAGS) and p.edge != "bunny":
         raise ParseError("a Bunny flag needs the bunny edge")
     if "--dry-run" in fl and cmd not in ("db", "onboard"):
@@ -1068,10 +1070,14 @@ def env_problem(p, env, prod, header):
     return None
 
 
+def wasmer_prepare(p):
+    return p.edge == "wasmer" and wasmer_verb(p) == "add" and p.first("--prepare-only") is not None
+
+
 def created_database(p):
     """The database a PlanetScale create or add of this run makes: --name of `db create planetscale` and `onboard
     planetscale`, and the site of `site add --create planetscale` (the 0.7.1 teardown wants a database named like the site)."""
-    if p.kind != ADD:
+    if p.kind != ADD or wasmer_prepare(p):
         return None
     if p.cmd == "db" and len(p.pos) > 2 and p.pos[1] == "create" and p.pos[2] == "planetscale":
         name = p.first("--name")
@@ -1259,6 +1265,8 @@ def check_write(case, p, raw_argv, header=None):
         if p.kind == ADD and p.first("--owner") != owner:
             raise CaseRefused("case %s: wasmer add needs --owner equal to wasmer_owner" % cid)
         rd = wasmer_rundir(p)
+        if wasmer_prepare(p) and not rd:
+            raise CaseRefused("case %s: a Wasmer prepare needs an explicit run directory" % cid)
         if rd is not None and os.path.basename(os.path.realpath(os.path.expanduser(rd))) != site:
             raise CaseRefused("case %s: the Wasmer run directory is not the site's (symlinks resolved; #3614)" % cid)
     if p.first("--owner") is not None and p.edge != "wasmer":
@@ -1645,11 +1653,13 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             if p.kind == DELETE and case["site"] not in run.added:
                 raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
             row["database"] = created_database(p)
+            if wasmer_prepare(p):
+                row["prepared_only"] = True
             started = dict(row)
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
-            defer = p.kind == ADD and probe_ok(case)  # #3606: a probe add makes nothing unless its exit says it did
-            if p.kind == ADD and not defer:
+            defer = p.kind == ADD and probe_ok(case) and not wasmer_prepare(p)  # #3606: a probe add makes nothing unless its exit says it did
+            if p.kind == ADD and not defer and not wasmer_prepare(p):
                 run.note_add(case, p)
                 if row["database"]:
                     run.databases.add(row["database"])
@@ -1712,7 +1722,7 @@ def load_record(path):
         for ln in f:
             if ln.strip():
                 r = json.loads(ln)
-                if r.get("kind") == ADD and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
+                if r.get("kind") == ADD and not r.get("prepared_only") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
                         and SITE_RE.fullmatch(r["site"]):
                     sites.add(r["site"])
     return sites
@@ -1725,7 +1735,7 @@ def record_databases(path):
         for ln in f:
             if ln.strip():
                 r = json.loads(ln)
-                if r.get("kind") == ADD and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
+                if r.get("kind") == ADD and not r.get("prepared_only") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
                     out.add(r["database"])
     return out
 
