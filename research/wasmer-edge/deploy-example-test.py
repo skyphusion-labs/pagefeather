@@ -132,6 +132,45 @@ class DeploymentTest(unittest.TestCase):
         self.assertTrue(http.call_args_list[3].kwargs['post'])
         self.assertNotIn('fixture-value', self.yaml.read_text())
 
+    def test_install_timeout_requires_verified_readback_without_replaying_post(self):
+        self.record_app()
+        release = 'a' * 24
+        bundle.save_private(self.run / 'deployment.json', self.config | {'release': release})
+        provider = Mock()
+        provider.origin.return_value = self.origin
+        ready = {'installed': True, 'wordpress': '7.2', 'woocommerce': '11.2.1',
+                 'persistent_uploads': False, 'public': False, 'database': {'cipher': 'TLS'},
+                 'origin_matches': True, 'release': release}
+        for error, change in [(TimeoutError(), {}), (URLError(TimeoutError()), {'installed': False}),
+                              (TimeoutError(), {'release': 'b' * 24}), (TimeoutError(), {'origin_matches': False}),
+                              (TimeoutError(), {'origin_matches': None}), (TimeoutError(), {'database': {}})]:
+            status = {k: v for k, v in (ready | change).items() if v is not None}
+            responses = [(200, {'php': '8.3', 'public': False}), (200, {}), error, (200, status)]
+            with (self.subTest(change=change), patch.object(example, 'token', return_value='fixture'),
+                  patch.object(example, 'Wasmer', return_value=provider),
+                  patch.object(example, 'app_request', side_effect=responses) as http,
+                  patch.object(example.Releases, 'record_initial') as record, redirect_stderr(io.StringIO())):
+                if change:
+                    with self.assertRaisesRegex(RuntimeError, 'differs|stored origin'):
+                        example.operation(self.args())
+                    record.assert_not_called()
+                else:
+                    example.operation(self.args())
+                    record.assert_called_once()
+                self.assertEqual([c.args[2] for c in http.call_args_list], ['ping', 'database', 'install', 'status'])
+                self.assertEqual([c.args[2] for c in http.call_args_list if c.kwargs.get('post')], ['install'])
+
+    def test_deploy_probe_errors_keep_the_stage_and_non_timeout_failures(self):
+        with patch.object(example, 'app_request', side_effect=URLError(TimeoutError())):
+            with self.assertRaisesRegex(TimeoutError, 'database request timed out'):
+                example.validate(self.origin, {'PF_PROBE_TOKEN': 'fixture'}, 'database')
+        with patch.object(example, 'app_request', side_effect=URLError('unreachable')):
+            with self.assertRaises(URLError):
+                example.validate(self.origin, {'PF_PROBE_TOKEN': 'fixture'}, 'install', post=True)
+        with patch.object(example, 'app_request', return_value=(409, {})):
+            with self.assertRaisesRegex(RuntimeError, 'install returned HTTP 409'):
+                example.validate(self.origin, {'PF_PROBE_TOKEN': 'fixture'}, 'install', post=True)
+
     def test_npm_command_cannot_use_a_different_or_public_run(self):
         matching = {'npm_release': 'v0.5.0', 'managed_mysql': True, 'public': False, 'region': 'fr-roub1'}
         for different in ({'npm_release': 'v0.4.0'}, {'public': True}):
