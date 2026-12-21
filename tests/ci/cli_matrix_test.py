@@ -1236,6 +1236,55 @@ rc, r, _, _ = drive([wcase("m4-up-add", ["site", "add", "ls1220-u1", "--db", "my
 ok("#3723: delete confirmation on an update is refused before spawn",
    r["m4-up"]["status"] == "fail" and r["m4-up"]["error_kind"] == "refused" and "update" not in stub_calls())
 
+# #3739: exercise each confirmation binding independently.
+psenv = {"DELETE_DATABASE": "ls1220-u1", "PSCALE_ORG": "org-x"}
+psheader = {"planetscale_org_sha256": sha("org-x")}
+pairs = {("ls1220-u1", "ls1220-u1")}
+wasmer_remove = cm.classify(["wasmer", "remove", "ls1220-u1", "--keep-data", "--confirm", "own/ls1220-u1"])
+ok("#3739: a Wasmer remove cannot receive a PlanetScale confirmation",
+   "DELETE_DATABASE" in (cm.ps_problem(wasmer_remove, psenv, psheader, pairs, "ls1220-u1") or ""))
+site_remove = cm.classify(["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1"])
+ok("#3739: a matching site removal accepts confirmation", cm.ps_problem(site_remove, psenv, psheader, pairs, "ls1220-u1") is None)
+site_remove.target = "ls1220-u2"
+ok("#3739: an argv target different from the case site is refused",
+   "DELETE_DATABASE" in (cm.ps_problem(site_remove, psenv, psheader, pairs, "ls1220-u1") or ""))
+site_remove.target = "other"
+ok("#3739: an invalid site cannot authorize confirmation even with a matching record",
+   "DELETE_DATABASE" in (cm.ps_problem(site_remove, dict(psenv, DELETE_DATABASE="other"), psheader, {("other", "other")}, "other") or ""))
+
+# Bypass only N2 for the create to prove the independent database binding.
+from unittest.mock import patch
+check_write = cm.check_write
+def check_other_writes(case, *args, **kwargs):
+    if case["id"] != "m4-mismatch-db":
+        return check_write(case, *args, **kwargs)
+
+reset_log()
+with patch.object(cm, "check_write", side_effect=check_other_writes):
+    rc, r, _, _ = drive([wcase("m4-mismatch-db", ["db", "create", "planetscale", "--name", "ls1220-u2"], "ls1220-u1"),
+                     wcase("m4-mismatch-site", ["site", "add", "ls1220-u2"], "ls1220-u2"),
+                     wcase("m4-mismatch-del", ["site", "remove", "ls1220-u2", "--delete-data", "--confirm", "ls1220-u2"],
+                               "ls1220-u2", env_files=[cred, other_ps])], header=psheader)
+ok("#3739: a database created under a different case site cannot authorize removal",
+   r["m4-mismatch-del"]["status"] == "fail" and r["m4-mismatch-del"]["error_kind"] == "refused" and "remove" not in stub_calls())
+# A probe add that exits 0 is recorded after the child, through a separate path.
+reset_log()
+with patch.object(cm, "check_write", side_effect=check_other_writes):
+    rc, r, _, _ = drive([wcase("m4-mismatch-db", ["db", "create", "planetscale", "--name", "ls1220-u2"], "ls1220-u1",
+                               refusal_probe=True, expect_exit=2),
+                         wcase("m4-mismatch-site", ["site", "add", "ls1220-u2"], "ls1220-u2"),
+                         wcase("m4-mismatch-del", ["site", "remove", "ls1220-u2", "--delete-data", "--confirm", "ls1220-u2"],
+                               "ls1220-u2", env_files=[cred, other_ps])], header=psheader)
+ok("#3739: a probe add cannot pair a database with a different site either",
+   r["m4-mismatch-db"]["exit"] == 0 and r["m4-mismatch-del"]["status"] == "fail"
+   and r["m4-mismatch-del"]["error_kind"] == "refused" and "remove" not in stub_calls())
+ps_override = mkenv("ps-override.env", "PS_DB_NAME=ls1220-u2\n")
+reset_log()
+rc, r, _, _ = drive([wcase("m4-override", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"],
+                           "ls1220-u1", env_files=[cred, ps_override])])
+ok("#3739: a case cannot override the derived PlanetScale database name",
+   r["m4-override"]["status"] == "fail" and r["m4-override"]["error_kind"] == "refused" and "add" not in stub_calls())
+
 print("ernst M5, the CR repo, upstash names, overrides")
 ok("M5: --cust-zone on prod that does not hash to the cr_zone is refused", refused_file(
     [pcase("m5-a", w_add + ["--cust-zone", "another-zone"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))
