@@ -18,7 +18,7 @@ const T = (f) => join(repoRoot, 'tests', 'package', f);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
-function mutant(label, file, edits, extra) {
+function mutant(label, file, edits, extra, expectedFailures = []) {
   mutants.push({ label, file, edits });
   if (STATIC) return;
   const copy = mkdtempSync(join(tmpdir(), 'pf-mut-'));
@@ -32,14 +32,15 @@ function mutant(label, file, edits, extra) {
     }
     if (extra) extra(copy);
     const r = testRun(file, copy, file === 'standalone-test.mjs' ? ['--fail-fast'] : []);
-    ok(`${label}: ${file} goes RED`, r.status !== 0 && /^FAIL /m.test(r.stdout), `status ${r.status}; ${(r.stdout + r.stderr).slice(-300)}`);
+    ok(`${label}: ${file} goes RED`, r.status !== 0 && /^FAIL /m.test(r.stdout)
+      && expectedFailures.every((name) => r.stdout.split('\n').some((line) => line.startsWith('FAIL ' + name + ' '))), `status ${r.status}; ${(r.stdout + r.stderr).slice(-300)}`);
   } finally { rmSync(copy, { recursive: true, force: true }); }
 }
 const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel)), { recursive: true }); if (from) copyFileSync(join(repoRoot, from), join(copy, rel)); else writeFileSync(join(copy, rel), 'PLANTED=1\n'); };
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -537,6 +538,11 @@ mutant('db create with no --name is exit 1 again', XG, [['deploy/onboard/onboard
 mutant('db create with a malformed --name is exit 1 again', XG, [['deploy/onboard/onboard.mjs', 'no leading or trailing hyphen`), { exitCode: 2 });', 'no leading or trailing hyphen`));']]);
 mutant('wfp site list with no zone does not point to --zone-name', XG, [['deploy/provision/cli.mjs', "parsed.cmd === 'list' ? `${refusal} To make", "false ? `${refusal} To make"]]);
 mutant('bunny-jobs: an unknown flag is exit 1', XG, [[BJ, '} catch (error) { throw refuse(error.message); }', '} catch (error) { throw error; }']]);
+// The same edit must fail both public shell modes independently of the
+// direct parser assertion and of other exit-gaps cases.
+mutant('bunny-jobs: shell preserves unknown flag refusal', 'bunny-jobs-shell-test.mjs',
+  [[BJ, '} catch (error) { throw refuse(error.message); }', '} catch (error) { throw error; }']],
+  undefined, ['bunny-jobs unknown flag through shell text', 'bunny-jobs unknown flag through shell JSON']);
 mutant('bunny-jobs: an unreadable ledger is exit 1', XG, [[BJ, 'throw refuse(`the ledger ${values.ledger}', 'throw new Error(`the ledger ${values.ledger}']]);
 mutant('bunny-jobs: no usage line refusal for a missing --ledger', XG, [[BJ, "/^\\d{1,6}$/.test(values['max-age-seconds'])) throw refuse(USAGE);", "/^\\d{1,6}$/.test(values['max-age-seconds'])) throw new Error(USAGE);"]]);
 mutant('bunny-jobs: no probe token is exit 1', XG, [[BJ, "throw refuse('Set BUNNY_PROBE_TOKEN", "throw new Error('Set BUNNY_PROBE_TOKEN"]]);
