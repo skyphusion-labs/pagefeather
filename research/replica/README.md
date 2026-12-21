@@ -8,7 +8,7 @@ Build the store once from the repository root for both arms.
 
 ```sh
 set -e
-(cd runtime && ENGINE=b-dosql WOO=1 bash build.sh)
+(cd runtime && npm ci --ignore-scripts && bash prepare.sh && ENGINE=b-dosql WOO=1 bash build.sh)
 python3 research/replica/seed.py
 (
   cd runtime
@@ -22,21 +22,32 @@ python3 research/replica/seed.py
 python3 research/replica/baseline.py "$S/baseline"
 ```
 
-The staged control replaces capture, transfer, installation and routing with the previous
-implementation and disables shared synchronization. Both builds keep identical WooCommerce, remote packs, reader metrics and
-L1 object caching. Keep the ASSETS binding private behind the Worker. Check that the actual
-site-hot.zip URL rejects anonymous requests before testing. Render the WfP configuration
-with `wfp.py NAMESPACE KV_ID - OUTPUT` from each arm. Give each path its own storage.
-Use the same path's database for both versions, resetting the product with the recheck mode.
+The staged control uses the two runtime modules from 0be6682f. Both builds use the
+same plugin, assets, harness, L1 object cache and 16 readers. Give each deployment
+its own database. Upgrade the same store between trials. Render the WfP scripts
+with `wfp.py NAMESPACE KV_ID - OUTPUT` for each arm. Require a 404 for anonymous
+access to the actual site-hot.zip asset before testing.
 
-Point S at a private scratch directory containing tokens.json with the two secrets.
-Run `python3 research/replica/woo.py HOST` to install, activate, seed and verify. On an
-existing 32-product trial use `recheck` after HOST. Both paths must show actual reader cache
-hits, a commit, full rollback and a savepoint rollback. Warm the same product before each run.
+Set S to a private directory containing tokens.json with both keys. From this
+directory in the repository, run `python3 woo.py HOST` to install and seed 160
+products. Use `resume` after activation or `recheck` after upgrading. Check the
+Store API cart and cash-on-delivery checkout using `python3 shop.py HOST`.
+This buys two units of SKU 9 and checks order state, total and remaining stock.
+Run `python3 prime.py HOST` to set the first eight SKUs to Version6 and warm the pool.
 
-The isolated client supplies hosts (woo to hostname), product_id, reader_count, key, plan
-([["woo",100,45]]) and expiring, write-only result URLs to load.py. It holds 96 readers and
-four writers on one product. Writes are paired SQL edits through WordPress, not checkouts.
-Record valid completions within the window separately from drained latency and errors.
-Run `python3 research/replica/check_history.py RESULT.json` for each result. The verifier
-requires all requests to validate and fit a single real-time order starting at Version6.
+The client provides hosts (woo and wide to hostname), product_ids (the JSON list
+in S/HOST.ids), product_id (the first id), reader_count, key, plan and temporary
+write-only result URLs to load.py. Use a separate client per deployment. Plan
+`[["woo",100,45],["woo",100,45],["wide",100,120]]` runs two single-product trials
+then rotates eight products for two minutes. Each holds 96 readers and four
+writers. Writes are paired SQL edits through WordPress. Checkout is separate.
+The client resets the initial version between runs. Count valid responses in
+the admission window and report latency including drain. Check every result
+with `python3 check_history.py RESULT.json`. Each product must have a serial
+order consistent with real time, beginning at Version6.
+
+After load, run `python3 recover.py HOST` on the disposable site only. It pins
+one replica while another observes 34 commits, restarts a replica and the
+primary, then interrupts transfer after capture. Check the post-restart
+version, full image reload and rollback. Fault injection exists only in this
+gated research harness. Never point it at a live customer database.

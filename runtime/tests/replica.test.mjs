@@ -263,3 +263,50 @@ test('only readers queued before a snapshot share it across a concurrent commit'
  assert.deepEqual(results.map(r=>r.metrics.shared),[false,true,false,true]);
  assert.equal(calls,2);
 });
+
+test('replicas queued before a lock grant share one observation but receive distinct patches',async()=>{
+ const {observe}=await import('../replica.mjs');
+ const a=store(),object={},q=a.sql.exec;
+ q('CREATE TABLE p(v)');q('INSERT INTO p VALUES(1)');
+ const first=capture(a.sql);
+ q('UPDATE p SET v=2');
+ const next=capture(a.sql,first);
+ let grant,calls=0;
+ const wait=new Promise(resolve=>{grant=resolve;});
+ const schedule=async fn=>{await wait;return fn();};
+ const snapshot=()=>{calls++;return next;};
+ const cold=observe(object,null,schedule,snapshot);
+ const warm=observe(object,first.version,schedule,snapshot);
+ grant();
+ const [full,partial]=await Promise.all([cold,warm]);
+ assert(full.full && !full.joined && partial.joined && partial.tables[0].partial);
+ assert.equal(calls,1);
+ q('UPDATE p SET v=3');
+ const late=await observe(object,next.version,schedule,()=>capture(a.sql,next));
+ assert(!late.joined);
+ assert.equal(late.tables[0].rows[0][1],3);
+ await assert.rejects(observe(object,null,()=>Promise.reject(Error('shed')),snapshot),/shed/);
+ assert.equal(object.pendingSnapshot,null);
+ assert.equal(await observe(object,null,schedule,()=>null),null);
+ assert((await observe(object,null,schedule,snapshot)).full);
+});
+
+test('only exact single-site autoloaded options survive a posts-only patch from the cached base',async()=>{
+ const {nextCache}=await import('../replica.mjs');
+ const key='options\0alloptions';
+ const entry={v:'a',n:19,exp:0};
+ const object={cachedImage:'a',readerCache:{objectCache:new Map([key,'options\0notoptions','options\0transient',
+  'posts\0k','post_meta\0k','options\0salt\0alloptions'].map(k=>[k,entry]))}};
+ const patch={version:{id:'b'},tables:[{name:'wp_posts'}]};
+ const carry=nextCache(object,{id:'a'},patch);
+ assert.deepEqual([...carry.objectCache.keys()],[key]);
+ assert.equal(carry.objectCacheBytes,19);
+ assert.notEqual(carry,object.readerCache);
+ for(const tables of [[],[{name:'wp_options'}],[...patch.tables,{name:'wp_options'}],[{name:'blog_posts'}]]){
+  assert.equal(nextCache(object,{id:'a'},{...patch,tables}).objectCache.size,0);
+ }
+ assert.equal(nextCache(object,{id:'a'},{...patch,full:true}).objectCache.size,0);
+ assert.equal(nextCache(object,{id:'stale'},patch).objectCache.size,0);
+ entry.exp=1;
+ assert.equal(nextCache(object,{id:'a'},patch).objectCache.size,0);
+});

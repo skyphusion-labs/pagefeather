@@ -29,9 +29,16 @@ add_action( 'init', function () {
 		// Warm the durable attribute transient after import, including on a hot primary.
 		wp_cache_delete( WC_Cache_Helper::get_cache_prefix( 'woocommerce-attributes' ) . 'attributes', 'woocommerce-attributes' );
 		wc_get_attribute_taxonomies();
-		$pid = wc_get_product_id_by_sku( 'WC-TRIAL-1' );
+		$ids = array();
+		for ( $i = 1; $i <= 9; ++$i ) $ids[] = (int) wc_get_product_id_by_sku( 'WC-TRIAL-' . $i );
+		update_option( 'trial_ids', $ids );
+		$pid = $ids[0];
+		if ( 0 === $n ) {
+			update_option( 'woocommerce_coming_soon', 'no' );
+			update_option( 'woocommerce_cod_settings', array( 'enabled' => 'yes', 'enable_for_virtual' => 'yes' ) );
+		}
 		update_option( 'trial_product', $pid );
-		wp_send_json( array( 'active' => true, 'wc' => WC_VERSION, 'id' => $pid, 'count' => (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->posts WHERE post_type='product' AND post_status='publish'" ) ) );
+		wp_send_json( array( 'active' => true, 'wc' => WC_VERSION, 'ids' => $ids, 'id' => $pid, 'count' => (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->posts WHERE post_type='product' AND post_status='publish'" ) ) );
 	}
 	// Force an over-budget image, then recover. The payload is fixed, never client input.
 	if ( 'inflate' === $op || 'shrink' === $op ) {
@@ -47,7 +54,15 @@ add_action( 'init', function () {
 		wp_send_json( array( 'rows' => (int) $rows, 'error' => $wpdb->last_error ) );
 	}
 	$posts = $wpdb->posts;
-	$target = (int) get_option( 'trial_product', 1 );
+	$ids = get_option( 'trial_ids', array() );
+	if ( 'audit' === $op ) {
+		$item = wc_get_product( $ids[8] );
+		$order = $n ? wc_get_order( $n ) : false;
+		wp_send_json( array( 'stock' => $item->get_stock_quantity(), 'total' => $order ? $order->get_total() : null,
+			'state' => $order ? $order->get_status() : null, 'items' => $order ? $order->get_item_count() : 0 ) );
+	}
+	$slot = (int) ( $_SERVER['HTTP_X_TRIAL_SLOT'] ?? 0 );
+	$target = (int) ( $ids[ $slot ] ?? get_option( 'trial_product', 1 ) );
 	$title = function () use ( $wpdb, $posts, $target ) {
 		return $wpdb->get_var( "SELECT post_title FROM $posts WHERE ID=$target" );
 	};

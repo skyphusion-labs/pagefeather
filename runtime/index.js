@@ -1,4 +1,4 @@
-import { takeReader, readerCount, eligible, capture, delta, serveReader } from './replica.mjs';
+import { takeReader, readerCount, eligible, capture, observe, serveReader } from './replica.mjs';
 // Spike B2: WordPress in a Worker, database on D1.
 import { toPhpObject as forwardPhpRequest, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
 import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
@@ -573,7 +573,7 @@ export class PhpRuntime extends DurableObject {
 
 	committedImage(version) {
 		if (!readerCount(this.env) || !this.ctx.id.equals(this.env.PHP_RUNTIME.idFromName('php-0'))) return null;
-		return withPhp(() => {
+		return observe(this, version, fn => withPhp(fn, {tag:replicaSnapshotTag}), () => {
 			if (this.imageTurn !== replicaTurn) {
 				try {
 					this.image = capture(this.ctx.storage.sql, this.image);
@@ -583,8 +583,8 @@ export class PhpRuntime extends DurableObject {
 				}
 				this.imageTurn = replicaTurn;
 			}
-			return this.image ? delta(this.image, version) : null;
-		}, {tag: replicaSnapshotTag});
+			return this.image;
+		});
 	}
 
 	replicaPage(request) {

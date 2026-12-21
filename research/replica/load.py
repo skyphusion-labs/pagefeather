@@ -11,10 +11,11 @@ def cpu():
  return sum(v),v[3]+v[4]
 import ssl,re
 tls=ssl.create_default_context()
-def pair(b):
+def pair(b,slot=0):
  j=json.loads(b)
  if 'sku' in j:
-  assert j['sku']=='WC-TRIAL-1' and j['id']==product_id and j['prices']['price']=='1100'
+  assert j['sku']=='WC-TRIAL-'+str(slot+1) and j['prices']['price']==str((11+slot)*100)
+  assert j['id']==(product_ids[slot] if slot else product_id)
   j={'title':{'rendered':j['name']},'content':{'rendered':j['description']}}
  n=int(re.fullmatch('Version([0-9]+)',j['title']['rendered'])[1])
  assert int(re.search(r'Pair([0-9]+)',j['content']['rendered'])[1])==n and n<90000
@@ -22,9 +23,22 @@ def pair(b):
 def summary(v):
  v=sorted(v)
  return {str(p):round(v[math.ceil(p*len(v)/100)-1],2) for p in (50,95,99,100)} if v else {}
+def reset_store(mode):
+ conn=http.HTTPSConnection(hosts[mode],timeout=60,context=tls)
+ try:
+  for slot in range(8 if mode=='wide' else 1):
+   conn.request('POST','/commit/6/'+str(slot),b'n=1',headers={'Authorization':'Bearer '+key,'User-Agent':'Pagefeather-Research/1.0'})
+   r=conn.getresponse();b=r.read()
+   if r.status==429 or b'quota exceeded' in b.lower() or b'error code: 1027' in b.lower():
+    stop.set()
+    return
+   assert r.status==200 and json.loads(b)['after']=='Version6'
+ finally:conn.close()
 def run(mode,n,seconds):
  events=[];loads=[];start=0
- mixed=mode in ('mixed','woo')
+ wide=mode=='wide'
+ store=wide or mode=='woo'
+ mixed=mode=='mixed' or store
  host=hosts[mode]
  def ready():
   nonlocal start
@@ -38,7 +52,10 @@ def run(mode,n,seconds):
    k+=1
    op=['commit','savepoint','abort'][(k+i)%3] if writer else 'read'
    number=(90000 if op=='abort' else 1000)+4*k+i
-   path='/'+op+'/'+str(number) if writer else '/wp-json/wc/store/v1/products/'+str(product_id) if mode=='woo' else '/wp-json/wp/v2/posts/1' if mixed else '/'
+   slot=(i+k)%8 if wide else 0
+   if writer:path='/'+op+'/'+str(number)+('/'+str(slot) if wide else '')
+   elif store:path='/wp-json/wc/store/v1/products/'+str(product_ids[slot] if wide else product_id)
+   else:path='/wp-json/wp/v2/posts/1' if mixed else '/'
    t=time.monotonic();status='exception';info={};error='';ver=None
    try:
     conn.request('POST' if writer else 'GET',path,b'n=1' if writer else None,headers={'Authorization':'Bearer '+key,'User-Agent':'Pagefeather-Research/1.0'})
@@ -49,15 +66,23 @@ def run(mode,n,seconds):
      j=json.loads(b);ver=number
      assert not j['error'] and j['during']=='Version'+str(number) and j['after']==(j['before'] if op=='abort' else j['during'])
      info=dict(before=int(j['before'][7:]),after=int(j['after'][7:]))
+     if store:
+      q=json.loads(r.getheader('x-trial-timing') or '{}')
+      for field in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms']:
+       if isinstance(q.get(field),(float,int)):info[field]=q[field]
+      assert 'waitMs' in info and 'x-php-ms' in info
+      for field in ['x-php-ms','x-d1-ms']:
+       if r.getheader(field):info[field]=float(r.getheader(field))
     elif mixed:
-     ver=pair(b);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
-     if mode=='woo':
+     ver=pair(b,slot);info=dict(reader=r.getheader('x-pf-reader'),tables=r.getheader('x-pf-reader-tables'))
+     if store:
       info.update(json.loads(r.getheader('x-pf-reader-metrics') or '{}'))
       assert info['calls']>0
      assert info['reader'] in [str(j) for j in range(reader_count)]
     else:
      info=json.loads(r.getheader('x-trial') or '{}')
      assert b'Hello world!' in b and b'wp-block-post-title' in b and 'served' in info and info['n']>0
+    if wide:info['slot']=slot
    except Exception as e:
     error=type(e).__name__;conn.close()
    end=time.monotonic()
@@ -76,7 +101,10 @@ def run(mode,n,seconds):
   group=[e for e in valid if e[2]==op];result['latency_ms'][op]=dict(count=len(group),ms=summary([1000*(e[1]-e[0]) for e in group]))
  if mixed:
   reads=[e for e in valid if e[2]=='read'];writes=[e for e in valid if e[2]!='read']
-  if mode=='woo':
+  if store:
+   result['writerTiming']={key:summary([e[6][key] for e in writes if key in e[6]]) for key in ['waitMs','inMs','inboxMs','ahead','x-php-ms','x-d1-ms']}
+   result['retained']=sum(e[6].get('retained',0) for e in reads)
+   result['joined']=sum(bool(e[6].get('joined')) for e in reads)
    result.update(phases={k:summary([e[6][k] for e in reads]) for k in ['queue','sync','render','hits','calls','rows']},cacheHits=sum(e[6]['hits'] for e in reads),warmReads=sum(e[6]['hits']>0 for e in reads),partial=sum(e[6]['partial']>0 for e in reads))
   result.update(readers=dict(collections.Counter(e[6]['reader'] for e in reads)),tables=dict(collections.Counter(e[6]['tables'] for e in reads)),overlap=sum(any(e[0]<w[1] and e[1]>w[0] for w in writes) for e in reads),timeline=[[round(t,5),round(end,5),op,v,info] for t,end,op,_,_,v,info in valid])
  else:
@@ -91,6 +119,11 @@ try:
  put('start',results)
  for mode,n,seconds in plan:
   if stop.is_set():break
+  if results['runs'] and mode in ('wide','woo'):
+   reset_store(mode)
+   if stop.is_set():
+    results['quota_stop']=True
+    break
   results['runs'].append(run(mode,n,seconds));results['quota_stop']=stop.is_set()
   put('progress',results)
  put('result',results)

@@ -2,6 +2,13 @@
 import json,sys
 def check(run):
     assert run['admitted']==run['valid']==len(run['timeline']) and not run['errors']
+    if run['mode']=='wide':
+        assert {event[4]['slot'] for event in run['timeline']}==set(range(8))
+        results=[]
+        for slot in range(8):
+            events=[e for e in run['timeline'] if e[4]['slot']==slot]
+            results.append(check(dict(mode='woo',admitted=len(events),valid=len(events),timeline=events,errors={})))
+        return results
     writes={}
     others=[]
     for start,end,op,v,info in run['timeline']:
@@ -37,4 +44,4 @@ def check(run):
 if __name__=='__main__':
     for file in sys.argv[1:]:
         for run in json.load(open(file))['runs']:
-            if run['mode'] in ('mixed','woo'):print(check(run))
+            if run['mode'] in ('mixed','woo','wide'):print(check(run))

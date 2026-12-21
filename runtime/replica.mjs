@@ -168,6 +168,51 @@ export function install(storage, patch) {
 	});
 }
 
+// Requests from different replicas can wait behind the same writer. Close
+// admission before observing SQLite. Each caller still gets its own delta.
+export async function observe(object, version, schedule, snapshot) {
+	const arrived = Date.now();
+	let batch = object.pendingSnapshot;
+	const joined = !!batch;
+	if (!batch) {
+		batch = {};
+		object.pendingSnapshot = batch;
+		batch.pending = Promise.resolve().then(() => schedule(() => {
+			object.pendingSnapshot = null;
+			batch.start = Date.now();
+			const image = snapshot();
+			batch.captureMs = Date.now() - batch.start;
+			return image;
+		}));
+	}
+	try {
+		const image = await batch.pending;
+		if (!image) return null;
+		return {...delta(image,version), joined, waitMs:batch.start-arrived, captureMs:batch.captureMs};
+	} finally {
+		if (object.pendingSnapshot === batch) object.pendingSnapshot = null;
+	}
+}
+
+// Single-site core autoloaded options come from wp_options. Only retain
+// that exact key across post-only patches, and only from their exact base.
+// Never retain product data, plugin groups, transients or query results.
+export function nextCache(object, base, patch) {
+	const old = object.readerCache;
+	if (old && object.cachedImage === patch.version.id && !patch.full) return old;
+	const cache = {objectCache:new Map(), objectCacheBytes:0};
+	if (old && base && object.cachedImage === base.id && !patch.full &&
+		patch.tables.length === 1 && patch.tables[0].name === 'wp_posts') {
+		const key = 'options\0alloptions';
+		const entry = old.objectCache.get(key);
+		if (entry && entry.n > 0 && (!entry.exp || entry.exp > Date.now())) {
+			cache.objectCache.set(key,entry);
+			cache.objectCacheBytes = entry.n;
+		}
+	}
+	return cache;
+}
+
 // Only a reader's own PHP turn may use this guard. Never trust a request header.
 export const rendering = new WeakMap();
 
@@ -197,11 +242,11 @@ export async function serveReader(object, request, handle) {
 		const begin = Date.now();
 		if (object.waitingReaders === batch) object.waitingReaders = null;
 		const shared = !!batch.version;
-		let patch;
+		let patch, version;
 		if (shared) {
 			patch = {version:batch.version, tables:[]};
 		} else {
-			const version = ctx.storage.kv.get('pf-reader-version');
+			version = ctx.storage.kv.get('pf-reader-version');
 			const primary = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName('php-0'), env.PHP_LOCATION ? {locationHint:env.PHP_LOCATION} : undefined);
 			patch = await primary.committedImage(version);
 			if (!patch) return null;
@@ -213,8 +258,8 @@ export async function serveReader(object, request, handle) {
 		const ready = Date.now();
 		// A reader never shares the primary's L1 or publishes into a shared L2.
 		// Detach the cache until the entire response succeeds.
-		const cache = object.cachedImage === patch.version.id && object.readerCache ||
-			{objectCache:new Map(), objectCacheBytes:0};
+		const cache = nextCache(object,version,patch);
+		const retained = version && version.id !== patch.version.id ? cache.objectCache.size : 0;
 		object.readerCache = null;
 		const guard = { cache, refused:false, queries:0, calls:0, hits:0, version:patch.version.id };
 		rendering.set(ctx.storage.sql,guard);
@@ -227,7 +272,7 @@ export async function serveReader(object, request, handle) {
 		object.readerCache = cache;
 		object.cachedImage = patch.version.id;
 		return {response, version:patch.version.id, tables:patch.tables.length, queries:guard.queries,
-			metrics:{shared,queue:begin-arrival,sync:ready-begin,render:Date.now()-ready,calls:guard.calls,hits:guard.hits,
+			metrics:{shared,retained,joined:!!patch.joined,primaryWait:patch.waitMs ?? 0,capture:patch.captureMs ?? 0,queue:begin-arrival,sync:ready-begin,render:Date.now()-ready,calls:guard.calls,hits:guard.hits,
 				rows:patch.tables.reduce((n,t)=>n+t.rows.length,0),partial:patch.tables.filter(t=>t.partial).length}};
 	} finally {
 		rendering.delete(ctx.storage.sql);
