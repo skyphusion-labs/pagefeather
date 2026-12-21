@@ -41,7 +41,7 @@ export const cloudflare = defineEdge({
     return undefined;
   },
   verbs: {
-    add: worker(1, addOptions),
+    add: worker(1, { ...addOptions, 'site-token-out': str }),
     update: worker(1, updateOptions),
     remove: { ...worker(1, removeOptions), deletes: true },
     list: worker(0, {}),
@@ -49,7 +49,7 @@ export const cloudflare = defineEdge({
     doctor: worker([0, 1], { kind: str, backup: bool }),
     'remove-status': worker(1, { report: str }),
     backup: worker(1, { out: str, 'token-file': str, 'writes-paused': bool }),
-    restore: worker(1, { from: str, 'token-file': str, hyperdrive: str, placement: str, 'keep-source': bool }),
+    restore: worker(1, { from: str, 'site-token-out': str, 'token-file': str, hyperdrive: str, placement: str, 'keep-source': bool }),
     rollback: worker(1, { version: str, 'keep-data': bool }),
     preview: worker(2, { ...addOptions, ...updateOptions, ...removeOptions, json: bool }),
   },
