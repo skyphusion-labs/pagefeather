@@ -68,10 +68,10 @@ export async function machine(command, argv, env, io, body) {
 export function readTokenFile(file, fsx = { openSync, fstatSync, readFileSync, closeSync }) {
   const path = resolve(file);
   let fd;
-  try { fd = fsx.openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)); } catch { fail('auth', `The token file ${path} cannot be read. Nothing was run.`); }
+  try { fd = fsx.openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0)); } catch { fail('auth', `The token file ${path} cannot be read. Nothing was run.`); }
   try {
     const st = fsx.fstatSync(fd);
-    if (!st.isFile() || (st.mode & 0o077) !== 0) fail('auth', `The token file ${path} must be a regular file with mode 600. Nothing was run.`);
+    if (!st.isFile() || (st.mode & 0o077) !== 0 || (typeof process.getuid === 'function' && st.uid !== process.getuid())) fail('auth', `The token file ${path} must be a regular file with mode 600. Nothing was run.`);
     return String(fsx.readFileSync(fd, 'utf8')).trim();
   } finally { fsx.closeSync(fd); }
 }
@@ -107,7 +107,9 @@ function recordWithoutEdge(site, state) {
 }
 
 // What may be recorded as the database reference: a Hyperdrive id, a path or a provider name. A DSN or a URL never is (#3250 N2).
-const looksLikeDsn = (v) => /^[a-z][a-z0-9+.-]*:\/\//i.test(v) || /[^/\s]+:[^/\s]*@[^/\s]/.test(v);
+const looksLikeDsn = (v) => /^[a-z][a-z0-9+.-]*:\/\//i.test(v)
+  || /[^\s:]+:[^\s]*@[^\s]/.test(v)
+  || /(?:^|[\s;])(?:host|hostaddr|server|user|uid|password|pwd|dbname|database|port)\s*=/i.test(v);
 function checkAttachShape(edge, attach) {
   if (attach === undefined) return;
   if (looksLikeDsn(attach)) fail('usage', '--attach takes a reference (a Hyperdrive id or the path of a config file), never a connection string. Put the connection in the file or the environment. Nothing was run.');

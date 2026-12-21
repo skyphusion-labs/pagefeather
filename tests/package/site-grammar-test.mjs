@@ -1,7 +1,7 @@
 // The new grammar, the site record, the lock, the --json envelope and every alias row (pagefeather#3157, #3203; design
 // docs/engineering/cli-unification.md 3 and 4). Offline: the edges are stubbed, so this proves the decision path; the golden
 // test (cli-golden-test.mjs) proves the real refusals. tests/package/mutations-test.mjs turns each check red.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { utimesSync as importUtimes, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -532,9 +532,9 @@ try {
     x = await throwsKind(() => S.withLock(d5, 'a', async () => {}));
     ok('3250 race: a stale lock is not stolen while another command holds the steal guard', x?.kind === 'locked' && existsSync(lk5));
     const old = new Date(Date.now() - 120_000);
-    utimesSync(`${lk5}.steal`, old, old);
+    importUtimes(`${lk5}.steal`, old, old);
     x = await throwsKind(() => S.withLock(d5, 'a', async () => {}));
-    ok('3250 race: a steal guard left by a dead command is cleared, and the stale lock is taken', x === null && !existsSync(`${lk5}.steal`) && !existsSync(lk5), x?.message);
+    ok('3308 S1 an old guard is never cleared based on its timestamp', x?.kind === 'locked' && existsSync(`${lk5}.steal`) && existsSync(lk5), x?.message);
     const d6 = join(tmp, 'l3250f');
     const lk6 = mkLock(d6, 'a', '2147483646\n\nold\n');
     x = await throwsKind(() => S.withLock(d6, 'a', async () => {}, { between: () => { writeFileSync(lk6, `${process.ppid}\n${startIso(process.ppid)}\nnew\n`); } }));
@@ -544,10 +544,10 @@ try {
     const eperm = () => { throw Object.assign(new Error('no links here'), { code: 'EPERM' }); };
     let held7 = '';
     x = await throwsKind(() => S.withLock(d7, 'a', async () => { held7 = readFileSync(join(d7, 'sites', 'a.lock'), 'utf8'); }, { link: eperm }));
-    ok('3250 N-new-4 where link is not supported the lock is made by an exclusive create', x === null && held7.startsWith(`${process.pid}\n`) && !existsSync(join(d7, 'sites', 'a.lock')), x?.message);
+    ok('3308 N3 unsupported atomic publication refuses without creating an empty lock', x?.kind === 'refused' && !existsSync(join(d7, 'sites', 'a.lock')), x?.message);
     mkLock(d7, 'b', `${process.ppid}\n${startIso(process.ppid)}\nt\n`);
     x = await throwsKind(() => S.withLock(d7, 'b', async () => {}, { link: eperm }));
-    ok('3250 N-new-4 the fallback still refuses a lock a live command holds', x?.kind === 'locked');
+    ok('3308 N3 unsupported publication refuses even with an existing lock', x?.kind === 'refused' && existsSync(join(d7, 'sites', 'b.lock')));
     x = await throwsKind(() => S.withLock(d7, 'c', async () => {}, { link: () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); } }));
     ok('3250 N-new-4 any other link error is a refusal, not a raw error', x?.kind === 'refused' && !/disk/.test(x.message), x?.message);
     ok('3250 N-new-4 no temp file is left behind', readdirSync(join(d7, 'sites')).every((f) => f === 'b.lock'), readdirSync(join(d7, 'sites')).join());
@@ -557,6 +557,10 @@ try {
     const sa = join(tmp, 's3250a');
     s = await site(['add', 'dsn', '--state', sa, '--db', 'mysql', '--attach', 'mysql://user:pw@db.example.com/app']);
     ok('3250 N2 a connection string as --attach is refused before the edge runs, and nothing is recorded', s.thrown?.kind === 'usage' && s.ran === 0 && !existsSync(join(sa, 'sites', 'dsn.json')) && !/pw@/.test(s.thrown.message), s.thrown?.message);
+    for (const attach of ['host=db.example user=demo password=sample', 'user:pa/ss@host', 'dbname=demo host=db.example', ' user:pw@host', 'x user:pw@host', '@tcp user:pw@h', 'Server=h;User=u;Password=p', 'Uid=u;Pwd=p']) {
+      s = await site(['add', 'dsn3', '--state', sa, '--db', 'mysql', '--attach', attach]);
+      ok('3308 N1 connection parameters are refused without echo', s.thrown?.kind === 'usage' && s.ran === 0 && !s.thrown.message.includes(attach));
+    }
     s = await site(['add', 'dsn2', '--edge', 'fastedge', '--state', join(tmp, 'run', 'dsn2'), '--db', 'mysql', '--attach', 'https://u:p@host/cfg']);
     ok('3250 N2 the same on a run-dir edge', s.thrown?.kind === 'usage' && s.ran === 0);
     s = await site(['add', 'nothex', '--state', sa, '--db', 'mysql', '--attach', 'not-a-hyperdrive-id']);
@@ -581,8 +585,13 @@ try {
   {
     // N5: one open, checks and read on that one file
     const log = [];
-    const fsx = { openSync: (p) => { log.push(['open', p]); return 41; }, fstatSync: (fd) => { log.push(['fstat', fd]); return { isFile: () => true, mode: 0o100600 }; }, readFileSync: (fd) => { log.push(['read', fd]); return ' tok \n'; }, closeSync: (fd) => log.push(['close', fd]) };
+    const fsx = { openSync: (p) => { log.push(['open', p]); return 41; }, fstatSync: (fd) => { log.push(['fstat', fd]); return { isFile: () => true, mode: 0o100600, uid: process.getuid() }; }, readFileSync: (fd) => { log.push(['read', fd]); return ' tok \n'; }, closeSync: (fd) => log.push(['close', fd]) };
     ok('3250 N5 readTokenFile opens once, checks the open file and reads it', typeof C.readTokenFile === 'function' && C.readTokenFile('/x/t', fsx) === 'tok' && same(log, [['open', '/x/t'], ['fstat', 41], ['read', 41], ['close', 41]]), JSON.stringify(log));
+    const foreign = { ...fsx, fstatSync: () => ({ isFile: () => true, mode: 0o100600, uid: process.getuid() + 1 }) };
+    ok('3308 N2 another user token file is refused', refuses(() => C.readTokenFile('/x/t', foreign))?.kind === 'auth');
+    const token = join(tmp, 'token3308'); const link = join(tmp, 'token3308-link');
+    writeFileSync(token, 'synthetic', { mode: 0o600 }); symlinkSync(token, link);
+    ok('3308 N2 a token symlink is refused', refuses(() => C.readTokenFile(link))?.kind === 'auth');
     const fsx2 = { ...fsx, fstatSync: () => ({ isFile: () => true, mode: 0o100644 }) };
     ok('3250 N5 a mode 644 file is refused, and the descriptor is closed', refuses(() => C.readTokenFile('/x/t', fsx2))?.kind === 'auth');
   }

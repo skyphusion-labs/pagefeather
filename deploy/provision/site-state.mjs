@@ -4,7 +4,7 @@
 // A record holds REFERENCES to credentials (env:NAME, file:/abs/path, profile:name), never a value (#2890). The state dir is
 // mode 700 and every file in it is mode 600. A record is a cache for Cloudflare (the account is the source of truth) and the
 // pointer to the run dir for the run-dir edges.
-import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -136,11 +136,8 @@ const isStale = (l, start = startOf) => {
   const now = Number.isNaN(recorded) ? NaN : start(l.pid);
   return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS; // unknown start counts as held
 };
-const LINK_UNSUPPORTED = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK'];
-const STEAL_GUARD_MAX_MS = 30_000;
-
-// A per-site lock. The lock is written to a private file and linked into place, so it is never seen empty (a file system that
-// cannot link gets a create-exclusive file instead, pagefeather#3250 N-new-4). A stale lock is stolen by ONE command at a time:
+// A per-site lock. The lock is written to a private file and linked into place, so it is never seen empty.
+// Refuse filesystems without hard links rather than publish a potentially empty lock. A stale lock is stolen by ONE command at a time:
 // the stealer holds a guard file, reads the lock again, and removes it only if it is still the stale one it judged, so it can
 // never remove a lock another command made after it looked. The owner removes the lock only while it still holds its token.
 // opts.link and opts.between (called once the steal guard is held, before the lock is read again) are for tests.
@@ -158,11 +155,7 @@ export async function withLock(dir, site, fn, { link = linkSync, between } = {})
   const take = () => {
     try { link(mine, path); return true; } catch (e) {
       if (e.code === 'EEXIST') return false;
-      if (!LINK_UNSUPPORTED.includes(e.code)) fail('refused', `The lock for ${site} cannot be made in ${sitesDir(dir)} (${e.code ?? 'error'}). Nothing was run.`);
-    }
-    try { const f = openSync(path, 'wx', 0o600); try { writeSync(f, body); } finally { closeSync(f); } return true; } catch (e) {
-      if (e.code === 'EEXIST') return false;
-      fail('refused', `The lock for ${site} cannot be made in ${sitesDir(dir)} (${e.code ?? 'error'}). Nothing was run.`);
+      fail('refused', `The lock for ${site} cannot be made atomically in ${sitesDir(dir)} (${e.code ?? 'error'}). Nothing was run.`);
     }
   };
   try {
@@ -170,15 +163,12 @@ export async function withLock(dir, site, fn, { link = linkSync, between } = {})
       if (take()) break;
       const l = readLock(path);
       if (stole || !l || !isStale(l)) held(l);
-      // One stealer at a time. A guard older than STEAL_GUARD_MAX_MS belongs to a command that died and is cleared once.
+      // Never clear another guard based on its age. A clock cannot prove its owner has stopped.
+      // A guard left by a crashed command requires manual removal after checking for active commands.
       let g;
       try { g = openSync(guard, 'wx', 0o600); } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        let old = false;
-        try { old = Date.now() - statSync(guard).mtimeMs > STEAL_GUARD_MAX_MS; } catch { /* gone */ }
-        if (!old) held(l);
-        try { unlinkSync(guard); } catch { /* a racing clear */ }
-        continue;
+        if (e.code === 'EEXIST') fail('locked', `The steal guard ${guard} is held. If no pagefeather command is running, remove that guard and run again. Nothing was run.`);
+        throw e;
       }
       try {
         between?.();

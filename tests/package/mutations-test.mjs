@@ -373,7 +373,7 @@ mutant('the record file is world readable', SG_T, [[SS, "openSync(tmp, 'wx', 0o6
 mutant('the lock steals a live holder', SG_T, [[SS, "if (stole || !l || !isStale(l)) held(l);", "if (stole || !l) held(l);"], [SS, "again.pid === l.pid && isStale(again)) {", "again.pid === l.pid) {"]]);
 mutant('a bad exit code is not a partial kind', SG_T, [[SS, "code === 3 ? 'partial' :", "false ? 'partial' :"]]);
 mutant('the envelope drops its schema version', SG_T, [[SC, "JSON.stringify({ schema: 1, ok: code === 0,", "JSON.stringify({ schema: 2, ok: code === 0,"]]);
-mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0) fail('auth'", "false) fail('auth'"]]);
+mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0", "false"]]);
 mutant('wfp site remove with no data flag deletes data', SG_T, [[GR, "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];", "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--delete-data']), ...tail];"]]);
 mutant('the old --keep-database alias drops its meaning', SG_T, [[GR, "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
 mutant('a worker alias names no edge', SG_T, [[GR, "const base = ['site', 'add', n, '--edge', 'cloudflare'];", "const base = ['site', 'add', n];"]]);
@@ -393,12 +393,11 @@ mutant('a wfp parse refusal exits 1 again', 'shell-test.mjs', [['deploy/provisio
 // pagefeather#3250: the review nits of #3241. Each edit removes one guard; the named test goes red.
 mutant('a reused pid counts as the lock holder', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return false;']]);
 mutant('a start time that cannot be read counts as stale', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return Number.isNaN(now) || Math.abs(now - recorded) > SAME_START_MS;']]);
-mutant('the steal guard is ignored', SG_T, [[SS, 'if (!old) held(l);', 'if (false) held(l);']]);
-mutant('a steal guard left by a dead command is never cleared', SG_T, [[SS, 'old = Date.now() - statSync(guard).mtimeMs > STEAL_GUARD_MAX_MS;', 'old = false;']]);
+mutant('the steal guard is ignored', SG_T, [[SS, "if (e.code === 'EEXIST') fail('locked',", "if (false) fail('locked',"]]);
+mutant('a stale guard is cleared by age', SG_T, [[SS, "if (e.code === 'EEXIST') fail('locked',", "if (e.code === 'EEXIST') { unlinkSync(guard); continue; } if (false) fail('locked',"]]);
 mutant('the stealer does not look at the lock again under the guard', SG_T, [[SS, 'if (again && again.token === l.token && again.pid === l.pid && isStale(again)) {', 'if (again) {']]);
 mutant('the lock owner removes a lock it no longer holds', SG_T, [[SS, 'if (readLock(path)?.token === token) {', 'if (true) {']]);
-mutant('EPERM on link is not a fallback', SG_T, [[SS, "const LINK_UNSUPPORTED = ['EPERM',", "const LINK_UNSUPPORTED = ['EXXX',"]]);
-mutant('any link error falls back to a create', SG_T, [[SS, 'if (!LINK_UNSUPPORTED.includes(e.code)) fail(', 'if (false) fail(']]);
+mutant('a lock is created without atomic publication', SG_T, [[SS, "fail('refused', `The lock for ${site} cannot be made atomically", "openSync(path, 'wx', 0o600); return true; fail('refused', `The lock for ${site} cannot be made atomically"]]);
 mutant('a connection string as --attach is accepted', SG_T, [[SC, 'if (looksLikeDsn(attach)) fail(', 'if (false) fail(']]);
 mutant('a non-id --attach is recorded as db.ref', SG_T, [[SC, "if (looksLikeDsn(shell.attach) || (CLOUDFLARE_EDGES.includes(edge) && !/^[0-9a-f]{32}$/.test(shell.attach))) return undefined;", "if (false) return undefined;"]]);
 mutant('--x-file=path is not read as the flag', SG_T, [[SC, "const name = eq > 0 ? rest[i].slice(0, eq) : rest[i];", "const name = rest[i];"]]);

@@ -65,7 +65,7 @@ globalThis.fetch = async (u) => { live.push(`${current}: fetch ${String(u).slice
 const realCp = { ...childProcess };
 const guardCp = () => {
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
-    childProcess[name] = (...a) => { if (name === 'spawnSync' && a[0] === 'ps') return realCp.spawnSync(...a); /* the lock reads a start time with ps (#3250); not an edge call */ live.push(`${current}: ${name} ${String(a[0]).slice(0, 60)}`); throw new Error('spawn refused by the remove-rule test'); };
+    childProcess[name] = (...a) => { if (name === 'spawnSync' && a[0] === 'ps' && a[1]?.[0] === '-o' && a[1]?.[1] === 'lstart=' && a[1]?.[2] === '-p' && a[1]?.length === 4 && /^\d+$/.test(a[1][3])) return realCp.spawnSync(...a); /* the lock reads a start time with ps (#3250); not an edge call */ live.push(`${current}: ${name} ${String(a[0]).slice(0, 60)}`); throw new Error('spawn refused by the remove-rule test'); };
   }
   syncBuiltinESMExports();
 };
