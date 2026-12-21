@@ -30,21 +30,21 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
 
 ## Latency
 
-<!-- latency:begin run=cq5a23 -->
-**Latency, run cq5a23** (2026-12-20, build 3d4f4236, mode canary, 60 s per step). Tier: Paid, MySQL option (`p-approach-a`).
+<!-- latency:begin run=cq61u7 -->
+**Latency, run cq61u7** (2026-12-21, build d273d4ba, mode canary, 60 s per step). Tier: Paid, MySQL option (`p-approach-a`).
 
 | Route | Clients | p50 ms | p95 ms | Requests | 4xx | 5xx | Timeouts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| browse | 1 | 252 | 2011 | 104 | 0 | 0 | 0 |
-| browse | 100 | 575 | 1198 | 4220 | 0 | 0 | 0 |
-| cached | 1 | 211 | 504 | 236 | 0 | 0 | 0 |
-| cached | 100 | 534 | 992 | 4207 | 0 | 0 | 0 |
-| uncached | 1 | 1158 | 3302 | 42 | 0 | 0 | 0 |
-| uncached | 100 | 1693 | 4898 | 2619 | 0 | 0 | 0 |
+| browse | 1 | 261 | 1388 | 119 | 0 | 0 | 0 |
+| browse | 100 | 645 | 1230 | 3660 | 0 | 0 | 0 |
+| cached | 1 | 209 | 532 | 229 | 0 | 0 | 0 |
+| cached | 100 | 624 | 1161 | 3693 | 0 | 0 | 0 |
+| uncached | 1 | 1379 | 3298 | 37 | 0 | 0 | 0 |
+| uncached | 100 | 1817 | 5173 | 2437 | 0 | 0 | 0 |
 
 The p50 and p95 cover answered requests (any HTTP status). A request with no HTTP answer (a timeout or a broken connection) has no latency and counts only under Timeouts.
 
-The numbers come from one test box in one region at one time. The run file: [`docs/results/latency/cq5a23.md`](../results/latency/cq5a23.md).
+The numbers come from one test box in one region at one time. The run file: [`docs/results/latency/cq61u7.md`](../results/latency/cq61u7.md).
 
 Latency is being worked on, and it is one reason Pagefeather is alpha.
 <!-- latency:end -->
