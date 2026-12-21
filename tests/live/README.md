@@ -23,12 +23,17 @@ The default still runs the published package. For the 0.7.1 failure replay only,
 fields in the cases header. The driver checks both against constants, even for a
 case without `--source`.
 
-- `source_sha` must be `bf8878b6f49ff205bed7499c212a50792c451ca7`.
-- `tarball_shasum` must be `4367eb22f025bfdd57dff03608c43a0061fe598f29fe5bc8770507acc01dc529`.
+- `source_sha` must be `72c0823864d4be67d5ff1d86b5740c48b816fcd6`.
+- `tarball_shasum` must be `6485171e47b9265c0600a6a86375447d1145574ee016931bfe1112c235a05613`.
+
+When changing either pin, run the recipe below and include the source revision,
+tool versions and checksum output in the PR. Reviewers should reproduce the
+archive and check its digest. The offline driver test checks only that the
+pins in this guide agree with the code.
 
 To reproduce the input, run these commands from the repository root with
 Node 26.15.1 and npm 11.21.3. Set `out` to a new private directory outside
-the repository. The runtime and engine trees match v0.7.1. The only packaging
+the repository. The runtime, engine and WfP trees match v0.7.1. The only packaging
 change to the candidate is the bundle pin from the verified public package.
 It selects the existing release assets. Do not use this procedure for a
 different runtime.
@@ -37,7 +42,7 @@ different runtime.
 (
   set -eu
   umask 022
-  rev=bf8878b6f49ff205bed7499c212a50792c451ca7
+  rev=72c0823864d4be67d5ff1d86b5740c48b816fcd6
   git diff --exit-code bc3a6543d63ba6938811b329fe396f2a2f05e614 "$rev" -- runtime engine deploy/wfp
   mkdir "$out/src" "$out/published"
   git archive "$rev" -o "$out/source.tar"
@@ -48,7 +53,7 @@ different runtime.
   tar -xOf pagefeather-0.7.1.tgz package/deploy/provision/bundle-pin.json > ../src/deploy/provision/bundle-pin.json
   cd ../src
   npm pack --offline --ignore-scripts
-  echo '4367eb22f025bfdd57dff03608c43a0061fe598f29fe5bc8770507acc01dc529  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
+  echo '6485171e47b9265c0600a6a86375447d1145574ee016931bfe1112c235a05613  pagefeather-0.7.1.tgz' | shasum -a 256 -c -
 )
 ```
 
