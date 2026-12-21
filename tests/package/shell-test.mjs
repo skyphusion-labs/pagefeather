@@ -33,11 +33,11 @@ const go = async (argv, env = {}, subcommands) => {
   const status = ['auth', 'cloudflare', 'status', '--json'];
   const calls = [];
   let deny = false, redirect = false;
-  const location = 'https://redirect.invalid/target';
+  const marker = 'private-redirect-target';
   try {
     globalThis.fetch = async (url, init) => {
       calls.push([url, init.method, init.redirect, init.headers.authorization === 'Bearer ' + TOKEN]);
-      if (redirect) return new Response(TOKEN, { status: 307, headers: { Location: location } });
+      if (redirect) return new Response(TOKEN, { status: 307, headers: { Location: 'https://redirect.invalid/' + marker } });
       if (deny) return Response.json({ success: false, errors: [{ code: 10000, message: TOKEN }] }, { status: 403 });
       return Response.json({ success: true, result: url.endsWith('/' + id) ? { id } : [{ id }] });
     };
@@ -57,7 +57,7 @@ const go = async (argv, env = {}, subcommands) => {
     ok('auth status refuses a redirect once without exposing the destination or token',
       refused.code === 1 && JSON.parse(refused.out).error.message.includes('redirect (refused)') &&
       JSON.stringify(calls) === JSON.stringify(expected.slice(1)) &&
-      !(refused.out + refused.err).includes(location) && !(refused.out + refused.err).includes(TOKEN));
+      !(refused.out + refused.err).includes(marker) && !(refused.out + refused.err).includes(TOKEN));
     redirect = false;
     deny = true;
     for (const extra of [{}, { CLOUDFLARE_ACCOUNT_ID: id }]) {
