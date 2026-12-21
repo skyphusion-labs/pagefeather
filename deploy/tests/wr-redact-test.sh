@@ -156,7 +156,9 @@ echo "1. a deploy of a logs-on config: the upload is logs-OFF, then one PATCH, a
 api seeded; wr "$T/g" "$C" deploy --config on.toml; rc=$?
 ok "it passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
 ok "the upload carried a logs-OFF copy of the config (the stub saw logs off, and main = w.js kept)" "$([ "$(field "[(u['on'], u['main']) for u in s['uploads']]")" = "[(False, 'w.js')]" ] && echo 1 || echo 0)"
-ok "  and it was a sibling of the config, not the config (so relative paths resolve)" "$([ "$(field "[__import__('os').path.dirname(u['config']) for u in s['uploads']]")" = "['$C']" ] && echo 1 || echo 0)"
+# The wrapper can resolve a symlink in TMPDIR. Compare the parent directories by inode.
+uploaded=$(field "s['uploads'][0]['config'] if len(s['uploads']) == 1 else ''")
+ok "the upload uses a distinct config in the same directory so relative paths resolve" "$([ "${uploaded%/*}" -ef "$C" ] && [ "${uploaded##*/}" != on.toml ] && echo 1 || echo 0)"
 ok "NO state with the logs on and the redaction off, at any step (exposed: $(field "s['exposed']"))" "$([ "$(field "s['exposed']")" = "[]" ] && echo 1 || echo 0)"
 ok "the script reads back logs on and redacted" "$([ "$(obs $P/site-on/settings)" = redacted ]  && echo 1 || echo 0)"
 ok "exactly ONE settings PATCH" "$([ "$(npatch)" = 1 ] && echo 1 || echo 0)"
