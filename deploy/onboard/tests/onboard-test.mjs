@@ -8,7 +8,7 @@ process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or
 import assert from 'node:assert';
 import { copyPackage, repoRoot } from '../../../tests/package/lib.mjs';
 import { spawnSync } from 'node:child_process';
-import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
+import { chmod, readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
@@ -694,6 +694,7 @@ await ok('--out writes HYPERDRIVE_ID, SQL_MODE and PROVIDER, mode 600, and no se
 await ok('--out refuses an existing file and leaves it as it was (exclusive create)', async () => {
   const dir = await outDir(), f = join(dir, 'onboard.env');
   await writeFile(f, 'KEEP=me\n', { mode: 0o644 });
+  await chmod(f, 0o644); // Set the exact initial mode even under a restrictive umask (#3761).
   const threw = await rejects(() => onboard('planetscale', psIo(f)));
   const text = await readFile(f, 'utf8'); const st = await stat(f);
   await rm(dir, { recursive: true, force: true });
