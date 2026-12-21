@@ -221,7 +221,9 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     }
     // The site command calls the new token file --token-file. The standalone
     // worker still accepts --site-token-out as its canonical spelling.
-    if (edge === 'cloudflare' && verb === 'restore') {
+    const siteTokenOutput = edge === 'cloudflare' && (verb === 'restore' ||
+      (verb === 'add' && legacy.some(arg => /^--token-file(?:=|$)/.test(arg))));
+    if (siteTokenOutput) {
       legacy = legacy.map(a => a.replace(/^--token-file(?==|$)/, '--site-token-out'));
     }
     checkAttachShape(edge, shell.attach); // after the grammar's own checks, before anything runs or is recorded
@@ -246,7 +248,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
           .replace('pagefeather worker add --kind wp <name>', `pagefeather site add ${site} --db sqlite`)
           .replace(/\b(pagefeather )?worker (add|remove|update|status|list|backup|restore|rollback)(?![\w-])/g, (_, p = '', v) => `${p}site ${v}`);
         const sio = edge === 'cloudflare' ? { ...cio, err: (m) => cio.err(asSiteWords(m)) } : cio;
-        if (edge === 'cloudflare' && verb === 'restore') {
+        if (siteTokenOutput) {
           const report = sio.err;
           sio.err = (m) => report(String(m).replaceAll('--site-token-out', '--token-file'));
         }

@@ -44,6 +44,15 @@ const run = async (argv, env = { HOME: tmp }) => {
   ok('3306 2: restore takes --site-token-out too', restore.tokenFile === join(tmp, 'r.token'), restoreErr);
   const exists = join(tmp, 'cloudflare.token');
   writeFileSync(exists, 'not-read\n', { mode: 0o600 });
+  const add = ['site', 'add', 'my-blog', '--state', tmp, '--token-file', exists];
+  for (const format of [[], ['--json']]) {
+    const result = await run([...add, ...format]);
+    const message = format.length ? JSON.parse(result.out).error.message : result.err;
+    ok(`3760: documented site add flag reaches the file guard without a worker warning (${format[0] ?? 'text'})`,
+      result.code === 2 && message.includes('already exists') && !/old name|token-file is now/.test(message + result.err), message);
+  }
+  const duplicate = await run([...add, '--site-token-out', join(tmp, 'another.token')]);
+  ok('3760: both site add spellings still conflict', duplicate.code === 2 && /give the new site token file once/.test(duplicate.err), duplicate.err);
   const { cloudflare, cloudflareWfp } = await imp('deploy/provision/cloudflare-edges.mjs');
   for (const verb of ['add', 'restore']) {
     const extra = verb === 'restore' ? ['--from', tmp, '--keep-source'] : [];
