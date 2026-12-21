@@ -1,10 +1,32 @@
 """Render additional files beside a disposable standalone Approach A config."""
 from pathlib import Path
+import json
+import subprocess
 import sys
 import tomllib
 
 
-def render(path):
+def verify_server(tf_dir):
+    """Require both the applied direct state and a live Azure control plane read."""
+    name = "lat1221-direct"
+    group = "rg-" + name
+    host = name + ".mysql.database.azure.com"
+    state = json.loads(subprocess.check_output(
+        ["terraform", "output", "-json"], cwd=tf_dir))
+    expected = {"server_name": name, "resource_group": group, "fqdn": host}
+    if any(state.get(k, {}).get("value") != v for k, v in expected.items()):
+        raise ValueError("wrong Terraform state for direct test")
+    server = json.loads(subprocess.check_output([
+        "az", "mysql", "flexible-server", "show", "-g", group, "-n", name, "-o", "json"]))
+    tags = server.get("tags") or {}
+    if (server.get("name") != name or server.get("resourceGroup") != group
+            or server.get("fullyQualifiedDomainName") != host or server.get("state") != "Ready"
+            or tags.get("sprint") != "lat1221" or tags.get("arm") != "direct"):
+        raise ValueError("Azure did not confirm the direct server")
+    return host
+
+
+def render(path, tf_dir):
     parent = path.parent
     text = path.read_text()
     conf = tomllib.loads(text)
@@ -22,8 +44,10 @@ def render(path):
     bridge = (parent / "mysql-lean-bridge.js").read_text()
     start = bridge.index("const openLean =")
     end = bridge.index("let ENV_FOR_CONNECT", start)
-    bridge = (bridge[:start] + Path(__file__).with_name("direct.mjs").read_text()
-              + "\nconst openLean = (env) => () => openDirect(env, LeanMysql, connect);\n" + bridge[end:])
+    host = verify_server(tf_dir)
+    transport = Path(__file__).with_name("direct.mjs").read_text()
+    bridge = (bridge[:start] + transport
+              + f"\nconst openLean = (env) => () => openDirect({json.dumps(host)}, env, LeanMysql, connect);\n" + bridge[end:])
     entry = (parent / conf["main"]).read_text()
     if entry.count("'./mysql-lean-bridge.js'") != 1 or "LeanMysql.connect(" in bridge:
         raise ValueError("unexpected lean bridge layout")
@@ -38,4 +62,4 @@ def render(path):
 
 
 if __name__ == "__main__":
-    render(Path(sys.argv[1]))
+    render(Path(sys.argv[1]), Path(sys.argv[2]))

@@ -1,9 +1,8 @@
 // Test-only transport. The MySQL greeting is plaintext. LeanMysql sends
 // SSLRequest and waits for this upgrade before writing the login packet.
-export async function openDirect(env, LeanMysql, connect) {
+export async function openDirect(hostname, env, LeanMysql, connect) {
 	const { LAT_USER: user, LAT_PASSWORD: password, LAT_DB: database } = env;
-	if (env.HYPERDRIVE || !user || !password || !database) throw new Error('direct test bindings invalid');
-	const hostname = 'lat1221-direct.mysql.database.azure.com';
+	if (!hostname || env.HYPERDRIVE || !user || !password || !database) throw new Error('direct test bindings invalid');
 	const started = Date.now();
 	const tcp = connect({ hostname, port: 3306 }, { secureTransport: 'starttls' });
 	const client = new LeanMysql(tcp);

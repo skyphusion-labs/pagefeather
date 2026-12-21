@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { openDirect } from './direct.mjs';
 const source = readFileSync(new URL('../../runtime/mysql-lean.js', import.meta.url));
 const { LeanMysql } = await import('data:text/javascript;base64,' + source.toString('base64'));
+const host = 'lat1221-direct.mysql.database.azure.com';
 const env = { LAT_USER: 'sample', LAT_PASSWORD: 'fixture', LAT_DB: 'sample' };
 
 for (const mode of ['ok', 'missing', 'rejected']) {
@@ -25,7 +26,7 @@ for (const mode of ['ok', 'missing', 'rejected']) {
 			return { ...stream(Uint8Array.of(1, 0, 0, 3, 0), secure),
 				opened: mode === 'rejected' ? Promise.reject(new Error('TLS rejected')) : Promise.resolve() };
 		};
-		const result = openDirect(env, LeanMysql, (target, options) => {
+		const result = openDirect(host, env, LeanMysql, (target, options) => {
 			assert.equal(target.hostname, 'lat1221-direct.mysql.database.azure.com');
 			assert.equal(target.port, 3306);
 			assert.equal(options.secureTransport, 'starttls');
@@ -39,7 +40,7 @@ for (const mode of ['ok', 'missing', 'rejected']) {
 	});
 }
 test('no Hyperdrive fallback', async () => {
-	await assert.rejects(openDirect({ ...env, HYPERDRIVE: {} }, LeanMysql), /bindings invalid/);
+	await assert.rejects(openDirect(host, { ...env, HYPERDRIVE: {} }, LeanMysql), /bindings invalid/);
 });
 test('preflight refuses an empty session cipher', async () => {
 	class NoCipher {
@@ -51,5 +52,5 @@ test('preflight refuses an empty session cipher', async () => {
 		destroy() {}
 	}
 	const tcp = { startTls: () => ({ readable: new ReadableStream(), writable: new WritableStream() }) };
-	await assert.rejects(openDirect({ ...env, LAT_PREFLIGHT: '1' }, NoCipher, () => tcp), /unconfirmed/);
+	await assert.rejects(openDirect(host, { ...env, LAT_PREFLIGHT: '1' }, NoCipher, () => tcp), /unconfirmed/);
 });
