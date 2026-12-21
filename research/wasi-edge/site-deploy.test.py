@@ -158,3 +158,31 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     assert http.call_args_list[1].args[0].get_header("Authorization").startswith("Basic ")
 
 print("Stable build IDs, private tokens, lost responses and destroy ownership passed")
+
+# Exercise the two-app Redis verifier offline, including its outage and rebuild controls.
+def theme_probe(change=None):
+    def reply(cache):
+        return {"theme_cache": "salt:test", "cache": dict(zip(("reads", "hits", "writes", "errors"), cache)),
+                "stylesheet_bytes": 1, "stylesheet_sha256": "same"}
+    rows = [None, reply([1, 0, 1, 0]), reply([1, 1, 0, 0]), reply([1, 0, 0, 1]), reply([1, 1, 0, 0]),
+            dict(reply([0, 0, 0, 0]), theme_cache="bypass:filter:test"), {"flushed": True}, reply([1, 0, 1, 0])]
+    if change:
+        change(rows)
+    def response(item):
+        stream = BytesIO(json.dumps(item).encode())
+        stream.status = 404 if item is None else 200
+        return stream
+    with patch.object(deploy.live.HTTP, "open", side_effect=list(map(response, rows))):
+        deploy.live.verify_object_cache("https://a.example", "https://b.example", "sample", {}, "https://c.example")
+
+
+theme_probe()
+for edit in (lambda rows: rows[3].update(stylesheet_sha256="other"),
+             lambda rows: rows[4]["cache"].update(hits=0),
+             lambda rows: rows[7]["cache"].update(writes=0, errors=1)):
+    try:
+        theme_probe(edit)
+    except RuntimeError:
+        continue
+    raise AssertionError("Redis probe accepted an invalid result")
+print("Redis fallback, recovery and rebuild controls passed")

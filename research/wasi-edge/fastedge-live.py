@@ -544,7 +544,7 @@ def verify_cache_revisions(origin, key, results):
         raise RuntimeError('The current cache revision did not purge')
 
 
-def verify_object_cache(origin, peer, key, results):
+def verify_object_cache(origin, peer, key, results, disconnected=None):
     route = '/wordpress/object-cache'
 
     def read(name, base, suffix='', method='GET', auth=True):
@@ -574,6 +574,14 @@ def verify_object_cache(origin, peer, key, results):
     if (warm['stylesheet_sha256'] != cold['stylesheet_sha256'] or warm['theme_cache'] != cold['theme_cache']
             or warm['cache']['hits'] < 1 or warm['cache']['errors'] != 0):
         raise RuntimeError('The second FastEdge app did not reuse the first app stylesheet')
+    if disconnected:
+        offline = read('unbound', disconnected)
+        recovered = read('bound_again', origin)
+        if (offline['stylesheet_sha256'] != cold['stylesheet_sha256']
+                or offline['cache'] != {'reads': 1, 'hits': 0, 'writes': 0, 'errors': 1}
+                or recovered['stylesheet_sha256'] != cold['stylesheet_sha256']
+                or recovered['cache']['hits'] != 1 or recovered['cache']['errors']):
+            raise RuntimeError('Redis disconnection did not fall back to the same stylesheet and preserve the hit')
     dynamic = read('dynamic_filter', peer, '/dynamic')
     if (not dynamic['theme_cache'].startswith('bypass:filter:')
             or any(dynamic['cache'].values()) or dynamic['stylesheet_sha256'] != cold['stylesheet_sha256']):
@@ -1138,6 +1146,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     binary_path = None
     app_path = None
     peer_path = None
+    offline_path = None
     key_paths = {}
     signing_path = None
     assets_app_path = None
@@ -1289,7 +1298,20 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                 raise RuntimeError('The peer app does not match the requested generated origin and binary')
             public_ready(peer_origin)
             state['object_cache'] = {}
-            verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
+            disconnected = None
+            if redis:
+                offline_name = 'pagefeather-wasi-' + secrets.token_hex(6)
+                offline = client.call('/apps', 'POST', {**app_params, 'name': offline_name,
+                                      'secrets': {'PF_PROBE_SECRET': app_params['secrets']['PF_PROBE_SECRET']}})
+                offline_path = f'/apps/{resource_id(offline)}'
+                state['offline'] = resource_id(offline)
+                write_state()
+                disconnected = offline['url'].rstrip('/')
+                if (client.call(offline_path).get('binary') != binary or not re.fullmatch(
+                        r'https://' + re.escape(offline_name) + r'(?:-[0-9]+)?\.fastedge\.app', disconnected)):
+                    raise RuntimeError('Wrong disconnected app identity')
+                public_ready(disconnected)
+            verify_object_cache(origin, peer_origin, app_key, state['object_cache'], disconnected)
         if site:
             state['site'] = {}
             site_data = verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media,
@@ -1357,7 +1379,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         raise
     finally:
         cleanup_errors = []
-        for resource, path in (('peer', peer_path), ('app', app_path), ('assets_app', assets_app_path),
+        for resource, path in (('offline', offline_path), ('peer', peer_path), ('app', app_path), ('assets_app', assets_app_path),
                                ('binary', binary_path), ('assets_binary', assets_binary_path),
                                ('replacement_binary', replacement_path), ('signing_secret', signing_path), *key_paths.items()):
             if path is None:
