@@ -28,6 +28,10 @@ Case fields: `id` (unique), `edge`, `plan` (a label), `family` (site, db, auth, 
 
 Each header label must match the frozen hash for that label. Rows record the label in `account` and never the account id. Production checks use the hash of the account id.
 
+## Row provenance
+
+The rendered table lists the names of command and API overrides recorded in each executed row. A row without the field shows `unknown`. A row with no overrides shows `none`. Override values are never printed.
+
 ## Envelope check
 
 stdout must be one JSON object with exactly the keys `schema`, `ok`, `code`, `command`, `site`, `result`, `error`. `schema` is 1. `ok` is true exactly when the exit status is 0. `code` equals the exit status. When `ok` is true, `error` is null. When `ok` is false, `error` is an object with a string `kind` and a string `message`. Anything else sets `envelope_ok` to false.

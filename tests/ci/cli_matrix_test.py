@@ -1168,6 +1168,12 @@ rc, r, _, _ = drive([pcase("c-r2", w_add, "ls1220-w1", env_files=[cred_prodz])],
                     header=dict(HP, cr_zone=dict(CZ, repo="skyphusion-labs/other")))
 ok("a CR repo in skyphusion-labs is read and recorded", r["c-r2"]["status"] == "pass" and r["c-r2"]["cr_issue"] == "skyphusion-labs/other#3485")
 ok("the row marks every test-only override", r["c-r2"]["overrides"] == ["npx-cmd", "pack-cmd", "gh-cmd", "cf-api"])
+prov = mkenv("provenance.jsonl", json.dumps(r["c-r2"]) + "\n")
+provmd = os.path.join(tmp, "provenance.md")
+prc = cm.main(["render", "--in", prov, "--out", provmd])
+ok("render shows all test overrides", prc == 0 and all(
+    n in open(provmd).read() for n in ("npx-cmd", "pack-cmd", "gh-cmd", "cf-api")))
+ok("a loopback API with a trailing newline is refused", not cm.cf_api_ok("http://127.0.0.1:1234\n"))
 
 tfv = mkenv("tfv.env", "TF_VAR_upstash_api_key=management-key-456\n")
 bare = mkenv("bare.env", "management-key-789\n")
