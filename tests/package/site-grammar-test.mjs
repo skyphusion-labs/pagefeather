@@ -688,4 +688,6 @@ for (const verb of G.SITE_VERBS) {
       !result.error.message.includes('private') && loads === 0, result.error?.message);
   }
 }
+try { await import('./state-error-cases.mjs'); ok('state directory refusals use their reason', true); }
+catch (e) { ok('state directory refusals use their reason', false, e.message); }
 done();

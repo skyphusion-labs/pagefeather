@@ -404,7 +404,8 @@ mutant('a non-id --attach is recorded as db.ref', SG_T, [[SC, "if (looksLikeDsn(
 mutant('--x-file=path is not read as the flag', SG_T, [[SC, "const name = eq > 0 ? rest[i].slice(0, eq) : rest[i];", "const name = rest[i];"]]);
 mutant('site list writes a record without the lock', SG_T, [[SC, "await withLock(dir, m[1], async () => {", "await ((_d, _s, f) => f())(dir, m[1], async () => {"]]);
 mutant('the token file mode is checked on a path, not the open file', SG_T, [[SC, 'const st = fsx.fstatSync(fd);', 'const st = { isFile: () => true, mode: 0o100600 };']]);
-mutant('a run dir given as --state is refused as a state dir', SG_T, [[SC, '!/state directory/.test(e.message)) throw e;', 'true) throw e;']]);
+mutant('a state directory in the record path disguises a corrupt record (#3510)', SG_T, [[SC, "e.reason !== 'state-dir'", '!/state directory/.test(e.message)']]);
+mutant('a run dir given as --state is refused as a state dir', SG_T, [[SC, "e.reason !== 'state-dir') throw e;", 'true) throw e;']]);
 mutant('the run-dir refusal does not say to add --edge', SG_T, [[SC, ', add --edge <edge>. Nothing was run.`', '. Nothing was run.`']]);
 mutant('an azion token file is not known to the scrub', SG_T, [[SC, 'ctx.env = { ...env, CLOUDFLARE_API_TOKEN: readTokenFile(shell.tokenFile) };', 'ctx.env = env;']]);
 mutant('a shell-level refusal marker can be forged by a subcommand error', SG_T, [['bin/shell.mjs', "const REFUSAL = Symbol('pagefeather.refusal');", "const REFUSAL = 'refusal';"]]);
