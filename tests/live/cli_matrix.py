@@ -2007,7 +2007,9 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if row["exit_ok"]:
             try:
                 rbargv = expand(rb, lookup, scrub)
-                rrc, rso, rse, _, rerr = run.execute(rbargv, False, env, cwd, timeout, allow=(READ,), case=case)
+                # The read-back is a separate read. Never pass the delete confirmation to it.
+                read_env = {k: v for k, v in env.items() if k != "DELETE_DATABASE"}
+                rrc, rso, rse, _, rerr = run.execute(rbargv, False, read_env, cwd, timeout, allow=(READ,), case=case)
             except (CaseRefused, ParseError) as e:
                 rrc, rso, rse, rerr = None, "", "", str(e)
             row["readback_exit"] = rrc

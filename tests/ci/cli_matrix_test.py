@@ -1211,6 +1211,21 @@ bad_record = mkenv("bad-db-record.jsonl", json.dumps({"kind": cm.ADD, "status": 
                                                      "database": "ls1220-u2"}) + "\n")
 ok("#3508: a mismatched recorded site and database cannot authorize deletion", not cm.record_databases(bad_record))
 
+# A read-back after a successful delete must not inherit the delete confirmation.
+reset_log()
+rc, r, _, _ = drive([wcase("m4-rb-add", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"], "ls1220-u1"),
+                     wcase("m4-rb-del", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1"],
+                           "ls1220-u1", env_files=[cred, psdel], readback=["pagefeather", "site", "list"])],
+                    header={"planetscale_org_sha256": sha("org-x")})
+ok("#3723: an honest delete and its list read-back pass",
+   r["m4-rb-del"]["status"] == "pass" and r["m4-rb-del"]["readback"] == "pass")
+reset_log()
+rc, r, _, _ = drive([wcase("m4-up-add", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"], "ls1220-u1"),
+                     wcase("m4-up", ["site", "update", "ls1220-u1"], "ls1220-u1", env_files=[cred, psdel])],
+                    header={"planetscale_org_sha256": sha("org-x")})
+ok("#3723: delete confirmation on an update is refused before spawn",
+   r["m4-up"]["status"] == "fail" and r["m4-up"]["error_kind"] == "refused" and "update" not in stub_calls())
+
 print("ernst M5, the CR repo, upstash names, overrides")
 ok("M5: --cust-zone on prod that does not hash to the cr_zone is refused", refused_file(
     [pcase("m5-a", w_add + ["--cust-zone", "another-zone"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))
