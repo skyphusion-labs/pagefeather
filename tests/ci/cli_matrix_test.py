@@ -1285,6 +1285,23 @@ rc, r, _, _ = drive([wcase("m4-override", ["site", "add", "ls1220-u1", "--db", "
 ok("#3739: a case cannot override the derived PlanetScale database name",
    r["m4-override"]["status"] == "fail" and r["m4-override"]["error_kind"] == "refused" and "add" not in stub_calls())
 
+# #3752: the same override can arrive through each supported environment input.
+with patch.dict(os.environ, {"PS_DB_NAME": "ls1220-u2"}):
+    reset_log()
+    rc, r, _, _ = drive([wcase("ps-pass", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"],
+                               "ls1220-u1", env_pass=["STUB_LOG", "PS_DB_NAME"])])
+    ok("#3752: env_pass cannot override the derived database name",
+       r["ps-pass"]["error_kind"] == "refused" and "PS_DB_NAME" in r["ps-pass"]["error_message"] and "add" not in stub_calls())
+bare_ps = mkenv("ps-bare-name.env", "ls1220-u2\n")
+reset_log()
+rc, r, _, _ = drive([wcase("ps-bare", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"],
+                           "ls1220-u1", env_files=[cred, {"path": bare_ps, "env_name": "PS_DB_NAME"}])])
+ok("#3752: a bare env_name cannot override the derived database name",
+   r["ps-bare"]["error_kind"] == "refused" and "PS_DB_NAME" in r["ps-bare"]["error_message"] and "add" not in stub_calls())
+bunny_remove = cm.classify(["bunny", "remove", "ls1220-u1", "--keep-data", "--confirm", "ls1220-u1"])
+ok("#3752: a Bunny remove cannot receive a PlanetScale confirmation",
+   "DELETE_DATABASE" in (cm.ps_problem(bunny_remove, psenv, psheader, pairs, "ls1220-u1") or ""))
+
 print("ernst M5, the CR repo, upstash names, overrides")
 ok("M5: --cust-zone on prod that does not hash to the cr_zone is refused", refused_file(
     [pcase("m5-a", w_add + ["--cust-zone", "another-zone"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))
