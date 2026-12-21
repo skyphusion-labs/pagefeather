@@ -555,7 +555,7 @@ try {
     const sa = join(tmp, 's3250a');
     s = await site(['add', 'dsn', '--state', sa, '--db', 'mysql', '--attach', 'mysql://user:pw@db.example.com/app']);
     ok('3250 N2 a connection string as --attach is refused before the edge runs, and nothing is recorded', s.thrown?.kind === 'usage' && s.ran === 0 && !existsSync(join(sa, 'sites', 'dsn.json')) && !/pw@/.test(s.thrown.message), s.thrown?.message);
-    for (const attach of ['host=db.example user=demo password=sample', 'user:pa/ss@host', 'dbname=demo host=db.example']) {
+    for (const attach of ['host=db.example user=demo password=sample', 'user:pa/ss@host', 'dbname=demo host=db.example', ' user:pw@host', 'x user:pw@host', '@tcp user:pw@h', 'Server=h;User=u;Password=p', 'Uid=u;Pwd=p']) {
       s = await site(['add', 'dsn3', '--state', sa, '--db', 'mysql', '--attach', attach]);
       ok('3308 N1 connection parameters are refused without echo', s.thrown?.kind === 'usage' && s.ran === 0 && !s.thrown.message.includes(attach));
     }

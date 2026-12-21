@@ -112,8 +112,8 @@ function recordWithoutEdge(site, state) {
 
 // What may be recorded as the database reference: a Hyperdrive id, a path or a provider name. A DSN or a URL never is (#3250 N2).
 const looksLikeDsn = (v) => /^[a-z][a-z0-9+.-]*:\/\//i.test(v)
-  || /^[^\s:]+:[^\s]*@[^\s]/.test(v)
-  || /(?:^|\s)(?:host|hostaddr|user|password|dbname|database|port)\s*=/i.test(v);
+  || /[^\s:]+:[^\s]*@[^\s]/.test(v)
+  || /(?:^|[\s;])(?:host|hostaddr|server|user|uid|password|pwd|dbname|database|port)\s*=/i.test(v);
 function checkAttachShape(edge, attach) {
   if (attach === undefined) return;
   if (looksLikeDsn(attach)) fail('usage', '--attach takes a reference (a Hyperdrive id or the path of a config file), never a connection string. Put the connection in the file or the environment. Nothing was run.');
