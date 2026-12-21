@@ -17,6 +17,11 @@ on:
       - "engine/UPSTREAM"
       - "engine/fileinfo/**"
       - "engine/opcache/**"
+      - "research/theme-redis.php"
+      - "research/theme_redis.py"
+      - "runtime/php/object-cache.php"
+      - "runtime/php/object-cache-js.php"
+      - "runtime/php/theme-json-cache.php"
       - "research/wasmer-edge/**"
       - "tests/wasix-edge/**"
   workflow_dispatch:

@@ -70,6 +70,7 @@ RUNNERS = (
     "deploy/import/tests/run.sh",                # the python unit tests of deploy/import, by name
     "deploy/tests/heap-probe-test.sh",           # runs deploy/heap-probe.sh against fixtures
     "deploy/wfp/tests/grants-flow-test.sh",      # runs sqlimport-grants-exempt-test.mjs
+    "research/wasmer-edge/deploy-example-test.py",  # runs the shared theme Redis adapter test
     "runtime/tests/write-truth-e2e.sh",          # builds with the pf-wt-test.php mu-plugin fixture
     "tests/ci/cli_matrix_test.py",              # runs the Wasmer matrix controls by name
     "tests/ci/cibox-run.sh",                     # runs tools/box/tests/box-test.py (the ci-box job)
