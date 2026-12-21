@@ -156,7 +156,9 @@ srv = http.server.HTTPServer(("127.0.0.1", 0), CfHandler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 CF = "http://127.0.0.1:%d" % srv.server_address[1]
 
-tmp = tempfile.mkdtemp(prefix="cli-matrix-test-")
+# Keep the owner alive for the script. Its finalizer also covers an early exit.
+scratch = tempfile.TemporaryDirectory(prefix="cli-matrix-test-")
+tmp = scratch.name
 stub_py = os.path.join(tmp, "stub_pf.py")
 with open(stub_py, "w") as f:
     f.write(STUB_PF)
@@ -1991,6 +1993,9 @@ wasmer_prepare_tests = runpy.run_path(os.path.join(HERE, "wasmer_prepare_test.py
 ok("Wasmer prepare-only controls", wasmer_prepare_tests())
 wasmer_identity_tests = runpy.run_path(os.path.join(HERE, "wasmer_run_identity_test.py"))["run_tests"]
 ok("Wasmer run identity controls", wasmer_identity_tests())
+
+scratch.cleanup()
+ok("matrix scratch directory removed", not os.path.lexists(tmp))
 
 print("%s" % ("FAILED %d" % fails if fails else "all ok"))
 sys.exit(1 if fails else 0)
