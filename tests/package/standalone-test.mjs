@@ -241,6 +241,24 @@ async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {})
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
 
+// #3711: the advertised output path must pass through the worker adapter.
+{
+  const { runCloudflare: main } = await imp('deploy/provision/cloudflare-edges.mjs');
+  const { adapterInputMetadata } = await imp('deploy/provision/adapter-input-metadata.mjs');
+  ok('the Cloudflare site token output stays secret', adapterInputMetadata.cloudflare.secret.includes('site-token-out'));
+  const path = join(work, 'preview-site.token');
+  const args = ['add', 'my-blog', '--site-token-out', path];
+  const st = makeCf();
+  const preview = await go(['preview', ...args], st, { main });
+  ok('preview add accepts --site-token-out without writing or issuing an alias note',
+    preview.code === 0 && !existsSync(path) && st.writes().length === 0 && !preview.err.includes('--token-file is now'), preview.err);
+  const add = await go(args, st, { main });
+  ok('add writes the previewed site token to the chosen new file with mode 600',
+    add.code === 0 && existsSync(path) && (statSync(path).mode & 0o777) === 0o600 &&
+    readFileSync(path, 'utf8').trim() === add.installs[0]?.spikeToken, add.err);
+}
+// End #3711.
+
 {
   const args = sa.parseArgs(['add', 'my-blog', '--token-file', join(work, 'default-test.token')]);
   ok('a one-line add selects built-in SQLite and keeps the chosen token path', args.kind === 'wp' && args.tokenFile.endsWith('default-test.token'));

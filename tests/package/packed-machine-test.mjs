@@ -82,6 +82,33 @@ function run(args, extraEnv = {}) {
   return { ...result, envelope };
 }
 
+test('packed worker preview add honors --site-token-out and refuses existing files', () => {
+  const path = join(scratch, 'chosen.token');
+  const args = ['worker', 'preview', 'add', 'my-blog', '--site-token-out', path];
+  const fresh = run(args);
+  assert.equal(fresh.status, 2);
+  assert.match(fresh.envelope.error.message, /no Cloudflare credential/);
+  assert.equal(existsSync(path), false);
+
+  const alias = run(['worker', 'preview', 'add', 'my-blog', '--token-file', path]);
+  assert.match(alias.stderr, /--token-file is now --site-token-out/);
+  assert.match(run([...args, '--token-file', path]).envelope.error.message, /give the new site token file once/);
+  for (const verb of ['update', 'remove']) {
+    const unsupported = run(['worker', 'preview', verb, 'my-blog', '--site-token-out', path]);
+    assert.equal(unsupported.status, 2);
+    assert.match(unsupported.stderr, /argument is not understood/);
+  }
+
+  writeFileSync(path, 'unchanged', { mode: 0o600 });
+  const fixture = { CLOUDFLARE_API_TOKEN: 'tok_' + 'Q7x'.repeat(14), CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32) };
+  for (const command of [args, ['worker', ...args.slice(2)]]) {
+    const existing = run(command, fixture);
+    assert.equal(existing.status, 2);
+    assert.match(existing.envelope.error.message, /--site-token-out .*already exists/);
+    assert.equal(readFileSync(path, 'utf8'), 'unchanged');
+  }
+});
+
 test('packed command families return one machine envelope without a TTY', () => {
   const cases = [
     ...grammar.SITE_VERBS.filter(v => v !== 'jobs' && v !== 'list')
