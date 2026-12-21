@@ -14,7 +14,7 @@ const str = { type: 'string' };
 const bool = { type: 'boolean' };
 
 // `pagefeather site --edge cloudflare` (old spelling: `pagefeather worker`): one Worker per site, on the operator's own account.
-const addOptions = { kind: str, hyperdrive: str, placement: str, 'token-file': str, 'admin-file': str, 'retry-file': str, resume: bool, planetscale: bool, 'sample-store': bool };
+const addOptions = { kind: str, hyperdrive: str, placement: str, 'site-token-out': str, 'token-file': str, 'admin-file': str, 'retry-file': str, resume: bool, planetscale: bool, 'sample-store': bool };
 const updateOptions = { placement: str };
 const removeOptions = { report: str, confirm: str, 'delete-data': bool, 'keep-data': bool };
 const worker = (positionals, options) => ({
@@ -41,7 +41,7 @@ export const cloudflare = defineEdge({
     return undefined;
   },
   verbs: {
-    add: worker(1, { ...addOptions, 'site-token-out': str }),
+    add: worker(1, addOptions),
     update: worker(1, updateOptions),
     remove: { ...worker(1, removeOptions), deletes: true },
     list: worker(0, {}),
