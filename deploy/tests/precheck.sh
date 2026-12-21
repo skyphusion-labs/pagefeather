@@ -65,6 +65,7 @@ check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links_test.py
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links.py .
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_pins_test.py
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_pins.py .
+check "README conformance table matches docs/results.md (#1541)" python3 -I tests/ci/results_runs_test.py
 check "README conformance table matches docs/results.md (#1541)" python3 -I tests/ci/results_runs.py .
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_split_test.py
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_balance_test.py
