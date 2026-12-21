@@ -188,6 +188,11 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (verb === 'remove' && !p.rest.includes('--keep-data') && !p.rest.includes('--delete-data')) {
       fail('usage', `site remove ${site} requires exactly one of --keep-data or --delete-data. Nothing was run.`);
     }
+    // The site command calls the new token file --token-file. The standalone
+    // worker still accepts --site-token-out as its canonical spelling.
+    if (edge === 'cloudflare' && verb === 'restore') {
+      legacy = legacy.map(a => a.replace(/^--token-file(?==|$)/, '--site-token-out'));
+    }
     checkAttachShape(edge, shell.attach); // after the grammar's own checks, before anything runs or is recorded
     if (edge === 'azion' && shell.tokenFile !== undefined) {
       legacy = [...legacy, '--cloudflare-token-file', shell.tokenFile];
@@ -210,6 +215,10 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
           .replace('pagefeather worker add --kind wp <name>', `pagefeather site add ${site} --db sqlite`)
           .replace(/\b(pagefeather )?worker (add|remove|update|status|list|backup|restore|rollback)(?![\w-])/g, (_, p = '', v) => `${p}site ${v}`);
         const sio = edge === 'cloudflare' ? { ...cio, err: (m) => cio.err(asSiteWords(m)) } : cio;
+        if (edge === 'cloudflare' && verb === 'restore') {
+          const report = sio.err;
+          sio.err = (m) => report(String(m).replaceAll('--site-token-out', '--token-file'));
+        }
         const rio = verb === 'list' && edge === 'cloudflare' ? { ...sio, out: (m) => { lines.push(String(m)); cio.out(m); } } : sio;
         code = exitOf(await runner(shell.profile !== undefined ? ['--profile', shell.profile, ...legacy] : legacy, cenv, rio));
         if (code === 0 && verb === 'list' && edge === 'cloudflare') await rebuild(dir, lines);
