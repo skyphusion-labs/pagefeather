@@ -1188,6 +1188,29 @@ ok("M4: a planetscale_org_sha256 that is not a sha256 is refused", refused_file(
                                                                                header={"planetscale_org_sha256": "abc"}))
 
 
+# #3508: a different site's database must never authorize this site's delete.
+other_ps = mkenv("other-ps.env", "DELETE_DATABASE=ls1220-u2\nPSCALE_ORG=org-x\n")
+reset_log()
+rc, r, _, _ = drive([wcase("m4-other-db", ["db", "create", "planetscale", "--name", "ls1220-u2"], "ls1220-u2"),
+                     wcase("m4-own-site", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+                     wcase("m4-wrong-db", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1"],
+                           "ls1220-u1", env_files=[cred, other_ps])],
+                    header={"planetscale_org_sha256": sha("org-x")})
+ok("#3508: another site's recorded database cannot authorize this delete",
+   r["m4-wrong-db"]["status"] == "fail" and r["m4-wrong-db"]["error_kind"] == "refused"
+   and "remove" not in stub_calls())
+
+# An unrelated run ledger is never needed for the name check.
+reset_log()
+rc, r, _, _ = drive([wcase("m4-direct-add", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"], "ls1220-u1"),
+                     wcase("m4-direct-del", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1"],
+                           "ls1220-u1", env_files=[cred, psdel])],
+                    header={"planetscale_org_sha256": sha("org-x")})
+ok("#3508: the derived site name works without a run ledger", r["m4-direct-del"]["status"] == "pass")
+bad_record = mkenv("bad-db-record.jsonl", json.dumps({"kind": cm.ADD, "status": "pass", "site": "ls1220-u1",
+                                                     "database": "ls1220-u2"}) + "\n")
+ok("#3508: a mismatched recorded site and database cannot authorize deletion", not cm.record_databases(bad_record))
+
 print("ernst M5, the CR repo, upstash names, overrides")
 ok("M5: --cust-zone on prod that does not hash to the cr_zone is refused", refused_file(
     [pcase("m5-a", w_add + ["--cust-zone", "another-zone"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))

@@ -1186,9 +1186,9 @@ def created_database(p):
     return name if isinstance(name, str) and name and "${" not in name else None
 
 
-def ps_problem(p, env, header, databases):
+def ps_problem(p, env, header, databases, site):
     """N10 (ernst M4, #3508): the PlanetScale delete confirmation variables. DELETE_DATABASE must equal a database that the
-    driver rows of this run recorded as made by its own db create or site add --create planetscale."""
+    driver rows of this run recorded for the same site by db create or site add --create planetscale."""
     names = [k for k in env if PS_VAR_RE.fullmatch(k)]
     if not names:
         return None
@@ -1198,8 +1198,13 @@ def ps_problem(p, env, header, databases):
     want = header.get("planetscale_org_sha256")
     if want is None or "PSCALE_ORG" not in env or sha(env["PSCALE_ORG"]) != want:
         return "PSCALE_ORG must be set and hash to planetscale_org_sha256 in the cases header (N10)"
-    if "DELETE_DATABASE" in env and env["DELETE_DATABASE"] not in databases:
-        return "DELETE_DATABASE is not a database that an add row of this run created (N10)"
+    if "DELETE_DATABASE" in env:
+        # 0.7.1 ties the Hyperdrive and PlanetScale database name to the site.
+        # A database recorded for a different site cannot confirm this removal.
+        if not isinstance(site, str) or not SITE_RE.fullmatch(site) or p.cmd != "site" or len(p.pos) < 2 \
+                or p.pos[1] != "remove" or p.target != site or env["DELETE_DATABASE"] != site \
+                or (site, site) not in databases:
+            return "DELETE_DATABASE is not the site database created by an add row of this run (N10)"
     return None
 
 
@@ -1565,7 +1570,7 @@ class Run:
             bad = edge_problem(p, prod) or cust_problem(p, self.header, prod) or domain_problem(p, self.header, prod) \
                 or zone_problem(p, self.header, prod) or account_free_problem(p)
         if bad is None and env is not None:
-            bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases)
+            bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases, case.get("site"))
         if bad is None and p.edge == "bunny" and p.kind != READ:
             directory = self.bunny_dirs.get(case.get("site"))
             path = ledger_file(p)
@@ -1921,7 +1926,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             if p.kind == ADD and not defer and not wasmer_prepare(p) and not row.get("bunny_pending"):
                 run.note_add(case, p)
                 if row["database"]:
-                    run.databases.add(row["database"])
+                    run.databases.add((case["site"], row["database"]))
         if p.kind == DELETE:
             rc, so, se, dur, err = run.execute_delete(case, argv, jflag, env, cwd, timeout)
         else:
@@ -1936,7 +1941,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if p.edge == "wasmer":
             row["wasmer_run_dir"] = run.rundirs[case["site"]]
         if row.get("database"):
-            run.databases.add(row["database"])
+            run.databases.add((case["site"], row["database"]))
     row["duration_s"] = round(dur, 3)
     row["exit"] = rc
     row["exit_ok"] = rc is not None and rc in want_exits(case)
@@ -2069,14 +2074,17 @@ def record_wasmer_dirs(path):
 
 
 def record_databases(path):
-    """Databases from rows of an ADD (by the driver own `database` field), with status started, pass or fail."""
+    """Site and database pairs from ADD rows. Only a database named for its own site can authorize a delete."""
     out = set()
     with open(path, "r", encoding="utf-8") as f:
         for ln in f:
             if ln.strip():
                 r = json.loads(ln)
-                if r.get("kind") == ADD and not r.get("prepared_only") and not r.get("bunny_pending") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
-                    out.add(r["database"])
+                site = r.get("site")
+                if r.get("kind") == ADD and not r.get("prepared_only") and not r.get("bunny_pending") \
+                        and r.get("status") in ("started", "pass", "fail") and isinstance(site, str) \
+                        and SITE_RE.fullmatch(site) and r.get("database") == site:
+                    out.add((site, site))
     return out
 
 
