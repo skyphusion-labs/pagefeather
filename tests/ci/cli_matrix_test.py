@@ -154,7 +154,7 @@ cred_multi = mkenv("cred-multi.env", "CLOUDFLARE_API_TOKEN=tokmulti\n")
 cred_deny = mkenv("cred-deny.env", "CLOUDFLARE_API_TOKEN=tokdeny\n")
 
 cred_prod = mkenv("cred-prod.env", "CLOUDFLARE_API_TOKEN=tokprod\n")
-cm.ALLOWED_HASHES = {"acct-a": sha(ID_A), "acct-b": sha(ID_B), "prod": sha(ID_P)}
+cm.ALLOWED_HASHES = {"A": sha(ID_A), "B": sha(ID_B), "prod": sha(ID_P)}
 cm.DENY_HASHES = {"denied": sha(ID_DENY)}
 
 n = [0]
@@ -421,6 +421,11 @@ ok("a deny-listed id refuses the file", refused_file([case("d-1", "ok", account=
                                                       "deny list", accounts={"D": ID_DENY}))
 ok("an id not on the allowlist refuses the file", refused_file([case("u-1", "ok", account="U")], "allowlist",
                                                               accounts={"U": "e" * 32}))
+ok("a valid id under the wrong label refuses the file before spawn", refused_file(
+    [case("wrong-label", "ok")], "label", accounts={"A": ID_B}))
+rc, label_rows, _, _ = drive([case("label-row", "ok")])
+ok("rows record the account label without the id", label_rows["label-row"].get("account") == "A"
+   and ID_A not in json.dumps(label_rows["label-row"]))
 ok("a case naming an unknown account refuses the file", refused_file([case("u-2", "ok", account="NOPE")]))
 ok("an id with a trailing newline is not an id", refused_file([case("u-3", "ok", account="U")], accounts={"U": ID_A + "\n"}))
 bad_api = io.StringIO()
@@ -596,7 +601,7 @@ rc2, _, _, msg2 = drive([case("again", "ok")], out=out)
 ok("a second run on an existing --out is refused and keeps the first rows", rc2 == 2 and open(out).read() == before)
 wrap = os.path.join(tmp, "wrap.py")
 with open(wrap, "w") as f:
-    f.write("import sys\nsys.path.insert(0, %r)\nimport cli_matrix as cm\ncm.ALLOWED_HASHES = {'a': %r}\ncm.DENY_HASHES = {}\n"
+    f.write("import sys\nsys.path.insert(0, %r)\nimport cli_matrix as cm\ncm.ALLOWED_HASHES = {'A': %r}\ncm.DENY_HASHES = {}\n"
             "sys.exit(cm.main(sys.argv[1:]))\n" % (LIVE, sha(ID_A)))
 kdir = os.path.join(tmp, "kill")
 os.makedirs(kdir)
@@ -635,12 +640,12 @@ ok("render shows a started row", cm.main(["render", "--in", kout, "--out", rend]
 print("cell rules: shared helpers")
 OUTSIDE = os.path.join(tmp, "outside")
 os.makedirs(OUTSIDE, exist_ok=True)
-PS = {"A": ID_A, "P": ID_P}
+PS = {"A": ID_A, "prod": ID_P}
 DD = SCR + "/d/"
 
 
 def pcase(cid, argv, site, **kw):
-    kw.setdefault("account", "P")
+    kw.setdefault("account", "prod")
     kw.setdefault("env_files", [cred_prod])
     return wcase(cid, argv, site, **kw)
 
@@ -670,16 +675,17 @@ ok("wfp setup on prod is refused", refused_file([pcase("n3-c", [
     "wfp", "setup", "--zone-name", "example.com", "--state", DD + "ls1220-a"], "ls1220-a")], "N3", accounts=PS))
 ok("bunny setup on prod is refused", refused_file([pcase("n3-d", [
     "bunny", "setup", DD + "ls1220-a", "--kind", "sqlite"], "ls1220-a")], "N3", accounts=PS))
-ok("prod is read from the hash, not from the label", refused_file([pcase("n3-e", [
+ok("prod is read from the hash, not from the label", cm.is_prod({"notprod": ID_P}, "notprod"))
+ok("a prod id under another label is refused before any case", refused_file([pcase("n3-e", [
     "edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--state", DD + "ls1220-a"], "ls1220-a",
-    account="notprod")], "N3", accounts={"notprod": ID_P}))
+    account="notprod")], "label", accounts={"notprod": ID_P}))
 reset_log()
 rc, r, _, _ = drive([
     rcase("n3-dry", ["edge", "teardown", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--state", DD + "ls1220-a"],
-          account="P", env_files=[cred_prod]),
+          account="prod", env_files=[cred_prod]),
     rcase("n3-pre", ["edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--preflight"],
-          account="P", env_files=[cred_prod]),
-    rcase("n3-help", ["edge", "teardown", "--help"], account="P", env_files=[cred_prod])], accounts=PS,
+          account="prod", env_files=[cred_prod]),
+    rcase("n3-help", ["edge", "teardown", "--help"], account="prod", env_files=[cred_prod])], accounts=PS,
     header={"cr_zone": {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-n3")}})
 ok("a dry run, --preflight and --help run on prod", all(r[i]["status"] == "pass" for i in ("n3-dry", "n3-pre", "n3-help")))
 reset_log()
@@ -714,12 +720,12 @@ reset_log()
 rc, r, _, _ = drive([
     pcase("n4-ok", w_add, "ls1220-w1", env_files=[cred_prodz]),
     pcase("n4-ok2", ["wfp", "site", "add", "ls1220-w2"], "ls1220-w2", env_files=[cred_prodz]),
-    rcase("n4-read", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"], account="P", env_files=[cred_prod])],
+    rcase("n4-read", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"], account="prod", env_files=[cred_prod])],
     accounts=PS, header={"cr_zone": CZ, "prod_env_sha256": PEH})
 ok("with the cr_zone and the matching zone id a WfP write on prod runs", r["n4-ok"]["status"] == "pass" and r["n4-ok2"]["status"] == "pass")
 reset_log()
 rc, r, _, _ = drive([wcase("n4-test", w_add, "ls1220-w1"), rcase("n4-read2", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"],
-                                                                account="P", env_files=[cred_prod])], accounts=PS)
+                                                                account="prod", env_files=[cred_prod])], accounts=PS)
 ok("a WfP write on a test account and a WfP read on prod need no cr_zone",
    r["n4-test"]["status"] == "pass" and r["n4-read2"]["status"] == "pass")
 
@@ -908,7 +914,7 @@ ok("M2: a prod site remove with no --edge is refused", refused_file(
 reset_log()
 rc, r, _, _ = drive([
     pcase("m2-ok", ["site", "add", "ls1220-m2", "--edge", "cloudflare"], "ls1220-m2", env_files=[cred_prod]),
-    rcase("m2-read", ["site", "status", "ls1220-m2"], account="P", env_files=[cred_prod])], accounts=PS, header=HP)
+    rcase("m2-read", ["site", "status", "ls1220-m2"], account="prod", env_files=[cred_prod])], accounts=PS, header=HP)
 ok("M2: an explicit --edge cloudflare runs on prod, and a read needs no --edge", r["m2-ok"]["status"] == "pass" and r["m2-read"]["status"] == "pass")
 for nm in ("WFP_KV_ID", "WFP_NAMESPACE", "WP_HOSTNAME", "WFP_OTHER"):
     f_ = mkenv("prod-%s.env" % nm, "CLOUDFLARE_API_TOKEN=tokprod\n%s=value-of-%s\n" % (nm, nm))
@@ -997,7 +1003,7 @@ ok("M5: --cust-zone on prod with no cr_zone is refused", refused_file(
 ok("M5: a --cust-zone variable on prod is refused", refused_file(
     [pcase("m5-c", w_add + ["--cust-zone", "${ZONE}"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))
 ok("M5: --cust-zone on a prod READ that does not hash is refused", refused_file(
-    [rcase("m5-r", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp", "--cust-zone", "x"], account="P", env_files=[cred_prod])],
+    [rcase("m5-r", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp", "--cust-zone", "x"], account="prod", env_files=[cred_prod])],
     "cust-zone", accounts=PS, header=HP))
 reset_log()
 rc, r, _, _ = drive([pcase("m5-ok", w_add + ["--cust-zone", ZID], "ls1220-w1", env_files=[cred_prodz])], accounts=PS, header=HP)
@@ -1493,10 +1499,10 @@ CZ3 = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-
 ZN = ["--zone-name", "example.com"]
 reset_log()
 rc, r, _, _ = drive([
-    rcase("z-pre-s", ["preflight", "wfp", "setup"] + ZN, account="P", env_files=[cred_prod]),
-    rcase("z-pre-t", ["preflight", "wfp", "teardown"] + ZN, account="P", env_files=[cred_prod]),
-    rcase("z-dry", ["edge", "teardown", "--edge", "cloudflare-wfp"] + ZN, account="P", env_files=[cred_prod]),
-    rcase("z-edge-pre", ["edge", "setup", "--edge", "cloudflare-wfp"] + ZN + ["--preflight"], account="P", env_files=[cred_prod])],
+    rcase("z-pre-s", ["preflight", "wfp", "setup"] + ZN, account="prod", env_files=[cred_prod]),
+    rcase("z-pre-t", ["preflight", "wfp", "teardown"] + ZN, account="prod", env_files=[cred_prod]),
+    rcase("z-dry", ["edge", "teardown", "--edge", "cloudflare-wfp"] + ZN, account="prod", env_files=[cred_prod]),
+    rcase("z-edge-pre", ["edge", "setup", "--edge", "cloudflare-wfp"] + ZN + ["--preflight"], account="prod", env_files=[cred_prod])],
     accounts=PS, header={"cr_zone": CZ3})
 ok("--zone-name on the three WfP reads runs on prod when it equals cr_zone.zone", all(r[k]["status"] == "pass" for k in (
     "z-pre-s", "z-pre-t", "z-dry", "z-edge-pre")))
@@ -1507,10 +1513,10 @@ for why, av in (("another zone", ["preflight", "wfp", "setup", "--zone-name", "o
                 ("a variable", ["preflight", "wfp", "setup", "--zone-name", "${Z}"]),
                 ("a suffix of the zone", ["preflight", "wfp", "setup", "--zone-name", "x.example.com"]),
                 ("an edge teardown dry run", ["edge", "teardown", "--edge", "cloudflare-wfp", "--zone-name", "other.example.net"])):
-    ok("--zone-name on prod with %s is refused" % why, refused_file([rcase("z-bad", av, account="P", env_files=[cred_prod])],
+    ok("--zone-name on prod with %s is refused" % why, refused_file([rcase("z-bad", av, account="prod", env_files=[cred_prod])],
                                                                     "cr_zone.zone", accounts=PS, header={"cr_zone": CZ3}))
 ok("--zone-name on prod with no cr_zone is refused", refused_file(
-    [rcase("z-nocz", ["preflight", "wfp", "setup"] + ZN, account="P", env_files=[cred_prod])], "cr_zone.zone", accounts=PS))
+    [rcase("z-nocz", ["preflight", "wfp", "setup"] + ZN, account="prod", env_files=[cred_prod])], "cr_zone.zone", accounts=PS))
 for why, av in (("site status", ["site", "status", "ls1220-z", "--edge", "cloudflare-wfp"] + ZN),
                 ("site list", ["site", "list"] + ZN),
                 ("preflight with no wfp", ["preflight"] + ZN),
