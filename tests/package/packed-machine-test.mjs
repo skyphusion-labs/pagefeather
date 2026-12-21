@@ -202,6 +202,11 @@ test('packed worker JSON keeps short reasons and bounds scrubbed diagnostics', a
   }
   const long = 'x'.repeat(2500);
   assert.equal(await message(['short reason']), 'short reason');
+  const brief = 'error: missing site\nusage: pagefeather site add <name>';
+  assert.equal(await message([brief]), brief);
+  const diagnostic = await message([long, 'refused: missing site', 'usage: pagefeather ' + long]);
+  assert.equal(diagnostic.length, 2000);
+  assert.ok(diagnostic.endsWith('\nrefused: missing site'));
   assert.equal(await message(['error: invalid ' + secret, 'usage: pagefeather ' + long]), 'error: invalid [hidden]');
   assert.equal(await message([long, 'error: invalid option', 'usage: pagefeather ' + long]), 'error: invalid option');
   assert.match(await message(['usage: pagefeather ' + long, 'error: final failure']), /error: final failure$/);

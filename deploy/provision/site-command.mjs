@@ -28,7 +28,7 @@ const reasonOf = (errLines, code) => {
   if (text.length <= limit) return text;
   const usage = text.lastIndexOf('\nusage:');
   const error = text.lastIndexOf('\nerror:');
-  if (usage > error) return text.slice(error + 1, usage).trim().slice(0, limit);
+  if (usage > error) return text.slice(error + 1, usage).trim().slice(-limit);
   if (error < 0 && text.startsWith('usage:')) return text.slice(0, limit);
   return text.slice(-limit);
 };
