@@ -88,22 +88,34 @@ function cloudflareEnv(env, shell, ctx) {
   return out; // a missing credential is refused by the edge, at the place and with the text it always had; machine() names it kind "auth\"
 }
 
+// An unreadable project record could belong to a different provider. Never
+// turn that uncertainty into a request to the default edge.
+function projectLookup(read) {
+  try { return read(stateDirOf(undefined)); }
+  catch (e) {
+    if (!(e instanceof SiteError)) throw e;
+    fail(e.kind, `Checked the project directory because --state can name an edge run directory. ${e.message}`);
+  }
+}
+
 // With explicit --state, only run-directory edges keep their records in
 // the project directory. Never select a different account's edge on a miss.
 function recordWithoutEdge(site, state) {
   if (state === undefined) return readRecord(stateDirOf(undefined), site);
   const runRecord = () => {
-    const rec = readRecord(stateDirOf(undefined), site);
+    const rec = projectLookup(dir => readRecord(dir, site));
     return RUN_DIR_EDGES.includes(rec?.edge) ? rec : null;
   };
+  let selected;
   try {
-    return readRecord(stateDirOf(state), site);
+    selected = readRecord(stateDirOf(state), site);
   } catch (e) {
     if (!(e instanceof SiteError) || e.kind !== 'refused' || e.reason !== 'state-dir') throw e;
     const rec = runRecord();
     if (rec) return rec;
     throw Object.assign(e, { message: `${e.message.replace(/ Nothing was run\.$/, '')} If ${state} is the run directory of a Bunny, Azion, FastEdge or Wasmer site, add --edge <edge>. Nothing was run.` });
   }
+  return selected ?? runRecord();
 }
 
 // What may be recorded as the database reference: a Hyperdrive id, a path or a provider name. A DSN or a URL never is (#3250 N2).
@@ -177,8 +189,9 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (verb === 'list' && !CLOUDFLARE_EDGES.includes(edge)) {
       // A list reads the records and takes no other word or flag: one that is left over is a typo, refused like any other (pagefeather#3307).
       if (p.rest.length) fail('usage', `site list --edge ${edge} takes no ${p.rest[0].startsWith('-') ? 'flag' : 'argument'} ${JSON.stringify(p.rest[0].split('=')[0].slice(0, 40))}. Nothing was run.\nusage: pagefeather site list [--edge <edge>]`);
-      const listDir = shell.state === undefined ? dir : stateDirOf(shell.state);
-      for (const r of listRecords(listDir).filter((x) => x.edge === edge)) cio.out(`${r.site}\t${r.db?.engine ?? '?'}`);
+      const records = shell.state === undefined ? listRecords(dir)
+        : projectLookup(listRecords).filter(r => r.runDir === resolve(shell.state));
+      for (const r of records.filter((x) => x.edge === edge)) cio.out(`${r.site}\t${r.db?.engine ?? '?'}`);
       return 0;
     }
     checkSiteOptions(edge, verb, p.rest);

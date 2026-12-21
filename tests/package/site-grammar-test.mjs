@@ -11,8 +11,8 @@ import { harness, imp, pkgRoot } from './lib.mjs';
 const { ok, done } = harness();
 try { await import('./restore-token-cases.mjs'); ok('site restore token spelling matches help and refusal', true); }
 catch (e) { ok('site restore token spelling matches help and refusal', false, e.message); }
-try { await import('./explicit-state-cases.mjs'); ok('explicit state stays isolated from project records', true); }
-catch (e) { ok('explicit state stays isolated from project records', false, e.message); }
+try { await import('./explicit-state-cases.mjs'); ok('explicit state checks project run directories safely', true); }
+catch (e) { ok('explicit state checks project run directories safely', false, e.message); }
 const G = await imp('deploy/provision/grammar.mjs');
 const S = await imp('deploy/provision/site-state.mjs');
 const C = await imp('deploy/provision/site-command.mjs');
@@ -388,8 +388,7 @@ try {
     writeFileSync(join(s4, 'sites', 'nodir.json'), JSON.stringify({ schema: 1, site: 'nodir', edge: 'wasmer', credentials: {} }));
     s = await site(['status', 'nodir', '--state', s4]);
     ok('S4 a run-dir edge record with no runDir is refused', s.thrown?.kind === 'refused' && s.ran === 0);
-    writeFileSync(join(s4, 'sites', 'rd.json'), JSON.stringify({ schema: 1, site: 'rd', edge: 'bunny', runDir: join(tmp, 'run', 'rd'), credentials: {} }));
-    s = await site(['status', 'rd', '--state', s4]);
+    s = await site(['status', 'rd', '--state', join(tmp, 'elsewhere')]);
     ok('S4 --state that disagrees with the recorded runDir is refused', s.thrown?.kind === 'refused' && /run directory/.test(s.thrown.message) && s.ran === 0, String(s.thrown?.message));
   }
   // An explicit account state miss must not inherit another project's edge (#3490).

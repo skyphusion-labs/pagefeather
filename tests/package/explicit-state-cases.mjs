@@ -11,12 +11,12 @@ const scratch = mkdtempSync(join(tmpdir(), 'pf-explicit-state-'));
 const cwd = process.cwd();
 try {
   process.chdir(scratch);
-  const state = join(scratch, 'state');
+  const state = join(process.cwd(), 'state');
   const project = join(scratch, '.pagefeather');
   mkdirSync(state, { mode: 0o700 });
   mkdirSync(join(project, 'sites'), { recursive: true, mode: 0o700 });
   const calls = [];
-  const load = async edge => async () => { calls.push(edge); return 0; };
+  const load = async edge => { calls.push(edge); return async () => 0; };
   async function run(args) {
     const out = [];
     const err = [];
@@ -27,25 +27,29 @@ try {
   }
   const path = join(project, 'sites', 'blog.json');
   writeFileSync(path, '{broken', { mode: 0o600 });
-  let result = await run(['status', 'blog', '--state', state]);
-  assert.equal(result.code, 0);
-  assert.equal(calls.at(-1), 'cloudflare');
-
+  async function refused(args, reason) {
+    const result = await run([...args, '--state', state]);
+    assert.equal(result.code, 2);
+    assert.match(result.envelope.error.message, /project.*run.directory/i);
+    assert.match(result.envelope.error.message, reason);
+    assert.deepEqual(calls, []);
+  }
+  for (const verb of ['check', 'remove']) await refused([verb, 'blog'], /not valid JSON/);
   chmodSync(project, 0o775);
-  result = await run(['status', 'blog', '--state', state]);
-  assert.equal(result.code, 0);
-  result = await run(['list', '--edge', 'bunny', '--state', state]);
-  assert.equal(result.code, 0);
-  assert.deepEqual(result.envelope.result.output, []);
+  for (const verb of ['check', 'remove', 'add']) await refused([verb, 'blog'], /writable/);
+  await refused(['list', '--edge', 'bunny'], /writable/);
   chmodSync(project, 0o700);
 
   writeRecord(project, { schema: 1, site: 'blog', edge: 'bunny', runDir: state,
     db: { engine: 'sqlite' }, credentials: {} });
-  result = await run(['status', 'blog', '--state', state]);
-  assert.equal(result.code, 0);
-  assert.equal(calls.at(-1), 'cloudflare');
-  result = await run(['list', '--edge', 'bunny', '--state', state]);
-  assert.deepEqual(result.envelope.result.output, []);
+  const listed = await run(['list', '--edge', 'bunny', '--state', state]);
+  assert.deepEqual(listed.envelope.result.output, ['blog\tsqlite']);
+  for (const verb of ['check', 'remove']) {
+    const result = await run([verb, 'blog', '--state', './state', ...(verb === 'remove' ? ['--keep-data'] : [])]);
+    assert.equal(result.code, 0, result.err.join(' '));
+    assert.equal(calls.at(-1), 'bunny');
+  }
+  assert.deepEqual(calls, ['bunny', 'bunny']);
 } finally {
   process.chdir(cwd);
   rmSync(scratch, { recursive: true });
