@@ -1103,12 +1103,15 @@ async function statusCmd(ctx, a, io) {
     : { type: 'mysql-hyperdrive', hyperdriveId: active.bindings.find((b) => b.type === 'hyperdrive').id || null };
   const deployment = { id: active.deploymentId, versionId: active.id, createdAt: active.deployedAt };
   let url = null;
-  try { url = `https://${a.name}.${await readSubdomain(ctx)}.workers.dev/`; } catch { /* the report shows unknown health */ }
+  let subdomainReason;
+  try { url = `https://${a.name}.${await readSubdomain(ctx)}.workers.dev/`; } catch {
+    subdomainReason = 'The workers.dev subdomain could not be read or is not configured.';
+  }
   const httpStatus = url ? await readHomepage(url, io) : null;
-  const health = { check: 'public-homepage', state: httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus };
+  const health = { check: 'public-homepage', state: subdomainReason ? 'unknown' : httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus, ...(subdomainReason ? { reason: subdomainReason } : {}) };
   return report('present', {
     edge: { provider: 'cloudflare', url }, database, deployment, health, backup: await backupRecord(ctx, a.name, kind, active.bindings),
-  }, health.state === 'healthy' ? 0 : health.state === 'unreachable' ? EXIT_INCOMPLETE : 1);
+  }, health.state === 'healthy' ? 0 : ['unknown', 'unreachable'].includes(health.state) ? EXIT_INCOMPLETE : 1);
 }
 
 // Doctor uses the same account and bundle readers as the write commands. It only contacts the public homepage.
