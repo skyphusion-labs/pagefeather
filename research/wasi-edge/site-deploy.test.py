@@ -16,6 +16,10 @@ deploy = import_module("site-deploy")
 
 with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
     work = Path(directory)
+    cache_test = work / "site-cache-test"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(Path(__file__).with_name("site-cache-test.c")), "-o", str(cache_test)], check=True)
+    subprocess.run([str(cache_test)], check=True)
     run = work / "run"
     with deploy.workspace(run, create=True):
         assert (run / ".gitignore").read_text() == "*\n"

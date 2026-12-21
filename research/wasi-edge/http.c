@@ -1521,16 +1521,7 @@ static bool public_site_cache_enabled(void)
 #endif
 }
 
-static bool site_home_cache_slot(char slot[320], const char *origin, const char *authority, const char *revision)
-{
-#ifdef PF_WASI_BUILD_ID
-    const char *build = PF_WASI_BUILD_ID;
-#else
-    const char *build = "unversioned";
-#endif
-    int length = snprintf(slot, 320, "pf-wasi-site-home/%s/%s/%s/%s", build, origin, authority, revision);
-    return length > 0 && length < 320;
-}
+#include "site-cache.h"
 
 static void send_site_request(pf_http_types_borrow_incoming_request_t request, const proxy_string_t *uri,
                               const char *method, pf_http_types_own_response_outparam_t out)
@@ -1555,7 +1546,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     uint8_t *bytes = failed;
     size_t length = sizeof(failed) - 1;
     bool write = strcmp(method, "POST") == 0;
-    struct response_body *snapshot = calloc(1, sizeof(*snapshot));
+    struct response_body *snapshot = NULL;
     struct response_body *body = calloc(1, sizeof(*body));
     struct response_body *changed = write ? calloc(1, sizeof(*changed)) : NULL;
     char revision[REVISION_SIZE];
@@ -1574,7 +1565,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
         status = 400;
         goto finish;
     }
-    if (!authority || !snapshot || !body || (write && !changed)) goto finish;
+    if (!authority || !body || (write && !changed)) goto finish;
 
     if (site_login_budget_applies(uri, write, site.authorization)) {
         uint16_t budget = fetch_bridge(authority, key, "/fixture/login-budget", PF_HTTP_TYPES_METHOD_POST,
@@ -1588,17 +1579,16 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
             goto finish;
         }
     }
-    uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
-    if (current != 200 && current != 204) goto finish;
-    if (use_cache && site_home_cache_slot(slot, input.origin, authority, revision)) {
-        enum cache_lookup lookup = lookup_guest(slot, body);
-        if (lookup == CACHE_HIT) {
-            send_response_with_etag(out, 200, "text/html; charset=utf-8", body->bytes, body->length,
-                                    NULL, "HIT", NULL, NULL);
-            goto release;
-        }
-        site.cache_candidate = lookup == CACHE_MISS;
+    uint16_t current = 0;
+    enum cache_lookup lookup = load_site(use_cache, input.origin, authority, key, revision, slot,
+                                         body, &snapshot, &current);
+    if (lookup == CACHE_HIT) {
+        send_response_with_etag(out, 200, "text/html; charset=utf-8", body->bytes, body->length,
+                                NULL, "HIT", NULL, NULL);
+        goto release;
     }
+    if (current != 200 && current != 204) goto finish;
+    site.cache_candidate = lookup == CACHE_MISS;
 
     active_site_request = &site;
     active_guest_headers = site.cache_candidate ? &cache_policy : NULL;
