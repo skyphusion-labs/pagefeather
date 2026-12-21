@@ -485,7 +485,7 @@ console.log(JSON.stringify(mode === 'empty' ? [] : mode === 'multiple' ? [accoun
   assert.deepEqual(history().slice(8), Array(9).fill(live));
 });
 
-test('packed Azure onboarding refuses an empty HYPERDRIVE_ID before creation or upgrade', () => {
+test('packed Azure onboarding refuses an empty or malformed HYPERDRIVE_ID before creation or upgrade', () => {
   const id = 'fedcba9876543210fedcba9876543210';
   for (const entrypoint of [['db', 'create'], ['onboard']]) {
     const args = [...entrypoint, 'azure', '--name', 'wp-x', '--host', 'myserver.mysql.database.azure.com',
@@ -494,6 +494,12 @@ test('packed Azure onboarding refuses an empty HYPERDRIVE_ID before creation or 
       const refused = run([...args, ...options], { HYPERDRIVE_ID: '' }).envelope;
       assert.equal(refused.code, 2);
       assert.match(refused.error.message, /HYPERDRIVE_ID is set but empty/);
+      assert.equal(refused.result.report, undefined);
+    }
+    for (const value of [' ', '\t', '\n', id + '\n', 'invalid-fixture-id']) {
+      const refused = run([...args, '--dry-run'], { HYPERDRIVE_ID: value }).envelope;
+      assert.equal(refused.code, 2);
+      assert.match(refused.error.message, /HYPERDRIVE_ID must be 32 lowercase hexadecimal characters/);
       assert.equal(refused.result.report, undefined);
     }
     const create = run([...args, '--dry-run']).envelope;

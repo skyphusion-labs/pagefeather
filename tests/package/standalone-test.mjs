@@ -426,9 +426,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     noSub.code === 3 && noSubReport.edge.url === null && noSubReport.health.state === 'unknown'
       && /no workers\.dev subdomain/.test(noSubReport.health.reason) && noSubReport.health.httpStatus === null, noSub.out);
   const privateText = 'fixture-private-provider-detail';
-  for (const [status, reason] of [
+  for (const [status, reason, errors = [{ code: 10000, message: privateText }]] of [
     [401, /access denied/], [403, /access denied/], [0, /network/],
-    [200, /no workers\.dev subdomain/], [500, /lookup failed/],
+    [200, /no workers\.dev subdomain/], [404, /lookup failed/], [404, /lookup failed/, [null]], [500, /lookup failed/],
   ]) {
     const cf = makeCf();
     seed(cf, 'blog', [sa.TAG], WP);
@@ -436,11 +436,11 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       if (!url.endsWith('/workers/subdomain')) return cf.fetchImpl(url, init);
       if (!status) throw new Error(privateText);
       if (status === 200) return okJ({ subdomain: null });
-      return res(status, { success: false, errors: [{ code: 10000, message: privateText }] });
+      return res(status, { success: false, errors });
     };
     const result = await go(['status', 'blog'], cf, { extra: { ...extra, fetchImpl } });
     const report = jp(result.out, 'subdomain lookup failure');
-    ok(`3727 safe subdomain failure reason for status ${status}`,
+    ok(`3727 safe subdomain failure reason for status ${status}${errors[0] === null ? ' (malformed error)' : ''}`,
       result.code === 3 && report.edge.url === null && report.health.state === 'unknown'
         && report.health.httpStatus === null && reason.test(report.health.reason)
         && !(result.out + result.err).includes(privateText) && cf.writes().length === 0);
@@ -459,13 +459,37 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
-      && blog.health.check === 'public-homepage' && blog.health.state === 'healthy' && blog.backup.state === 'unreadable' && /R2 inventory failed/.test(blog.backup.reason), wp.err);
+      && blog.health.check === 'public-homepage' && blog.health.state === 'healthy' && blog.backup.state === 'unreadable' && blog.backup.reason === 'The backup record could not be read.', wp.err);
   ok('status finds the bound Hyperdrive and reports an unhealthy homepage',
     a.code === 1 && store.database.hyperdriveId === HD && store.health.state === 'unhealthy'
       && store.health.httpStatus === 503, a.err);
   ok('status makes no writes and sends no Cloudflare credentials to the homepage',
     wp.code === 0 && st.writes().length === 0 && observed.length === 2 && observed.every(({ init }) => !init.headers && init.redirect === 'manual')
       && !(wp.out + a.out).includes(TOKEN));
+  for (const [verb, path, reason] of [
+    ['status', '/settings', 'Worker ownership could not be verified.'],
+    ['status', '/deployments', 'The active Worker version could not be read.'],
+    ['status', '/r2/buckets/', 'The backup record could not be read.'],
+    ['add', '/workers/subdomain', 'workers.dev subdomain lookup: access denied.'],
+    ['doctor', '/workers/subdomain', 'workers.dev subdomain lookup: access denied.'],
+  ]) {
+    const cf = makeCf();
+    if (verb !== 'add') seed(cf, 'blog', [sa.TAG], WP);
+    let hit = false;
+    const fetchImpl = async (url, init) => {
+      if (!url.includes(path)) return cf.fetchImpl(url, init);
+      hit = true;
+      return res(403, { success: false, errors: [{ code: 10000, message: TOKEN + ' ' + ACCT }] });
+    };
+    const result = await go([verb, 'blog'], cf, { extra: { fetchImpl, siteFetchImpl: async () => new Response('ok') } });
+    const report = verb === 'status' ? jp(result.out, 'safe reason') : null;
+    const backup = path === '/r2/buckets/';
+    const message = report ? (backup ? report.backup.reason : report.reason) : result.err;
+    ok(`3749 ${verb} gives a safe reason for ${path}`,
+      hit && (report ? result.code === (backup ? 0 : 3) && message === reason
+        : result.code === 2 && message.includes(reason)) && !message.includes(TOKEN) && !message.includes(ACCT)
+        && cf.writes().length === 0);
+  }
   const absent = await go(['status', 'missing'], st, { extra });
   const { siteMain } = await imp('deploy/provision/site-command.mjs');
   for (const json of [true, false]) {
