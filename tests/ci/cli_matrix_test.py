@@ -14,6 +14,7 @@ import os
 import runpy
 import subprocess
 import sys
+from time import sleep
 import tempfile
 import threading
 
@@ -67,6 +68,10 @@ if "--cloudflare-token-file" in args and os.environ.get("CLOUDFLARE_API_TOKEN") 
 if mode == "ls1220-kill1" and args[1] == "add":
     os.kill(os.getppid(), 9)
     import time; time.sleep(5)
+if mode == "slow":
+    import time
+    print("partial stub output", flush=True)
+    time.sleep(5)
 if mode == "rc2":
     out(env(2, False, err)); sys.exit(2)
 if mode == "codemismatch":
@@ -1756,6 +1761,62 @@ ok("a wasmer update of a site this run did not add is refused at the spawn", ref
 ok("a wasmer remove with its owner/app and --keep-data still needs --confirm with no probe", refused_file(
     [w3("v-nc", ["site", "remove", "ls1220-wv", "--keep-data"] + S3)]))
 
+
+from unittest.mock import patch
+real_popen = subprocess.Popen
+owned = []
+def interrupt_popen(*args, **kwargs):
+    child = real_popen(*args, **kwargs)
+    owned.append(child)
+    communicate = child.communicate
+    def interrupt_once(*a, **kw):
+        child.communicate = communicate
+        raise KeyboardInterrupt()
+    child.communicate = interrupt_once
+    return child
+try:
+    with patch.object(cm.subprocess, "Popen", interrupt_popen):
+        cm.run_child([sys.executable, "-c", "import time; time.sleep(30)"], {}, SCR, 5)
+    interrupted = False
+except KeyboardInterrupt:
+    interrupted = True
+ok("cancellation reaps the owned child", interrupted and owned and owned[0].poll() is not None)
+
+def unreaped_timeout_control():
+    from unittest.mock import Mock
+    child = Mock(pid=12345)
+    child.communicate.side_effect = subprocess.TimeoutExpired("owned fixture", 1)
+    child.wait.side_effect = subprocess.TimeoutExpired("owned fixture", 1)
+    child.poll.return_value = None
+    with patch.object(cm.os, "killpg", side_effect=ProcessLookupError):
+        try:
+            _, _, stopped = cm.stop_child_group(child, grace=0)
+            return not stopped
+        except subprocess.TimeoutExpired:
+            return False
+
+ok("an unreaped owned child reports cleanup failure", unreaped_timeout_control())
+
+print("owned timeout process group")
+ready = os.path.join(tmp, "timeout-ready")
+late = os.path.join(tmp, "timeout-late")
+grandchild = ("import os,signal,time,pathlib; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+              "pathlib.Path(%r).write_text(str(os.getpid())); time.sleep(1.4); pathlib.Path(%r).write_text('late')") % (ready, late)
+parent = ("import subprocess,sys,time,os; "
+          "subprocess.Popen([sys.executable, '-c', %r], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+          "print('partial out', flush=True); print('partial err', file=sys.stderr, flush=True); "
+          "time.sleep(10)") % grandchild
+rc, so, se, _, error = cm.run_child([sys.executable, "-c", parent], {}, SCR, 0.6)
+sleep(1)
+ok("timeout stops the owned grandchild before it can write", os.path.exists(ready) and not os.path.exists(late))
+ok("timeout preserves partial output and the timeout result", rc is None and error == "timeout" and
+   "partial out" in so and "partial err" in se)
+pid = open(ready).read() if os.path.exists(ready) else ""
+state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip() if pid else "missing"
+ok("the owned grandchild is gone or no longer runnable", bool(pid) and (not state or state.startswith("Z")))
+_, timed, _, _ = drive([case("timeout-row", "slow", timeout_s=1)])
+ok("timeout row records the stopped process group", timed["timeout-row"]["envelope_reason"] == "timeout"
+   and timed["timeout-row"].get("timeout_tree_stopped") is True)
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"

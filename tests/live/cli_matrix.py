@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import shutil
 import subprocess
 import sys
@@ -1359,16 +1360,70 @@ def expand(argv, lookup, scrub):
     return [VAR_RE.sub(rep, a) for a in argv]
 
 
+def stop_child_group(child, grace=0.5):
+    """Stop the session created for this child, then reap the direct child."""
+    deadline = time.monotonic() + grace
+    stopped = True
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        stopped = False
+    try:
+        out, err = child.communicate(timeout=grace)
+    except subprocess.TimeoutExpired:
+        out = err = b""
+    # The direct child can exit while a descendant keeps running with closed
+    # output streams. Check the group even if communicate already returned.
+    try:
+        os.killpg(child.pid, 0)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        stopped = False
+    else:
+        time.sleep(max(0, deadline - time.monotonic()))
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            stopped = False
+    try:
+        out, err = child.communicate(timeout=1)
+    except subprocess.TimeoutExpired as e:
+        # A process outside the owned group may still hold a pipe. Do not
+        # wait indefinitely or claim that cleanup succeeded.
+        stopped = False
+        out, err = e.stdout or out, e.stderr or err
+        child.stdout.close()
+        child.stderr.close()
+        try:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError):
+            stopped = False
+    return out, err, stopped
+
+
 def run_child(cmd, env, cwd, timeout):
     """The ONLY place that starts a child."""
     t0 = time.time()
     try:
-        p = subprocess.run(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
-        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"), time.time() - t0, None
-    except subprocess.TimeoutExpired as e:
-        so = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        se = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-        return None, so, se, time.time() - t0, "timeout"
+        p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=timeout)
+            return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), time.time() - t0, None
+        except subprocess.TimeoutExpired:
+            out, err, stopped = stop_child_group(p)
+            return None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), time.time() - t0, (
+                "timeout" if stopped else "timeout_cleanup_failed")
+        except BaseException:
+            stop_child_group(p)
+            raise
     except OSError as e:
         return None, "", "", time.time() - t0, "could not start: %s" % type(e).__name__
 
@@ -1698,6 +1753,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     if err:
         row["envelope_ok"] = False
         row["envelope_reason"] = err
+        if err == "timeout":
+            row["timeout_tree_stopped"] = True
     elif jflag:
         okv, reason, obj = check_envelope(so, rc)
         row["envelope_ok"] = okv
