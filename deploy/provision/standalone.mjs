@@ -1277,6 +1277,28 @@ async function removeStatus(ctx, a, io) {
     ? EXIT_INCOMPLETE : 0;
 }
 
+// A binding identifies a connection, not who owns its database or who else uses it.
+// Never build a delete command from the site name, environment or provider output.
+function retainedMysql(bindings) {
+  const configs = bindings.filter(b => b.type === 'hyperdrive');
+  const warning = 'The Hyperdrive config and the MySQL database are retained. A PlanetScale database keeps billing until deleted.';
+  const id = configs[0]?.id;
+  if (configs.length !== 1 || configs[0].name !== 'HYPERDRIVE' || typeof id !== 'string' || !HYPERDRIVE_ID_RE.test(id)) {
+    return warning + ' The binding does not identify one valid Hyperdrive ID. Stop and verify ownership and sharing before cleanup.';
+  }
+  return [
+    warning,
+    `Bound Hyperdrive ID ${id}. Verify the Cloudflare account, ownership and backups. Stop if shared or uncertain.`,
+    'For PlanetScale only, verify the exact organization and database from the original create record and the config origin. Never infer them from the site name.',
+    'After the Worker is gone, if retiring these resources, set HD_TO_REMOVE to the verified ID and PS_DATABASE and PS_ORG to the verified names.',
+    'Confirm GET /accounts/<account-id>/hyperdrive/configs/<id> returns 200 for the expected config.',
+    'For PlanetScale, confirm pscale database show "$PS_DATABASE" --org "$PS_ORG" shows that database.',
+    'Run wrangler hyperdrive delete "$HD_TO_REMOVE" and verify GET /accounts/<account-id>/hyperdrive/configs/<id> returns 404 before continuing.',
+    'For PlanetScale only, run pscale database delete "$PS_DATABASE" --org "$PS_ORG" and confirm interactively.',
+    'For PlanetScale, repeat pscale database show "$PS_DATABASE" --org "$PS_ORG" and verify not found. Access errors do not prove deletion.',
+  ].join('\n');
+}
+
 async function readRemoval(ctx, a) {
   const name = a.name;
   const own = await ownership(ctx, name);
@@ -1288,7 +1310,7 @@ async function readRemoval(ctx, a) {
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
   if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));
-  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: the database of an approach A site is a Hyperdrive config and a MySQL database, which this command does not delete. Remove the Worker with --keep-data, then delete the database by hand. Nothing was deleted.`);
+  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: this command cannot delete MySQL data. Nothing was deleted. To remove only the Worker and its cache, use pagefeather worker remove ${name} --keep-data.\n${retainedMysql(live)}`);
   // The proofs (R3): ids from the Worker's own bindings, the name Pagefeather made, and no other script binds them.
   const others = await bindingsOfOthers(ctx, name);
   const shared = (pred) => {
@@ -1363,7 +1385,11 @@ async function removeCmd(ctx, a, io) {
     if (l.info) { io.err(`  kept: ${l.part} ${l.id}: ${l.keep}`); continue; }
     io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Verify nothing else uses it, then by hand: ${l.part === 'R2 bucket' ? `wrangler r2 bucket delete ${l.id}` : `wrangler kv namespace delete --namespace-id ${l.id}`}`);
   }
-  if (kind === 'a') io.err('The Hyperdrive config and the MySQL database of this site were not touched. Delete them by hand when you no longer need the data.');
+  if (kind === 'a') {
+    const notice = retainedMysql(again);
+    io.err(notice);
+    if (io.json) io.out(notice);
+  }
   return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;
 }
 
