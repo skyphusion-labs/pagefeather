@@ -191,6 +191,11 @@ render_conf() {
     boot_sql_prefetch_check "$VARIANT" "${NAME:-}" || return 2
     boot_sql_prefetch_line
   fi
+  if [ -n "${DOSQL_READERS:-}" ]; then
+    # shellcheck source=conformance.sh
+    . "$ROOT/deploy/conformance.sh"
+    dosql_readers_var "$VARIANT" "${NAME:-}" || return 2
+  fi
   # OBJECT_CALL_DEADLINE_S, OBJECT_START_BY_S (#703, #708): deploy/object-time.sh. Unset writes nothing.
   object_time_vars || return 1
   # PAGE_CACHE_PRODUCT_TTL (#706): the same function the one-click paths use. A store renders 30.

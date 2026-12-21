@@ -42,7 +42,7 @@
 
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 
-const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
+const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_replica_dirty']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
 const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))';
@@ -769,32 +769,32 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** Once per isolate, before anything reads the database: undo what an isolate that died left open. */
 		recover(db, storage) {
 			if (recovered) return null;
-			recovered = true;
-			let active = 0;
+			// #3826: the bridge catches storage errors. Keep the write gate closed and
+			// recovery retryable until the entire recovery path has succeeded.
+			stranded = true;
+			let active;
 			try {
 				active = db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').one().active;
-			} catch {
+			} catch (error) {
+				// A reset or a missing marker row is not evidence of a fresh site.
+				const tables = db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('_wp_undo_state', '_wp_undo', '_wp_frame')").one();
+				if (tables.n !== 0) throw error;
 				log({ m: 'frame-recover', active: 0, tables: false, frames: framesOn() });
+				recovered = true;
 				stranded = false;
-				return null; // no undo tables yet: no transaction or frame was ever opened
+				return null;
 			}
 			if (!active) {
 				const relabeled = relabelEnded(db);
 				const rebuilt = migrateUndo(db, storage);
 				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt });
 				restoreAllPluginHolds(db); // a commit point then a dead isolate: active is 0, the plugin status hold remains
+				recovered = true;
 				stranded = false;
 				return null;
 			}
 			ensureReqCols(db);
-			let n;
-			try {
-				n = undoTo(db, storage, 0, true, true);
-			} catch (e) {
-				recovered = false; // #794 review: not done; the next request tries again (the frame is still stored open)
-				stranded = true; // #809: and nothing writes under it meanwhile
-				throw e;
-			}
+			const n = undoTo(db, storage, 0, true, true);
 			own(db.exec('DELETE FROM _wp_undo'));
 			txnFrames = null;
 			let req = null;
@@ -818,8 +818,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			log({ m: 'frame-recover-rows', frameReq: req, undone: n, rows: shapes.slice(0, RECOVER_ROWS_MAX), truncated: shapes.length > RECOVER_ROWS_MAX, byReq, cross: shapes.filter((r) => r.req !== req).length });
 			log({ m: 'frame-recover', active: 1, tables: true, frames: framesOn(), undone: n, req, relabeled, rebuilt });
 			restoreAllPluginHolds(db);
+			const r2 = r2KeysOf(db, req);
+			recovered = true;
 			stranded = false;
-			return { undone: n, req, r2: r2KeysOf(db, req) };
+			return { undone: n, req, r2 };
 		},
 		/** The outcome of a request, for the Worker's /_frame probe: null when unknown. */
 		status(db, req) {

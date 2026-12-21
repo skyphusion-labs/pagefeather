@@ -1,3 +1,4 @@
+import { rendering } from '../replica.mjs';
 // Handles a request after the front Worker forwards it to the Durable Object.
 import { runSiteWpCli } from './runtime-life.mjs';
 import { sqlImportRefusal } from '../sqlimport-route.mjs';
@@ -187,7 +188,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 	const callId = raw.headers.get(CALL_HEADER);
 	// #715 review2 5: a real request writes its origin and arms cron INSIDE its PHP run (below), so a request refused
 	// or shed before it runs has written nothing, and x-write-loss: none is exact.
-	const armsCron = !url.pathname.startsWith('/_') && !overflowed && !aCronObjectOff(env); // #1186: never on a cron-off A build
+	const armsCron = !(env.DB_IN_DO === 'on' && rendering.has(this.ctx.storage.sql)) && !url.pathname.startsWith('/_') && !overflowed && !aCronObjectOff(env); // #1186: never on a cron-off A build
 	const inboxMs = raw.headers.get(SENT_HEADER) ? Date.now() - Number(raw.headers.get(SENT_HEADER)) : null;
 	// #708: PHP never sees the Worker's start-by or correlation id.
 	const req = new Request(raw);

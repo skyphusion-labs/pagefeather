@@ -230,6 +230,7 @@ page_cache_ttl_check "$VARIANT" || exit 2
 # shellcheck source=SCRIPTDIR/conformance.sh
 . "$ROOT/deploy/conformance.sh"
 conformance_check "${NAME:-}" || exit 2
+dosql_readers_var "$VARIANT" "${NAME:-}" >/dev/null || exit 2
 # PDF_INVOICE (#765): PDF order invoices, b-dosql only, the same switch as deploy/wfp and one-click.
 # shellcheck source=SCRIPTDIR/pdf-invoice.sh
 . "$ROOT/deploy/pdf-invoice.sh"
