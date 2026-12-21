@@ -391,7 +391,8 @@ mutant('a thrown error under --json loses its own code and prints a second objec
 // pagefeather#3207: a usage or parse refusal of wfp site is exit 2, not 1. shell-test.mjs reads the exit code of the real site code.
 mutant('a wfp parse refusal exits 1 again', 'shell-test.mjs', [['deploy/provision/cli.mjs', 'e.constructor === Error && e.exitCode === undefined) e.exitCode = 2;', 'e.constructor === Error && e.exitCode === undefined) e.exitCode = 1;']]);
 
-mutant('a failed subdomain read is reported as unreachable', SA, [[SF, "subdomainReason = 'The workers.dev subdomain could not be read or is not configured.';", "subdomainReason = undefined;"]]);
+mutant('a failed subdomain read is reported as unreachable', SA, [[SF, 'url ? undefined : subdomainFailure(response)', 'undefined']]);
+mutant('a known URL with a failed homepage read is reported as unknown', SA, [[SF, "httpStatus === null ? 'unreachable'", "httpStatus === null ? 'unknown'"]]);
 
 // pagefeather#3250: the review nits of #3241. Each edit removes one guard; the named test goes red.
 mutant('a reused pid counts as the lock holder', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return false;']]);
