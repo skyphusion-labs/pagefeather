@@ -661,4 +661,20 @@ try {
     ok(`the real bin: site hostname <site> ${label} reaches the credential check, not a usage error`, env.error?.message === 'set CLOUDFLARE_API_TOKEN' && env.site === 'demo', r.stdout + r.stderr);
   }
 }
+// Unknown site options must never reach credentials, preflight or an adapter.
+for (const verb of G.SITE_VERBS) {
+  const args = verb === 'list' ? [] : verb === 'jobs' ? ['check', 'demo', '--edge', 'bunny']
+    : verb === 'hostname' ? ['demo', 'status', '--edge', 'cloudflare-wfp'] : ['demo'];
+  for (const flag of ['--object-cache', '--upstash', '--terraform-upstash=private']) {
+    const lines = [];
+    let loads = 0;
+    const code = await C.siteMain([verb, ...args, flag, '--preflight', '--json'], {},
+      { out: line => lines.push(line), err() {} }, { load() { loads++; throw Error('unexpected dispatch'); } });
+    const result = JSON.parse(lines.join('\n'));
+    ok('site ' + verb + ' identifies ' + flag + ' before dispatch', code === 2 && result.code === 2 &&
+      result.error?.kind === 'usage' && result.error.message.includes(flag.split('=')[0]) &&
+      result.error.message.includes('usage: pagefeather site ' + verb + ' ') &&
+      !result.error.message.includes('private') && loads === 0, result.error?.message);
+  }
+}
 done();

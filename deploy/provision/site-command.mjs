@@ -12,7 +12,7 @@ import {
   DEFAULT_STATE, SiteError, checkSiteName, fail, kindOfExit, listRecords, readRecord, removeRecord, stateDirOf, withLock, writeRecord,
 } from './site-state.mjs';
 import {
-  DEFAULT_DB, DEFAULT_EDGE, RUN_DIR_EDGES, WRITE_VERBS, hostnameOrder, parseDb, parseEdge, parseSite, toLegacy, toLegacyEdge,
+  DEFAULT_DB, DEFAULT_EDGE, RUN_DIR_EDGES, WRITE_VERBS, checkSiteOptions, hostnameOrder, parseDb, parseEdge, parseSite, toLegacy, toLegacyEdge,
 } from './grammar.mjs';
 
 const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1);
@@ -174,10 +174,11 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     const dir = recDir(edge);
     if (verb === 'list' && !CLOUDFLARE_EDGES.includes(edge)) {
       // A list reads the records and takes no other word or flag: one that is left over is a typo, refused like any other (pagefeather#3307).
-      if (p.rest.length) fail('usage', `site list --edge ${edge} takes no ${p.rest[0].startsWith('-') ? 'flag' : 'argument'} ${JSON.stringify(p.rest[0].slice(0, 40))}. Nothing was run.`);
+      if (p.rest.length) fail('usage', `site list --edge ${edge} takes no ${p.rest[0].startsWith('-') ? 'flag' : 'argument'} ${JSON.stringify(p.rest[0].split('=')[0].slice(0, 40))}. Nothing was run.\nusage: pagefeather site list [--edge <edge>]`);
       for (const r of listRecords(dir).filter((x) => x.edge === edge)) cio.out(`${r.site}\t${r.db?.engine ?? '?'}`);
       return 0;
     }
+    checkSiteOptions(edge, verb, p.rest);
     const runDir = RUN_DIR_EDGES.includes(edge) ? resolve(shell.state ?? rec?.runDir ?? join(DEFAULT_STATE, 'run', site ?? '')) : undefined;
     if (shell.tokenFile !== undefined && edge !== 'azion' && !CLOUDFLARE_EDGES.includes(edge)) fail('usage', `--cloudflare-token-file is not a ${edge} flag. Nothing was run.`);
     if (shell.profile !== undefined && edge !== 'cloudflare') fail('unsupported', `--profile (a browser session) works with --edge cloudflare list and add. Nothing was run.`);
