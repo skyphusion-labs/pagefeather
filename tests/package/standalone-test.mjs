@@ -481,7 +481,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       hit = true;
       return res(403, { success: false, errors: [{ code: 10000, message: TOKEN + ' ' + ACCT }] });
     };
-    const result = await go([verb, 'blog'], cf, { extra: { ...extra, fetchImpl } });
+    const result = await go([verb, 'blog'], cf, { extra: { fetchImpl, siteFetchImpl: async () => new Response('ok') } });
     const report = verb === 'status' ? jp(result.out, 'safe reason') : null;
     const backup = path === '/r2/buckets/';
     const message = report ? (backup ? report.backup.reason : report.reason) : result.err;
