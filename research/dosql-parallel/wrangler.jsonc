@@ -1,0 +1,16 @@
+{
+  "name": "pf-par-1c8c8e",
+  "main": "hosted.mjs",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "rules": [{"type":"Data","globs":["**/*.zip"],"fallthrough":false}],
+  "vars": {
+    "PHP_IN_DO":"on", "DB_IN_DO":"on", "PHP_ENV":"{\"USE_ZEND_ALLOC\":\"0\"}",
+    "OBJECT_CACHE":"off", "SITE_ORIGIN":"https://site.invalid"
+  },
+  "limits":{"cpu_ms":30000},
+  "durable_objects":{"bindings":[{"name":"PRIMARY","class_name":"Reader"}]},
+  "migrations":[{"tag":"v1","new_sqlite_classes":["Reader"]}]
+}

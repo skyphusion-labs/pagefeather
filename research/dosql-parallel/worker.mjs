@@ -11,7 +11,7 @@ export class Probe extends PhpRuntime {
   // tables and indexes. Each reader gets its own storage and its own PHP isolate.
   snapshot() {
     const db = this.ctx.storage.sql;
-    return db.exec("SELECT type,name,sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' AND name NOT GLOB '_wp_undo*' ORDER BY type DESC").toArray()
+    return db.exec("SELECT type,name,sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '__miniflare_*' AND name NOT GLOB '_cf_*' AND name NOT GLOB '_wp_undo*' ORDER BY type DESC").toArray()
       .map(({ type, name, sql }) => ({ name, sql, rows: type === 'table' ? [...db.exec('SELECT * FROM ' + quote(name)).raw()] : [] }));
   }
 
