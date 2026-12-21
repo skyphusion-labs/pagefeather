@@ -153,6 +153,25 @@ try {
     try { r = await C.siteMain(argv, o.env ?? env, io, { load }); } catch (x) { thrown = x; }
     return { r, thrown, io, ran: calls.length - before, last: calls.at(-1) };
   };
+  for (const edge of ['cloudflare', 'cloudflare-wfp', 'azion', 'fastedge', 'wasmer', 'bunny']) {
+    for (const verb of ['add', 'update']) {
+      const help = G.siteUsageFor([verb, '--edge', edge, '--help']);
+      ok(`${edge} ${verb} explains Redis availability`, help.includes('Upstash Redis') && help.includes('issues/3478'), help);
+      for (const flag of ['--upstash', '--terraform-upstash', '--object-cache', '--object-cache=private-value', '--object-cache-backend=redis']) {
+        if (verb === 'add' && edge === 'bunny' && flag === '--terraform-upstash') continue;
+        const args = [verb, 'redischeck', '--edge', edge, '--json', flag];
+        const result = await site(args);
+        const error = JSON.parse(result.io.outL[0] ?? '{}').error;
+        ok(`${edge} ${verb} refuses ${flag} before dispatch`, result.r === 2 && !result.ran &&
+          error?.kind === 'usage' && error.message.includes(flag.split('=')[0]) &&
+          error.message.includes(`usage: pagefeather site ${verb} `) && /Upstash Redis/.test(error.message) && /issues\/3478/.test(error.message) &&
+          !JSON.stringify(result.io).includes('private-value'), result.io.errL.join(' '));
+      }
+    }
+  }
+  const managed = await site(['add', 'redisblog', '--edge', 'bunny', '--terraform-upstash', 'fixture']);
+  ok('Bunny add still forwards the Terraform directory', managed.r === 0 && managed.ran === 1 &&
+    managed.last.argv.includes('--terraform-upstash') && managed.last.argv.includes('fixture'), JSON.stringify(managed.last));
   const HD1 = "0123456789abcdef0123456789abcdef"; // a Hyperdrive config id
   const go2 = async (m) => m; // the message is what the shell prints after its own scrub
   const state = join(tmp, 'state');
@@ -429,6 +448,11 @@ try {
   }
   // the dispatcher: old spellings get ONE note; auth is per provider
   const go = async (argv, e = { HOME: tmp }) => { const o = []; const er = []; const code2 = await shell.run(argv, e, { out: (m) => o.push(m), err: (m) => er.push(m) }); return { code: code2, out: o.join('\n'), err: er.join('\n'), errL: er }; };
+  for (const [verb, flag] of [['add', '--upstash'], ['add', '--terraform-upstash'], ['update', '--object-cache']]) {
+    const refused = await go(['site', verb, 'redischeck', flag]);
+    ok(`default edge ${verb} ${flag} exits 2 with Redis guidance`,
+      refused.code === 2 && /Upstash Redis/.test(refused.err) && /issues\/3478/.test(refused.err), refused.err);
+  }
   let g = await go(['bunny-jobs', 'check', '--ledger', join(tmp, 'run', 'nope', 'run.json')]);
   ok('an old spelling through the dispatcher prints exactly one note and runs the new command', g.errL.filter((l) => l.startsWith('note:')).length === 1 && g.errL[0].includes('"pagefeather site jobs check nope --edge bunny'), g.err.slice(0, 300));
   g = await go(['worker', 'add', 'Bad_Name']);

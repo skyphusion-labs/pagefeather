@@ -1,5 +1,15 @@
 # Support matrix
 
+## Upstash Redis object cache
+
+Only `site add --edge bunny --terraform-upstash <dir>` configures Redis.
+Bunny updates retain the installed settings. Cloudflare, Cloudflare WfP,
+Azion, FastEdge and Wasmer have no CLI path to configure Redis. On those
+edges, `site add` and `site update` refuse Redis options with exit 2
+before provider dispatch. The runtime setting `OBJECT_CACHE_BACKEND=redis`
+cannot configure a site through the CLI. Cloudflare KV settings are separate.
+See [Redis CLI support](https://github.com/skyphusion-labs/pagefeather/issues/3478).
+
 ## CLI site commands
 
 This table describes the installed CLI's declared paths. Preview and research

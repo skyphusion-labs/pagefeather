@@ -896,6 +896,7 @@ usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|re
   --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
   --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
   --create <provider> make one using a provider supported by the edge
+  Only site add --edge bunny --terraform-upstash <dir> can configure the Upstash Redis object cache. The CLI cannot supply Redis settings to other edges or change the backend on update. https://github.com/skyphusion-labs/pagefeather/issues/3478
   --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
   --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
   --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
@@ -2660,6 +2661,8 @@ usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --creat
 Make a new site: one Worker on your Cloudflare account, running WordPress.
 The first install takes about 2 minutes. When it is done, add prints the site URL and how to log in.
 
+Only site add --edge bunny --terraform-upstash <dir> can configure the Upstash Redis object cache. The CLI cannot supply Redis settings to other edges or change the backend on update. https://github.com/skyphusion-labs/pagefeather/issues/3478
+
 Available edges and databases:
   cloudflare  sqlite, mysql
   cloudflare-wfp  sqlite, mysql
@@ -2687,6 +2690,8 @@ example: pagefeather site add my-blog
 code: 0
 --- out
 usage: pagefeather site add <site> --edge cloudflare [options]
+
+Only site add --edge bunny --terraform-upstash <dir> can configure the Upstash Redis object cache. The CLI cannot supply Redis settings to other edges or change the backend on update. https://github.com/skyphusion-labs/pagefeather/issues/3478
 
 Available databases:
   cloudflare  sqlite
