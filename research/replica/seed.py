@@ -1,4 +1,4 @@
-"""Add the test-only plugin to a fresh, disposable WOO=0 build."""
+"""Add the test-only plugin to a fresh, disposable WOO=1 build."""
 from pathlib import Path
 from zipfile import ZipFile,ZIP_DEFLATED
 base=Path(__file__).resolve().parent

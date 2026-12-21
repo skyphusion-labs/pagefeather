@@ -184,3 +184,52 @@ test('replacement with a secondary unique key cannot leave an implicitly deleted
  install(b,delta(capture(a.sql,v),v.version));
  assert.deepEqual(b.sql.exec('SELECT * FROM p').raw(),[[2,'x']]);
 });
+
+test('overlapping reads fill the pool and then prefer the slot that drains',async()=>{
+ const {takeReader}=await import('../replica.mjs');
+ const busy=Array.from({length:16},()=>takeReader(16));
+ assert.equal(new Set(busy.map(t=>t.index)).size,16);
+ const spare=busy.splice(5,1)[0];
+ spare.release();
+ const next=takeReader(16);
+ assert.equal(next.index,spare.index);
+ next.release();
+ for(const t of busy)t.release();
+});
+
+test('a reader past the history window refreshes only the changed table',()=>{
+ const a=store(),b=store(),q=a.sql.exec;
+ q('CREATE TABLE t(v)');q('INSERT INTO t VALUES(1),(2)');
+ q('CREATE TABLE other(v)');
+ const first=capture(a.sql);install(b,delta(first,null));
+ let current=first;
+ for(let i=0;i<33;i++){
+  q('UPDATE t SET v=v+1 WHERE rowid=1');
+  current=capture(a.sql,current);
+ }
+ const patch=delta(current,first.version);
+ assert(!patch.full && patch.tables.length===1 && !patch.tables[0].partial);
+ install(b,patch);
+ assert.deepEqual(b.sql.exec('SELECT v FROM t').raw(),[[34],[2]]);
+});
+
+test('cache survives only successful requests on the same committed image',async()=>{
+ const {serveReader,rendering}=await import('../replica.mjs');
+ const a=store(),b=store();
+ a.sql.exec('CREATE TABLE t(v)');a.sql.exec('INSERT INTO t VALUES(1)');
+ let image=capture(a.sql);
+ const object={env:{DB_IN_DO:'on',PHP_IN_DO:'on',REQUEST_FRAMES:'on',DOSQL_READERS:'4',
+  OBJECT_CACHE:'on',OBJECT_CACHE_L2:'on',PHP_RUNTIME:{idFromName:n=>n,get:()=>({committedImage:v=>delta(image,v)})}},
+  ctx:{storage:b,id:{equals:()=>false}}};
+ const run=(expected,status=200)=>serveReader(object,new Request('https://example.org/'),({env})=>{
+  assert.equal(env.OBJECT_CACHE,'on');assert.equal(env.OBJECT_CACHE_L2,'off');
+  const guard=rendering.get(b.sql);
+  assert.equal(guard.cache.objectCache.has('product'),expected);
+  guard.cache.objectCache.set('product',1);
+  guard.queries++;
+  return new Response('body',{status});
+ });
+ await run(false);await run(true);
+ a.sql.exec('UPDATE t SET v=2');image=capture(a.sql,image);
+ await run(false);assert.equal(await run(true,500),null);await run(false);
+});

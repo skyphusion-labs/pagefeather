@@ -13,6 +13,8 @@ def render(ns,kv,arms,out):
         user=json.loads(src.read_text())
         user['name']='site-'+arm
         user['main']=str((src.parent/user['main']).resolve())
+        if 'assets' in user:
+            user['assets']['directory']=str((src.parent/user['assets']['directory']).resolve())
         for field in ('workers_dev','preview_urls','placement'):
             user.pop(field,None)
         if arm=='sql':user['vars']['DOSQL_READERS']='16'

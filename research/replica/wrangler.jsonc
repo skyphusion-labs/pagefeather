@@ -27,7 +27,9 @@
     "DOSQL_READERS": "16",
     "DOSQL_READER_METRICS": "on",
     "PAGE_CACHE_TTL": "0",
-    "OBJECT_CACHE_L2": "off"
+    "OBJECT_CACHE_L2": "off",
+    "SITE_REMOTE": "on",
+    "OPCACHE_REMOTE": "on"
   },
   "limits": {
     "cpu_ms": 30000
@@ -47,5 +49,12 @@
         "PhpRuntime"
       ]
     }
-  ]
+  ],
+  "assets": {
+    "directory": "../../runtime/build/trial-assets",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/_pf/*"
+    ]
+  }
 }
