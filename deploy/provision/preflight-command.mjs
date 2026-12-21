@@ -2,6 +2,7 @@
 // prove write permission. Leave that constraint visible in the result.
 import { cfFetch, cfTokenShapeOk, NO_CREDENTIAL, BAD_TOKEN_SHAPE } from './cf.mjs';
 import { DOMAIN_RE, findKvMapId, hostInZone, resolveAccount } from './preflight.mjs';
+import { checkMtlsAccess } from '../onboard/hyperdrive.mjs';
 import { humanLines } from './shared.mjs';
 import { fail } from './site-state.mjs';
 
@@ -127,8 +128,13 @@ export async function main(args, env, { out = console.log, err = console.error, 
     target.hyperdrive = parsed.hyperdrive;
     const hd = await read('Hyperdrive configuration', `${base}/hyperdrive/configs/${parsed.hyperdrive}`, (r) => r?.id === parsed.hyperdrive);
     if (hd?.id === parsed.hyperdrive && DOMAIN_RE.test(hd.origin?.host || '')) target.databaseHost = hd.origin.host;
-  } else if (parsed.planetscale) target.database = 'new PlanetScale database (creation unverified)';
-  else if (parsed.kind === 'wp') target.database = 'built-in SQLite';
+  } else if (parsed.planetscale) {
+    target.database = 'new PlanetScale database (token verification, signature, certificate upload and writes unverified)';
+    await read('Hyperdrive configurations', base + '/hyperdrive/configs', Array.isArray);
+    const mtls = await checkMtlsAccess(ctx);
+    if (mtls.ok) mark('mTLS certificates', 'verified');
+    else mark(`mTLS certificates (${mtls.reason}). ${mtls.fix}`, readFailure(mtls.status), mtls.status);
+  } else if (parsed.kind === 'wp') target.database = 'built-in SQLite';
   const failed = checks.find(({ state }) => state !== 'verified');
   return finish(failed ? failed.httpStatus === 401 || failed.httpStatus === 403 ? failed.state : 'read-checks-failed' : 'read-checks-passed', account);
 }
