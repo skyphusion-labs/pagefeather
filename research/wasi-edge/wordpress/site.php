@@ -24,6 +24,17 @@ $_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
 $_SERVER['QUERY_STRING'] = $pf_site_query ?? '';
 parse_str($_SERVER['QUERY_STRING'], $_GET);
 // The router admits the supported REST paths explicitly.
+$rehearsal = is_file(__DIR__ . '/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php');
+if ($rehearsal) {
+    if (str_starts_with(PF_WASI_SITE_URI, '/site/?rest_route=/') && is_string($_GET['rest_route'] ?? null)) {
+        $pf_site_path = '/site/wp-json' . $_GET['rest_route'];
+        $pf_site_rest = true;
+    }
+    if (PF_WASI_SITE_NONCE !== '') {
+        $_SERVER['HTTP_X_WP_NONCE'] = PF_WASI_SITE_NONCE;
+    }
+    unset($_SERVER['HTTP_X_PF_CONFORMANCE_RESET'], $_SERVER['HTTP_X_SPIKE_TOKEN']);
+}
 unset($_GET['rest_route']);
 $_COOKIE = [];
 foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
@@ -32,7 +43,7 @@ foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
         $_COOKIE[$pf_cookie_name] = rawurldecode($pf_cookie_value);
     }
 }
-if ($pf_site_login && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
+if (($pf_site_login || ($rehearsal && $pf_site_path === '/site/wp-admin/options-permalink.php')) && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
     parse_str(PF_WASI_UPLOAD, $_POST);
 }
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
@@ -120,6 +131,11 @@ if ($pf_site_setup) {
                 throw new RuntimeException('WordPress could not save the login hash');
             }
         }
+        if ($rehearsal) {
+            switch_theme('twentytwentyone');
+            $GLOBALS['wp_rewrite']->set_permalink_structure('/%postname%/');
+            flush_rewrite_rules(false);
+        }
         foreach (['auth', 'secure_auth', 'logged_in', 'nonce'] as $scheme) {
             wp_salt($scheme);
         }
@@ -177,6 +193,24 @@ if ($pf_site_login) {
     return;
 }
 
+if ($rehearsal && $pf_site_path === '/site/wp-admin/admin-ajax.php' && ($_GET['action'] ?? '') === 'rest-nonce') {
+    if (!is_user_logged_in()) {
+        http_response_code(403);
+        echo 'Forbidden';
+        return;
+    }
+    echo wp_create_nonce('wp_rest');
+    return;
+}
+if ($rehearsal && in_array($pf_site_path, ['/site/wp-admin/options-permalink.php', '/site/wp-admin/themes.php'], true)) {
+    if (!current_user_can('manage_options')) {
+        http_response_code(403);
+        echo 'Forbidden';
+        return;
+    }
+    require ABSPATH . 'wp-admin/' . basename($pf_site_path);
+    return;
+}
 if ($pf_site_admin) {
     if (!is_user_logged_in()) {
         wp_safe_redirect(wp_login_url(admin_url()));

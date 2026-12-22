@@ -77,7 +77,8 @@ export default {
     const asset = /^\/fixture\/asset\/([0-9a-f]{64})$/.exec(path);
     const assetCommit = /^\/fixture\/commit\/([0-9a-f]{64})$/.exec(path);
     const siteCron = path === '/fixture/site-cron' && env.PF_WASI_SITE_CRON === '1';
-    const loginBudget = path === '/fixture/login-budget';
+    const loginSnapshot = path === '/fixture/login-snapshot';
+    const loginBudget = loginSnapshot || path === '/fixture/login-budget';
     const methods = loginBudget ? ['POST'] : path === '/fixture' ? ['GET', 'HEAD', 'POST']
       : assetCommit ? ['POST']
         : path === '/fixture/cron' || asset || siteCron ? ['GET', 'POST'] : [];
@@ -92,11 +93,17 @@ export default {
     }
     if (loginBudget) {
       const window = Math.floor(Date.now() / 60000);
+      const columns = loginSnapshot ? `attempts, (SELECT revision FROM fixture WHERE id = 1) AS revision,
+          (SELECT snapshot FROM fixture WHERE id = 1) AS snapshot` : 'attempts';
       const row = await env.FIXTURE_DB.prepare(`INSERT INTO site_login_budget (id, window, attempts) VALUES (1, ?, 1)
         ON CONFLICT (id) DO UPDATE SET window = excluded.window,
           attempts = CASE WHEN site_login_budget.window = excluded.window THEN attempts + 1 ELSE 1 END
         WHERE site_login_budget.window != excluded.window OR attempts < 30
-        RETURNING attempts`).bind(window).first();
+        RETURNING ${columns}`).bind(window).first();
+      if (loginSnapshot && row) {
+        return row.snapshot == null ? new Response(null, { status: 204, headers: { ...headers, ETag: '"0"' } })
+          : new Response(row.snapshot, { headers: { ...headers, 'Content-Type': 'application/json', ETag: `"${row.revision}"` } });
+      }
       return new Response(null, { status: row ? 204 : 429, headers });
     }
     if (siteCron) return siteCronConfiguration(request, env.FIXTURE_DB);

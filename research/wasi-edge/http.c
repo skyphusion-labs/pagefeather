@@ -83,6 +83,7 @@ struct site_request {
     const char *method;
     const char *key;
     char authorization[1024];
+    char nonce[64];
     char request_type[128];
     char disposition[512];
     char cookie_header[8192];
@@ -92,7 +93,8 @@ struct site_request {
     char asset_digest[65];
     char content_type[128];
     char location[1024];
-    char cookies[8][1024];
+    // WordPress clears legacy cookie paths and sets fresh cookies on account changes.
+    char *cookies[32];
     size_t cookie_count;
     uint16_t status;
     bool header_overflow;
@@ -133,9 +135,12 @@ static int capture_site_headers(sapi_headers_struct *headers)
             valid = copy_site_header(site->location, sizeof(site->location), value);
         } else if (name_length == sizeof("set-cookie") - 1 && strncasecmp(entry->header, "set-cookie", name_length) == 0) {
             valid = site->cookie_count < sizeof(site->cookies) / sizeof(site->cookies[0]);
+            // Keep cookie storage off the guest stack, especially for requests without cookies.
+            valid = valid && strlen(value) < 1024;
             if (valid) {
-                valid = copy_site_header(site->cookies[site->cookie_count], sizeof(site->cookies[0]), value);
-                site->cookie_count++;
+                char *copy = strdup(value);
+                valid = copy != NULL;
+                if (valid) site->cookies[site->cookie_count++] = copy;
             }
         }
         if (!valid) site->header_overflow = true;
@@ -320,6 +325,8 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_URI", (const char *) uri->ptr, uri->len, 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_METHOD", method, strlen(method), 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_AUTHORIZATION", authorization, strlen(authorization), 0);
+            const char *nonce = active_site_request->nonce;
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_NONCE", nonce, strlen(nonce), 0);
             const char *request_type = active_site_request->request_type;
             const char *disposition = active_site_request->disposition;
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_TYPE", request_type, strlen(request_type), 0);
@@ -1338,7 +1345,12 @@ static bool public_site_enabled(void)
 static bool site_login_budget_applies(const proxy_string_t *uri, bool write, const char *authorization)
 {
     if (write && matches_route(uri, "/site/wp-login.php")) return true;
-    if (!has_path_prefix(uri, "/site/wp-json/") || strncmp(authorization, "Basic ", 6) != 0) return false;
+    if (strncmp(authorization, "Basic ", 6) != 0) return false;
+    if (!has_path_prefix(uri, "/site/wp-json/")
+#ifdef PF_WASI_CONFORMANCE
+        && !has_path_prefix(uri, "/site/?rest_route=/")
+#endif
+       ) return false;
     // PHP's strict Base64 decoder still allows ASCII whitespace.
     const char *payload = authorization + 6;
     payload += strspn(payload, " \t\r\n");
@@ -1355,6 +1367,17 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
 
     if (uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) return NULL;
 
+#ifdef PF_WASI_CONFORMANCE
+    if (method == PF_HTTP_TYPES_METHOD_DELETE
+        && has_path_prefix(uri, "/site/?rest_route=/wp/v2/users/1/application-passwords/")) return "DELETE";
+    if (matches_route(uri, "/site/wp-admin/admin-ajax.php?action=rest-nonce")
+        || matches_route(uri, "/site/wp-admin/options-permalink.php")
+        || matches_route(uri, "/site/wp-admin/themes.php")
+        || has_path_prefix(uri, "/site/?rest_route=/") || has_path_prefix(uri, "/site/wp-json/")) {
+        if (method == PF_HTTP_TYPES_METHOD_GET) return "GET";
+        if (method == PF_HTTP_TYPES_METHOD_POST) return "POST";
+    }
+#endif
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/") || has_path_prefix(uri, "/site/?"))) return "GET";
     if (method == PF_HTTP_TYPES_METHOD_POST
@@ -1554,7 +1577,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     const char *type = "text/plain";
     uint8_t *bytes = failed;
     size_t length = sizeof(failed) - 1;
-    bool write = strcmp(method, "POST") == 0;
+    bool write = strcmp(method, "GET") != 0;
     struct response_body *snapshot = calloc(1, sizeof(*snapshot));
     struct response_body *body = calloc(1, sizeof(*body));
     struct response_body *changed = write ? calloc(1, sizeof(*changed)) : NULL;
@@ -1567,15 +1590,30 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     char slot[320];
 
     if (!read_site_header(request, "authorization", site.authorization, sizeof(site.authorization))
+#ifdef PF_WASI_CONFORMANCE
+        || !read_site_header(request, "x-wp-nonce", site.nonce, sizeof(site.nonce))
+#endif
         || !read_site_header(request, "cookie", site.cookie_header, sizeof(site.cookie_header))
         || !read_site_header(request, "content-type", site.request_type, sizeof(site.request_type))
         || !read_site_header(request, "content-disposition", site.disposition, sizeof(site.disposition))
-        || !read_upload(request, &input, write, 64 * 1024 + 1)) {
+        || !read_upload(request, &input, strcmp(method, "POST") == 0, 64 * 1024 + 1)) {
         status = 400;
         goto finish;
     }
     if (!authority || !snapshot || !body || (write && !changed)) goto finish;
 
+#ifdef PF_WASI_CONFORMANCE
+    // Consume the same login quota and read the matching revision in one database statement.
+    bool limited_login = site_login_budget_applies(uri, write, site.authorization);
+    uint16_t current = limited_login
+        ? fetch_bridge(authority, key, "/fixture/login-snapshot", PF_HTTP_TYPES_METHOD_POST, NULL, snapshot, revision)
+        : fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
+    if (limited_login && current == 429) {
+        uint8_t limited[] = "Authentication rate limit reached\n";
+        send_response(out, 429, "text/plain", limited, sizeof(limited) - 1);
+        goto release;
+    }
+#else
     if (site_login_budget_applies(uri, write, site.authorization)) {
         uint16_t budget = fetch_bridge(authority, key, "/fixture/login-budget", PF_HTTP_TYPES_METHOD_POST,
                                         body, NULL, NULL);
@@ -1589,6 +1627,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
         }
     }
     uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
+#endif
     if (current != 200 && current != 204) goto finish;
     if (use_cache && site_home_cache_slot(slot, input.origin, authority, revision)) {
         enum cache_lookup lookup = lookup_guest(slot, body);
@@ -1649,6 +1688,7 @@ finish:
         send_response(out, status, type, bytes, length);
     }
 release:
+    for (size_t i = 0; i < site.cookie_count; i++) free(site.cookies[i]);
     free(site.asset);
     free(input.input);
     free(changed);

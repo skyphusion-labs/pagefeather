@@ -26,6 +26,13 @@ fi
 mkdir -p "$out"
 http_wit=$WASI_HTTP_WIT
 host_options=()
+if [ -n "$fixture" ] && [ -f "$fixture/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php" ]; then
+    if [ "${CONFORMANCE:-}" != on ] || [ "${THROWAWAY:-}" != 1 ]; then
+        echo "Refusing a throwaway marker outside a conformance build" >&2
+        exit 2
+    fi
+    host_options+=(-DPF_WASI_CONFORMANCE)
+fi
 if [ "${WASI_SQLITE_SEED_PAGE_DIGESTS:-0}" = 1 ]; then
     if [ -z "$fixture" ]; then
         echo "WASI_SQLITE_SEED_PAGE_DIGESTS requires an embedded SQLite seed" >&2
