@@ -16,6 +16,8 @@ const verbMutants = [
   ['V01', verb, 'if (!move.pointed) await activate(move);', 'if (!move.digest) await activate(move);', 'simulated \\w+: a repeat ends a move that stopped at writer.open'],
   ['V02', verb, "if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {", 'if (false) {', 'simulated \\w+: a cancel after the old store is retired'],
   ['V03', verb, 'const left = made ? await close(move) : null;', 'const left = null;', 'simulated \\w+: a cancel before the old store is retired'],
+  ['V05', 'install/local.mjs', "which === 'new' && !", 'false && !', 'simulated \\w+: remove after a cancel deletes the new store'],
+  ['V06', 'install/local.mjs', '(other.open || other.copy)', 'other.open', 'simulated \\w+: remove after a cancel deletes the new store'],
   ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
   ['V05', 'install/engine.mjs', 'const seen = await lasting(', 'const seen = await until(', 'simulated \\w+: a late reply of an old copy'],
   ['V06', 'install/engine.mjs', 'headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });', 'headers: { authorization: `Bearer ${token}` } });', 'simulated \\w+: a late reply of an old copy'],
@@ -32,6 +34,7 @@ const verbMutants = [
   ['V17', verb, 'const line = target.stale?.(record);', 'const line = null;', 'simulated \\w+: a move with a store token that may be valid'],
   ['V18', 'install/engine.mjs', "|| !(await isGone('database', step));", ';', 'simulated \\w+: one read that does not show the new database'],
   ['V19', verb, "const left = await target.end(record, 'old');", 'const left = null;', 'simulated \\w+: a move ends the service token of the old database'],
+  ['V20', verb, 'record.generation === move.source.generation ? [] : await target.publish(record)', '[]', 'simulated \\w+: a late reply of an old copy starts the proof after a cancel'],
 ];
 const moveMutants = [
   ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],

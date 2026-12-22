@@ -160,7 +160,7 @@ async function removeOthers(record, recordPath, out, unlink) {
     const files = [other.path, `${other.path}-wal`, `${other.path}-shm`];
     if (files.map(file => ownFile(file))[0]) {
       const found = await storeIn(other.path);
-      if (found !== other.storeId && !(other.open && found === null)) {
+      if (found !== other.storeId && !((other.open || other.copy) && found === null)) {
         refuse(`The file ${other.path} is not the store of this record. It was not deleted.`);
       }
     }
@@ -298,7 +298,15 @@ export function localTarget({ recordPath, out }) {
       out(startCommand(record));
       return [];
     },
-    end: async () => null,
+    // A cancelled move leaves the new file. It holds token digests and passkeys, so the record keeps its
+    // path, and "remove --delete-store" deletes it.
+    async end(record, which) {
+      const { move } = record;
+      if (which === 'new' && !(record.retired ?? []).some(item => item.path === move.path)) {
+        record.retired = [...record.retired ?? [], { path: move.path, storeId: move.destination.storeId, copy: true }];
+      }
+      return null;
+    },
   };
 }
 

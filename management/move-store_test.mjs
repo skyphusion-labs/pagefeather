@@ -172,6 +172,18 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       await assert.rejects(stat(snapshot), { code: 'ENOENT' });
     });
 
+  // Stopped before and after the new store has its writer row.
+  for (const event of ['store.restore', 'writer.moved']) {
+    pair(`remove after a cancel deletes the new store too, stopped at ${event}`, async ({ run, ok, failAt, stores }) => {
+      failAt(event);
+      assert.notEqual((await run('move-store')).code, 0);
+      await ok('move-store', '--cancel');
+      assert.equal((await stores()).length, 2);
+      await ok('remove', '--delete-store');
+      assert.equal((await stores()).length, 0);
+    });
+  }
+
   pair('a cancel whose new store does not record it keeps both stores closed',
     async ({ run, ok, read, failAt, writer }) => {
       const before = await read();
@@ -204,6 +216,21 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       await ok('move-store');
       assert.equal(reads, 6 + 61);
     });
+
+    // Step 8: after a cancel, an old copy of the service can answer too.
+    pair('a late reply of an old copy starts the proof after a cancel again',
+      async ({ ok, run, failAt, fetchWith }) => {
+        failAt('writer.moved');
+        await run('move-store');
+        let reads = 0;
+        fetchWith(real => (url, init) => {
+          if (!proof(url, init)) return real(url, init);
+          assert.equal(init.headers.connection, 'close');
+          return ++reads === 6 ? Promise.resolve(old()) : real(url, init);
+        });
+        await ok('move-store', '--cancel');
+        assert.equal(reads, 6 + 61);
+      });
 
     pair('a move is not confirmed while an old copy answers', async ({ run, ok, read, fetchWith }) => {
       let reads = 0;

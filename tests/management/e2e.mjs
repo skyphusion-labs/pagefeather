@@ -18,6 +18,7 @@ import { NEW_CONNECTION, quiet } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
 import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
+import { GONE, MOVE_STEPS, OLD_CREDENTIAL, databasesOf, moveSteps } from './e2e-move.mjs';
 
 const COMMAND = '{"command":"test-change"}';
 const CHALLENGE_LIFE = 300000;
@@ -40,19 +41,18 @@ export const STEPS = Object.freeze([
   'suspend the site', 'seeded failure is reported red', 'turn the write switch off while the service is on',
   'the provider holds what it held before, without the switch', 'the write switch off again changes nothing',
   'rotate and revoke the bearer token',
-  'move the state to another pair', 'a passkey is refused after the move until enabled again',
-  'remove', 'the store refuses the old service credential',
+  ...MOVE_STEPS, 'remove', 'the store refuses the old service credential', GONE,
 ]);
 
 // The steps that a provider cannot have. Each one is still printed as "not run", with its reason.
 export function notApplicable(provider) {
-  const move = 'the state move commands are not in this branch yet (#3543)';
-  const reasons = { 'move the state to another pair': move, 'a passkey is refused after the move until enabled again': move };
+  const reasons = {};
   if (provider === 'local') {
-    reasons['the store refuses the old service credential'] = 'the local service has no store credential';
+    reasons['the store refuses the old service credential'] = reasons[OLD_CREDENTIAL] = 'the local service has no store credential';
   }
   if (provider === 'cloudflare') {
-    reasons['the store refuses the old service credential'] = 'the Worker uses a D1 binding and holds no store credential';
+    reasons['the store refuses the old service credential'] = reasons[OLD_CREDENTIAL] =
+      'the Worker uses a D1 binding and holds no store credential';
   }
   if (provider !== 'cloudflare') {
     reasons['the provider holds what it held before, without the switch'] = 'this read of the settings is for a Worker only';
@@ -203,6 +203,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
   };
 
+  // through: a function that gets each provider request of the command before it is sent. Each
+  // other option is given to this one command only.
   // One "manage" command. The output stays in memory: it can hold a host name or a one-time secret.
   // Each hosted command takes the lock of the record, so one command runs at a time. "queue" ends when
   // the last command that was started ends.
@@ -212,14 +214,15 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     queue = next.then(() => {}, () => {});
     return next;
   }
-  async function command(line, { allow = [0] } = {}) {
+  async function command(line, { allow = [0], through, ...change } = {}) {
     const argv = line.concat('--provider', provider, '--record', recordPath);
     commands.push('manage ' + line.filter((word, i) => word.startsWith('--') || !line[i - 1]?.startsWith('--')).join(' '));
     const lines = [];
     let code;
     try {
       code = await runManage(argv, env, { out: text => lines.push(text) },
-        { ...extra, ...(hosted ? { fetchImpl: observed } : {}), terminal: false, actor: 'e2e' });
+        { ...extra, ...(hosted ? { fetchImpl: through ? (url, init) => through(url, init, observed) : observed } : {}),
+          ...change, terminal: false, actor: 'e2e' });
     } catch (error) {
       throw new Error(`manage ${line[0]} exit ${error.exitCode ?? 'error'}: ${error.message}`);
     }
@@ -636,12 +639,18 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await manage(['revoke', '--tenant', 'e2e', '--token-id', next.id]);
       want(await read(next.token), 401, 'the revoked token');
     });
+
+    await up(await install('on'));
+    await until(async () => (await submit('main', null, 'on')).status === 401, 'the write route does not answer');
+    await moveSteps({ provider, hosted, recordPath, record, env, extra, fetchImpl, waits, results, step, manage, up, send,
+      base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus, life: CHALLENGE_LIFE },
+    { owner });
   }
 
   // Read the database with a token, straight at the public database address. 401 or 403 is a refusal.
-  const storeStatus = async () => (await fetchImpl(credential.url.replace(/^libsql:/, 'https:').replace(/\/$/, '') + '/v2/pipeline', {
+  const storeStatus = async ({ url, token } = credential) => (await fetchImpl(url.replace(/^libsql:/, 'https:').replace(/\/$/, '') + '/v2/pipeline', {
     method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000),
-    headers: { authorization: 'Bearer ' + credential.token, 'content-type': 'application/json' },
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
   })).status;
 
@@ -652,6 +661,13 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     await stopServer?.();
     stopServer = null;
     if (!record()) return true;
+    const databases = databasesOf({ provider, record: record(), env, fetchImpl, extra });
+    const stood = await databases.there().catch(() => null);
+    const readBack = () => databases.count && step(GONE, async () => {
+      must(stood >= databases.count, 'the control: not each database was read before the remove');
+      expect(await databases.there(), 0, 'databases that are still there');
+      return { note: `${databases.count} databases` };
+    });
     if (!hosted) {
       const store = record().storePath;
       const there = () => [store, store + '-wal', store + '-shm', recordPath].filter(path => existsSync(path));
@@ -663,6 +679,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
         const after = await manage(['status']).then(() => '', error => error.message);
         must(after.includes('There is no record'), '"status" still shows an install');
       });
+      await readBack();
       return !there().length;
     }
     let before = null;
@@ -680,6 +697,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       });
     }
     const deleted = await step('remove', () => manage(['remove', '--delete-store']));
+    await readBack();
     return removed && deleted;
   }
 
