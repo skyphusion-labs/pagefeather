@@ -24,6 +24,11 @@ export const MAX_TTL = Object.freeze({
 });
 // Live challenges for one operation, and for one registration link.
 export const MAX_LIVE_CHALLENGES = 5;
+// Limits of one tenant: queued operations that can still start, and submissions
+// in one window of time. The store holds them, so all service instances share them.
+export const MAX_QUEUED_OPERATIONS = 20;
+export const MAX_SUBMISSIONS = 60;
+export const SUBMISSION_WINDOW = 3600000;
 // Expired challenges that one new challenge removes.
 export const EXPIRED_BATCH = 10;
 const allActions = Object.values(actions);
@@ -303,7 +308,8 @@ export function managementStore(driver, { storeId, generation }) {
       return query.page(await read(query));
     },
     // The operation ID is the claim ID. A retry with the same key and content
-    // resolves to { kind: 'existing' }, and with other content to 'conflict'.
+    // resolves to { kind: 'existing' }, and with other content to 'conflict'. A
+    // new operation above a limit of its tenant resolves to { kind: 'limited' }.
     async submit({ claimId, tenant, site, key, request, action, requesterDigest, ttl,
       changeId = null, enrollmentRevision = null, policyRevision = null }) {
       check({ tenant, site, key, request, action, requesterDigest },
@@ -330,8 +336,12 @@ export function managementStore(driver, { storeId, generation }) {
             AND state = 'active' AND revision = ${enrollmentRevision})`,
           sql`EXISTS (SELECT 1 FROM policies WHERE tenant = ${tenant} AND site = ${site} AND revision = ${policyRevision})`);
       }
+      const belowLimits = sql`(SELECT count(*) FROM operations WHERE tenant = ${tenant} AND state = 'queued'
+          AND expires_at > ${NOW}) < ${MAX_QUEUED_OPERATIONS}
+        AND (SELECT count(*) FROM operations WHERE tenant = ${tenant}
+          AND created > ${NOW} - ${SUBMISSION_WINDOW}) < ${MAX_SUBMISSIONS}`;
       const result = await attempt({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
-        actor: { kind: 'token', name: requesterDigest } }, all(...conditions),
+        actor: { kind: 'token', name: requesterDigest } }, all(...conditions, belowLimits),
       won => [sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
           request, required_action, requester_token, expires_at, change_id, enrollment_revision, policy_revision)
         SELECT ${claimId}, ${tenant}, ${principal}, ${site}, ${key}, ${digest}, 'queued', ${NOW}, ${NOW},
@@ -342,7 +352,12 @@ export function managementStore(driver, { storeId, generation }) {
       try {
         const row = await one(sql`SELECT * FROM operations WHERE tenant = ${tenant} AND principal = ${principal}
           AND key = ${key} AND ${requester}`);
-        if (!row) return none;
+        // Only a requester who could submit now learns that a limit is the cause.
+        if (!row) {
+          const limited = result.kind === 'refused' &&
+            await one(sql`SELECT 1 AS n WHERE ${all(...conditions)} AND NOT (${belowLimits})`);
+          return limited ? { kind: 'limited' } : none;
+        }
         const same = row.digest === digest && row.required_action === action &&
           row.requester_token === requesterDigest && row.change_id === changeId;
         return same ? { kind: 'existing', operation: row } : { kind: 'conflict' };
@@ -392,6 +407,17 @@ export function managementStore(driver, { storeId, generation }) {
         operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId}`),
         won => [sql`UPDATE operations SET state = ${state}, result = ${JSON.stringify(publicResult(result))}, updated = ${NOW}
           WHERE id = ${operationId} AND state = 'running' AND ${won}`]);
+    },
+    // The service itself ends a confirmed test change. No executor runs. The
+    // action is a condition here, so this never ends real work.
+    completeTest({ claimId, tenant, site, operationId, runClaimId }) {
+      check({ tenant, site, operationId, runClaimId }, { ...scope, operationId: 'uuid', runClaimId: 'uuid' });
+      return write({ claimId, event: 'operation.completed', tenant, site, subject: operationId,
+        actor: { kind: 'service', name: 'test-change' } },
+      operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId}
+        AND o.required_action = ${actions.testChange}`),
+      won => [sql`UPDATE operations SET state = 'completed', result = ${JSON.stringify(publicResult({ code: 0, ok: true }))},
+        updated = ${NOW} WHERE id = ${operationId} AND state = 'running' AND ${won}`]);
     },
     // Mark interrupted work. Call only when its executor is known to be stopped.
     recover({ claimId, actor, tenant, site, operationId }) {
@@ -631,7 +657,7 @@ export function managementStore(driver, { storeId, generation }) {
 
   const audit = {
     // principal is found from the token, link, approval or passkey that the row
-    // names. It is null for an operator and for a page.
+    // names. It is null for an operator, a page and the service.
     list: tenant => read(sql`SELECT a.*, CASE substr(a.actor, 1, instr(a.actor, ':') - 1)
         WHEN 'token' THEN (SELECT principal FROM tokens WHERE digest = substr(a.actor, 7))
         WHEN 'link' THEN (SELECT principal FROM registration_links WHERE digest = substr(a.actor, 6))
