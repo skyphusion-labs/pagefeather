@@ -172,6 +172,8 @@ mutant('worker preview wp: a default add still lists the KV namespace (pagefeath
 mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const kvWanted", 'const kvWanted']]);
 mutant('worker update: no namespace is made for L2=on (pagefeather#2648)', SA, [[SF, "if (needsKv) { // #2648", 'if (false) { // #2648']]);
 mutant('worker update: a namespace of that title is adopted (pagefeather#2648)', SA, [[SF, "if (kv.created !== true && !nonce) refuse(`worker update:", "if (false) refuse(`worker update:"]]);
+mutant('worker update: a failed upload leaves the new namespace (pagefeather#2648)', SA, [[SF, "if (madeKv) await releaseUpdateKv(", "if (false) await releaseUpdateKv("]]);
+mutant('worker update: an unknown upload result deletes the namespace (pagefeather#2648)', SA, [[SF, "if (!up || (up.status >= 400 && up.status < 500)) {", "if (true) {"]]);
 mutant('worker preview update: the namespace to create is not listed (pagefeather#2648)', SA, [[SF, "if (update.needsKv) resources.push(", 'if (false) resources.push(']]);
 mutant('worker update: a secret Redis backend setting is not seen (pagefeather#2648)', SA, [[WC, "b.type === 'secret_text' || ", '']]);
 mutant('worker update: an unrecorded on stays on (pagefeather#2648)', SA, [[WC, "const to = chosen ?? (turnOff ? 'off' : undefined);", 'const to = chosen;']]);

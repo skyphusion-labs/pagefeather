@@ -149,7 +149,7 @@ function makeCf(init = {}) {
         return okJ({});
       }
       if (method === 'PUT') {
-        if (st.failUpload && !n.startsWith('pf-plancheck-')) return bad(403, 10000);
+        if (st.failUpload && !n.startsWith('pf-plancheck-')) return bad(st.failUpload === 'unknown' ? 502 : 403, 10000);
         const meta = JSON.parse(await init2.body.get('metadata').text());
         if (n.startsWith('pf-plancheck-')) {
           if (st.plan === 'free') return bad(400, 100328);
@@ -760,6 +760,20 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const no = await go(['update', 'blog'], taken, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
   ok('#2648 update does not adopt a namespace of that title, and says what to do',
     no.code !== 0 && /not adopted\. Delete it if it is yours, then run the update again/.test(no.err) && !taken.scripts.get('blog').meta.bindings.some((b) => b.name === 'OC_KV'), `${no.code} ${no.err}`);
+  const l2on = { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } };
+  const fails = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], fails);
+  fails.failUpload = true;
+  const f1 = await go(['update', 'blog'], fails, l2on);
+  ok('#2648 a refused upload deletes the namespace this run made, and says so', f1.code !== 0 && fails.kvs.size === 0 && /deleted KV namespace pf-sa-blog-oc .*Run the update again/.test(f1.err), `${f1.code} ${f1.err} kvs=${fails.kvs.size}`);
+  fails.failUpload = false;
+  const f2 = await go(['update', 'blog'], fails, l2on);
+  ok('#2648 the second run turns L2 on', f2.code === 0 && fails.kvs.size === 1 && fails.scripts.get('blog').meta.bindings.some((b) => b.name === 'OC_KV'), `${f2.code} ${f2.err}`);
+  const lost = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], lost);
+  lost.failUpload = 'unknown';
+  const unk = await go(['update', 'blog'], lost, l2on);
+  ok('#2648 an upload with an unknown result deletes nothing and names the namespace', unk.code !== 0 && lost.kvs.size === 1 && /result is unknown, so KV namespace pf-sa-blog-oc .*stays/.test(unk.err), `${unk.code} ${unk.err} kvs=${lost.kvs.size}`);
   const u = await go(['update', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
   ok('#2648 update uploads the new choice and records it', u.code === 0 && rec() === 'off' && st.scripts.get('blog').meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off', `${u.code} ${u.err}`);
   const st2 = makeCf({ plan: 'paid' });

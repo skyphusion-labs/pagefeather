@@ -1067,6 +1067,7 @@ async function updateCmd(ctx, a, env, io) {
   };
   if (placement) metadata.placement = placement;
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
+  let madeKv = null; // the namespace THIS run created: the only one a failure here may delete
   if (needsKv) { // #2648: the title `worker remove` expects, and the adoption rule of add: only a retry-file title is reused.
     const nonce = retryNonceOf(own1.tags);
     const title = retryName(ocKvTitleFor(a.name), nonce);
@@ -1074,13 +1075,36 @@ async function updateCmd(ctx, a, env, io) {
     if (kv.created !== true && !nonce) refuse(`worker update: a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, then run the update again. Nothing was uploaded.`);
     bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
     io.err(`worker update: KV namespace ${title} (${kv.id}) for the object cache.`);
+    if (kv.created === true) madeKv = { id: kv.id, title };
   }
-  await applyPacks(ctx, a.name, remote, metadata, io, io.err);
-  const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
-  if (!up.ok) throw opError('worker update upload', a.name, up);
+  let up;
+  try {
+    await applyPacks(ctx, a.name, remote, metadata, io, io.err);
+    up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
+    if (!up.ok) throw opError('worker update upload', a.name, up);
+  } catch (e) {
+    if (madeKv) await releaseUpdateKv(ctx, a.name, madeKv, up, io);
+    throw e;
+  }
   await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove
   io.out(JSON.stringify({ name: a.name, kind, updated: true }, null, 2));
   return 0;
+}
+
+// #2648: a failed update must not leave a namespace that stops the next run. A refused upload (4xx), or none, cannot have bound it: it is
+// deleted. After a timeout or a 5xx the upload may have landed, so nothing is deleted: the live bindings are read and the next step is named.
+async function releaseUpdateKv(ctx, name, kv, up, io) {
+  const what = `KV namespace ${kv.title} (${kv.id}), made by this run`;
+  if (!up || (up.status >= 400 && up.status < 500)) {
+    const d = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/storage/kv/namespaces/${kv.id}`);
+    io.err(d.ok || d.status === 404 ? `worker update: deleted ${what}. Run the update again.`
+      : `worker update: ${what}, could not be deleted (HTTP ${d.status}). Delete it, then run the update again.`);
+    return;
+  }
+  let bound = null;
+  try { bound = (await activeWorkerVersion(ctx, name, 'worker update')).bindings.some((b) => b.namespace_id === kv.id); } catch { /* unknown */ }
+  io.err(bound ? `worker update: the upload failed to report, but the live Worker binds ${what}. It stays.`
+    : `worker update: the upload result is unknown, so ${what}, stays. Run the update again. If it says the namespace exists, delete it first.`);
 }
 
 // Do not copy provider messages or fetch exceptions into the public report.
