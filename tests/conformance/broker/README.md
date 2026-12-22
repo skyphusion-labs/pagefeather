@@ -162,3 +162,20 @@ TM-RC1212 and TM-v3 numbers.
   stem. The broker checks the names it sees in the account after the fact (class b and d), not the names a job would have made.
 * The lead's read tokens and the baseline files are lead data; `make_lead_baselines.py` can only refuse a shape it can see.
 * The dead PlanetScale helpers, and some rc1212 doc strings, are parked on #1805.
+
+### Match an Azure assignment to the receipt (#2841)
+
+The assignment names a key in `kinds.json`. The receipt names the site's
+`SITE_KIND`. Several assignments can use the same site kind.
+
+For each Azure assignment in this lane, startup requires a host in the
+verified receipt and a MySQL tier (`a` or `approach-a`). It refuses the
+two SQLite tiers and unknown tiers before minting. A plain assignment
+cannot carry a host.
+
+Format 3 has no separate provider field. The provider check starts in
+`preflight.py`. Its `host_problems` requires a host for
+`MYSQL_PROVIDER=azure` and refuses a host for other providers.
+The broker checks the resulting host map and site kind. Run
+`python3 -I tests/conformance/broker/run_tests.py` for both allowed tiers
+and the three refusals.

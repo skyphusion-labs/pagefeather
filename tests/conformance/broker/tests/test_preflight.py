@@ -159,7 +159,7 @@ class Preflight(B4Case):
         self.kinds["k2"] = {"cf": self.kinds["k1"]["cf"], "doc": "kind-doc:2"}
         jk = job_kinds or {j: "k1" for j in jobs}
         # assign: the lead's kind name per job (assign.json); site_kinds: the receipt's SITE_KIND per job, which is NOT a kinds.json key (several kinds share one SITE_KIND)
-        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=site_kinds or jk, assign=jk if assign is None else assign)
+        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=site_kinds or {j: "a" if k == "k1" else "b-dosql" for j, k in jk.items()}, assign=jk if assign is None else assign)
         for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):   # a re-arm starts from no server file
             if ("azure-admin-%s.env" % n in b.INPUTS):
                 b.INPUTS.pop("azure-admin-%s.env" % n, None)
@@ -201,6 +201,16 @@ class Preflight(B4Case):
         self.assertIn("not azure", self.refuses("a host on a job whose ASSIGNED kind is plain"))
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1", "a2": "k1"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
         self.assertIn("mr1214p-b02", self.refuses("an ASSIGNED azure kind with no host"))
+
+    def test_azure_assignment_requires_a_mysql_site_kind(self):
+        for tier in ("b-dosql", "paid-dosql", "unknown", "a", "approach-a"):
+            with self.subTest(tier=tier):
+                self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ},
+                               site_kinds={"a1": tier})
+                if tier in ("a", "approach-a"):
+                    self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
+                else:
+                    self.assertIn("MySQL tier", self.refuses("Azure on " + tier))
 
     def test_a_job_of_this_lane_with_no_usable_assign_entry_refuses_the_start(self):
         """Fail closed: no assign entry, or an assigned kind that kinds.json does not define, is refused at the start (never a skipped check)."""
