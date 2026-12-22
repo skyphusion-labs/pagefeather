@@ -72,6 +72,26 @@ expires, or `null` below the limit. An unknown operation or link also gives
 Each new challenge also removes at most 10 expired challenges that were not
 used. The audit rows of those challenges stay.
 
+## Limits on submissions
+
+One tenant can have at most 20 queued operations, and it can submit at most 60
+new operations in one hour. The statement that adds the operation counts both,
+so all instances of the service share the limits. At a limit `submit` adds
+nothing: no operation and no audit row. It gives `limited`.
+
+A cancelled, refused, expired or started operation gives its place in the queue
+back. The limit for one hour counts each new operation, whatever became of it.
+A retry adds nothing, so it does not count, and it gives the first operation
+also at a limit.
+
+## End of a test change
+
+`operations.completeTest` ends a confirmed test change as `completed`. No
+executor runs, because the test change does nothing. The deciding statement
+checks that the operation runs, that the caller names the claim that started it,
+that the action is `packages.test_change`, and that the writer is current. It
+cannot end other work.
+
 ## Writer authority
 
 The table `writer_authority` has one row: the store ID, a generation and a
@@ -100,6 +120,7 @@ The actor says who acted:
 | `approval:<approval ID>` | The approval that started the work |
 | `passkey:<credential ID>` | A passkey that confirmed or refused |
 | `link:<digest>` | A registration link |
+| `service:test-change` | The service, when it ends a confirmed test change |
 | `page:<name>` | A page that asked for a challenge. The person is not known yet |
 
 `audit.verify()` reads the rows in order and reports the first bad row. The

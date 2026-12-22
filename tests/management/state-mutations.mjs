@@ -95,6 +95,15 @@ const storeMutants = [
   ['S45', store, 'a.requester = o.principal AND ', '', 'approvals: a changed approval'],
   ['S46', store, ' AND a.requester_token = o.requester_token', '', 'approvals: a changed approval'],
   ['S47', store, 'AND g.site = ${site} AND', 'AND (g.site = ${site} OR g.site IS NULL) AND', 'approvals: an approval needs'],
+  // The limits and the completion for the write routes (#3234).
+  ['S53', store, ' AND state = \'queued\'\n          AND expires_at > ${NOW}) <', ' AND state = \'queued\') <', 'submissions: the number'],
+  ['S54', store, ") < ${MAX_QUEUED_OPERATIONS}", ') >= 0', 'submissions: the number'],
+  ['S55', store, ') < ${MAX_SUBMISSIONS}', ') >= 0', 'submissions: the number'],
+  ['S56', store, 'FROM operations WHERE tenant = ${tenant} AND state', 'FROM operations WHERE state', 'submissions: the number'],
+  ['S57', store, 'AND created > ${NOW} - ${SUBMISSION_WINDOW}', '', 'submissions: the number'],
+  ['S58', store, "SELECT 1 AS n WHERE ${all(...conditions)} AND NOT", 'SELECT 1 AS n WHERE NOT', 'submissions: the number'],
+  ['S59', store, "o.run_claim = ${runClaimId}\n        AND", "${runClaimId} <> ''\n        AND", 'test change: the service'],
+  ['S60', store, '\n        AND o.required_action = ${actions.testChange}', '', 'test change: the service'],
   ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],
   ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
 ];
