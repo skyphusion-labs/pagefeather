@@ -46,6 +46,8 @@ status:
   --audit-count N --audit-full H  the pair of an earlier status, to check that no row of then has changed
 install:
   --origin https://HOST           a host name that you control (else the provider name)
+  --writes on|off                 the write routes and passkey pages. Off on a first install; a
+                                  repeat without this option keeps the setting
   --port N, --store FILE          local only: the loopback port and the store file
   --accept-host-name HOST         passkeys will belong to this host name
   --change-host-name-ending-passkeys
@@ -71,7 +73,7 @@ const site = { '--tenant': 'tenant', '--site': 'site' };
 const only = {
   install: { ...cloud, '--origin': 'origin', '--port': 'port', '--store': 'store', '--accept-host-name': 'acceptHost',
     '--change-host-name-ending-passkeys': true, '--ignore-existing-service': true, '--region': 'region',
-    '--storage-region': 'storageRegion', '--resolve-step': 'resolve',
+    '--storage-region': 'storageRegion', '--writes': 'writes', '--resolve-step': 'resolve',
     '--abandon-step': 'abandon' },
   status: { ...cloud, '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
   upgrade: { ...cloud, '--rotate-store-credential': true },
@@ -125,6 +127,7 @@ export function parseManage(argv) {
   if (options.provider !== 'bunny' && (options.region || options.storageRegion)) {
     refuse('--region and --storage-region are for --provider bunny.');
   }
+  if (options.writes !== undefined && !['on', 'off'].includes(options.writes)) refuse('--writes must be on or off.');
   return options;
 }
 

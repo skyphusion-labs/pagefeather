@@ -58,7 +58,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
 
   async function upload(record, bundle) {
     const bindings = checkWorkerBindings(workerBindings({ origin: record.origin, databaseId: record.steps.database.id,
-      storeId: record.storeId, generation: record.generation }));
+      storeId: record.storeId, generation: record.generation, writes: record.writes === true }));
     const form = new FormData();
     form.append('metadata', new Blob([JSON.stringify({ main_module: 'service.mjs', bindings,
       compatibility_date: COMPATIBILITY_DATE })], { type: 'application/json' }));

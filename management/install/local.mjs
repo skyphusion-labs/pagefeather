@@ -4,7 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateStore } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
-import { loadRecord, locked, newRecord, refuse, saveRecord } from './record.mjs';
+import { loadRecord, locked, newRecord, refuse, saveRecord, switchText } from './record.mjs';
+import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 
 const schema = () => readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 // The service file is in a source checkout only.
@@ -23,7 +24,10 @@ const quoted = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
 function startCommand(record) {
   if (!existsSync(serve)) return 'To start the service, use a source checkout: this package does not hold it.';
   const port = new URL(record.origin).port || '80';
-  return [`start: PF_MANAGEMENT_SQLITE=${quoted(record.storePath)} PF_MANAGEMENT_ORIGIN=${record.origin}`,
+  // The write routes also need the store that they write and its generation.
+  const writes = record.writes
+    ? ` PF_MANAGEMENT_WRITES=test-change ${STORE_ID_VAR}=${record.storeId} ${GENERATION_VAR}=${record.generation}` : '';
+  return [`start: PF_MANAGEMENT_SQLITE=${quoted(record.storePath)} PF_MANAGEMENT_ORIGIN=${record.origin}${writes}`,
     `PF_MANAGEMENT_PORT=${port} deno run --allow-env --allow-read --allow-write=${quoted(dirname(record.storePath))}`,
     `--allow-net=127.0.0.1:${port} ${quoted(serve)}`].join(' ');
 }
@@ -60,6 +64,10 @@ export async function installLocal({ options, recordPath, out, actor }) {
       record.store.setUp = true;
       saveRecord(recordPath, record);
     }
+    if (options.writes !== undefined) {
+      record.writes = options.writes === 'on';
+      saveRecord(recordPath, record);
+    }
     const host = new URL(record.origin).hostname;
     if (options.acceptHost !== undefined) {
       if (options.acceptHost !== host) refuse(`--accept-host-name does not match. The host name is ${host}.`);
@@ -72,6 +80,8 @@ export async function installLocal({ options, recordPath, out, actor }) {
       out(`A local passkey belongs to ${host} on this computer. It is no defence against another program of the same user.`);
       out(`No registration link is given until you accept it: --accept-host-name ${host}`);
     }
+    out(switchText(record));
+    if (options.writes !== undefined) out('A running service reads the switch when it starts. Restart it.');
     out(startCommand(record));
     return 0;
   });

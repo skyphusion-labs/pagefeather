@@ -23,6 +23,14 @@ driver, and no option or variable turns it on.
   `policy` without `--self-confirm`. Every other operator command stops with
   `hosted_writes_off` before it calls a provider.
 
+## The write switch
+
+`manage install --writes on` turns on the write routes and the passkey pages of the service.
+The switch is off on a first install. A repeat install without `--writes` keeps the setting, and
+`--writes off` turns it off. `install` and `status` print the setting. The switch does not turn on
+writes for a hosted store while hosted writes are off. A local service reads the switch when it
+starts, so restart it with the printed command.
+
 ## Status and the audit chain
 
 `status` prints the `count` and `full` value of the audit chain in the store. Keep the pair

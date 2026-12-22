@@ -172,6 +172,11 @@ const revokeMutants = [
   ['B07', 'install/engine.mjs', 'return response.status === 401;', 'return true;', 'a rotation is not confirmed when the service'],
 ];
 
+// The write switch of the install command. The named case of install_test.mjs must fail.
+const switchMutants = [
+  ['W01', 'install/local.mjs', "record.writes = options.writes === 'on';", 'record.writes = false;', 'local: the write switch adds'],
+];
+
 // The operator commands. The named case of operator-commands_test.mjs must fail.
 const commands = 'install/command.mjs';
 const operator = 'install/operator.mjs';
@@ -225,6 +230,12 @@ for (const [number, file, from, , name] of revokeMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const switchTests = read('install_test.mjs');
+for (const [number, file, from, , name] of switchMutants) {
+  if (read(file).split(from).length !== 2 || !switchTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 const operatorTests = read('operator-commands_test.mjs');
 for (const [number, file, from, , name] of operatorMutants) {
   if (read(file).split(from).length !== 2 || !(operatorTests.includes("'" + name) || operatorTests.includes('`' + name))) {
@@ -232,7 +243,7 @@ for (const [number, file, from, , name] of operatorMutants) {
   }
 }
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length + operatorMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length + operatorMutants.length + switchMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -253,7 +264,8 @@ if (process.argv.includes('--check')) {
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
     ['revoke_test.mjs', revokeMutants],
-    ['operator-commands_test.mjs', operatorMutants]]) {
+    ['operator-commands_test.mjs', operatorMutants],
+    ['install_test.mjs', switchMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {

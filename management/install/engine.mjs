@@ -4,7 +4,7 @@
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { auditLines } from './audit-lines.mjs';
-import { loadRecord, locked, newRecord, refuse, saveRecord, unknownSteps } from './record.mjs';
+import { loadRecord, locked, newRecord, refuse, saveRecord, switchText, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
@@ -116,7 +116,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return locked(recordPath, async () => {
       let record = open();
       // A new store needs a write. Stop before anything is made at the provider.
-      if (!record?.store.setUp) store.ready(provider.name);
+      // The write routes need a store that this package writes to.
+      if (!record?.store.setUp || options.writes === 'on') store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');
       await provider.awaitKey?.();
       if (!record) {
@@ -133,6 +134,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await settle(record, options);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       await present(record);
+
+      // The switch of the owner. Without the option the recorded value stays; a new record has it off.
+      if (options.writes !== undefined) record.writes = options.writes === 'on';
 
       const ensure = ensureIn(record);
       const changes = options.origin !== undefined && record.origin !== null && options.origin !== record.origin;
@@ -172,6 +176,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       out(`installed: ${provider.name} ${record.name}, version ${record.release.version}`);
       out(`origin: ${record.origin}`);
+      out(switchText(record));
       hostText(record);
       for (const problem of problems) out(`not confirmed: ${problem}`);
       return problems.length ? 3 : 0;
@@ -300,6 +305,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const bad = line => { good = false; out(line); };
     out(`install: ${provider.name} ${record.name}`);
     out(`origin: ${record.origin ?? 'not set'}`);
+    out(switchText(record));
     for (const step of unknownSteps(record)) bad(unknownLine(step));
     for (const [kind, step] of Object.entries(record.steps)) {
       if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);

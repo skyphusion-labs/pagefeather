@@ -64,3 +64,6 @@ export function requireAcceptedHost(record) {
     refuse('Accept the host name first: run "pagefeather manage install" with --accept-host-name <host>.');
   }
 }
+
+// The write switch of the owner, as install and status print it.
+export const switchText = record => `write switch: ${record.writes ? 'on' : 'off'}`;

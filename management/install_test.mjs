@@ -251,6 +251,31 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.equal(removed.code, 0, removed.text);
   });
 
+  test('the write switch is off on a first install, a repeat keeps it, and only on or off are taken', async ({ run, read }) => {
+    assert.match((await run('install')).text, /^write switch: off$/m);
+    const on = await run('install', '--writes', 'on');
+    assert.equal(on.code, 0, on.text);
+    assert.match(on.text, /^write switch: on$/m);
+    assert.match((await run('install')).text, /^write switch: on$/m);
+    assert.match((await run('status')).text, /^write switch: on$/m);
+    const bad = await run('install', '--writes', 'yes');
+    assert.equal(bad.code, 2);
+    assert.match(bad.text, /--writes must be on or off/);
+    assert.equal((await read()).writes, true);
+    assert.match((await run('install', '--writes', 'off')).text, /^write switch: off$/m);
+    assert.equal((await read()).writes, false);
+  });
+
+  test('with hosted writes off, the write switch cannot be turned on, and can be turned off', async ({ run, read, hostedWrites }) => {
+    assert.equal((await run('install', '--writes', 'on')).code, 0);
+    hostedWrites(false);
+    const refused = await run('install', '--writes', 'on');
+    assert.equal(refused.code, 2);
+    assert.match(refused.text, /hosted_writes_off/);
+    assert.equal((await run('install', '--writes', 'off')).code, 0);
+    assert.equal((await read()).writes, false);
+  });
+
   test('status prints the audit count and full, and checks a kept pair', async ({ state, run }) => {
     await run('install');
     const first = (await run('status')).text;
@@ -377,4 +402,23 @@ Deno.test('no shipped or bundled module imports the simulated providers', async 
     // Only the store module itself names the drivers argument.
     if (path !== 'management/install/store-ops.mjs') assert.ok(!/hostedStore\([^)]*drivers/.test(text), path);
   }
+});
+
+Deno.test('local: the write switch adds the store variables to the start command, and off removes them', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pf-local-'));
+  const record = join(directory, 'record.json');
+  const run = async (...args) => {
+    let text = '';
+    assert.equal(await runManage(['install', '--provider', 'local', '--record', record, ...args], {},
+      { out: line => { text += line + '\n'; } }), 0, text);
+    return text.split('\n').find(line => line.startsWith('start: '));
+  };
+  try {
+    assert.doesNotMatch(await run('--port', '8797', '--store', join(directory, 'm.db')), /PF_MANAGEMENT_WRITES/);
+    const on = await run('--writes', 'on');
+    const { storeId, generation } = JSON.parse(await readFile(record, 'utf8'));
+    assert.ok(on.includes(` PF_MANAGEMENT_WRITES=test-change PF_MANAGEMENT_STORE_ID=${storeId} PF_MANAGEMENT_GENERATION=${generation} `), on);
+    assert.equal(await run(), on);
+    assert.doesNotMatch(await run('--writes', 'off'), /PF_MANAGEMENT_WRITES/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
