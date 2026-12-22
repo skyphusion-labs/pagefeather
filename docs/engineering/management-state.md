@@ -307,7 +307,11 @@ passkey.
   copy can then never become active.
 - After step 7, `cancelMove` gives the authority back to the source. It works
   only while the copy has no write of its own. After such a write, move the state
-  back into a new store. The tokens of the source stay revoked.
+  back into a new store.
+- After `cancelMove`, all tokens stay revoked, in the source and in the copy, so
+  issue new ones. The open challenges, registration links and queued operations
+  of the source are not ended. They stay valid until they expire. Cancel a queued
+  operation that must not run.
 
 ### Another service for the same store
 
