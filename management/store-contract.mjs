@@ -444,13 +444,16 @@ export const contractCases = {
     await kind(f.store.operations.submit(submission), 'won');
     const blind = f.using({ atomic: s => f.driver.atomic(s), async read() { throw new StoreError('unavailable'); } });
     await kind(blind.operations.submit(submission), 'unknown');
-    // The first read answers, and the read of the operation does not.
-    let reads = 0;
+    // Each read answers, except the read of the operation by its key. The case
+    // finds that read by its text, so another read in the store cannot move it.
+    let failed = 0;
     const half = f.using({ atomic: s => f.driver.atomic(s), async read(s) {
-      if (reads++) throw new StoreError('unavailable');
-      return f.driver.read(s);
+      if (!/^SELECT \* FROM operations WHERE [^]*\bkey = /.test(s.sql)) return f.driver.read(s);
+      failed++;
+      throw new StoreError('unavailable');
     } });
     assert.deepEqual(await half.operations.submit(submission), { kind: 'unknown', claimId });
+    assert.equal(failed, 1, 'the read of the operation did not fail one time');
     // The requester lost its authority, so the operation is not shown.
     await raw(f, 'UPDATE tokens SET revoked_at = 1 WHERE digest = ?', f.dev.digest);
     assert.deepEqual(await f.store.operations.submit(submission), { kind: 'unknown', claimId });
