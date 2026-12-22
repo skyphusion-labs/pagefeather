@@ -311,9 +311,9 @@ class Must8Split(B4Case):
 
     def test_a_presign_is_limited_to_the_lane_prefix(self):
         ep = "https://%s.r2.cloudflarestorage.com" % FREE
-        self.assertTrue(b._sign("GET", "/mr1214p-results/box/mr1214p-b03/k", {}, ep, "kid", "secret"))
+        self.assertTrue(b._sign("GET", "/mr1214p-results/box/mr1214p-b03/k", {}, ep, "kid", "secret", stem="mr1214p-b03"))
         for path in ("/mr1214p-results/box/mr1214w-b03/k", "/mr1214p-results/box/k", "/mr1214p-results/other/mr1214p-b03/k", "/mr1214w-results/box/mr1214p-b03/k"):
-            with self.assertRaises(b.Refused, msg=path): b._sign("GET", path, {}, ep, "kid", "secret")
+            with self.assertRaises(b.Refused, msg=path): b._sign("GET", path, {}, ep, "kid", "secret", stem="mr1214p-b03")
 
     def test_a_baseline_with_a_results_bucket_is_refused(self):
         api, lb = state(); lb["r2"]["mr1214p-results"] = 0

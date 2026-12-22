@@ -794,7 +794,7 @@ class FakeBroker:
         self.calls.append((m, p))
         return 200, {"result": {"name": "cq7k2mp-b01-cf"}}
 
-    def s3(self, m, key=None, q=None):
+    def s3(self, m, key=None, q=None, *, stem):
         return 404, b""
 
     def purge_prefix(self, p):
@@ -839,9 +839,9 @@ class Ops(unittest.TestCase):
             self.require_lane(prefix.split("/")[1])
             return super().purge_prefix(prefix)
 
-        def s3(self, method, key=None, query=None):
+        def s3(self, method, key=None, query=None, *, stem):
             self.require_lane(key.split("/")[1])
-            return super().s3(method, key, query)
+            return super().s3(method, key, query, stem=stem)
 
         def boxlog_unregister(self, stem):
             self.require_lane(stem)

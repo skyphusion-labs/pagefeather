@@ -1,5 +1,17 @@
 # The parallel conformance broker (mr1214)
 
+## Run boundaries (#2835)
+
+The caller supplies the owning run stem separately from the object key.
+The signer checks the lane and the full `box/<stem>/` prefix. It rejects
+dot segments. A sibling run in the same lane cannot share this prefix.
+
+Both scan paths take token values and IDs from all boxes held by this
+process. Each box is read under its own lock. This is a snapshot per box.
+A later COLLECT process cannot recover values that START already erased.
+For class (b), the sweep logs the scope, resource kind and count. A sweep
+without a run stem uses the lane prefix. It omits names and credentials.
+
 Issue #2545, epic #2548. Since #2760 the START and COLLECT workflows import it (see the next section); it is not part of the product. It runs the conformance boxes of one **lane** at a time, several boxes at once, on a Cloudflare account that
 also holds the live stack. Its controls are ernst's threat model TM-MR1214 (#2548, comment 7716275667). Each MUST that this file carries has a unit test with a red case.
 

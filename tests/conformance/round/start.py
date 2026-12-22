@@ -306,7 +306,7 @@ def teardown_stem(arm, sub, e, pending_rules):
     ok = ok and not sw["left"]
     dz = b.destroy_box(stem, e.get("instance_id") or instance_id_of(stem))
     ok = bool(dz.get("gone")) and ok
-    c, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % stem, stem))
+    c, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % stem, stem), stem=stem)
     return ok and c == 404
 
 
@@ -521,7 +521,7 @@ def _run(ctx, st):
     for lane in lanes:
         guard("config", b.configure_round, lane, tag, dict(inputs, **{"baseline.json": json.dumps(baseline), "perm_allow.json": allow_json}), ctx.run_root, ctx.consts)
         for j in [x for x in plan["jobs"] if x["lane"] == lane]:
-            code, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % j["box"], j["box"]))
+            code, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % j["box"], j["box"]), stem=j["box"])
             if code != 404:
                 raise Stop("creds", "CREDS_KEY_LEFT")
     out.say("START done: %d boxes released, deadline %d" % (len(plan["jobs"]), rc.rec["deadline"]))

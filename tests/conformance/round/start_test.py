@@ -217,7 +217,7 @@ class World:
             return 0, ""
         return 0, ""
 
-    def s3(self, method, key=None, query=None):
+    def s3(self, method, key=None, query=None, *, stem):
         self.calls += 1
         if method == "GET" and key is None:
             pre = (query or {}).get("prefix", "")
