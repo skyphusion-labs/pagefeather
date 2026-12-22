@@ -1,5 +1,7 @@
 // The parts of the end-to-end run (tests/management/e2e.mjs) that need no provider.
 import assert from 'node:assert/strict';
+import { homedir, userInfo } from 'node:os';
+import { runManage } from './install/command.mjs';
 import { STEPS, notApplicable, redact, runE2e, startShipped, freePort, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
@@ -90,6 +92,74 @@ Deno.test('simulated local: e2e runs the whole order', async () => {
     assert.match(report, /^pass {5}turn the write switch off while the service is on \(off at most /m);
     assert.match(report, /^0 failed, 1 not run that had to run$/m);
     assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), []);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+const found = path => Deno.lstat(path).then(() => true, () => false);
+
+Deno.test('e2e: a record that is there stops the run, and nothing is touched', async () => {
+  const work = await Deno.makeTempDir(), lines = [];
+  const run = change => runE2e({ provider: 'local', work, env: {}, expiryWait: 0, out: line => lines.push(line), ...change });
+  try {
+    assert.equal(await runManage(['install', '--provider', 'local', '--record', work + '/record.json',
+      '--store', work + '/management.db', '--port', String(freePort())], {}, { out() {}, terminal: false }), 0);
+    const before = await Deno.readTextFile(work + '/record.json');
+    assert.equal(await run({}), 2);
+    assert.deepEqual(lines, ['A record is in the work directory. Run with --teardown first. Nothing was touched.']);
+    assert.equal(await Deno.readTextFile(work + '/record.json'), before);
+    assert.equal(await found(work + '/management.db'), true);
+    // The control: "--teardown" removes this install. A second one has nothing to remove, and says so.
+    assert.equal(await run({ teardownOnly: true }), 0, lines.join('\n'));
+    assert.equal(await found(work + '/management.db'), false);
+    lines.length = 0;
+    assert.equal(await run({ teardownOnly: true }), 2);
+    assert.deepEqual(lines, ['There is no record in the work directory. Nothing was removed.']);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('simulated cloudflare: e2e names the hand command for a step with no id', async () => {
+  const work = await Deno.makeTempDir(), lines = [];
+  try {
+    await Deno.writeTextFile(work + '/record.json', JSON.stringify({ record: 1, provider: 'cloudflare', account: 'a',
+      name: 'pf-mgmt-aaaaaaaa', origin: null, storeId: 'store-1', generation: 1, store: {}, hostAccepted: null,
+      release: null, steps: { database: { state: 'sent', name: 'pf-mgmt-aaaaaaaa' } } }), { mode: 0o600 });
+    assert.equal(await runE2e({ provider: 'cloudflare', work, env: {}, teardownOnly: true, out: line => lines.push(line),
+      fetchImpl: () => { throw new Error('no network in a test'); } }), 1);
+    const report = lines.join('\n');
+    assert.match(report, /^The step "database" was sent and has no id.*--record DIR\/record\.json --resolve-step database=ID .*--abandon-step database/m);
+    assert.doesNotMatch(report, /pf-mgmt-aaaaaaaa/);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('e2e: the local service gets no variable of the run', async () => {
+  const before = Deno.env.get('BUNNYNET_API_KEY');
+  Deno.env.set('BUNNYNET_API_KEY', 'planted');
+  try {
+    await assert.rejects(startShipped(`sh -c 'echo "error: key=\${BUNNYNET_API_KEY:-absent} home=\${HOME:+set}" >&2; exit 1'`,
+      address(freePort()), 600), /error: key=absent home=set$/);
+  } finally {
+    if (before === undefined) Deno.env.delete('BUNNYNET_API_KEY'); else Deno.env.set('BUNNYNET_API_KEY', before);
+  }
+});
+
+Deno.test('e2e: the report keeps no home folder, user name or work folder, in any case of letters', () => {
+  assert.equal(redact('at Some Person/pf/x, then SOME PERSON', ['Some Person']), 'at <redacted>/pf/x, then <redacted>');
+  assert.equal(redact('open /users/some/x.db'), 'open <path>');
+  assert.equal(redact('open /System/Volumes/Data/Users/some/x.db'), 'open <path>');
+  assert.equal(redact('open /Library/some/x.db'), 'open <path>');
+});
+
+Deno.test('e2e: a failed step redacts the home folder, the user name and the work folder', async () => {
+  const work = await Deno.makeTempDir(), lines = [];
+  const user = userInfo().username, home = homedir();
+  try {
+    // The start of the service fails with a text that holds each of them.
+    await runE2e({ provider: 'local', work, env: {}, out: line => lines.push(line), serve: () => {
+      throw new Error(`no ${user} in rel:${home.slice(1)} at ${work.slice(1)}`);
+    } });
+    const line = lines.find(text => text.startsWith('FAIL') && text.includes(' install ('));
+    assert.ok(line, lines.join('\n'));
+    for (const value of [user, home.slice(1), work.slice(1)]) assert.ok(!line.toLowerCase().includes(value.toLowerCase()), line);
   } finally { await Deno.remove(work, { recursive: true }); }
 });
 

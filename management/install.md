@@ -187,10 +187,12 @@ replaces a store. `--port` and `--store` set the port and the file. A new port i
 and it is refused. To move a store to a new schema, stop the service, make a backup, and run
 `upgrade --provider local`.
 
-`remove --provider local` keeps the store file and prints its path. With `--delete-store` it
-deletes the store file, its `-wal` and `-shm` files and then the record. It deletes only a
-regular file that the record names and that holds the store id of the record. It deletes nothing
-for a link, a directory, another store or a missing store.
+`remove --provider local` keeps the store file and the record, and prints the path of the store.
+With `--delete-store` it deletes the store file, then its `-wal` and `-shm` files and then the
+record. It deletes only a regular file that the record names and that holds the store id of the
+record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
+fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
+finishes a delete removes only the side files that were there at the store id check.
 
 It refuses while the local service runs. It checks two things: a program that answers on the
 port of the record, and a transaction on the store file. It does not see a service that was

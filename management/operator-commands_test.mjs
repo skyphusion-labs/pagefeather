@@ -2,12 +2,14 @@
 // hosted install (#3867). The providers are simulated; each has a real SQLite database behind it.
 import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { unlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runManage } from './install/command.mjs';
+import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 
 const where = ['--tenant', 't', '--site', 's'];
@@ -233,7 +235,8 @@ async function withLocal(body) {
 
 test('local remove keeps the store and names it, and deletes it only when asked', () => withLocal(async w => {
   const kept = ok(await w.run(['remove']));
-  assert.ok(kept.includes(`kept: the store database ${w.store}. To delete it, add --delete-store.`), kept);
+  assert.ok(kept.includes(`kept: the store database ${w.store}\n`), kept);
+  assert.match(kept, /^Nothing was deleted, and the record is kept\./m);
   assert.equal(await there(w.store), true);
   assert.equal(await there(w.record), true);
   await writeFile(w.store + '-wal', '');
@@ -289,9 +292,46 @@ test('local remove refuses a missing store, and ends a delete that stopped', () 
   await rm(w.store);
   await w.kept(/is not there/, w.record);
   const record = await w.read();
-  record.store.deleting = true;
-  await writeFile(w.record, JSON.stringify(record));
+  const mark = async deleting => {
+    record.store.deleting = deleting;
+    await writeFile(w.record, JSON.stringify(record));
+  };
+  // A mark without the proof of the store id lets nothing be deleted.
+  await writeFile(w.store + '-wal', 'left');
+  const { dev, ino } = await lstat(w.store + '-wal');
+  for (const deleting of [true, { storeId: 'another-store', files: [null, `${dev}:${ino}`, null] }]) {
+    await mark(deleting);
+    await w.kept(/cannot be shown to be the one of this record/, w.record);
+  }
+  // A file beside it that was not there at the check.
+  await mark({ storeId: record.storeId, files: [null, null, null] });
+  await w.kept(/is not the one that was beside the store/, w.record);
+  assert.equal(await there(w.store + '-wal'), true);
+  await mark({ storeId: record.storeId, files: [null, `${dev}:${ino}`, null] });
   ok(await w.remove());
+  for (const file of [w.store + '-wal', w.record]) assert.equal(await there(file), false, file);
+}));
+test('local remove says what a failed delete left, and keeps the data of a store that stays', () => withLocal(async w => {
+  const remove = unlink => removeLocal({ recordPath: w.record, out() {}, unlink,
+    options: { deleteStore: true, abandon: [], acceptUnproven: [], resolve: {} } });
+  const no = path => file => {
+    if (file === path) throw Object.assign(new Error('no'), { code: 'EPERM' });
+    unlinkSync(file);
+  };
+  // The store file does not go: the side file with its newest rows is not touched.
+  await writeFile(w.store + '-wal', '');
+  const tried = [];
+  await assert.rejects(remove(file => { tried.push(file); no(w.store)(file); }), error => error.exitCode === 2 &&
+    error.message.includes(`${w.store} was not deleted (EPERM). Deleted: nothing.`));
+  assert.deepEqual(tried, [w.store]);
+  assert.equal((await w.read()).store.deleting, undefined);
+  // A delete that says nothing and does nothing.
+  await assert.rejects(remove(() => {}), /is still there\. Deleted: nothing\./);
+  // A later delete fails: the mark stays, and the next run ends the delete.
+  await assert.rejects(remove(no(w.record)), error => error.message.includes(`Deleted: ${w.store}`));
+  assert.equal(await there(w.store), false);
+  assert.equal((await w.read()).store.deleting.storeId, (await w.read()).storeId);
+  await remove(unlinkSync);
   assert.equal(await there(w.record), false);
 }));
 

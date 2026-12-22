@@ -120,6 +120,20 @@ async function storeIn(path) {
   } finally { db?.close(); }
 }
 
+// Which file a path names now, or null.
+function fileId(path) {
+  try { const stat = lstatSync(path); return `${stat.dev}:${stat.ino}`; }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    refuse(`${path} was not read. Nothing was deleted.`);
+  }
+}
+
+const gone = path => {
+  try { lstatSync(path); return false; }
+  catch (error) { return error.code === 'ENOENT'; }
+};
+
 // A file of this user, or nothing. A link, a directory and each other thing are refused.
 function ownFile(path) {
   let stat;
@@ -135,7 +149,7 @@ function ownFile(path) {
 }
 
 // The record is the only inventory: this deletes the store file that it names, and the record.
-export async function removeLocal({ options, recordPath, out }) {
+export async function removeLocal({ options, recordPath, out, unlink = unlinkSync }) {
   if (options.tokenFile !== undefined || options.account !== undefined || options.abandon.length ||
     options.acceptUnproven.length || Object.keys(options.resolve).length) {
     refuse('A local remove takes --delete-store and --record only. Nothing was changed.');
@@ -145,8 +159,8 @@ export async function removeLocal({ options, recordPath, out }) {
     if (record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
     const path = record.storePath;
     if (!options.deleteStore) {
-      out(`kept: the store database ${path}. To delete it, add --delete-store.`);
-      out('Everything in the record except the store is gone.');
+      out(`kept: the store database ${path}`);
+      out('Nothing was deleted, and the record is kept. To delete the store and the record, add --delete-store.');
       return 0;
     }
     const port = Number(new URL(record.origin).port || 80);
@@ -154,20 +168,43 @@ export async function removeLocal({ options, recordPath, out }) {
     try { open = await answers(port); }
     catch { refuse(`It was not read if a program answers on ${LOCAL_ADDRESS}:${port}. Nothing was deleted.`); }
     if (open) refuse(`A program answers on ${LOCAL_ADDRESS}:${port}. Stop the local service first. Nothing was deleted.`);
-    // The side files first, so that no file of another database stays beside a new one.
-    const files = [`${path}-wal`, `${path}-shm`, path];
-    const main = files.map(ownFile)[2];
+    // The main file first. If its delete fails, the store keeps its side files and its data. While
+    // the record is here, "install" makes no new database beside what is left.
+    const files = [path, `${path}-wal`, `${path}-shm`];
+    const main = files.map(ownFile)[0];
     if (main) {
       if (await storeIn(path) !== record.storeId) refuse(`The file ${path} is not the store of this record. Nothing was deleted.`);
-      // So that a later run can end a delete that stopped here.
-      record.store.deleting = true;
+      // The open of the store can end a side file. The mark holds which files were shown to be the
+      // store with this id, so that a later run can end a delete that stopped here.
+      record.store.deleting = { storeId: record.storeId, files: files.map(fileId) };
       saveRecord(recordPath, record);
-    } else if (!record.store.deleting) {
-      refuse(`The store ${path} is not there, so it cannot be shown to be the one of this record. Nothing was deleted.`);
+    } else {
+      const mark = record.store.deleting;
+      if (mark?.storeId !== record.storeId || !Array.isArray(mark.files)) {
+        refuse(`The store ${path} is not there, so it cannot be shown to be the one of this record. Nothing was deleted.`);
+      }
+      const other = files.find((file, i) => fileId(file) !== null && fileId(file) !== mark.files[i]);
+      if (other) refuse(`The file ${other} is not the one that was beside the store of this record. Nothing was deleted.`);
     }
-    // The open of the store can end a side file.
-    for (const file of files) if (ownFile(file)) unlinkSync(file);
-    unlinkSync(recordPath);
+    const done = [];
+    const stopped = (file, why) => {
+      // With the store file still here nothing was deleted, and the next run checks it again.
+      if (!done.length && !gone(path)) {
+        delete record.store.deleting;
+        saveRecord(recordPath, record);
+      }
+      refuse(`Not all was deleted. ${file} ${why}. Deleted: ${done.join(', ') || 'nothing'}. ` +
+        'The record is kept. Run this command again.');
+    };
+    for (const file of [...files, recordPath]) {
+      if (file !== recordPath && !ownFile(file)) continue;
+      try { unlink(file); }
+      catch (error) { stopped(file, `was not deleted (${error.code ?? 'error'})`); }
+      if (!gone(file)) stopped(file, 'is still there');
+      done.push(file);
+    }
+    const left = files.find(file => !gone(file));
+    if (left) refuse(`Not all was deleted. ${left} is there again. The record is gone.`);
     out(`removed: the store database ${path}`);
     out('Everything in the record is gone.');
     return 0;
