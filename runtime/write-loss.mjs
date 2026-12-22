@@ -25,8 +25,8 @@ export const WRITE_LOSS_MESSAGE = 'The request did not complete, and some change
 export const WRITE_LOSS_BODY = WRITE_LOSS_MESSAGE + '\n';
 export const WRITE_LOSS_CODE = 'skyphusion_write_loss';
 // #352: the request frame was rolled back, PROVEN by the object's /_frame probe (state rolled-back, no
-// commit point passed): nothing of the request was kept, so a retry is safe. Never sent without the proof.
-export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was saved. You can try again.';
+// commit point passed). This says nothing about an external effect of an outbound GET (#3852).
+export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was saved in the site database. Check external services before you try again.';
 // kind 'memory' and 'storage' are isolate resets (#398). kind 'internal' is a platform
 // fault (#976, #1004): the same marker objectErrorHeaders uses, and no x-isolate-reset.
 // A false x-isolate-reset: memory would be counted with the real memory resets.
@@ -48,7 +48,7 @@ export function lossKindOf(headers) {
 }
 /**
  * #1631 (RV-1622 N1): whether the front Worker asks the new isolate if the object's answer was rolled back (#352) and may then
- * rewrite it as "Nothing was saved. You can try again". That is only for a 500 write-loss answer the object left open. A refused
+ * rewrite it as a rollback. That is only for a 500 write-loss answer the object left open. A refused
  * write or read (x-sql-refused, #1579, #836) is the object's own final answer: the same statement is refused again, so a retry
  * label is wrong and the header is dropped by the rewrite. It passes through unchanged.
  * @param {number} status
@@ -115,8 +115,8 @@ export function isPlatformFailure(f) {
  * #795: the answer to a request in which a SQL statement failed by the PLATFORM's hand, other than the isolate memory reset
  * (resetFailures counts those). Never a plausible wrong answer: PHP saw a failed read as an empty result, so its own
  * 200 or 404 would look like the truth. saved says whether the request may have kept a write:
- *   false (it wrote nothing, or its frame is proven rolled back): 503 with Retry-After, "Nothing was saved. You can try
- *         again." A retry is safe, and it gets the truth.
+ *   false (it wrote nothing, or its frame is proven rolled back): 503 with Retry-After. The message scopes the result to the
+ *         database because a remote service may have acted on a GET (#3852).
  *   true  (a write may have been kept): 500 with no Retry-After, as writeLossResponse: "check before you try again".
  * Both are no-store, carry x-sql-failure (the count), and claim no isolate reset (there was none).
  */

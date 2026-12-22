@@ -4,7 +4,7 @@ import { guarded, parseOrigin, refusal, storeFrom, writesEnabled } from './guard
 import { holdsAccountKey } from './bunny-config.mjs';
 
 // config: { origin, driver, createStore } or { origin, auth, operations, executor, revision }.
-// writes is the value of the switch of the write routes.
+// writes is the value of the switch of the write routes, the passkey routes and the pages.
 // environmentNames are the names of the script variables and secrets, or null when unreadable.
 export function bunnyHost({ origin, driver, createStore, writes, environmentNames = [], ...adapters } = {}) {
   // N10: a script that can read an account key name serves nothing.
@@ -12,8 +12,9 @@ export function bunnyHost({ origin, driver, createStore, writes, environmentName
   if (holdsAccountKey(environmentNames)) return () => Promise.resolve(refusal(503, 'forbidden_credential'));
   const all = { ...adapters, ...storeFrom(driver, createStore) };
   // The switch decides, not an adapter that has its own writeStore.
-  return guarded({ origin: parseOrigin(origin),
-    handler: edgeHandler({ ...all, writeStore: writesEnabled(writes) ? all : undefined }) });
+  const target = parseOrigin(origin);
+  return guarded({ origin: target,
+    handler: edgeHandler({ ...all, origin: target, writeStore: writesEnabled(writes) ? all : undefined }) });
 }
 
 // Supply the standalone SDK and private runtime adapters at startup.

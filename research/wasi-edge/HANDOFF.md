@@ -257,3 +257,20 @@ experiment uses captured homepage queries and a fixture transaction.
 General WordPress admin and WooCommerce on MySQL remain open.
 
 [FastEdge Terraform and Azure operating results](../../docs/results-raw/wasi-gcore-azure-operating-2026-12-16.json)
+
+## Fixture review (#2844)
+
+The live harness generates a fresh probe key for the app. The bridge uses
+its own durable secret. Scheduled tests also require a cron key and reject
+the bridge secret in that role. Keep all three private.
+
+Keep a trusted copy of the snapshot. A checksum detects damage. Anyone
+who can replace both the data and its checksum can change the snapshot.
+See #2753 for the limits of the SQL fixture and Woo stage replay. Do not
+extend the binary replay checks to claims about logical exports.
+
+Local Terraform state, backups, variable files, plans, the provider cache
+and the binary ownership receipt are ignored. Keep the receipt until
+cleanup. Cleanup checks the receipt and app inventory before it removes
+a binary. Another app can reference the same ID as a number or a string.
+Either form blocks deletion.

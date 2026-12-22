@@ -72,6 +72,7 @@ class World:
         self.d1_tables = opt.get("d1_tables", 4)
         self.extra_instances = list(opt.get("extra_instances", []))
         self.created = []
+        self.lifecycle = []
         self.pending, self.arm_gets = {}, 0     # an ARM rule that is accepted (202) and appears only after `late_rule` reads
         self.arm_calls, self.sleeps = [], []
         self.elapsed = 0
@@ -120,6 +121,7 @@ class World:
                     return (200, {"result": {"id": tid, "status": "active"}}) if t["alive"] else (401, {})
             return ok({"id": "a" * 32 if tok == SECRETS["CF_MINT_TOKEN"] else "b" * 32, "status": "active"})
         if P == base + "/tokens" and method == "POST":
+            self.lifecycle.append("mint")
             self.n += 1
             tid = "%032x" % (0xabc000 + self.n)
             val = "VAL%dx" % self.n + "q" * 30
@@ -192,6 +194,7 @@ class World:
         self.calls += 1
         cmd = args[0]
         if cmd == "create":
+            self.lifecycle.append("create")
             n = len(self.created) + 1
             iid = "00000000-0000-4000-8000-%012d" % n
             fid = "00000000-0000-4000-8000-%012d" % (900 + n)
@@ -203,6 +206,7 @@ class World:
             json.dump({"instance": iid, "firewall": fid}, open(os.path.join(d, "ids.json"), "w"))
             return (1, "") if self.opt.get("fail_create") == run else (0, "")
         if cmd == "release":
+            self.lifecycle.append("release")
             if self.opt.get("fail_release"):
                 return 1, ""
             self.box_objs.pop("box/%s/creds.env" % run, None)
@@ -257,6 +261,7 @@ class World:
         name = url.split("/firewallRules/")[1].split("?")[0]
         self.arm_calls.append((method, name))
         if method == "PUT":
+            self.lifecycle.append("firewall")
             self.elapsed += self.opt.get("put_secs", 0)
             if self.opt.get("late_rule"):
                 self.pending[name] = json.loads(body)["properties"]
@@ -394,6 +399,8 @@ w = World()
 res, log, ctx = run(w, env_for("p-approach-a"))
 check("an azure kind runs to the end (%s)" % (res if isinstance(res, T.Stop) else "ok"), isinstance(res, dict))
 if isinstance(res, dict):
+    check("the box gets its address after mint and before the firewall write and credential release (#2845)",
+          w.lifecycle == ["mint", "create", "firewall", "release"])
     ip = [v["ip"] for v in w.instances.values()][0]
     check("one firewall rule, named by the stem, one address, the address of the instance read by id (MUST 14)", list(w.rules) == ["cq7k2mp-b01"] and w.rules["cq7k2mp-b01"] == {"startIpAddress": ip, "endIpAddress": ip})
     check("the ARM token was masked", re.search(r"::add-mask::ARMTOKEN", log) is not None and public_log_clean(log, ["ARMTOKENzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", SECRETS["AZURE_SUBSCRIPTION_ID"]]))

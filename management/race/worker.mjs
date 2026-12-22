@@ -33,7 +33,7 @@ export default {
       }
     };
     try {
-      const value = op === 'store' ? await callStore({ atomic: watch('atomic'), read: watch('read') }, body)
+      const value = op === 'store' ? await callStore({ work: driver.work, atomic: watch('atomic'), read: watch('read') }, body)
         : op === 'info' ? { colo: request.cf?.colo ?? null, database: (await env.DB.prepare('SELECT 1').all()).meta.served_by_region ?? null }
         : op === 'atomic' || op === 'read' ? await driver[op](body) : null;
       return Response.json({ ok: true, value, written, causes });

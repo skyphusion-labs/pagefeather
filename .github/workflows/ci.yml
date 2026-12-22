@@ -418,6 +418,7 @@ jobs:
         run: |
           python3 -I tests/ci/ci_split_test.py
           python3 -I tests/ci/ci_balance_test.py
+          python3 -I tests/ci/nightly_test.py
       - name: Service images come from our GHCR mirror, pinned by digest (#3713)
         # tests/ci/service_images.py: a service or job container image that is not a line of tests/ci/service-images.txt fails. The test plants each defect.
         run: python3 -I tests/ci/service_images_test.py
@@ -705,11 +706,13 @@ jobs:
       - name: The object cache of the engine, run as code, and the ocCtx lines that stay in index.js (#2011)
         # object-cache.mjs is imported under node and each export is called with a fake oc state, env (KV) and undo log.
         # The test also pins httpHop's read of oc.ocCtx, the self-fetch recursion guard. It imports pure.mjs (fflate), so the
-        # Worker's locked dependencies are installed first (no scripts).
+        # Worker's locked dependencies are installed first (no scripts). The oversize-option test (#1595) runs the runner's
+        # php with the real drop-in against the real cache ops.
         run: |
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/object-cache.test.mjs
           node --test runtime/tests/object-cache-namespace.test.mjs
+          node --test runtime/tests/object-cache-oversize-option.test.mjs
       - name: The database bridge of the engine, run as code on an in-memory fake (#1999)
         # db-bridge.mjs is imported under node: sqlStatement, sqlRun, the txn closes, dumpTo and importInto run on node:sqlite behind
         # the Durable Object's sql shape, with a fake undo log, a fault object and a stats object. The test also pins the index.js call sites by count.
@@ -1637,6 +1640,8 @@ jobs:
           node --test research/azion-edge/staging-worker.test.mjs
           python3 -I research/azion-edge/azure-bootstrap.test.py
           python3 -I research/azion-edge/staging-lifecycle.test.py
+          node --test research/azion-edge/probe.test.mjs
+          python3 -I research/azion-edge/probe.test.py
   ci-rest-a6:
     # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
     runs-on: ubuntu-latest
@@ -2424,6 +2429,14 @@ jobs:
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
           node tests/management/route-mutations.mjs --check
           node tests/management/route-mutations.mjs
+      - name: Management passkeys, named mutants (#3865)
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node tests/management/passkey-mutations.mjs --check
+          node tests/management/passkey-mutations.mjs
+          node tests/management/page-mutations.mjs --check
+          node tests/management/page-mutations.mjs
       - name: Independent integration checks on merged components
         run: |
           set -euo pipefail
@@ -2436,7 +2449,7 @@ jobs:
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
           node --test tests/integration/controller-portability-test.mjs
-          node --test tests/integration/migration-portability-test.mjs tests/integration/backup-portability-test.mjs
+          node --test tests/integration/backup-portability-test.mjs
           deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:

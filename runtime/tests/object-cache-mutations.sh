@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mutation runs of the persistent object cache's site namespace and options drop (pagefeather#3357, #3358; ernst TM-CC1219 N1 to N9).
+# Mutation runs of the persistent object cache's site namespace and options rule (pagefeather#3357, #3369; ernst TM-CC1219 N1 to N9).
 # Each mutant breaks one part in a copy of the tree; the named TEST (by its title) must then be `not ok`. A red file for another
 # reason (an import, a syntax error) is not a pass: the title is matched, never the exit code. A mutant whose text is not found
 # exactly once is itself a failure (the edit did not load). The unmutated copy must be green first. GitHub CI runs this; a laptop
@@ -64,18 +64,6 @@ mutant "the name is not validated" index/pure.mjs $NS 'a bad or absent SITE_NAME
 # N2: the origin host is not validated.
 mutant "the host is not validated" index/pure.mjs $NS 'a bad or absent SITE_ORIGIN host gives zero L2 calls' \
   "if (OC_HOST_RE.test(host)) ns = n + '@' + host;" "ns = n + '@' + host;"
-# #3358: the Redis drop is skipped.
-mutant "the Redis drop is skipped" index/db-bridge.mjs $NS 'an options write drops this site' \
-  "if (bound.redis) {" "if (false) {"
-# #3358: the KV drop is skipped.
-mutant "the KV drop is skipped" index/db-bridge.mjs $NS 'an options write drops this site' \
-  "if (bound.kv) {" "if (false) {"
-# #3358: the drop forgets nothing in the writer: the same value is not written again.
-mutant "the writer keeps dropped keys" index/db-bridge.mjs $NS 'an options write drops this site' \
-  "ocL2Writer(oc, getEnv).forgetPrefix(prefix);" ""
-# SM-18: the KV drop deletes a key outside this site's prefix.
-mutant "the KV drop deletes a foreign key" index/db-bridge.mjs $NS 'the drop deletes only keys under this site prefix' \
-  "if (typeof k.name !== 'string' || !k.name.startsWith(prefix)) continue;" "if (typeof k.name !== 'string') continue;"
 # N6: no TTL ceiling.
 mutant "no TTL ceiling" index/object-cache.mjs $NS 'the TTL of every persistent set is capped' \
   "Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0)))" "Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0))"
@@ -104,8 +92,11 @@ mutant "the log carries the error text" index/object-cache.mjs $NS 'a failure lo
 mutant "L2 off is silent" index/object-cache.mjs $NS 'a bad or absent SITE_NAME gives zero L2 calls' \
   "if (ocNamespace(env) === null) { l2OffLog('namespace'); return none; }" "if (ocNamespace(env) === null) { return none; }"
 # N3: a literal oc: key built outside the key function.
-mutant "a key is built by hand" index/db-bridge.mjs $NS 'no oc: key literal' \
-  "const prefix = ocL2GroupPrefix(env, 'options');" "const prefix = 'oc:' + encodeURIComponent('options\\u0000');"
+mutant "a key is built by hand" index/object-cache.mjs $NS 'no oc: key literal' \
+  "kvKey = ocL2Key(env0, key)" "kvKey = 'oc:' + encodeURIComponent(key)"
+# #3369: options reach the store without a version in the key (the defect itself).
+mutant "unversioned options reach L2" index/pure.mjs $NS 'a late options set after an options drop' \
+  "return g !== 'options' || isVersionedKey(k);" "return true;"
 
 # SM-22: the number of Redis reads in one request is not bounded (PHP sets the key count).
 mutant "Redis reads have no call bound" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \
@@ -134,6 +125,10 @@ mutant "the reply body is not capped" index/redis-object-cache.mjs $NS 'a reply 
 # N6: a fractional TTL reaches HSETEX EX and the KV put.
 mutant "a fractional TTL is not floored" index/object-cache.mjs $NS 'a fractional TTL is floored' \
   "Math.floor(ttlS > 0 ? ttlS : 0)" "(ttlS > 0 ? ttlS : 0)"
+
+# #1595: a refused oversize set keeps the old value in the isolate's memory.
+mutant "a refused set keeps the old value" index/object-cache.mjs tests/object-cache.test.mjs 'an oversized replacement invalidates the old value' \
+  "objectCacheDrop(op.k, oc);" ""
 
 echo "mutants failed: $fails"
 [ "$fails" -eq 0 ]

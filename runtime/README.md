@@ -134,11 +134,11 @@ The in-isolate object cache (L1) has an optional persistent tier (L2). It is on 
 | `OBJECT_CACHE_BACKEND` | Unset or `kv`: the `OC_KV` binding. `redis`: Upstash Redis REST (`UPSTASH_REDIS_REST_URL`, secret `UPSTASH_REDIS_REST_TOKEN`). Any other value turns L2 off and logs `oc-l2-off` with code `backend`. No deploy path renders this var or the Upstash names; set them by hand. |
 | `SITE_NAME`, `SITE_ORIGIN` | The site namespace. Every L2 key is `oc:<SITE_NAME>@<host of SITE_ORIGIN>:<encoded key>`. Both come from deploy-time vars only, never from a header or PHP, and both are full-match validated. Missing or invalid: L2 is off for reads, writes, deletes and the options drop, with one `oc-l2-off` line (code `namespace`) per isolate. |
 
-Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key, a TTL per field (HSETEX). Dropping the options group is one `DEL`, whatever the number of keys. There is no SCAN.
+Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key, a TTL per field (HSETEX). There is no SCAN.
 
 Every persistent write has a TTL of at most `OC_L2_TTL_CEILING_S` (86400 s, a constant in `index/pure.mjs`) and at least 60 s (the KV minimum).
 
-When a plugin or an option write changes options, `dropOptionsGroup` drops the options group on every bound store: KV (list and delete by this site's prefix) and Redis (`DEL`). One failing store is logged with a fixed code (no key, URL or token) and does not skip the other.
+The `options` group goes to L2 only under a versioned key (approach A with `OBJECT_CACHE_VERSIONS=on`), where an options write renames every options key. On b-dosql it stays in the in-memory cache and the database (#3369): the group holds the role table, and a set from an older instance that lands after a change would stay readable until its TTL.
 
 **Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. `worker add` on Workers Paid turns L2 on by default (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.
 

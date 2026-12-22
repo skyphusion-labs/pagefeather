@@ -1,5 +1,6 @@
 // Run the runner part of each mutation script on a small store with seeded
-// survivors and with seeded mutants that do not parse. The list of real mutants is replaced, the rest is the real script.
+// survivors and with seeded mutants that do not parse. The list of real mutants
+// is replaced, the rest is the real script.
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +22,7 @@ function run(script, start, mutants, files, args = []) {
   try {
     const scripts = join(scratch, 'tests/management'), source = join(scratch, 'management');
     mkdirSync(scripts, { recursive: true });
-    mkdirSync(source);
+    mkdirSync(join(source, 'fixtures'), { recursive: true });
     for (const name of ['survivors.mjs', 'parses.mjs']) cpSync(join(here, name), join(scripts, name));
     const text = readFileSync(join(here, script), 'utf8');
     const imports = text.match(/^import .*$/gm).join('\n');
@@ -35,80 +36,94 @@ function run(script, start, mutants, files, args = []) {
 }
 
 const change = name => [`${name} = 1`, `${name} = 2`];
-const state = (storeMutants, mutants, raceMutants = [], args = []) => run('state-mutations.mjs', "const root = resolve(",
-  `const mutants = ${JSON.stringify(mutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
+const state = (storeMutants, moveMutants, raceMutants = [], args = []) => run('state-mutations.mjs', "const root = resolve(",
+  `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
 const raceMutants = ${JSON.stringify(raceMutants)};`, {
     'store.mjs': store, 'schema.sql': 'CREATE TABLE t (id INTEGER);', 'notes.txt': 'note', 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
-    'race_test.mjs': checks([['b', 'race sees b']]),
-    'state-guards_test.mjs': `import test from 'node:test';
-import assert from 'node:assert/strict';
-import { b } from './store.mjs';
-test('guard 15: sees b', () => assert.equal(b, 1));
-test('guard 16: blind', () => {});
-`,
+    'race_test.mjs': checks([['b', 'race sees b']]), 'state-move_test.mjs': checks([['b', 'move: sees b']]),
+    'state-move-contract.mjs': "// 'sees b'",
   }, args);
 const red = [['S1', 'store.mjs', ...change('a'), 'sees a'], ['S3', 'store.mjs', ...change('c'), 'sees c']];
-const guard = [15, 'store.mjs', ...change('b')];
+const move = ['M1', 'store.mjs', ...change('b'), 'sees b'];
 
 test('state mutants: each survivor is named, and the mutants after it run', () => {
-  const result = state([red[0], ['S2', 'store.mjs', ...change('b'), 'blind'], red[1]], [[16, 'store.mjs', ...change('b')], guard],
+  const result = state([red[0], ['S2', 'store.mjs', ...change('b'), 'blind'], red[1]], [['M2', 'store.mjs', ...change('b'), 'blind'], move],
     [['R1', 'store.mjs', ...change('a'), 'blind'], ['R2', 'store.mjs', ...change('b'), 'race sees b']]);
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Error: Survivors: 3\nStore rule S2 did not fail its named test: blind\nStore rule R1 did not fail its named test: blind\nGuard 16 did not fail its named test: guard 16\n/);
-  assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 7 mutants'].concat(['S1', 'S3', 'R2'].map(id => `Store rule ${id} failed as expected`),
-    'Guard 15 failed as expected'));
+  assert.match(result.stderr, /Error: Survivors: 3\nStore rule S2 did not fail its named test: blind\nStore rule R1 did not fail its named test: blind\nStore rule M2 did not fail its named test: blind\n/);
+  assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 7 mutants', ...['S1', 'S3', 'R2', 'M1'].map(id => `Store rule ${id} failed as expected`)]);
 });
 
 test('state mutants: with no survivor the exit status is 0', () => {
-  const result = state(red, [guard]);
+  const result = state(red, [move]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
 });
 
 test('state mutants: a bad anchor stops the script before a mutant runs', () => {
-  const result = state([['S1', 'store.mjs', 'not there', '', 'sees a']], [guard]);
+  const result = state([['S1', 'store.mjs', 'not there', '', 'sees a']], [move]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Invalid mutation anchor or test: S1/);
   assert.equal(result.stdout, '');
 });
 
-test('a mutant that does not parse is named, and no test runs', () => {
+test('state mutants: a mutant that does not parse is named, and no test runs', () => {
   const broken = [['S2', 'store.mjs', 'a = 1', 'a = (1', 'sees a'], ['S4', 'schema.sql', 'INTEGER)', 'INTEGER', 'sees a'],
     ['S5', 'store.mjs', 'const c', 'const a', 'sees c']];
   for (const args of [['--check'], []]) {
-    const result = state([red[0], ...broken], [guard, [16, 'store.mjs', 'b = 1;', 'b = ;']], [], args);
+    const result = state([red[0], ...broken], [move, ['M2', 'store.mjs', 'b = 1;', 'b = ;', 'sees b']], [], args);
     assert.equal(result.status, 1);
     assert.match(result.stderr, new RegExp('Error: Mutants that do not parse: 4\nStore rule S2 does not parse: store.mjs: SyntaxError: .*\n' +
-      'Store rule S4 does not parse: schema.sql: .*\nStore rule S5 does not parse: store.mjs: SyntaxError: .*\nGuard 16 does not parse: store.mjs: SyntaxError: '));
+      'Store rule S4 does not parse: schema.sql: .*\nStore rule S5 does not parse: store.mjs: SyntaxError: .*\nStore rule M2 does not parse: store.mjs: SyntaxError: '));
     assert.equal(result.stdout, '');
   }
 });
 
 test('the output names the mutants that have no full check', () => {
-  const result = state([...red, ['S6', 'notes.txt', 'note', 'word', 'sees a'], ['S7', 'store.mjs', 'b = 1', "b = 'DELETE FROM t'", 'sees a']], [guard], [], ['--check']);
+  const result = state([...red, ['S6', 'notes.txt', 'note', 'word', 'sees a'], ['S7', 'store.mjs', 'b = 1', "b = 'DELETE FROM t'", 'sees a']], [move], [], ['--check']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 4 mutants', 'Not checked, unknown file type: S6',
     'Parsed as JavaScript only, the SQL text in the file is not checked: S7', 'Verified 5 unique mutation anchors and named tests']);
 });
 
-const route = (mutants, args) => run('route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {',
-  `const source = resolve(import.meta.dirname, '../../management');
+// The other three scripts run their tests in Deno. Each entry gives the start of the
+// runner part, the form of one mutant and the test files that the script reads.
+const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
+const byName = (id, edit, name) => [id, 'store.mjs', ...edit, name];
+const scripts = {
+  Route: ['route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {', (id, edit, name) => [id, 'store.mjs', ...edit, 'store_test.mjs', name],
+    { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' }],
+  Passkey: ['passkey-mutations.mjs', 'const tests = ', byName, { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' }],
+  Page: ['page-mutations.mjs', 'const files = ', byName, { 'pages_test.mjs': seen, 'pages_browser_test.mjs': '' }],
+};
+for (const [label, [script, start, form, files]] of Object.entries(scripts)) {
+  const part = (mutants, args) => run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
-const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]) }, args);
-test('route mutants: a mutant that does not parse is named, and no test runs', () => {
-  for (const args of [['--check'], []]) {
-    const result = route([['R1', 'store.mjs', 'a = 1', 'a = (1', 'store_test.mjs', 'sees a']], args);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /Error: Mutants that do not parse: 1\nRoute rule R1 does not parse: store\.mjs: SyntaxError: /);
-    assert.equal(result.stdout, '');
-  }
-});
+const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, args);
 
-test('route mutants: each survivor is named, and the mutants after it run', () => {
-  const mutants = [['R1', 'store.mjs', ...change('a'), 'store_test.mjs', 'sees a'], ['R2', 'store.mjs', ...change('b'), 'store_test.mjs', 'blind'],
-    ['R3', 'store.mjs', ...change('c'), 'store_test.mjs', 'sees c'], ['R4', 'store.mjs', ...change('b'), 'store_test.mjs', 'blind']];
-  const result = route(mutants);
+  test(label + ' mutants: each survivor is named, and the mutants after it run', () => {
+    const result = part([form('X1', change('a'), 'sees a'), form('X2', change('b'), 'blind'), form('X3', change('c'), 'sees c'), form('X4', change('b'), 'blind')]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(`Error: Survivors: 2\n${label} rule X2 did not fail its named test: blind\n${label} rule X4 did not fail its named test: blind\n`));
+    assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 4 mutants', ...['X1', 'X3'].map(id => `${label} rule ${id} failed as expected`)]);
+  });
+
+  test(label + ' mutants: a mutant that does not parse is named, and no test runs', () => {
+    for (const args of [['--check'], []]) {
+      const result = part([form('X1', ['a = 1', 'a = (1'], 'sees a'), form('X3', change('c'), 'sees c')], args);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(`Error: Mutants that do not parse: 1\n${label} rule X1 does not parse: store\\.mjs: SyntaxError: `));
+      assert.equal(result.stdout, '');
+    }
+  });
+}
+
+test('a mutant that timed out is a survivor, and its line says so', () => {
+  const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
+import { spawnSync } from 'node:child_process';
+survived('Route rule X1', 'slow', spawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { encoding: 'utf8', timeout: 300 }));
+refuseSurvivors();`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Error: Survivors: 2\nRoute rule R2 did not fail its named test: blind\nRoute rule R4 did not fail its named test: blind\n/);
-  assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 4 mutants', ...['R1', 'R3'].map(id => `Route rule ${id} failed as expected`)]);
+  assert.match(result.stderr, /Error: Survivors: 1\nRoute rule X1 timed out in its named test: slow\n/);
 });

@@ -85,11 +85,6 @@ export function createL2Writer({ put, del, now = () => Date.now(), minGapMs = 10
 				return w ? start(k, w.v, w.ttl) : undefined;
 			});
 		},
-		/** The options drop removed every key under prefix in the store: forget them here, or a set of the same value is skipped as unchanged. */
-		forgetPrefix(prefix) {
-			for (const k of [...last.keys()]) if (k.startsWith(prefix)) { lastBytes -= last.get(k).v.length; last.delete(k); }
-			for (const k of [...pending.keys()]) if (k.startsWith(prefix)) pending.delete(k);
-		},
 		/** A delete of k always goes through; it also forgets what this isolate knew of k. */
 		del(k) {
 			const prev = last.get(k);

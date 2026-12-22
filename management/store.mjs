@@ -12,11 +12,13 @@
 //   { kind: 'unknown', claimId }  the reply was lost, or this same change is
 //                                 already stored. Call resolve(claimId).
 //                                 Never send the change again with a new claim.
-import { actions, approvalActions, packageActions, requiredAction } from './actions.mjs';
+// operations.submit can also give { kind: 'unsupported' }: the driver does not
+// permit this work, and nothing was sent.
+import { actions, approvalActions, packageActions, requiredAction, testChangeRequest } from './actions.mjs';
 import { historyQuery } from './history.mjs';
 import { publicResult } from './public-result.mjs';
 import { authStore } from './sql-store.mjs';
-import { NOW, StoreError, sql } from './store-driver.mjs';
+import { NOW, StoreError, WORK, sql } from './store-driver.mjs';
 
 export const MAX_TTL = Object.freeze({
   approval: 300000, challenge: 300000, link: 600000, registration: 86400000, operation: 86400000,
@@ -35,6 +37,13 @@ export const MAX_SUBMISSIONS_PER_PERSON = 15;
 export const SUBMISSION_WINDOW = 3600000;
 // Expired challenges that one new challenge removes.
 export const EXPIRED_BATCH = 10;
+// A move into a store with another host name ends each passkey that is older than
+// the move. The two times can come from two databases, so a passkey counts as
+// older up to this time after the move.
+export const HOST_CHANGE_MARGIN = 86400000;
+// The host name of the management service. A passkey belongs to it.
+export const hostName = v => typeof v === 'string' && v.length <= 253 &&
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(v);
 const allActions = Object.values(actions);
 const readActions = [actions.operationsRead, actions.siteRead, actions.preflight, actions.approve];
 const writeActions = allActions.filter(action => !readActions.includes(action));
@@ -49,6 +58,7 @@ const checks = {
   count: value => Number.isSafeInteger(value) && value >= 0,
   positive: value => Number.isSafeInteger(value) && value > 0,
   flag: value => typeof value === 'boolean',
+  host: hostName,
   action: value => allActions.includes(value),
   writeAction: value => writeActions.includes(value),
   outcome: value => outcomes.includes(value),
@@ -86,11 +96,31 @@ export async function shortCode(publicKey) {
 // An audit row stores this digest. The host makes it before the write, so it
 // cannot cover seq, at and previous. It has no secret key, so it finds damage,
 // but not a change by a party who can write to the database.
-const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+export const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
 // The digest of all rows up to this one, with each column. The store never
 // holds it, so a value that the operator keeps outside shows each change.
 const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,
   row.event, row.subject, row.actor, row.at, row.digest, row.previous]));
+export const EMPTY_CHAIN = Object.freeze({ count: 0, last: null, full: null });
+// Add the next audit row to a chain. If the row does not fit, the result has
+// only the reason.
+export async function nextLink({ count, last, full }, row) {
+  if (row.previous !== last) return { reason: 'previous' };
+  if (row.digest !== await auditDigest(row)) return { reason: 'digest' };
+  return { count: count + 1, last: row.digest, full: await fullDigest(full, row) };
+}
+
+// The events that say if this database can have an active writer. The last one
+// decides. A copy that is not open yet, a store that was moved away and a copy
+// that was given up are parked, and no change of phase can wake them.
+export const MOVE_EVENTS = Object.freeze({ 'store.restore': true, 'writer.moved': true, 'writer.abandoned': true,
+  'writer.open': false, 'writer.reclaimed': false });
+const eventList = names => sql([`(${names.map(name => `'${name}'`).join(', ')})`]);
+const lastMove = sql`(SELECT event FROM audit WHERE event IN ${eventList(Object.keys(MOVE_EVENTS))} ORDER BY seq DESC LIMIT 1)`;
+const notParked = sql`COALESCE(${lastMove}, 'none') NOT IN ${eventList(Object.keys(MOVE_EVENTS).filter(name => MOVE_EVENTS[name]))}`;
+const nothingRuns = sql`NOT EXISTS (SELECT 1 FROM operations WHERE state = 'running')`;
+const endTokens = won => ({ optional: sql`UPDATE tokens SET revoked_at = ${NOW} WHERE revoked_at IS NULL AND ${won}` });
+const headIs = digest => sql`(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1) = ${digest}`;
 
 export const newClaimId = () => crypto.randomUUID();
 
@@ -125,10 +155,18 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
-export function managementStore(driver, { storeId, generation }) {
+function parts(driver, { storeId, generation }) {
   check({ storeId, generation }, { storeId: 'id', generation: 'positive' });
   const writer = sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
     AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')`;
+  // The work that this driver permits, read one time. A driver that does not say
+  // gets none. The SQL refuses to start other work that is in the store already,
+  // for example from a service version that had no limit.
+  const { work } = driver;
+  const permits = (action, request) => work === WORK.any ||
+    (work === WORK.testChange && action === actions.testChange && request === testChangeRequest);
+  const startPermitted = work === WORK.any ? sql`1 = 1` : work === WORK.testChange
+    ? sql`o.required_action = ${actions.testChange} AND o.request = ${testChangeRequest}` : sql`1 = 0`;
   const read = async statement => (await driver.read(statement)).rows;
   const one = async statement => (await read(statement))[0] ?? null;
 
@@ -330,6 +368,7 @@ export function managementStore(driver, { storeId, generation }) {
         throw new Error('Invalid store input: changeId');
       }
       const expires = lifetime(ttl, MAX_TTL.operation);
+      if (!permits(action, request)) return { kind: 'unsupported' };
       const digest = await sha256(JSON.stringify([site, request]));
       const principal = principalOf(requesterDigest);
       const requester = authority({ token: requesterDigest, tenant, principal, site, action });
@@ -401,7 +440,7 @@ export function managementStore(driver, { storeId, generation }) {
         principal: sql`a.approver`, site: sql`a.site`, action: actions.approve });
       return write({ claimId, event: 'operation.claim', tenant, site, subject: operationId,
         actor: { kind: 'approval', name: approvalId } },
-      operationRow(tenant, site, operationId, all(tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
+      operationRow(tenant, site, operationId, all(startPermitted, tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
         sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id
           AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}
           AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token
@@ -476,7 +515,7 @@ export function managementStore(driver, { storeId, generation }) {
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
       return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: { kind: 'token', name: approverDigest } },
-        operationRow(tenant, site, operationId, all(queued, tokenApproves, requesterCurrent, revisionsCurrent,
+        operationRow(tenant, site, operationId, all(startPermitted, queued, tokenApproves, requesterCurrent, revisionsCurrent,
           authority({ token: approverDigest, tenant, principal: approver, site, action: actions.approve }),
           sql`${approver} <> o.principal`)),
         won => [sql`INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at,
@@ -515,7 +554,7 @@ export function managementStore(driver, { storeId, generation }) {
     const passkeyGranted = sql`EXISTS (SELECT 1 FROM passkeys k JOIN grants g ON g.tenant = k.tenant AND g.site = k.site
         AND g.principal = k.principal
       WHERE k.tenant = o.tenant AND k.site = o.site AND k.credential_id = ${credentialId} AND g.action = o.required_action)`;
-    if (confirm) conditions.push(onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
+    if (confirm) conditions.push(startPermitted, onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
       actor: { kind: 'passkey', name: credentialId } },
     operationRow(tenant, site, operationId, all(...conditions)),
@@ -573,6 +612,19 @@ export function managementStore(driver, { storeId, generation }) {
       const match = operationId === null ? sql`link_digest = ${linkDigest}` : sql`operation_id = ${operationId}`;
       return (await one(sql`SELECT min(expires_at) - ${NOW} AS wait FROM challenges
         WHERE tenant = ${tenant} AND site = ${site} AND ${live(match)} AND NOT ${belowLimit(match)}`)).wait;
+    },
+    // True if this passkey started this operation with this challenge. It has no
+    // expiry, so a late repeat can still store the end of a test change. The audit
+    // row of the claim names the passkey, and a trigger keeps that row permanent.
+    async startedWith({ tenant, site, operationId, challengeDigest, credentialId }) {
+      check({ tenant, site, operationId, challengeDigest, credentialId },
+        { ...scope, operationId: 'uuid', challengeDigest: 'digest', credentialId: 'blob' });
+      return await one(sql`SELECT 1 FROM operations o
+        JOIN challenges c ON c.used_claim = o.run_claim
+        JOIN audit a ON a.claim_id = o.run_claim
+        WHERE o.id = ${operationId} AND o.tenant = ${tenant} AND o.site = ${site}
+          AND c.digest = ${challengeDigest}
+          AND a.actor = ${'passkey:' + credentialId}`) != null;
     },
     // Call these only after the WebAuthn assertion is verified.
     confirm: input => decide('confirm', input),
@@ -653,8 +705,36 @@ export function managementStore(driver, { storeId, generation }) {
         sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND enabled = 1)`,
         won => [sql`UPDATE passkeys SET enabled = 0 WHERE ${match} AND ${won}`]);
     },
+    // Turn on one passkey that a state move turned off. host is the host name of
+    // this service, from its configuration. Each move of this passkey must have
+    // recorded the same host name. A passkey that an operator disabled stays off,
+    // and its person must register a new one. Show the operator the created time
+    // first: a copy does not know what happened after its snapshot.
+    enable({ claimId, actor, tenant, site, credentialId, host }) {
+      check({ actor, tenant, site, credentialId, host }, { actor: 'id', ...scope, credentialId: 'blob', host: 'host' });
+      const match = sql`k.tenant = ${tenant} AND k.site = ${site} AND k.credential_id = ${credentialId}`;
+      const from = sql`json_extract(r.subject, '$[2]')`;
+      return write({ claimId, event: 'passkey.enable', tenant, site, subject: credentialId, actor },
+        sql`EXISTS (SELECT 1 FROM passkeys k WHERE ${match} AND k.enabled = 0
+          AND (SELECT ${from} FROM audit r WHERE r.event = 'store.restore' ORDER BY r.seq DESC LIMIT 1) = ${host}
+          AND NOT EXISTS (SELECT 1 FROM audit r WHERE r.event = 'store.restore' AND ${from} <> ${host}
+            AND r.at > k.created - ${HOST_CHANGE_MARGIN})
+          AND NOT EXISTS (SELECT 1 FROM audit d WHERE d.event = 'passkey.disable' AND d.tenant = k.tenant
+            AND d.site = k.site AND d.subject = k.credential_id))`,
+        won => [sql`UPDATE passkeys AS k SET enabled = 1 WHERE ${match} AND ${won}`]);
+    },
   };
 
+  const holds = phase => sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
+    AND store_id = ${storeId} AND generation = ${generation} AND phase = ${phase})`;
+  const nextGeneration = (phase, won) => sql`UPDATE writer_authority SET generation = ${generation + 1}, phase = ${phase}
+    WHERE singleton = 1 AND ${won}`;
+  // The subject of the two rows of one move: the other store and the snapshot.
+  const moveSubject = (other, snapshot) => {
+    check({ other, snapshot }, { other: 'id', snapshot: 'digest' });
+    if (other === storeId) throw new Error('Invalid store input: other');
+    return JSON.stringify([other, snapshot]);
+  };
   const writers = {
     get: () => one(sql`SELECT store_id, generation, phase FROM writer_authority WHERE singleton = 1`),
     // Set up a new store. generation must be 1.
@@ -666,13 +746,47 @@ export function managementStore(driver, { storeId, generation }) {
           SELECT 1, ${storeId}, 1, 'active' WHERE ${won}`], sql`1 = 1`);
     },
     // Move to the next generation. Each write of the old generation is refused.
-    advance({ claimId, actor, phase }) {
-      check({ actor }, { actor: 'id' });
+    // With idle, the change is refused while an operation runs.
+    advance({ claimId, actor, phase, idle = false }) {
+      check({ actor, idle }, { actor: 'id', idle: 'flag' });
       if (!['active', 'paused'].includes(phase)) throw new Error('Invalid store input: phase');
       return write({ claimId, event: 'writer.' + phase, subject: storeId + '/' + (generation + 1), actor },
-        sql`EXISTS (SELECT 1 FROM writer_authority WHERE store_id = ${storeId} AND generation = ${generation})`,
-        won => [sql`UPDATE writer_authority SET generation = ${generation + 1}, phase = ${phase}
-          WHERE singleton = 1 AND ${won}`], sql`1 = 1`);
+        sql`EXISTS (SELECT 1 FROM writer_authority WHERE store_id = ${storeId} AND generation = ${generation})
+          AND ${notParked} AND (${Number(!idle)} = 1 OR ${nothingRuns})`,
+        won => [nextGeneration(phase, won)], sql`1 = 1`);
+    },
+  };
+
+  // The four steps of a state move. last is the digest of the newest audit row
+  // that the caller checked, so a change after that check makes the step refused.
+  const steps = {
+    // Give up the authority of a paused store. No token works here after it.
+    retire({ claimId, actor, destination, snapshot, last }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.moved', subject: moveSubject(destination, snapshot), actor },
+        sql`${notParked} AND ${nothingRuns} AND ${headIs(last)}`,
+        won => [nextGeneration('paused', won), endTokens(won)], holds('paused'));
+    },
+    // Let the staged copy take writes.
+    open({ claimId, actor, source, snapshot, last }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.open', subject: moveSubject(source, snapshot), actor },
+        sql`${lastMove} = 'store.restore' AND ${headIs(last)}`,
+        won => [nextGeneration('active', won)], holds('paused'));
+    },
+    // Give up a copy that took no write of its own. phase is its phase now.
+    abandon({ claimId, actor, source, snapshot, last, phase }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.abandoned', subject: moveSubject(source, snapshot), actor },
+        sql`${lastMove} IN ('store.restore', 'writer.open') AND ${headIs(last)}`,
+        won => [nextGeneration('paused', won), endTokens(won)], holds(phase));
+    },
+    // Take the authority back after the copy was given up. last is the row of retire.
+    reclaim({ claimId, actor, destination, snapshot, last }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.reclaimed', subject: moveSubject(destination, snapshot), actor },
+        sql`${lastMove} = 'writer.moved' AND ${headIs(last)}`,
+        won => [nextGeneration('active', won)], holds('paused'));
     },
   };
 
@@ -703,31 +817,36 @@ export function managementStore(driver, { storeId, generation }) {
     async verify({ pageSize = 500, count: end = null } = {}) {
       check({ pageSize }, { pageSize: 'positive' });
       if (end !== null) check({ count: end }, { count: 'positive' });
-      let count = 0, seq = 0, last = null, full = null;
+      let chain = EMPTY_CHAIN, seq = 0;
       for (;;) {
-        const limit = end === null ? pageSize : Math.min(pageSize, end - count);
+        const limit = end === null ? pageSize : Math.min(pageSize, end - chain.count);
         const page = await read(sql`SELECT * FROM audit WHERE seq > ${seq} ORDER BY seq LIMIT ${limit}`);
         for (const row of page) {
-          const reason = row.previous !== last ? 'previous' : row.digest !== await auditDigest(row) ? 'digest' : null;
-          if (reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason };
-          ({ seq, digest: last } = row);
-          full = await fullDigest(full, row);
-          count++;
+          const next = await nextLink(chain, row);
+          if (next.reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason: next.reason };
+          chain = next;
+          seq = row.seq;
         }
-        if (count === end) return { ok: true, count, last, full };
+        if (chain.count === end) return { ok: true, ...chain };
         if (page.length < limit) {
           // Fewer rows than the operator counted before.
           if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };
-          return { ok: true, count, last, full };
+          return { ok: true, ...chain };
         }
       }
     },
   };
 
-  return {
+  return { steps, store: {
     // The database clock decides expiry here too, before the host sees the row.
     auth: authStore((text, params) => read({ sql: text, params }), ' AND expires_at > ' + NOW.sql),
     tenants, principals, sites, tokens, grants, enrollments, policies, operations, approvals, challenges, passkeys,
     writers, audit, resolve,
-  };
+  } };
 }
+
+export const managementStore = (driver, identity) => parts(driver, identity).store;
+// retire, open, abandon and reclaim. Only state-move.mjs may use them. Each one
+// reads only its own database. So open on a second copy of the same store makes
+// a second active writer. activateMove first proves that the source names this copy.
+export const moveSteps = (driver, identity) => parts(driver, identity).steps;

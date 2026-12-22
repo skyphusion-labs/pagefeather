@@ -622,3 +622,17 @@ python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py   # #1889: no Skyphus
 python3 -I deploy/wfp/tests/saas-cf-test.py   # #1975: the Cloudflare for SaaS preflight (on, off, auth refused, malformed) and the zone fallback origin plan
 python3 -I deploy/wfp/tests/saas-zone-test.py   # #1889: the SaaS zone gate, five moved blocks, the no-delete plan guard, phase B checks (needs terraform; the provider downloads)
 ```
+
+### Search index ownership (#2833)
+
+Before an upload, setup reads the index description. A missing, null or
+empty description can use the legacy check. The live Worker must already
+bind that exact index. A marker for another site fails even with a binding.
+
+If the read fails or the description has the wrong type, setup exits 1
+before replacing or binding the index. Check the API response and read
+permission before you retry.
+
+`deploy/wfp/tests/search-index-test.sh` checks the return code and API
+writes with a local server. It checks the order of the ownership check
+and the Wrangler upload in both callers. It does not run a full upload.
