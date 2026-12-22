@@ -1,0 +1,113 @@
+// The race test of the management store. See docs/engineering/management-race.md.
+//   check                                    the local proof that a broken store is red
+//   rehearse d1 --wrangler <package.json>    offline, with the D1 of Miniflare: the race and the contract suite
+//   rehearse bunny --sqld <file>             the same, with a local libSQL server
+//   run d1|bunny --record <file> --result <file> [--expect-d1 n] [--expect-workers n]
+//   down --record <file>
+// Keys come from the environment and are never printed.
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import process from 'node:process';
+import { MAX_ROWS, PLAN, runRace } from './race.mjs';
+import { bunny, cloudflare } from './providers.mjs';
+import { loadRecord, newRecord, outside, Stop, teardown } from './record.mjs';
+import { localBunny, localD1, localSqlite, runContract } from './rehearse.mjs';
+
+const print = line => process.stdout.write(line + '\n');
+
+async function local(target, options) {
+  try { return await runRace(target.target, options); } finally { await target.close(); }
+}
+// The gate of each live run: the same harness and judge must be red for the
+// broken store, and green for the real one, on local SQLite.
+const SMALL = Object.freeze({ clients: 8, claimRounds: 10, challengeRounds: 10, revokeRounds: 20, staleRounds: 5, firstRounds: 2, controlRounds: 10 });
+export const localCheck = (log = () => {}) => local(localSqlite(), { plan: SMALL, log });
+
+export function providerFor(name, env, options = {}) {
+  if (name === 'd1') return cloudflare({ account: env.RACE_CF_ACCOUNT_ID, token: env.RACE_CF_API_TOKEN, ...options });
+  if (name === 'bunny') return bunny({ key: env.RACE_BUNNY_API_KEY, ...options });
+  throw new Stop('Use d1 or bunny');
+}
+
+const shown = ({ type, state, proof, list }) => ({ type, state, readings: { before: proof.before ?? null, after: proof.after ?? null, keyAfterThat: proof.control ?? null }, list });
+export function printTeardown(down, log) {
+  for (const { type, name, state, proof, list } of down.result) {
+    log(`${type} ${name}: ${state}. Read by id: ${proof.before ?? '-'} before, ${proof.after ?? '-'} after, ${proof.control ?? '-'} with the same key. List: ${list}`);
+    if (state === 'unknown') log('Possible leftover, not confirmed. A person must look for this name in the dashboard: ' + name);
+  }
+  log('The test secret after the teardown: ' + (down.witness.refused ? 'refused' : 'NOT confirmed as refused'));
+  log(down.gone ? 'Everything in the record is gone. Resources outside the record are not visible to this command.'
+    : 'NOT everything in the record is gone. Run down again.');
+}
+
+export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, log = print }) {
+  const gate = await check();
+  log('local check: ' + gate.verdict + ', control ' + (gate.control?.verdict ?? 'not run'));
+  // A loaded computer can make a local case 'not valid', because SQLite is so
+  // fast that requests may not overlap. The two checks that matter are these.
+  if (!['pass', 'not valid'].includes(gate.verdict) || gate.control?.verdict !== 'red, as expected') throw new Stop('The local check did not pass. Nothing was created');
+  await provider.preflight();
+  const record = newRecord(recordPath, { provider: name, resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
+  provider.use(record);
+  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan: PLAN, regions: null, race: null };
+  let failure = null;
+  try {
+    const { target, regions } = await provider.up();
+    result.regions = regions;
+    result.race = await race(target, { log });
+  } catch (error) {
+    failure = error instanceof Stop ? error.message : 'The run failed';
+    log(failure);
+    result.stopped = record.data.resources.some(r => r.state === 'unknown') ? 'possible leftover, not confirmed' : 'the setup or the race stopped';
+  }
+  const down = await teardown(record, provider, wait);
+  printTeardown(down, log);
+  result.teardown = { method: 'Each resource was read by its recorded id before and after its delete, and then the same key was used again. No unproven list was used.',
+    resources: down.result.map(shown), testSecretRefused: down.witness.refused, everythingInTheRecordIsGone: down.gone, notConfirmed: down.unknown.length };
+  result.verdict = !failure && result.race?.verdict === 'pass' && down.gone ? 'pass' : 'fail';
+  return result;
+}
+
+async function main() {
+  const { positionals: [command, name], values } = parseArgs({ allowPositionals: true, options: Object.fromEntries(
+    ['record', 'result', 'wrangler', 'sqld', 'expect-d1', 'expect-workers'].map(key => [key, { type: 'string' }])) });
+  if (command === 'check') { const { verdict } = await localCheck(print); print('local ' + verdict); return verdict === 'pass'; }
+  if (command === 'rehearse') {
+    if (name === 'd1' ? !values.wrangler : name !== 'bunny' || !values.sqld) throw new Stop('Give rehearse d1 --wrangler or rehearse bunny --sqld');
+    const target = () => name === 'd1' ? localD1(values.wrangler) : localBunny(values.sqld);
+    const report = await local(await target(), { log: print });
+    const contract = await runContract(await target(), print);
+    if (contract.failed) report.verdict = 'fail';
+    print('offline ' + report.verdict + ' ' + JSON.stringify(report.usage) + '. This is not a live result.');
+    return report.verdict === 'pass';
+  }
+  if (command === 'down') {
+    const record = loadRecord(values.record ?? '');
+    const provider = providerFor(record.data.provider, process.env);
+    provider.use(record);
+    const down = await teardown(record, provider);
+    printTeardown(down, print);
+    return down.gone;
+  }
+  if (command !== 'run' || !values.record || !values.result) throw new Stop('Use check, rehearse, run or down');
+  const resultPath = outside(values.result);
+  const git = (...args) => execFileSync('git', args, { cwd: new URL('.', import.meta.url), encoding: 'utf8' }).trim();
+  if (git('status', '--porcelain', '--', '..')) throw new Stop('The management directory has changes that are not committed');
+  const provider = providerFor(name, process.env, name === 'd1'
+    ? { expected: { d1: Number(values['expect-d1'] ?? 0), worker: Number(values['expect-workers'] ?? 0) } } : {});
+  const result = await live(name, provider, { recordPath: values.record, revision: git('rev-parse', 'HEAD'), date: new Date().toISOString() });
+  writeFileSync(resultPath, JSON.stringify(result, null, 2) + '\n');
+  print('verdict: ' + result.verdict);
+  return result.verdict === 'pass';
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  try { process.exitCode = await main() ? 0 : 1; }
+  catch (error) {
+    // An unexpected error can hold an address, so only its type is printed.
+    process.stderr.write((error instanceof Stop ? error.message : 'Failed: ' + error.name) + '\n');
+    process.exitCode = 1;
+  }
+}

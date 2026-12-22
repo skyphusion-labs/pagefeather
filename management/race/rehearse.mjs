@@ -1,0 +1,74 @@
+// Offline targets for the race test. A local pass is not the live result.
+//   d1     the D1 of Miniflare, with the same Worker files that the live run uploads
+//   bunny  a libSQL server (sqld) on a loopback port
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { migrateStore } from '../schema.mjs';
+import { contractCases, schemaText } from '../store-contract.mjs';
+import { managementStore } from '../store.mjs';
+import { emptyStore } from './assumptions.mjs';
+import { connect } from './connect.mjs';
+import { COMPATIBILITY_DATE, MAIN_MODULE, workerModules } from './modules.mjs';
+
+export function localSqlite() {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-race-'));
+  return { target: { kind: 'sqlite', path: join(dir, 'store.db') }, close: async () => rmSync(dir, { recursive: true }) };
+}
+
+// wranglerPackage is the package.json of an installed Wrangler.
+export async function localD1(wranglerPackage) {
+  const { Miniflare } = createRequire(wranglerPackage)('miniflare');
+  const key = randomBytes(32).toString('hex');
+  const dir = mkdtempSync(join(tmpdir(), 'pf-race-'));
+  const modules = workerModules();
+  const mf = new Miniflare({
+    compatibilityDate: COMPATIBILITY_DATE, cf: false, modulesRoot: '/', d1Databases: { DB: 'race' }, d1Persist: dir,
+    bindings: { RACE_KEY: key },
+    modules: [MAIN_MODULE, ...Object.keys(modules).filter(name => name !== MAIN_MODULE)]
+      .map(name => ({ type: 'ESModule', path: '/' + name, contents: modules[name] })),
+  });
+  const url = String(await mf.ready);
+  return { target: { kind: 'worker', url, key }, close: async () => { await mf.dispose(); rmSync(dir, { recursive: true }); } };
+}
+
+export async function localBunny(sqld) {
+  const port = await new Promise(resolve => {
+    const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'pf-race-'));
+  const child = spawn(sqld, ['--db-path', join(dir, 'db'), '--http-listen-addr', '127.0.0.1:' + port], { stdio: 'ignore', cwd: dir });
+  const close = async () => {
+    if (child.exitCode === null) await new Promise(done => { child.on('exit', done); child.kill(); });
+    rmSync(dir, { recursive: true });
+  };
+  for (let i = 0; i < 50; i++) {
+    try { if ((await fetch('http://127.0.0.1:' + port + '/health')).ok) {
+      return { target: { kind: 'bunny', endpoint: 'https://local.lite.bunnydb.net/v2/pipeline', token: 'local',
+        local: 'http://127.0.0.1:' + port + '/v2/pipeline' }, close };
+    } } catch { /* The server is not ready. */ }
+    await new Promise(done => setTimeout(done, 100));
+  }
+  await close();
+  throw new Error('The local libSQL server did not start');
+}
+
+// Run the whole store contract through a hosted driver. Offline only.
+export async function runContract({ target, close }, log) {
+  const { driver, close: disconnect } = connect(target);
+  let passed = 0, failed = 0;
+  try {
+    for (const [name, run] of Object.entries(contractCases)) {
+      await emptyStore(driver);
+      await migrateStore(driver, schemaText);
+      try { await run({ driver, reopen: () => driver, close() {} }, managementStore); passed++; }
+      catch (error) { failed++; log('contract FAIL: ' + name + ': ' + error.message); }
+    }
+  } finally { disconnect(); await close(); }
+  log(`contract: ${passed} cases passed, ${failed} failed`);
+  return { passed, failed };
+}

@@ -50,3 +50,21 @@ export function sql(strings, ...values) {
 
 // Unix milliseconds from the clock of the database, never from a host.
 export const NOW = sql`CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)`;
+
+// A hosted driver takes writes only if the constant of its adapter is true.
+export function gated(driver, enabled) {
+  return Object.freeze({
+    read: statement => driver.read(statement),
+    atomic: async statements => {
+      if (enabled !== true) throw new StoreError('unavailable', { cause: new Error('Hosted writes are off') });
+      return driver.atomic(statements);
+    },
+  });
+}
+
+// The kind for an error text that the database gave for a statement. A failed
+// constraint cancels the whole transaction, so nothing is stored. There is one
+// exception: if a provider sends a request twice, the second one can fail on
+// the claim ID that the first one stored.
+export const failureKind = message => /constraint/i.test(message) && !/audit\.claim_id/.test(message)
+  ? 'unavailable' : 'unknown';

@@ -1,0 +1,42 @@
+// The D1 driver. It takes the binding as an argument, so only the Cloudflare
+// host file names a binding (N10). It never uses the Sessions API, because D1
+// then sends each query to the primary (N5).
+import { StoreError, checkStatement, failureKind, gated } from './store-driver.mjs';
+
+// Turn this on only in a change that links a live result of the race test (N8).
+export const D1_WRITES_ENABLED = false;
+
+export const d1Driver = binding => gated(ungatedD1Driver(binding), D1_WRITES_ENABLED);
+
+// For the race test only. A host must use d1Driver.
+export function ungatedD1Driver(binding) {
+  const prepare = statement => {
+    const { sql, params } = checkStatement(statement);
+    return binding.prepare(sql).bind(...params);
+  };
+  const result = reply => {
+    if (reply?.success !== true || !Array.isArray(reply.results) || !Number.isSafeInteger(reply.meta?.changes)) {
+      throw new Error('Invalid D1 result');
+    }
+    return { rows: reply.results.map(row => ({ ...row })), changes: reply.meta.changes };
+  };
+  return {
+    async atomic(statements) {
+      if (!Array.isArray(statements) || !statements.length) throw new StoreError('unavailable');
+      let prepared;
+      try { prepared = statements.map(prepare); }
+      catch (cause) { throw new StoreError('unavailable', { cause }); }
+      try {
+        const replies = await binding.batch(prepared);
+        if (replies.length !== statements.length) throw new Error('Invalid D1 result');
+        return replies.map(result);
+      } catch (cause) {
+        throw new StoreError(failureKind(String(cause?.message)), { cause });
+      }
+    },
+    async read(statement) {
+      try { return { rows: result(await prepare(statement).all()).rows, changes: 0 }; }
+      catch (cause) { throw new StoreError('unavailable', { cause }); }
+    },
+  };
+}
