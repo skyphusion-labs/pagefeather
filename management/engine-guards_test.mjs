@@ -262,24 +262,39 @@ test('bunny: a removed database with an unproven old token says so', () => fixtu
 }));
 
 test('bunny: a delete that was sent with another key ends only by the named option', () => fixture('bunny', async world => {
-  await lostDelete(world);
+  await installed(world);
+  // The script delete was sent with the first key and its reply was lost. The database and the zone are
+  // still there.
+  world.state.scripts.clear();
+  await world.edit(record => {
+    record.steps.script.deleteSent = createHash('sha256').update('pf-key-mark fixture-account-key').digest('hex').slice(0, 16);
+  });
   world.env = { BUNNYNET_API_KEY: 'another-account-key' };
-  for (const again of [1, 2]) {
-    const stuck = await world.run('remove', '--delete-store');
-    assert.equal(stuck.code, 3, again + stuck.text);
-    assert.match(stuck.text, /--accept-unproven-delete database/);
-  }
-  assert.equal((await world.run('remove', '--accept-unproven-delete', 'script')).code, 2);
-  const accepted = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+  const refused = await world.run('remove', '--accept-unproven-delete', 'database');
+  assert.equal(refused.code, 2, refused.text);
+  const accepted = await world.run('remove', '--accept-unproven-delete', 'script');
   assert.equal(accepted.code, 3, accepted.text);
   assert.match(accepted.text, /is recorded as removed because you accepted it/);
-  assert.match(accepted.text, /^recorded as removed, not proven: database /m);
-  assert.doesNotMatch(accepted.text, /^removed: database/m);
-  assert.ok((await world.read()).steps.database.unproven);
-  const after = await world.run('remove');
+  assert.match(accepted.text, /^recorded as removed, not proven: script /m);
+  assert.doesNotMatch(accepted.text, /^removed: script/m);
+  assert.ok((await world.read()).steps.script.unproven);
+  const after = await world.run('remove', '--delete-store');
   assert.equal(after.code, 3, after.text);
-  assert.match(after.text, /removed by your choice, not proven: database/);
+  assert.match(after.text, /removed by your choice, not proven: script/);
   assert.doesNotMatch(after.text, /Everything in the record/);
+}));
+
+test('bunny: the database is not accepted when nothing shows that the key sees the account', () => fixture('bunny', async world => {
+  await lostDelete(world);
+  world.env = { BUNNYNET_API_KEY: 'another-account-key' };
+  const stuck = await world.run('remove', '--delete-store');
+  assert.equal(stuck.code, 3, stuck.text);
+  assert.match(stuck.text, /--accept-unproven-delete database/);
+  const before = await world.read();
+  const refused = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+  assert.equal(refused.code, 2, refused.text);
+  assert.match(refused.text, /nothing in this run shows that this key sees the account/);
+  assert.deepEqual(await world.read(), before);
 }));
 
 // A record edited by hand: the script marked as deleted, and a kept link to a zone of someone else.
