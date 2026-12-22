@@ -237,11 +237,18 @@ for (const [number, file, from, , name] of raceMutants) {
 if (process.argv.includes('--check')) {
   console.log('Verified ' + (moveMutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
 } else {
+  // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
+  const ONE_TEST = 60, WHOLE_FILE = 300;
   function runStore(directory, name, file = 'store_test.mjs') {
+    const seconds = name ? ONE_TEST : WHOLE_FILE;
     const args = ['--test', '--test-reporter=tap'];
     if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + name);
     args.push(join(directory, file));
-    return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000 });
+    // A run that did not end by itself is not a red test.
+    if (result.error?.code === 'ETIMEDOUT') throw new Error(`${file}, ${name ?? 'the unmodified file'}: stopped after the limit of ${seconds} s`);
+    if (result.error || result.signal) throw new Error(`${file}, ${name ?? 'the unmodified file'}: did not end by itself: ${result.error?.code ?? result.signal}`);
+    return result;
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants]]) {
     const storeBaseline = runStore(source, null, testFile);

@@ -340,7 +340,7 @@ test('race: local SQLite passes and the broken store is red with the same judge'
 
 const movePart = async (adapt, plan) => {
   const { target, close } = localSqlite();
-  try { return await runMove(target, { adapt, plan: { clients: 2, pauses: 0, controlPauses: 1, ...plan } }); } finally { await close(); }
+  try { return await runMove(target, { adapt, waveWait: 20, plan: { clients: 2, pauses: 0, controlPauses: 1, ...plan } }); } finally { await close(); }
 };
 
 test('move test: local SQLite passes and the store without the writer row is red', async () => {

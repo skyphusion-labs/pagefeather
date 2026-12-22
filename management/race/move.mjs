@@ -70,6 +70,8 @@ export function judgePauses(rows, replies, stale = new Set()) {
 }
 
 export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver,
+  // The wait between two waves of writes during the whole move. An offline test makes it short.
+  waveWait = 1500,
   // Only Bunny Database can lose a write that it confirmed.
   lossWindow = target.kind === 'bunny' && !target.local ? LOSS_WINDOW : 0 } = {}) {
   const started = Date.now(), main = connect(target);
@@ -204,7 +206,7 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
       const writing = (async () => {
         for (let n = 0; !done && n < 36; n++) {
           replies.push(...await wave({ stale }));
-          if (n > 3) await sleep(1500);
+          if (n > 3) await sleep(waveWait);
         }
       })();
       writing.catch(() => {});
