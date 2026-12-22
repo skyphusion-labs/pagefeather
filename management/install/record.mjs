@@ -37,6 +37,10 @@ export function loadRecord(path) {
   if (record?.record !== 1 || !record.steps || typeof record.name !== 'string' || !/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)) {
     refuse(`The record ${path} has an unknown format. Nothing was run.`);
   }
+  // The owner's switch is true, false or absent. Another value is not read as a choice.
+  if (record.writes !== undefined && typeof record.writes !== 'boolean') {
+    refuse(`The record ${path} has a "writes" value that is not true or false. Nothing was run.`);
+  }
   return record;
 }
 
@@ -76,4 +80,8 @@ export function requireAcceptedHost(record) {
 }
 
 // The write switch of the owner, as install and status print it.
-export const switchText = record => `write switch: ${record.writes ? 'on' : 'off'}`;
+export const switchText = record => `write switch: ${record.writes === true ? 'on' : 'off'}`;
+
+// Both sides, when the service and the record do not agree. live: what the service holds.
+export const switchDiffers = (live, record) =>
+  `the service has the write switch ${live ? 'ON' : 'off'}, the record says ${record.writes === true ? 'on' : 'off'}`;

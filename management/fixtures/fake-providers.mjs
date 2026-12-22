@@ -114,6 +114,14 @@ export function fakeCloud() {
       const script = state.scripts.get(name);
       if (!script) return reply(404);
       if (method === 'DELETE') { state.scripts.delete(name); return reply(200, {}); }
+      if (rest === '/settings' && method === 'PATCH') {
+        // An "inherit" binding keeps the one of that name. A binding that is not named is removed.
+        const sent = JSON.parse(await init.body.get('settings').text()).bindings;
+        const kept = sent.map(item => item.type === 'inherit' ? script.bindings.find(old => old.name === item.name) : item);
+        if (kept.includes(undefined)) return reply(400);
+        script.bindings = kept;
+        return reply(200, {});
+      }
       if (rest === '/settings') return reply(200, { result: { bindings: script.bindings } });
       if (rest === '/subdomain') { if (method === 'POST') script.subdomain = json; return reply(200, { result: script.subdomain }); }
       if (rest === '/content/v2') {

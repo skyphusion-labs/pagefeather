@@ -26,10 +26,19 @@ driver, and no option or variable turns it on.
 ## The write switch
 
 `manage install --writes on` turns on the write routes and the passkey pages of the service.
-The switch is off on a first install. A repeat install without `--writes` keeps the setting, and
-`--writes off` turns it off. `install` and `status` print the setting. While hosted writes are off,
-`install` for a hosted store is refused, so it cannot change the switch. A local service reads the switch when it
-starts, so restart it with the printed command.
+The switch is off on a first install. A repeat install without `--writes` keeps the setting.
+`install`, `upgrade` and `status` print the setting of the record.
+
+- Off always works. On an installed service, `install --writes off` sends only the switch. It
+  does not call the store, so it also works while hosted writes are off or the store does not
+  answer. Give it with no other change.
+- On needs your word. If the service and the record do not agree, `install` without `--writes`
+  and `upgrade` stop and change nothing. `status` is red and names both sides.
+- If `--writes off` stops with an error, the service can still be on. Run it again.
+- While hosted writes are off, a hosted `install` other than `--writes off` is refused, and so
+  is `upgrade` of a record that has the switch on.
+
+A local service reads the switch when it starts, so restart it with the printed command.
 
 ## Status and the audit chain
 

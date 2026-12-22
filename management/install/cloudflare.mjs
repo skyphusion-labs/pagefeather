@@ -1,9 +1,10 @@
 // The Cloudflare part of install, status, upgrade and remove (#3866): one D1 database, one Worker,
 // and a custom domain if the owner gives one. The API shapes here are not yet checked on a live account.
 import { ORIGIN_VAR, checkWorkerBindings, workerBindings } from '../hosts/cloudflare-config.mjs';
-import { WRITES_VAR } from '../hosts/guard.mjs';
+import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 import { apiClient, required } from './api.mjs';
+import { switchDiffers } from './record.mjs';
 
 const COMPATIBILITY_DATE = '2025-09-01';
 
@@ -67,8 +68,21 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     await call('PUT', script(record.name), { form });
   }
 
+  const bindingsOf = async record => (await call('GET', `${script(record.steps.script.id)}/settings`)).result?.bindings ?? [];
+  const switchOn = bindings => bindings.some(binding => binding.name === WRITES_VAR && writesEnabled(binding.text));
+
   return {
     name: 'cloudflare',
+    // The switch that the deployed Worker holds.
+    liveWrites: async record => switchOn(await bindingsOf(record)),
+    // Takes the switch out and keeps each other binding and the code. Not checked on a live account.
+    async writesOff(record) {
+      const bindings = (await bindingsOf(record)).filter(binding => binding.name !== WRITES_VAR)
+        .map(binding => ({ type: 'inherit', name: binding.name }));
+      const form = new FormData();
+      form.append('settings', new Blob([JSON.stringify({ bindings })], { type: 'application/json' }));
+      await call('PATCH', `${script(record.steps.script.id)}/settings`, { form });
+    },
     serviceCredential: false,
     keyMark: account,
     // A custom domain also has to lead to the Worker of this install.
@@ -113,9 +127,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
       if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong');
       const settings = (await call('GET', `${script(record.name)}/settings`)).result?.bindings ?? [];
       const origin = settings.find(binding => binding.name === ORIGIN_VAR);
-      if (settings.some(binding => binding.name === WRITES_VAR) !== (record.writes === true)) {
-        problems.push('the Worker has another write switch');
-      }
+      if (switchOn(settings) !== (record.writes === true)) problems.push(switchDiffers(switchOn(settings), record));
       try {
         checkWorkerBindings(settings);
         if (origin.text !== record.origin) problems.push('the Worker has another origin');

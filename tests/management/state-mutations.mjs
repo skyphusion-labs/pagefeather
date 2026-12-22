@@ -203,8 +203,17 @@ const revokeMutants = [
 // The write switch of the install command. The named case of write-switch_test.mjs must fail.
 const switchMutants = [
   ['W01', 'install/local.mjs', "record.writes = options.writes === 'on';", 'record.writes = false;', 'local: the write switch adds'],
-  ['W02', 'install/cloudflare.mjs', ' !== (record.writes === true)) {', ' && false) {', 'cloudflare: the deployed service gets the write switch'],
+  ['W02', 'install/cloudflare.mjs', 'if (switchOn(settings) !== (record.writes === true)) problems.push', 'if (false) problems.push', 'cloudflare: the deployed service gets the write switch'],
   ['W03', 'install/cloudflare.mjs', 'writes: record.writes === true }', 'writes: false }', 'cloudflare: the deployed service gets the write switch'],
+  ['W04', 'hosts/bunny-config.mjs', 'value: writes === true ? WRITES_ON', 'value: writes ? WRITES_ON', 'only true turns the switch on'],
+  ['W05', 'install/record.mjs', 'write switch: ${record.writes === true', 'write switch: ${record.writes', 'only true turns the switch on'],
+  ['W06', 'install/local.mjs', 'const writes = record.writes === true', 'const writes = record.writes', 'only true turns the switch on'],
+  ['W07', 'install/record.mjs', "record.writes !== undefined && typeof record.writes !== 'boolean'", 'false', 'local: a write switch in the record'],
+  ['W08', 'install/engine.mjs', 'if (options.writes === undefined) await sameSwitch(record);', '', 'cloudflare: a repeat and an upgrade stop'],
+  ['W09', 'install/engine.mjs', "await present(record);\n      await sameSwitch(record);", 'await present(record);', 'bunny: a repeat and an upgrade stop'],
+  ['W10', 'install/engine.mjs', 'if (record.writes === true) {\n        try', 'if (false) {\n        try', 'bunny: upgrade does not send'],
+  ['W11', 'install/engine.mjs', "if (options.writes === 'off' && record", "if (options.writes === 'never' && record", 'cloudflare: --writes off works'],
+  ['W12', 'install/bunny.mjs', "await call('POST', `${script}/publish`, { json: {} });\n    },\n    serviceCredential", '},\n    serviceCredential', 'bunny: --writes off works'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.

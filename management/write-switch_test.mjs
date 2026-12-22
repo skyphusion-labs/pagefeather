@@ -1,12 +1,16 @@
 // The write switch of the owner, "manage install --writes on|off" (#3927). The providers are
 // simulated. Plain node:test, so the mutation runner can run it too.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { bunnyEnvironment } from './hosts/bunny-config.mjs';
+import { workerBindings } from './hosts/cloudflare-config.mjs';
 import { runManage } from './install/command.mjs';
+import { startCommand } from './install/local.mjs';
+import { switchText } from './install/record.mjs';
 
 const environments = {
   cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
@@ -29,7 +33,8 @@ async function fixture(provider, body) {
   };
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
   const hostedWrites = on => { store = cloud.storeWith({ cloudflare: on, bunny: on }); };
-  try { await body({ state: cloud.state, run, read, directory, hostedWrites }); }
+  const edit = async change => { const record = await read(); change(record); await writeFile(path, JSON.stringify(record), { mode: 0o600 }); };
+  try { await body({ state: cloud.state, run, read, edit, directory, hostedWrites }); }
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -64,16 +69,102 @@ for (const host of ['cloudflare', 'bunny']) {
       assert.equal((await read()).writes, false);
     }));
 
-  test(`${host}: with hosted writes off, install does not change the write switch`, () =>
-    fixture(host, async ({ run, read, hostedWrites }) => {
-      assert.equal((await run('install', '--writes', 'on')).code, 0);
-      hostedWrites(false);
+  // Calls that change something at the provider, and calls that reach the store.
+  const sent = state => state.calls.filter(call => !call.startsWith('GET ') && !call.startsWith('service '));
+
+  test(`${host}: a repeat and an upgrade stop over a different live switch, in both directions`, () =>
+    fixture(host, async ({ state, run, read }) => {
+      const deployed = service(state);
       for (const value of ['on', 'off']) {
-        const refused = await run('install', '--writes', value);
-        assert.equal(refused.code, 2);
-        assert.match(refused.text, /hosted_writes_off/);
+        assert.equal((await run('install', '--writes', value)).code, 0);
+        const record = value === 'on';
+        deployed.set(!record);
+        const wanted = new RegExp(`the service has the write switch ${record ? 'off' : 'ON'}, the record says ${value}`);
+        for (const verb of ['install', 'upgrade']) {
+          state.calls.length = 0;
+          const stopped = await run(verb);
+          assert.equal(stopped.code, 2, stopped.text);
+          assert.match(stopped.text, wanted);
+          assert.match(stopped.text, /install --writes on" or "install --writes off"/);
+          assert.deepEqual(sent(state), []);
+          assert.equal(deployed.on(), !record);
+        }
+        assert.match((await run('status')).text, wanted);
+        assert.equal((await read()).writes, record);
+        assert.equal((await run('install', '--writes', value)).code, 0, 'the owner gives the word');
+        assert.equal(deployed.on(), record);
+        const upgraded = await run('upgrade');
+        assert.equal(upgraded.code, 0, upgraded.text);
+        assert.match(upgraded.text, new RegExp(`^write switch: ${value}$`, 'm'));
       }
-      assert.equal((await read()).writes, true);
+    }));
+
+  test(`${host}: --writes off works with hosted writes off, a silent store and a newer schema`, () =>
+    fixture(host, async ({ state, run, read, hostedWrites }) => {
+      const deployed = service(state);
+      const off = async label => {
+        state.calls.length = 0;
+        const result = await run('install', '--writes', 'off');
+        assert.equal(result.code, 0, label + result.text);
+        assert.match(result.text, /^write switch: off$/m);
+        assert.equal(deployed.on(), false, label);
+        assert.equal((await read()).writes, false);
+        assert.deepEqual(state.calls.filter(call => /database|d1|auth/.test(call)), [], label);
+        // Bunny publishes, so that the running release has the switch.
+        if (host === 'bunny') assert.ok(state.calls.some(call => /\/publish$/.test(call)), label);
+      };
+      const on = async () => assert.equal((await run('install', '--writes', 'on')).code, 0);
+      await on();
+      const [database] = state.databases.values();
+      const before = service(state);
+      const script = () => [...state.scripts.values()][0];
+      const others = () => host === 'bunny' ? [...script().variables].filter(([name]) => name !== NAME)
+        : script().bindings.filter(binding => binding.name !== NAME);
+      const kept = structuredClone(others());
+      hostedWrites(false);
+      const refused = await run('install', '--writes', 'on');
+      assert.equal(refused.code, 2);
+      assert.match(refused.text, /hosted_writes_off/);
+      await off('hosted writes off: ');
+      assert.deepEqual(others(), kept);
+      assert.equal(before.on(), false);
+      hostedWrites(true);
+      await on();
+      database.down = 503;
+      await off('silent store: ');
+      delete database.down;
+      await on();
+      database.db.exec('INSERT INTO schema_version (version) VALUES (99)');
+      await off('newer schema: ');
+      const more = await run('install', '--writes', 'off', '--accept-host-name', 'other.example.com');
+      assert.equal(more.code, 2);
+      assert.match(more.text, /changes only the switch/);
+    }));
+
+  test(`${host}: a switch off that stops says that the service may still be on, and status is red`, () =>
+    fixture(host, async ({ state, run, read }) => {
+      assert.equal((await run('install', '--writes', 'on')).code, 0);
+      state.refuseWrite.add(host === 'bunny' ? 'PUT /variables' : 'PATCH /settings');
+      const stopped = await run('install', '--writes', 'off');
+      assert.equal(stopped.code, 1, stopped.text);
+      assert.match(stopped.text, /may still have the write switch on/);
+      assert.equal((await read()).writes, false);
+      const status = await run('status');
+      assert.equal(status.code, 3, status.text);
+      assert.match(status.text, /the service has the write switch ON, the record says off/);
+    }));
+
+  test(`${host}: upgrade does not send "on" while hosted writes are off`, () =>
+    fixture(host, async ({ state, run, edit, hostedWrites }) => {
+      assert.equal((await run('install')).code, 0);
+      hostedWrites(false);
+      await edit(record => { record.writes = true; });
+      state.calls.length = 0;
+      const refused = await run('upgrade');
+      assert.equal(refused.code, 2, refused.text);
+      assert.match(refused.text, /hosted_writes_off.*install --writes off/s);
+      assert.deepEqual(state.calls, []);
+      assert.equal(service(state).on(), false);
     }));
 
   test(`${host}: the deployed service gets the write switch of the record, and status is red for another one`, () =>
@@ -87,7 +178,7 @@ for (const host of ['cloudflare', 'bunny']) {
         deployed.set(!on);
         const red = await run('status');
         assert.equal(red.code, 3, red.text);
-        assert.match(red.text, host === 'bunny' ? /another PF_MANAGEMENT_WRITES/ : /another write switch/);
+        assert.match(red.text, on ? /service has the write switch off, the record says on/ : /service has the write switch ON, the record says off/);
         deployed.set(on);
       }
     }));
@@ -107,3 +198,35 @@ test('local: the write switch adds the store variables to the start command, and
     assert.equal(await start(), on);
     assert.doesNotMatch(await start('--writes', 'off'), /PF_MANAGEMENT_WRITES/);
   }));
+
+for (const host of ['cloudflare', 'bunny', 'local']) {
+  test(`${host}: a write switch in the record that is not true or false stops each command`, () =>
+    fixture(host, async ({ state, run, edit, directory }) => {
+      const args = host === 'local' ? ['--port', '8797', '--store', join(directory, 'm.db')] : [];
+      assert.equal((await run('install', ...args)).code, 0);
+      for (const value of ['off', 'false', 'true', 0, 1, null, {}]) {
+        await edit(record => { record.writes = value; });
+        state.calls.length = 0;
+        for (const verb of host === 'local' ? ['install', 'upgrade'] : ['install', 'upgrade', 'status']) {
+          const refused = await run(verb);
+          assert.equal(refused.code, 2, refused.text);
+          assert.match(refused.text, /"writes" value that is not true or false/);
+          assert.doesNotMatch(refused.text, /^start: /m);
+        }
+        assert.deepEqual(state.calls, []);
+      }
+    }));
+}
+
+test('only true turns the switch on in each writer of it', () => {
+  const base = { origin: 'http://localhost:8797', storePath: '/nowhere/m.db', storeId: 'a', generation: 1 };
+  for (const writes of ['off', 'false', 'true', 1, {}]) {
+    assert.equal(switchText({ writes }), 'write switch: off');
+    assert.doesNotMatch(startCommand({ ...base, writes }), /PF_MANAGEMENT_WRITES/);
+    assert.equal(bunnyEnvironment({ ...base, writes }).at(-1).value, 'off');
+    assert.ok(!workerBindings({ ...base, databaseId: 'd', writes }).some(binding => binding.name === NAME));
+  }
+  assert.equal(switchText({ writes: true }), 'write switch: on');
+  assert.match(startCommand({ ...base, writes: true }), /PF_MANAGEMENT_WRITES=test-change/);
+  assert.equal(bunnyEnvironment({ ...base, writes: true }).at(-1).value, 'test-change');
+});

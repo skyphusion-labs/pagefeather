@@ -4,7 +4,7 @@
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
-import { loadRecord, locked, newRecord, refuse, saveRecord, switchText, unknownSteps } from './record.mjs';
+import { loadRecord, locked, newRecord, refuse, saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
@@ -109,6 +109,42 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     }
   }
 
+  // A repeat or an upgrade must not turn the switch of the service on or off without the owner's word.
+  async function sameSwitch(record) {
+    if (record.steps.script?.state !== 'created') return;
+    const live = await provider.liveWrites(record);
+    if (live !== (record.writes === true)) {
+      refuse(`Nothing was changed: ${switchDiffers(live, record)}. Say what it must be: ` +
+        'run "install --writes on" or "install --writes off".');
+    }
+  }
+
+  // "install --writes off" on an installed service: only the switch is sent. No store call and no gate,
+  // so it works when the store does not answer, has a newer schema or has another writer.
+  async function turnOff(record, options) {
+    const more = ['origin', 'acceptHost', 'changeHost', 'ignoreExisting'].some(name => options[name] !== undefined) ||
+      Object.keys(options.resolve ?? {}).length || options.abandon?.length;
+    if (more) refuse('"--writes off" on an installed service changes only the switch. Give it with no other change.');
+    const step = record.steps.script;
+    const found = await provider.kinds.script.read(step.id);
+    if (!found) refuse(`The recorded script ${step.name} is not there. Run "status".`);
+    if (!await owned(record, 'script', step, found)) refuse('The recorded script has another name. Nothing was changed.');
+    record.writes = false;
+    save(record);
+    let live;
+    try {
+      await provider.writesOff(record);
+      live = await provider.liveWrites(record);
+    } catch (error) {
+      out('not confirmed: the service may still have the write switch on. Run "install --writes off" again.');
+      throw error;
+    }
+    out(switchText(record));
+    out('Only the write switch was sent.');
+    if (live) out(`not confirmed: ${switchDiffers(live, record)}. Run "install --writes off" again.`);
+    return live || record.store.rotation ? 3 : 0;
+  }
+
   async function storeState(record) {
     const state = await store.read(provider.storeAccess(record));
     if (state.version > store.version) refuse('The store has a newer schema than this package. Use the newer package. Nothing was changed.');
@@ -132,6 +168,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const bundle = await bundleOf();
     return locked(recordPath, async () => {
       let record = open();
+      // Off always works. An incomplete install whose service is off goes on as a normal install.
+      if (options.writes === 'off' && record?.steps.script?.state === 'created' &&
+        (record.release || await provider.liveWrites(record))) return marked(record, () => turnOff(record, options));
       // With hosted writes off, install stops here. The record has no part in this: it can be changed.
       store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');
@@ -155,6 +194,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await settle(record, options);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       await present(record);
+      if (options.writes === undefined) await sameSwitch(record);
 
       // The switch of the owner. Without the option the recorded value stays; a new record has it off.
       if (options.writes !== undefined) record.writes = options.writes === 'on';
@@ -266,7 +306,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       const needed = provider.order.filter(kind => kind !== 'domain');
       if (!record.origin || needed.some(kind => record.steps[kind]?.state !== 'created')) refuse('The install is not complete. Run "install".');
+      // An upgrade sends the switch of the record, so "on" needs hosted writes. Checked before any provider call.
+      if (record.writes === true) {
+        try { store.ready(provider.name); }
+        catch (error) { refuse(`${error.message} The record has the write switch on. Run "install --writes off" first.`); }
+      }
       await present(record);
+      await sameSwitch(record);
       const state = await storeState(record);
       // Only this command, run by the operator, moves the schema. It never lowers it.
       if (state.version < store.version) {
@@ -290,6 +336,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await deploy(record, bundle);
       const problems = await provider.check(record);
       out(`upgraded: ${provider.name} ${record.name}, version ${record.release.version}`);
+      out(switchText(record));
       for (const problem of problems) out(`not confirmed: ${problem}`);
       if (unproven) out(`not confirmed: ${unproven}. Run "upgrade --rotate-store-credential" again.`);
       let down = false;

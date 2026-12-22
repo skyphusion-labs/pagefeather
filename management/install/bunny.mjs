@@ -15,8 +15,10 @@
 //
 // Not checked: addHostname, loadFreeCertificate and the three lists of this file.
 import { createHash } from 'node:crypto';
-import { DB_TOKEN_SECRET, DB_URL_SECRET, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
+import { DB_TOKEN_SECRET, DB_URL_SECRET, WRITES_OFF, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
+import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
+import { switchDiffers } from './record.mjs';
 
 export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageRegion = 'us-east-1' }) {
   const call = apiClient({ base: 'https://api.bunny.net', headers: { AccessKey: key }, fetchImpl, sleep });
@@ -55,9 +57,19 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
 
   const databaseUrl = async record => required((await call('GET', `${databases}/${id(record.steps.database.id)}`)).db?.url);
   const hostname = record => new URL(record.origin).hostname;
+  const switchOn = script => (script?.EdgeScriptVariables ?? [])
+    .some(item => item.Name === WRITES_VAR && writesEnabled(item.DefaultValue));
 
   return {
     name: 'bunny',
+    // The value of the variable. Not checked: whether the published release reads it before a publish.
+    liveWrites: async record => switchOn(await readScript(record.steps.script.id)),
+    // Sets the switch off and publishes, so that the running release has it. Nothing else is sent.
+    async writesOff(record) {
+      const script = `${scripts}/${id(record.steps.script.id)}`;
+      await call('PUT', `${script}/variables`, { json: { Name: WRITES_VAR, DefaultValue: WRITES_OFF, Required: true } });
+      await call('POST', `${script}/publish`, { json: {} });
+    },
     serviceCredential: true,
     // Bunny has no account in the record, so a digest of the key shows that a later run uses the same one.
     keyMark: createHash('sha256').update('pf-key-mark ' + key).digest('hex').slice(0, 16),
@@ -143,8 +155,11 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
         problems.push('the caches are not off');
       }
       const script = await readScript(record.steps.script.id);
+      if (switchOn(script) !== (record.writes === true)) problems.push(switchDiffers(switchOn(script), record));
       for (const { name, value } of bunnyEnvironment(record)) {
         const variables = (script?.EdgeScriptVariables ?? []).filter(item => item.Name === name);
+        // A switch that differs is named above with both sides.
+        if (name === WRITES_VAR && switchOn(script) !== (record.writes === true)) continue;
         if (variables.length !== 1 || variables[0].DefaultValue !== value) problems.push(`the script has another ${name}`);
       }
       return problems;
