@@ -70,6 +70,8 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     name: 'cloudflare',
     serviceCredential: false,
     kinds,
+    // The first call of an install. It is a read, so it can wait for a new token.
+    awaitKey: () => call('GET', `${root}/d1/database?per_page=10`, { newKey: true }),
     order: ['database', 'script', 'domain'],
     removeOrder: ['domain', 'script'],
     names: record => ({ database: record.name, script: record.name,

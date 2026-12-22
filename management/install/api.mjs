@@ -1,6 +1,9 @@
 // One HTTP call to a provider. Reads are tried a fixed number of times (SM-22).
 // A create or other write is sent once: a second send can make a second resource.
 export const READ_TRIES = 3;
+// A new API token can get 401 for some seconds. A read with newKey waits, at most this many times.
+export const NEW_KEY_WAITS = 10;
+const NEW_KEY_WAIT_MS = 2000;
 
 // refused: a definite answer that nothing was done. lost: no answer, or an answer that proves nothing.
 export class ProviderError extends Error {
@@ -15,9 +18,9 @@ const unclear = status => status >= 500 || status === 408 || status === 409 || s
 
 export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   // absent: a 404 gives null. Each other failure throws, so it is never read as "not there".
-  return async function call(method, path, { json, form, absent = false, raw = false } = {}) {
+  return async function call(method, path, { json, form, absent = false, raw = false, newKey = false } = {}) {
     const read = method === 'GET';
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = 1, waits = 0; ; attempt++) {
       let response = null;
       try {
         response = await fetchImpl(base + path, {
@@ -31,6 +34,12 @@ export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new 
       if ((!response || response.status === 429 || response.status >= 500) && read && attempt < READ_TRIES) {
         await response?.body?.cancel();
         await sleep(attempt * 1000);
+        continue;
+      }
+      if (response?.status === 401 && read && newKey && waits < NEW_KEY_WAITS) {
+        waits++;
+        await response.body?.cancel();
+        await sleep(NEW_KEY_WAIT_MS);
         continue;
       }
       if (!response) throw new ProviderError('lost');

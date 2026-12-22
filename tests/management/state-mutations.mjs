@@ -157,6 +157,12 @@ const hostMutants = [
   ['H01', 'hosts/bunny.mjs', '!Array.isArray(environmentNames)', 'environmentNames === null', 'the Bunny host serves only'],
 ];
 
+// The install command. The named case of new-key_test.mjs must fail.
+const installMutants = [
+  ['I01', 'install/api.mjs', 'read && newKey && waits', 'newKey && waits', 'a write that gets 401 is sent once'],
+  ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();', '', 'install waits for a new API token'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -185,8 +191,14 @@ for (const [number, file, from, , name] of hostMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const installTests = read('new-key_test.mjs');
+for (const [number, file, from, , name] of installMutants) {
+  if (read(file).split(from).length !== 2 || !installTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -205,7 +217,7 @@ if (process.argv.includes('--check')) {
     return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
-    ['bunny-names_test.mjs', hostMutants]]) {
+    ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {

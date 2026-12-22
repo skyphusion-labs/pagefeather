@@ -115,6 +115,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       // A new store needs a write. Stop before anything is made at the provider.
       if (!record?.store.setUp) store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');
+      await provider.awaitKey?.();
       if (!record) {
         // A list never decides that nothing exists (B3). A service that answers at the chosen name does.
         if (options.origin && !options.ignoreExisting && await answers(options.origin)) {

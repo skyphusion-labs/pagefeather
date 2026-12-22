@@ -47,6 +47,11 @@ the database to the Worker.
 stay live, with their service credential, until you delete them by hand. A list from the
 provider does not replace it: a list can show nothing while resources exist.
 
+## A new API token
+
+A new Cloudflare token can get 401 for some seconds. `install` waits at most 20 seconds on its
+first read. It never sends a create again.
+
 ## A lost reply
 
 If a create call gets no reply, the command stops and does not send it again. `status` and
