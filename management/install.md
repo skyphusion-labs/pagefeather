@@ -263,6 +263,9 @@ with 3. Run "upgrade --rotate-store-credential" until that line is gone.
 The snapshot file holds token digests and passkeys. The command deletes it when the move ends or is
 cancelled. `status` says when one is left.
 
+On local, a lost store file can come back after a move or a cancel, for example from a backup. Delete
+it, and do not start a service on it. It can still hold tokens, passkeys and an open store.
+
 ## Operator commands
 
 These commands change who can do what. No HTTP route does this work. Each one checks the schema
