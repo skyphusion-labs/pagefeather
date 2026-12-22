@@ -11,6 +11,7 @@ import test from 'node:test';
 import { runManage } from './install/command.mjs';
 import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { cloudflareHost } from './hosts/cloudflare.mjs';
 
 const where = ['--tenant', 't', '--site', 's'];
 const grant = [...where, '--principal', 'p', '--action', 'packages.write'];
@@ -356,3 +357,61 @@ test('local remove takes no option of a hosted remove', () => withLocal(async w 
   refused(await w.run(['remove', '--delete-store', '--abandon-step', 'database']), /takes --delete-store/);
   assert.equal(await there(w.store), true);
 }));
+
+// What each provider answers when it refuses a store request (#4001). The text holds what must not show.
+const SECRETS = ['fixture', '0123456789abcdef0123456789abcdef', '11111111-2222-3333-4444-555555555555'];
+const LIMIT = "Your account has exceeded D1's free tier daily row read limit. Wait until tomorrow (midnight UTC).";
+const refusals = {
+  cloudflare: { status: 400, body: { success: false, errors: [{ code: 7500, message: `${LIMIT} ${SECRETS.join(' ')}` }] } },
+  bunny: { status: 429, body: { message: `Too many rows read ${SECRETS.join(' ')}` } },
+};
+const shown = {
+  cloudflare: /the provider said: HTTP 400, code 7500: Your account has exceeded .*daily limit of the D1 plan.*midnight UTC/,
+  bunny: /the provider said: HTTP 429: Too many rows read .*limits the number of requests/,
+};
+const noSecret = text => { for (const secret of SECRETS) assert.doesNotMatch(text, new RegExp(secret)); };
+
+for (const host of ['cloudflare', 'bunny']) {
+  test(`a refused store read shows the reason of the provider (simulated ${host})`, () => withSite(host, async w => {
+    w.cloud.state.storeRefusal = refusals[host];
+    const listed = await w.run(['site', 'list', '--tenant', 't']);
+    assert.match(listed.message, shown[host]);
+    assert.match(listed.message, /The refused request stored nothing\. Run the same command again/);
+    assert.equal(listed.code, 2, listed.message);
+    noSecret(listed.message);
+    const status = await w.run(['status']);
+    assert.equal(status.code, 3, status.message || status.text);
+    assert.match(status.text, /store: not read; the provider said/);
+    assert.match(status.text, shown[host]);
+    noSecret(status.text);
+  }));
+
+  test(`a refused read in install names the steps that are done (simulated ${host})`, async () => {
+    const w = await world(host);
+    try {
+      w.cloud.state.storeRefusal = refusals[host];
+      const stopped = await w.run(['install']);
+      assert.match(stopped.message, shown[host]);
+      assert.match(stopped.message, /Done before this stop, and in the record: database .*it continues from there/);
+      assert.equal(stopped.code, 3, stopped.message);
+      noSecret(stopped.message);
+      w.cloud.state.storeRefusal = null;
+      ok(await w.run(['install']));
+    } finally { await w.done(); }
+  });
+}
+
+test('the running service gives no text of the provider to a visitor', async () => {
+  const origin = 'https://management.example';
+  const DB = { prepare: () => ({ bind: () => ({ all: async () => { throw new Error(`D1_ERROR: ${LIMIT}`); } }) }),
+    batch: async () => { throw new Error(`D1_ERROR: ${LIMIT}`); } };
+  const env = { PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_STORE_ID: '11111111-2222-3333-4444-555555555555',
+    PF_MANAGEMENT_GENERATION: '1', DB };
+  let asked = 0;
+  const counted = { ...env, DB: { ...DB, prepare: statement => { asked++; return DB.prepare(statement); } } };
+  const reply = await cloudflareHost().fetch(new Request(origin + '/api/v1/tenants/t/sites/s/operations',
+    { headers: { authorization: 'Bearer ' + 'A'.repeat(43) } }), counted);
+  assert.ok(asked > 0, 'the control must reach the store');
+  assert.equal(reply.status, 503);
+  assert.deepEqual(await reply.json(), { error: { kind: 'store_unavailable' } });
+});

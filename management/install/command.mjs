@@ -195,9 +195,41 @@ async function openHosted({ options, recordPath, store, env, extra }) {
   });
 }
 
+// The commands that make more than one step, so a stop can come after some of them.
+const stepVerbs = ['install', 'upgrade', 'move-store'];
+
+// A store error says only "Store unavailable". Put the reason of the provider with it, and say what a stop
+// left behind (#4001). A request that is "unavailable" stored nothing, so that is a known stop.
+function withReason(error, store, argv) {
+  const why = store?.reason?.();
+  // A command can put its own advice around a store error. That error is then the cause.
+  const failed = [error, error?.cause].find(item => item?.name === 'StoreError' || item?.message === 'store_unavailable');
+  if (!why || !failed) return error;
+  const { verb, provider, record: path = join(homedir(), '.pagefeather', `manage-${provider}.json`) } = parseManage(argv);
+  let done = [];
+  if (stepVerbs.includes(verb)) {
+    done = Object.entries(loadRecord(path)?.steps ?? {}).filter(([, step]) => step.state === 'created')
+      .map(([kind, step]) => `${kind} ${step.name}`);
+  }
+  const known = failed.kind === 'unavailable';
+  // With a known cause, advice about the store would be wrong. Without one, keep it.
+  const lead = failed === error ? `${error.message}: ` : why.plain ? `${failed.message}: ` : `${error.message} `;
+  const after = !known ? ' It is not known if the last write was stored.' : ' The refused request stored nothing.';
+  const next = done.length ? ` Done before this stop, and in the record: ${done.join(', ')}. ` +
+    'Run the same command again: it continues from there.' : ' Run the same command again when the cause is gone.';
+  return Object.assign(new Error(`${lead}${why.text}${after}${next}`),
+    { exitCode: known ? (done.length ? 3 : 2) : error.exitCode });
+}
+
+export async function runManage(argv, env, io, deps = {}) {
+  const store = deps.store ?? hostedStore({ fetchImpl: deps.fetchImpl, sleep: deps.sleep });
+  try { return await manageCommand(argv, env, io, { ...deps, store }); }
+  catch (error) { throw withReason(error, store, argv); }
+}
+
 // openDriver replaces the store that would be opened. Only a test gives it.
-export async function runManage(argv, env, io, { store, openDriver, terminal = Boolean(process.stdout.isTTY),
-  actor, ...extra } = {}) {
+async function manageCommand(argv, env, io, { store, openDriver, terminal = Boolean(process.stdout.isTTY),
+  actor, ...extra }) {
   const options = parseManage(argv);
   const { verb, provider: target } = options;
   // A hosted store is shared, so the name of the OS user does not go in it.
@@ -207,7 +239,6 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
   }
   options.keep = keptPair(options);
   options.actor = actor;
-  store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
   const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);
   const out = line => io.out(line);
 

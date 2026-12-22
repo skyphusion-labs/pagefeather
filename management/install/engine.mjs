@@ -583,7 +583,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           for (const line of auditLines(await store.audit(access, record),
             keep && await store.audit(access, record, keep), keep)) (line.good ? out : bad)(line.text);
         }
-      } catch { bad('store: not read'); }
+      } catch {
+        const why = store.reason?.();
+        bad(why ? `store: not read; ${why.text}` : 'store: not read');
+      }
     }
     if (record.store.rotation) bad(STALE_TOKEN);
     if (record.store.credential) {

@@ -123,6 +123,7 @@ export function fakeCloud({ app = false } = {}) {
       if (!key) return reply(200, { result: list('database', [...state.databases].map(([uuid, item]) => ({ uuid, name: item.name }))) });
       if (!state.databases.has(key)) return reply(404);
       if (path.endsWith('/query')) {
+        if (state.storeRefusal) return reply(state.storeRefusal.status, state.storeRefusal.body);
         try { return reply(200, { success: true, result: d1Query(state.databases.get(key).db, json) }); }
         catch (error) { return reply(400, { success: false, errors: [{ message: error.message }] }); }
       }
@@ -370,6 +371,7 @@ export function fakeCloud({ app = false } = {}) {
       if (body.requests[0].type === 'execute') return reply(200, { results: [{ type: 'ok' }] });
       const writes = body.requests[0].batch.steps.some(step => /^\s*(INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)/i.test(step.stmt.sql));
       if (database.readOnly.has(token) && writes) return reply(403);
+      if (state.storeRefusal) return reply(state.storeRefusal.status, state.storeRefusal.body);
       return reply(200, pipeline(database.db, body));
     }
     const method = init.method ?? 'GET';

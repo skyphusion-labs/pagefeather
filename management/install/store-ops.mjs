@@ -9,6 +9,7 @@ import { D1_WRITES_ENABLED, d1Driver } from '../d1-driver.mjs';
 import { SCHEMA_VERSION, migrateStore, storedVersion, verifySchema } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { apiClient, required } from './api.mjs';
+import { refusalOf } from './provider-reason.mjs';
 import { refuse } from './record.mjs';
 
 // A database token of an operator run ends by itself after this time.
@@ -53,18 +54,29 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     return 'https://' + new URL(required(found.db?.url)).hostname.toLowerCase() + '/v2/pipeline';
   }
 
+  // Why the last store request was refused (#4001). A request that was taken clears it.
+  let refusal = null;
+  const noted = access => async (url, init) => {
+    const response = await fetchImpl(url, init);
+    refusal = await refusalOf(response, { provider: access.provider, secrets: access.secrets, ids: access.ids });
+    return response;
+  };
+
   // readOnly: a command that only reads gets a token that cannot write.
   async function open(access, { readOnly = false } = {}) {
     let driver;
     if (access.provider === 'cloudflare') {
-      driver = drivers.cloudflare.open(d1Api({ ...access, fetchImpl }));
+      driver = drivers.cloudflare.open(d1Api({ ...access, fetchImpl: noted({ provider: 'cloudflare',
+        secrets: [access.token], ids: [access.account, access.databaseId] }) }));
     } else {
       // Required: a caller that does not say it cannot get a token.
       access.issuing();
       const made = await bunnyApi(access.key)('PUT',
         `/database/v2/databases/${encodeURIComponent(access.databaseId)}/auth/generate`,
         { json: { authorization: readOnly ? 'read-only' : 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });
-      driver = drivers.bunny.open({ endpoint: await bunnyEndpoint(access), token: required(made.token), fetcher: fetchImpl });
+      const token = required(made.token);
+      driver = drivers.bunny.open({ endpoint: await bunnyEndpoint(access), token,
+        fetcher: noted({ provider: 'bunny', secrets: [access.key, token], ids: [access.databaseId] }) });
     }
     return { driver, writable: drivers[access.provider].writes === true };
   }
@@ -99,6 +111,7 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
   return Object.freeze({
     version: SCHEMA_VERSION,
     open,
+    reason: () => refusal,
     // A command that needs a write stops here, before it changes anything at a provider.
     ready(provider) { if (drivers[provider].writes !== true) refuse(writesOff(provider)); },
     async read(access) { return stateOf((await open(access, { readOnly: true })).driver); },

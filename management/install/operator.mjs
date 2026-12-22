@@ -22,7 +22,11 @@ const migration = provider => provider === 'local'
 export async function checkStore(driver, provider) {
   let version;
   try { version = await storedVersion(driver); }
-  catch { refuse(`The store cannot be read, or it is not a management store. ${migration(provider)}`); }
+  catch (cause) {
+    // The cause goes with it, so that the command can show why the provider refused the read (#4001).
+    throw Object.assign(new Error(`The store cannot be read, or it is not a management store. ${migration(provider)}`),
+      { exitCode: 2, cause });
+  }
   if (version > SCHEMA_VERSION) refuse('The store has a newer schema than this package. Use the newer package.');
   if (version !== SCHEMA_VERSION) refuse(`The store has schema version ${version}, not ${SCHEMA_VERSION}. ${migration(provider)}`);
   try { await verifySchema(driver); }

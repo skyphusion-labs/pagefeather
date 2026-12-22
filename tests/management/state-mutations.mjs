@@ -389,6 +389,12 @@ const operatorMutants = [
   ['LR10', 'install/local.mjs', 'catch (error) { stopped(file,', 'catch (error) { throw error; stopped(file,', 'local remove says what a failed delete left'],
   ['LR11', 'install/local.mjs', 'if (!done.length && !gone(path)) {', 'if (false) {', 'local remove says what a failed delete left'],
   ['LR12', 'install/local.mjs', 'ownFile(file, why => stopped(file, why))', 'ownFile(file)', 'local remove says what was deleted when a side file changes'],
+  ['P01', 'install/provider-reason.mjs', 'for (const value of [...secrets, ...ids.filter(id => String(id).length >= 12)]) {', 'for (const value of []) {', 'a refused store read shows the reason of the provider'],
+  ['P02', 'install/provider-reason.mjs', "if (provider === 'cloudflare' && /daily [a-z ]*limit/i.test(text)) {", 'if (false) {', 'a refused store read shows the reason of the provider'],
+  ['P03', commands, "{ exitCode: known ? (done.length ? 3 : 2) : error.exitCode }", '{ exitCode: error.exitCode }', 'a refused read in install names the steps'],
+  ['P04', operator, '{ exitCode: 2, cause });', '{ exitCode: 2 });', 'a refused store read shows the reason of the provider'],
+  ['P05', 'install/engine.mjs', "bad(why ? `store: not read; ${why.text}` : 'store: not read');", "bad('store: not read');", 'a refused store read shows the reason of the provider'],
+  ['P06', 'http.mjs', 'const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind } });', "const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind, reason: 'D1' } });", 'the running service gives no text of the provider'],
 ];
 
 // The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
