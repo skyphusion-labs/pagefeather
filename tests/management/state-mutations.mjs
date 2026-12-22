@@ -20,7 +20,7 @@ const verbMutants = [
   ['V06', 'install/local.mjs', '(other.open || other.copy)', 'other.open', 'simulated \\w+: remove after a cancel deletes the new store'],
   ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
   ['V26', 'install/engine.mjs', 'const seen = await lasting(', 'const seen = await until(', 'simulated \\w+: a late reply of an old copy'],
-  ['V27', 'install/engine.mjs', 'headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });', 'headers: { authorization: `Bearer ${token}` } });', 'simulated \\w+: a late reply of an old copy'],
+  ['V27', 'install/engine.mjs', 'const response = await freshImpl(`${record.origin}/api/v1/tenants/', 'const response = await fetchImpl(`${record.origin}/api/v1/tenants/', 'simulated \\w+: a late reply of an old copy'],
   ['V07', verb, 'if (move.pointed) {', 'if (false) {', 'simulated \\w+: a move is not confirmed while an old copy answers'],
   ['V08', verb, 'if (record.move.cancelling) refuse(', 'if (false) refuse(', 'simulated \\w+: a cancel does not say that a new store that is open'],
   ['V09', verb, 'move.digest = read.digest;\n        save();', 'move.digest = read.digest;', 'simulated \\w+: a snapshot file that is not the one of the move'],
@@ -330,8 +330,8 @@ const revokeMutants = [
   ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return unproven;', 'if (!await store.refuses(access, probe)) return unproven;', 'remove revokes and reads the refusal'],
   ['B05', 'install/engine.mjs', "if (attempt > 1) await sleep(1000);\n      try { if", "try { if", 'remove revokes and reads the refusal'],
   ['B06', 'install/engine.mjs', 'else if (ended) await drop', "else if (true) await drop", 'a database that '],
-  ['B08', 'install/engine.mjs', 'response.status === 401 && fromService(response, body);', 'response.status === 401;', 'a rotation is not confirmed by a 401'],
-  ['B07', 'install/engine.mjs', 'return response.status === 401 && fromService(response, body);', 'return true;', 'a rotation is not confirmed when the service'],
+  ['B08', 'install/engine.mjs', 'response.status === 401 && fromService(response, body) && response.connection;', 'response.status === 401 && response.connection;', 'a rotation is not confirmed by a 401'],
+  ['B07', 'install/engine.mjs', 'return response.status === 401 && fromService(response, body) && response.connection;', 'return true;', 'a rotation is not confirmed when the service'],
 ];
 
 // The quiet wait after a change of the service. The named case of quiet_test.mjs must fail.
@@ -340,6 +340,12 @@ const quietMutants = [
   ['Q02', 'install/quiet.mjs', '&& span >= QUIET_MS', '', 'quiet wait: slow reads end good'],
   ['Q03', 'install/quiet.mjs', 'Math.max(at - last, QUIET_GAP_MS)', 'QUIET_GAP_MS', 'quiet wait: slow reads end good'],
   ['Q04', 'install/quiet.mjs', 'QUIET_GAP_MS) : 0;', 'QUIET_GAP_MS) : span;', 'quiet wait: an old reply at 14 s'],
+  ['Q05', 'install/quiet.mjs', ' && connections.size >= reads', '', 'quiet wait: reads that share a connection'],
+];
+
+// The reader of the quiet wait. The named case of fresh-read_test.mjs must fail.
+const freshMutants = [
+  ['F01', 'install/quiet.mjs', 'ca, agent: false }', 'ca, agent: undefined }', 'https: each read is on a connection of its own'],
 ];
 
 // The write switch of the install command. The named case of write-switch_test.mjs must fail.
@@ -372,7 +378,7 @@ const switchMutants = [
   ['W24', 'install/quiet.mjs', 'QUIET_MS = 30_000', 'QUIET_MS = 2_000', 'cloudflare: an old copy that answers late'],
   ['W92', 'install/quiet.mjs', 'QUIET_GAP_MS = 500', 'QUIET_GAP_MS = 100', 'cloudflare: an old copy that answers late'],
   ['W25', 'install/quiet.mjs', 'row = seen ? row + 1 : 0;', 'row = seen ? row + 1 : row;', 'bunny: an old copy that answers late'],
-  ['W93', 'install/engine.mjs', 'headers: NEW_CONNECTION, ', '', 'bunny: an old copy that answers late'],
+  ['W93', 'install/engine.mjs', 'const response = await freshImpl(record.origin + SWITCH_PATH', 'const response = await fetchImpl(record.origin + SWITCH_PATH', 'bunny: an old copy that answers late'],
   ['W26', 'install/engine.mjs', "if (published && !live && (publish || !provider.publish)) stopped = await serves(record, 'off');", 'stopped = !live;', 'cloudflare: a service that goes on taking writes'],
   ['W27', 'install/engine.mjs', "record.writes === true && !await serves(record, 'on')", 'false', 'bunny: a service that does not show'],
   ['W28', 'install/engine.mjs', 'await draft();\n      try {', 'try {', 'bunny: "on" is not sent over a draft'],
@@ -484,7 +490,7 @@ const engineMutants = [
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,
-  ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants]);
+  ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants]);
 const read = file => readFileSync(join(source, file), 'utf8');
 const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
 const verbTests = read('move-store_test.mjs');
@@ -541,6 +547,12 @@ for (const [number, file, from, , name] of quietMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const freshTests = read('fresh-read_test.mjs');
+for (const [number, file, from, , name] of freshMutants) {
+  if (read(file).split(from).length !== 2 || !freshTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 const switchTests = read('write-switch_test.mjs');
 for (const [number, file, from, , name] of switchMutants) {
   if (read(file).split(from).length !== 2 || !(switchTests.includes("'" + name) || switchTests.includes('`' + name) ||
@@ -563,7 +575,7 @@ for (const [number, file, from, , name] of engineMutants) {
 }
 if (process.argv.includes('--check')) {
   console.log('Verified ' + (moveMutants.length + verbMutants.length + storeMutants.length + raceMutants.length + hostMutants.length
-    + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length + quietMutants.length) + ' unique mutation anchors and named tests');
+    + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length + quietMutants.length + freshMutants.length) + ' unique mutation anchors and named tests');
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
@@ -580,7 +592,7 @@ if (process.argv.includes('--check')) {
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants], ['move-store_test.mjs', verbMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
-    ['quiet_test.mjs', quietMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
+    ['quiet_test.mjs', quietMutants], ['fresh-read_test.mjs', freshMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));

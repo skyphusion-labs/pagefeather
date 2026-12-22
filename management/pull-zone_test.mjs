@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { runManage } from './install/command.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 async function fixture(body) {
   const directory = await mkdtemp(join(tmpdir(), 'pf-zone-'));
@@ -16,7 +17,7 @@ async function fixture(body) {
     try {
       const code = await runManage([verb, '--provider', 'bunny', '--record', join(directory, 'record.json'), ...args],
         { BUNNYNET_API_KEY: 'fake-operator-credential' }, { out: line => { text += line + '\n'; } },
-        { store: cloud.store, fetchImpl: cloud.fetchImpl, sleep: async () => {} });
+        { store: cloud.store, fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), sleep: async () => {} });
       return { code, text };
     } catch (error) {
       return { code: error.exitCode ?? 1, text: text + error.message };

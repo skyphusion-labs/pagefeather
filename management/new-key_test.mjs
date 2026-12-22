@@ -8,6 +8,7 @@ import test from 'node:test';
 import { ProviderError, apiClient } from './install/api.mjs';
 import { runManage } from './install/command.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 async function install(refusals) {
   const directory = await mkdtemp(join(tmpdir(), 'pf-new-key-'));
@@ -20,7 +21,7 @@ async function install(refusals) {
   try {
     const code = await runManage(['install', '--provider', 'cloudflare', '--record', join(directory, 'record.json')],
       { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'account' }, { out() {} },
-      { store: cloud.store, fetchImpl, sleep: async ms => { waits.push(ms); } });
+      { store: cloud.store, fetchImpl, freshImpl: freshOf(fetchImpl), sleep: async ms => { waits.push(ms); } });
     return { code, sent, waits };
   } catch (error) { return { error, sent, waits }; }
   finally { await rm(directory, { recursive: true }); }

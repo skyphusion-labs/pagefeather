@@ -440,3 +440,7 @@ export function fakeCloud({ app = false } = {}) {
   const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, drivers: drivers(writes) });
   return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
 }
+
+// The reader of the service for a simulated fetch: each reply is on a connection of its own, as freshFetch
+// gives it (#4045).
+export const freshOf = fetchImpl => async (url, init) => Object.assign(await fetchImpl(url, init), { connection: {} });

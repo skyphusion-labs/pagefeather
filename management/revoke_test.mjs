@@ -9,6 +9,7 @@ import { apiClient } from './install/api.mjs';
 import { parseManage, runManage } from './install/command.mjs';
 import { REVOKE_DELAY_READS, fakeCloud } from './fixtures/fake-providers.mjs';
 import { installName } from './install/record.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const KEY = 'fixture-account-key';
 
@@ -32,7 +33,7 @@ async function fixture(body) {
     const out = line => { text += line + '\n'; events.push(`out ${line}`); };
     try {
       const code = await runManage([verb, '--provider', 'bunny', '--record', join(directory, 'record.json'), ...args],
-        { BUNNYNET_API_KEY: KEY }, { out }, { store: cloud.store, fetchImpl, sleep: async ms => { sleeps.push(ms); } });
+        { BUNNYNET_API_KEY: KEY }, { out }, { store: cloud.store, fetchImpl, freshImpl: freshOf(fetchImpl), sleep: async ms => { sleeps.push(ms); } });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };

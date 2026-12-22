@@ -7,6 +7,7 @@ import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { runE2e } from '../tests/management/e2e.mjs';
 import { CANCELLED, GONE, HISTORY, MOVE, NEW_ONLY, NO_REPLAY, OLD_CREDENTIAL, OLD_WRITER, PASSKEY, SEEDED,
   oldCopiesGone } from '../tests/management/e2e-move.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
 await build(dist);
@@ -55,7 +56,7 @@ async function run(provider, wrong) {
     return reply ?? cloud.fetchImpl(url, init);
   };
   try {
-    const code = await runE2e({ provider, work, env: env[provider], expiryWait: 0, waits: async () => {}, fetchImpl,
+    const code = await runE2e({ provider, work, env: env[provider], expiryWait: 0, waits: async () => {}, fetchImpl, freshImpl: freshOf(fetchImpl),
       extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist }, out: line => lines.push(line) });
     return { code, report: lines.join('\n') };
   } finally { await Deno.remove(work, { recursive: true }); }
@@ -160,10 +161,17 @@ for (const provider of ['cloudflare', 'bunny']) {
 
 Deno.test('the wait for old copies fails when they do not go away', async () => {
   let reads = 0;
-  const waits = async () => {};
-  await assert.rejects(oldCopiesGone(async () => { if (++reads % 50 === 0) throw new Error('old'); }, { waits }),
+  const waits = async () => {}, trail = [], on = { waits, trail };
+  await assert.rejects(oldCopiesGone(async () => {
+    if (++reads % 50 === 0) throw new Error('old');
+    trail.push({});
+  }, on),
     /not confirmed: an old copy of the service still answers: old/);
   reads = 0;
-  await oldCopiesGone(async () => { reads++; }, { waits });
+  await oldCopiesGone(async () => { reads++; trail.push({}); }, on);
   assert.equal(reads, 61);
+  // Replies on one connection, and no reply, end no wait.
+  const one = {};
+  await assert.rejects(oldCopiesGone(async () => { trail.push(one); }, on), /not confirmed/);
+  await assert.rejects(oldCopiesGone(async () => {}, on), /not confirmed/);
 });

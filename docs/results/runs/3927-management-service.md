@@ -30,6 +30,8 @@ The steps that did not run:
 
 During a wait, the Bunny run got 3 replies that the service did not send. Neither hosted run got a reply of the version from before a change. Deno does not show if a read used a new connection.
 
+Correction, 2026-12-22 (#4045). The measurements of this run do not change. The harness of this run gave its own reads, and the waits inside the commands, a client with HTTP/2 off and no idle connections. It did not count the connections. The installed command had a different reader: `fetch` with `connection: close`, which HTTP/2 does not obey. So this run did not test how the installed command read. Now the command and the harness use the same reader, which opens a new connection for each read, and the harness prints the count.
+
 ### Commands
 
 The harness runs the shipped `manage` commands:

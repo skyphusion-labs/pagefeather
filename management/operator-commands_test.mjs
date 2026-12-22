@@ -12,6 +12,7 @@ import { runManage } from './install/command.mjs';
 import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const where = ['--tenant', 't', '--site', 's'];
 const grant = [...where, '--principal', 'p', '--action', 'packages.write'];
@@ -30,7 +31,7 @@ async function world(provider) {
     try {
       code = await runManage([...args, '--provider', provider, '--record', record], env,
         { out: line => lines.push(line) }, { store: cloud.storeWith({ cloudflare: writes, bunny: writes }),
-          fetchImpl: cloud.fetchImpl, sleep, terminal: true });
+          fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), sleep, terminal: true });
     } catch (error) { code = error.exitCode; message = error.message; }
     return { code, message, text: lines.join('\n') };
   };

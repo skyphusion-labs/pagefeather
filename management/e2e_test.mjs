@@ -8,6 +8,7 @@ import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort,
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
 await build(dist);
@@ -145,11 +146,15 @@ for (const provider of ['cloudflare', 'bunny']) {
     const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
     try {
       const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
-        fetchImpl: cloud.fetchImpl, extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
+        fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
         out: line => lines.push(line) });
       const report = lines.join('\n');
       assert.equal(code, 3, report);
       assert.match(report, /^0 failed, 1 not run that had to run$/m);
+      // Each read of a quiet wait is on a connection of its own, and the report says how many (#4045).
+      const [, waits, reads, connections] = report.match(
+        /^quiet waits that ended as good: (\d+), with (\d+) reads on (\d+) connections$/m);
+      assert.ok(Number(waits) > 0 && Number(reads) >= 20 * Number(waits) && connections === reads, report);
       assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
       // A hosted "remove" keeps the record as the list of what was made. No lock stays.
       assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);
@@ -167,7 +172,7 @@ async function behindEdge(when, pick) {
     : cloud.fetchImpl(url, init);
   try {
     const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
-      waits: async () => {}, fetchImpl, extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+      waits: async () => {}, fetchImpl, freshImpl: freshOf(fetchImpl), extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
       out: line => lines.push(line) });
     return { code, report: lines.join('\n'), count };
   } finally { await Deno.remove(work, { recursive: true }); }
@@ -206,7 +211,7 @@ Deno.test('simulated cloudflare: a late reply of an old copy during the wait sta
   };
   try {
     const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
-      waits: async ms => { if (old && !ended) slept += ms; }, fetchImpl,
+      waits: async ms => { if (old && !ended) slept += ms; }, fetchImpl, freshImpl: freshOf(fetchImpl),
       extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist }, out: line => lines.push(line) });
     const report = lines.join('\n');
     assert.equal(code, 3, report);
