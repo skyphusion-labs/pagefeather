@@ -166,10 +166,31 @@ const revokeMutants = [
   ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
   ['B02', 'install/bunny.mjs', "storageRegion = 'us-east-1'", "storageRegion = 'eu-central-1'", 'install makes the database in the default regions'],
   ['B03', 'install/api.mjs', ".split(value.replace(/^Bearer /, '')).join('[redacted]')", '', 'a refusal text is shown only when asked'],
-  ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return false;', 'if (!await store.refuses(access, probe)) return false;', 'remove revokes and reads the refusal'],
+  ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return unproven;', 'if (!await store.refuses(access, probe)) return unproven;', 'remove revokes and reads the refusal'],
   ['B05', 'install/engine.mjs', "if (attempt > 1) await sleep(1000);\n      try { if", "try { if", 'remove revokes and reads the refusal'],
   ['B06', 'install/engine.mjs', 'else if (ended) await drop', "else if (true) await drop", 'a database that '],
   ['B07', 'install/engine.mjs', 'return response.status === 401;', 'return true;', 'a rotation is not confirmed when the service'],
+];
+
+// The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
+const engine = 'install/engine.mjs';
+const engineMutants = [
+  ['E01', 'install/record.mjs', '!/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)', 'false', 'a record with a name that install'],
+  ['E02', engine, 'step.name === provider.names(record)[kind] &&', '', 'cloudflare: a changed record'],
+  ['E03', 'install/cloudflare.mjs', 'found.service === record.name', 'true', 'cloudflare: a custom domain'],
+  ['E04', 'install/bunny.mjs', 'return !found || (found.LinkedPullZones', 'return true || (found.LinkedPullZones', 'bunny: a pull zone that is not linked'],
+  ['E05', engine, "refuse('There is no record. Run \"install\".');\n      if (unknownSteps(record).length)", "refuse('There is no record. Run \"install\".');\n      if (false)", 'an unknown step stops'],
+  ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, id }, found)) {', 'if (!found) {', 'resolve takes only'],
+  ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],
+  ['E08', engine, 'store.ready(provider.name);\n      if (options.origin', 'if (!record?.store.setUp) store.ready(provider.name);\n      if (options.origin', 'with hosted writes off, a record'],
+  ['E09', engine, 'if (!earlier) delete record.store.rotation;', 'delete record.store.rotation;', 'a rotation that stops after the revoke'],
+  ['E10', engine, 'record.store.rotation ??= { started: now() };\n    save(record);\n    await', 'save(record);\n    await', 'a token that was made and not placed'],
+  ['E11', engine, '{ expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() }', '{}', 'the token that tests a revoke'],
+  ['E12', engine, '} catch { return NOT_SENT; }', "} catch { return 'the database did not refuse the token'; }", 'a revoke that was not sent'],
+  ['E13', 'install/store-ops.mjs', "readOnly ? 'read-only' : 'full-access'", "'full-access'", 'a command that only reads'],
+  ['E14', engine, 'if (step.deleteSent === undefined)', 'if (true)', 'cloudflare: a delete whose last read'],
+  ['E15', engine, 'if (step.deleteSent !== provider.keyMark)', 'if (false)', 'bunny: a lost delete'],
+  ['E16', 'install/record.mjs', '(stat.mode & 0o077) !== 0 ||', '', 'a record that is a link'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');
@@ -212,8 +233,15 @@ for (const [number, file, from, , name] of revokeMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const engineTests = read('engine-guards_test.mjs');
+for (const [number, file, from, , name] of engineMutants) {
+  if (read(file).split(from).length !== 2 || !(engineTests.includes("'" + name) || engineTests.includes('`' + name) ||
+    engineTests.includes('`${provider}: ' + name.replace(/^\w+: /, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length + engineMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -233,7 +261,7 @@ if (process.argv.includes('--check')) {
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
-    ['revoke_test.mjs', revokeMutants]]) {
+    ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {

@@ -63,12 +63,12 @@ const reply = (status, body) => new Response(body === undefined ? null : JSON.st
 export function fakeCloud() {
   const state = {
     databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
-    calls: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
+    calls: [], generated: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
   };
   let next = 100;
   const id = () => String(++next);
   const list = (kind, items) => state.emptyLists.has(kind) ? [] : items;
-  const addDatabase = (key, name) => state.databases.set(key, { name, db: new DatabaseSync(':memory:'), tokens: new Set(), ending: null });
+  const addDatabase = (key, name) => state.databases.set(key, { name, db: new DatabaseSync(':memory:'), tokens: new Set(), readOnly: new Set(), ending: null });
   // The host name of a Bunny database, as the provider writes it: with capitals.
   const hostOf = key => `${key.replace('_', '-').toUpperCase()}-Fake.lite.bunnydb.net`;
   const code = value => state.tamper ?? value;
@@ -148,7 +148,13 @@ export function fakeCloud() {
       if (!key) return reply(200, { databases: list('database', [...state.databases].map(([db, item]) => ({ id: db, name: item.name }))) });
       const database = state.databases.get(key);
       if (!database) return reply(404);
-      if (action === '/auth/generate') { const token = 'tok-' + id(); database.tokens.add(token); return reply(200, { token }); }
+      if (action === '/auth/generate') {
+        const token = 'tok-' + id();
+        database.tokens.add(token);
+        state.generated.push({ token, ...json });
+        if (json?.authorization === 'read-only') database.readOnly.add(token);
+        return reply(200, { token });
+      }
       // The version 2 API has no auth/invalidate: it falls to the 404 below.
       if (action === '/auth/revoke') {
         if (init.body !== undefined) return reply(400);
@@ -169,7 +175,7 @@ export function fakeCloud() {
         const made = id(), zone = id();
         state.pullzones.set(zone, { Name: json.Name, Hostnames: [{ Value: json.Name + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
           CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
-        state.scripts.set(made, { Name: json.Name, variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
+        state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: json.Name }], variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
         return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: json.Name }] });
       }
       if (!key) return reply(200, { Items: list('script', [...state.scripts].map(([item, script]) => ({ Id: Number(item), Name: script.Name }))) });
@@ -181,7 +187,7 @@ export function fakeCloud() {
       if (rest === '/code' && method === 'POST') { script.code = json.Code; return reply(204); }
       if (rest === '/publish') { script.published = script.code; script.live = new Map(script.secrets); return reply(204); }
       if (rest === '/code') return reply(200, { Code: code(script.published) });
-      return reply(200, { Id: Number(key), Name: script.Name,
+      return reply(200, { Id: Number(key), Name: script.Name, LinkedPullZones: script.linked,
         EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
     }
     if (path.startsWith('/pullzone/loadFreeCertificate')) return reply(200, {});
@@ -219,7 +225,10 @@ export function fakeCloud() {
         database.ending = null;
         return reply(401);
       }
-      return reply(200, pipeline(database.db, JSON.parse(init.body)));
+      const body = JSON.parse(init.body);
+      const writes = body.requests[0].batch.steps.some(step => /^\s*(INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)/i.test(step.stmt.sql));
+      if (database.readOnly.has(token) && writes) return reply(403);
+      return reply(200, pipeline(database.db, body));
     }
     const method = init.method ?? 'GET';
     const path = pathname.replace(/^\/client\/v4/, '') + search;

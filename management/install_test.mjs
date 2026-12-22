@@ -234,7 +234,7 @@ for (const host of ['cloudflare', 'bunny']) {
     if (host === 'cloudflare') assert.deepEqual([...state.domains.values()].map(domain => domain.hostname), ['new.example.com']);
   });
 
-  test('with hosted writes off, install makes nothing, and status, upgrade and remove still work', async ({ state, run, record, hostedWrites }) => {
+  test('with hosted writes off, install is refused, and status, upgrade and remove still work', async ({ state, run, record, hostedWrites }) => {
     hostedWrites(false);
     const refused = await run('install');
     assert.equal(refused.code, 2);
@@ -243,7 +243,10 @@ for (const host of ['cloudflare', 'bunny']) {
     hostedWrites(true);
     assert.equal((await run('install')).code, 0);
     hostedWrites(false);
-    for (const verb of ['install', 'status', 'upgrade']) {
+    const again = await run('install');
+    assert.equal(again.code, 2, again.text);
+    assert.match(again.text, /hosted_writes_off/);
+    for (const verb of ['status', 'upgrade']) {
       const result = await run(verb);
       assert.equal(result.code, 0, verb + result.text);
     }

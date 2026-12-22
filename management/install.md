@@ -47,6 +47,13 @@ the database to the Worker.
 stay live, with their service credential, until you delete them by hand. A list from the
 provider does not replace it: a list can show nothing while resources exist.
 
+The commands do not take the record as proof. The record must be a regular file of this user with
+mode 600, and its name must have the form that `install` makes (`pf-mgmt-` and 8 characters). A
+resource is used or deleted only if it has the name that `install` gives to that kind for this
+record. A custom domain must also lead to that Worker, and a Bunny pull zone must be linked to the
+recorded script. **The limit that stays:** a record that someone changed can name the resources of
+another `pf-mgmt` install in the same account, and the commands then act on that install.
+
 ## A new API token
 
 A new Cloudflare token can get 401 for some seconds. `install` waits at most 20 seconds on its
@@ -78,7 +85,8 @@ The Bunny service token has no end date. `status` shows the date it was made. To
 run `pagefeather manage upgrade --provider bunny --rotate-store-credential` (see "Revoke").
 
 To read or set up a store, these commands use the operator credential: the D1 query API on
-Cloudflare, and on Bunny a database token that ends after 15 minutes.
+Cloudflare, and on Bunny a database token that ends after 15 minutes. That token is read-only when
+the command only reads.
 
 ## Remove
 
@@ -91,12 +99,19 @@ On Bunny, `remove` revokes the service token first, reads the refusal while the 
 alive, and only then deletes the database with `--delete-store`. If it cannot read the refusal, it
 keeps the database, says "not confirmed" and exits 3. Run it again.
 
+If one recorded resource does not pass the checks in "The record", `remove` says so, does not
+delete it, deletes the others and exits 3.
+
+A delete can succeed while its last read is lost. The record keeps that the delete was sent. A
+later `remove` with the same key (Bunny) or account (Cloudflare) confirms it, if the resource
+answers 404 and the list of that kind shows other entries or is read in full.
+
 ## Revoke
 
 On Bunny, a revoke ends every token of that one database. A live test on 2026-12-22 UTC showed
 that a second database was not touched, and that the old token was still taken 0.3 seconds after
 the call and refused 3.6 seconds after it (#3870; one run, region `NY`). So the command does not
-trust the answer of the call. It makes a test token, proves that the database accepts it, sends the
+trust the answer of the call. It makes a test token that ends after 30 minutes, proves that the database accepts it, sends the
 revoke and then reads with the test token each second, at most 60 times, until the database
 answers 401 or 403. Each other answer, 404 too, is not a refusal.
 
@@ -106,6 +121,11 @@ The call is `POST /database/v2/databases/{id}/auth/revoke`.
 publish, and then ask the service until it shows that it reads the store. **The service is down
 for a short time**, from the revoke until the new code is live. If the command stops in between,
 run it again.
+
+Before a token is made or revoked, the record gets a mark. Only a revoke with its refusal read
+takes the mark away. While the mark is there, a service store token of this install may still be
+valid: `install`, `status` and `upgrade` say so and exit 3. Run
+`upgrade --rotate-store-credential` until the line is gone.
 
 ## Bunny database
 
