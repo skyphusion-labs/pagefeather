@@ -76,16 +76,20 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 	return withPhp(async () => {
 		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
 		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
+		let result, moved;
 		try {
 			dropRuntimeIdle();
 			const booted = await boot(origin);
 			try {
-				return await runWpCli(booted.php, argv, ctl || {});
+				result = await runWpCli(booted.php, argv, ctl || {});
 			} finally {
 				dropRuntime();
 			}
 		} finally {
-			await objectCacheBulkChange(oc);
+			moved = await objectCacheBulkChange(oc);
 		}
+		if (moved) return result;
+		// #4016: the command ran, so its output stays, and the answer says what did not happen.
+		return { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The command ran, but the object cache token could not be changed afterwards, so old cached values can be read. Run wp cache flush.\n` };
 	});
 }

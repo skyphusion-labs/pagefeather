@@ -28,6 +28,9 @@ export function ocL2Allowed(k) {
 	if (OC_L2_NEVER_GROUPS.includes(g)) return false;
 	return g !== 'options' || isVersionedKey(k);
 }
+// pagefeather#4015: whether the drop-in that keeps the cache across requests loads with a database in the object. The boot
+// (boot.mjs) and the site token (object-cache.mjs) both ask this, so they cannot disagree.
+export function ocDropInOn(env) { return env.PHP_IN_DO === 'on' && env.DB_IN_DO === 'on' && env.OBJECT_CACHE !== 'off'; }
 export function ocGroupOf(k) { const i = k.indexOf(OC_SEP); return i < 0 ? k : k.slice(0, i); }
 export function dbTableOf(sql) { const m = /\b(?:FROM|INTO|UPDATE|JOIN)\s+`?([A-Za-z0-9_]+)`?/i.exec(sql); if (m) return m[1].toLowerCase(); const w = /^\s*([A-Za-z]+)/.exec(sql); return w ? w[1].toLowerCase() : "?"; }
 export function diffCounts(now, was) { const o = {}; for (const k in now) { const dv = now[k] - (was[k] || 0); if (dv) o[k] = dv; } return o; }

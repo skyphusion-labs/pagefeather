@@ -655,8 +655,8 @@ class JS_Object_Cache {
 		$this->cache   = array();
 		$this->missing = array();
 		$this->shadow  = array();
-		$this->call( array( 'op' => 'flush' ) );
-		return true;
+		$reply = $this->call( array( 'op' => 'flush' ) );
+		return ! ( isset( $reply['ok'] ) && false === $reply['ok'] ); // pagefeather#4016
 	}
 
 	public function flush_runtime() {
@@ -668,8 +668,8 @@ class JS_Object_Cache {
 
 	public function flush_group( $group ) {
 		unset( $this->cache[ $group ], $this->missing[ $group ], $this->shadow[ $group ] );
-		$this->call( array( 'op' => 'flush_group', 'g' => $group . "\0" ) );
-		return true;
+		$reply = $this->call( array( 'op' => 'flush_group', 'g' => $group . "\0" ) );
+		return ! ( isset( $reply['ok'] ) && false === $reply['ok'] ); // pagefeather#4016
 	}
 
 	public function stats() {

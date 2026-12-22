@@ -100,13 +100,31 @@ mutant "the token is not in the key" index/pure.mjs $NS 'an entry is read by the
 mutant "a bulk change keeps the token" index/object-cache.mjs $NS 'an entry is read by the next instance until a bulk change' \
   "return oc.token ? oc.token.change() : true;" "return true;"
 mutant "an L2-off start keeps the token" index/object-cache.mjs $NS 'on, write, off, change, on, read gives nothing' \
-  "if (!ocL2On(env)) await oc.token.change();" ""
+  "if (store === null) await oc.token.change();" "if (store === null) { /* kept */ }"
 mutant "an unreadable token still reaches the store" index/object-cache.mjs $NS 'an unreadable token makes no store call' \
   "return t === null ? null : ocL2Key(env, k, t);" "return ocL2Key(env, k, t);"
 mutant "a failed change trusts the stored token" index/object-cache.mjs $NS 'a failed token change reports false' \
-  "let t = mustMint ? undefined : await storage.get(OC_TOKEN_STORAGE_KEY);" "let t = await storage.get(OC_TOKEN_STORAGE_KEY);"
+  "const kept = mustMint ? undefined : await storage.get(OC_TOKEN_STORAGE_KEY);" "const kept = await storage.get(OC_TOKEN_STORAGE_KEY);"
 mutant "wp-cli keeps the token after the run" index/runtime-life.mjs $NS 'wp-cli moves the token before and after' \
-  "			await objectCacheBulkChange(oc);" ""
+  "moved = await objectCacheBulkChange(oc);" "moved = true;"
+# #4015: the token outlives a start without the persistent cache, or serves the other store.
+mutant "OBJECT_CACHE=off keeps the token" index/object-cache.mjs $NS 'then OBJECT_CACHE=off, then on again' \
+  "return ocDropInOn(env) ? ocL2Backend(env) : null;" "return ocL2Backend(env);"
+mutant "a token serves the other store" index/object-cache.mjs $NS 'kv, then redis, then kv again' \
+  "kept.startsWith(store + ':') ? kept.slice(store.length + 1) : ''" "kept.slice(kept.indexOf(':') + 1)"
+mutant "the start does not read the token" index/object-cache.mjs $NS 'kv, then redis, then kv again' \
+  "else await oc.token.get();" ""
+# #4016: a failed token change is not reported.
+mutant "flush answers ok for a kept token" index/object-cache.mjs $NS 'flush answers not ok' \
+  "return { ok: await objectCacheBulkChange(oc) };" "await objectCacheBulkChange(oc); return { ok: true };"
+mutant "flush_group answers ok for a kept token" index/object-cache.mjs $NS 'flush_group answers not ok' \
+  "return { ok: oc.token ? await oc.token.change() : true };" "if (oc.token) await oc.token.change(); return { ok: true };"
+mutant "PHP flush ignores the reply" php/object-cache-js.php $NS 'return false when the bridge says not ok' \
+  "return ! ( isset( \$reply['ok'] ) && false === \$reply['ok'] ); // pagefeather#4016" "return true;"
+mutant "the install runs with a kept token" index/php-request.mjs $NS 'does not run the installer when the first token change fails' \
+  "if (!(await objectCacheBulkChange(oc))) return" "if (!(await objectCacheBulkChange(oc)) && !oc) return"
+mutant "the install hides a kept token" index/php-request.mjs $NS 'says so when the token does not change after the install' \
+  "status: moved ? 200 : 503" "status: 200"
 # #3369: options reach the store without a version in the key (the defect itself).
 mutant "unversioned options reach L2" index/pure.mjs $NS 'a late options set after an options drop' \
   "return g !== 'options' || isVersionedKey(k);" "return true;"
