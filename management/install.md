@@ -202,6 +202,37 @@ port of the record, and a transaction on the store file. It does not see a servi
 started on another port, or another program that has the file open and does nothing with it.
 Stop each of those yourself first.
 
+## Move the store
+
+`move-store` makes a new database, copies the management state into it, and gives it to the same
+service with the same host name. The old database is kept. Writes stop during the move.
+
+1. It makes a new database with the schema and no other row.
+2. It pauses the old store. Work that is still queued is cancelled by the move.
+3. It copies the state into a snapshot file beside the record (mode 600), and stages it in the new
+   store. The record holds the digest of the file. A file with another digest is not used.
+4. It retires the old store, then opens the new one. At each moment at most one of them takes writes.
+5. It writes the new database into the record.
+6. It gives the service the new store (Cloudflare: a new upload; Bunny: the variables and a publish;
+   local: start the service again with the command that is printed).
+7. It ends the service token of the old database (Bunny).
+
+Then:
+
+- Every bearer token is revoked. Run `rotate` for each principal that needs one.
+- Every passkey is off. Run `passkey enable` for each one.
+- The record holds both databases. `remove` keeps them. `remove --delete-store` deletes them.
+
+A run that stops can be repeated. It reads what is done from the two stores, and not only from the
+record. While a move is not finished, `install` with writes on and `upgrade` are refused.
+
+`move-store --cancel` goes back to the old store. It is possible until the new store is open and in
+the record. The new database then takes no write, and it cannot be used again. If the old store is
+retired and the new store does not answer, both stay closed to writes. Run the cancel again.
+
+The snapshot file holds token digests and passkeys. The command deletes it when the move ends or is
+cancelled. `status` says when one is left.
+
 ## Operator commands
 
 These commands change who can do what. No HTTP route does this work. Each one checks the schema
@@ -228,6 +259,7 @@ again to end it. While another command holds the record, a command does not open
 | `passkey pending` | Show the passkeys that wait. |
 | `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
 | `passkey revoke` | Disable one passkey. |
+| `passkey enable` | After a store move, turn on one passkey. The first run shows when it was made. Ask the person, then run it again with `--created`. |
 
 A token or a link is shown once. The command prints it only to a terminal, unless you add
 `--print-secret`. No command takes a secret as an argument.
@@ -328,6 +360,7 @@ region, the command shows the refusal text of the provider and nothing is made.
   run on a real account.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
-- No command enables a disabled passkey again.
+- `move-store` was tested with simulated providers only.
+- No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

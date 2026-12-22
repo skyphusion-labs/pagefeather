@@ -137,15 +137,15 @@ const gone = path => {
 };
 
 // A file of this user, or nothing. A link, a directory and each other thing are refused.
-function ownFile(path) {
+function ownFile(path, stop = why => refuse(`${path} ${why}. Nothing was deleted.`)) {
   let stat;
   try { stat = lstatSync(path); }
   catch (error) {
     if (error.code === 'ENOENT') return false;
-    refuse(`${path} was not read. Nothing was deleted.`);
+    stop('was not read');
   }
   if (!stat.isFile() || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
-    refuse(`${path} is not a regular file of this user. Nothing was deleted.`);
+    stop('is not a regular file of this user');
   }
   return true;
 }
@@ -202,7 +202,7 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
     // The main file first. If its delete fails, the store keeps its side files and its data. While
     // the record is here, "install" makes no new database beside what is left.
     const files = [path, `${path}-wal`, `${path}-shm`];
-    const main = files.map(ownFile)[0];
+    const main = files.map(file => ownFile(file))[0];
     if (main) {
       if (await storeIn(path) !== record.storeId) refuse(`The file ${path} is not the store of this record. Nothing was deleted.`);
       // The open of the store can end a side file. The mark holds which files were shown to be the
@@ -228,7 +228,8 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
         'The record is kept. Run this command again.');
     };
     for (const file of [...files, recordPath]) {
-      if (file !== recordPath && !ownFile(file)) continue;
+      // A side file can change after the check above, so what was deleted is said.
+      if (file !== recordPath && !ownFile(file, why => stopped(file, why))) continue;
       try { unlink(file); }
       catch (error) { stopped(file, `was not deleted (${error.code ?? 'error'})`); }
       if (!gone(file)) stopped(file, 'is still there');

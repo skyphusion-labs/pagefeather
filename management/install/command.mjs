@@ -41,6 +41,8 @@ operator:
   passkey accept  --tenant T --site S --id ID --code CODE
   passkey refuse  --tenant T --site S --id ID
   passkey revoke  --tenant T --site S --credential ID
+  passkey enable  --tenant T --site S --credential ID [--created TIME]
+                                  after a store move: the first run prints the time to give back
 
   --actor LABEL                   operator commands: the name in the audit chain (default "operator";
                                   for local, the user of this machine)
@@ -79,7 +81,7 @@ remove:
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 
 const service = ['install', 'status', 'upgrade', 'remove', 'move-store'];
-const passkeyVerbs = ['link', 'pending', 'accept', 'refuse', 'revoke'];
+const passkeyVerbs = ['link', 'pending', 'accept', 'refuse', 'revoke', 'enable'];
 const valued = { '--provider': 'provider', '--record': 'record' };
 const cloud = { '--token-file': 'tokenFile', '--account': 'account' };
 const site = { '--tenant': 'tenant', '--site': 'site' };
@@ -114,6 +116,7 @@ const only = {
   'passkey accept': { ...cloud, ...site, '--id': 'id', '--code': 'code' },
   'passkey refuse': { ...cloud, ...site, '--id': 'id' },
   'passkey revoke': { ...cloud, ...site, '--credential': 'credential' },
+  'passkey enable': { ...cloud, ...site, '--credential': 'credential', '--created': 'created' },
 };
 // Every operator command takes a label for its audit rows.
 for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
@@ -222,6 +225,11 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
       if (verb !== 'status' || !snapshotLeft(recordPath)) return code;
       out(snapshotLine(recordPath));
       return 3;
+    }
+    // In the middle of a move the store can refuse "status". The file that is left is still named.
+    catch (error) {
+      if (verb === 'status' && snapshotLeft(recordPath)) out(snapshotLine(recordPath));
+      throw error;
     }
     finally { opened.close?.(); }
   }

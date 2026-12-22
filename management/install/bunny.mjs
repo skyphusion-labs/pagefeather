@@ -18,14 +18,39 @@
 // with no publish was not seen by the running service in 90 seconds in 3 of 4 runs; after a publish it
 // was seen from 3 seconds. A secret was seen 3 seconds after a publish.
 //
-// Not checked: addHostname, loadFreeCertificate and the three lists of this file.
+// Checked on a live pull zone on 2026-12-22 UTC (#3994): as Bunny makes it, the visitor gets
+// "public, max-age=0" in place of the header of the service. No pair of the two override values with
+// Smart Cache off gave that header and kept the cache bypassed. An edge rule that sets the header did.
+//
+// Not checked: addHostname, loadFreeCertificate, the three lists of this file, and whether a second
+// edge rule is made by a send with no Guid. The rules are thus read before a send.
 import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, WRITES_OFF, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
-import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
+import { NO_CACHE, WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
 import { switchDiffers } from './record.mjs';
 
-export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageRegion = 'us-east-1' }) {
+// The one edge rule of the pull zone: each reply leaves with the header that the service gives it.
+const RULE_NAME = 'Pagefeather: replies are not cached';
+const headerRule = () => ({ ActionType: 5, ActionParameter1: 'Cache-Control', ActionParameter2: NO_CACHE,
+  Triggers: [{ Type: 0, PatternMatches: ['*'], PatternMatchingType: 0 }], TriggerMatchingType: 0,
+  Description: RULE_NAME, Enabled: true });
+const sameRule = rule => rule.Enabled === true && rule.ActionType === 5 && rule.TriggerMatchingType === 0 &&
+  rule.ActionParameter1 === 'Cache-Control' && rule.ActionParameter2 === NO_CACHE && rule.Triggers?.length === 1 &&
+  rule.Triggers[0].Type === 0 && rule.Triggers[0].PatternMatchingType === 0 &&
+  rule.Triggers[0].PatternMatches?.join() === '*';
+// Gives what is wrong with the rules of a zone, or null.
+function ruleProblem(zone) {
+  const rules = zone?.EdgeRules ?? [];
+  if (rules.some(sameRule)) return null;
+  const mine = rules.find(rule => rule.Description === RULE_NAME);
+  return !mine ? 'absent' : mine.Enabled === false ? 'disabled' : 'different';
+}
+// A new rule was seen by the first read, 5 seconds after the send.
+const HEADER_READS = 30;
+
+export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done => setTimeout(done, ms)),
+  region = 'NY', storageRegion = 'us-east-1' }) {
   const call = apiClient({ base: 'https://api.bunny.net', headers: { AccessKey: key }, fetchImpl, sleep });
   const id = value => encodeURIComponent(value);
   const databases = '/database/v2/databases';
@@ -69,6 +94,20 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
   const hostname = record => new URL(record.origin).hostname;
   const switchOn = script => (script?.EdgeScriptVariables ?? [])
     .some(item => item.Name === WRITES_VAR && writesEnabled(item.DefaultValue));
+
+  // What a visitor gets. Only this read shows what the pull zone does to the header of the service.
+  async function visitorHeader(record) {
+    for (let attempt = 1; attempt <= HEADER_READS; attempt++) {
+      if (attempt > 1) await sleep(1000);
+      try {
+        const response = await (fetchImpl ?? fetch)(record.origin + '/api/v1/health',
+          { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+        await response.body?.cancel();
+        if (/(^|[ ,])no-store($|[ ,;])/i.test(response.headers.get('cache-control') ?? '')) return true;
+      } catch { /* not shown */ }
+    }
+    return false;
+  }
 
   return {
     name: 'bunny',
@@ -176,7 +215,17 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
         await call('GET', `/pullzone/loadFreeCertificate?hostname=${id(host)}`);
       }
       await call('POST', `${zone}/setForceSSL`, { json: { Hostname: host, ForceSSL: true } });
+      await this.keepHeaders(record);
+    },
+    // Both override values as Bunny makes them, and the edge rule. A rule is sent only when the zone
+    // shows no equal one, so a repeat or a lost reply adds no second one.
+    async keepHeaders(record) {
+      const zone = `/pullzone/${id(record.steps.pullzone.id)}`;
       await call('POST', zone, { json: { CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0 } });
+      const found = await readZone(record.steps.pullzone.id);
+      if (!ruleProblem(found)) return;
+      const mine = found?.EdgeRules?.find(rule => rule.Description === RULE_NAME);
+      await call('POST', `${zone}/edgerules/addOrUpdate`, { json: { ...(mine && { Guid: mine.Guid }), ...headerRule() } });
     },
     async check(record) {
       const problems = [];
@@ -186,6 +235,9 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
       if (zone?.CacheControlMaxAgeOverride !== 0 || zone?.CacheControlPublicMaxAgeOverride !== 0) {
         problems.push('the caches are not off');
       }
+      const rule = ruleProblem(zone);
+      if (rule) problems.push(`the pull zone rule that keeps replies out of caches is ${rule}`);
+      if (!await visitorHeader(record)) problems.push('a reply of the service, as a visitor gets it, did not show no-store');
       const script = await readScript(record.steps.script.id);
       if (switchOn(script) !== (record.writes === true)) problems.push(switchDiffers(switchOn(script), record));
       for (const { name, value } of bunnyEnvironment(record)) {

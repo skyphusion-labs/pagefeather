@@ -204,11 +204,11 @@ test('the service takes its generation from its configuration, never from the st
   for (const text of ['await store.writers.get()', 'const { writers } = store', 'SELECT generation FROM writer_authority']) {
     assert.match(text, reads, 'control');
   }
-  // The two modules of a state move also do. Only an operator uses them, and no
-  // module of the service imports them.
+  // The two modules of a state move also do. Only an operator uses them
+  // ("manage move-store"), and no module of the service imports them.
   const readers = having(reads).filter(name => !name.startsWith('install/'));
   assert.deepEqual(readers, ['state-move.mjs', 'state-snapshot.mjs', 'store.mjs']);
-  assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['state-move.mjs']);
+  assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['install/move-store.mjs', 'state-move.mjs']);
   const { db, driver } = memory(schemaText);
   try {
     for (const generation of [undefined, null, 0, '1']) {

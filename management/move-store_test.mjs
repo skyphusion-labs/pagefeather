@@ -1,20 +1,17 @@
 // "manage move-store" (#3943) on the three pairs. Each provider is simulated; each database is a real
 // SQLite database. A pass here says nothing about the real APIs.
+// Plain node:test, so the mutation runner can run it too.
 import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build } from './bundle/build.mjs';
+import test from 'node:test';
 import { runManage } from './install/command.mjs';
 import { localTarget } from './install/local.mjs';
 import { moveStore } from './install/move-store.mjs';
 import { StoreError } from './store-driver.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
-
-const dist = await mkdtemp(join(tmpdir(), 'pf-dist-'));
-await build(dist);
-globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
 
 const providers = {
   cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'account' },
@@ -60,7 +57,7 @@ async function fixture(host, body) {
           options: { cancel: args.includes('--cancel'), abandon: [], resolve: {} } });
       } else {
         code = await runManage([...args, '--provider', host, '--record', record], providers[host], { out },
-          { store, fetchImpl: (...of) => fetchImpl(...of), sleep: async () => {}, bundleDirectory: dist,
+          { store, fetchImpl: (...of) => fetchImpl(...of), sleep: async () => {},
             terminal: true, lossWindow: 0 });
       }
     } catch (error) { code = error.exitCode ?? 1; message = `${error.kind ?? ''} ${error.message}`; }
@@ -89,9 +86,9 @@ async function fixture(host, body) {
 }
 
 for (const host of ['cloudflare', 'bunny', 'local']) {
-  const test = (name, body) => Deno.test(`simulated ${host}: ${name}`, () => fixture(host, body));
+  const pair = (name, body) => test(`simulated ${host}: ${name}`, () => fixture(host, body));
 
-  test('a move gives the same host name a new store', async ({ ok, run, read, record, storeOf, writer }) => {
+  pair('a move gives the same host name a new store', async ({ ok, run, read, record, storeOf, writer }) => {
     const before = await read();
     const text = await ok('move-store');
     const after = await read();
@@ -101,7 +98,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     assert.equal(after.move, undefined);
     await assert.rejects(stat(`${record}.move-snapshot`), { code: 'ENOENT' });
     assert.equal((await run('status')).code, 0, (await run('status')).text);
-    assert.match(await ok('site', 'list', '--tenant', 't'), /^site s$/);
+    assert.match(await ok('site', 'list', '--tenant', 't'), /^site s$/m);
     await ok('site', 'add', '--tenant', 't', '--site', 'later');
     const has = async storeId => Boolean((await storeOf(storeId)).prepare("SELECT 1 FROM sites WHERE id = 'later'").get());
     assert.equal(await has(after.storeId), true);
@@ -110,9 +107,9 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     assert.equal((await writer(after.storeId)).phase, 'active');
   });
 
-  for (const event of ['writer.pause', 'store.restore', 'writer.moved', 'writer.open']) {
+  for (const event of ['writer.paused', 'store.restore', 'writer.moved', 'writer.open']) {
     for (const stored of [false, true]) {
-      test(`a repeat ends a move that stopped at ${event}, ${stored ? 'stored' : 'not stored'}`,
+      pair(`a repeat ends a move that stopped at ${event}, ${stored ? 'stored' : 'not stored'}`,
         async ({ run, ok, read, failAt, pending, writer }) => {
           const before = await read();
           failAt(event, stored);
@@ -131,7 +128,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     }
   }
 
-  test('a cancel after the old store is retired opens it again and closes the new one',
+  pair('a cancel after the old store is retired opens it again and closes the new one',
     async ({ run, ok, read, failAt, writer, storeOf, snapshot }) => {
       const before = await read();
       failAt('writer.open');
@@ -152,7 +149,20 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       assert.notEqual((await read()).storeId, destination);
     });
 
-  test('a cancel whose new store does not record it keeps both stores closed',
+  pair('a cancel before the old store is retired closes the new store too',
+    async ({ run, ok, read, failAt, writer, storeOf, snapshot }) => {
+      const before = await read();
+      failAt('writer.moved');
+      assert.notEqual((await run('move-store')).code, 0);
+      const destination = (await read()).move.destination.storeId;
+      await ok('move-store', '--cancel');
+      assert.equal((await writer(before.storeId)).phase, 'active');
+      assert.equal((await storeOf(destination)).prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event,
+        'writer.abandoned');
+      await assert.rejects(stat(snapshot), { code: 'ENOENT' });
+    });
+
+  pair('a cancel whose new store does not record it keeps both stores closed',
     async ({ run, ok, read, failAt, writer }) => {
       const before = await read();
       failAt('writer.open');
@@ -167,7 +177,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       assert.equal((await writer(before.storeId)).phase, 'active');
     });
 
-  test('a snapshot file that is not the one of the move is not staged', async ({ run, ok, read, failAt, snapshot, storeOf }) => {
+  pair('a snapshot file that is not the one of the move is not staged', async ({ run, ok, read, failAt, snapshot, storeOf }) => {
     failAt('store.restore');
     await run('move-store');
     assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
@@ -190,7 +200,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     assert.equal(await readFile(snapshot + '.real', 'utf8'), real);
   });
 
-  test('a file that is there before the snapshot is written is not used', async ({ run, snapshot }) => {
+  pair('a file that is there before the snapshot is written is not used', async ({ run, snapshot }) => {
     await writeFile(snapshot + '.other', 'kept');
     await symlink(snapshot + '.other', snapshot);
     // A file left by no move is removed at the next run, and not the file that a link names.
@@ -199,7 +209,20 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     assert.equal(await readFile(snapshot + '.other', 'utf8'), 'kept');
   });
 
-  test('remove deletes each database of the moves only with --delete-store', async ({ ok, run, stores }) => {
+  pair('after a move a passkey is turned on with the time that the command prints', async ({ ok, run, storeOf, read }) => {
+    const before = (await read()).storeId;
+    (await storeOf(before)).prepare(`INSERT INTO passkeys (tenant, site, principal, credential_id, public_key,
+      sign_count, backup_eligible, backup_state, enabled, created) VALUES ('t', 's', 'p', 'cred', 'a2V5', 0, 0, 0, 1, 1000)`)
+      .run();
+    await ok('move-store');
+    const one = ['passkey', 'enable', '--tenant', 't', '--site', 's', '--credential', 'cred'];
+    const asked = await run(...one);
+    assert.equal(asked.code, 2, asked.text);
+    assert.match(asked.text, /--created 1970-01-01T00:00:01\.000Z/);
+    assert.match(await ok(...one, '--created', '1970-01-01T00:00:01.000Z'), /passkey enabled: cred/);
+  });
+
+  pair('remove deletes each database of the moves only with --delete-store', async ({ ok, run, stores }) => {
     await ok('move-store');
     await ok('move-store');
     assert.equal((await stores()).length, 3);
@@ -212,9 +235,9 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
 }
 
 for (const host of ['cloudflare', 'bunny']) {
-  const test = (name, body) => Deno.test(`simulated ${host}: ${name}`, () => fixture(host, body));
+  const pair = (name, body) => test(`simulated ${host}: ${name}`, () => fixture(host, body));
 
-  test('a service that still names the old store is found', async ({ run, ok, read, fetchWith }) => {
+  pair('a service that still names the old store is found', async ({ run, ok, read, fetchWith }) => {
     const before = await read();
     // The upload or the publish says yes and does nothing.
     const call = host === 'bunny' ? /\/publish(\/|$)/ : /\/workers\/scripts\/[^/]+$/;

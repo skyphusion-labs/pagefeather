@@ -198,7 +198,15 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   };
 
   // One "manage" command. The output stays in memory: it can hold a host name or a one-time secret.
-  async function manage(line, { allow = [0] } = {}) {
+  // Each hosted command takes the lock of the record, so one command runs at a time. "queue" ends when
+  // the last command that was started ends.
+  let queue = Promise.resolve();
+  function manage(line, options) {
+    const next = queue.then(() => command(line, options));
+    queue = next.then(() => {}, () => {});
+    return next;
+  }
+  async function command(line, { allow = [0] } = {}) {
     const argv = line.concat('--provider', provider, '--record', recordPath);
     commands.push('manage ' + line.filter((word, i) => word.startsWith('--') || !line[i - 1]?.startsWith('--')).join(' '));
     const lines = [];
@@ -381,8 +389,9 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     let dev, owner, second;
     await needed('enroll and grant', async () => {
       await manage(['tenant', 'add', '--tenant', 'e2e']);
-      await Promise.all(['dev', 'owner', 'outsider'].map(principal =>
-        manage(['principal', 'add', '--tenant', 'e2e', '--principal', principal])));
+      for (const principal of ['dev', 'owner', 'outsider']) {
+        await manage(['principal', 'add', '--tenant', 'e2e', '--principal', principal]);
+      }
       for (const site of ['main', 'other']) {
         await manage(['site', 'add', '--tenant', 'e2e', '--site', site]);
         await manage(['enroll', '--tenant', 'e2e', '--site', site, '--admin-origin', 'https://wp.invalid.example']);
@@ -591,6 +600,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
 
   // Delete only what the record names. "remove" reads each resource back. It can run again.
   async function teardown() {
+    // A command that still runs holds the lock of the record.
+    await queue;
     await stopServer?.();
     stopServer = null;
     if (!record()) return true;

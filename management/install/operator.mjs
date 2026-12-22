@@ -6,6 +6,7 @@ import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, checks, managementStore, newClaimId } from '../store.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
+import { enablePasskey } from './passkey-enable.mjs';
 import { refuse, requireAcceptedHost } from './record.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
@@ -38,7 +39,7 @@ const NEEDS = {
   enroll: [...SITE, 'adminOrigin'], resume: SITE, suspend: SITE, policy: SITE, list: SITE,
   rotate: ['tenant', 'principal'], revoke: ['tenant', 'tokenId'],
   'passkey link': [...SITE, 'principal'], 'passkey pending': SITE, 'passkey accept': [...SITE, 'id', 'code'],
-  'passkey refuse': [...SITE, 'id'], 'passkey revoke': [...SITE, 'credential'],
+  'passkey refuse': [...SITE, 'id'], 'passkey revoke': [...SITE, 'credential'], 'passkey enable': [...SITE, 'credential'],
 };
 // Each option: its flag, the name that the store gives it, and the kind that the store takes.
 const OPTIONS = {
@@ -289,6 +290,7 @@ export async function operate({ command, options, record, driver, out: print, te
       out(`pending passkey refused: ${options.id}`);
       return 0;
     },
+    'passkey enable': () => enablePasskey({ store, record, options, actor, write, confirmed, refuse, out }),
     async 'passkey revoke'() {
       await write(claimId => store.passkeys.disable({ claimId, actor, tenant, site, credentialId: options.credential }),
         'This site has no enabled passkey with this id.');

@@ -10,6 +10,14 @@ const move = 'state-move.mjs';
 const store = 'store.mjs';
 // The state move (#3543). Each edit removes one rule, and the named case of
 // state-move_test.mjs must fail. Each edit must occur exactly once.
+// "manage move-store". The named case of move-store_test.mjs must fail.
+const verb = 'install/move-store.mjs';
+const verbMutants = [
+  ['V01', verb, 'if (!move.pointed) await activate(move);', 'if (!move.digest) await activate(move);', 'simulated \\w+: a repeat ends a move that stopped at writer.open'],
+  ['V02', verb, "if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {", 'if (false) {', 'simulated \\w+: a cancel after the old store is retired'],
+  ['V03', verb, 'const left = made ? await close(move) : null;', 'const left = null;', 'simulated \\w+: a cancel before the old store is retired'],
+  ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
+];
 const moveMutants = [
   ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
   ['M02', snapshot, 'revoked_at: row.revoked_at ?? at', 'revoked_at: row.revoked_at', 'the copy keeps the history'],
@@ -270,7 +278,19 @@ const hostMutants = [
 // The install command. The named case of new-key_test.mjs must fail.
 const installMutants = [
   ['I01', 'install/api.mjs', 'read && newKey && waits', 'newKey && waits', 'a write that gets 401 is sent once'],
-  ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();', '', 'install waits for a new API token'],
+  ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();\n      if (!record) {', 'if (!record) {', 'install waits for a new API token'],
+];
+// The pull zone of the Bunny install. The named case of pull-zone_test.mjs must fail.
+const zoneMutants = [
+  ['Z01', 'install/bunny.mjs', 'if (!ruleProblem(found)) return;', '', 'simulated bunny: install gives the zone one header rule'],
+  ['Z02', 'install/bunny.mjs', '...(mine && { Guid: mine.Guid }), ', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z03', 'install/bunny.mjs', 'rule.Enabled === true && ', '', 'simulated bunny: status names a zone'],
+  ['Z04', 'install/bunny.mjs', 'rule.ActionParameter2 === NO_CACHE && ', '', 'simulated bunny: status names a zone'],
+  ['Z05', 'install/bunny.mjs', "rule.Triggers[0].PatternMatches?.join() === '*'", 'true', 'simulated bunny: status names a zone'],
+  ['Z06', 'install/bunny.mjs', 'if (rule) problems.push', 'if (false) problems.push', 'simulated bunny: status names a zone'],
+  ['Z07', 'install/bunny.mjs', 'if (!await visitorHeader(record)) problems.push', 'if (false) problems.push', 'simulated bunny: install is not done while'],
+  ['Z08', 'install/engine.mjs', 'await provider.keepHeaders?.(record);', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z09', 'install/bunny.mjs', "zone, { json: { CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0 } });", "zone, { json: {} });", 'simulated bunny: install sets both overrides'],
 ];
 const revokeMutants = [
   ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
@@ -354,13 +374,14 @@ const operatorMutants = [
   ['LR9', 'install/local.mjs', "if (!gone(file)) stopped(file, 'is still there');", '', 'local remove says what a failed delete left'],
   ['LR10', 'install/local.mjs', 'catch (error) { stopped(file,', 'catch (error) { throw error; stopped(file,', 'local remove says what a failed delete left'],
   ['LR11', 'install/local.mjs', 'if (!done.length && !gone(path)) {', 'if (false) {', 'local remove says what a failed delete left'],
+  ['LR12', 'install/local.mjs', 'ownFile(file, why => stopped(file, why))', 'ownFile(file)', 'local remove says what was deleted when a side file changes'],
 ];
 
 // The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
 const engine = 'install/engine.mjs';
 const engineMutants = [
   ['E01', 'install/record.mjs', '!/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)', 'false', 'a record with a name that install'],
-  ['E02', engine, '!(provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]) ||', '', 'cloudflare: a changed record'],
+  ['E02', engine, '(provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]);', 'true;', 'cloudflare: a changed record'],
   ['E03', 'install/cloudflare.mjs', 'found.service === record.name', 'true', 'cloudflare: a custom domain'],
   ['E04', 'install/bunny.mjs', 'if (live) return (live.LinkedPullZones', 'if (live) return true || (live.LinkedPullZones', 'bunny: a changed pull zone id is refused'],
   ['E17', 'install/bunny.mjs', 'return record.steps.pullzone?.link === `${script.id}/${value}`;', 'return true;', 'bunny: after the script is gone'],
@@ -370,35 +391,35 @@ const engineMutants = [
   ['E21', engine, 'zone.link = provider.linkMark(record);', '', 'bunny: after the script is gone'],
   ['E22', engine, 'absent = await api.read(step.id) ? 0 : absent + 1;', 'absent = await api.read(step.id) ? 0 : DELETE_READS;', 'bunny: two false 404 reads'],
   ['E23', engine, 'return !(await api.list()).some(item => item.id === step.id || item.name === step.name);', 'return true;', 'bunny: a resource that a list shows'],
-  ['E24', engine, 'record.steps[kind] = step;\n          save(record);', '', 'bunny: two false 404 reads'],
-  ['E25', engine, "if (kind === 'database' && record.store.rotation) {", 'if (false) {', 'bunny: a removed database with an unproven'],
+  ['E24', engine, 'record.steps[key] = step;\n          save(record);', '', 'bunny: two false 404 reads'],
+  ['E25', engine, "if (key === 'database' && record.store.rotation) {", 'if (false) {', 'bunny: a removed database with an unproven'],
   ['E26', engine, 'if (other && !accepted) {', 'if (false) {', 'bunny: a delete that was sent with another key'],
   ['E27', 'install/bunny.mjs', 'const live = await readScript(script.id);', "const live = script.state === 'created' ? await readScript(script.id) : null;", 'bunny: a hand-written link'],
   ['E28', engine, 'confirmed = false;\n          out(`removed by your choice', 'out(`removed by your choice', 'bunny: a delete that was sent with another key'],
   ['E29', engine, "unproven ? 'recorded as removed, not proven' : 'removed'", "'removed'", 'bunny: a delete that was sent with another key'],
   ['E30', engine, 'if (!onlyZone) return [', 'if (false) return [', 'bunny: the record is not to be deleted while'],
   ['E31', engine, "if (record.store.revoked && !record.store.rotation) {", 'if (false) {', 'bunny: after a revoke, status and remove'],
-  ['E32', engine, 'const there = await stillThere(kind, step);\n        if (!there) continue;', 'const there = null;\n        if (!there) continue;', 'bunny: a script that is there and that the record'],
+  ['E32', engine, 'const there = await stillThere(kindOf(kind), step);\n        if (!there) continue;', 'const there = null;\n        if (!there) continue;', 'bunny: a script that is there and that the record'],
   ['E33', engine, "return seen.script ? 'unlinked' : 'no-script';", "return 'no-script';", 'bunny: status says which pull zone'],
-  ['E34', engine, 'try { neverSent = await isGone(kind, step); }', 'try { neverSent = true; }', 'bunny: a pull zone that cannot be shown to be ours'],
+  ['E34', engine, 'try { neverSent = await isGone(kindOf(kind), step); }', 'try { neverSent = true; }', 'bunny: a pull zone that cannot be shown to be ours'],
   ['E35', 'install/record.mjs', 'if (!record.store.revoked) return;', 'return;', 'bunny: a store used after a revoke'],
   ['E36', 'install/command.mjs', 'issuing: () => reopen(recordPath, record) },', 'issuing: () => {} },', 'bunny: after a revoke, each operator command'],
   ['E37', 'install/command.mjs', 'checkArguments(verb, options, { record, terminal });', '', 'bunny: a command with a missing or wrong argument'],
   ['E38', engine, '&& !await seesAccount(record)) {', '&& false) {', 'bunny: a pull zone is not accepted when nothing'],
   ['E40', engine, '(record.keyMark ?? record.account) !== provider.keyMark && ', '', 'bunny: a database that was deleted by hand is accepted'],
   ['E41', engine, "if (gone && accept.has('database') &&", 'if (false &&', 'bunny: a database that was deleted by hand is accepted'],
-  ['E42', engine, 'try { await provider.kinds[kind].list(); }', 'try {}', 'bunny: nothing is accepted with a key'],
+  ['E42', engine, 'try { await provider.kinds[kindOf(kind)].list(); }', 'try {}', 'bunny: nothing is accepted with a key'],
   ['E43', engine, 'another name. Nothing was changed.`);\n      // The key reads a resource of this record. A replaced key of the same account is kept this way.\n      record.keyMark = provider.keyMark;', 'another name. Nothing was changed.`);', 'bunny: the record holds the digest'],
   ['E44', 'install/store-ops.mjs', 'access.issuing();\n', '', 'bunny: a store used after a revoke'],
   ['E45', engine, 'reopen(recordPath, record);\n      probe =', 'probe =', 'bunny: the mark of a revoke is off'],
   ['E39', engine, 'await linkedScript(record, step)) {', 'false) {', 'bunny: a pull zone is not accepted while the script'],
-  ['E05', engine, "refuse('There is no record. Run \"install\".');\n      if (unknownSteps(record).length)", "refuse('There is no record. Run \"install\".');\n      if (false)", 'an unknown step stops'],
+  ['E05', engine, "refuse(UNFINISHED);\n      if (unknownSteps(record).length)", "refuse(UNFINISHED);\n      if (false)", 'an unknown step stops'],
   ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],
   ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],
   ['E08', engine, 'store.ready(provider.name);\n      if (options.origin', 'if (!record?.store.setUp) store.ready(provider.name);\n      if (options.origin', 'with hosted writes off, a record'],
   ['E09', engine, 'if (!earlier) delete record.store.rotation;', 'delete record.store.rotation;', 'a rotation that stops after the revoke'],
   ['E10', engine, 'record.store.rotation ??= { started: now() };\n    save(record);\n    await', 'save(record);\n    await', 'a token that was made and not placed'],
-  ['E11', engine, '{ expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() }', '{}', 'the token that tests a revoke'],
+  ['E11', engine, 'record, { expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() }', 'record, {}', 'the token that tests a revoke'],
   ['E12', engine, '} catch { return NOT_SENT; }', "} catch { return 'the database did not refuse the token'; }", 'a revoke that was not sent'],
   ['E13', 'install/store-ops.mjs', "readOnly ? 'read-only' : 'full-access'", "'full-access'", 'a command that only reads'],
   ['E14', engine, 'if (step.deleteSent === undefined)', 'if (true)', 'cloudflare: a delete whose last read'],
@@ -410,6 +431,12 @@ const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
 const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
+const verbTests = read('move-store_test.mjs');
+for (const [number, file, from, , name] of verbMutants) {
+  if (read(file).split(from).length !== 2 || !verbTests.includes(name.replace('simulated \\w+: ', '').split(' at writer.')[0])) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 for (const [number, file, from, , name] of moveMutants) {
   if (read(file).split(from).length !== 2 || !moveTests.includes("'" + name)) {
     throw new Error('Invalid mutation anchor or test: ' + number);
@@ -440,6 +467,12 @@ for (const [number, file, from, , name] of installMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const zoneTests = read('pull-zone_test.mjs');
+for (const [number, file, from, , name] of zoneMutants) {
+  if (read(file).split(from).length !== 2 || !zoneTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 const revokeTests = read('revoke_test.mjs');
 for (const [number, file, from, , name] of revokeMutants) {
   if (read(file).split(from).length !== 2 || !(revokeTests.includes("'" + name) || revokeTests.includes('`' + name))) {
@@ -467,8 +500,8 @@ for (const [number, file, from, , name] of engineMutants) {
   }
 }
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (moveMutants.length + storeMutants.length + raceMutants.length + hostMutants.length
-    + installMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (moveMutants.length + verbMutants.length + storeMutants.length + raceMutants.length + hostMutants.length
+    + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length) + ' unique mutation anchors and named tests');
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
@@ -483,9 +516,9 @@ if (process.argv.includes('--check')) {
     if (result.error || result.signal) throw new Error(`${file}, ${name ?? 'the unmodified file'}: did not end by itself: ${result.error?.code ?? result.signal}`);
     return result;
   }
-  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants],
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants], ['move-store_test.mjs', verbMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
-    ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
+    ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));

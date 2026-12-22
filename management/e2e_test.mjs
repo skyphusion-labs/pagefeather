@@ -1,11 +1,16 @@
 // The parts of the end-to-end run (tests/management/e2e.mjs) that need no provider.
 import assert from 'node:assert/strict';
 import { homedir, userInfo } from 'node:os';
+import { build } from './bundle/build.mjs';
 import { runManage } from './install/command.mjs';
 import { STEPS, notApplicable, redact, runE2e, startShipped, freePort, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
+
+const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
+await build(dist);
+globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
 
 const address = port => `http://127.0.0.1:${port}`;
 const serve = port => Deno.serve({ hostname: '127.0.0.1', port, onListen() {} }, () => new Response('ok'));
@@ -94,6 +99,30 @@ Deno.test('simulated local: e2e runs the whole order', async () => {
     assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), []);
   } finally { await Deno.remove(work, { recursive: true }); }
 });
+
+const providerEnv = {
+  cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
+  bunny: { BUNNYNET_API_KEY: 'fixture' },
+};
+
+// The whole order against a simulated provider whose service is the real host code. It says nothing
+// about the real APIs.
+for (const provider of ['cloudflare']) {
+  Deno.test(`simulated ${provider}: e2e runs the whole order`, async () => {
+    const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+    try {
+      const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
+        fetchImpl: cloud.fetchImpl, extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+        out: line => lines.push(line) });
+      const report = lines.join('\n');
+      assert.equal(code, 3, report);
+      assert.match(report, /^0 failed, 1 not run that had to run$/m);
+      assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
+      // A hosted "remove" keeps the record as the list of what was made. No lock stays.
+      assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);
+    } finally { await Deno.remove(work, { recursive: true }); }
+  });
+}
 
 const found = path => Deno.lstat(path).then(() => true, () => false);
 

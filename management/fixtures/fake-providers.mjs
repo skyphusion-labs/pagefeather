@@ -2,10 +2,16 @@
 // is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
 // assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
 import { createHash } from 'node:crypto';
+import { NO_CACHE } from '../hosts/guard.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { ungatedD1Driver } from '../d1-driver.mjs';
+import { bunnyHost } from '../hosts/bunny.mjs';
+import { cloudflareHost } from '../hosts/cloudflare.mjs';
+import { serviceStore } from '../hosts/store.mjs';
 import { hostedStore } from '../install/store-ops.mjs';
+import { sqliteDriver } from '../sqlite.mjs';
+import * as storeDriver from '../store-driver.mjs';
 import { gated } from '../store-driver.mjs';
 
 // One statement, as both providers answer it: rows for a read, a count for a change.
@@ -78,7 +84,17 @@ const reply = (status, body) => new Response(body === undefined ? null : JSON.st
 // The Bunny driver with writes on, for a test that brings its own pipeline.
 export const writingBunnyDriver = config => gated(ungatedBunnyDriver(config), true);
 
-export function fakeCloud() {
+// The driver of the running service on a fake database: that of the local store, with the work limit
+// of a hosted one.
+function serviceDriver(db) {
+  const base = sqliteDriver(db);
+  // Where the store contract has a work limit, this is the limit of a hosted driver.
+  return { work: storeDriver.WORK?.testChange, read: statement => base.read(statement), atomic: statements => base.atomic(statements) };
+}
+
+// app: the published service is the real host code over the fake database, so that the end-to-end run
+// can go against it. Without it, the service is the few stub answers below.
+export function fakeCloud({ app = false } = {}) {
   const state = {
     // now and expiry: a token with expires_at is refused from that time and the grace of the provider.
     now: () => Date.now(), expiry: new Map(),
@@ -218,7 +234,7 @@ export function fakeCloud() {
         // A live account adds 5 characters to the name of the linked pull zone (#3870).
         const made = id(), zone = id(), zoneName = `${json.Name}-${'c6' + zone}`;
         state.pullzones.set(zone, { Name: zoneName, Hostnames: [{ Value: zoneName + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
-          CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
+          CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0, EnableSmartCache: true, EdgeRules: [] });
         state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: zoneName }], variables: new Map(), secrets: new Map(), live: new Map(),
           liveVariables: new Map(), release: null, code: '', published: '' });
         return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: zoneName }] });
@@ -248,6 +264,15 @@ export function fakeCloud() {
         EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
     }
     if (path.startsWith('/pullzone/loadFreeCertificate')) return reply(200, {});
+    if ((match = /^\/pullzone\/(\d+)\/edgerules\/(addOrUpdate|[a-z0-9-]+)$/.exec(path))) {
+      const zone = state.pullzones.get(match[1]);
+      if (!zone) return reply(404);
+      if (method === 'DELETE') { zone.EdgeRules = zone.EdgeRules.filter(rule => rule.Guid !== match[2]); return reply(204); }
+      // A send with no Guid makes a new rule. That a live account does so is not proven.
+      const guid = json.Guid ?? 'rule-' + id();
+      zone.EdgeRules = [...zone.EdgeRules.filter(rule => rule.Guid !== guid), { ...json, Guid: guid }];
+      return reply(201, { Guid: guid });
+    }
     if ((match = /^\/pullzone(?:\/(\d+))?(\/[A-Za-z]+)?(\?.*)?$/.exec(path))) {
       const [, key, action] = match;
       if (!key) return reply(200, { Items: list('pullzone', [...state.pullzones].map(([item, zone]) => ({ Id: Number(item), Name: zone.Name }))) });
@@ -260,6 +285,59 @@ export function fakeCloud() {
       return reply(200, { Id: Number(key), ...zone });
     }
     return reply(400);
+  }
+
+  const hosts = new Map();
+  const linked = hostname => {
+    const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname));
+    return zone && { zone: zone[1], script: [...state.scripts.values()]
+      .find(item => item.linked?.some(link => String(link.Id) === zone[0])) };
+  };
+  const workerOf = hostname => [...state.scripts].find(([name, item]) => item.bindings && (
+    item.subdomain.enabled && hostname === `${name}.fake-team.workers.dev` ||
+    [...state.domains.values()].some(domain => domain.hostname === hostname && domain.service === name)))?.[1];
+
+  // The answer of the published service, or null when no service has this host name.
+  async function served(url, init) {
+    const { hostname } = new URL(url);
+    const request = () => new Request(url, { method: init.method, headers: init.headers, body: init.body });
+    const worker = workerOf(hostname);
+    if (worker) {
+      const env = Object.fromEntries(worker.bindings.map(item => [item.name, item.text ?? item.id]));
+      const found = state.databases.get(env.DB);
+      if (!found || state.serviceDown) return reply(503);
+      const key = JSON.stringify([env, worker.versions]);
+      if (!hosts.has(key)) hosts.set(key, cloudflareHost({ createDriver: () => serviceDriver(found.db) }));
+      return hosts.get(key).fetch(request(), env);
+    }
+    const { zone, script } = linked(hostname) ?? {};
+    if (!script?.published) return null;
+    const vars = Object.fromEntries([...script.liveVariables, ...script.live]);
+    const address = vars.PF_MANAGEMENT_DB_URL;
+    const found = [...state.databases].find(([key]) => address === `libsql://${hostOf(key)}/`)?.[1];
+    const token = vars.PF_MANAGEMENT_DB_TOKEN;
+    const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
+    const key = JSON.stringify([vars, script.release, reads]);
+    if (!hosts.has(key)) {
+      hosts.set(key, bunnyHost({ origin: vars.PF_MANAGEMENT_ORIGIN, writes: vars.PF_MANAGEMENT_WRITES,
+        environmentNames: Object.keys(vars), driver: reads ? serviceDriver(found.db) : undefined,
+        createStore: serviceStore({ storeId: vars.PF_MANAGEMENT_STORE_ID, generation: vars.PF_MANAGEMENT_GENERATION }) }));
+    }
+    return visitor(zone, await hosts.get(key)(request()));
+  }
+
+  // The header that the visitor gets through a pull zone, as measured on a live zone (#3994).
+  function visitor(zone, response) {
+    const rule = zone.EdgeRules.find(item => item.Enabled && item.ActionType === 5 &&
+      item.ActionParameter1?.toLowerCase() === 'cache-control' && item.Triggers?.[0]?.PatternMatches?.includes('*'));
+    const age = zone.CacheControlPublicMaxAgeOverride >= 0
+      ? zone.CacheControlPublicMaxAgeOverride : zone.CacheControlMaxAgeOverride;
+    const value = !state.ignoreRules && rule ? rule.ActionParameter2
+      : age >= 0 ? `public, max-age=${age}` : zone.EnableSmartCache ? 'no-cache' : null;
+    if (value === null) return response;
+    const headers = new Headers(response.headers);
+    headers.set('cache-control', value);
+    return new Response(response.body, { status: response.status, headers });
   }
 
   // A rule is "METHOD path-part". lose: the provider acts and the reply does not arrive.
@@ -283,6 +361,8 @@ export function fakeCloud() {
         return reply(401);
       }
       const body = JSON.parse(init.body);
+      // The end-to-end run reads with one plain statement.
+      if (body.requests[0].type === 'execute') return reply(200, { results: [{ type: 'ok' }] });
       const writes = body.requests[0].batch.steps.some(step => /^\s*(INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)/i.test(step.stmt.sql));
       if (database.readOnly.has(token) && writes) return reply(403);
       return reply(200, pipeline(database.db, body));
@@ -296,7 +376,16 @@ export function fakeCloud() {
       if (matches(state.lose, method, path)) throw new TypeError('connection reset');
       return response;
     }
-    if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
+    const front = [...state.pullzones.values()].find(item => item.Hostnames.some(name => name.Value === hostname));
+    // Once a pull zone has the name, the zone answers for it.
+    if (state.answering === hostname && !front) return reply(200, { version: '1', status: 'ok' });
+    const real = app ? await served(url, init) : null;
+    if (real) return real;
+    if (front && pathname === '/api/v1/health') {
+      state.calls.push(`service ${pathname}`);
+      return visitor(front, new Response('{"version":"1","status":"ok"}',
+        { headers: { 'content-type': 'application/json', 'cache-control': NO_CACHE } }));
+    }
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
     const authorization = init.headers?.authorization;
     const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname))?.[0];

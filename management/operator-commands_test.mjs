@@ -2,7 +2,7 @@
 // hosted install (#3867). The providers are simulated; each has a real SQLite database behind it.
 import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { unlinkSync } from 'node:fs';
+import { mkdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
@@ -331,6 +331,23 @@ test('local remove says what a failed delete left, and keeps the data of a store
   await assert.rejects(remove(no(w.record)), error => error.message.includes(`Deleted: ${w.store}`));
   assert.equal(await there(w.store), false);
   assert.equal((await w.read()).store.deleting.storeId, (await w.read()).storeId);
+  await remove(unlinkSync);
+  assert.equal(await there(w.record), false);
+}));
+
+test('local remove says what was deleted when a side file changes during the delete', () => withLocal(async w => {
+  const remove = unlink => removeLocal({ recordPath: w.record, out() {}, unlink,
+    options: { deleteStore: true, abandon: [], acceptUnproven: [], resolve: {} } });
+  await writeFile(w.store + '-wal', '');
+  // After the delete of the store file, the side file is a directory.
+  await assert.rejects(remove(file => {
+    unlinkSync(file);
+    if (file === w.store) { unlinkSync(w.store + '-wal'); mkdirSync(w.store + '-wal'); }
+  }), error => error.exitCode === 2 && !error.message.includes('Nothing was deleted') &&
+    error.message.includes(`${w.store}-wal is not a regular file of this user. Deleted: ${w.store}.`));
+  assert.equal(await there(w.record), true);
+  // The control: with a file there again, the same delete ends.
+  rmdirSync(w.store + '-wal');
   await remove(unlinkSync);
   assert.equal(await there(w.record), false);
 }));

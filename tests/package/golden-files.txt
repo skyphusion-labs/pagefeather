@@ -88,7 +88,9 @@ management/install/cloudflare.mjs
 management/install/command.mjs
 management/install/engine.mjs
 management/install/local.mjs
+management/install/move-store.mjs
 management/install/operator.mjs
+management/install/passkey-enable.mjs
 management/install/record.mjs
 management/install/store-ops.mjs
 management/node-runner.mjs
@@ -104,6 +106,8 @@ management/serve.mjs
 management/site-status.mjs
 management/sql-store.mjs
 management/sqlite.mjs
+management/state-move.mjs
+management/state-snapshot.mjs
 management/status-limit.mjs
 management/status-result.mjs
 management/store-driver.mjs

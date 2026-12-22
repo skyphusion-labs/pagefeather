@@ -91,6 +91,9 @@ export function gated(driver, enabled) {
   });
 }
 
+// A driver that can only read. It takes no switch, so no caller can turn writes on with it.
+export const closed = driver => gated(driver, false);
+
 // The kind for an error text that the database gave for a statement. A failed
 // constraint cancels the whole transaction, so this request stored nothing. The
 // store finds out if an earlier copy of the request did.

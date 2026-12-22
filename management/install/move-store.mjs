@@ -6,9 +6,9 @@
 // Each step is written in the record before its call. A repeat takes a done step from the store and not
 // from the record. At each moment at most one of the two stores takes writes.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { activateMove, cancelMove, pauseSource, resumeSource, LOSS_WINDOW } from '../state-move.mjs';
+import { abandonCopy, activateMove, cancelMove, pauseSource, resumeSource, LOSS_WINDOW } from '../state-move.mjs';
 import { readSnapshot, stageSnapshot, stagedGeneration, validateSnapshot } from '../state-snapshot.mjs';
-import { managementStore, moveSteps, newClaimId } from '../store.mjs';
+import { managementStore, newClaimId } from '../store.mjs';
 import { locked, refuse, saveRecord } from './record.mjs';
 
 export const snapshotPath = recordPath => `${recordPath}.move-snapshot`;
@@ -202,16 +202,8 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
     // Give up the new store: it can never become active, and its credential ends.
     async function close(move) {
       try {
-        const destination = await side('new', move.destination.storeId);
-        const row = await writerOf(destination);
-        if (row && (await newestEvent(destination.driver))?.event !== 'writer.abandoned') {
-          const { digest: last } = await newestEvent(destination.driver);
-          const { kind } = await moveSteps(destination.driver, { storeId: destination.storeId, generation: row.generation })
-            .abandon({ claimId: move.claims.close, actor, source: move.source.storeId, snapshot: move.digest,
-              last, phase: 'paused' });
-          await settle();
-          if (kind === 'refused' || (await newestEvent(destination.driver))?.event !== 'writer.abandoned') throw new Error('not_abandoned');
-        }
+        await abandonCopy({ copy: await side('new', move.destination.storeId), sourceStoreId: move.source.storeId,
+          digest: move.digest, claimId: move.claims.close, actor });
       } catch { return 'the new store did not record that it is given up'; }
       return target.end(record, 'new');
     }
