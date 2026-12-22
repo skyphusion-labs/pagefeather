@@ -1,6 +1,7 @@
 // Offline tests of the hosted drivers and of the race test (N8, N27, N29).
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,6 +9,8 @@ import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-d
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
 import { live, localCheck } from './race/cli.mjs';
 import { workerModules } from './race/modules.mjs';
+import { connect } from './race/connect.mjs';
+import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
 import { assumptions } from './race/assumptions.mjs';
 import { judge, runRace } from './race/race.mjs';
@@ -211,6 +214,108 @@ test('race: a transaction that is not whole stops the run before any race', asyn
   } finally { await target.close(); }
 });
 
+// Drop a reply after the database stored the write, if the text of the request matches.
+const dropping = (match, times, kind = 'unknown') => {
+  const seen = { dropped: 0, sent: 0 };
+  const adapt = d => ({ ...d, async atomic(list) {
+    const reply = await d.atomic(list);
+    if (list.some(({ sql }) => match.test(sql))) {
+      seen.sent++;
+      if (seen.dropped < times) { seen.dropped++; throw new StoreError(kind, { cause: new NoReply('HTTP 502', 5) }); }
+    }
+    return reply;
+  } });
+  return { seen, adapt };
+};
+const TINY = { clients: 2, claimRounds: 1, challengeRounds: 1, revokeRounds: 1, staleRounds: 1, firstRounds: 1, controlRounds: 1 };
+async function raceWith(adapt) {
+  const target = localSqlite(), lines = [];
+  try { return { report: await runRace(target.target, { adapt, plan: TINY, againWait: 1, log: line => lines.push(line) }), lines }; } finally { await target.close(); }
+}
+
+test('a lost reply in a check, then a pass, is a pass that shows the count', async () => {
+  // Rule 6 uses the tables of rules 1 and 4. The other one is in the N2 case.
+  const rule = dropping(/CREATE TABLE probe_log/, 1), n2 = dropping(/CREATE TRIGGER fail_run/, 2);
+  const { report, lines } = await raceWith(d => rule.adapt(n2.adapt(d)));
+  assert.equal(report.stopped, null, lines.join('\n'));
+  assert.deepEqual(report.assumptions.map(a => [a.verdict, a.triedAgain]), Array.from({ length: 16 }, (_, i) => ['pass', i === 5 ? 1 : 0]));
+  const whole = report.cases['a later statement that fails leaves nothing behind'];
+  assert.deepEqual([whole.verdict, whole.triedAgain], ['pass', 2]);
+  assert.equal(report.triedAgain, 3);
+  assert.equal(report.noReplies.count, 3);
+  assert.deepEqual(report.noReplies.list.map(row => [row.in, row.cause, row.requestTime]), [['rule 6', 'HTTP 502', 5], ['rule N2', 'HTTP 502', 5], ['rule N2', 'HTTP 502', 5]]);
+  assert.ok(report.noReplies.list.every(row => row.sinceStart >= 0));
+  assert.ok(lines.some(line => line.startsWith('no reply: ') && line.includes('HTTP 502')));
+});
+
+test('a check with no reply stops the run after its last try', async () => {
+  const one = dropping(/CREATE TABLE probe_p /, 9);
+  const { report } = await raceWith(one.adapt);
+  assert.equal(one.seen.sent, 3);
+  assert.deepEqual([report.assumptions.at(-1).verdict, report.assumptions.length, report.verdict], ['no reply', 4, 'stopped']);
+  assert.deepEqual([report.cause.in, report.cause.what], ['rule 4', 'HTTP 502']);
+  // Three rules with one lost reply each, then a fourth one: the limit of the run.
+  let last = 0, dropped = 0;
+  const many = await raceWith(d => ({ ...d, async atomic(list) {
+    const reply = await d.atomic(list), found = [/CREATE TRIGGER probe_stop/, /CREATE UNIQUE INDEX probe_active/, /CREATE TABLE probe_log/, /CREATE TABLE probe_iso/]
+      .findIndex(match => list.some(({ sql }) => match.test(sql))) + 1;
+    if (found > last) { last = found; dropped++; throw new StoreError('unknown', { cause: new NoReply('TimeoutError', 1) }); }
+    return reply;
+  } }));
+  assert.equal(dropped, 4);
+  assert.deepEqual([many.report.triedAgain, many.report.assumptions.at(-1).verdict, many.report.cause.in], [3, 'no reply', 'rule 11']);
+});
+
+test('a wrong answer or unavailable is never tried again', async () => {
+  let sent = 0;
+  // Rule 1 sends this statement one time. The counts are wrong.
+  const wrong = await raceWith(d => ({ ...d, async atomic(list) {
+    const reply = await d.atomic(list);
+    if (!list.some(({ sql }) => /n = n \+ 10/.test(sql))) return reply;
+    sent++;
+    return reply.map(r => ({ ...r, rows: r.rows.map(() => ({ n: 7 })) }));
+  } }));
+  assert.equal(sent, 1);
+  assert.deepEqual([wrong.report.assumptions[0].verdict, wrong.report.triedAgain, wrong.report.noReplies.count, wrong.report.verdict], ['fail', 0, 0, 'stopped']);
+  assert.match(wrong.report.cause.what, /7/);
+  const refused = await raceWith(d => ({ ...d, atomic: async () => { throw new StoreError('unavailable', { cause: new Error('no quota') }); } }));
+  assert.deepEqual([refused.report.assumptions[0].verdict, refused.report.triedAgain], ['fail', 0]);
+  assert.match(refused.report.cause.what, /no quota/);
+  const one = dropping(/CREATE TABLE probe_a/, 9, 'unavailable');
+  const { report } = await raceWith(one.adapt);
+  assert.deepEqual([one.seen.sent, report.assumptions[0].verdict, report.triedAgain], [1, 'no reply', 0]);
+});
+
+test('the cause of a failure: a broken connection is no reply, and an answer is an answer', async () => {
+  const answers = [response => response.writeHead(502).end(), 
+    // A reply that is cut. Some fetch code sends a request again if no byte of a reply arrived.
+    response => { response.writeHead(200, { 'content-length': 100 }); response.write('{', () => response.destroy()); },
+    ...['D1_ERROR: Network connection lost.', 'D1_ERROR: no such table: x'].map(message => response => response.end(JSON.stringify({ ok: false, kind: 'unknown', message, written: 0 }))),
+    response => response.writeHead(403).end(), response => response.end('not json'),
+    response => response.end(JSON.stringify({ ok: true, value: { kind: 'unknown' }, written: 0, causes: ['D1_ERROR: storage caused object to be reset'] }))];
+  const server = createServer((request, response) => { request.resume().on('end', () => answers.shift()(response)); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  try {
+    const main = connect({ kind: 'worker', url: 'http://127.0.0.1:' + server.address().port + '/', key: 'k' }), found = [];
+    for (let i = 0; i < 6; i++) {
+      const error = await main.driver.atomic([s('SELECT 1')]).then(() => null, e => e);
+      assert.equal(error.kind, 'unknown');
+      found.push([!!lostBy(error), reason(error)]);
+    }
+    assert.deepEqual(found.map(([lost]) => lost), [true, true, true, false, false, false]);
+    assert.equal(found[0][1], 'HTTP 502');
+    assert.match(found[1][1], /Error/);
+    assert.equal(found[2][1], 'D1: Network connection lost');
+    assert.match(found[3][1], /no such table/);
+    assert.match(found[4][1], /403/);
+    assert.ok(found.every(([, text]) => !text.includes('127.0.0.1')));
+    assert.deepEqual(await main.call({ method: 'auth.check' }), { kind: 'unknown' });
+    assert.deepEqual(main.take().map(f => [f.lost, f.why]), [[true, 'D1: storage caused object to be reset']]);
+  } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
+  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ms1221-race-ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
+    'at <address> and <host>, <host>, <name>, <name>, <id>, audit.claim_id');
+});
+
 test('the judge reads the stored rows, not the replies', () => {
   const reply = (client, kind, claimId) => ({ client, start: client, end: 10, value: { kind, claimId } });
   const round = (replies, expected = 1) => ({ operationId: 'o', replies, expected, revoked: 'd', revoker: reply(7, 'won', 'r') });
@@ -320,6 +425,8 @@ test('a lost create reply stops the run, is never sent again and stays unknown',
   const { result, record, recordPath, lines } = await run(dir, fake);
   assert.equal(result.verdict, 'fail');
   assert.equal(result.stopped, 'possible leftover, not confirmed');
+  assert.match(result.cause.what, /create of <name> was lost/);
+  assert.deepEqual([result.providerNoReplies.count, result.providerNoReplies.list[0].cause], [1, 'Error']);
   assert.equal(record.resources[0].state, 'unknown');
   assert.ok(lines.some(line => line.startsWith('Possible leftover') && line.includes(record.resources[0].name)));
   const again = loadRecord(recordPath);

@@ -1,6 +1,7 @@
 // The provider calls of the live race run. Each provider has a fetcher argument,
 // so the tests use a fake one. No key is ever printed.
 import { randomBytes } from 'node:crypto';
+import { errorType } from './noreply.mjs';
 import { create, PREFIX, Stop } from './record.mjs';
 import { COMPATIBILITY_DATE, MAIN_MODULE, workerModules } from './modules.mjs';
 
@@ -11,8 +12,9 @@ const DAY = 86400000;
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const suffix = () => randomBytes(2).toString('hex');
 
-// Resolves to { status, body }. status 0 means that no reply arrived.
-async function call(fetcher, url, headers, method = 'GET', body) {
+// Resolves to { status, body }. status 0 means that no reply arrived. lost gets
+// the cause of each lost reply.
+const caller = (fetcher, lost) => async (url, headers, method = 'GET', body) => {
   const form = body instanceof FormData;
   try {
     const response = await fetcher(url, { method, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT),
@@ -21,9 +23,13 @@ async function call(fetcher, url, headers, method = 'GET', body) {
     const text = await response.text();
     let data = null;
     try { data = JSON.parse(text); } catch { /* The status is enough. */ }
+    if (response.status >= 500) lost.push({ cause: 'HTTP ' + response.status, when: Date.now() });
     return { status: response.status, body: data };
-  } catch { return { status: 0, body: null }; }
-}
+  } catch (error) {
+    lost.push({ cause: errorType(error), when: Date.now() });
+    return { status: 0, body: null };
+  }
+};
 // A reply with a 4xx status is a refusal. No reply or a 5xx reply proves nothing.
 const refusal = async (count, wait, attempt) => {
   let status = 0;
@@ -37,8 +43,9 @@ const refusal = async (count, wait, attempt) => {
 
 export function cloudflare({ account, token, fetcher = fetch, wait = pause, expected = { d1: 0, worker: 0 } }) {
   if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token) throw new Stop('Set RACE_CF_ACCOUNT_ID and RACE_CF_API_TOKEN');
+  const lost = [], call = caller(fetcher, lost);
   const base = 'https://api.cloudflare.com/client/v4/accounts/' + account;
-  const api = (path, method, body) => call(fetcher, base + path, { authorization: 'Bearer ' + token }, method, body);
+  const api = (path, method, body) => call(base + path, { authorization: 'Bearer ' + token }, method, body);
   const listed = async path => {
     const { status, body } = await api(path);
     if (status !== 200 || !Array.isArray(body?.result)) throw new Stop('A Cloudflare list could not be read, status ' + status);
@@ -49,9 +56,9 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
   const workerList = () => listed('/workers/scripts');
   const workerPath = name => '/workers/scripts/' + encodeURIComponent(name);
   let record;
-  const query = () => call(fetcher, record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key }, 'POST', { op: 'info' });
+  const query = () => call(record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key }, 'POST', { op: 'info' });
   return {
-    name: 'cloudflare-d1',
+    name: 'cloudflare-d1', lost,
     plan: () => { const end = suffix(); // The name of a Worker is its id, so a lost create reply can be looked up.
       const worker = PREFIX + 'w-' + end;
       return [{ type: 'd1', name: PREFIX + end }, { type: 'worker', name: worker, id: worker }]; },
@@ -133,17 +140,18 @@ const regionsOf = value => Array.isArray(value) ? value.filter(id => /^[A-Za-z0-
 // (/v1/config) refuses that key, so the regions are constants.
 export function bunny({ key, fetcher = fetch, wait = pause }) {
   if (!key) throw new Stop('Set RACE_BUNNY_API_KEY');
+  const lost = [], call = caller(fetcher, lost);
   const base = 'https://api.bunny.net/database/v2/databases';
-  const api = (path, method, body) => call(fetcher, base + path, { AccessKey: key }, method, body);
+  const api = (path, method, body) => call(base + path, { AccessKey: key }, method, body);
   const one = id => '/' + encodeURIComponent(id);
   // The provider refuses a list call that has no page.
   const list = () => api('?page=1&per_page=100');
   const wanted = { storage_region: 'us-east-1', primary_regions: ['NY'], replicas_regions: ['DE'] };
   let record;
-  const query = () => call(fetcher, record.data.secrets.endpoint, { authorization: 'Bearer ' + record.data.secrets.token }, 'POST',
+  const query = () => call(record.data.secrets.endpoint, { authorization: 'Bearer ' + record.data.secrets.token }, 'POST',
     { baton: null, requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] });
   return {
-    name: 'bunny-database',
+    name: 'bunny-database', lost,
     // The provider takes at most 16 characters.
     plan: () => [{ type: 'database', name: PREFIX + suffix() }],
     use(value) { record = value; },

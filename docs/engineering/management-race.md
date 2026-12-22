@@ -18,6 +18,11 @@ links a live result with the verdict `pass` for that provider.
    transaction, and counts in a reply are numbers.
 2. It runs one case of the store contract with no change: if a later statement
    fails, the first is not visible.
+   If the reply of a check in step 1 or 2 is lost, that is not a broken rule.
+   The test empties the store and runs the check again, at most 2 times for one
+   check and 3 times for one run. The result shows each lost reply. A wrong
+   answer, or `unavailable`, is never tried again. A race round is never tried
+   again.
 3. It starts eight client processes, each with its own connection. They send
    their requests at the same time through the store code that a host uses.
 4. It reads the stored rows and judges each round from them. A reply can only
@@ -132,6 +137,13 @@ holds no secret, account ID, host name, or name or ID of a resource. For Bunny,
 `regions.requested` is what the run asked for and `regions.shown` is what the
 provider then showed for the new database. `tokenEndShown` is true if the
 provider confirmed the end date of the token.
+
+`race.noReplies` counts and lists each lost reply: the phase, the HTTP status or
+the type of the error, the time of the request and the time since the start of
+the race. A lost reply is a request with no complete reply, a status of 500 or
+more, or a D1 message that says the connection to the database broke.
+`race.otherErrors` has the other errors of the races, and `providerNoReplies` has
+the lost replies of the provider API. If a run stopped, `cause` says why.
 
 ## What the test does not show
 

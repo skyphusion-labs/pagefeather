@@ -10,6 +10,7 @@ import { NOW } from '../store-driver.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { assumptions, emptyStore } from './assumptions.mjs';
 import { connect } from './connect.mjs';
+import { clean, lostBy, oneTry, reason, watched } from './noreply.mjs';
 import { openPool } from './pool.mjs';
 
 // With no fault in n rounds, a fault that shows in more than 1 - 0.05^(1/n) of
@@ -32,8 +33,12 @@ export const CONTROL_PAUSE = 25;
 export const CASE_TIME = 45000;
 export const LEAST_ROUNDS = 0.5;
 
-// Text for the terminal, with no host name.
-const clean = text => String(text).replace(/[\w.-]+\.(workers\.dev|bunnydb\.net)/g, '<host>');
+// How often a check runs again after a lost reply. A lost reply says nothing
+// about a rule. A wrong answer is never tried again, and a race round neither.
+export const CHECK_AGAIN = 2;
+export const RUN_AGAIN = 3;
+const AGAIN_WAIT = 1000;
+const LONGEST_LIST = 50;
 
 export class RunStopped extends Error {}
 const schemaText = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
@@ -84,12 +89,24 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
     ...(rounds[0]?.expected === 'before' ? { claimFirst, revokeFirst } : {}), faults };
 }
 
-export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver } = {}) {
+export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT } = {}) {
+  const started = Date.now();
   const main = connect(target);
   // Only a test of this file passes adapt, to put a fault in the driver.
-  main.driver = adapt(main.driver);
+  let phase = 'the start';
   const log = text => show(clean(text));
-  const report = { assumptions: [], cases: {}, stopped: null };
+  const report = { assumptions: [], cases: {}, stopped: null, cause: null, triedAgain: 0,
+    noReplies: { count: 0, list: [] }, otherErrors: { count: 0, list: [] } };
+  // Each lost reply is in the result. Another error is too, but not in the checks, which cause errors.
+  const note = ({ lost, why, ms, when }) => {
+    if (!lost && phase.startsWith('rule')) return;
+    const kept = lost ? report.noReplies : report.otherErrors;
+    const row = { in: phase, cause: clean(why), requestTime: ms, sinceStart: when - started };
+    kept.count++;
+    if (kept.list.length < LONGEST_LIST) kept.list.push(row);
+    log((lost ? 'no reply: ' : 'an error: ') + JSON.stringify(row));
+  };
+  main.driver = watched(adapt(main.driver), note);
   let pool;
   const usage = () => {
     const a = main.usage(), b = pool?.usage() ?? { written: 0, requests: 0 };
@@ -101,9 +118,35 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
   const read = async sql => (await main.driver.read({ sql, params: [] })).rows;
   const direct = list => main.driver.atomic(list.map(sql => ({ sql, params: [] })));
   const finish = (name, valid, result) => {
+    collect();
     report.cases[name] = { verdict: result.faults.length ? 'fail' : valid ? 'pass' : 'not valid', ...result };
     log(name + ': ' + report.cases[name].verdict + ' ' + JSON.stringify({ ...result, faults: result.faults.slice(0, 3) }));
   };
+  const collect = () => main.take().forEach(note);
+  const ask = async (tasks, lead) => {
+    const replies = await pool.run(tasks, lead);
+    for (const reply of replies) reply.failures.forEach(note);
+    return replies;
+  };
+  // Run one check. After a lost reply, empty the store and run it again.
+  async function check(run, again) {
+    for (let count = 0;; count++) {
+      budget(3000);
+      const one = oneTry(main.driver);
+      try {
+        const text = await Promise.race([(count ? again : run)(one.driver), one.lost]);
+        return { verdict: 'pass', count, text };
+      } catch (error) {
+        if (!lostBy(error)) return { verdict: 'fail', count, error };
+        await one.settled();
+        // 'unavailable' is an answer of the driver about a request, so only 'unknown' is tried again.
+        if (error.kind !== 'unknown' || count >= CHECK_AGAIN || report.triedAgain >= RUN_AGAIN) return { verdict: 'no reply', count, error };
+        report.triedAgain++;
+        log('no reply in ' + phase + ': it runs again, number ' + (count + 1) + ' of ' + CHECK_AGAIN);
+        await new Promise(done => setTimeout(done, againWait));
+      }
+    }
+  }
   const quote = value => value === null ? 'NULL' : typeof value === 'number' ? String(value) : "'" + value + "'";
   const values = list => list.map(row => '(' + row.map(v => v?.sql ?? quote(v)).join(', ') + ')').join(', ');
   const hour = { sql: HOUR };
@@ -172,7 +215,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
 
   async function sameTime(name, n, purpose, body) {
     const result = await verdict(await each(await seed(n, purpose),
-      async r => ({ expected: 1, replies: await pool.run(everyClient(() => body(r))) })));
+      async r => ({ expected: 1, replies: await ask(everyClient(() => body(r))) })));
     finish(name, overlapped(result, n), result);
   }
   // Move the start of the revocation toward the point where both orders occur.
@@ -180,7 +223,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     let offset = 0, step = 8, last = null;
     return verdict(await each(await seed(n, 'claim'), async r => {
       const claims = Array.from({ length: plan.clients - 1 }, (_, client) => ({ client, delay: Math.max(0, -offset), body: claimBody(r, extra) }));
-      const replies = await pool.run([...claims, { client: plan.clients - 1, delay: Math.max(0, offset), body: revokeBody(r) }]);
+      const replies = await ask([...claims, { client: plan.clients - 1, delay: Math.max(0, offset), body: revokeBody(r) }]);
       const revoker = replies.pop();
       const claimWon = replies.some(reply => reply.value.kind === 'won');
       if (last !== null && last !== claimWon) step = Math.max(0.25, step / 2);
@@ -192,30 +235,35 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
 
   const lead = issueToken();
   try {
-    for (const [name, run] of assumptions(schemaText, target.kind !== 'sqlite')) {
-      budget(3000);
-      try {
-        const note = await run(main.driver);
-        report.assumptions.push({ name, verdict: 'pass', ...(note ? { note } : {}) });
-        log('assumption ' + report.assumptions.length + ' pass: ' + name + (note ? ' (' + note + ')' : ''));
-      } catch (error) {
-        report.assumptions.push({ name, verdict: 'fail' });
-        log('assumption ' + report.assumptions.length + ' FAIL: ' + name + ': ' + error.message);
-        throw new RunStopped('An assumption failed');
-      }
+    const checks = assumptions(schemaText, target.kind !== 'sqlite');
+    for (const [n, [name, run]] of checks.entries()) {
+      phase = 'rule ' + (n + 1);
+      const { verdict, count, text, error } = await check(run, async driver => {
+        await emptyStore(driver);
+        const from = Math.max(0, checks.slice(0, n + 1).findLastIndex(([, , fresh]) => fresh));
+        for (const [, before] of checks.slice(from, n)) await before(driver);
+        return run(driver);
+      });
+      report.assumptions.push({ name, verdict, triedAgain: count, ...(text ? { note: text } : {}), ...(error ? { cause: reason(error) } : {}) });
+      log('assumption ' + (n + 1) + ' ' + (verdict === 'fail' ? 'FAIL' : verdict) + ': ' + name + (text ? ' (' + text + ')' : '') + (error ? ': ' + reason(error) : ''));
+      if (error) throw new RunStopped(verdict === 'fail' ? 'An assumption failed' : 'A check got no reply', { cause: error });
     }
-    const newStore = async () => { await emptyStore(main.driver); await migrateStore(main.driver, schemaText); };
+    const newStore = async driver => { await emptyStore(driver); await migrateStore(driver, schemaText); };
     // The case of the contract suite, unchanged, before any race.
     {
-      budget(3000);
-      await newStore();
-      const faults = [];
-      try { await contractCases[N2]({ driver: main.driver, reopen: async () => main.driver, close() {} }, managementStore); }
-      catch (error) { faults.push(String(error.message).slice(0, 200)); }
-      finish('a later statement that fails leaves nothing behind', true, { faults });
-      if (faults.length) throw new RunStopped('A transaction is not whole');
+      phase = 'rule N2';
+      const run = async driver => {
+        await newStore(driver);
+        await contractCases[N2]({ driver, reopen: async () => driver, close() {} }, managementStore);
+      };
+      const { verdict, count, error } = await check(run, run);
+      if (verdict === 'no reply') throw new RunStopped('A check got no reply', { cause: error });
+      const faults = error ? [reason(error)] : [];
+      finish('a later statement that fails leaves nothing behind', true, { triedAgain: count, faults });
+      if (faults.length) throw new RunStopped('A transaction is not whole', { cause: error });
+      phase = 'the setup of the races';
     }
-    await newStore();
+    await newStore(main.driver);
     const store = managementStore(main.driver, identity);
     await direct(["INSERT INTO tenants VALUES ('t')", "INSERT INTO principals VALUES ('t', 'dev'), ('t', 'lead')",
       `INSERT INTO tokens VALUES ('${lead.digest}', 't', 'lead', ${HOUR}, NULL)`,
@@ -224,9 +272,10 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     report.processes = new Set(pool.pids).size;
     // Open the connections before the first round.
     const [warm] = await seed(1, 'token');
-    const check = r => ({ method: 'auth.check', identity, input: { token: r.token.token, scope: { ...scope(r.site), action: actions.write } } });
-    await pool.run(everyClient(() => check(warm)), 200);
+    const authorizeBody = r => ({ method: 'auth.check', identity, input: { token: r.token.token, scope: { ...scope(r.site), action: actions.write } } });
+    await ask(everyClient(() => authorizeBody(warm)), 200);
 
+    phase = 'the races';
     await sameTime('many claimers of one operation', plan.claimRounds, 'claim', claimBody);
     await sameTime('many users of one challenge', plan.challengeRounds, 'challenge', confirmBody);
     {
@@ -245,7 +294,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     for (const [name, purpose, body, change] of first) {
       const result = await verdict(await each(await seed(plan.firstRounds, purpose), async r => {
         if ((await change(r)).kind !== 'won') throw new RunStopped('A change of authority was not stored');
-        return { expected: 0, replies: await pool.run(everyClient(() => body(r))) };
+        return { expected: 0, replies: await ask(everyClient(() => body(r))) };
       }));
       finish(name, result.rounds >= plan.firstRounds * LEAST_ROUNDS, result);
     }
@@ -259,11 +308,11 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         if (Date.now() > end) break;
         rounds++;
         budget();
-        const before = await pool.run(everyClient(() => check(r)));
+        const before = await ask(everyClient(() => authorizeBody(r)));
         if (!before.every(reply => reply.value.allowed === true)) faults.push('round ' + (n + 1) + ': a live token was refused');
         if ((await store.tokens.revoke(revokeBody(r).input)).kind !== 'won') throw new RunStopped('A change of authority was not stored');
         const plain = ['SELECT 1 FROM tokens WHERE digest = ? AND revoked_at IS NULL', r.token.digest];
-        const after = await pool.run(everyClient(() => check(r)).map((task, client) =>
+        const after = await ask(everyClient(() => authorizeBody(r)).map((task, client) =>
           plainRead && client % 2 ? { client, plain } : task), 0);
         for (const { client, value } of after) {
           if (plainRead && client % 2) { if (value > 0) stale++; continue; }
@@ -294,7 +343,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     {
       const extra = { racy: CONTROL_PAUSE };
       const claims = await verdict(await each(await seed(plan.controlRounds, 'claim'),
-        async r => ({ expected: 1, replies: await pool.run(everyClient(() => claimBody(r, extra))) })));
+        async r => ({ expected: 1, replies: await ask(everyClient(() => claimBody(r, extra))) })));
       const revoked = await revokeRace(plan.controlRounds, extra);
       report.control = {
         verdict: claims.faults.length && revoked.faults.some(f => f.includes('after the revocation')) ? 'red, as expected' : 'NOT RED',
@@ -310,14 +359,16 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
       const list = await seed(plan.firstRounds, 'claim');
       if ((await store.writers.advance({ claimId: id(), actor: 'race', phase: 'active' })).kind !== 'won') throw new RunStopped('A change of authority was not stored');
       const claimAs = (expected, generation) => each(list, async r =>
-        ({ expected, replies: await pool.run(everyClient(() => claimBody(r, { identity: { ...identity, generation } }))) }));
+        ({ expected, replies: await ask(everyClient(() => claimBody(r, { identity: { ...identity, generation } }))) }));
       const old = await verdict(await claimAs(0, 1)), current = await verdict(await claimAs(1, 2));
       finish('a new generation commits first', old.rounds >= plan.firstRounds * LEAST_ROUNDS && current.rounds > 0, { rounds: old.rounds, winners: old.winners,
         winnersOfTheNewGeneration: current.winners, faults: [...old.faults, ...current.faults] });
     }
   } catch (error) {
     report.stopped = error instanceof RunStopped ? error.message : 'The run failed';
-    log(report.stopped + (error instanceof RunStopped ? '' : ': ' + error.message + ' ' + (error.cause?.message ?? '')));
+    collect();
+    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started };
+    log(report.stopped + ': ' + JSON.stringify(report.cause));
   } finally {
     await pool?.close();
     main.close();

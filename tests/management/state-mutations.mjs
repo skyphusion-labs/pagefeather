@@ -107,7 +107,7 @@ const raceMutants = [
   ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
   ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
   ['R06', 'race/race.mjs', 'stored.some(row => row.seq > revoked.seq)', 'false', 'the judge reads the stored rows'],
-  ['R07', 'race/race.mjs', "if (faults.length) throw new RunStopped('A transaction is not whole');", '', 'race: a transaction that is not whole'],
+  ['R07', 'race/race.mjs', "if (faults.length) throw new RunStopped('A transaction is not whole', { cause: error });", '', 'race: a transaction that is not whole'],
   ['R08', 'race/record.mjs', "if (resource.state !== 'planned') throw", 'if (false) throw', 'a lost create reply stops'],
   ['R09', 'race/record.mjs', "resource.lost ? 'unknown' : 'deleted'", "'deleted'", 'a lost reply to the Worker upload'],
   ['R10', 'race/record.mjs', 'if (!found.owned) {', 'if (false) {', 'a resource with another name'],
@@ -116,6 +116,12 @@ const raceMutants = [
   ['R13', 'race/providers.mjs', "api('?page=1&per_page=100')", "api('')", 'live run: names and ids'],
   ['R14', 'race/cli.mjs', 'if (control !== 200) throw', 'if (false) throw', 'the control call of the teardown must work'],
   ['R15', 'race/providers.mjs', 'replicas: regionsOf(body.db.replicas_regions)', 'replicas: wanted.replicas_regions', 'the result shows only the regions'],
+  ['R16', 'race/race.mjs', "error.kind !== 'unknown' || ", '', 'a wrong answer or unavailable is never tried again'],
+  ['R17', 'race/race.mjs', "if (!lostBy(error)) return { verdict: 'fail', count, error };", '', 'a wrong answer or unavailable is never tried again'],
+  ['R18', 'race/race.mjs', 'count >= CHECK_AGAIN || ', '', 'a check with no reply stops the run'],
+  ['R19', 'race/race.mjs', ' || report.triedAgain >= RUN_AGAIN', '', 'a check with no reply stops the run'],
+  ['R20', 'race/noreply.mjs', "if (response.status >= 500) throw new NoReply('HTTP ' + response.status, ms());", '', 'the cause of a failure: a broken connection'],
+  ['R21', 'race/race.mjs', '(count ? again : run)', '(run)', 'a lost reply in a check, then a pass'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');
