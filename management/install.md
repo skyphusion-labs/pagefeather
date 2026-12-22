@@ -27,8 +27,8 @@ driver, and no option or variable turns it on.
 
 `manage install --writes on` turns on the write routes and the passkey pages of the service.
 The switch is off on a first install. A repeat install without `--writes` keeps the setting, and
-`--writes off` turns it off. `install` and `status` print the setting. The switch does not turn on
-writes for a hosted store while hosted writes are off. A local service reads the switch when it
+`--writes off` turns it off. `install` and `status` print the setting. While hosted writes are off,
+`install` for a hosted store is refused, so it cannot change the switch. A local service reads the switch when it
 starts, so restart it with the printed command.
 
 ## Status and the audit chain
@@ -58,6 +58,13 @@ the database to the Worker.
 **The record is the only list of what was made. Keep a copy.** If you lose it, the resources
 stay live, with their service credential, until you delete them by hand. A list from the
 provider does not replace it: a list can show nothing while resources exist.
+
+The commands do not take the record as proof. The record must be a regular file of this user with
+mode 600, and its name must have the form that `install` makes (`pf-mgmt-` and 8 characters). A
+resource is used or deleted only if it has the name that `install` gives to that kind for this
+record. A custom domain must also lead to that Worker, and a Bunny pull zone must be linked to the
+recorded script. **The limit that stays:** a record that someone changed can name the resources of
+another `pf-mgmt` install in the same account, and the commands then act on that install.
 
 ## A new API token
 
@@ -94,22 +101,31 @@ version and digest of the store first, and writes its audit row in the same tran
 
 | Command | What it does |
 | --- | --- |
-| `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. |
+| `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. A tenant or site id has 1 to 256 of `A-Z a-z 0-9 _ -`, so that it fits in a link. |
+| `tenant list` | Show each tenant with its counts. `status` shows the same lines. |
 | `site list` | Show the sites of a tenant. An empty list does not prove that there are none. |
-| `enroll` | Enroll a site with its exact `https` admin origin. |
+| `enroll` | Enroll a site with its exact `https` admin origin. It is refused while the site is suspended. |
 | `policy` | Show or set `--self-confirm yes\|no`. |
 | `suspend` | Stop the site. A queued change cannot start. |
+| `resume` | Start a suspended site again, with the same admin origin. It has its own audit row. |
 | `list` | Show the enrollment, policy, grants, passkeys and tokens of a site. |
 | `grant add`, `grant remove` | Give or take one action for one person on one site. |
 | `rotate` | Make a token. With `--token-id`, revoke that one after the new one is stored. |
 | `revoke` | Revoke a token by its id. The id is not the secret. |
 | `passkey link` | Print a one-time registration link (10 minutes). |
-| `passkey pending` | Show the passkeys that wait, with their short code. |
+| `passkey pending` | Show the passkeys that wait. |
 | `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
 | `passkey revoke` | Disable one passkey. |
 
 A token or a link is shown once. The command prints it only to a terminal, unless you add
 `--print-secret`. No command takes a secret as an argument.
+
+`passkey pending` does not show the short code, and no flag shows it. The person reads it out from
+their own screen and the operator types it. If the command printed it, an operator could accept a
+passkey without that check, also one that another party registered with a stolen link.
+
+The audit chain names each operator command with the label of `--actor`. Without it the label is
+`operator` for a hosted store, and the user of this machine for `local`.
 
 With `--self-confirm no`, a second approver is necessary. That is not built yet (#3892), so every
 package confirmation is refused.
@@ -131,8 +147,12 @@ the record. They take `--token-file` and `--account` as `install` does.
 The Bunny service token has no end date. `status` shows the date it was made. To replace it,
 run `pagefeather manage upgrade --provider bunny --rotate-store-credential` (see "Revoke").
 
+On Cloudflare the operator commands need only D1 access: give them a token with D1 permission for
+the one account, not the token of `install`.
+
 To read or set up a store, these commands use the operator credential: the D1 query API on
-Cloudflare, and on Bunny a database token that ends after 15 minutes.
+Cloudflare, and on Bunny a database token that ends after 15 minutes. That token is read-only when
+the command only reads.
 
 ## Remove
 
@@ -145,12 +165,19 @@ On Bunny, `remove` revokes the service token first, reads the refusal while the 
 alive, and only then deletes the database with `--delete-store`. If it cannot read the refusal, it
 keeps the database, says "not confirmed" and exits 3. Run it again.
 
+If one recorded resource does not pass the checks in "The record", `remove` says so, does not
+delete it, deletes the others and exits 3.
+
+A delete can succeed while its last read is lost. The record keeps that the delete was sent. A
+later `remove` with the same key (Bunny) or account (Cloudflare) confirms it, if the resource
+answers 404 and the list of that kind shows other entries or is read in full.
+
 ## Revoke
 
 On Bunny, a revoke ends every token of that one database. A live test on 2026-12-22 UTC showed
 that a second database was not touched, and that the old token was still taken 0.3 seconds after
 the call and refused 3.6 seconds after it (#3870; one run, region `NY`). So the command does not
-trust the answer of the call. It makes a test token, proves that the database accepts it, sends the
+trust the answer of the call. It makes a test token that ends after 30 minutes, proves that the database accepts it, sends the
 revoke and then reads with the test token each second, at most 60 times, until the database
 answers 401 or 403. Each other answer, 404 too, is not a refusal.
 
@@ -160,6 +187,11 @@ The call is `POST /database/v2/databases/{id}/auth/revoke`.
 publish, and then ask the service until it shows that it reads the store. **The service is down
 for a short time**, from the revoke until the new code is live. If the command stops in between,
 run it again.
+
+Before a token is made or revoked, the record gets a mark. Only a revoke with its refusal read
+takes the mark away. While the mark is there, a service store token of this install may still be
+valid: `install`, `status` and `upgrade` say so and exit 3. Run
+`upgrade --rotate-store-credential` until the line is gone.
 
 ## Bunny database
 

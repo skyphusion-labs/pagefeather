@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { managementHandler } from './http.mjs';
 import { issueToken } from './auth.mjs';
-import { siteStatusService } from './site-status.mjs';
+import { STATUS_EXECUTION_LIMIT, STATUS_TENANT_LIMIT, siteStatusService } from './site-status.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -29,7 +29,7 @@ async function fixture() {
   await Deno.symlink(executable, join(dir, 'node'));
   await Deno.chmod(wrapper, 0o700);
   const sites = ['a', 'b', 'c', 'd', 'e'].flatMap(tenant =>
-    ['s'].map(id => ({ tenant, id, name: 'site', edge: 'cloudflare', stateDir: dir,
+    ['s', 's2', 's3'].map(id => ({ tenant, id, name: 'site', edge: 'cloudflare', stateDir: dir,
       tokenEnv: 'TOKEN', accountId: 'a'.repeat(32) })));
   const siteStatus = await siteStatusService({ packageRoot: dir, version: '0.6.0',
     node: wrapper, sites, environment: { TOKEN: 'offline' } });
@@ -39,11 +39,11 @@ async function fixture() {
     lookups++;
     const tenant = Object.keys(tokens).find(key => tokens[key].digest === digest);
     return tenant ? { tenant, principal: 'p', revokedAt: null, expiresAt: Date.now() + 60000,
-      grants: [{ site: 's', action: 'sites.read' }] } : null;
+      grants: ['s', 's2', 's3'].map(site => ({ site, action: 'sites.read' })) } : null;
   } };
   const handler = managementHandler({ auth, siteStatus });
-  const request = (tenant = 'a', bearer = tokens[tenant].token, signal) => handler(new Request(
-    'http://localhost/api/v1/tenants/' + tenant + '/sites/s/status',
+  const request = (tenant = 'a', bearer = tokens[tenant].token, signal, site = 's') => handler(new Request(
+    'http://localhost/api/v1/tenants/' + tenant + '/sites/' + site + '/status',
     { headers: { authorization: 'Bearer ' + bearer }, signal }));
   const starts = async () => {
     try { return (await Deno.readTextFile(log)).trim().split('\n').filter(Boolean).length; }
@@ -105,6 +105,30 @@ test('status limit isolates tenants and joins existing work when full', async ()
     assert.ok(responses.every(response => response.status === 200));
     assert.equal((await f.request('e')).status, 200);
     assert.equal(await f.starts(), 5);
+  } finally {
+    await Deno.writeTextFile(f.gate, '');
+    await Promise.allSettled(pending);
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('one tenant at its status limit leaves a slot for another tenant', async () => {
+  assert.ok(STATUS_TENANT_LIMIT < STATUS_EXECUTION_LIMIT);
+  const f = await fixture();
+  const read = (tenant, site) => f.request(tenant, f.tokens[tenant].token, undefined, site);
+  const pending = [read('a', 's'), read('a', 's2')];
+  try {
+    assert.equal(pending.length, STATUS_TENANT_LIMIT);
+    await f.waitFor(async () => await f.starts() === STATUS_TENANT_LIMIT);
+    const over = await read('a', 's3');
+    assert.equal(over.status, 503);
+    assert.equal((await over.json()).error.kind, 'busy');
+    assert.equal(await f.starts(), STATUS_TENANT_LIMIT, 'a refused read started a process');
+    pending.push(read('b', 's'));
+    await f.waitFor(async () => await f.starts() === STATUS_TENANT_LIMIT + 1);
+    await Deno.writeTextFile(f.gate, '');
+    for (const response of await Promise.all(pending)) assert.equal(response.status, 200);
+    assert.equal((await read('a', 's3')).status, 200, 'the tenant gets its slots back');
   } finally {
     await Deno.writeTextFile(f.gate, '');
     await Promise.allSettled(pending);

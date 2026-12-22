@@ -20,12 +20,14 @@ service:
   install | status | upgrade | remove     (local: no remove)
 operator:
   tenant add      --tenant T
+  tenant list
   principal add   --tenant T --principal P
   site add        --tenant T --site S
   site list       --tenant T
   enroll          --tenant T --site S --admin-origin https://HOST
   policy          --tenant T --site S [--self-confirm yes|no]
   suspend         --tenant T --site S
+  resume          --tenant T --site S
   list            --tenant T --site S        enrollment, grants, passkeys, tokens
   grant add       --tenant T --site S --principal P --action ACTION
   grant remove    --tenant T --site S --principal P --action ACTION
@@ -37,6 +39,8 @@ operator:
   passkey refuse  --tenant T --site S --id ID
   passkey revoke  --tenant T --site S --credential ID
 
+  --actor LABEL                   operator commands: the name in the audit chain (default "operator";
+                                  for local, the user of this machine)
   --record FILE                   default: ~/.pagefeather/manage-<provider>.json
   --print-secret                  print a one-time token or link when the output is not a terminal
   --token-file FILE               the API token or key, in a mode 600 file
@@ -82,9 +86,11 @@ const only = {
   'principal add': { ...cloud, '--tenant': 'tenant', '--principal': 'principal' },
   'site add': { ...cloud, ...site },
   'site list': { ...cloud, '--tenant': 'tenant' },
+  'tenant list': { ...cloud },
   enroll: { ...cloud, ...site, '--admin-origin': 'adminOrigin' },
   policy: { ...cloud, ...site, '--self-confirm': 'selfConfirm' },
   suspend: { ...cloud, ...site },
+  resume: { ...cloud, ...site },
   list: { ...cloud, ...site },
   rotate: { ...cloud, '--tenant': 'tenant', '--principal': 'principal', '--token-id': 'tokenId', '--days': 'days',
     '--print-secret': true },
@@ -97,6 +103,8 @@ const only = {
   'passkey refuse': { ...cloud, ...site, '--id': 'id' },
   'passkey revoke': { ...cloud, ...site, '--credential': 'credential' },
 };
+// Every operator command takes a label for its audit rows.
+for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
   '--rotate-store-credential': 'rotateCredential', '--delete-store': 'deleteStore', '--print-secret': 'showSecret' };
 
@@ -154,7 +162,7 @@ export function keptPair({ auditCount, auditFull }) {
 }
 
 // Commands that only read the store. Every other operator command writes to it.
-const writesStore = ({ verb, selfConfirm }) => !['status', 'list', 'site list', 'passkey pending'].includes(verb) &&
+const writesStore = ({ verb, selfConfirm }) => !['status', 'list', 'site list', 'tenant list', 'passkey pending'].includes(verb) &&
   !(verb === 'policy' && selfConfirm === undefined);
 
 // The store of a hosted install, opened with the operator credential (N10).
@@ -164,14 +172,17 @@ async function openHosted({ options, record, store, env, extra }) {
   const provider = providerFor(options, env, extra);
   if (provider.account && record.account !== provider.account) refuse('The record belongs to another account. Nothing was run.');
   if (record.steps.database?.state !== 'created' || !record.store.setUp) refuse('The install is not complete. Run "install".');
-  return store.open(provider.storeAccess(record));
+  return store.open(provider.storeAccess(record), { readOnly: !writesStore(options) });
 }
 
 // openDriver replaces the store that would be opened. Only a test gives it.
 export async function runManage(argv, env, io, { store, openDriver, terminal = Boolean(process.stdout.isTTY),
-  actor = userInfo().username, ...extra } = {}) {
+  actor, ...extra } = {}) {
   const options = parseManage(argv);
   const { verb, provider: target } = options;
+  // A hosted store is shared, so the name of the OS user does not go in it.
+  actor = options.actor ?? actor ?? (target === 'local' ? userInfo().username : 'operator');
+  if (!/^[^\p{Cc}]{1,64}$/u.test(actor)) refuse('--actor is 1 to 64 characters with no control character.');
   options.keep = keptPair(options);
   store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
   const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);

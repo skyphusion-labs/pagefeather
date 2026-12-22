@@ -53,14 +53,15 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     return 'https://' + new URL(required(found.db?.url)).hostname.toLowerCase() + '/v2/pipeline';
   }
 
-  async function open(access) {
+  // readOnly: a command that only reads gets a token that cannot write.
+  async function open(access, { readOnly = false } = {}) {
     let driver;
     if (access.provider === 'cloudflare') {
       driver = drivers.cloudflare.open(d1Api({ ...access, fetchImpl }));
     } else {
       const made = await bunnyApi(access.key)('PUT',
         `/database/v2/databases/${encodeURIComponent(access.databaseId)}/auth/generate`,
-        { json: { authorization: 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });
+        { json: { authorization: readOnly ? 'read-only' : 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });
       driver = drivers.bunny.open({ endpoint: await bunnyEndpoint(access), token: required(made.token), fetcher: fetchImpl });
     }
     return { driver, writable: drivers[access.provider].writes === true };
@@ -98,7 +99,7 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     open,
     // A command that needs a write stops here, before it changes anything at a provider.
     ready(provider) { if (drivers[provider].writes !== true) refuse(writesOff(provider)); },
-    async read(access) { return stateOf((await open(access)).driver); },
+    async read(access) { return stateOf((await open(access, { readOnly: true })).driver); },
     async setup(access, { storeId, generation }) {
       writable(access);
       const { driver } = await open(access);
@@ -113,7 +114,11 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     },
     // count: the number of rows of a kept pair, to read the trail to the same row.
     async audit(access, record, { count } = {}) {
-      return managementStore((await open(access)).driver, record).audit.verify({ count: count ?? null });
+      return managementStore((await open(access, { readOnly: true })).driver, record).audit.verify({ count: count ?? null });
+    },
+    // The tenants of the store with their counts.
+    async tenants(access, record) {
+      return managementStore((await open(access, { readOnly: true })).driver, record).tenants.list();
     },
     accepts: takes,
     refuses: async (access, token) => !await takes(access, token),

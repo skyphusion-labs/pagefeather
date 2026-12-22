@@ -234,7 +234,7 @@ for (const host of ['cloudflare', 'bunny']) {
     if (host === 'cloudflare') assert.deepEqual([...state.domains.values()].map(domain => domain.hostname), ['new.example.com']);
   });
 
-  test('with hosted writes off, install makes nothing, and status, upgrade and remove still work', async ({ state, run, record, hostedWrites }) => {
+  test('with hosted writes off, install is refused, and status, upgrade and remove still work', async ({ state, run, record, hostedWrites }) => {
     hostedWrites(false);
     const refused = await run('install');
     assert.equal(refused.code, 2);
@@ -243,7 +243,10 @@ for (const host of ['cloudflare', 'bunny']) {
     hostedWrites(true);
     assert.equal((await run('install')).code, 0);
     hostedWrites(false);
-    for (const verb of ['install', 'status', 'upgrade']) {
+    const again = await run('install');
+    assert.equal(again.code, 2, again.text);
+    assert.match(again.text, /hosted_writes_off/);
+    for (const verb of ['status', 'upgrade']) {
       const result = await run(verb);
       assert.equal(result.code, 0, verb + result.text);
     }
@@ -266,14 +269,15 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.equal((await read()).writes, false);
   });
 
-  test('with hosted writes off, the write switch cannot be turned on, and can be turned off', async ({ run, read, hostedWrites }) => {
+  test('with hosted writes off, install does not change the write switch', async ({ run, read, hostedWrites }) => {
     assert.equal((await run('install', '--writes', 'on')).code, 0);
     hostedWrites(false);
-    const refused = await run('install', '--writes', 'on');
-    assert.equal(refused.code, 2);
-    assert.match(refused.text, /hosted_writes_off/);
-    assert.equal((await run('install', '--writes', 'off')).code, 0);
-    assert.equal((await read()).writes, false);
+    for (const value of ['on', 'off']) {
+      const refused = await run('install', '--writes', value);
+      assert.equal(refused.code, 2);
+      assert.match(refused.text, /hosted_writes_off/);
+    }
+    assert.equal((await read()).writes, true);
   });
 
   test('status prints the audit count and full, and checks a kept pair', async ({ state, run }) => {

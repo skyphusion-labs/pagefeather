@@ -96,28 +96,40 @@ test('trusted host checks current authorization, revision and fixed command befo
 
 test('edge shares status work and limits distinct sites while a caller disconnects', async () => {
   const started = [], releases = [];
-  const scoped = { lookup: () => ({ ...record,
-    grants: ['s', 'a', 'b', 'c', 'd'].map(site => ({ site, action: 'sites.read' })) }) };
+  const people = Object.fromEntries(['t', 'u', 'v'].map(tenant => [tenant, issueToken()]));
+  const scoped = { lookup(key) {
+    const tenant = Object.keys(people).find(name => people[name].digest === key);
+    return { ...record, tenant, grants: ['s', 'a', 'b'].map(site => ({ site, action: 'sites.read' })) };
+  } };
   const config = { revision, auth: scoped, executor: statusExecutor({ auth: scoped, revision,
     siteStatus(tenant, site, { signal }) {
       started.push(signal);
       return new Promise(resolve => releases.push(() => resolve({ ...status, siteId: site })));
     } }) };
   const handle = adapters.worker(config);
+  const read = (tenant, site, options = {}) => handle(new Request(
+    origin + '/api/v1/tenants/' + tenant + '/sites/' + site + '/status',
+    { headers: { authorization: 'Bearer ' + people[tenant].token }, ...options }));
+  const reaches = async count => {
+    for (let i = 0; i < 100 && started.length < count; i++) await new Promise(resolve => setTimeout(resolve, 2));
+    assert.equal(started.length, count);
+  };
+  const busy = async response => assert.deepEqual(await (await response).json(), { error: { kind: 'busy' } });
   const controller = new AbortController();
-  const first = handle(request('status', { signal: controller.signal }));
-  const others = Array.from({ length: 19 }, () => handle(request('status')));
-  const bySite = site => handle(new Request(request('status').url.replace('/s/', '/' + site + '/'),
-    { headers: request('status').headers }));
-  const pending = ['a', 'b', 'c'].map(bySite);
-  for (let i = 0; i < 100 && started.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 2));
-  assert.equal(started.length, 4);
-  assert.deepEqual(await (await bySite('d')).json(), { error: { kind: 'busy' } });
+  const first = read('t', 's', { signal: controller.signal });
+  const others = Array.from({ length: 19 }, () => read('t', 's'));
+  others.push(read('t', 'a'));
+  await reaches(2);
+  // The tenant is at its own limit, and the service still has slots.
+  await busy(read('t', 'b'));
+  others.push(read('u', 's'), read('u', 'a'));
+  await reaches(4);
+  await busy(read('v', 's'));
   controller.abort();
   assert.equal((await first).status, 503);
   assert.ok(started.every(signal => !signal.aborted));
   releases.forEach(release => release());
-  for (const response of await Promise.all([...others, ...pending])) assert.equal(response.status, 200);
+  for (const response of await Promise.all(others)) assert.equal(response.status, 200);
   assert.equal(started.length, 4);
 });
 

@@ -6,11 +6,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { actions } from './actions.mjs';
+import { actions, requiredAction } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
 import { StoreError } from './store-driver.mjs';
-import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, managementStore, newClaimId, shortCode } from './store.mjs';
+import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, MAX_QUEUED_OPERATIONS, MAX_QUEUED_PER_PERSON, MAX_SUBMISSIONS,
+  MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode } from './store.mjs';
 
 export const schemaText = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const digestOf = seed => issueToken(seed).digest;
@@ -74,8 +75,16 @@ async function submitWrite(f, key = 'k', extra = {}) {
     requesterDigest: f.dev.digest, ttl: TTL, ...extra }), 'won');
   return claimId;
 }
-async function approved(f, key) {
-  const operationId = await submitWrite(f, key);
+// One more person of the tenant who can submit "write" on this site.
+async function writer(f, principal, where = site) {
+  const token = issueToken();
+  await kind(f.store.principals.add({ claimId: id(), actor: 'op', tenant: where.tenant, principal }), 'won');
+  await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: where.tenant, principal, digest: token.digest, ttl: 3600000 }), 'won');
+  await kind(f.store.grants.add(f.grant(principal, actions.write, where)), 'won');
+  return token;
+}
+async function approved(f, key, extra) {
+  const operationId = await submitWrite(f, key, extra);
   const approvalId = id();
   await kind(f.store.approvals.issue({ claimId: approvalId, ...site, operationId, approverDigest: f.lead.digest,
     configRevision: 'c1', ttl: TTL }), 'won');
@@ -248,8 +257,12 @@ async function everyWrite(f, run) {
     await write('challenge.' + purpose, c => s.challenges.issue({ ...c, actor: 'host', ...site, purpose,
       digest: challengeDigest, operationId, ttl: TTL }));
     signCount++;
-    await write('operation.' + purpose, c => s.challenges[purpose]({ ...c, ...site, operationId, challengeDigest,
-      credentialId: 'two', signCount, backupState: false }));
+    let runClaimId;
+    await write('operation.' + purpose, c => { runClaimId = c.claimId; return s.challenges[purpose]({ ...c, ...site,
+      operationId, challengeDigest, credentialId: 'two', signCount, backupState: false }); });
+    if (purpose === 'confirm') {
+      await write('operation.completed', c => s.operations.completeTest({ ...c, ...site, operationId, runClaimId }));
+    }
   }
   await write('passkey.disable', c => s.passkeys.disable({ ...c, actor: op, ...site, credentialId: 'two' }));
 }
@@ -622,6 +635,43 @@ export const contractCases = {
     assert.equal(await f.store.operations.get('u', 's', late), null);
   },
 
+  async 'operations: a suspended site stops its queued work for good'(host, create) {
+    const f = await setup(host, create);
+    const [stopped, control] = [await confirmable(f, 'c1'), await confirmable(f, 'c2')];
+    const enrollment = (state, expectedRevision) => f.store.enrollments.set({ claimId: id(), actor: 'op', ...site,
+      adminOrigin: 'https://wp.example', state, expectedRevision });
+    const confirm = input => f.store.challenges.confirm({ ...input, claimId: id() });
+    const challenge = operationId => f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm',
+      digest: digestOf(), operationId, ttl: TTL });
+    await kind(confirm(control), 'won', 'an active site');
+    await kind(f.store.operations.completeTest({ claimId: id(), ...site, operationId: control.operationId,
+      runClaimId: (await f.store.operations.get('t', 's', control.operationId)).run_claim }), 'won');
+    for (const [state, revision] of [['suspended', 1], ['active', 2]]) {
+      await kind(enrollment(state, revision), 'won');
+      await kind(confirm(stopped), 'refused', state);
+      await kind(challenge(stopped.operationId), 'refused', state);
+    }
+    assert.equal(await stateOf(f, stopped.operationId), 'queued');
+    // New work of the active site is not stopped.
+    const fresh = testChange(f, 'c3', { enrollmentRevision: 3 });
+    await kind(f.store.operations.submit(fresh), 'won');
+    await kind(challenge(fresh.claimId), 'won');
+  },
+
+  async 'operations: the action of a row decides, also when another parser reads a different command'(host, create) {
+    const f = await setup(host, create);
+    await kind(f.store.grants.add(f.grant('dev', actions.remove)), 'won');
+    // Go decodes this text into a struct as "remove" (#3446). JavaScript reads "write".
+    const request = '{"command":"write","Command":"remove"}';
+    const input = { ...site, key: 'k', request, requesterDigest: f.dev.digest, ttl: TTL };
+    await assert.rejects(async () => f.store.operations.submit({ ...input, claimId: id(), action: actions.remove }), /Invalid store input: action/);
+    const operation = await approved(f, 'k', { request });
+    await kind(f.store.operations.claim({ ...operation, claimId: id() }), 'won');
+    // An executor uses one of these two values, and they are equal.
+    const row = await f.store.operations.get('t', 's', operation.operationId);
+    assert.deepEqual([row.state, row.required_action, requiredAction(row.request)], ['running', actions.write, actions.write]);
+  },
+
   async 'passkeys: a link and challenge work once, and the code must match'(host, create) {
     const f = await setup(host, create);
     const { input, pendingId, code } = await registerPasskey(f, 'dev', 'cred');
@@ -968,6 +1018,203 @@ export const contractCases = {
     for (const where of [{}, { operationId: id(), linkDigest }, { operationId: 'x' }, { linkDigest: 'x' }]) {
       await assert.rejects(async () => f.store.challenges.retryAfter('t', 's', where), /Invalid store input/);
     }
+  },
+
+  async 'submissions: the number of queued operations and of new operations for one tenant is fixed'(host, create) {
+    const f = await setup(host, create);
+    await kind(f.store.grants.add(f.grant('lead', actions.write, { tenant: 'u', site: 's' })), 'won');
+    // Enough people to reach a limit of the tenant, and one more.
+    const people = [f.dev];
+    while (people.length <= MAX_QUEUED_OPERATIONS / MAX_QUEUED_PER_PERSON) people.push(await writer(f, 'p' + people.length));
+    const last = people.at(-1), second = f.using(await f.reopen());
+    const input = (key, person) => ({ claimId: id(), ...site, key, request: writeRequest, action: actions.write,
+      requesterDigest: person.digest, ttl: TTL });
+    const submit = (key, person = last, change = {}, store = f.store) => store.operations.submit({ ...input(key, person), ...change });
+    const total = async () => (await rows(f, "SELECT count(*) AS n FROM operations WHERE tenant = 't'"))[0].n;
+    const audits = async () => (await rows(f, 'SELECT count(*) AS n FROM audit'))[0].n;
+    const first = input('first', f.dev), turn = i => people[i % (people.length - 1)];
+    await kind(f.store.operations.submit(first), 'won');
+    for (let i = 1; i < MAX_QUEUED_OPERATIONS - 1; i++) await kind(submit('q' + i, turn(i)), 'won');
+    // One place is left. Two service instances at the same time get only that one.
+    const race = await Promise.all(Array.from({ length: 6 }, (_, i) => submit('r' + i, last, {}, i % 2 ? f.store : second)));
+    assert.deepEqual(race.map(result => result.kind).sort(), [...Array(5).fill('limited'), 'won']);
+    assert.equal(await total(), MAX_QUEUED_OPERATIONS);
+    const before = await audits();
+    assert.equal((await kind(f.store.operations.submit(first), 'existing', 'the same claim')).operation.id, first.claimId);
+    assert.equal((await kind(submit('first', f.dev), 'existing', 'the same key')).operation.id, first.claimId);
+    await kind(submit('first', f.dev, { request: JSON.stringify({ command: 'write', value: 2 }) }), 'conflict');
+    await kind(submit('x', f.lead), 'refused', 'a stranger does not learn of the limit');
+    assert.equal(await audits(), before);
+    await kind(submit('x', f.stranger, { tenant: 'u' }), 'won', 'another tenant has its own limit');
+    // Each of these gives its place back.
+    await kind(f.store.operations.cancel({ claimId: id(), ...site, operationId: first.claimId, requesterDigest: f.dev.digest }), 'won');
+    await kind(submit('after-cancel'), 'won');
+    await kind(submit('x'), 'limited', 'full again');
+    const one = "id = (SELECT min(id) FROM operations WHERE tenant = 't' AND state = 'queued' AND expires_at > " + PAST + ')';
+    for (const change of ["state = 'refused'", "state = 'expired'", 'expires_at = ' + PAST + ' - 1000']) {
+      await raw(f, 'UPDATE operations SET ' + change + ' WHERE ' + one);
+      await kind(submit('after ' + change), 'won', change);
+      const { retryAfter } = await kind(submit('x'), 'limited', change + ': full again');
+      assert.ok(retryAfter > 0 && retryAfter <= TTL, String(retryAfter));
+    }
+    // The second limit counts each new operation, whatever became of it.
+    const cancelAll = () => raw(f, "UPDATE operations SET state = 'cancelled' WHERE tenant = 't' AND state = 'queued'");
+    await cancelAll();
+    // Give each row to a person in turn, so that only the limit of the tenant is reached.
+    for (let i = await total(); i < MAX_SUBMISSIONS; i++) {
+      await raw(f, "UPDATE operations SET principal = 'gone' WHERE tenant = 't'");
+      await kind(submit('s' + i), 'won');
+      await cancelAll();
+    }
+    await raw(f, "UPDATE operations SET principal = 'gone' WHERE tenant = 't'");
+    const { retryAfter } = await kind(submit('x'), 'limited', 'the submissions of the window are used');
+    assert.ok(retryAfter > SUBMISSION_WINDOW - TTL && retryAfter <= SUBMISSION_WINDOW, String(retryAfter));
+    await raw(f, 'UPDATE operations SET created = created - ? WHERE id = ?', SUBMISSION_WINDOW, first.claimId);
+    await kind(submit('x'), 'won', 'the window moved');
+    await cancelAll();
+    await kind(submit('y'), 'limited');
+  },
+
+  async 'submissions: one person has a share of each limit, over all their tokens and sites'(host, create) {
+    const f = await setup(host, create);
+    const elsewhere = { tenant: 't', site: 's2' }, token = issueToken();
+    await kind(f.store.grants.add(f.grant('dev', actions.write, elsewhere)), 'won');
+    await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 't', principal: 'dev', digest: token.digest, ttl: 3600000 }), 'won');
+    const other = await writer(f, 'other', elsewhere), second = f.using(await f.reopen());
+    let keys = 0;
+    const submit = (change = {}, store = f.store) => { const claimId = id(); return store.operations.submit({ claimId, ...site,
+      key: 'k' + ++keys, request: writeRequest, action: actions.write, requesterDigest: f.dev.digest, ttl: TTL, ...change }); };
+    const cancel = ({ claimId }) => kind(f.store.operations.cancel({ claimId: id(), ...site, operationId: claimId, requesterDigest: f.dev.digest }), 'won');
+    const otherPerson = () => submit({ ...elsewhere, requesterDigest: other.digest });
+    const near = (value, expected) => assert.ok(value > expected - TTL / 4 && value <= expected, value + ' is not near ' + expected);
+
+    const mine = [await kind(submit({ ttl: TTL / 2 }), 'won')];
+    while (mine.length < MAX_QUEUED_PER_PERSON - 1) mine.push(await kind(submit(), 'won'));
+    const race = await Promise.all(Array.from({ length: 4 }, (_, i) => submit({}, i % 2 ? f.store : second)));
+    assert.deepEqual(race.map(result => result.kind).sort(), [...Array(3).fill('limited'), 'won']);
+    mine.push(race.find(result => result.kind === 'won'));
+    near((await kind(submit(), 'limited')).retryAfter, TTL / 2);
+    await kind(submit({ ...elsewhere, requesterDigest: token.digest }), 'limited', 'another token and another site');
+    await kind(otherPerson(), 'won', 'another person of the tenant');
+
+    // Pairs of submit and cancel leave the queue empty, and still use the second share.
+    for (const item of mine) await cancel(item);
+    for (let i = mine.length; i < MAX_SUBMISSIONS_PER_PERSON; i++) await cancel(await kind(submit(), 'won', 'pair ' + i));
+    near((await kind(submit(), 'limited', 'no submission is left')).retryAfter, SUBMISSION_WINDOW);
+    await kind(otherPerson(), 'won', 'another person after the pairs');
+
+    // If both shares are used, the longer wait is the right one.
+    const age = ms => raw(f, "UPDATE operations SET created = created - ? WHERE principal = 'dev'", ms);
+    await raw(f, "UPDATE operations SET state = 'queued', expires_at = expires_at + ? WHERE principal = 'dev'", SUBMISSION_WINDOW * 2);
+    const both = (await kind(submit(), 'limited')).retryAfter;
+    assert.ok(both > SUBMISSION_WINDOW, 'the queue has the longer wait: ' + both);
+    await age(SUBMISSION_WINDOW);
+    await kind(submit(), 'limited', 'the queue alone');
+    await raw(f, "UPDATE operations SET state = 'cancelled' WHERE principal = 'dev'");
+    await kind(submit(), 'won', 'the window moved');
+  },
+
+  async 'test change: the service ends only a confirmed test change, one time'(host, create) {
+    const f = await setup(host, create);
+    // Work that a bearer approval started is not a test change.
+    const other = await approved(f, 'k');
+    const run = await kind(f.store.operations.claim({ ...other, claimId: id() }), 'won');
+    const input = await confirmable(f);
+    const complete = (change = {}, store = f.store) => store.operations.completeTest({ claimId: id(), ...site,
+      operationId: input.operationId, runClaimId: id(), ...change });
+    // Even with a row that says that a passkey confirmed it.
+    const confirmed = async subject => { const claim = id(); await raw(f, `INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest)
+      VALUES (?, 't', 's', 'operation.confirm', ?, 'passkey:x', 0, 'x')`, claim, subject); return claim; };
+    const started = (operationId, claim) => raw(f, 'UPDATE operations SET run_claim = ? WHERE id = ?', claim, operationId);
+    const forged = await confirmed(other.operationId);
+    for (const claim of [run.claimId, forged]) {
+      await started(other.operationId, claim);
+      await kind(complete({ operationId: other.operationId, runClaimId: claim }), 'refused', 'real work');
+    }
+    await started(other.operationId, run.claimId);
+    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId: other.operationId,
+      runClaimId: run.claimId, state: 'completed', result: null }), 'won');
+    await kind(complete(), 'refused', 'still queued');
+    const { claimId: runClaimId } = await kind(f.store.challenges.confirm({ ...input, claimId: id() }), 'won');
+    await kind(complete(), 'refused', 'another run');
+    await kind(complete({ runClaimId, site: 's2' }), 'refused', 'another site');
+    await kind(complete({ runClaimId }, f.using(f.driver, 2)), 'refused', 'another generation');
+    // The run claim must be a confirmation by passkey, of this operation.
+    for (const claim of [input.operationId, forged, id()]) {
+      await started(input.operationId, claim);
+      await kind(complete({ runClaimId: claim }), 'refused', 'not a confirmation');
+    }
+    await started(input.operationId, runClaimId);
+    const ended = await Promise.all([complete({ runClaimId }), complete({ runClaimId }, f.using(await f.reopen()))]);
+    assert.deepEqual(ended.map(result => result.kind).sort(), ['refused', 'won']);
+    const row = await f.store.operations.get('t', 's', input.operationId);
+    assert.deepEqual([row.state, row.result], ['completed', '{"code":0,"ok":true}']);
+    const { claimId } = ended.find(result => result.kind === 'won');
+    const entry = (await f.store.audit.list('t')).find(item => item.claim_id === claimId);
+    assert.deepEqual([entry.actor, entry.principal], ['service:test-change', null]);
+  },
+
+  async 'challenges: only the challenge and the passkey that started an operation match it'(host, create) {
+    const f = await setup(host, create);
+    const input = await confirmable(f), other = await confirmable(f, 'c2');
+    const started = (change = {}) => f.store.challenges.startedWith({ ...site, operationId: input.operationId,
+      challengeDigest: input.challengeDigest, credentialId: input.credentialId, ...change });
+    const unused = digestOf();
+    await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm', digest: unused,
+      operationId: input.operationId, ttl: TTL }), 'won');
+    assert.equal(await started(), false, 'not confirmed yet');
+    await kind(f.store.challenges.confirm({ ...input, claimId: id() }), 'won');
+    assert.equal(await started(), true);
+    await raw(f, 'UPDATE challenges SET expires_at = ' + PAST);
+    assert.equal(await started(), true, 'an expired challenge');
+    for (const [name, change] of Object.entries({
+      'a challenge that was never issued': { challengeDigest: digestOf() },
+      'a challenge that was not used': { challengeDigest: unused },
+      'another passkey': { credentialId: other.credentialId },
+      'another operation': { operationId: other.operationId },
+      'another site': { site: 's2' },
+      'another tenant': { tenant: 'u' },
+    })) assert.equal(await started(change), false, name);
+  },
+
+  async 'test change: one that was left running ends with the next submission, and nothing else does'(host, create) {
+    const f = await setup(host, create);
+    const audits = async () => (await rows(f, 'SELECT count(*) AS n FROM audit'))[0].n;
+    const left = (where = site, store = f.store) => store.operations.completeLeftTest(where);
+    // Real work that runs is not a test change. A submission leaves it as it is.
+    const real = await approved(f, 'k');
+    const run = await kind(f.store.operations.claim({ ...real, claimId: id() }), 'won');
+    const before = await audits();
+    await kind(left(), 'none');
+    assert.equal(await audits(), before);
+    const [first, next] = [await confirmable(f, 'c1'), await confirmable(f, 'c2')];
+    assert.equal(await stateOf(f, real.operationId), 'running');
+    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId: real.operationId,
+      runClaimId: run.claimId, state: 'completed', result: null }), 'won');
+
+    // The service stops after the confirmation, so the site is not free.
+    const confirm = input => f.store.challenges.confirm({ ...input, claimId: id() });
+    await kind(confirm(first), 'won');
+    await kind(confirm(next), 'refused', 'the site is not free');
+    const stopped = await audits();
+    await f.store.operations.get('t', 's', first.operationId);
+    await f.store.operations.historyPage('t', 's', { limit: 10, cursor: null });
+    assert.deepEqual([await stateOf(f, first.operationId), await audits()], ['running', stopped], 'a read writes nothing');
+    for (const where of [{ tenant: 't', site: 's2' }, { tenant: 'u', site: 's' }]) await kind(left(where), 'none');
+    await kind(left(site, f.using(f.driver, 2)), 'refused', 'another generation');
+    const silent = f.using({ async read() { throw new StoreError('unavailable'); }, atomic: s => f.driver.atomic(s) });
+    await kind(left(site, silent), 'unavailable');
+    await kind(silent.operations.submit(testChange(f, 'c3')), 'won', 'a submission does not need this step');
+    assert.equal(await stateOf(f, first.operationId), 'running');
+    await kind(f.store.operations.submit(testChange(f, 'c4')), 'won');
+    assert.equal(await stateOf(f, first.operationId), 'completed');
+    await kind(left(), 'none', 'again');
+    // The next operation can start, and two service instances end it one time.
+    await kind(confirm(next), 'won');
+    await Promise.all([left(), left(site, f.using(await f.reopen()))]);
+    assert.equal(await stateOf(f, next.operationId), 'completed');
+    const ends = (await f.store.audit.list('t')).filter(row => row.actor === 'service:test-change').map(row => row.subject);
+    assert.deepEqual(ends.sort(), [first.operationId, next.operationId].sort());
   },
 
   async 'challenges: the number of live challenges for one operation and one link is fixed'(host, create) {

@@ -48,7 +48,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     domain: {
       read: async value => {
         const found = await call('GET', `${root}/workers/domains/${id(value)}`, { absent: true });
-        return found && { name: found.result?.hostname };
+        return found && { name: found.result?.hostname, service: found.result?.service };
       },
       destroy: value => call('DELETE', `${root}/workers/domains/${id(value)}`, { absent: true }),
       list: async () => ((await call('GET', `${root}/workers/domains`)).result ?? [])
@@ -69,6 +69,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
   return {
     name: 'cloudflare',
     serviceCredential: false,
+    keyMark: account,
+    // A custom domain also has to lead to the Worker of this install.
+    belongs: async (record, kind, id, found) => kind !== 'domain' || found.service === record.name,
     kinds,
     // The first call of an install. It is a read, so it can wait for a new token.
     awaitKey: () => call('GET', `${root}/d1/database?per_page=10`, { newKey: true }),

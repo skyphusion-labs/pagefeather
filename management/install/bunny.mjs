@@ -9,8 +9,10 @@
 // auth/revoke answered 200 and ended the tokens of that one database only, some seconds later: the
 // old token was taken 0.3 seconds after the call and refused 3.6 seconds after it.
 //
-// Not checked: addHostname,
+// Not checked: LinkedPullZones in the reply of a script read, expires_at of a full-access token, a
+// read with a read-only token, addHostname,
 // loadFreeCertificate and the three lists of this file.
+import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
 
@@ -55,6 +57,15 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
   return {
     name: 'bunny',
     serviceCredential: true,
+    // Bunny has no account in the record, so a digest of the key shows that a later run uses the same one.
+    keyMark: createHash('sha256').update('pf-key-mark ' + key).digest('hex').slice(0, 16),
+    // A pull zone also has to be the one that is linked to the script of this install.
+    async belongs(record, kind, value) {
+      const script = record.steps.script;
+      if (kind !== 'pullzone' || script?.state !== 'created') return true;
+      const found = await readScript(script.id);
+      return !found || (found.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
+    },
     kinds,
     order: ['database', 'script', 'pullzone'],
     removeOrder: ['script', 'pullzone'],
@@ -65,9 +76,9 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     },
     storeAccess: record => ({ provider: 'bunny', databaseId: record.steps.database.id, key }),
     // A token for one database. The caller hands it on and does not write it down.
-    async issueStoreToken(record) {
+    async issueStoreToken(record, { expiresAt } = {}) {
       return required((await call('PUT', `${databases}/${id(record.steps.database.id)}/auth/generate`,
-        { json: { authorization: 'full-access' } })).token);
+        { json: { authorization: 'full-access', ...(expiresAt && { expires_at: expiresAt }) } })).token);
     },
     // Ends every token of this database, some seconds after the answer. The caller reads the effect.
     // The public API description says 204, and a live account answered 200. The body is not read.

@@ -1,7 +1,7 @@
 // The install record (#3866). It is the only inventory of what an install made (B1, B4).
 // It holds names and ids. It holds no token, key or password (N10).
 import { randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const refuse = message => { throw Object.assign(new Error(message), { exitCode: 2 }); };
@@ -14,19 +14,28 @@ export const newRecord = ({ provider, account, origin = null }) => ({
   steps: {}, store: {}, hostAccepted: null, release: null,
 });
 
+// Open once, then check and read that same file: a link or a swapped file is not followed.
 export function loadRecord(path) {
+  const bad = () => refuse(`The record ${path} must be a regular file of this user with mode 600. Nothing was run.`);
+  let fd;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0)); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    bad();
+  }
   let text;
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0) refuse(`The record ${path} must be a regular file with mode 600. Nothing was run.`);
-    text = readFileSync(path, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  }
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0 ||
+      (typeof process.getuid === 'function' && stat.uid !== process.getuid())) bad();
+    text = readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
   let record;
   try { record = JSON.parse(text); } catch { refuse(`The record ${path} is damaged. Nothing was run.`); }
-  if (record?.record !== 1 || !record.steps || !record.name) refuse(`The record ${path} has an unknown format. Nothing was run.`);
+  // The name is the base of each resource name, so it must have the form that install makes.
+  if (record?.record !== 1 || !record.steps || typeof record.name !== 'string' || !/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)) {
+    refuse(`The record ${path} has an unknown format. Nothing was run.`);
+  }
   return record;
 }
 

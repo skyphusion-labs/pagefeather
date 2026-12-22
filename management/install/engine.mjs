@@ -3,12 +3,17 @@
 // It never prints an account id, a token or a key. Exit codes: 0 done, 2 refused, 3 not confirmed.
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
-import { auditLines } from './audit-lines.mjs';
+import { auditLines, tenantLine } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, saveRecord, switchText, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
 export const TOKEN_READS = 60;
+// The token that a revoke is tested with ends by itself. It lives far longer than the reads take, so
+// a refusal inside them comes from the revoke and not from this end.
+export const PROBE_TOKEN_MS = 30 * 60000;
+export const STALE_TOKEN = 'not confirmed: a service store token of this install may still be valid. ' +
+  'Run "upgrade --rotate-store-credential" until this line is gone.';
 const PREFIX = 'pf-mgmt-';
 
 const released = 'A released provider host name can be taken by another party. Passkeys made for it stay on the devices.';
@@ -29,6 +34,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return record;
   }
 
+  // A record can be changed. A resource is this install's only if the name that the record gives, the
+  // name that the install name makes and the name at the provider are one, and its links agree.
+  const owned = async (record, kind, step, found) => step.name === provider.names(record)[kind] &&
+    found.name === step.name && await provider.belongs(record, kind, step.id, found);
+
   const unknownLine = ({ kind, name }) =>
     `unknown: ${kind} ${name} was sent and no id came back. It is a possible leftover, not confirmed. ` +
     `Give its id (--resolve-step ${kind}=ID) or mark it (--abandon-step ${kind}).`;
@@ -39,7 +49,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const step = record.steps[kind];
       if (step?.state !== 'sent') refuse(`No unknown step is named ${kind}. Nothing was changed.`);
       const found = await provider.kinds[kind].read(id);
-      if (found?.name !== step.name) refuse(`The resource with this id is not named ${step.name}. Nothing was changed.`);
+      if (!found || !await owned(record, kind, { ...step, id }, found)) {
+        refuse(`The resource with this id is not named ${step.name}. Nothing was changed.`);
+      }
       record.steps[kind] = { ...step, state: 'created', id, resolvedByOperator: now() };
       save(record);
     }
@@ -88,7 +100,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (step.state !== 'created') continue;
       const found = await provider.kinds[kind].read(step.id);
       if (!found) refuse(`The recorded ${kind} ${step.name} is not there. It is not made again. Run "status".`);
-      if (found.name !== step.name) refuse(`The recorded ${kind} has another name. Nothing was changed.`);
+      if (!await owned(record, kind, step, found)) refuse(`The recorded ${kind} has another name. Nothing was changed.`);
     }
   }
 
@@ -115,9 +127,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const bundle = await bundleOf();
     return locked(recordPath, async () => {
       let record = open();
-      // A new store needs a write. Stop before anything is made at the provider.
-      // The write routes need a store that this package writes to.
-      if (!record?.store.setUp || options.writes === 'on') store.ready(provider.name);
+      // With hosted writes off, install stops here. The record has no part in this: it can be changed.
+      store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');
       await provider.awaitKey?.();
       if (!record) {
@@ -131,6 +142,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         save(record);
         out(lostRecord);
       }
+      return marked(record, () => installInto(record, bundle, options));
+    });
+  }
+
+  async function installInto(record, bundle, options) {
       await settle(record, options);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       await present(record);
@@ -148,7 +164,6 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (state.version && state.version < store.version) refuse('The store has an older schema. Run "upgrade".');
       // A set-up that stopped after the schema left no writer. It is finished here.
       if (!state.writer && !record.store.setUp) {
-        store.ready(provider.name);
         state = await store.setup(access, { storeId: record.storeId, generation: record.generation });
       }
       record.store.setUp = true;
@@ -179,8 +194,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       out(switchText(record));
       hostText(record);
       for (const problem of problems) out(`not confirmed: ${problem}`);
-      return problems.length ? 3 : 0;
-    });
+      return problems.length || record.store.rotation ? 3 : 0;
   }
 
   async function answers(origin) {
@@ -220,13 +234,24 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     save(record);
   }
 
+  // The marker is in the record before a token is made or ended, and goes only when no old one can be
+  // left. A marker of an earlier run stays: only a revoke with its refusal ends that token.
   async function newCredential(record) {
+    const earlier = record.store.rotation;
     delete record.store.revoked;
     record.store.credential = null;
+    record.store.rotation ??= { started: now() };
     save(record);
     await provider.setStoreSecrets(record, await provider.issueStoreToken(record));
     record.store.credential = { created: now() };
+    if (!earlier) delete record.store.rotation;
     save(record);
+  }
+
+  // Say that an old token may be valid, also when the command stops with an error.
+  async function marked(record, body) {
+    try { return await body(); }
+    finally { if (record.store.rotation) out(STALE_TOKEN); }
   }
 
   async function upgrade(options = {}) {
@@ -243,29 +268,31 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         store.ready(provider.name);
         await store.migrate(provider.storeAccess(record));
       }
-      let unproven = false;
+      return marked(record, () => upgradeFrom(record, bundle, state, options));
+    });
+  }
+
+  async function upgradeFrom(record, bundle, state, options) {
+      let unproven = null;
       if (options.rotateCredential) {
         if (!provider.serviceCredential) refuse('This host has no service store credential: the Worker uses a binding.');
         // The revoke ends every token of the database, so the service cannot read it until the publish.
         out('The service is down from the revoke until the new code is published.');
-        unproven = !await revoke(record);
-        await newCredential(record);
+        unproven = await revoke(record);
+        // With no test token nothing was ended, so no further token is made.
+        if (unproven !== NOT_SENT) await newCredential(record);
       }
       await deploy(record, bundle);
       const problems = await provider.check(record);
       out(`upgraded: ${provider.name} ${record.name}, version ${record.release.version}`);
       for (const problem of problems) out(`not confirmed: ${problem}`);
-      if (unproven) {
-        out(`not confirmed: the database did not refuse the old service store token within ${TOKEN_READS} seconds. ` +
-          'Run "upgrade --rotate-store-credential" again.');
-      }
+      if (unproven) out(`not confirmed: ${unproven}. Run "upgrade --rotate-store-credential" again.`);
       let down = false;
       if (options.rotateCredential && !await serviceReads(record)) {
         down = true;
         out('not confirmed: the service did not show that it reads the store with the new token');
       }
-      return problems.length || unproven || down ? 3 : 0;
-    });
+      return problems.length || unproven || down || record.store.rotation ? 3 : 0;
   }
 
   // Ask once each second until the answer is true. An error is not an answer.
@@ -314,7 +341,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       try {
         const found = await provider.kinds[kind].read(step.id);
         if (!found) bad(`${kind} ${step.name}: not there`);
-        else if (found.name !== step.name) bad(`${kind} ${step.name}: the id has another name`);
+        else if (!await owned(record, kind, step, found)) bad(`${kind} ${step.name}: the id has another name`);
         else out(`${kind} ${step.name}: there`);
       } catch { bad(`${kind} ${step.name}: not read`); }
       for (const line of await listHints(kind, step)) out(line);
@@ -335,11 +362,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           `store: schema ${state.version} (package ${store.version}), writer ${writer}, passkeys ${state.passkeys}`);
         if (state.version === store.version) {
           const access = provider.storeAccess(record);
+          // A value from the store stays on its own line.
+          for (const row of await store.tenants(access, record)) out(tenantLine(row).replace(/[\x00-\x1f\x7f-\x9f]/g, '?'));
           for (const line of auditLines(await store.audit(access, record),
             keep && await store.audit(access, record, keep), keep)) (line.good ? out : bad)(line.text);
         }
       } catch { bad('store: not read'); }
     }
+    if (record.store.rotation) bad(STALE_TOKEN);
     if (record.store.credential) {
       out(`service store credential: made ${record.store.credential.created}, no end date. ` +
         'Replace it with "upgrade --rotate-store-credential", which ends the old one.');
@@ -354,10 +384,24 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const step = record.steps[kind];
     const api = provider.kinds[kind];
     const fail = why => ({ confirmed: false, text: `not confirmed: ${kind} ${step.name} ${why}` });
+    const gone = () => {
+      record.steps[kind] = { ...record.steps[kind], state: 'deleted' };
+      if (kind === 'database') record.store = {};
+      save(record);
+      return { confirmed: true, text: `removed: ${kind} ${step.name}` };
+    };
     try {
       const before = await api.read(step.id);
-      if (!before) return fail('was not there before the delete, so this run proves nothing');
-      if (before.name !== step.name) return fail('has another name at its id. It was not deleted.');
+      if (!before) {
+        // An earlier run checked the resource, sent the delete and did not get its proof.
+        if (step.deleteSent === undefined) return fail('was not there before the delete, so this run proves nothing');
+        if (step.deleteSent !== provider.keyMark) return fail('is not found, with another key than the one that sent the delete');
+        await api.list();
+        return gone();
+      }
+      if (!await owned(record, kind, step, before)) return fail('has another name at its id. It was not deleted.');
+      record.steps[kind] = { ...step, deleteSent: provider.keyMark };
+      save(record);
       await api.destroy(step.id);
       let after = before;
       for (let attempt = 1; after && attempt <= DELETE_READS; attempt++) {
@@ -367,37 +411,65 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (after) return fail('is still there');
       await api.list(); // An answer with the same key shows that the 404 was not a lost key.
     } catch { return fail('delete or read failed. Run "remove" again.'); }
-    record.steps[kind] = { ...step, state: 'deleted' };
-    if (kind === 'database') record.store = {};
-    save(record);
-    return { confirmed: true, text: `removed: ${kind} ${step.name}` };
+    return gone();
   }
 
   // Ends every token of the database. A token made just before stands for the one of the service. The
   // answer of the call proves nothing: the database must refuse that token. Only 401 or 403 is a refusal.
+  // Gives null when it is proven, and else the reason.
+  const NOT_SENT = 'the revoke was not sent, because no test token was made and taken by the database';
   async function revoke(record) {
+    record.store.rotation ??= { started: now() };
+    save(record);
+    const access = provider.storeAccess(record);
+    let probe;
     try {
-      const access = provider.storeAccess(record);
-      const probe = await provider.issueStoreToken(record);
-      if (!await store.accepts(access, probe)) return false;
+      probe = await provider.issueStoreToken(record, { expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() });
+      if (!await store.accepts(access, probe)) return NOT_SENT;
+    } catch { return NOT_SENT; }
+    const unproven = `the database did not refuse the service store token within ${TOKEN_READS} seconds`;
+    try {
       record.store.credential = null;
       save(record);
       await provider.endStoreTokens(record);
-      if (!await until(() => store.refuses(access, probe))) return false;
-      record.store.revoked = now();
-      save(record);
-      return true;
-    } catch { return false; }
+      if (!await until(() => store.refuses(access, probe))) return unproven;
+    } catch { return unproven; }
+    record.store.revoked = now();
+    delete record.store.rotation;
+    save(record);
+    return null;
   }
 
   // Remove needs no store write, so it works while hosted writes are off.
   async function remove(options = {}) {
     return locked(recordPath, async () => {
       const record = open() ?? refuse('There is no record. This command deletes only what a record names.');
+      return marked(record, () => removeFrom(record, options));
+    });
+  }
+
+  async function removeFrom(record, options) {
       await settle(record, options);
+      // Check every recorded resource before the first delete, while the links between them are there.
+      // One that is not this install's is never deleted or revoked.
+      const absent = new Set(), foreign = new Set();
+      for (const [kind, step] of Object.entries(record.steps)) {
+        if (step.state !== 'created') continue;
+        let found, mine = true;
+        try {
+          found = await provider.kinds[kind].read(step.id);
+          if (found) mine = await owned(record, kind, step, found);
+          else absent.add(kind);
+        } catch { continue; } // The delete of this one reads again and says so.
+        if (!mine) foreign.add(kind);
+      }
       let confirmed = true;
+      for (const kind of foreign) {
+        confirmed = false;
+        out(`not confirmed: ${kind} ${record.steps[kind].name} has another name at its id. It was not deleted.`);
+      }
       for (const step of unknownSteps(record)) { confirmed = false; out(unknownLine(step)); }
-      const created = kind => record.steps[kind]?.state === 'created';
+      const created = kind => record.steps[kind]?.state === 'created' && !foreign.has(kind);
       const drop = async kind => {
         const result = await deleteOne(record, kind);
         confirmed = result.confirmed && confirmed;
@@ -406,13 +478,15 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       for (const kind of provider.removeOrder) if (created(kind)) await drop(kind);
       // The order is: revoke, read the refusal while the database is alive, then delete the database.
       let ended = true;
-      if (provider.serviceCredential && created('database') && !record.store.revoked) {
-        ended = await revoke(record);
+      // A database that is gone after an earlier delete takes no token. There is nothing to revoke.
+      const gone = absent.has('database') && record.steps.database.deleteSent !== undefined;
+      if (provider.serviceCredential && created('database') && !gone && (!record.store.revoked || record.store.rotation)) {
+        const why = await revoke(record);
+        ended = why === null;
         if (ended) out('service store credential: ended, and the database refused it');
         else {
           confirmed = false;
-          out(`not confirmed: the database did not refuse the service store token within ${TOKEN_READS} seconds. ` +
-            'Treat the token as valid, and run "remove" again.');
+          out(`not confirmed: ${why}. Treat the token as valid, and run "remove" again.`);
         }
       }
       if (created('database')) {
@@ -430,7 +504,6 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       out(blind);
       out(released);
       return confirmed ? 0 : 3;
-    });
   }
 
   return { install, status, upgrade, remove };

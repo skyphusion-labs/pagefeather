@@ -116,6 +116,9 @@
     "management/node-runner.mjs",
     "management/operations.mjs",
     "management/page-paths.mjs",
+    "management/pages-assets.mjs",
+    "management/pages.mjs",
+    "management/passkeys.mjs",
     "management/public-result.mjs",
     "management/schema.mjs",
     "management/schema.sql",
@@ -126,6 +129,9 @@
     "management/status-limit.mjs",
     "management/status-result.mjs",
     "management/store-driver.mjs",
-    "management/store.mjs"
+    "management/store.mjs",
+    "management/test-change.mjs",
+    "management/webauthn.mjs",
+    "management/write-routes.mjs"
   ]
 }

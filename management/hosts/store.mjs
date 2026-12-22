@@ -17,8 +17,11 @@ export function serviceStore({ storeId, generation }) {
       if (await storedVersion(driver) !== SCHEMA_VERSION) throw new Error('unsupported_schema');
       await verifySchema(driver);
     })().catch(error => { checked = undefined; throw error; });
-    // Each protected route asks for the token first, so this is the gate of all of them.
-    return { operations: store.operations,
-      auth: { async lookup(digest) { await check(); return store.auth.lookup(digest); } } };
+    // The gate is on each call of the contract. A passkey route asks for no token,
+    // so a gate on the token lookup alone does not cover it.
+    const gate = (owner, name) => typeof owner[name] !== 'function'
+      ? Object.fromEntries(Object.keys(owner[name]).map(key => [key, gate(owner[name], key)]))
+      : async (...input) => { await check(); return owner[name](...input); };
+    return Object.fromEntries(Object.keys(store).map(name => [name, gate(store, name)]));
   };
 }
