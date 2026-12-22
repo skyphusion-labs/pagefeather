@@ -17,7 +17,7 @@ export async function callStore(driver, { method, input, identity, racy = 0, noW
 }
 
 // The control of the move test: each write ignores the row of the current writer.
-export const withoutWriterRow = driver => ({ read: s => driver.read(s), atomic: list => driver.atomic(list.map(({ sql, params }) =>
+export const withoutWriterRow = driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
   ({ sql: sql.replace(/EXISTS \(SELECT 1 FROM writer_authority[^()]*phase = 'active'\)/g, '($& OR 1 = 1)'), params }))) });
 
 // The control of the race: a store that is wrong on purpose. Its claim reads the authority

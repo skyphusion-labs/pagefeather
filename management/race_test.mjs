@@ -355,7 +355,7 @@ test('move test: a provider on which the old writer can write fails, and a contr
   assert.match(faults[0], /tenant\.add 'won' !== 'refused'/);
   assert.equal(bad.verdict, 'fail');
   // This driver repairs one kind of write of the control. So only 27 kinds are red.
-  const green = await movePart(driver => ({ read: s => driver.read(s), atomic: list => driver.atomic(list.map(({ sql, params }) =>
+  const green = await movePart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
     ({ sql: list[0].params.includes('passkey.disable') ? sql.replaceAll(' OR 1 = 1)', ')') : sql, params }))) }));
   assert.ok(green.control.writesAfterThePause > 0);
   assert.deepEqual([green.control.redKinds, green.control.notRed], [27, ['passkey.disable']]);

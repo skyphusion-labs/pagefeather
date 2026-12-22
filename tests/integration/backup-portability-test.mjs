@@ -95,7 +95,7 @@ for (const [name, factory] of [['r2', fakeR2], ['s3', fakeS3]]) {
       for (const table of ['audit', 'operations', 'writer_authority']) assert.equal(count(clean, table), 0, table);
       // An interrupted staging has no authority, and it goes on later.
       let requests = 0;
-      const broken = { ...destination, driver: { read: s => clean.driver.read(s), atomic: s => {
+      const broken = { ...destination, driver: { ...clean.driver, atomic: s => {
         if (++requests > 3) throw Error('fixture interruption');
         return clean.driver.atomic(s);
       } } };

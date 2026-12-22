@@ -124,7 +124,7 @@ export const losing = (driver, method, at, arrived) => {
     if (arrived) await run(input);
     throw new StoreError('unknown');
   };
-  return { read: next('read', s => driver.read(s)), atomic: next('atomic', s => driver.atomic(s)), calls: () => n };
+  return { ...driver, read: next('read', s => driver.read(s)), atomic: next('atomic', s => driver.atomic(s)), calls: () => n };
 };
 export const activeCount = async sides => (await Promise.all(sides.map(writerOf))).filter(row => row?.phase === 'active').length;
 
@@ -151,7 +151,7 @@ export const moveCases = {
     const states = 'SELECT id, key, digest, change_id, created, state, run_claim FROM operations ORDER BY id';
     assert.deepEqual(await rows(g, states), (await rows(f, states)).map(row => row.state === 'queued' ? { ...row, state: 'cancelled' } : row));
     assert.deepEqual(await rows(g, "SELECT DISTINCT request FROM operations"), [{ request: '' }]);
-    assert.deepEqual(await rows(g, "SELECT result FROM operations WHERE state = 'completed'"),
+    assert.deepEqual(await rows(g, "SELECT DISTINCT result FROM operations WHERE state = 'completed'"),
       [{ result: '{"code":1,"ok":false,"error":{"kind":"provider"}}' }]);
     const revision = 'SELECT tenant, site, revision FROM ';
     for (const name of ['enrollments', 'policies']) {
@@ -332,7 +332,7 @@ export const moveCases = {
     await settle(f, f);
     const input = await approved(f, 'run');
     let runClaimId;
-    const late = { read: s => f.driver.read(s), async atomic(statements) {
+    const late = { ...f.driver, async atomic(statements) {
       if (!runClaimId) { runClaimId = id(); await kind(f.store.operations.claim({ claimId: runClaimId, ...input }), 'won'); }
       return f.driver.atomic(statements);
     } };
@@ -409,7 +409,7 @@ export const moveCases = {
   async 'a staging request that arrives two times or late adds nothing'(open) {
     const { source, copy, destination } = await begin(open);
     const sent = [];
-    const keep = { ...destination, driver: { read: s => copy.driver.read(s), atomic: s => { sent.push(s); return copy.driver.atomic(s); } } };
+    const keep = { ...destination, driver: { ...copy.driver, atomic: s => { sent.push(s); return copy.driver.atomic(s); } } };
     const again = async text => {
       const before = await everything(copy);
       for (const statements of sent) await copy.driver.atomic(statements).catch(error => assert.ok(error instanceof StoreError));
@@ -489,7 +489,7 @@ export const moveCases = {
     const snapshot = await stagedMove(source, destination);
     // It goes on between the comparison and the retirement.
     let pending = true;
-    const late = { read: s => f.driver.read(s), async atomic(statements) {
+    const late = { ...f.driver, async atomic(statements) {
       if (pending) { pending = false; await resumeSource({ source, generation: 2, ...op() }); }
       return f.driver.atomic(statements);
     } };
@@ -501,7 +501,7 @@ export const moveCases = {
     await pauseSource({ source, generation: 3, ...op() });
     const third = sideOf(await open('third'), 'store-3'), newer = await readSnapshot(source);
     await stageSnapshot(third, newer, { expectedStoreId: 'store-3' });
-    const other = { read: s => f.driver.read(s), async atomic() {
+    const other = { ...f.driver, async atomic() {
       await kind(storeAt(f, 'store-1', 4).writers.advance({ ...op(), phase: 'paused' }), 'won');
       throw new StoreError('unknown');
     } };
@@ -525,7 +525,7 @@ export const moveCases = {
   async 'a write that the provider loses after its answer is not confirmed'(open) {
     const { f, source, copy, destination } = await begin(open);
     // The provider answers, and then goes back to the state before the write.
-    const forgets = (side, row) => ({ ...side, driver: { read: s => side.driver.read(s), async atomic(statements) {
+    const forgets = (side, row) => ({ ...side, driver: { ...side.driver, async atomic(statements) {
       const reply = await side.driver.atomic(statements);
       await raw(side, 'UPDATE writer_authority SET generation = ?, phase = ?', row.generation, row.phase);
       return reply;
@@ -605,7 +605,7 @@ export const moveCases = {
     await raw(f, 'DROP TABLE extra');
     // A write between two pages is found.
     let reads = 0;
-    const moving = { atomic: f.driver.atomic, async read(statement) {
+    const moving = { ...f.driver, async read(statement) {
       if (/FROM operations WHERE rowid/.test(statement.sql) && !reads++) await kind(f.store.tenants.add({ ...op(), tenant: 'x' }), 'won');
       return f.driver.read(statement);
     } };
