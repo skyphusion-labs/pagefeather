@@ -30,10 +30,8 @@ snapshot format and the limits.
 ## Operation retention
 
 Idempotency keys and request digests remain valid for the lifetime of the
-operation store. Pruning removes payloads from completed and refused
-operations only. It retains their IDs, keys, digests and states so a
-retry cannot enqueue another operation. Failed, partial and unknown
-operations retain their evidence for reconciliation. Removing a store
+store. The store keeps each operation. No method removes the request or the
+result of old work from a version 2 store. Removing a store
 also removes its retry protection. An operator must reconcile outstanding
 operations before replacing the store.
 
@@ -138,27 +136,15 @@ Run it with Deno permissions for local files, processes and loopback.
 The stub rejects writes and unexpected origins. It exercises a real
 HTTP listener and the installed CLI with simulated provider responses.
 
-## Internal approval store
+## Submission and approval
 
-Create the database from schema.sql before you call `approvalStore(db)` on
-the same SQLite connection. The store does not create tables. Issue requires a separately
-authenticated approver token and a server-selected configuration revision.
-Claim requires the returned approval ID and digest, the same scoped
-operation and the current server revision. Both methods return a refusal
-on a failed check. Claim consumes the approval and claims the operation
-in one transaction. See management-authorization.md for the digest format.
+Each write goes through the contract in `management/store.mjs`. See
+[controller state](../docs/engineering/management-state.md#store-contract) for
+its rules, and
+[management authorization](../docs/engineering/management-authorization.md#independent-approval)
+for the approval rules. `operationStore` in `management/operations.mjs` gives the
+service its reads only.
 
-This component has no HTTP route or executor integration. The caller must
-validate and canonicalize the request before storing it, and must derive
-the revision from the actual execution configuration. Keep submission
-disabled until the transport and recovery contracts are complete.
-
-For an authorized submission the transport authenticates the requester,
-validates the complete request and passes its credential digest as
-`requesterDigest` to submit. The store maps the validated command to its
-required action and records both bindings. Supported command names here
-are write, restore, remove and delete_data. An unbound operation cannot
-be approved. Approval issuance accepts the separate approver token and
-server configuration revision, and reads requester authority from the
-operation. A retry with a different credential conflicts with the original
-submission. No HTTP submission route is enabled.
+No HTTP route submits, approves or runs work. Keep submission disabled until the
+transport and recovery contracts are complete. The transport must authenticate
+the requester and validate the complete request before it calls the store.

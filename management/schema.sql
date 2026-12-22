@@ -77,6 +77,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS operations_active ON operations(tenant, site)
   WHERE state IN ('running', 'unknown');
 CREATE UNIQUE INDEX IF NOT EXISTS operations_change ON operations(tenant, site, change_id)
   WHERE change_id IS NOT NULL;
+-- An approval and a challenge bind the digest of the stored request, so the
+-- request and its action stay the same. Retention can only make a request empty.
+CREATE TRIGGER IF NOT EXISTS operations_request
+BEFORE UPDATE OF request, digest, required_action ON operations
+WHEN NEW.digest IS NOT OLD.digest OR NEW.required_action IS NOT OLD.required_action
+  OR (NEW.request IS NOT OLD.request AND NEW.request <> '')
+BEGIN SELECT RAISE(ABORT, 'The request of an operation is permanent'); END;
 
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY,
@@ -180,6 +187,7 @@ CREATE TABLE IF NOT EXISTS challenges (
   CHECK ((purpose = 'register') = (change_digest IS NULL)),
   CHECK ((purpose = 'register') = (policy_revision IS NULL))
 );
+CREATE INDEX IF NOT EXISTS challenges_unused ON challenges(expires_at) WHERE used_claim IS NULL;
 
 -- Each change of state has one row here, written by the statement that decides.
 CREATE TABLE IF NOT EXISTS audit (

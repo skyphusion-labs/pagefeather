@@ -2,8 +2,7 @@
 // The transfer format supports schema version 1 only, so these stores use it.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { operationStore } from './operations.mjs';
-import { approvalStore } from './approvals.mjs';
+import { operationStore, approvalStore } from './fixtures/store-v1.mjs';
 import { initializeAuthority, initializeStoreIdentity, sqliteAuthority, sqliteStateAdapter } from './state-sqlite.mjs';
 
 export const FIXTURE_AT = 1000;

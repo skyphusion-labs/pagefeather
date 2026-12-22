@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sqliteStore } from '../../management/sqlite.mjs';
 import { issueToken } from '../../management/auth.mjs';
-import { operationStore } from '../../management/operations.mjs';
-import { approvalStore } from '../../management/approvals.mjs';
+import { operationStore, approvalStore } from '../../management/fixtures/store-v1.mjs';
 
 test('restart preserves unknown and partial outcomes without replay', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pf-recovery-'));

@@ -9,7 +9,7 @@ defines it:
 - `driver.atomic([{ sql, params }])` runs the statements in order, as one
   transaction in one request. It gives one `{ rows, changes }` for each.
 - `driver.read({ sql, params })` reads from the primary.
-- `StoreError('unavailable')` means that nothing was stored.
+- `StoreError('unavailable')` means that this request stored nothing.
   `StoreError('unknown')` means that the reply was lost.
 
 The only driver today is local SQLite, `sqliteDriver` in
@@ -21,12 +21,56 @@ grant, the state, the revision and the expiry. The later statements act only
 if that row exists. If one of them changes no row, the transaction stops. Thus
 no change exists without its audit row, and no part of a change is visible.
 
-The caller makes a claim ID for each write, and the audit row stores it. After
-an unknown result, call `resolve(claimId)`. If the row exists, the write won.
-If it does not exist, the result stays unknown, because the request can still
-arrive. Never send the change again with a new claim ID.
+The service makes each claim ID, one for each write, and the audit row stores
+it. It does not take a claim ID from a request. After an unknown result, call
+`resolve(claimId)`. If the row exists, the write won. If it does not exist, the
+result stays unknown, because the request can still arrive. You can then send the
+same input again with the same claim ID. The change runs at most one time, and the
+answer can be `unknown` again. Do not send the change again with a new claim ID.
+
+After `unavailable` from the driver, the store reads the claim row. During a short
+outage that read fails too, and the result is `unknown`.
+
+The network can deliver one request two times. The second copy changes nothing.
+If the caller gets the reply of the second copy, the result is usually `unknown`,
+and `resolve` finds the stored change. `submit` finds the operation itself and
+gives `existing`. If the first copy is not committed yet when the second one
+fails, the read finds no row and the result can be `unavailable`. The read makes
+this less likely and does not exclude it.
+
+A claim ID of other work changes nothing and gives `unavailable`. The store
+compares the event, the tenant, the site, the subject and the actor. It does not
+compare the other input, such as a lifetime, the principal of a new token, a
+result or a revision. If only that input differs, the result is `unknown`, and
+`resolve` gives `won` for the first input.
 
 The database clock decides each expiry. The clock of the host does not.
+
+Only `management/store.mjs` and `management/schema.mjs` write to a version 2
+store. A test reads the other modules of `management/` and fails if one of them
+contains a write. `operationStore` in `management/operations.mjs` only reads.
+`management/state-sqlite.mjs` writes version 1 stores, and it refuses a version 2
+store.
+
+The operator methods `tenants.add`, `principals.add` and `sites.add` make the
+first rows of a tenant. `sites.list(tenant)` gives the sites of a tenant.
+`grants.list(tenant, site)` gives the grants of one site.
+
+The request, the digest and the action of an operation are permanent. A trigger
+refuses a change. It permits only that the request text becomes empty.
+
+## Limit on challenges
+
+Any person who can open a page can ask it for a challenge. Therefore one
+operation, and one registration link, can have at most 5 live challenges. The
+statement that adds the challenge counts them. At the limit it adds nothing: no
+challenge and no audit row. An expired or used challenge does not count.
+`challenges.retryAfter` gives the milliseconds until the oldest live challenge
+expires, or `null` below the limit. An unknown operation or link also gives
+`null`.
+
+Each new challenge also removes at most 10 expired challenges that were not
+used. The audit rows of those challenges stay.
 
 ## Writer authority
 
@@ -34,19 +78,67 @@ The table `writer_authority` has one row: the store ID, a generation and a
 phase. Each write checks all three. `writers.advance` moves the generation, and
 then each write of the old generation changes nothing.
 
+A service takes its store ID and its generation from its own configuration. It
+must never read the generation from the store. A service that does so would
+follow each move of the authority, and then no move could stop it.
+`managementStore` refuses to start without a generation. A test fails if a
+module of the service reads `writers.get` or the table `writer_authority`. The
+operator tool can read them, to compare the store with its own record.
+
 ## Audit record
 
-A trigger refuses an update or a delete of an audit row. Each row holds the
-digest of the row before it, so a lost or moved row is visible. The digest
-does not cover the time. A person who can write to the database can drop the
-triggers and make a new chain. The audit record does not protect against that
-person.
+A trigger refuses an update or a delete of an audit row. The digest of a row
+covers its claim ID, event, tenant, site, subject and actor. Each row also holds
+the digest of the row before it.
+
+The actor says who acted:
+
+| Actor | Meaning |
+| --- | --- |
+| `operator:<name>` | A person at the operator command |
+| `token:<digest>` | A bearer token |
+| `approval:<approval ID>` | The approval that started the work |
+| `passkey:<credential ID>` | A passkey that confirmed or refused |
+| `link:<digest>` | A registration link |
+| `page:<name>` | A page that asked for a challenge. The person is not known yet |
+
+`audit.verify()` reads the rows in order and reports the first bad row. The
+reason is `digest` if the row does not agree with its own digest, and `previous`
+if it does not follow the row before it. If all rows are good, it gives:
+
+- `count`: the number of rows
+- `last`: the digest that the last row holds
+- `full`: one digest of all these rows in order, with each column, also the time
+
+The store never holds `full`. Write down `count` and `full` in a place outside
+the store. Later, run `audit.verify({ count })` with the count that you kept. It
+stops at that row, so new rows do not matter. If `full` is not the value that you
+kept, an old row changed. If the store has fewer rows than that, the reason is
+`count`.
+
+`audit.verify()` alone has these limits. The kept `count` and `full` are
+necessary to find these changes:
+
+- A party who can write to the database can drop the triggers, change a row and
+  repair the digests. `verify()` then says that all rows are good. The digests
+  have no secret key, and `last` can stay the same.
+- The digest that a row holds does not cover the time of the row or the digest
+  of the row before it.
+- If the last rows are lost, the other rows are still good.
+
+A kept value protects only the rows that it counted. It does not show a change
+that was made before you wrote it down.
 
 ## Schema version 2
 
 `management/schema.sql` creates version 2. The service does not create or
 change tables. At startup it refuses each other version, and a store whose
 tables, indexes or triggers are not those of version 2.
+
+Version 2 is in no release yet, so it can still change without a new number. The
+service refuses a version 2 store that an earlier commit made, because its
+tables, indexes or triggers are different. No migration exists for such a store.
+Make it again.
 
 To move a version 1 store:
 
@@ -61,7 +153,9 @@ version 1 store has more, the migration fails. Decide the result of that work
 first. The migration also fails if a table, index or trigger is not one that
 version 1 made. It compares them before it commits, so the store stays version 1.
 This includes the table `controller_store_identity`, which the transfer code
-below can add. Queued work from version 1 has no expiry time, so it can be cancelled or
+below can add. The check does not see a table whose name starts with `_`,
+`sqlite_` or `libsql_`, so a version 1 store with such an extra table still
+migrates. Queued work from version 1 has no expiry time, so it can be cancelled or
 expired, but it cannot start.
 
 A store that the migration made has the same tables, indexes and triggers as a

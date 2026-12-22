@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { sqliteStore } from '../../management/sqlite.mjs';
-import { issueToken } from '../../management/auth.mjs';
-import { operationStore } from '../../management/operations.mjs';
-import { approvalStore } from '../../management/approvals.mjs';
+import { testStore } from '../../management/fixtures/store-v2.mjs';
+import { newClaimId } from '../../management/store.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -46,43 +45,37 @@ test('a changed saved candidate cannot consume the original approval', async () 
   const store = sqliteStore(path);
   const workers = [];
   try {
-    store.db.exec(readFileSync(new URL('../../management/schema.sql', import.meta.url), 'utf8'));
-    store.db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','requester'),('t','approver'); INSERT INTO sites VALUES ('t','example'); INSERT INTO grants VALUES ('t','approver','example','operations.approve'),('t','requester','example','sites.write')");
-    const requester = issueToken(), approver = issueToken();
-    const token = store.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)');
-    token.run(requester.digest, 't', 'requester', 1000);
-    token.run(approver.digest, 't', 'approver', 1000);
-    const operations = operationStore(store.db);
-    const approvals = approvalStore(store.db);
-    const request = { tenant: 't', principal: 'requester', site: 'example', key: 'retry',
-      request: JSON.stringify({ command: 'write', revision: original }), requesterDigest: requester.digest };
-    const submitted = operations.submit(request, 10);
-    assert.equal(submitted.kind, 'accepted');
-    const operationId = submitted.operation.id;
-    assert.equal(operations.submit(request, 11).operation.id, operationId);
-    assert.equal(operations.submit({ ...request, request: JSON.stringify({
-      command: 'write', revision: changed,
-    }) }, 12).kind, 'conflict');
+    const { store: { operations, approvals }, tokens: { requester, approver } } = await testStore(store.db, {
+      tenant: 't', sites: ['example'],
+      people: { requester: [['example', 'sites.write']], approver: [['example', 'operations.approve']] },
+    });
+    const operationId = newClaimId();
+    const request = { tenant: 't', site: 'example', key: 'retry', request: JSON.stringify({ command: 'write', revision: original }),
+      action: 'sites.write', requesterDigest: requester.digest, ttl: 60000 };
+    assert.equal((await operations.submit({ ...request, claimId: operationId })).kind, 'won');
+    const retry = await operations.submit({ ...request, claimId: newClaimId() });
+    assert.equal(retry.kind, 'existing');
+    assert.equal(retry.operation.id, operationId);
+    const changedRequest = JSON.stringify({ command: 'write', revision: changed });
+    assert.equal((await operations.submit({ ...request, claimId: newClaimId(), request: changedRequest })).kind, 'conflict');
     const scope = { tenant: 't', site: 'example', operationId, configRevision: 'config-1' };
-    assert.equal(approvals.issue({ ...scope, token: requester.token, expiresAt: 500 }, 100).kind, 'refused');
-    const approval = approvals.issue({ ...scope, token: approver.token, expiresAt: 500 }, 100);
-    assert.equal(approval.kind, 'approved');
-    const claim = configRevision => approvals.claim({ ...scope, ...approval, configRevision }, 200).kind;
-    assert.equal(claim('config-2'), 'refused');
-    assert.equal(operations.get('t', 'example', operationId).state, 'queued');
-    const consumed = () => store.db.prepare('SELECT consumed_at FROM approvals WHERE id=?').get(approval.approvalId).consumed_at;
+    const issue = async (approverDigest, claimId) => (await approvals.issue({ ...scope, claimId, approverDigest, ttl: 60000 })).kind;
+    assert.equal(await issue(requester.digest, newClaimId()), 'refused');
+    const approvalId = newClaimId();
+    assert.equal(await issue(approver.digest, approvalId), 'won');
+    const claim = async configRevision => (await operations.claim({ ...scope, approvalId, configRevision, claimId: newClaimId() })).kind;
+    assert.equal(await claim('config-2'), 'refused');
+    assert.equal((await operations.get('t', 'example', operationId)).state, 'queued');
+    const consumed = () => store.db.prepare('SELECT consumed_claim FROM approvals WHERE id=?').get(approvalId).consumed_claim;
     assert.equal(consumed(), null);
-    // A changed stored request must also fail with the original revision.
-    store.db.prepare('UPDATE operations SET request=? WHERE id=?')
-      .run(JSON.stringify({ command: 'write', revision: changed }), operationId);
-    assert.equal(claim('config-1'), 'refused');
-    assert.equal(consumed(), null);
-    store.db.prepare('UPDATE operations SET request=? WHERE id=?').run(request.request, operationId);
+    // The store does not let the approved request change.
+    assert.throws(() => store.db.prepare('UPDATE operations SET request=? WHERE id=?').run(changedRequest, operationId), /permanent/);
+    const claimIds = [newClaimId(), newClaimId()];
     const gate = new SharedArrayBuffer(4);
     const ready = [], results = [];
     for (let i = 0; i < 2; i++) {
       const worker = new Worker(new URL('./fixtures/approval-claim-worker.mjs', import.meta.url),
-        { workerData: { path, input: { ...scope, ...approval }, gate } });
+        { workerData: { path, input: { ...scope, approvalId, claimId: claimIds[i] }, gate } });
       workers.push(worker);
       ready.push(new Promise((resolve, reject) => {
         worker.on('message', m => { if (m === 'ready') resolve(); });
@@ -99,11 +92,13 @@ test('a changed saved candidate cannot consume the original approval', async () 
     Atomics.store(new Int32Array(gate), 0, 1);
     Atomics.notify(new Int32Array(gate), 0);
     const claims = await Promise.all(results);
-    assert.deepEqual([...claims].sort(), ['claimed', 'refused']);
-    assert.equal(claims.filter(kind => kind === 'claimed').length, 1);
-    assert.equal(consumed(), 200);
-    assert.equal(operations.get('t', 'example', operationId).state, 'running');
-    assert.equal(claim('config-1'), 'refused');
+    assert.deepEqual([...claims].sort(), ['refused', 'won']);
+    const winner = claimIds[claims.indexOf('won')];
+    assert.equal(consumed(), winner);
+    const row = await operations.get('t', 'example', operationId);
+    assert.equal(row.state, 'running');
+    assert.equal(row.run_claim, winner);
+    assert.equal(await claim('config-1'), 'refused');
   } finally {
     await Promise.all(workers.map(w => w.terminate()));
     store.close();
@@ -111,35 +106,35 @@ test('a changed saved candidate cannot consume the original approval', async () 
   }
 });
 
-test('a write grant cannot approve a stored remove request', () => {
-  const store = sqliteStore(':memory:');
+test('a write grant cannot submit, approve or start a remove request', async () => {
+  const database = sqliteStore(':memory:');
   try {
-    store.db.exec(readFileSync(new URL('../../management/schema.sql', import.meta.url), 'utf8'));
-    store.db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','requester'),('t','approver'); INSERT INTO sites VALUES ('t','example'); INSERT INTO grants VALUES ('t','approver','example','operations.approve'),('t','requester','example','sites.write')");
-    const requester = issueToken(), approver = issueToken();
-    const token = store.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)');
-    token.run(requester.digest, 't', 'requester', 1000);
-    token.run(approver.digest, 't', 'approver', 1000);
-    const operations = operationStore(store.db);
-    const approvals = approvalStore(store.db);
-    const submitted = operations.submit({ tenant: 't', principal: 'requester', site: 'example',
-      key: 'remove', request: JSON.stringify({ command: 'remove' }), requesterDigest: requester.digest }, 10);
-    assert.equal(submitted.kind, 'accepted');
-    const operationId = submitted.operation.id;
-    const scope = { tenant: 't', site: 'example', operationId, configRevision: 'revision-1' };
-    const issue = () => approvals.issue({ ...scope, token: approver.token, expiresAt: 500 }, 100);
-    assert.equal(issue().kind, 'refused');
-    assert.equal(store.db.prepare('SELECT count(*) AS n FROM approvals').get().n, 0);
-    assert.equal(operations.get('t', 'example', operationId).state, 'queued');
-    store.db.exec("INSERT INTO grants VALUES ('t','requester','example','sites.remove')");
-    const approval = issue();
-    assert.equal(approval.kind, 'approved');
-    store.db.exec("DELETE FROM grants WHERE principal='requester' AND action='sites.remove'");
-    assert.equal(approvals.claim({ ...scope, ...approval }, 200).kind, 'refused');
-    assert.equal(store.db.prepare('SELECT consumed_at FROM approvals WHERE id=?').get(approval.approvalId).consumed_at, null);
-    assert.equal(operations.get('t', 'example', operationId).state, 'queued');
-    store.db.exec("INSERT INTO grants VALUES ('t','requester','example','sites.remove')");
-    assert.equal(approvals.claim({ ...scope, ...approval }, 200).kind, 'claimed');
-    assert.equal(approvals.claim({ ...scope, ...approval }, 200).kind, 'refused');
-  } finally { store.close(); }
+    const { store, tokens: { requester, approver } } = await testStore(database.db, { tenant: 't', sites: ['example'],
+      people: { requester: [['example', 'sites.write']], approver: [['example', 'operations.approve']] } });
+    const scope = { tenant: 't', site: 'example' };
+    const grant = change => store.grants[change]({ claimId: newClaimId(), actor: 'test', ...scope, principal: 'requester', action: 'sites.remove' });
+    const operationId = newClaimId();
+    const submit = action => store.operations.submit({ claimId: operationId, ...scope, key: 'remove',
+      request: JSON.stringify({ command: 'remove' }), action, requesterDigest: requester.digest, ttl: 60000 });
+    await assert.rejects(submit('sites.write'), /Invalid store input: action/);
+    assert.equal((await submit('sites.remove')).kind, 'refused');
+    assert.equal((await grant('add')).kind, 'won');
+    assert.equal((await submit('sites.remove')).kind, 'won');
+    const work = { ...scope, operationId, configRevision: 'revision-1' };
+    const approvalId = newClaimId();
+    const issue = () => store.approvals.issue({ ...work, claimId: approvalId, approverDigest: approver.digest, ttl: 60000 });
+    const claim = () => store.operations.claim({ ...work, claimId: newClaimId(), approvalId });
+    assert.equal((await grant('remove')).kind, 'won');
+    assert.equal((await issue()).kind, 'refused');
+    assert.equal(database.db.prepare('SELECT count(*) AS n FROM approvals').get().n, 0);
+    assert.equal((await grant('add')).kind, 'won');
+    assert.equal((await issue()).kind, 'won');
+    assert.equal((await grant('remove')).kind, 'won');
+    assert.equal((await claim()).kind, 'refused');
+    assert.equal(database.db.prepare('SELECT consumed_at FROM approvals WHERE id=?').get(approvalId).consumed_at, null);
+    assert.equal((await store.operations.get('t', 'example', operationId)).state, 'queued');
+    assert.equal((await grant('add')).kind, 'won');
+    assert.equal((await claim()).kind, 'won');
+    assert.equal((await claim()).kind, 'refused');
+  } finally { database.close(); }
 });

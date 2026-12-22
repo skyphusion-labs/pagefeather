@@ -1,21 +1,78 @@
+// The old synchronous store of schema version 1. It makes rows for the tests of
+// the snapshot, transfer and backup code, which reads version 1 only. It refuses
+// a store of any other version. Product code writes only through ../store.mjs.
 import { createHash, randomUUID } from 'node:crypto';
-import { tokenDigest } from './auth.mjs';
-import { actions, requiredAction } from './actions.mjs';
+import { tokenDigest } from '../auth.mjs';
+import { actions, requiredAction } from '../actions.mjs';
+import { operationStore as readStore } from '../operations.mjs';
+import { publicResult } from '../public-result.mjs';
+
+function versionOne(db) {
+  const versions = db.prepare('SELECT version FROM schema_version').all().map(row => row.version);
+  if (versions.length !== 1 || versions[0] !== 1) throw new Error('This test store is for schema version 1 only');
+}
+
+export function operationStore(db) {
+  versionOne(db);
+  const reads = readStore(db);
+  const find = db.prepare('SELECT * FROM operations WHERE tenant = ? AND principal = ? AND key = ?');
+  const insert = db.prepare('INSERT OR IGNORE INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, result, required_action, requester_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)');
+  return {
+    // request is the validated, canonical JSON string from the transport.
+    submit({ tenant, principal, site, key, request, requesterDigest = null }, now = Date.now()) {
+      if (![tenant, principal, site, key, request].every(x => typeof x === 'string' && x.length > 0) ||
+          key.length > 128 || request.length > 65536) throw new Error('Invalid submission');
+      try {
+        if (JSON.stringify(JSON.parse(request)) !== request) throw new Error();
+      } catch { throw new Error('Invalid canonical request'); }
+      const action = requesterDigest === null ? null : requiredAction(request);
+      if (requesterDigest !== null && (!action || typeof requesterDigest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(requesterDigest))) throw new Error('Invalid authorized submission');
+      const digest = createHash('sha256').update(JSON.stringify([site, request])).digest('hex');
+      insert.run(randomUUID(), tenant, principal, site, key, digest, 'queued', now, now, request, action, requesterDigest);
+      const row = find.get(tenant, principal, key);
+      if (!row || row.digest !== digest || row.required_action !== action || row.requester_token !== requesterDigest) return { kind: 'conflict' };
+      return { kind: 'accepted', operation: row };
+    },
+    get(tenant, site, id) { return reads.get(tenant, site, id); },
+    finish(id, state, result, now = Date.now()) {
+      if (!['completed', 'refused', 'failed', 'partial', 'unknown'].includes(state)) {
+        throw new Error('Invalid terminal state');
+      }
+      // Store only the public projection. Raw CLI output never enters this table.
+      return db.prepare("UPDATE operations SET state = ?, result = ?, updated = ? WHERE id = ? AND state = 'running'")
+        .run(state, JSON.stringify(publicResult(result)), now, id).changes === 1;
+    },
+    recover(now = Date.now()) {
+      // Call only after exclusive ownership of the executor is established.
+      return db.prepare("UPDATE operations SET state = 'unknown', updated = ? WHERE state = 'running'")
+        .run(now).changes;
+    },
+    prune(before) {
+      if (!Number.isSafeInteger(before)) throw new Error('Invalid retention cutoff');
+      // Keep the key, digest, ID and outcome for the lifetime of the store.
+      // Partial and unknown effects remain available for reconciliation.
+      return db.prepare("UPDATE operations SET request = '', result = NULL WHERE updated < ? AND request != '' AND state IN ('completed', 'refused')")
+        .run(before).changes;
+    },
+    historyPage(tenant, site, options) { return reads.historyPage(tenant, site, options); },
+  };
+}
 
 const refused = () => ({ kind: 'refused' });
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
-export const MAX_APPROVAL_MS = 300000;
+const MAX_APPROVAL_MS = 300000;
 const timestamp = value => Number.isSafeInteger(value) && value >= 0;
 
 // Versioned tuple. request is the exact validated canonical JSON stored by submit.
-export function approvalDigest({ tenant, requester, site, operationId, expiresAt, request, configRevision, action }) {
+function approvalDigest({ tenant, requester, site, operationId, expiresAt, request, configRevision, action }) {
   return createHash('sha256').update(JSON.stringify([
     2, tenant, requester, site, operationId, expiresAt, request, configRevision, action,
   ]), 'utf8').digest('hex');
 }
 
-// Synchronous local store. New writes use the contract in store.mjs.
 export function approvalStore(db) {
+  versionOne(db);
   // schema.sql owns the table. Old approvals lack credential bindings and remain
   // unusable, because claim refuses a row without an action.
   db.exec('PRAGMA busy_timeout = 5000');

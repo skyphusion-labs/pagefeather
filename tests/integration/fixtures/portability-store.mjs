@@ -2,8 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { sqliteStore } from '../../../management/sqlite.mjs';
 import { issueToken } from '../../../management/auth.mjs';
-import { operationStore } from '../../../management/operations.mjs';
-import { approvalStore } from '../../../management/approvals.mjs';
+import { operationStore, approvalStore } from '../../../management/fixtures/store-v1.mjs';
 
 export function portabilityStore(path = ':memory:') {
   const store = sqliteStore(path);

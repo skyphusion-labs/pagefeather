@@ -21,9 +21,19 @@ const leaseMatches = (state, lease, phase) => state && lease &&
   state.storeId === lease.storeId && state.controllerId === lease.controllerId &&
   state.generation === lease.generation && state.phase === phase;
 
+// This file reads and writes version 1 stores only. A version 2 store changes
+// only through store.mjs.
+const hasMarker = db => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").get();
+function versionOne(db) {
+  const versions = hasMarker(db) ? db.prepare('SELECT version FROM schema_version').all() : [];
+  if (versions.length !== 1 || versions[0].version !== 1) transferError('incompatible');
+}
+
 export function initializeAuthority(db, { storeId, controllerId }) {
   if (!validId(storeId) || !validId(controllerId)) transferError('authority');
   return transaction(db, () => {
+    // The authority has its own database, without a version marker.
+    if (hasMarker(db)) versionOne(db);
     db.exec(`CREATE TABLE IF NOT EXISTS controller_authority (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), state TEXT NOT NULL
     )`);
@@ -111,6 +121,7 @@ export function sqliteAuthority(db, { fixtureActivation = false } = {}) {
 export function initializeStoreIdentity(db, storeId) {
   if (!validId(storeId)) transferError('authority');
   return transaction(db, () => {
+    versionOne(db);
     db.exec('CREATE TABLE IF NOT EXISTS controller_store_identity (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), store_id TEXT NOT NULL)');
     if (db.prepare('SELECT 1 FROM controller_store_identity').get()) transferError('authority');
     db.prepare('INSERT INTO controller_store_identity VALUES (1, ?)').run(storeId);
@@ -155,7 +166,7 @@ export function sqliteStateAdapter(db, { storeId, controllerId, authority }) {
     readTables,
     runWrite(lease, fn) {
       if (lease?.storeId !== storeId || lease.controllerId !== controllerId || typeof fn !== 'function' || fn.constructor?.name === 'AsyncFunction') transferError('authority');
-      return authority.withWriter(lease, () => { checkIdentity(); return fn(db); });
+      return authority.withWriter(lease, () => { checkIdentity(); versionOne(db); return fn(db); });
     },
     stageTables(data, { expectedStoreId }) {
       if (expectedStoreId !== storeId) transferError('authority');
@@ -183,7 +194,10 @@ export function sqliteStateAdapter(db, { storeId, controllerId, authority }) {
       authority.assertChanging();
       checkIdentity();
       if (!Number.isSafeInteger(at) || at < 0) transferError('authority');
-      return transaction(db, () => db.prepare('UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL').run(at).changes);
+      return transaction(db, () => {
+        versionOne(db);
+        return db.prepare('UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL').run(at).changes;
+      });
     },
   };
   storeHandles.set(adapter, { db, storeId, authority });

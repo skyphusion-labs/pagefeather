@@ -7,8 +7,10 @@
 // after it change state only if that claim row exists. A write resolves to:
 //   { kind: 'won', claimId }      the change is stored
 //   { kind: 'refused' }           a condition was not true; nothing changed
-//   { kind: 'unavailable' }       this request stored nothing
-//   { kind: 'unknown', claimId }  the reply was lost. Call resolve(claimId).
+//   { kind: 'unavailable' }       this request stored nothing that the store
+//                                 can see. A copy in transit can still arrive.
+//   { kind: 'unknown', claimId }  the reply was lost, or this same change is
+//                                 already stored. Call resolve(claimId).
 //                                 Never send the change again with a new claim.
 import { actions, approvalActions, packageActions, requiredAction } from './actions.mjs';
 import { historyQuery } from './history.mjs';
@@ -20,6 +22,10 @@ export const MAX_TTL = Object.freeze({
   approval: 300000, challenge: 300000, link: 600000, registration: 86400000, operation: 86400000,
   token: 366 * 86400000,
 });
+// Live challenges for one operation, and for one registration link.
+export const MAX_LIVE_CHALLENGES = 5;
+// Expired challenges that one new challenge removes.
+export const EXPIRED_BATCH = 10;
 const allActions = Object.values(actions);
 const readActions = [actions.operationsRead, actions.siteRead, actions.preflight, actions.approve];
 const writeActions = allActions.filter(action => !readActions.includes(action));
@@ -68,6 +74,15 @@ export async function shortCode(publicKey) {
   return (await sha256(publicKey)).slice(0, 16).match(/.{4}/g).join('-');
 }
 
+// An audit row stores this digest. The host makes it before the write, so it
+// cannot cover seq, at and previous. It has no secret key, so it finds damage,
+// but not a change by a party who can write to the database.
+const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+// The digest of all rows up to this one, with each column. The store never
+// holds it, so a value that the operator keeps outside shows each change.
+const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,
+  row.event, row.subject, row.actor, row.at, row.digest, row.previous]));
+
 export const newClaimId = () => crypto.randomUUID();
 
 const all = (...conditions) => conditions.reduce((left, right) => sql`${left} AND ${right}`);
@@ -78,7 +93,6 @@ const authority = ({ token, tenant, principal, site, action }) => sql`EXISTS (
   WHERE t.digest = ${token} AND t.tenant = ${tenant} AND t.principal = ${principal}
     AND t.revoked_at IS NULL AND t.expires_at > ${NOW} AND g.site = ${site} AND g.action = ${action})`;
 const principalOf = digest => sql`(SELECT principal FROM tokens WHERE digest = ${digest})`;
-const byPrincipal = digest => sql`(SELECT 'principal:' || principal FROM tokens WHERE digest = ${digest})`;
 
 const requesterCurrent = authority({
   token: sql`o.requester_token`, tenant: sql`o.tenant`, principal: sql`o.principal`,
@@ -109,20 +123,28 @@ export function managementStore(driver, { storeId, generation }) {
   const read = async statement => (await driver.read(statement)).rows;
   const one = async statement => (await read(statement))[0] ?? null;
 
-  // effects is a function of the condition that the claim row exists.
-  async function write({ claimId, event, tenant = null, site = null, subject, actor }, where, effects, fence = writer) {
+  // effects is a function of the condition that the claim row exists. actor is
+  // the name of an operator, or { kind, name }. The host must know all of it,
+  // because the digest of the audit row covers it.
+  // Resolves as write does, or to { kind: 'stored' } if this same change was
+  // stored before.
+  async function attempt({ claimId, event, tenant = null, site = null, subject, actor }, where, effects, fence) {
     check({ claimId }, { claimId: 'uuid' });
     if (typeof actor === 'string') {
       check({ actor }, { actor: 'id' });
       actor = 'operator:' + actor;
-    }
-    const digest = await sha256(JSON.stringify([1, claimId, event, tenant, site, subject]));
+    } else actor = actor.kind + ':' + actor.name;
+    const digest = await auditDigest({ claim_id: claimId, event, tenant, site, subject, actor });
     const won = sql`EXISTS (SELECT 1 FROM audit WHERE claim_id = ${claimId})`;
     const statements = [sql`INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest, previous)
       SELECT ${claimId}, ${tenant}, ${site}, ${event}, ${subject}, ${actor}, ${NOW}, ${digest},
         (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)
-      WHERE ${fence} AND ${where}`];
+      WHERE ${fence} AND ${where}`,
+    // A claim row of an earlier write must not start the effects of this one.
+    sql`INSERT INTO write_guard (ok) SELECT 0 WHERE changes() <> 1 AND ${won}`];
     for (const effect of effects(won, claimId)) {
+      // Removal of old rows can find nothing to remove.
+      if (effect.optional) { statements.push(effect.optional); continue; }
       // An effect that changes no row must cancel the claim too. The CHECK on
       // write_guard fails the transaction.
       statements.push(effect, sql`INSERT INTO write_guard (ok) SELECT 0 WHERE changes() = 0 AND ${won}`);
@@ -130,17 +152,61 @@ export function managementStore(driver, { storeId, generation }) {
     let results;
     try { results = await driver.atomic(statements); }
     catch (error) {
-      if (error instanceof StoreError && error.kind === 'unavailable') return { kind: 'unavailable' };
-      return { kind: 'unknown', claimId };
+      if (!(error instanceof StoreError) || error.kind !== 'unavailable') return { kind: 'unknown', claimId };
+      // This copy stored nothing. The network can deliver one request two times,
+      // so an earlier copy can have stored the change. If the read fails, nobody
+      // knows. A copy that is not committed yet is not visible here, so this read
+      // makes a wrong 'unavailable' less likely and cannot exclude it.
+      // The digest covers the claim ID, event, tenant, site, subject and actor.
+      // It does not cover the other input, such as a lifetime, a principal, a
+      // result or a revision. So the service makes one claim ID for each write,
+      // and does not take one from a request.
+      try {
+        const row = await one(sql`SELECT digest FROM audit WHERE claim_id = ${claimId}`);
+        return { kind: row?.digest === digest ? 'stored' : 'unavailable' };
+      } catch { return { kind: 'unknown', claimId }; }
     }
     const changes = Array.isArray(results) && results.length === statements.length ? results[0]?.changes : null;
     if (changes === 1) return { kind: 'won', claimId };
     return changes === 0 ? { kind: 'refused' } : { kind: 'unknown', claimId };
   }
 
+  // 'stored' is not 'won': only one caller can start the work of a claim.
+  async function write(row, where, effects, fence = writer) {
+    const result = await attempt(row, where, effects, fence);
+    return result.kind === 'stored' ? { kind: 'unknown', claimId: row.claimId } : result;
+  }
+
   const scope = { tenant: 'id', site: 'id' };
   const operationRow = (tenant, site, id, conditions) => sql`EXISTS (SELECT 1 FROM operations o
     WHERE o.id = ${id} AND o.tenant = ${tenant} AND o.site = ${site} AND ${conditions})`;
+
+  const tenants = {
+    add({ claimId, actor, tenant }) {
+      check({ actor, tenant }, { actor: 'id', tenant: 'id' });
+      return write({ claimId, event: 'tenant.add', tenant, subject: tenant, actor },
+        sql`NOT EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`,
+        won => [sql`INSERT INTO tenants (id) SELECT ${tenant} WHERE ${won}`]);
+    },
+  };
+  const tenantExists = tenant => sql`EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`;
+  const principals = {
+    add({ claimId, actor, tenant, principal }) {
+      check({ actor, tenant, principal }, { actor: 'id', tenant: 'id', principal: 'id' });
+      return write({ claimId, event: 'principal.add', tenant, subject: principal, actor },
+        sql`${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM principals WHERE tenant = ${tenant} AND id = ${principal})`,
+        won => [sql`INSERT INTO principals (tenant, id) SELECT ${tenant}, ${principal} WHERE ${won}`]);
+    },
+  };
+  const sites = {
+    add({ claimId, actor, tenant, site }) {
+      check({ actor, tenant, site }, { actor: 'id', ...scope });
+      return write({ claimId, event: 'site.add', tenant, site, subject: site, actor },
+        sql`${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})`,
+        won => [sql`INSERT INTO sites (tenant, id) SELECT ${tenant}, ${site} WHERE ${won}`]);
+    },
+    list: tenant => read(sql`SELECT tenant, id FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+  };
 
   const tokens = {
     // digest is the SHA-256 of the token. The store never sees the token.
@@ -174,6 +240,9 @@ export function managementStore(driver, { storeId, generation }) {
     };
   }
   const grants = {
+    // The grants of one site. site null gives the grants for the tenant only.
+    list: (tenant, site) => read(sql`SELECT tenant, principal, site, action FROM grants
+      WHERE tenant = ${tenant} AND site IS ${site} ORDER BY principal, action`),
     // site null is a grant for the tenant only. It never authorizes a site.
     add(input) {
       const { claimId, actor, tenant, principal, site, action } = input;
@@ -261,28 +330,29 @@ export function managementStore(driver, { storeId, generation }) {
             AND state = 'active' AND revision = ${enrollmentRevision})`,
           sql`EXISTS (SELECT 1 FROM policies WHERE tenant = ${tenant} AND site = ${site} AND revision = ${policyRevision})`);
       }
-      const result = await write({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
-        actor: byPrincipal(requesterDigest) }, all(...conditions),
+      const result = await attempt({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
+        actor: { kind: 'token', name: requesterDigest } }, all(...conditions),
       won => [sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
           request, required_action, requester_token, expires_at, change_id, enrollment_revision, policy_revision)
         SELECT ${claimId}, ${tenant}, ${principal}, ${site}, ${key}, ${digest}, 'queued', ${NOW}, ${NOW},
           ${request}, ${action}, ${requesterDigest}, ${expires}, ${changeId}, ${enrollmentRevision}, ${policyRevision}
-        WHERE ${won}`]);
-      if (result.kind !== 'refused') return result;
+        WHERE ${won}`], writer);
+      if (!['refused', 'stored'].includes(result.kind)) return result;
+      const none = result.kind === 'stored' ? { kind: 'unknown', claimId } : result;
       try {
         const row = await one(sql`SELECT * FROM operations WHERE tenant = ${tenant} AND principal = ${principal}
           AND key = ${key} AND ${requester}`);
-        if (!row) return result;
+        if (!row) return none;
         const same = row.digest === digest && row.required_action === action &&
           row.requester_token === requesterDigest && row.change_id === changeId;
         return same ? { kind: 'existing', operation: row } : { kind: 'conflict' };
-      } catch { return { kind: 'unavailable' }; }
+      } catch { return none === result ? { kind: 'unavailable' } : none; }
     },
     // The requester stops its own queued work.
     cancel({ claimId, tenant, site, operationId, requesterDigest }) {
       check({ tenant, site, operationId, requesterDigest }, { ...scope, operationId: 'uuid', requesterDigest: 'digest' });
       const requester = authority({ token: requesterDigest, tenant, principal: sql`o.principal`, site, action: sql`o.required_action` });
-      return write({ claimId, event: 'operation.cancel', tenant, site, subject: operationId, actor: byPrincipal(requesterDigest) },
+      return write({ claimId, event: 'operation.cancel', tenant, site, subject: operationId, actor: { kind: 'token', name: requesterDigest } },
         operationRow(tenant, site, operationId, sql`o.state = 'queued' AND ${requester}`),
         won => [sql`UPDATE operations SET state = 'cancelled', updated = ${NOW} WHERE id = ${operationId} AND ${won}`]);
     },
@@ -300,7 +370,7 @@ export function managementStore(driver, { storeId, generation }) {
       const approver = authority({ token: sql`a.approver_token`, tenant: sql`a.tenant`,
         principal: sql`a.approver`, site: sql`a.site`, action: actions.approve });
       return write({ claimId, event: 'operation.claim', tenant, site, subject: operationId,
-        actor: sql`(SELECT 'principal:' || approver FROM approvals WHERE id = ${approvalId})` },
+        actor: { kind: 'approval', name: approvalId } },
       operationRow(tenant, site, operationId, all(tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
         sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id
           AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}
@@ -348,7 +418,7 @@ export function managementStore(driver, { storeId, generation }) {
         { ...scope, operationId: 'uuid', approverDigest: 'digest', configRevision: 'id' });
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
-      return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: byPrincipal(approverDigest) },
+      return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: { kind: 'token', name: approverDigest } },
         operationRow(tenant, site, operationId, all(queued, tokenApproves, requesterCurrent, revisionsCurrent,
           authority({ token: approverDigest, tenant, principal: approver, site, action: actions.approve }),
           sql`${approver} <> o.principal`)),
@@ -390,8 +460,7 @@ export function managementStore(driver, { storeId, generation }) {
       WHERE k.tenant = o.tenant AND k.site = o.site AND k.credential_id = ${credentialId} AND g.action = o.required_action)`;
     if (confirm) conditions.push(onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
-      actor: sql`(SELECT 'passkey:' || principal FROM passkeys WHERE tenant = ${tenant} AND site = ${site}
-        AND credential_id = ${credentialId})` },
+      actor: { kind: 'passkey', name: credentialId } },
     operationRow(tenant, site, operationId, all(...conditions)),
     won => [
       useChallenge(challengeDigest, claimId, won),
@@ -405,28 +474,48 @@ export function managementStore(driver, { storeId, generation }) {
     ]);
   }
 
+  // Any person can ask a page for a challenge, so the number is limited here.
+  const live = match => sql`${match} AND used_claim IS NULL AND expires_at > ${NOW}`;
+  const belowLimit = match => sql`(SELECT count(*) FROM challenges WHERE ${live(match)}) < ${MAX_LIVE_CHALLENGES}`;
+  const removeExpired = won => ({ optional: sql`DELETE FROM challenges WHERE ${won} AND digest IN (
+    SELECT digest FROM challenges WHERE used_claim IS NULL AND expires_at <= ${NOW} ORDER BY expires_at LIMIT ${EXPIRED_BATCH})` });
+
   const challenges = {
     // digest is the SHA-256 of the random challenge. The change digest and the
-    // revisions come from the stored operation, never from the caller.
+    // revisions come from the stored operation, never from the caller. actor is
+    // the page that asked. The person is not known yet.
     issue({ claimId, actor, tenant, site, purpose, digest, ttl, operationId = null, linkDigest = null }) {
       check({ actor, tenant, site, digest }, { actor: 'id', ...scope, digest: 'digest' });
       const expires = lifetime(ttl, MAX_TTL.challenge);
-      const row = { claimId, event: 'challenge.' + purpose, tenant, site, subject: digest, actor };
+      const row = { claimId, event: 'challenge.' + purpose, tenant, site, subject: digest, actor: { kind: 'page', name: actor } };
       if (purpose === 'register' && operationId === null) {
         check({ linkDigest }, { linkDigest: 'digest' });
-        return write(row, linkLive(tenant, site, linkDigest),
-          won => [sql`INSERT INTO challenges (digest, tenant, site, purpose, link_digest, enrollment_revision, expires_at)
+        return write(row, sql`${linkLive(tenant, site, linkDigest)} AND ${belowLimit(sql`link_digest = ${linkDigest}`)}`,
+          won => [removeExpired(won), sql`INSERT INTO challenges (digest, tenant, site, purpose, link_digest, enrollment_revision, expires_at)
             SELECT ${digest}, l.tenant, l.site, ${purpose}, l.digest, l.enrollment_revision, ${expires}
             FROM registration_links l WHERE l.digest = ${linkDigest} AND ${won}`]);
       }
       if (!['confirm', 'refuse'].includes(purpose) || linkDigest !== null) throw new Error('Invalid store input: purpose');
       check({ operationId }, { operationId: 'uuid' });
       return write(row,
-        operationRow(tenant, site, operationId, all(queued, revisionsCurrent, sql`o.enrollment_revision IS NOT NULL`)),
-        won => [sql`INSERT INTO challenges (digest, tenant, site, purpose, operation_id, change_digest,
+        operationRow(tenant, site, operationId, all(queued, revisionsCurrent, sql`o.enrollment_revision IS NOT NULL`,
+          belowLimit(sql`operation_id = ${operationId}`))),
+        won => [removeExpired(won), sql`INSERT INTO challenges (digest, tenant, site, purpose, operation_id, change_digest,
             enrollment_revision, policy_revision, expires_at)
           SELECT ${digest}, o.tenant, o.site, ${purpose}, o.id, o.digest, o.enrollment_revision, o.policy_revision, ${expires}
           FROM operations o WHERE o.id = ${operationId} AND ${won}`]);
+    },
+    // The milliseconds until the oldest live challenge of one operation or one
+    // link expires, if the limit is reached. If not, null. An unknown target
+    // gives null too, so the answer does not show whether the target exists.
+    async retryAfter(tenant, site, { operationId = null, linkDigest = null }) {
+      check({ tenant, site }, scope);
+      if ((operationId === null) === (linkDigest === null)) throw new Error('Invalid store input: operationId or linkDigest');
+      if (operationId === null) check({ linkDigest }, { linkDigest: 'digest' });
+      else check({ operationId }, { operationId: 'uuid' });
+      const match = operationId === null ? sql`link_digest = ${linkDigest}` : sql`operation_id = ${operationId}`;
+      return (await one(sql`SELECT min(expires_at) - ${NOW} AS wait FROM challenges
+        WHERE tenant = ${tenant} AND site = ${site} AND ${live(match)} AND NOT ${belowLimit(match)}`)).wait;
     },
     // Call these only after the WebAuthn assertion is verified.
     confirm: input => decide('confirm', input),
@@ -462,7 +551,7 @@ export function managementStore(driver, { storeId, generation }) {
       const expires = lifetime(ttl, MAX_TTL.registration);
       const code = await shortCode(publicKey);
       return write({ claimId, event: 'passkey.register', tenant, site, subject: claimId,
-        actor: sql`(SELECT 'link:' || principal FROM registration_links WHERE digest = ${linkDigest})` },
+        actor: { kind: 'link', name: linkDigest } },
       all(linkLive(tenant, site, linkDigest), sql`EXISTS (SELECT 1 FROM challenges c WHERE c.digest = ${challengeDigest}
         AND c.purpose = 'register' AND c.link_digest = ${linkDigest} AND c.tenant = ${tenant} AND c.site = ${site}
         AND c.used_claim IS NULL AND c.expires_at > ${NOW})`),
@@ -540,10 +629,48 @@ export function managementStore(driver, { storeId, generation }) {
     } catch { return { kind: 'unknown', claimId }; }
   }
 
+  const audit = {
+    // principal is found from the token, link, approval or passkey that the row
+    // names. It is null for an operator and for a page.
+    list: tenant => read(sql`SELECT a.*, CASE substr(a.actor, 1, instr(a.actor, ':') - 1)
+        WHEN 'token' THEN (SELECT principal FROM tokens WHERE digest = substr(a.actor, 7))
+        WHEN 'link' THEN (SELECT principal FROM registration_links WHERE digest = substr(a.actor, 6))
+        WHEN 'approval' THEN (SELECT approver FROM approvals WHERE id = substr(a.actor, 10))
+        WHEN 'passkey' THEN (SELECT principal FROM passkeys WHERE tenant = a.tenant AND site = a.site
+          AND credential_id = substr(a.actor, 9)) END AS principal
+      FROM audit a WHERE a.tenant = ${tenant} ORDER BY a.seq`),
+    // Read the rows of the store in order and give the first bad row. Keep count
+    // and full outside the store. Give that count again to stop at the same row
+    // later, and compare full. verify alone cannot show a change by a party who
+    // can write to the database.
+    async verify({ pageSize = 500, count: end = null } = {}) {
+      check({ pageSize }, { pageSize: 'positive' });
+      if (end !== null) check({ count: end }, { count: 'positive' });
+      let count = 0, seq = 0, last = null, full = null;
+      for (;;) {
+        const limit = end === null ? pageSize : Math.min(pageSize, end - count);
+        const page = await read(sql`SELECT * FROM audit WHERE seq > ${seq} ORDER BY seq LIMIT ${limit}`);
+        for (const row of page) {
+          const reason = row.previous !== last ? 'previous' : row.digest !== await auditDigest(row) ? 'digest' : null;
+          if (reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason };
+          ({ seq, digest: last } = row);
+          full = await fullDigest(full, row);
+          count++;
+        }
+        if (count === end) return { ok: true, count, last, full };
+        if (page.length < limit) {
+          // Fewer rows than the operator counted before.
+          if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };
+          return { ok: true, count, last, full };
+        }
+      }
+    },
+  };
+
   return {
     // The database clock decides expiry here too, before the host sees the row.
     auth: authStore((text, params) => read({ sql: text, params }), ' AND expires_at > ' + NOW.sql),
-    tokens, grants, enrollments, policies, operations, approvals, challenges, passkeys, writers, resolve,
-    audit: { list: tenant => read(sql`SELECT * FROM audit WHERE tenant = ${tenant} ORDER BY seq`) },
+    tenants, principals, sites, tokens, grants, enrollments, policies, operations, approvals, challenges, passkeys,
+    writers, audit, resolve,
   };
 }

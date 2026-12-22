@@ -407,22 +407,23 @@ restore and data deletion need their own authorization.
 
 ### What the current code does not provide
 
-`management/approvals.mjs`, `operations.mjs` and `schema.sql` are a base, not
-the whole mechanism. Build and test each item before the feature is on.
+`management/store.mjs` and `management/schema.sql` are a base, not
+the whole mechanism. "In the store" means that the store has the rule, but no
+route, page or executor uses it. Build and test each item before the feature is on.
 
 | Need | Today | Owner |
 | --- | --- | --- |
-| One person confirms their own change, within the limits above | `issue` and `claim` always refuse the same principal. Keep that for bearer tokens. | #3231 |
-| A store for passkeys, challenges and registration links | None in the schema. | #3231 |
-| A passkey confirmation bound to the change digest | `issue` and `claim` read bearer tokens from `tokens`. | #3231 |
-| A package action, proposed `packages.write` | `write` maps to the general `sites.write`. Do not grant that for this flow. | #3231 |
-| Enrollment revision per tenant and site, read inside the claim transaction | The caller supplies one revision string. No enrollment table exists. | #3231 |
-| One running or unknown operation per site | `claim` guards one operation row. | #3233 |
-| Expiry and cancellation of queued work | A queued operation has neither. | #3233 |
-| One operation at most per change | The unique key is tenant, principal and idempotency key. | #3233 |
+| One person confirms their own change, within the limits above | In the store, under the site policy. `approvals.issue` and `operations.claim` always refuse the same principal. Keep that for bearer tokens. | #3231 |
+| A store for passkeys, challenges and registration links | In the store. | #3231 |
+| A passkey confirmation bound to the change digest | In the store: `challenges.confirm`. WebAuthn verification does not exist. | #3231 |
+| A package action, proposed `packages.write` | The action exists, and no executor does. `write` maps to the general `sites.write`. Do not grant that for this flow. | #3231 |
+| Enrollment revision per tenant and site, read inside the claim transaction | In the store. | #3231 |
+| One running or unknown operation per site | In the store. | #3233 |
+| Expiry and cancellation of queued work | In the store. Nothing calls `operations.expire`. | #3233 |
+| One operation at most per change | In the store. | #3233 |
 | The output digest on the operation | No column. | #3233 |
-| A restart during a build that does not block the site | `recover` sets every running operation to unknown. Record the first provider write and use failed before it. | #3233 |
-| An audit log | Pending. | #3233 |
+| A restart during a build that does not block the site | `operations.recover` sets a running operation to unknown, and that blocks the site. Record the first provider write and use failed before it. | #3233 |
+| An audit log | In the store. Retention is pending. | #3233 |
 | Intake key, upload and status routes with exact-origin access | No such routes. | #3234, #3245 |
 | Builder with no open network access | A GitHub-hosted runner has open egress. | #3246 |
 | A management service that a solo owner can install in their own account | Not part of any site install command. | #3242 |

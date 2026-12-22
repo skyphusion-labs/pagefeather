@@ -42,21 +42,27 @@ test('history exposes cursor and rejects invalid limits', async () => {
 
 import { readFileSync } from 'node:fs';
 import { sqliteStore } from './sqlite.mjs';
+import { testStore } from './fixtures/store-v2.mjs';
 import { operationStore } from './operations.mjs';
+import { newClaimId } from './store.mjs';
 
 test('real store denies revoked, expired and cross-scope requests and projects results', async () => {
   const auth = sqliteStore(':memory:');
   try {
-    auth.db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-    auth.db.exec("INSERT INTO tenants VALUES ('t'), ('u'); INSERT INTO principals VALUES ('t','p'), ('t','q'); INSERT INTO sites VALUES ('t','s'), ('t','other'); INSERT INTO grants VALUES ('t','p','s','operations.read'), ('t','q','s','operations.read')");
-    const a = issueToken(), b = issueToken();
-    const insert = auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)');
-    insert.run(a.digest, 't', 'p', Date.now() + 10000);
-    insert.run(b.digest, 't', 'q', Date.now() + 10000);
+    const { store, tokens: { p: a, q: b } } = await testStore(auth.db, { tenant: 't', sites: ['s', 'other'], people: {
+      p: [['s', 'operations.read'], ['s', 'sites.write']], q: [['s', 'operations.read'], ['s', 'operations.approve']],
+    } });
+    const id = newClaimId(), approvalId = newClaimId(), runClaimId = newClaimId();
+    const scope = { tenant: 't', site: 's', operationId: id };
+    for (const { kind } of [
+      await store.operations.submit({ claimId: id, tenant: 't', site: 's', key: 'k', request: '{"command":"write"}',
+        action: 'sites.write', requesterDigest: a.digest, ttl: 60000 }),
+      await store.approvals.issue({ claimId: approvalId, ...scope, approverDigest: b.digest, configRevision: 'c', ttl: 60000 }),
+      await store.operations.claim({ claimId: runClaimId, ...scope, approvalId, configRevision: 'c' }),
+      await store.operations.finish({ claimId: newClaimId(), actor: 'test', ...scope, runClaimId, state: 'failed',
+        result: { code: 1, ok: false, error: { kind: 'provider', message: 'private' } } }),
+    ]) assert.equal(kind, 'won');
     const operations = operationStore(auth.db);
-    const id = operations.submit({ tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' }).operation.id;
-    auth.db.prepare("UPDATE operations SET state = 'running' WHERE id = ?").run(id);
-    operations.finish(id, 'failed', { code: 1, ok: false, error: { kind: 'provider', message: 'private' } });
     const handler = managementHandler({ auth, operations });
     const call = (token, tenant = 't', site = 's', suffix = '/' + id) => handler(new Request(
       'http://localhost/api/v1/tenants/' + tenant + '/sites/' + site + '/operations' + suffix,
