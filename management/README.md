@@ -50,12 +50,18 @@ The service accepts only one origin and one Host header. The default is
 stops the start. A request with another host or port gets `wrong_origin`.
 See [hosting](edge.md).
 The current routes expose health, OpenAPI and authorized operation reads.
-The routes that submit and cancel a harmless test change are off by default.
-See [write routes](edge.md#write-routes). To turn them on for this local
-service, set `PF_MANAGEMENT_WRITES=test-change`, `PF_MANAGEMENT_STORE_ID` and
-`PF_MANAGEMENT_GENERATION`, and add the three names to `--allow-env` below. The
-two store values must be the same as in the database. Without access to the
-switch variable, the routes stay off.
+Each start needs `PF_MANAGEMENT_STORE_ID` and `PF_MANAGEMENT_GENERATION`, and
+Deno access to both. The two values must be the same as in the database. The
+service does not start without them, or on another store. The command
+`pagefeather manage install --provider local` sets up a store and prints a
+start command with both values.
+
+The routes that submit and cancel a harmless test change, the passkey routes and
+the two pages are off by default. One switch turns them all on. See
+[the switch](edge.md#the-switch). To turn it on for this local
+service, set `PF_MANAGEMENT_WRITES=test-change` and add that name to
+`--allow-env` below. Without access to the switch variable, all of them stay
+off. Passkeys also need the `http://localhost` origin.
 
 From the repository root, use a dedicated database directory.
 Startup requires exactly one row in `schema_version` with version 2.
@@ -66,17 +72,21 @@ Startup also compares each table, index and trigger with those of version 2,
 and refuses a store that differs.
 
 For a local service with status disabled, start with a new database.
-The first two lines create the directory and initialize the database.
-Skip them on later starts.
+The first three lines create the directory, initialize the database and name
+the store in it. Skip them on later starts. To start a database that has no
+store name yet, run the third line one time.
 
 ```sh
 mkdir -p "$PWD/var/management"
 sqlite3 "$PWD/var/management/auth.db" < management/schema.sql
+sqlite3 "$PWD/var/management/auth.db" "INSERT INTO writer_authority VALUES (1, 'local-store', 1, 'active')"
 export PF_MANAGEMENT_SQLITE="$PWD/var/management/auth.db"
 export PF_MANAGEMENT_PORT=8080
+export PF_MANAGEMENT_STORE_ID=local-store
+export PF_MANAGEMENT_GENERATION=1
 unset PF_MANAGEMENT_STATUS_CONFIG
 deno run --no-prompt \
-  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,PF_MANAGEMENT_STORE_ID,PF_MANAGEMENT_GENERATION \
   --allow-read="$PWD/var/management" --allow-write="$PWD/var/management" \
   --allow-net=127.0.0.1:8080 management/serve.mjs
 ```
@@ -97,7 +107,7 @@ access only to the configured variables, package files, database
 directory and Node executable. The service requires
 sites.read on the target site.
 
-For status, keep the database and port settings above. For example,
+For status, keep the database, port and store settings above. For example,
 use a config with `packageRoot` set to `/opt/pagefeather`, `node` set to
 `/usr/local/bin/node` and one `tokenEnv` named `PF_STATUS_TOKEN`.
 Supply that variable from the operator secret store before launch.
@@ -105,7 +115,7 @@ Supply that variable from the operator secret store before launch.
 ```sh
 export PF_MANAGEMENT_STATUS_CONFIG="$PWD/status.json"
 deno run --no-prompt \
-  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,PF_STATUS_TOKEN \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,PF_MANAGEMENT_STORE_ID,PF_MANAGEMENT_GENERATION,PF_STATUS_TOKEN \
   --allow-read="$PWD/var/management,$PF_MANAGEMENT_STATUS_CONFIG,/opt/pagefeather" \
   --allow-write="$PWD/var/management" --allow-run=/usr/local/bin/node \
   --allow-net=127.0.0.1:8080 management/serve.mjs
@@ -187,3 +197,13 @@ The store accepts a request only if it is exactly the text that JavaScript
 - A surrogate without its partner is a lowercase `\udxxx` escape.
 
 The digest of the change covers these exact bytes.
+
+## Process cleanup test (#3972)
+
+Run `deno test -A management/execution-process_test.mjs`.
+The tracked fixture signals readiness after its grandchild writes the PID.
+The test allows 15 seconds for that signal. It then starts a three-second
+timer to cancel the command through the executor's abort signal.
+The test checks that the recorded process disappears. The output cap
+has a separate case. The inherited pipe test still uses the supervisor's
+own timeout. These tests do not change production deadlines.

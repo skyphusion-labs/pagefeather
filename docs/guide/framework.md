@@ -27,7 +27,8 @@ Provisioning is a table of descriptors (`B_DOSQL_DESCRIPTORS` in `deploy/provisi
 
 | Integration | Default |
 | --- | --- |
-| Base object cache, and the L2 KV object cache (per-site `OC_KV`) | On |
+| Base (in-memory) object cache | On |
+| L2 KV object cache (per-site `OC_KV`, [limits](limits.md#the-persistent-object-cache-is-off-by-default-2648)) | Opt-in |
 | WP-Cron on a Durable Object alarm | On |
 | Images offload (Cloudflare Images) and R2 media | On |
 | Email Sending (`EMAIL` binding) | On |

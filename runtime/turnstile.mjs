@@ -388,6 +388,8 @@ export class TurnstileSlot {
 // The Retry-After a Store API outage answer gets (#351): the object answered 503 for the block
 // checkout because the verifier was unreachable, and nothing was written, so a retry is safe.
 export const TURNSTILE_RETRY_AFTER_S = '5';
-export function retryAfterFor(route, preverified, status) {
+export function retryAfterFor(route, preverified, status, headers) {
+	// The SQL failure response owns its retry decision even during a verifier outage.
+	if (headers?.has('x-sql-failure')) return '';
 	return route === 'store' && status === 503 && preverified && preverified.error ? TURNSTILE_RETRY_AFTER_S : '';
 }

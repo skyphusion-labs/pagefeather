@@ -2,15 +2,16 @@
 // SQLite, on the offline copies and on a live provider. A verdict comes from
 // the stored rows. A reply can only make a verdict worse.
 import { readFileSync } from 'node:fs';
-import { actions } from '../actions.mjs';
+import { actions, testChangeRequest } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { migrateStore } from '../schema.mjs';
 import { contractCases } from '../store-contract.mjs';
-import { NOW } from '../store-driver.mjs';
+import { NOW, WORK } from '../store-driver.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { assumptions, emptyStore } from './assumptions.mjs';
+import { LIFTED_FOR } from './call.mjs';
 import { connect } from './connect.mjs';
-import { clean, lostBy, oneTry, reason, watched } from './noreply.mjs';
+import { clean, failureList, lostBy, oneTry, reason, sleep, waitBefore, watched } from './noreply.mjs';
 import { openPool } from './pool.mjs';
 
 // With no fault in n rounds, a fault that shows in more than 1 - 0.05^(1/n) of
@@ -123,7 +124,7 @@ export function judgeCopies(rounds, after) {
 export const controlVerdict = (claims, revoked) => claims.some(f => /: \d+ claims are stored$/.test(f)) &&
   revoked.some(f => f.includes('after the revocation')) ? 'red, as expected' : 'NOT RED';
 
-export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT } = {}) {
+export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT, pause = sleep } = {}) {
   const started = Date.now();
   const main = connect(target);
   // Only a test of this file passes adapt, to put a fault in the driver.
@@ -132,7 +133,10 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
   const report = { assumptions: [], cases: {}, stopped: null, cause: null, triedAgain: 0,
     noReplies: { count: 0, list: [] }, otherErrors: { count: 0, list: [] } };
   // Each lost reply is in the result. Another error is too, but not in the checks, which cause errors.
-  const note = ({ lost, why, ms, when }) => {
+  const under = failureList(started);
+  const note = found => {
+    const { lost, why, ms, when } = found;
+    under.add(found);
     if (!lost && phase.startsWith('rule')) return;
     const kept = lost ? report.noReplies : report.otherErrors;
     const row = { in: phase, cause: clean(why), requestTime: ms, sinceStart: when - started };
@@ -141,6 +145,9 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     log((lost ? 'no reply: ' : 'an error: ') + JSON.stringify(row));
   };
   main.driver = watched(adapt(main.driver), note);
+  // A reader of a result must see where the limit of the provider was not on (#3945).
+  report.work = { declared: main.driver.work ?? 'no limit is declared', used: WORK.any, liftedFor: LIFTED_FOR };
+  log('work limit: ' + JSON.stringify(report.work));
   let pool;
   const usage = () => {
     const a = main.usage(), b = pool?.usage() ?? { written: 0, requests: 0 };
@@ -153,7 +160,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
   const direct = list => main.driver.atomic(list.map(sql => ({ sql, params: [] })));
   const finish = (name, valid, result) => {
     collect();
-    report.cases[name] = { verdict: result.faults.length ? 'fail' : valid ? 'pass' : 'not valid', ...result };
+    report.cases[name] = { verdict: result.faults.length ? 'fail' : valid ? 'pass' : 'not valid', ...result, failures: under.take() };
     log(name + ': ' + report.cases[name].verdict + ' ' + JSON.stringify({ ...result, faults: result.faults.slice(0, 3) }));
   };
   const collect = () => main.take().forEach(note);
@@ -171,13 +178,14 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         const text = await Promise.race([(count ? again : run)(one.driver), one.lost]);
         return { verdict: 'pass', count, text };
       } catch (error) {
-        if (!lostBy(error)) return { verdict: 'fail', count, error };
+        // Wait for the open requests, so that their failures are under this check.
         await one.settled();
+        if (!lostBy(error)) return { verdict: 'fail', count, error };
         // 'unavailable' is an answer of the driver about a request, so only 'unknown' is tried again.
         if (error.kind !== 'unknown' || count >= CHECK_AGAIN || report.triedAgain >= RUN_AGAIN) return { verdict: 'no reply', count, error };
         report.triedAgain++;
         log('no reply in ' + phase + ': it runs again, number ' + (count + 1) + ' of ' + CHECK_AGAIN);
-        await new Promise(done => setTimeout(done, againWait));
+        await pause(waitBefore(error) || againWait);
       }
     }
   }
@@ -200,7 +208,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     if (purpose !== 'token') {
       statements.push(`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, required_action,
         requester_token, expires_at, change_id, enrollment_revision, policy_revision) VALUES ` +
-        values(list.map(r => [r.operationId, 't', 'dev', r.site, r.site, DIGEST, 'queued', 1, 1, '{}', action, r.token.digest, hour,
+        values(list.map(r => [r.operationId, 't', 'dev', r.site, r.site, DIGEST, 'queued', 1, 1, packaged ? testChangeRequest : '{}', action, r.token.digest, hour,
           packaged ? 'change' : null, packaged ? 1 : null, packaged ? 1 : null])));
     }
     if (purpose === 'claim') {
@@ -278,7 +286,9 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         for (const [, before] of checks.slice(from, n)) await before(driver);
         return run(driver);
       });
-      report.assumptions.push({ name, verdict, triedAgain: count, ...(text ? { note: text } : {}), ...(error ? { cause: reason(error) } : {}) });
+      // A rule causes errors on purpose, so a rule that passed does not name them.
+      const failures = under.take();
+      report.assumptions.push({ name, verdict, triedAgain: count, ...(text ? { note: text } : {}), ...(error ? { cause: reason(error), failures } : {}) });
       log('assumption ' + (n + 1) + ' ' + (verdict === 'fail' ? 'FAIL' : verdict) + ': ' + name + (text ? ' (' + text + ')' : '') + (error ? ': ' + reason(error) : ''));
       if (error) throw new RunStopped(verdict === 'fail' ? 'An assumption failed' : 'A check got no reply', { cause: error });
     }
@@ -310,6 +320,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     await ask(everyClient(() => authorizeBody(warm)), 200);
 
     phase = 'the races';
+    under.take(); // noReplies and otherErrors have the failures of the setup.
     await sameTime('many claimers of one operation', plan.claimRounds, 'claim', claimBody);
     await sameTime('many users of one challenge', plan.challengeRounds, 'challenge', confirmBody);
     {
@@ -405,6 +416,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         claims: { rounds: claims.rounds, storedClaims: claims.winners, faults: claims.faults.length },
         revocation: { rounds: revoked.rounds, claimsAfterRevocation: count(revoked.faults, f => f.includes('after the revocation')) },
         examples: [...claims.faults.slice(0, 2), ...revoked.faults.filter(f => f.includes('after the revocation')).slice(0, 1)],
+        failures: under.take(),
       };
       log('control: ' + JSON.stringify(report.control));
     }
@@ -422,7 +434,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
   } catch (error) {
     report.stopped = error instanceof RunStopped ? error.message : 'The run failed';
     collect();
-    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started };
+    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started, failures: under.take() };
     log(report.stopped + ': ' + JSON.stringify(report.cause));
   } finally {
     await pool?.close();

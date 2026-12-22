@@ -41,6 +41,7 @@ VERSION_NEW = "afcbeff5"
 SECRET_BODY = b"pw-test-811-secret"
 OK = json.dumps({"bootMs": 1, "ms": 57, "out": json.dumps({"installed": True, "user_id": 1}), "errors": "", "d1": {}}).encode()
 ALREADY = json.dumps({"bootMs": 1, "ms": 4, "out": json.dumps({"installed": "already"}), "errors": "", "d1": {}}).encode()
+NOTSET = json.dumps({"bootMs": 1, "ms": 6, "out": json.dumps({"installed": True, "password_set": False, "user_id": 1}), "errors": "", "d1": {}}).encode()
 BAD = json.dumps({"bootMs": 1, "ms": 2, "out": json.dumps({"installed": False, "error": "admin password missing or shorter than 12"}), "errors": "", "d1": {}}).encode()
 n = {"i": 0}
 
@@ -93,6 +94,8 @@ class H(BaseHTTPRequestHandler):
             self.answer(200, b"not-json", VERSION_OLD, "text/plain")
         elif mode == "fail-json":
             self.answer(200, BAD, VERSION_OLD, "application/json")
+        elif mode == "not-set":
+            self.answer(200, NOTSET, VERSION_NEW, "application/json")
         elif mode == "already":
             self.answer(200, ALREADY, VERSION_NEW, "application/json")
         elif mode == "trunc" and i == 1:
@@ -196,6 +199,8 @@ ok "installed false: names the status and does not claim success" "$(grep -c 'in
 run_install already INSTALL_WAIT_S=30 INSTALL_INTERVAL_S=0
 ok "installed already: exit 0, one post" "$(cat "$T/rc") $(posts)" "0 1"
 ok "#1566 installed already: says already installed, password unchanged" "$(grep -c '^already installed, password unchanged 4 ms$' "$T/out")" "1"
+run_install not-set INSTALL_WAIT_S=30 INSTALL_INTERVAL_S=0
+ok "#4032 installed with password_set false: says the password is unchanged, never a plain success" "$(cat "$T/rc") $(grep -c '^already installed, password unchanged [0-9]* ms$' "$T/out") $(grep -c user_id "$T/out")" "0 1 0"
 run_install trunc INSTALL_WAIT_S=30 INSTALL_INTERVAL_S=0
 ok "#605 a cut-off answer (installed true in its first bytes), then already: exit 0, two posts" "$(cat "$T/rc") $(posts)" "0 2"
 ok "#1566 installed already after a cut-off try: says so, never a plain success" "$(grep -c '^already installed, password unchanged (an earlier try of this run' "$T/out")" "1"

@@ -81,7 +81,7 @@ async function oldWriter(f, storeId, generation, create) {
 }
 const refusesOldWriter = (name, send) => kind(send({ claimId: id() }), 'refused', name);
 // The number of names that everyWrite gives.
-export const WRITE_KINDS = 28;
+export const WRITE_KINDS = 29;
 
 // Each kind of write from a service that has the settings of the old writer. The
 // store must not change. Then the control: the same write wins if this database

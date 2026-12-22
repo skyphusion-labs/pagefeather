@@ -18,6 +18,7 @@ function ok(name, condition, why) {
 const jp = (text, what) => { try { return JSON.parse(text); } catch (e) { ok(`${what} prints one JSON object`, false, String(text).slice(0, 80)); throw e; } };
 process.env.CF_RETRY_BASE_S = '0'; // the stand-in answers 5xx on purpose; the retry waits would only slow the suite
 const sa = await imp('deploy/provision/standalone.mjs');
+const { objectCacheAtUpdate, OC_L2_RECORD } = await imp('deploy/provision/wp-site-config.mjs');
 const shell = await imp('bin/shell.mjs');
 const ACCT = 'a'.repeat(32);
 const TOKEN = 'tok_' + 'Q7x'.repeat(14);
@@ -148,7 +149,7 @@ function makeCf(init = {}) {
         return okJ({});
       }
       if (method === 'PUT') {
-        if (st.failUpload && !n.startsWith('pf-plancheck-')) return bad(403, 10000);
+        if (st.failUpload && !n.startsWith('pf-plancheck-')) return bad(st.failUpload === 'unknown' ? 502 : 403, 10000);
         const meta = JSON.parse(await init2.body.get('metadata').text());
         if (n.startsWith('pf-plancheck-')) {
           if (st.plan === 'free') return bad(400, 100328);
@@ -302,13 +303,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       && !existsSync(adminFile) && !existsSync(retryFile) && !existsSync(retryFile + '.lock'));
 
   const wp = await go(['preview', 'add', '--kind', 'wp', 'blog'], st);
-  ok('human preview identifies the SQLite database, R2 and KV',
-    wp.code === 0 && ['SQLite', 'pf-sa-blog-media', 'pf-sa-blog-oc'].every((v) => wp.out.includes(v))
+  ok('human preview identifies the SQLite database and R2',
+    wp.code === 0 && ['SQLite', 'pf-sa-blog-media'].every((v) => wp.out.includes(v))
       && st.writes().length === 0, wp.err);
-  // pagefeather#3211: the preview stays write-free (no probe), says the KV namespace is Paid only, and follows OBJECT_CACHE_L2 when set
-  ok('preview of kind wp says the KV namespace and the L2 object cache apply only on Workers Paid, add reads the plan first, and writes nothing',
-    /create on Workers Paid only KV cache namespace pf-sa-blog-oc.*only on Workers Paid.*worker add reads the plan first/.test(wp.out)
-      && !st.calls.some((c) => c.includes('pf-plancheck-')) && st.writes().length === 0, wp.out);
+  // pagefeather#3211: the preview stays write-free (no probe); the L2 KV namespace is listed only with OBJECT_CACHE_L2=on (pagefeather#2648)
+  ok('preview of kind wp lists no KV namespace by default, reads no KV inventory, and writes nothing',
+    !/KV cache namespace/.test(wp.out) && !st.calls.some((c) => c.includes('pf-plancheck-')) && st.writes().length === 0, wp.out);
   const pOn = makeCf(); const pOnR = await go(['preview', 'add', '--kind', 'wp', 'blog'], pOn, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
   ok('preview with OBJECT_CACHE_L2=on lists the KV namespace as a plain create', pOnR.code === 0 && /create KV cache namespace pf-sa-blog-oc/.test(pOnR.out) && !/Workers Paid only/.test(pOnR.out) && pOn.writes().length === 0, pOnR.out + pOnR.err);
   const pOff = makeCf(); const pOffR = await go(['preview', 'add', '--kind', 'wp', 'blog', '--json'], pOff, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
@@ -638,7 +638,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // ---- add, kind wp: the whole path
 {
   const st = makeCf(); const tf = join(work, 'site.token');
-  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
+  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } }); // #2648: L2 is opt-in
   const s = st.scripts.get('blog');
   ok('add --kind wp: exit 0 and the Worker exists with the mark', r.code === 0 && s && s.tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message} ${r.err}`);
   ok('add --kind wp (pagefeather#3201): the plan probe is the first write, before the bucket, and its Worker is deleted', /PUT .*pf-plancheck-/.test(st.writes()[0]) && st.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c)) && ![...st.scripts.keys()].some((k) => k.startsWith('pf-plancheck-')), st.writes().join(' | '));
@@ -666,13 +666,14 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const cases = [
     // [label, plan, env, OBJECT_CACHE, OBJECT_CACHE_L2, OC_KV bound, note]
     ['Free', 'free', {}, 'off', 'off', false, /Workers Free.*1,000 writes and 1,000 deletes.*defaults off/],
-    ['Paid', 'paid', {}, undefined, 'on', true, /Workers Paid: the defaults are unchanged/],
+    ['Paid', 'paid', {}, undefined, 'off', false, /Workers Paid: the persistent object cache \(OBJECT_CACHE_L2\) is off by default/], // #2648
+    ['Paid with OBJECT_CACHE_L2=on in the environment', 'paid', { OBJECT_CACHE_L2: 'on' }, undefined, 'on', true, /OBJECT_CACHE_L2=on \(from your environment\)/],
     ['unknown plan', 'weird', {}, 'off', 'off', false, /plan could not be read.*defaults off/],
     ['Free with OBJECT_CACHE_L2=on in the environment', 'free', { OBJECT_CACHE_L2: 'on' }, 'off', 'on', true, /OBJECT_CACHE_L2=on \(from your environment\)/],
     ['Free with OBJECT_CACHE=on in the environment', 'free', { OBJECT_CACHE: 'on' }, 'on', 'off', false, /OBJECT_CACHE=on \(from your environment\)/],
     ['unknown plan with OBJECT_CACHE_L2=on in the environment', 'weird', { OBJECT_CACHE_L2: 'on' }, 'off', 'on', true, /OBJECT_CACHE_L2=on \(from your environment\)/],
     ['Paid with both switches off in the environment', 'paid', { OBJECT_CACHE: 'off', OBJECT_CACHE_L2: 'off' }, 'off', 'off', false, /OBJECT_CACHE=off \(from your environment\), OBJECT_CACHE_L2=off \(from your environment\)/],
-    ['Paid with OBJECT_CACHE=on in the environment', 'paid', { OBJECT_CACHE: 'on' }, 'on', 'on', true, /OBJECT_CACHE=on \(from your environment\)/],
+    ['Paid with OBJECT_CACHE=on in the environment', 'paid', { OBJECT_CACHE: 'on' }, 'on', 'off', false, /OBJECT_CACHE=on \(from your environment\)/],
   ];
   for (const [label, plan, extraEnv, wantCache, wantL2, wantKv, note] of cases) {
     const st = makeCf({ plan });
@@ -695,6 +696,96 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   // a Free site has no OC_KV: remove leaves nothing behind and exits 0
   const rem = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], free);
   ok('a Free site (no OC_KV) is removed whole: Worker and bucket deleted, exit 0', rem.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !/LEFT BEHIND/.test(rem.err), `${rem.code} ${rem.err}`);
+}
+
+// ---- pagefeather#2648: L2 is off by default; an update turns off only an `on` that nobody chose
+{
+  const txt = (name, text) => ({ type: 'plain_text', name, text });
+  const kv = { type: 'kv_namespace', name: 'OC_KV', namespace_id: 'id' };
+  const val = (r, name) => r.bindings.find((b) => b.name === name)?.text;
+  const at = (binds, env = {}) => objectCacheAtUpdate(binds, env, { command: 'THE-UPDATE', fail: (m) => { throw new Error(m); } });
+  const unrec = at([txt('OBJECT_CACHE_L2', 'on'), kv]);
+  ok('#2648 update: an unrecorded on goes off, and OC_KV stays', val(unrec, 'OBJECT_CACHE_L2') === 'off' && val(unrec, OC_L2_RECORD) === undefined && unrec.bindings.includes(kv), JSON.stringify(unrec));
+  ok('#2648 update: the turn-off line says how to keep the cache on', /turns the persistent object cache off.*OBJECT_CACHE_L2=on THE-UPDATE$/.test(unrec.line), unrec.line);
+  const kept = at([txt('OBJECT_CACHE_L2', 'on'), txt(OC_L2_RECORD, 'on'), kv]);
+  ok('#2648 update: a recorded on stays on, with no line', val(kept, 'OBJECT_CACHE_L2') === 'on' && kept.line === undefined);
+  ok('#2648 update: an off never turns on by itself', val(at([txt('OBJECT_CACHE_L2', 'off'), kv]), 'OBJECT_CACHE_L2') === 'off');
+  ok('#2648 update: a site with no L2 var gains none', val(at([kv]), 'OBJECT_CACHE_L2') === undefined);
+  for (const [label, b] of [['a plain', txt('OBJECT_CACHE_BACKEND', 'redis')], ['a secret', { type: 'secret_text', name: 'OBJECT_CACHE_BACKEND' }]]) {
+    const r = at([txt('OBJECT_CACHE_L2', 'on'), b, kv]);
+    ok(`#2648 update: a site set up for Redis by ${label} setting stays on`, val(r, 'OBJECT_CACHE_L2') === 'on' && r.line === undefined, JSON.stringify(r));
+  }
+  ok('#2648 update: the backend set to kv is not a Redis choice', val(at([txt('OBJECT_CACHE_L2', 'on'), txt('OBJECT_CACHE_BACKEND', 'kv'), kv]), 'OBJECT_CACHE_L2') === 'off');
+  ok('#2648 update: a Redis site turns on from the environment with no OC_KV', val(at([txt('OBJECT_CACHE_L2', 'off'), txt('OBJECT_CACHE_BACKEND', 'redis')], { OBJECT_CACHE_L2: 'on' }), 'OBJECT_CACHE_L2') === 'on');
+  const env = at([txt('OBJECT_CACHE_L2', 'off'), kv], { OBJECT_CACHE_L2: 'on' });
+  ok('#2648 update: OBJECT_CACHE_L2 in the environment sets the switch and is recorded', val(env, 'OBJECT_CACHE_L2') === 'on' && val(env, OC_L2_RECORD) === 'on', JSON.stringify(env));
+  const bare = at([txt('OBJECT_CACHE_L2', 'off')], { OBJECT_CACHE_L2: 'on' });
+  ok('#2648 update: on without an OC_KV binding asks for a namespace', bare.needsKv === true && bare.bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV'), JSON.stringify(bare));
+
+  // an older site: added with on, and its record removed (add wrote `on` with no record before #2648)
+  const old = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], old, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  old.scripts.get('blog').bindings = old.scripts.get('blog').bindings.filter((b) => b.name !== OC_L2_RECORD);
+  const before = old.writes().length;
+  const pre = await go(['preview', 'update', 'blog'], old);
+  ok('#2648 preview update says that the update turns L2 off, and writes nothing',
+    pre.code === 0 && /turns the persistent object cache off/.test(pre.err) && old.writes().length === before, `${pre.code} ${pre.err}`);
+  const up = await go(['update', 'blog'], old);
+  const live = old.scripts.get('blog').meta.bindings;
+  ok('#2648 worker update turns an older site off, keeps OC_KV, and prints the command that keeps it on',
+    up.code === 0 && live.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off' && live.some((b) => b.name === 'OC_KV')
+      && /worker update: This update turns the persistent object cache off.*OBJECT_CACHE_L2=on pagefeather worker update blog/.test(up.err), `${up.code} ${up.err}`);
+  const gone = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], old);
+  ok('#2648 worker remove still deletes the namespace of an older site with L2 off', gone.code === 0 && old.kvs.size === 0, `${gone.code} ${gone.err} kvs=${old.kvs.size}`);
+  const st = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  const rec = () => st.scripts.get('blog').meta.bindings.find((b) => b.name === OC_L2_RECORD)?.text;
+  ok('#2648 add records OBJECT_CACHE_L2 from the environment', rec() === 'on', rec());
+
+  // added with the default (no namespace), then turned on by update
+  const late = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], late);
+  const n = late.writes().length;
+  const look = await go(['preview', 'update', 'blog'], late, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  ok('#2648 preview update with L2=on lists the namespace to create, and writes nothing',
+    look.code === 0 && look.out.includes('pf-sa-blog-oc') && late.writes().length === n && late.kvs.size === 0, `${look.code} ${look.out} ${look.err}`);
+  const on = await go(['update', 'blog'], late, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  const bound = late.scripts.get('blog').meta.bindings.find((b) => b.name === 'OC_KV');
+  ok('#2648 update with L2=on makes the namespace and binds it', on.code === 0 && late.kvs.size === 1 && !!bound?.namespace_id, `${on.code} ${on.err} ${JSON.stringify(bound)}`);
+  const del = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], late);
+  ok('#2648 remove deletes the namespace that update made', del.code === 0 && late.kvs.size === 0, `${del.code} ${del.err} kvs=${late.kvs.size}`);
+  const taken = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], taken);
+  taken.kvs.set('OTHER', 'pf-sa-blog-oc');
+  const no = await go(['update', 'blog'], taken, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  ok('#2648 update does not adopt a namespace of that title, and says what to do',
+    no.code !== 0 && /not adopted\. Delete it if it is yours, then run the update again/.test(no.err) && !taken.scripts.get('blog').meta.bindings.some((b) => b.name === 'OC_KV'), `${no.code} ${no.err}`);
+  const l2on = { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } };
+  const fails = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], fails);
+  fails.failUpload = true;
+  const f1 = await go(['update', 'blog'], fails, l2on);
+  ok('#2648 a refused upload deletes the namespace this run made, and says so', f1.code !== 0 && fails.kvs.size === 0 && /deleted KV namespace pf-sa-blog-oc .*Run the update again/.test(f1.err), `${f1.code} ${f1.err} kvs=${fails.kvs.size}`);
+  fails.failUpload = false;
+  const f2 = await go(['update', 'blog'], fails, l2on);
+  ok('#2648 the second run turns L2 on', f2.code === 0 && fails.kvs.size === 1 && fails.scripts.get('blog').meta.bindings.some((b) => b.name === 'OC_KV'), `${f2.code} ${f2.err}`);
+  const lost = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], lost);
+  lost.failUpload = 'unknown';
+  const unk = await go(['update', 'blog'], lost, l2on);
+  ok('#2648 an upload with an unknown result deletes nothing and names the namespace', unk.code !== 0 && lost.kvs.size === 1 && /result is unknown, so KV namespace pf-sa-blog-oc .*stays/.test(unk.err), `${unk.code} ${unk.err} kvs=${lost.kvs.size}`);
+  const free = makeCf({ plan: 'free' });
+  await go(['add', '--kind', 'wp', 'blog'], free);
+  const textOf = (n) => free.scripts.get('blog').meta.bindings.find((b) => b.name === n)?.text;
+  const quiet = await go(['update', 'blog'], free, l2on);
+  ok('#2648 update on a site with OBJECT_CACHE=off says L2 is not used and names the command', quiet.code === 0 && textOf('OBJECT_CACHE') === 'off' && /OBJECT_CACHE=on OBJECT_CACHE_L2=on pagefeather worker update blog/.test(quiet.err), `${quiet.code} ${quiet.err}`);
+  const both = await go(['update', 'blog'], free, { env: { ...l2on.env, OBJECT_CACHE: 'on' } });
+  ok('#2648 that command turns the object cache on too', both.code === 0 && textOf('OBJECT_CACHE') === 'on' && textOf('OBJECT_CACHE_L2') === 'on', `${both.code} ${both.err}`);
+  const u = await go(['update', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
+  ok('#2648 update uploads the new choice and records it', u.code === 0 && rec() === 'off' && st.scripts.get('blog').meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off', `${u.code} ${u.err}`);
+  const st2 = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], st2);
+  ok('#2648 add records nothing when the operator set nothing', !st2.scripts.get('blog').meta.bindings.some((b) => b.name === OC_L2_RECORD));
 }
 
 // ---- pagefeather#3212: PACK_STORE defaults on for Free or an unknown plan, unchanged on Paid; the environment wins; a bad value is refused before a write
@@ -761,6 +852,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     && existsSync(ff) && JSON.parse(readFileSync(ff, 'utf8')).password === sentPassword
     && r7.err.includes(ff) && ![r7.out, r7.err, r7.thrown.message].some((line) => line.includes(sentPassword)));
 }
+// pagefeather#4024: the object cache warning from the install step is shown, in the JSON and in the text
+{
+  const WARN = 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.';
+  const withInstall = (result) => ({ extra: { install: async () => result } });
+  const j = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false, cacheNotDropped: true }));
+  const t = await go(['add', '--kind', 'wp', 'blog'], makeCf(), { extra: { ...withInstall({ installed: true, already: false, cacheNotDropped: true }).extra, json: false } });
+  const clean = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false }));
+  const why = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false, cacheNotDropped: true, cacheNotDroppedReason: 'the site refused the token' }));
+  const whole = `${WARN} The last try got no install answer: the site refused the token.`;
+  ok('4030 worker add: the refusal is shown next to the warning, on stderr and in the report', why.code === 0 && JSON.parse(why.out).cacheWarning === whole && why.err.includes(whole), `${why.code} ${why.out} ${why.err}`);
+  ok('4024 worker add: the install warning is one stderr line and a field of the report', j.code === 0 && JSON.parse(j.out).cacheWarning === WARN && j.err.split(WARN).length === 2 && t.out.includes(`cacheWarning: ${WARN}`) && !`${clean.out}${clean.err}`.includes('old object cache'), `${j.code} ${t.out} ${j.err}`);
+}
+
 // the mark is repaired when the upload did not keep it, and a mark that cannot be set is an error that names the Worker
 {
   const st = makeCf({ dropTags: true }); const r = await go(['add', '--kind', 'wp', 'blog'], st);
@@ -784,7 +888,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // the same for --kind wp (pagefeather#2564: it makes the OC_KV namespace too)
 {
   const st = makeCf(); st.kvs.set('kv' + '8'.padStart(30, '0'), 'pf-sa-blog-oc');
-  const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
   ok('add --kind wp with a KV namespace pf-sa-blog-oc that already exists: refused, no script, not adopted', r.code === 2 && !st.scripts.has('blog') && /not adopted/.test(r.err), `${r.code} ${r.err}`);
 }
 
@@ -1806,7 +1910,8 @@ for (const [kind, inventory] of [
   const stateFile = join(work, 'blog.retry.json');
   const args = ['add', '--kind', 'wp', 'blog', '--retry-file', stateFile];
   const cf = makeCf({ loseBucketResponse: true, kvCreateDenied: true });
-  const first = await go(args, cf);
+  const l2On = { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } }; // #2648: the KV namespace is made only with L2 on
+  const first = await go(args, cf, l2On);
   const bucket = [...cf.buckets][0];
   ok('worker add records a retry before R2 creation and accepts its lost reply without adopting the legacy bucket',
     first.thrown && typeof bucket === 'string' && /^pf-sa-blog-media-[a-f0-9]{20}$/.test(bucket)
@@ -1815,7 +1920,7 @@ for (const [kind, inventory] of [
   const wrong = await go(['add', '--kind', 'wp', 'another', '--retry-file', stateFile], cf);
   ok('worker add refuses a retry file for a different site', wrong.code === 2 && /retry file.*different/i.test(wrong.err), wrong.err);
   cf.kvCreateDenied = false;
-  const second = await go(args, cf);
+  const second = await go(args, cf, l2On);
   ok('worker add retries using the same R2 bucket and completes once', second.code === 0 && cf.buckets.size === 1
     && cf.scripts.get('blog')?.bindings.find((b) => b.name === 'MEDIA')?.bucket_name === bucket && !existsSync(stateFile), second.err);
   const removed = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
@@ -1944,15 +2049,16 @@ for (const [kind, inventory] of [
   const cf = makeCf({ loseClaimResponse: true, kvCreateDenied: true });
   const args = (suffix) => ['add', '--kind', 'wp', 'blog', '--retry-file', join(work, `claim-${suffix}.json`),
     '--token-file', join(work, `claim-${suffix}.token`), '--admin-file', join(work, `claim-${suffix}.admin.json`)];
-  const first = await go(args('owner'), cf);
+  const l2On = { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } }; // #2648: the KV namespace is made only with L2 on
+  const first = await go(args('owner'), cf, l2On);
   ok('resume records the immutable reservation when Cloudflare loses its reply',
     first.thrown && cf.reservations.size === 1 && cf.buckets.size === 1 && !cf.scripts.size);
   const writes = cf.writes().length;
-  const conflict = await go(args('other'), cf);
+  const conflict = await go(args('other'), cf, l2On);
   ok('resume refuses a conflicting reservation before it creates storage',
     conflict.code === 2 && cf.writes().length === writes);
   cf.kvCreateDenied = false;
-  const done = await go(args('owner'), cf);
+  const done = await go(args('owner'), cf, l2On);
   ok('resume continues the saved reservation after storage setup stops',
     done.code === 0 && cf.reservations.size === 1 && cf.buckets.size === 1 && cf.scripts.has('blog'));
 }

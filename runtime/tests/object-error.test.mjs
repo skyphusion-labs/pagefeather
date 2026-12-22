@@ -44,7 +44,7 @@ test('index.js answers through fetchWithMemoryRetry, and never tags a memory res
 	const i = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
 	const body = src.slice(i, src.indexOf('\n}\n', i));
 	assert.match(body, /const res = await fetchWithMemoryRetry\(/);
-	assert.match(body, /req\.method,/, 'the retry decision gets the request method');
+	assert.match(body, /\n\t\treq,\n\t\tasync \(e, a\)/, 'the retry decision gets the request (#4037)');
 	// A stub per attempt: the stub is made inside the send function, not before it.
 	const send = body.indexOf('fetchWithMemoryRetry(');
 	assert.ok(body.indexOf('env.PHP_RUNTIME.get(', send) > send, 'the stub is made inside send');
@@ -56,11 +56,11 @@ test('index.js answers through fetchWithMemoryRetry, and never tags a memory res
 
 // The retry (#335, the lead's ruling): once, only a memory reset, only a GET or HEAD.
 test('shouldRetryObjectError: a memory reset on the first GET or HEAD only', () => {
-	assert.equal(shouldRetryObjectError('memory', 'GET', 0), true);
-	assert.equal(shouldRetryObjectError('memory', 'head', 0), true);
-	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', '', undefined]) assert.equal(shouldRetryObjectError('memory', m, 0), false, String(m));
-	assert.equal(shouldRetryObjectError('memory', 'GET', 1), false, 'never a second retry');
-	assert.equal(shouldRetryObjectError('overloaded', 'GET', 0), false, 'never into a full queue');
+	assert.equal(shouldRetryObjectError('memory', rq('GET'), 0), true);
+	assert.equal(shouldRetryObjectError('memory', rq('head'), 0), true);
+	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', '', undefined]) assert.equal(shouldRetryObjectError('memory', rq(m), 0), false, String(m));
+	assert.equal(shouldRetryObjectError('memory', rq('GET'), 1), false, 'never a second retry');
+	assert.equal(shouldRetryObjectError('overloaded', rq('GET'), 0), false, 'never into a full queue');
 	assert.equal(shouldRetryObjectError(null, 'GET', 0), false);
 });
 
@@ -73,7 +73,7 @@ function fake(...outcomes) {
 test('the reproduction: a GET that dies in a memory reset is answered by the second attempt', async () => {
 	const f = fake(reset, 'page');
 	const retries = [];
-	const res = await fetchWithMemoryRetry(f.send, 'GET', (e, a) => retries.push(a));
+	const res = await fetchWithMemoryRetry(f.send, rq('GET'), (e, a) => retries.push(a));
 	assert.deepEqual(res, { r: 'page', attempts: 2 });
 	assert.deepEqual(f.calls, [0, 1]);
 	assert.deepEqual(retries, [0]);
@@ -81,7 +81,7 @@ test('the reproduction: a GET that dies in a memory reset is answered by the sec
 
 test('a POST that dies in a memory reset is NOT retried', async () => {
 	const f = fake(reset, 'page');
-	const res = await fetchWithMemoryRetry(f.send, 'POST');
+	const res = await fetchWithMemoryRetry(f.send, rq('POST'));
 	assert.equal(res.kind, 'memory');
 	assert.equal(res.attempts, 1);
 	assert.deepEqual(f.calls, [0], 'sent once');
@@ -94,27 +94,27 @@ test('a POST that dies in a memory reset is NOT retried', async () => {
 test('#589: an OPTIONS that dies in a reset is retried once and answered by the second attempt', async () => {
 	for (const err of [reset, new Error('Internal error in Durable Object storage caused object to be reset; reference = abc')]) {
 		const f = fake(err, 'schema');
-		assert.deepEqual(await fetchWithMemoryRetry(f.send, 'OPTIONS'), { r: 'schema', attempts: 2 });
+		assert.deepEqual(await fetchWithMemoryRetry(f.send, rq('OPTIONS')), { r: 'schema', attempts: 2 });
 		assert.deepEqual(f.calls, [0, 1]);
 	}
-	assert.equal(shouldRetryObjectError('memory', 'OPTIONS', 0), true);
-	assert.equal(shouldRetryObjectError('storage', 'options', 0), true, 'case-insensitive, like GET');
-	assert.equal(shouldRetryObjectError('memory', 'OPTIONS', 1), false, 'never a second retry');
-	assert.equal(shouldRetryObjectError('overloaded', 'OPTIONS', 0), false, 'never into a full queue');
+	assert.equal(shouldRetryObjectError('memory', rq('OPTIONS'), 0), true);
+	assert.equal(shouldRetryObjectError('storage', rq('options'), 0), true, 'case-insensitive, like GET');
+	assert.equal(shouldRetryObjectError('memory', rq('OPTIONS'), 1), false, 'never a second retry');
+	assert.equal(shouldRetryObjectError('overloaded', rq('OPTIONS'), 0), false, 'never into a full queue');
 });
 
 test('#589: an OPTIONS that dies twice is the 503, never the write-loss 500', async () => {
 	const f = fake(reset, reset);
-	const res = await fetchWithMemoryRetry(f.send, 'OPTIONS');
+	const res = await fetchWithMemoryRetry(f.send, rq('OPTIONS'));
 	assert.equal(res.kind, 'memory');
 	assert.deepEqual(f.calls, [0, 1]);
-	assert.equal(objectErrorOutcome(res.kind, 'OPTIONS'), '503');
+	assert.equal(objectErrorOutcome(res.kind, rq('OPTIONS')), '503');
 	assert.equal(mayHaveWritten('OPTIONS'), false);
 });
 
 test('a GET that dies twice is answered with the memory 503 after one retry, never a third send', async () => {
 	const f = fake(reset, reset, 'page');
-	const res = await fetchWithMemoryRetry(f.send, 'GET');
+	const res = await fetchWithMemoryRetry(f.send, rq('GET'));
 	assert.equal(res.kind, 'memory');
 	assert.equal(res.attempts, 2);
 	assert.deepEqual(f.calls, [0, 1]);
@@ -122,17 +122,17 @@ test('a GET that dies twice is answered with the memory 503 after one retry, nev
 
 test('a full queue is not retried, and an unknown error is thrown as before', async () => {
 	const q = fake(queue, 'page');
-	const res = await fetchWithMemoryRetry(q.send, 'GET');
+	const res = await fetchWithMemoryRetry(q.send, rq('GET'));
 	assert.equal(res.kind, 'overloaded');
 	assert.deepEqual(q.calls, [0]);
 	const u = fake(new Error('Network connection lost.'));
-	await assert.rejects(fetchWithMemoryRetry(u.send, 'GET'), /Network connection lost/);
+	await assert.rejects(fetchWithMemoryRetry(u.send, rq('GET')), /Network connection lost/);
 	assert.deepEqual(u.calls, [0]);
 });
 
 test('an answer on the first attempt is one send', async () => {
 	const f = fake('page');
-	assert.deepEqual(await fetchWithMemoryRetry(f.send, 'GET'), { r: 'page', attempts: 1 });
+	assert.deepEqual(await fetchWithMemoryRetry(f.send, rq('GET')), { r: 'page', attempts: 1 });
 });
 
 
@@ -146,22 +146,22 @@ function deadlineErr() {
 
 test('#605: a GET that hits the object-call deadline is retried once, then answered', async () => {
 	const f = fake(deadlineErr(), 'page');
-	const res = await fetchWithMemoryRetry(f.send, 'GET');
+	const res = await fetchWithMemoryRetry(f.send, rq('GET'));
 	assert.equal(res.r, 'page');
 	assert.equal(res.attempts, 2);
 	assert.deepEqual(f.calls, [0, 1]);
 });
 
 test('#605: a POST deadline is not retried', async () => {
-	const res = await fetchWithMemoryRetry(fake(deadlineErr()).send, 'POST');
+	const res = await fetchWithMemoryRetry(fake(deadlineErr()).send, rq('POST'));
 	assert.equal(res.deadline.status, 503);
 	assert.equal(res.attempts, 1);
 });
 
 test('#605: shouldRetryObjectDeadline matches safe methods only', () => {
-	assert.equal(shouldRetryObjectDeadline('GET', 0), true);
-	assert.equal(shouldRetryObjectDeadline('POST', 0), false);
-	assert.equal(shouldRetryObjectDeadline('GET', 1), false);
+	assert.equal(shouldRetryObjectDeadline(rq('GET'), 0), true);
+	assert.equal(shouldRetryObjectDeadline(rq('POST'), 0), false);
+	assert.equal(shouldRetryObjectDeadline(rq('GET'), 1), false);
 	assert.ok(isObjectCallDeadlineError(deadlineErr()));
 });
 
@@ -193,14 +193,14 @@ test('each class maps to its kind: memory, storage, overloaded, unknown', () => 
 
 test('objectErrorOutcome: a reset on a method that may have written is the write-loss 500, else the 503', () => {
 	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'post']) {
-		assert.equal(objectErrorOutcome('memory', m), 'write-loss', 'memory ' + m);
-		assert.equal(objectErrorOutcome('storage', m), 'write-loss', 'storage ' + m);
-		assert.equal(objectErrorOutcome('overloaded', m), '503', 'a full queue never ran the request: overloaded ' + m);
+		assert.equal(objectErrorOutcome('memory', rq(m)), 'write-loss', 'memory ' + m);
+		assert.equal(objectErrorOutcome('storage', rq(m)), 'write-loss', 'storage ' + m);
+		assert.equal(objectErrorOutcome('overloaded', rq(m)), '503', 'a full queue never ran the request: overloaded ' + m);
 	}
 	for (const m of ['GET', 'HEAD', 'OPTIONS']) {
-		assert.equal(objectErrorOutcome('memory', m), '503', 'memory ' + m);
-		assert.equal(objectErrorOutcome('storage', m), '503', 'storage ' + m);
-		assert.equal(objectErrorOutcome('overloaded', m), '503', 'overloaded ' + m);
+		assert.equal(objectErrorOutcome('memory', rq(m)), '503', 'memory ' + m);
+		assert.equal(objectErrorOutcome('storage', rq(m)), '503', 'storage ' + m);
+		assert.equal(objectErrorOutcome('overloaded', rq(m)), '503', 'overloaded ' + m);
 	}
 });
 
@@ -212,37 +212,37 @@ test('a storage reset: x-isolate-reset: storage, never x-overloaded', () => {
 });
 
 test('shouldRetryObjectError: a storage reset on the first GET or HEAD only, like memory', () => {
-	assert.equal(shouldRetryObjectError('storage', 'GET', 0), true);
-	assert.equal(shouldRetryObjectError('storage', 'HEAD', 0), true);
-	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) assert.equal(shouldRetryObjectError('storage', m, 0), false, m);
-	assert.equal(shouldRetryObjectError('storage', 'GET', 1), false, 'never a second retry');
+	assert.equal(shouldRetryObjectError('storage', rq('GET'), 0), true);
+	assert.equal(shouldRetryObjectError('storage', rq('HEAD'), 0), true);
+	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) assert.equal(shouldRetryObjectError('storage', rq(m), 0), false, m);
+	assert.equal(shouldRetryObjectError('storage', rq('GET'), 1), false, 'never a second retry');
 });
 
 test('a GET that dies in a storage reset is answered by the second attempt; a POST is sent once and comes back as storage', async () => {
 	const g = fake(storage, 'page');
-	assert.deepEqual(await fetchWithMemoryRetry(g.send, 'GET'), { r: 'page', attempts: 2 });
+	assert.deepEqual(await fetchWithMemoryRetry(g.send, rq('GET')), { r: 'page', attempts: 2 });
 	assert.deepEqual(g.calls, [0, 1]);
 	const p = fake(storage, 'page');
-	const res = await fetchWithMemoryRetry(p.send, 'POST');
+	const res = await fetchWithMemoryRetry(p.send, rq('POST'));
 	assert.equal(res.kind, 'storage');
 	assert.equal(res.attempts, 1);
 	assert.deepEqual(p.calls, [0], 'a POST is never sent twice');
-	assert.equal(objectErrorOutcome(res.kind, 'POST'), 'write-loss', 'the 500, never the dispatcher 502');
+	assert.equal(objectErrorOutcome(res.kind, rq('POST')), 'write-loss', 'the 500, never the dispatcher 502');
 	const d = fake(storage, storage, 'page');
-	const res2 = await fetchWithMemoryRetry(d.send, 'GET');
+	const res2 = await fetchWithMemoryRetry(d.send, rq('GET'));
 	assert.equal(res2.kind, 'storage');
 	assert.deepEqual(d.calls, [0, 1], 'one retry, never a third send');
-	assert.equal(objectErrorOutcome(res2.kind, 'GET'), '503');
+	assert.equal(objectErrorOutcome(res2.kind, rq('GET')), '503');
 });
 
 test('an unknown error is still thrown, for every method (the #398 fix classifies only the storage reset)', async () => {
 	for (const m of ['GET', 'POST']) {
 		const u = fake(unknown, 'page');
-		await assert.rejects(fetchWithMemoryRetry(u.send, m), /Network connection lost/);
+		await assert.rejects(fetchWithMemoryRetry(u.send, rq(m)), /Network connection lost/);
 		assert.deepEqual(u.calls, [0], m + ' is not retried');
 	}
 	const other = fake(new Error('Internal error in Durable Object storage.'), 'page');
-	await assert.rejects(fetchWithMemoryRetry(other.send, 'POST'), /Durable Object storage/, 'a storage error that is not a reset is not a reset');
+	await assert.rejects(fetchWithMemoryRetry(other.send, rq('POST')), /Durable Object storage/, 'a storage error that is not a reset is not a reset');
 });
 
 test('index.js toPhpObject: the storage kind reaches the log line and the write-loss answer', () => {
@@ -252,7 +252,7 @@ test('index.js toPhpObject: the storage kind reaches the log line and the write-
 	assert.match(body, /const reset = isResetKind\(kind\);/);
 	assert.match(body, /const tag = reset \? 'isolate-reset' : kind === 'internal' \? 'platform-internal' : 'overloaded';/);
 	assert.match(body, /m: tag, kind,/, 'logged with its kind, so it is counted');
-	assert.match(body, /if \(objectErrorOutcome\(kind, req\.method, res\.unsafe === true\) === 'write-loss'\) \{/);
+	assert.match(body, /if \(objectErrorOutcome\(kind, req, res\.unsafe === true\) === 'write-loss'\) \{/);
 	assert.match(body, /writeLossResponse\('unknown', wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), kind\);/, 'the 500 names the reset kind');
 	assert.match(body, /The site had an internal error\./);
 	assert.match(body, /The site restarted\./);
@@ -283,17 +283,17 @@ test('THE CF759A CASE: a platform internal error is internal, whatever its refer
 test('#1004: internal on a method that may have written is write-loss; GET, HEAD and OPTIONS stay 503', () => {
 	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'post']) {
 		assert.equal(mayHaveWritten(m), true, m);
-		assert.equal(objectErrorOutcome('internal', m), 'write-loss', m);
+		assert.equal(objectErrorOutcome('internal', rq(m)), 'write-loss', m);
 	}
 	for (const m of ['GET', 'HEAD', 'OPTIONS']) {
 		assert.equal(mayHaveWritten(m), false, m);
-		assert.equal(objectErrorOutcome('internal', m), '503', m);
+		assert.equal(objectErrorOutcome('internal', rq(m)), '503', m);
 	}
-	assert.equal(objectErrorOutcome('overloaded', 'POST'), '503', 'a full queue still never ran the request');
-	assert.equal(objectErrorOutcome('memory', 'GET'), '503', 'a safe method after a reset stays the 503');
+	assert.equal(objectErrorOutcome('overloaded', rq('POST')), '503', 'a full queue still never ran the request');
+	assert.equal(objectErrorOutcome('memory', rq('GET')), '503', 'a safe method after a reset stays the 503');
 	// The write-loss answer is the existing path: probe, then rolled back only on proof.
 	const src = engineSrc();
-	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {");
+	const branch = src.indexOf("if (objectErrorOutcome(kind, req, res.unsafe === true) === 'write-loss') {");
 	const h503 = src.indexOf('const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);', branch);
 	const block = src.slice(branch, h503);
 	assert.ok(branch > 0 && h503 > branch, 'the 503 is built only after the write-loss decision');
@@ -303,10 +303,10 @@ test('#1004: internal on a method that may have written is write-loss; GET, HEAD
 });
 
 test('a platform internal error is never sent twice, and its 503 names the platform fault', async () => {
-	assert.equal(shouldRetryObjectError('internal', 'GET', 0), false, 'a retry adds load to a platform fault');
-	assert.equal(shouldRetryObjectError('internal', 'HEAD', 0), false);
-	assert.equal(shouldRetryObjectError('internal', 'OPTIONS', 0), false);
-	assert.equal(shouldRetryObjectError('internal', 'POST', 0), false);
+	assert.equal(shouldRetryObjectError('internal', rq('GET'), 0), false, 'a retry adds load to a platform fault');
+	assert.equal(shouldRetryObjectError('internal', rq('HEAD'), 0), false);
+	assert.equal(shouldRetryObjectError('internal', rq('OPTIONS'), 0), false);
+	assert.equal(shouldRetryObjectError('internal', rq('POST'), 0), false);
 	const h = objectErrorHeaders('internal', 'php-0', '5');
 	assert.equal(h['x-platform-error'], 'internal');
 	assert.equal(h['x-overloaded'], undefined);
@@ -314,37 +314,40 @@ test('a platform internal error is never sent twice, and its 503 names the platf
 	assert.equal(h['cache-control'], 'no-store');
 	assert.equal(h['retry-after'], '5');
 	const p = fake(platformInternal, 'page');
-	const res = await fetchWithMemoryRetry(p.send, 'POST');
+	const res = await fetchWithMemoryRetry(p.send, rq('POST'));
 	assert.equal(res.kind, 'internal');
 	assert.equal(res.attempts, 1);
 	assert.deepEqual(p.calls, [0], 'a POST is never sent twice');
 	const g = fake(platformInternal, 'page');
-	const res2 = await fetchWithMemoryRetry(g.send, 'GET');
+	const res2 = await fetchWithMemoryRetry(g.send, rq('GET'));
 	assert.equal(res2.kind, 'internal');
 	assert.deepEqual(g.calls, [0], 'a GET is not retried into a platform fault');
 });
 
 // bd1201 (#1580): a safe method is retried only when the dead attempt kept nothing.
 import { fetchWithMemoryRetry as fwmr, objectErrorOutcome as oeo } from '../object-error.mjs';
+
+/** A request with only what object-error.mjs mayWrite reads (#4037). */
+const rq = (method) => ({ method, headers: new Headers(), url: 'https://site.test/' });
 test('#1580: canRetry false stops the GET retry, and the answer is the write-loss 500, not the 503', async () => {
 	const reset = Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), { overloaded: true });
 	let sends = 0;
-	const res = await fwmr(async () => { sends++; throw reset; }, 'GET', null, async () => false);
+	const res = await fwmr(async () => { sends++; throw reset; }, rq('GET'), null, async () => false);
 	assert.equal(sends, 1, 'one attempt: no retry onto a kept commit point');
 	assert.equal(res.unsafe, true);
 	assert.equal(res.kind, 'memory');
-	assert.equal(oeo(res.kind, 'GET', res.unsafe === true), 'write-loss');
-	assert.equal(oeo('memory', 'GET'), '503', 'no flag: a GET that kept nothing keeps the 503');
+	assert.equal(oeo(res.kind, rq('GET'), res.unsafe === true), 'write-loss');
+	assert.equal(oeo('memory', rq('GET')), '503', 'no flag: a GET that kept nothing keeps the 503');
 });
 test('#1580: canRetry true (nothing kept) retries once as before; no canRetry is today\'s behaviour', async () => {
 	const reset = Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), { overloaded: true });
 	for (const gate of [async () => true, null]) {
 		let sends = 0;
-		const res = await fwmr(async () => { if (sends++ === 0) throw reset; return 'ok'; }, 'GET', null, gate);
+		const res = await fwmr(async () => { if (sends++ === 0) throw reset; return 'ok'; }, rq('GET'), null, gate);
 		assert.equal(sends, 2); assert.equal(res.r, 'ok');
 	}
 	let posts = 0;
-	const r2 = await fwmr(async () => { posts++; throw reset; }, 'POST', null, async () => true);
+	const r2 = await fwmr(async () => { posts++; throw reset; }, rq('POST'), null, async () => true);
 	assert.equal(posts, 1, 'a POST is never retried'); assert.equal(r2.unsafe, undefined);
 });
 
@@ -352,28 +355,28 @@ test('#1580: canRetry true (nothing kept) retries once as before; no canRetry is
 test('#1580: kind internal on a GET probes too: a kept frame is the write-loss 500, a clean one keeps the 503', async () => {
 	const internal = new Error('internal error; reference = abc123');
 	let probes = 0;
-	const kept = await fwmr(async () => { throw internal; }, 'GET', null, async () => { probes++; return false; });
+	const kept = await fwmr(async () => { throw internal; }, rq('GET'), null, async () => { probes++; return false; });
 	assert.equal(probes, 1); assert.equal(kept.unsafe, true); assert.equal(kept.kind, 'internal');
-	assert.equal(oeo(kept.kind, 'GET', true), 'write-loss');
-	const clean = await fwmr(async () => { throw internal; }, 'GET', null, async () => true);
+	assert.equal(oeo(kept.kind, rq('GET'), true), 'write-loss');
+	const clean = await fwmr(async () => { throw internal; }, rq('GET'), null, async () => true);
 	assert.equal(clean.unsafe, undefined); assert.equal(clean.kind, 'internal');
-	assert.equal(oeo(clean.kind, 'GET', false), '503');
+	assert.equal(oeo(clean.kind, rq('GET'), false), '503');
 });
 test('#1580: a second death after a permitted retry probes again', async () => {
 	const reset = Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), { overloaded: true });
 	const seen = [];
 	let sends = 0;
-	const res = await fwmr(async () => { sends++; throw reset; }, 'GET', null, async (e, attempt) => { seen.push(attempt); return attempt === 0; });
+	const res = await fwmr(async () => { sends++; throw reset; }, rq('GET'), null, async (e, attempt) => { seen.push(attempt); return attempt === 0; });
 	assert.equal(sends, 2); assert.deepEqual(seen, [0, 1], 'probed on the first AND the second death');
 	assert.equal(res.unsafe, true, 'the second attempt kept a commit point: the write-loss 500');
 });
 test('#1580: a full queue never ran the request: no probe; and the deadline retry is unchanged (no probe, one retry)', async () => {
 	const over = Object.assign(new Error('Durable Object is overloaded'), { overloaded: true });
 	let probes = 0;
-	const r = await fwmr(async () => { throw over; }, 'GET', null, async () => { probes++; return false; });
+	const r = await fwmr(async () => { throw over; }, rq('GET'), null, async () => { probes++; return false; });
 	assert.equal(probes, 0); assert.equal(r.kind, 'overloaded'); assert.equal(r.unsafe, undefined);
 	const dl = Object.assign(new Error('deadline'), { deadline: true, response: new Response('x', { status: 503 }), deadlineMs: 1 });
 	let sends = 0; probes = 0;
-	const d = await fwmr(async () => { if (sends++ === 0) throw dl; return 'ok'; }, 'GET', null, async () => { probes++; return false; });
+	const d = await fwmr(async () => { if (sends++ === 0) throw dl; return 'ok'; }, rq('GET'), null, async () => { probes++; return false; });
 	assert.equal(d.r, 'ok'); assert.equal(sends, 2); assert.equal(probes, 0, 'the deadline path never probes (the first attempt never entered PHP, #605)');
 });

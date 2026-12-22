@@ -33,8 +33,8 @@ Deno.test('portable read routes agree across four simulated controller hosts', a
   const hosts = [
     managementHandler({ auth, operations, siteStatus }),
     managementHandler({ auth, operations, siteStatus }),
-    req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
-    serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin }),
+    req => worker.fetch(req, { CONTROLLER: { ...config, ready: 'self-checked' }, PF_MANAGEMENT_ORIGIN: origin }),
+    serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, ready: 'self-checked', origin, environmentNames: [] }),
   ];
   const request = (path, bearer = token, method = 'GET') => new Request(origin + path, {
     method, headers: bearer ? { authorization: 'Bearer ' + bearer } : {},
@@ -69,8 +69,8 @@ Deno.test('edge adapters refuse missing executor and unavailable stores without 
   const request = () => new Request(origin + '/api/v1/tenants/t/sites/s/status', {
     headers: { authorization: 'Bearer ' + token },
   });
-  for (const make of [config => edgeHandler(config), config => req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
-    config => serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin })]) {
+  for (const make of [config => edgeHandler(config), config => req => worker.fetch(req, { CONTROLLER: { ...config, ready: 'self-checked' }, PF_MANAGEMENT_ORIGIN: origin }),
+    config => serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, ready: 'self-checked', origin, environmentNames: [] })]) {
     const missing = await make({ auth })(request());
     assert.equal(missing.status, 503);
     assert.deepEqual(await missing.json(), { error: { kind: 'unavailable' } });

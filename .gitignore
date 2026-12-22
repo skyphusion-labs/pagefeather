@@ -21,5 +21,3 @@ onboard.env
 # deploy/wr's logs-off copy of a config for one upload (#1892); removed after it, ignored if a kill leaves it
 .wr-obs-off-*.json
 
-# The management service bundles (#3866). Built by management/bundle/build.mjs. Only their digests are committed.
-management/bundle/dist/

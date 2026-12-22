@@ -3,6 +3,9 @@
 // (exec(sql, ...params) -> a cursor with raw(), one(), toArray(), columnNames, rowsWritten) and
 // ctx.storage.transactionSync. A "new isolate" is a NEW createUndoLog on the SAME database: what the
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
+import { httpOp } from '../index/http-op.mjs';
+import { toPhpObject } from '../index/object-transport.mjs';
+import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,7 +64,7 @@ function isolate(frames = true) {
 	const logs = [];
 	const optionsDrops = [];
 	const stats = { txnOps: 0, undoRows: 0 };
-	const u = createUndoLog({ stats, objectCacheDrop: (k) => dropped.push(k), dropOptionsCache: () => { optionsDrops.push('options'); return Promise.resolve('gone'); }, log: (o) => logs.push(o), frames });
+	const u = createUndoLog({ stats, objectCacheDrop: (k) => dropped.push(k), dropOptionsCache: () => { optionsDrops.push('options'); }, log: (o) => logs.push(o), frames });
 	return { u, stats, dropped, logs, optionsDrops };
 }
 // What PHP's statements do through index.js sqlStatement: the statement runs inside u.statement(), which
@@ -167,6 +170,73 @@ test('a PHP transaction still open at the end is rolled back (MySQL on close); t
 	assert.deepEqual(ids(db), ['seed', 'A']);
 	assert.equal(a.u.status(db, 'r5').state, 'kept');
 });
+
+for (const method of ['GET', 'POST']) {
+	test(`#3852 checkout reset after outbound ${method}: compare the client answer, order and remote effect`, async (t) => {
+		const { db, storage, raw } = site();
+		t.after(() => raw.close());
+		const url = new URL('https://site.example/wp-json/wc/store/v1/checkout');
+		const remote = 'https://fulfilment.example/reserve?order=42';
+		const effects = [];
+		t.mock.method(globalThis, 'fetch', async (input, init) => {
+			const hop = new URL(input);
+			if (hop.hostname === 'cloudflare-dns.com') return Response.json({ Status: 0, Answer: [] });
+			effects.push([hop.href, init.method]);
+			return new Response('reserved');
+		});
+
+		let requestId;
+		let attempts = 0;
+		let frame;
+		const stub = {
+			async fetch(req) {
+				const path = new URL(req.url);
+				if (path.pathname === '/_frame') {
+					assert.equal(path.searchParams.get('id'), requestId);
+					const next = isolate();
+					next.u.recover(db, storage);
+					frame = next.u.status(db, requestId);
+					return Response.json({ frame });
+				}
+				assert.equal(req.method, 'POST');
+				attempts++;
+				requestId = req.headers.get('x-pf-req');
+				const { u } = isolate();
+				u.arm(db, requestId);
+				run(u, db, "INSERT INTO t (v) VALUES ('order 42')");
+				const result = await httpOp({ url: remote, method }, {
+					bootOrigin: url.origin, env: { HTTP_ALLOW_HOSTS: 'fulfilment.example' },
+					dbState: { undoLog: u, sqlDb: db }, oc: { ocCtx: null }, ovHeld: 0,
+					stats: { httpCalls: 0, httpMs: 0 },
+				});
+				assert.equal(result.status, 200);
+				run(u, db, "INSERT INTO t (v) VALUES ('confirmed')");
+				throw new Error("Durable Object's isolate exceeded its memory limit and was reset.");
+			},
+		};
+		const env = {
+			DB_IN_DO: 'on', REQUEST_FRAMES: 'on', OBJECT_CALL_DEADLINE_S: 'off',
+			PHP_RUNTIME: { idFromName: (name) => name, get: () => stub },
+		};
+		const transport = { siteOrigin: () => url.origin, memIdOf: async () => ({}) };
+		const response = await toPhpObject(transport, new Request(url, { method: 'POST' }), env, url);
+		assert.equal(attempts, 1);
+		assert.deepEqual(effects, [[remote, method]]);
+		assert.equal(frame.state, 'rolled-back');
+		const get = method === 'GET';
+		assert.equal(frame.points, get ? 0 : 1);
+		assert.deepEqual(ids(db), get ? ['seed'] : ['seed', 'order 42']);
+		assert.equal(response.status, 500);
+		assert.equal(response.headers.get('x-write-loss'), get ? 'rolled-back' : 'unknown');
+		const answer = await response.json();
+		assert.equal(answer.message, get ? ROLLED_BACK_MESSAGE : WRITE_LOSS_MESSAGE);
+		assert.equal(answer.data.rolledBack, get ? true : undefined);
+		if (get) {
+			assert.match(answer.message, /in the site database/);
+			assert.match(answer.message, /Check external services before you try again/);
+		}
+	});
+}
 
 test('a COMMIT POINT keeps what came before it: a reset after it rolls back only what came after', () => {
 	const { db, storage } = site();
@@ -1109,7 +1179,6 @@ test('#954 a commit point must not publish an options-cache set taken during a p
 	assert.equal(opt(db, 'active_plugins'), 'inactive', 'write-loss puts the old plugin status back');
 	assert.deepEqual(ran, ['plain'], 'write-loss does not publish the held set');
 	assert.equal(a.optionsDrops.length, 1, 'restore drops the options cache');
-	assert.deepEqual(await a.u.finishCacheDrops(), ['gone']);
 	a.u.end(db, storage);
 	assert.deepEqual(ran, ['plain'], 'end() after restore does not publish the held set');
 	assert.equal(opt(db, 'active_plugins'), 'inactive');
@@ -1130,7 +1199,7 @@ test('#954 a finished activate publishes the held options cache and keeps the pl
 	assert.equal(a.optionsDrops.length, 0, 'a finish does not drop the cache');
 });
 
-test('#954 recovery after a commit point restores the plugin and drops the options cache', async () => {
+test('#954 recovery after a commit point restores the plugin and drops the options cache', () => {
 	const { db, storage } = optionsDb();
 	const a = isolate();
 	a.u.arm(db, 'r954k');
@@ -1141,7 +1210,6 @@ test('#954 recovery after a commit point restores the plugin and drops the optio
 	b.u.recover(db, storage);
 	assert.equal(opt(db, 'active_plugins'), 'inactive');
 	assert.equal(b.optionsDrops.length, 1, 'the next isolate drops the options cache');
-	assert.deepEqual(await b.u.finishCacheDrops(), ['gone']);
 });
 
 test('#954 index.js holds options cache sets and rolls a thrown activate back', () => {
@@ -1154,7 +1222,6 @@ test('#954 index.js holds options cache sets and rolls a thrown activate back', 
 	const ret = src.indexOf("return new Response('internal error'", c);
 	assert.ok(c > 0 && ret > c, 'the thrown-request catch is present');
 	assert.match(src.slice(c, ret), /rollbackFrame/, 'a thrown activate rolls the hold back before end() keeps the frame');
-	assert.match(src.slice(c, ret), /finishCacheDrops/, 'the catch waits for the options-cache drop');
 });
 
 // #1039: a media upload rolled back by its frame kept its R2 files (the file outlived its attachment row, and held its

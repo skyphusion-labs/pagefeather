@@ -81,10 +81,13 @@ echo "1b. #734: a_ocv_install, against a local stub of /_ocversions (status, the
 STUB="$T/ocv-stub.py"
 cat > "$STUB" <<'PYSTUB'
 # A stand-in for /_ocversions. MODE: fresh (no table; install completes), done (complete), notrig (install says
-# versioned false), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s). It records each call in LOG, and needs the right x-spike-token.
-import http.server, json, sys, time
+# versioned false), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s),
+# edge (#4070: a new Worker spreading: each call's first two answers are the edge's 404 "error code: 1042" and an empty 500), gone (always that 404),
+# notours (404 "approach A only"), drop (the install's connection drops with no answer; it finishes 3 s later). It records each call in LOG, and needs the right x-spike-token.
+import http.server, json, sys, threading, time
 port, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 state = {'complete': mode == 'done'}
+bad = {}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self, code, body):
@@ -97,24 +100,33 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(302); self.send_header('location', 'http://127.0.0.1:1/'); self.send_header('content-length', '0'); self.end_headers(); return
         if mode == 'html':
             b = b'<html>sign in</html>'; self.send_response(200); self.send_header('content-type', 'text/html'); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b); return
+        def raw(code, b):
+            self.send_response(code); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b)
+        if mode == 'gone': return raw(404, b'error code: 1042\n')
+        if mode == 'notours': return raw(404, b'approach A only')
+        if mode == 'edge' and self.path != '/':
+            k = (method, state['complete']); bad[k] = bad.get(k, 0) + 1
+            if bad[k] <= 2: return raw(404, b'error code: 1042\n') if bad[k] == 1 else raw(500, b'')
         if mode == 'down': return self.answer(500, {'ok': False, 'error': 'db down'})
         if self.path.endswith('op=install') and method == 'POST':
             if mode == 'notrig': return self.answer(200, {'ok': True, 'versioned': False, 'reason': 'the trigger x: no triggers'})
-            state['complete'] = True
             if mode == 'slow': time.sleep(3)
+            if mode == 'drop': # the connection drops at once and the install goes on for 3 s
+                threading.Timer(3, state.update, [{'complete': True}]).start(); self.close_connection = True; return
+            state['complete'] = True
             return self.answer(200, {'ok': True, 'versioned': True, 'status': {'complete': True}})
         if self.path.endswith('op=status'):
             return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': [], 'complete': state['complete']})
         self.answer(404, {})
     def do_GET(self): self.handle_one('GET')
     def do_POST(self): self.handle_one('POST')
-http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
+http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
 PYSTUB
 ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
   local mode=$1 port=$2; : > "$T/ocv-$mode.log"
   python3 -I "$STUB" "$port" "$mode" "$T/ocv-$mode.log" & local p=$!
   for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
-  env -i PATH="$PATH" bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
+  env -i PATH="$PATH" A_OCV_WAIT_S=2 A_OCV_INTERVAL_S=1 bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
   kill $p 2>/dev/null; wait $p 2>/dev/null
 }
 ocv_case fresh 18731; ocv_case done 18732; ocv_case notrig 18733; ocv_case down 18734
@@ -142,11 +154,24 @@ ocx_run plainhttp 18737 http://203.0.113.9 tok; ocx_run userinfo 18737 'http://1
 ok "#2377 scheme: http:// to a remote host (also with localhost userinfo tricks) and other schemes are refused (rc 1), nothing is sent" "$([ "$(cat "$T/ocx-plainhttp.rc")" = 1 ] && [ "$(cat "$T/ocx-userinfo.rc")" = 1 ] && [ "$(cat "$T/ocx-ftp.rc")" = 1 ] && [ ! -s "$T/ocv-fresh.log" ] && grep -q 'must be https' "$T/ocx-plainhttp.out" && echo 1 || echo 0)"
 kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
 ocx_serve slow 18738
-ocx_run slow1 18738 http://127.0.0.1:18738 tok A_OCV_INSTALL_TIMEOUT_S=1
+ocx_run slow1 18738 http://127.0.0.1:18738 tok A_OCV_INSTALL_TIMEOUT_S=1 A_OCV_WAIT_S=0
 sleep 3
 ocx_run slow2 18738 http://127.0.0.1:18738 tok
 kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
 ok "#2377 converge: the first call times out at the client (rc 1), the second reads complete (rc 0) and makes NO POST (one POST in all)" "$([ "$(cat "$T/ocx-slow1.rc")" = 1 ] && [ "$(cat "$T/ocx-slow2.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-slow.log")" = 1 ] && grep -q 'already complete' "$T/ocx-slow2.out" && echo 1 || echo 0)"
+# #4070: the edge's own bad answers while a new Worker spreads are tried again; a final answer is not; the wait is bounded.
+ocx_serve edge 18739; ocx_run edge 18739 http://127.0.0.1:18739 tok A_OCV_WAIT_S=20 A_OCV_INTERVAL_S=1; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 edge: 404 'error code: 1042' and an empty 500 on the status, the install and the read-back: rc 0, installed, and a status read before each new POST" "$([ "$(cat "$T/ocx-edge.rc")" = 0 ] && [ "$(grep _ocversions "$T/ocv-edge.log" | sed 's/ .*op=/ /' | tr '\n' ',')" = 'GET status,GET status,GET status,POST install,GET status,POST install,GET status,POST install,GET status,GET status,GET status,' ] && grep -q 'versions table: installed, complete' "$T/ocx-edge.out" && echo 1 || echo 0)"
+ocx_serve edge 18740; ocx_run edge0 18740 http://127.0.0.1:18740 tok A_OCV_WAIT_S=0; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 control: the same answers with A_OCV_WAIT_S=0 (one try, the old behavior) are rc 1 after ONE call" "$([ "$(cat "$T/ocx-edge0.rc")" = 1 ] && [ "$(grep -c _ocversions "$T/ocv-edge.log")" = 1 ] && echo 1 || echo 0)"
+ocx_serve gone 18741; ocx_run gone 18741 http://127.0.0.1:18741 tok A_OCV_WAIT_S=2 A_OCV_INTERVAL_S=1; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 bounded: a 404 that never passes is rc 1 after 2 to 4 status reads, NO POST, and the stop line is printed" "$(n=$(grep -c _ocversions "$T/ocv-gone.log"); [ "$(cat "$T/ocx-gone.rc")" = 1 ] && [ "$n" -ge 2 ] && [ "$n" -le 4 ] && ! grep -q POST "$T/ocv-gone.log" && grep -q '^versions table: the status read failed' "$T/ocx-gone.out" && echo 1 || echo 0)"
+ocx_serve notours 18742; ocx_run notours 18742 http://127.0.0.1:18742 tok; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 final: our Worker's own 404 'approach A only' is rc 1 after ONE call" "$([ "$(cat "$T/ocx-notours.rc")" = 1 ] && [ "$(grep -c _ocversions "$T/ocv-notours.log")" = 1 ] && echo 1 || echo 0)"
+ocx_serve slow 18743; ocx_run slow3 18743 http://127.0.0.1:18743 tok A_OCV_INSTALL_TIMEOUT_S=1 A_OCV_WAIT_S=20 A_OCV_INTERVAL_S=1; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 timeout: the install outlives the client timeout: rc 0 from the status reads, with ONE POST in all" "$([ "$(cat "$T/ocx-slow3.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-slow.log")" = 1 ] && grep -q 'installed, complete' "$T/ocx-slow3.out" && echo 1 || echo 0)"
+ocx_serve drop 18744; ocx_run drop 18744 http://127.0.0.1:18744 tok A_OCV_WAIT_S=20 A_OCV_INTERVAL_S=1; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 dropped: the install's connection drops after the request was sent: rc 0 from the status reads, with ONE POST in all" "$([ "$(cat "$T/ocx-drop.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-drop.log")" = 1 ] && [ "$(grep -c '^GET /_ocversions' "$T/ocv-drop.log")" -ge 3 ] && grep -q 'installed, complete' "$T/ocx-drop.out" && echo 1 || echo 0)"
 ok "#2377 the new cases never print the token (whole word)" "$(grep -qw tok "$T"/ocx-*.out && echo 0 || echo 1)"
 ok "deploy.sh runs it after the install, for variant a unless OBJECT_CACHE_VERSIONS=0" "$(grep -q 'if \[ "\$VARIANT" = a \] && \[ "\${OBJECT_CACHE_VERSIONS:-1}" != 0 \]; then a_ocv_install "\$URL" "\$SPIKE_TOKEN" || exit 1; fi' "$ROOT/deploy/deploy.sh" && [ "$(grep -n 'a_ocv_install "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" -gt "$(grep -n 'install_wordpress "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" ] && echo 1 || echo 0)"
 # skyphusion-labs/pagefeather#2307: deploy.sh's OWN install line, run after provider_apply (a_ocv_install stubbed to print): Azure takes the

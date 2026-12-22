@@ -2,13 +2,24 @@
 // each provider runs the same store code. This file uses no host API.
 import { authorize } from '../authorize.mjs';
 import { managementStore } from '../store.mjs';
+import { WORK } from '../store-driver.mjs';
 
+// The test Worker sets this header on each of its replies. So a client can tell
+// a reply of the Worker from a reply of the network before it.
+export const MARK = 'x-race-worker';
+
+// The race lifts the limit on the work for these methods only.
+export const LIFTED_FOR = Object.freeze(['operations.claim']);
 const methods = ['operations.claim', 'challenges.confirm', 'tokens.revoke', 'grants.add', 'auth.check'];
 
 // racy and noWriterRow select the controls below. The connection handles lose,
-// which drops the reply of the write after the database stored it.
-export async function callStore(driver, { method, input, identity, racy = 0, noWriterRow = false }) {
+// which drops the reply of the write after the database stored it. The claim of
+// an approval is not for the test change, so the store on Bunny Database refuses
+// it. The race lifts that limit for this one method, to test the database. A
+// host cannot.
+export async function callStore(declared, { method, input, identity, racy = 0, noWriterRow = false }) {
   if (!methods.includes(method)) throw new Error('Unknown store method');
+  let driver = LIFTED_FOR.includes(method) ? { ...declared, work: WORK.any } : declared;
   if (noWriterRow) driver = withoutWriterRow(driver);
   const store = racy ? racyStore(driver, identity, racy) : managementStore(driver, identity);
   if (method === 'auth.check') return authorize(store.auth, input.token, input.scope);
@@ -27,7 +38,7 @@ export function racyStore(driver, identity, pause) {
   const store = managementStore(driver, identity);
   return { ...store, operations: { ...store.operations, async claim(input) {
     let statements;
-    const capture = { read: s => driver.read(s), atomic: async list => { statements = list; return []; } };
+    const capture = { work: driver.work, read: s => driver.read(s), atomic: async list => { statements = list; return []; } };
     await managementStore(capture, identity).operations.claim(input);
     const [decide] = statements;
     // The same first statement, as a read: does the claim win at this moment?

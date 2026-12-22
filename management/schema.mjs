@@ -35,8 +35,10 @@ export function schemaStatements(text) {
 function sameObjects(statements) {
   const expected = statements.filter(({ sql }) => sql.startsWith('CREATE ')).map(({ sql }) => {
     const text = sql.replace(' IF NOT EXISTS', '').replace(/[ \t\r\n]+/g, ' ');
-    const [, type, name, table] = /^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)(?:.*? ON (\w+))?/.exec(text);
-    return [type.toLowerCase(), name, type === 'TABLE' ? name : table, text];
+    const [head, type, name] = /^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)/.exec(text);
+    // The table of an index or a trigger is the first name after " ON " that comes after its own name.
+    const table = type === 'TABLE' ? name : / ON (\w+)/.exec(text.slice(head.length))?.[1];
+    return [type.toLowerCase(), name, table, text];
   });
   const wanted = "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?)";
   const list = JSON.stringify(expected);
@@ -96,6 +98,12 @@ export async function schemaDigest(driver) {
   const objects = rows.map(row => [row.type, row.name, row.tbl_name, row.sql]);
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(objects)));
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// The version marker of a store, or null if it has none or more than one.
+export async function storedVersion(driver) {
+  const { rows } = await driver.read({ sql: 'SELECT version FROM schema_version LIMIT 2', params: [] });
+  return rows.length === 1 ? rows[0].version : null;
 }
 
 // Refuse a store that says version 2 but does not have its rules.

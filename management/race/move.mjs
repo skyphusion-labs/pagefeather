@@ -9,11 +9,12 @@ import { sqliteDriver } from '../sqlite.mjs';
 import { LOSS_WINDOW, activateMove, pauseSource } from '../state-move.mjs';
 import { WRITE_KINDS, activation, freshNames, moveCases, oldWriterWins, sideOf, usedStore } from '../state-move-contract.mjs';
 import { readSnapshot, stageSnapshot } from '../state-snapshot.mjs';
+import { WORK } from '../store-driver.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { emptyStore } from './assumptions.mjs';
 import { withoutWriterRow } from './call.mjs';
 import { connect } from './connect.mjs';
-import { clean, lostBy, oneTry, reason, watched } from './noreply.mjs';
+import { clean, failureList, lostBy, oneTry, reason, sleep, waitBefore, watched } from './noreply.mjs';
 import { openPool } from './pool.mjs';
 import { CHECK_AGAIN, MAX_ROWS, RunStopped } from './race.mjs';
 
@@ -29,10 +30,9 @@ export const LIVE_CASES = Object.freeze([
   ['source', 'after the move no kind of write from the old writer changes a store'],
 ]);
 const schemaText = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-const sleep = ms => new Promise(done => setTimeout(done, ms));
 // The cases use each kind of work. A driver can declare a limit on the work that
 // its store may start, so the test lifts it. A host cannot.
-const lifted = driver => ({ ...driver, work: 'any' });
+const lifted = driver => ({ ...driver, work: WORK.any });
 const newStore = async driver => { await emptyStore(driver); await migrateStore(driver, schemaText); return { driver }; };
 
 // Run one case with the target on one side.
@@ -69,7 +69,7 @@ export function judgePauses(rows, replies, stale = new Set()) {
   return { writes, faults };
 }
 
-export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver,
+export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver, pause = sleep,
   // The wait between two waves of writes during the whole move. An offline test makes it short.
   waveWait = 1500,
   // Only Bunny Database can lose a write that it confirmed.
@@ -77,11 +77,14 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
   const started = Date.now(), main = connect(target);
   const log = text => show(clean(text));
   const report = { test: 'move', cases: {}, control: null, stopped: null, cause: null, lossWindow, noReplies: { count: 0, list: [] } };
+  const under = failureList(started);
   let phase = 'the start', pool;
-  const note = ({ lost, why, ms, when }) => {
-    if (!lost) return;
-    report.noReplies.count++;
+  const note = found => {
+    const { lost, why, ms, when } = found;
+    under.add(found);
     const row = { in: phase, cause: clean(why), requestTime: ms, sinceStart: when - started };
+    if (!lost) { log('an error: ' + JSON.stringify(row)); return; }
+    report.noReplies.count++;
     if (report.noReplies.list.length < 50) report.noReplies.list.push(row);
     log('no reply: ' + JSON.stringify(row));
   };
@@ -95,7 +98,7 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
   };
   const budget = rows => { if (usage().written + rows > maxRows) throw new RunStopped('The run stopped before the limit of written rows'); };
   const finish = (name, valid, result) => {
-    report.cases[name] = { verdict: result.faults.length ? 'fail' : valid ? 'pass' : 'not valid', ...result, faults: [...new Set(result.faults)] };
+    report.cases[name] = { verdict: result.faults.length ? 'fail' : valid ? 'pass' : 'not valid', ...result, faults: [...new Set(result.faults)], failures: under.take() };
     log(name + ': ' + JSON.stringify(report.cases[name]));
   };
   const databases = [];
@@ -107,9 +110,11 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
         const one = oneTry(hosted);
         try { return { count, value: await Promise.race([run(one.driver), one.lost]) }; }
         catch (error) {
-          if (!lostBy(error)) return { count, error };
+          // Wait for the open requests, so that their failures are under this case.
           await one.settled();
+          if (!lostBy(error)) return { count, error };
           if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: error });
+          if (waitBefore(error)) await pause(waitBefore(error));
         }
       }
     };
@@ -176,12 +181,13 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
         otherReplies: replies.filter(r => !['won', 'refused'].includes(r.kind)).length, ...judgePauses(await audit(from), replies, stale) };
     };
     phase = 'a pause while clients write';
+    under.take(); // noReplies has the lost replies of the setup.
     {
       const result = await pauses(plan.pauses);
       finish(phase, result.bothOrders >= Math.ceil(plan.pauses * MIN_BOTH), result);
     }
     phase = 'the control';
-    const broken = await pauses(plan.controlPauses, true);
+    const broken = await pauses(plan.controlPauses, true), underPauses = under.take();
 
     // The whole move, with the clients still at work and the wait of the provider.
     phase = 'a whole move while clients write';
@@ -243,12 +249,13 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
       if (error) throw error;
       const after = broken.faults.filter(text => text === 'a write is stored after the pause').length;
       report.control = { verdict: after && value.red.length === WRITE_KINDS ? 'red, as expected' : 'NOT RED',
-        writesAfterThePause: after, redKinds: value.red.length, notRed: value.notRed, triedAgain: count, ms: Date.now() - at };
+        writesAfterThePause: after, redKinds: value.red.length, notRed: value.notRed, triedAgain: count, ms: Date.now() - at,
+        failures: { pauses: underPauses, kinds: under.take() } };
       log('control: ' + JSON.stringify(report.control));
     }
   } catch (error) {
     report.stopped = error instanceof RunStopped ? error.message : 'The run failed';
-    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started };
+    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started, failures: under.take() };
     log(report.stopped + ': ' + JSON.stringify(report.cause));
   } finally {
     await pool?.close();

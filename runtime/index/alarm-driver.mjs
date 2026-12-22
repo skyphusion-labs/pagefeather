@@ -11,6 +11,7 @@ import { cronFailureLine } from '../cron-error.mjs';
 import { runCron, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from './cron.mjs';
 import { txnRecover } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending } from './email.mjs';
+import { ocSettle } from './object-cache.mjs';
 
 export async function runRuntimeAlarm(workerState) {
 	const {
@@ -221,6 +222,9 @@ export async function runRuntimeAlarm(workerState) {
 		cst.cron = { t: Date.now(), error: detail.error, errMsg: detail.errMsg, errFile: detail.errFile, errLine: detail.errLine, stderrHead: detail.stderrHead, stack: detail.stack };
 		await this.ctx.storage.put(PURGE_STATE_KEY, cst);
 	}
+	// #4026: the writes to the persistent object cache that the leg started (deletes above all) end before the alarm does.
+	// Bounded as the mail drain is: a store that does not answer must not hold the alarm.
+	await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);
 	// #699: the purge block, shared with the #837 purge-only object (sendDuePurge).
 	await this.sendDuePurge();
 	// Keep the cron cadence unless the purge logic set a sooner retry alarm.

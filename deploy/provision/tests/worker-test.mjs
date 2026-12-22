@@ -195,6 +195,24 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
     !r.calls.some((c) => /EVILZONE/.test(c.url)));
 }
 
+// --- pagefeather#4024: a 503 install is flagged in the reply, and the password this call set is returned ---
+{
+  let n = 0;
+  const DISPATCHER = { get: () => ({ fetch: async () => ({ ok: false, status: 503, json: async () => ({ out: n++ === 0 ? '{"installed":true,"user_id":1}' : '{"installed":"already"}' }) }) }) };
+  const r = await run(makeEnv({ DISPATCHER }), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));
+  ok('4024: the provisioning Worker returns the password and the object cache warning', r.res.status === 200 && r.json.installed === true && typeof r.json.admin.password === 'string'
+    && r.json.cacheWarning === 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.');
+}
+
+// --- pagefeather#4031: an unconfirmed password goes out with the words that say so ---
+{
+  let n = 0;
+  const DISPATCHER = { get: () => ({ fetch: async () => { if (n++ === 0) throw new Error('lost'); return { ok: true, status: 200, json: async () => ({ out: '{"installed":"already"}' }) }; } }) };
+  const r = await run(makeEnv({ DISPATCHER }), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));
+  ok('4031: the provisioning Worker returns an unconfirmed password with a note, not as a password', r.res.status === 200 && r.json.admin.password === undefined
+    && typeof r.json.admin.unconfirmedPassword === 'string' && /not known if this password was set/.test(r.json.passwordNote || ''));
+}
+
 // --- wp builds the correct server cfg end to end ---
 {
   const r = await run(makeEnv(), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));

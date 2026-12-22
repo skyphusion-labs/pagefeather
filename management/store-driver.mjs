@@ -1,17 +1,23 @@
 // The one seam between the store contract and a database provider.
 //
-// A driver has two methods:
+// A driver has two methods and one limit:
 //   atomic(statements)  runs [{ sql, params }] in order as one provider
 //                       transaction in one request, and resolves to one
 //                       { rows, changes } for each statement.
 //   read({ sql, params })  reads from the primary and resolves to
 //                       { rows, changes: 0 }. Give it only a statement that
 //                       reads. A hosted driver refuses each other statement.
+//   work                the operations that the store may queue and start here,
+//                       a value of WORK. With no value or another one, the
+//                       store takes none. Say WORK.any only if the provider
+//                       keeps each write that it confirmed (N9).
 // A parameter is a string, a safe integer or null. A row is a plain object.
 // A driver rejects with StoreError. Use 'unavailable' only when this request is
 // known to have stored nothing. Use 'unknown' for each other failure. A driver
 // sees one request. If the network delivered it twice, 'unavailable' can be the
 // answer to the second copy while the first one is stored.
+export const WORK = Object.freeze({ any: 'any', testChange: 'test-change' });
+
 export class StoreError extends Error {
   constructor(kind, options) {
     if (!['unavailable', 'unknown'].includes(kind)) throw new Error('Invalid store error kind');
@@ -60,7 +66,9 @@ export const NOW = sql`CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS 
 // SQLite reads $a(...) as one parameter name, also with a quote mark in it, and
 // then this check and SQLite do not agree where a text starts. So a named
 // parameter ($, @, # or :) is refused. The store uses only ? parameters.
-const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g;
+// A name in brackets holds no bracket: an open bracket stays in the text and the statement is refused. So the
+// time of this check grows only with the length of the text.
+const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\[\]]*\]/g;
 export function checkRead(statement) {
   const text = checkStatement(statement).sql.replace(quoted, ' x ');
   if (!/^\s*(?:SELECT\b|WITH\b|PRAGMA\s+table_info\s*\()/i.test(text) || /;|--|\/\*|['"`[]/.test(text) || /[$@#:]/.test(text) ||
@@ -72,9 +80,11 @@ export function checkRead(statement) {
 
 // The gate of each hosted driver. atomic takes writes only if the constant of
 // the adapter is true. read takes only reads, whatever the constant is. Both
-// refuse before the provider gets a request.
+// refuse before the provider gets a request. The object is frozen, so a host
+// cannot widen the limit that the driver declares.
 export function gated(driver, enabled) {
   return Object.freeze({
+    work: driver.work,
     read: async statement => driver.read(checkRead(statement)),
     atomic: async statements => {
       if (enabled !== true) throw new StoreError('unavailable', { cause: new Error('Hosted writes are off') });
@@ -82,6 +92,9 @@ export function gated(driver, enabled) {
     },
   });
 }
+
+// A driver that can only read. It takes no switch, so no caller can turn writes on with it.
+export const closed = driver => gated(driver, false);
 
 // The kind for an error text that the database gave for a statement. A failed
 // constraint cancels the whole transaction, so this request stored nothing. The

@@ -7,6 +7,7 @@
 #include <strings.h>
 
 #include <sapi/embed/php_embed.h>
+#include <Zend/zend_exceptions.h>
 
 #include "proxy.h"
 #include "php-probe.h"
@@ -288,6 +289,8 @@ static void opcache_defaults(HashTable *ini)
 }
 #endif
 
+static bool matches_route(const proxy_string_t *path, const char *route);
+
 static bool run_php(struct response_body *body, const char *program, size_t length,
                     const struct response_body *snapshot)
 {
@@ -313,6 +316,9 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
     }
 
     volatile bool success = false;
+#ifdef PF_WASI_CONFORMANCE
+    volatile bool media_exit = false;
+#endif
     zend_first_try {
         if (snapshot) {
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SNAPSHOT", (const char *) snapshot->bytes, snapshot->length, 0);
@@ -365,6 +371,15 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
         if (mail_ready && object_cache_ready && seed_ready && state_ready && site_ready && mysql_ready) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
                 && EG(exception) == NULL;
+#ifdef PF_WASI_CONFORMANCE
+            // Core ends the media grid with exit after the admin footer.
+            // Only accept its clean exit, never a fatal error or partial page.
+            if (active_site_request && matches_route(active_site_request->uri, "/site/wp-admin/upload.php")
+                && EG(exception) && zend_is_unwind_exit(EG(exception)) && EG(exit_status) == 0) {
+                zend_clear_exception();
+                media_exit = true;
+            }
+#endif
         }
     } zend_catch {
         success = false;
@@ -373,6 +388,10 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
     php_embed_shutdown();
     sapi_module.send_headers = previous_send_headers;
     active_body = NULL;
+#ifdef PF_WASI_CONFORMANCE
+    if (media_exit && active_site_request->status == 200 && body->length >= 8
+        && memcmp(body->bytes + body->length - 8, "</html>\n", 8) == 0) success = true;
+#endif
     return success && !body->overflow && body->length > 0;
 }
 
@@ -1376,9 +1395,20 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
 
 #ifdef PF_WASI_CONFORMANCE
     if (method == PF_HTTP_TYPES_METHOD_GET
-        && (matches_route(uri, "/site/wp-admin/post-new.php")
+        && (has_path_prefix(uri, "/site/wp-admin/themes.php?action=activate&")
+            || matches_route(uri, "/site/wp-admin/themes.php?activated=true")
+            || matches_route(uri, "/site/wp-admin/options-permalink.php?settings-updated=true"))) return "GET";
+    if (method == PF_HTTP_TYPES_METHOD_GET
+        && (matches_route(uri, "/site/wp-admin/edit.php")
+            || has_path_prefix(uri, "/site/wp-admin/edit.php?")
+            || matches_route(uri, "/site/wp-admin/upload.php")
+            || matches_route(uri, "/site/wp-admin/profile.php")
+            || matches_route(uri, "/site/wp-admin/options-general.php")
+            || matches_route(uri, "/site/wp-admin/options-general.php?settings-updated=true")
+            || matches_route(uri, "/site/wp-admin/post-new.php")
             || has_path_prefix(uri, "/site/wp-admin/post-new.php?")
             || has_path_prefix(uri, "/site/wp-admin/post.php?"))) return "GET";
+    if (method == PF_HTTP_TYPES_METHOD_POST && matches_route(uri, "/site/wp-admin/options.php")) return "POST";
     if (method == PF_HTTP_TYPES_METHOD_DELETE
         && has_path_prefix(uri, "/site/?rest_route=/wp/v2/users/1/application-passwords/")) return "DELETE";
     if (matches_route(uri, "/site/wp-admin/admin-ajax.php")
@@ -1616,7 +1646,8 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
 #ifdef PF_WASI_CONFORMANCE
     // Opening the editor creates an auto-draft used by later REST requests.
     if (matches_route(uri, "/site/wp-admin/post-new.php")
-        || has_path_prefix(uri, "/site/wp-admin/post-new.php?")) write = true;
+        || has_path_prefix(uri, "/site/wp-admin/post-new.php?")
+        || has_path_prefix(uri, "/site/wp-admin/themes.php?action=activate&")) write = true;
 #endif
     struct response_body *snapshot = calloc(1, sizeof(*snapshot));
     struct response_body *body = calloc(1, sizeof(*body));
@@ -1698,8 +1729,15 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
         write = false;
     }
 #endif
-    bool login_redirect = matches_route(uri, "/site/wp-login.php") && site.status == 302;
-    if (write && (site.status < 300 || login_redirect) && !(cron && site.status == 204)) {
+    bool commit_redirect = site.status == 302 && matches_route(uri, "/site/wp-login.php");
+#ifdef PF_WASI_CONFORMANCE
+    // Only a successful core settings redirect supplies a new snapshot.
+    if (write && site.status == 302 && changed->length && site.location[0]
+        && (matches_route(uri, "/site/wp-admin/options.php")
+            || matches_route(uri, "/site/wp-admin/options-permalink.php")
+            || has_path_prefix(uri, "/site/wp-admin/themes.php?action=activate&"))) commit_redirect = true;
+#endif
+    if (write && (site.status < 300 || commit_redirect) && !(cron && site.status == 204)) {
         if (!changed->length) goto finish;
         char route[sizeof("/fixture/commit/") + 64] = "/fixture";
         if (site.asset) {

@@ -1,8 +1,8 @@
 // The Redis (Upstash REST) store of the persistent object cache (pagefeather#3357, #3358; moved here from
 // research/checkout-cache/adapter.patch). Used only when OBJECT_CACHE_BACKEND = redis, and only for groups PHP already
 // persists (ocL2Allowed gates it as it gates KV). It builds no key: the key function is in pure.mjs, and this module takes a
-// hash and a field from it. Layout: one hash per group, one field per entry, a TTL per field (HSETEX). The options drop is
-// one DEL of one exact hash: no SCAN, no pattern, a cost that does not depend on the other sites on the database.
+// hash and a field from it. Layout: one hash per group, one field per entry, a TTL per field (HSETEX). No SCAN and
+// no pattern.
 // What this module never does: put the URL, the token, a key or a reply in an error, a log line or a header (every error is
 // a RedisCacheError with a code from the closed set below), follow a redirect, or accept a reply that is not a string
 // under the cap as a hit.
@@ -83,10 +83,4 @@ export async function redisDel(env, hash, field) {
 	const cfg = redisConfig(env);
 	if (!cfg) throw new RedisCacheError('endpoint');
 	await command(cfg, ['HDEL', hash, field]);
-}
-// The options drop: one DEL of one exact hash of this site.
-export async function redisDropHash(env, hash) {
-	const cfg = redisConfig(env);
-	if (!cfg) throw new RedisCacheError('endpoint');
-	await command(cfg, ['DEL', hash]);
 }

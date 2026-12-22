@@ -287,7 +287,7 @@ globalThis.fetch = async (input, init) => {
     assert.equal(init.method, 'POST');
     assert.equal(headers.has('authorization'), false);
     assert.ok(headers.get('x-spike-token'));
-    assert.deepEqual(steps, free ? ['bucket', 'upload', 'route'] : ['account', 'bucket', 'cache', 'upload', 'route']);
+    assert.deepEqual(steps, free ? ['bucket', 'upload', 'route'] : ['account', 'bucket', 'upload', 'route']); // #2648: no KV namespace by default
     return Response.json({out: JSON.stringify({installed: true, user_id: 1})});
   }
   assert.equal(url.origin, 'https://api.cloudflare.com');
@@ -330,9 +330,6 @@ globalThis.fetch = async (input, init) => {
     case 'POST ' + account + '/r2/buckets':
       steps.push('bucket');
       return ok({});
-    case 'POST ' + account + '/storage/kv/namespaces':
-      steps.push('cache');
-      return ok({id: '2'.repeat(32)});
     case 'PUT ' + site:
       steps.push('upload');
       return ok({});

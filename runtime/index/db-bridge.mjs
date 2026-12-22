@@ -12,9 +12,8 @@
 //   stats    the isolate counters object (mutated, never rebound).
 import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
-import { objectCacheDrop, ocL2Writer, ocL2Bound } from './object-cache.mjs';
-import { RedisCacheError, redisDropHash } from './redis-object-cache.mjs';
-import { ocGroupOf, ocL2GroupHash, ocL2GroupPrefix, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
+import { objectCacheDrop } from './object-cache.mjs';
+import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -92,42 +91,15 @@ export async function d1pingRun(req, env, url, ctx, dbHandler) {
 	ms.sort((a, b) => a - b);
 	return Response.json({ n: n2, first: connectMs, min: ms[0], median: ms[n2 >> 1], max: ms[n2 - 1], colo: req.cf && req.cf.colo });
 }
-export async function dropOptionsGroup(getEnv, oc) {
+export function dropOptionsGroup(oc) {
 	// #954: the options group holds alloptions, which carries active_plugins. Drop the Map now.
-	// Drop L2 too, so a new isolate does not read a list a commit point already published.
+	// L2 holds no options of this engine (ocL2Allowed, #3369), so there is nothing to drop there.
 	for (const k of [...oc.objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k, oc);
-	// pagefeather#3358: drop it on EVERY bound store, this site's namespace only. One store failing is logged (a fixed code, no
-	// key, URL or token) and does not skip the other. KV: list and delete by this site's prefix. Redis: one DEL of the group hash.
-	const env = getEnv();
-	const bound = ocL2Bound(env);
-	if (!bound.kv && !bound.redis) return;
-	const prefix = ocL2GroupPrefix(env, 'options');
-	ocL2Writer(oc, getEnv).forgetPrefix(prefix);
-	if (bound.kv) {
-		let cursor;
-		try {
-			do {
-				const page = await env.OC_KV.list({ prefix, cursor });
-				for (const k of page.keys || []) {
-					if (typeof k.name !== 'string' || !k.name.startsWith(prefix)) continue; // never a key of another site
-					try { await env.OC_KV.delete(k.name); } catch { /* the next restore lists again */ }
-				}
-				cursor = page.list_complete ? undefined : page.cursor;
-			} while (cursor);
-		} catch {
-			console.log(JSON.stringify({ m: 'options-cache-drop-failed', store: 'kv' }));
-		}
-	}
-	if (bound.redis) {
-		try { await redisDropHash(env, ocL2GroupHash(env, 'options')); } catch (e) {
-			console.log(JSON.stringify({ m: 'options-cache-drop-failed', store: 'redis', code: e instanceof RedisCacheError ? e.code : 'internal' }));
-		}
-	}
 }
 export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {
 	// frames is asked at each arm, from the env of the call or ENV: the first undo() of a deployed object is
 	// the constructor's recovery, before any fetch has set ENV (pf352f, 2026-11-14: no frame ever armed).
-	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(getEnv, oc) });
+	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(oc) });
 	return dbState.undoLog;
 }
 export function txnOp(db, storage, op, undo) {
@@ -136,11 +108,9 @@ export function txnOp(db, storage, op, undo) {
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const r = undo().recover(db, storage);
-		await undo().finishCacheDrops();
 		if (r && r.r2 && r.r2.length) await deleteFrameR2(r.req, r.r2); // #1039: the dead request's files go with its rows
 		return r;
 	} catch (e) {
-		try { await undo().finishCacheDrops(); } catch { /* the row is already back; a cache miss reads it */ }
 		console.error(JSON.stringify({ m: 'txn', recoverFailed: String((e && e.message) || e).slice(0, 200) }));
 		return null;
 	}

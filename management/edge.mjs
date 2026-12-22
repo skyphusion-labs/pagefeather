@@ -6,7 +6,7 @@ import { projectStatus } from './status-result.mjs';
 
 const pinned = revision => typeof revision === 'string' && /^[a-f0-9]{40}$/.test(revision);
 
-export function edgeHandler({ auth, operations, executor, revision, writeStore } = {}) {
+export function edgeHandler({ auth, operations, executor, revision, writeStore, origin, ready } = {}) {
   const dispatch = pinned(revision) && typeof executor?.status === 'function'
     ? limitStatus(async (tenant, site, { signal, principal, digest }) => {
       const result = await executor.status({ tenant, site, principal, digest, command: 'site status', revision }, { signal });
@@ -17,7 +17,7 @@ export function edgeHandler({ auth, operations, executor, revision, writeStore }
   const siteStatus = dispatch && ((tenant, site, context) => dispatch(tenant, site, {
     ...context, signal: AbortSignal.any([context.signal, AbortSignal.timeout(12000)]),
   }));
-  return managementHandler({ auth, operations, siteStatus, writeStore });
+  return managementHandler({ auth, operations, siteStatus, writeStore, origin, ready });
 }
 
 // Private capability, never an HTTP route. The host supplies its own trusted

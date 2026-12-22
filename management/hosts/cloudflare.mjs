@@ -1,29 +1,38 @@
 // Cloudflare Workers host: configuration and wiring only.
 import { edgeHandler } from '../edge.mjs';
-import { WRITES_VAR, guarded, parseOrigin, refusal, storeFrom, writesEnabled } from './guard.mjs';
+import { WRITES_VAR, guarded, hostedDriver, parseOrigin, privateAdapters, refusal, storeFrom, writesEnabled } from './guard.mjs';
 import { D1_BINDING, ORIGIN_VAR, holdsApiToken } from './cloudflare-config.mjs';
+import { serviceStore } from './store.mjs';
+import { GENERATION_VAR, STORE_ID_VAR } from './store-vars.mjs';
+import { d1Driver } from '../d1-driver.mjs';
 
-// createDriver(binding) and createStore(driver) come from the portable store (#3864).
-export function cloudflareHost({ createDriver, createStore } = {}) {
-  const cache = { on: new WeakMap(), off: new WeakMap() };
-  // A wrapping host module can give private adapters in env.CONTROLLER. Build once for each set.
-  const inner = env => {
+// createDriver(binding) and createStore(driver) are the portable store (#3864). A test gives its own.
+export function cloudflareHost({ createDriver = d1Driver, createStore } = {}) {
+  const cache = new WeakMap();
+  const unconfigured = edgeHandler();
+  // A wrapping host module can give private adapters in env.CONTROLLER. Build once for each set,
+  // switch and origin.
+  const inner = (env, origin) => {
     const writes = writesEnabled(env[WRITES_VAR]);
-    const handlers = cache[writes ? 'on' : 'off'];
     const key = env.CONTROLLER && typeof env.CONTROLLER === 'object' ? env.CONTROLLER : env;
-    if (!handlers.has(key)) {
+    if (!cache.has(key)) cache.set(key, new Map());
+    const handlers = cache.get(key), setting = writes + ' ' + origin.origin;
+    if (!handlers.has(setting)) {
       const binding = env[D1_BINDING];
-      const adapters = key === env.CONTROLLER ? key
-        : storeFrom(binding && createDriver?.(binding), createStore);
+      const adapters = key === env.CONTROLLER ? privateAdapters(key)
+        : storeFrom(hostedDriver(binding && createDriver(binding), env[WRITES_VAR]),
+          createStore ?? serviceStore({ storeId: env[STORE_ID_VAR], generation: env[GENERATION_VAR] }));
       // The switch decides, not an adapter that has its own writeStore.
-      handlers.set(key, edgeHandler({ ...adapters, writeStore: writes ? adapters : undefined }));
+      handlers.set(setting, writes || adapters.auth || adapters.executor
+        ? edgeHandler({ ...adapters, origin, writeStore: writes ? adapters : undefined }) : unconfigured);
     }
-    return handlers.get(key);
+    return handlers.get(setting);
   };
   return {
     fetch(request, env = {}) {
       if (holdsApiToken(Object.keys(env))) return Promise.resolve(refusal(503, 'forbidden_credential'));
-      return guarded({ origin: parseOrigin(env[ORIGIN_VAR]), handler: value => inner(env)(value) })(request);
+      const origin = parseOrigin(env[ORIGIN_VAR]);
+      return guarded({ origin, handler: value => inner(env, origin)(value) })(request);
     },
   };
 }

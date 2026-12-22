@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
-import { StoreError, checkStatement } from '../store-driver.mjs';
-import { callStore } from './call.mjs';
-import { answerOrLost, failure, request, watched } from './noreply.mjs';
+import { StoreError, WORK, checkStatement } from '../store-driver.mjs';
+import { callStore, MARK } from './call.mjs';
+import { answerOrLost, failure, NoReply, NOT_OURS, request, watched } from './noreply.mjs';
 
 // The database rows that one changed row costs: the row and one entry for each
 // index of its table. Used when a reply does not give the rows that it wrote.
@@ -30,11 +30,11 @@ export const FAILED_REQUEST_ROWS = 30;
 //   | { kind: 'bunny', endpoint, token, local }  local is a loopback URL for the offline test.
 export function connect(target) {
   let written = 0, requests = 0, driver;
-  const counted = driver => Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
+  const counted = driver => ({ work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
     requests++;
     try { return await driver[name](input); }
     catch (error) { written += FAILED_REQUEST_ROWS; throw error; }
-  }]));
+  }])) });
   const usage = () => ({ written, requests });
   // The failures of the store calls since the last take(). A reply that the test drops is not one.
   let failures = [];
@@ -50,7 +50,7 @@ export function connect(target) {
   if (target.kind === 'sqlite') {
     const db = new DatabaseSync(target.path);
     const inner = sqliteDriver(db);
-    driver = counted({ read: inner.read, async atomic(statements) {
+    driver = counted({ work: inner.work, read: inner.read, async atomic(statements) {
       const results = await inner.atomic(statements);
       results.forEach(({ changes }, i) => { written += rowsOf(statements[i].sql, changes); });
       if (lose) throw new StoreError('unknown');
@@ -66,7 +66,11 @@ export function connect(target) {
         const response = await request(target.url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
           headers: { authorization: 'Bearer ' + target.key, 'content-type': 'application/json' },
           body: JSON.stringify({ op, body }) });
-        if (!response.ok) throw new Error('Worker status ' + response.status);
+        const ours = response.headers.get(MARK) === '1';
+        // Late 404s without our Worker were seen in live runs, after the readiness check had passed. Such a
+        // request did not reach the Worker, so nothing was stored, and no rule was tested.
+        if (response.status === 404 && !ours) throw new NoReply(NOT_OURS, response.ms);
+        if (!response.ok) throw new Error('Worker status ' + response.status + (ours ? '' : ', not from the test Worker'));
         reply = JSON.parse(response.text);
         ms = response.ms;
       } catch (cause) { throw new StoreError('unknown', { cause }); }
@@ -76,6 +80,7 @@ export function connect(target) {
       return reply.value;
     };
     driver = counted({
+      work: WORK.any,
       // Check here too: JSON would turn a bad parameter into null.
       atomic: async statements => send('atomic', statements.map(checkStatement)),
       read: async statement => send('read', checkStatement(statement)),

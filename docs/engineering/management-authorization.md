@@ -3,8 +3,9 @@
 Design for #3229. The architecture is tracked in #3228. The current
 service exposes health, OpenAPI, authorized operation reads and the
 configured read-only site status route. It can also submit and cancel a harmless
-test change. Those [write routes](../../management/edge.md#write-routes) are off
-by default. The remaining controls below are requirements for other work.
+test change, and a person can confirm it with a passkey on a page. Those routes
+and pages are off by default behind
+[one switch](../../management/edge.md#the-switch). The remaining controls below are requirements for other work.
 
 ## Grants
 
@@ -98,7 +99,7 @@ A confirmation string cannot grant approval.
 The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
 exceptions for #3231, under a site policy: a passkey assertion for one exact
 package change, or for a code-only return to a verified release. The store has the
-tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) exist, but no host serves the routes. Execution is not implemented. A bearer token never approves its own request.
+tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) serve only the test change, not a package change. Execution is not implemented. A bearer token never approves its own request.
 
 A bearer token approves site work only: write, restore, remove and delete data.
 The list is `approvalActions` in `management/actions.mjs`, and both the approval
@@ -157,9 +158,13 @@ end, because that end changes only the record. It has no effect on the site.
 `management/webauthn.mjs` verifies WebAuthn replies. `management/passkeys.mjs`
 holds the registration and confirmation flow and its four route handlers.
 Both use Web Crypto only, with no dependency and no host API.
+[Two pages](#passkey-pages) use the routes.
 
-**The routes are off.** No host imports them, and a test proves that each host
-answers 404 for them. The switch of the write routes does not turn them on.
+**The routes are off by default.** `PF_MANAGEMENT_WRITES`, with the exact value
+`test-change`, turns on the write routes, these routes and the pages, on each host.
+Any other value means off, and each path then gets the 404 of an unknown path. See
+[the switch](../../management/edge.md#the-switch). `passkeyFlow` accepts the test
+change only, so a stored package change gets the usual refusal.
 
 | POST below `/api/v1/tenants/{tenant}/sites/{site}/passkeys/` | Body | Reply |
 | --- | --- | --- |
@@ -264,8 +269,85 @@ its WordPress admin host equals the RP ID or is below it.
   defence against a different program of the same user. A service at `127.0.0.1` has
   no RP ID, so it has no passkeys.
 - The tests use a software authenticator and fixed vectors from the W3C. No
-  physical authenticator or browser is tested yet (#3868). The store cases run on local
-  SQLite only until the D1 and Bunny Database adapters exist.
+  physical authenticator is tested yet (#3868). The test of the passkey flow runs on
+  local SQLite, D1 and Bunny Database: see
+  [the race test](management-race.md#the-test-of-the-passkey-flow). The flow itself has
+  not run on an installed service.
+
+### CPU time of one check
+
+Cloudflare Workers Free allows 10 ms of CPU time for one request. One check was
+measured on 2026-12-21 in local `workerd` 2026-12-16 on an Apple A18 Pro. This is
+not Cloudflare hardware, and the load of the computer was high.
+
+| CPU time of the process, median | ES256 | RS256, 2048 bits |
+| --- | --- | --- |
+| Request with no check, warm | 0.11 ms | 0.12 ms |
+| Request with one full `decision/finish` flow, warm | 0.26 ms | 0.26 ms |
+| More time for the first request of a new process | 3.3 ms | 3.5 ms |
+
+The warm values are 7 runs of 10,000 requests, and the highest run was 0.79 ms for
+one request. The last row is the difference between the medians of 40 new processes with
+the flow and 40 without it. The store was a stub, so the time of the store calls
+is not in these values. A check on a Cloudflare account is still necessary before
+hosted writes start.
+
+## Passkey pages
+
+`management/pages.mjs` serves the two pages and their routes, and
+`management/pages-assets.mjs` holds the style and the scripts. The shared handler
+serves them, so each host serves the same bytes. No host asset service is used.
+
+**The pages are off by default**, as the routes are. Only the shared handler makes
+them, and only when a host gives it a store for the switch and an origin with an
+RP ID. A test proves that no host file imports `pages.mjs`.
+
+| GET | Page |
+| --- | --- |
+| `/passkeys/register/{tenant}/{site}#{link}` | Register a passkey with the one-time link |
+| `/changes/{tenant}/{site}/{operationId}` | Read one change, then confirm or refuse it |
+| `/assets/pages/` | `style.css`, `ui.js`, `register.js`, `confirm.js` |
+
+- The link secret is in the fragment, so a browser does not send it in the address
+  or in a `Referer`. The page removes it from the address bar at once.
+- If the page script does not load, the registration link stays in the address bar,
+  so close the tab and make a new link.
+- Each page has a policy with no inline script or style, no other origin and no
+  frame, and `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+- The pages use no cookie, no browser storage and no login.
+- A stored value is plain text in a list, so it does not look like an input. The
+  site address is the largest value.
+- A hidden character, a direction character and a space that is not the usual one
+  are shown as their code point, for example `\u200B`. A value is cut at 200
+  characters and a name at 64. A mark outside the value says so, and a value that
+  is not text has a mark too. Letters that only look alike are not marked.
+- A name or value with a space at an end, two spaces together, or accents that
+  are not in the NFC form has a mark too.
+- A change with one of these, a cut or a code point has no confirm button. The
+  same is true for a request that is not a plain object. Refuse stays possible.
+- The register page shows the stored WordPress admin address before it makes a
+  passkey. It asks for a challenge when it loads.
+- The site and each item stand above the buttons. A change that the page cannot
+  show in full, and a site that needs a second person, have no confirm button.
+- The page compares the record again before it asks for the passkey. If the record
+  differs, the page shows the new one and asks nothing.
+- The return link is for an `https` address only. It uses the stored admin origin and adds `pagefeather_change` with the
+  change ID. No value of the request can change it. This link is not final: the
+  WordPress screens (#3248) set it.
+- A refusal does not say why. An expired change and a change of another site look
+  the same.
+- Only a test change has a confirm button. It has no package and starts no work.
+- Each load of either page makes one challenge. When the limit of open challenges
+  is reached, the service answers 429 with `limited` and `retryAfter` in
+  milliseconds. The page says how long to wait and does not retry by itself.
+- A confirm reply with `final: false` makes the page send the same finish body
+  again, with no new passkey prompt. It waits 1, 2 and 4 seconds, then stops and
+  shows the last reported state, `running`.
+
+The tests run the pages in headless Google Chrome with a virtual authenticator
+(`management/pages_browser_test.mjs`). Set `PF_CHROME` if the browser is not in a
+usual place. They do not test Safari, Firefox, a physical authenticator or a real
+screen reader. The screen reader test reads the accessibility tree of Chrome.
 
 ## Evidence and recovery
 

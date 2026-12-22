@@ -15,7 +15,7 @@ import { approachACronEnabled } from '../a-cron.mjs';
 import { platformFailures, frameProvesRollback } from '../write-loss.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { DEDUPE_PREFIX } from '../email-handoff.mjs';
-import { ocReqForget } from './object-cache.mjs';
+import { ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { txnEnd } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
@@ -69,7 +69,6 @@ export async function cronFrame(frame, fn, x) {
 		if (legLost > 0) {
 			let rb = null;
 			try { rb = x.undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-			try { await x.undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
 			ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
 			const fr = rb ? x.undo().status(frame.sql, rb.req) : null;
 			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
@@ -91,6 +90,10 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		if (frame && frame.ctx) bindPackStorage(x.packs, frame.ctx); // pagefeather#3221: the alarm's object, inside the lock (REVIEW-3255-ERNST F2)
 		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const runEpochAtStart = x.runEpoch();
+		// #4026: the leg is its own object-cache request. Without this it kept the last request's state: a poisoned one stopped
+		// every store write of the leg, and its PUT count could be used up.
+		ocReqBegin(x.oc);
+		x.oc.ocL2W?.beginRequest();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.

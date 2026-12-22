@@ -89,7 +89,7 @@
 # AZ_MYSQL_HOST (one of the exact sprint servers, never a pf-mysql* host), AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD. The preflight checks them (and refuses any
 # MYSQL_*, PLACEMENT or other Azure key in creds.env: the job derives those). After the clone, az_provision runs the product's own deploy/azure-mysql/site_db.py create,
 # once per arm tag: database = the site name (<SITE_TAG><x>), a random user, a 40 character password made by python secrets, grants read back and judged. The
-# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus, MYSQL_DATABASE_T, MYSQL_USER_T,
+# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus2, MYSQL_DATABASE_T, MYSQL_USER_T,
 # MYSQL_PASSWORD_T) and into the mask list, never into a log or argv. The admin password is read by az_make_db and az_drop_all into ONE subshell each, never the job env.
 # WP_STORE=preloaded with azure: no lead can preload a database that does not exist yet, so the job loads the sample store itself into the fresh STORE site database
 # (tests/fixtures/load-sample-store.sh, SITE_SOURCE=deploy on approach-a, the mysql client with the vendored CA) after the store site is added (the wp site is a clean WordPress and never gets it).
@@ -148,7 +148,7 @@ DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='
 # az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The job makes each database and user itself (az_make_db). Only the broker's admin triple rides to the box (creds.env, never the job env or argv).
 AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'
 AZ_WAIT_S=${AZ_WAIT_S:-600}; AZ_WAIT_STEP_S=${AZ_WAIT_STEP_S:-10}; AZ_WAIT_TICK_S=${AZ_WAIT_TICK_S:-60}; AZ_WAIT_WHY=""   # a job input (never a secret): the wait for the firewall rule of this box (az_wait_host); the step and tick are test seams
-AZ_PLACEMENT=azure:eastus; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus (deploy/azure-mysql/variables.tf); the broker holds the admin password to AZ_PW_MIN letters and digits
+AZ_PLACEMENT=azure:eastus2; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus2 (deploy/azure-mysql/mr1214*.tfvars, #4039); the broker holds the admin password to AZ_PW_MIN letters and digits
  PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
@@ -1180,7 +1180,7 @@ open(os.environ["ROOT"] + "/fixture.url", "w").write(u)
 PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
-add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | wrangler | mysql | timeout | empty | other (pagefeather#3026)
+add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | ocv-status | ocv-install | ocv-readback | wrangler | mysql | timeout | empty | other (pagefeather#3026)
   local f=$1 g l low re='answered HTTP ([0-9][0-9][0-9]) after'
   l=$(grep -a -v '^[[:space:]]*$' "$f" 2>/dev/null | tail -n 1 | tr -d '\r')
   [ -n "$l" ] || { echo empty; return 0; }
@@ -1190,6 +1190,10 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     case ${BASH_REMATCH[1]} in 404) echo grants-404;; 5*) echo grants-5xx;; *) echo grants-other;; esac; return 0
   fi
   if grep -aq '^grants guard: ' "$f" 2>/dev/null || grep -aqF 'the MySQL user is REFUSED (the grants guard' "$f" 2>/dev/null; then echo grants-other; return 0; fi
+  # a_ocv_install's own stop lines (pagefeather#4070): site.sh prints a general line after them, so they are read from the whole log
+  if grep -aq '^versions table: the status ' "$f" 2>/dev/null; then echo ocv-status; return 0; fi
+  if grep -aq '^versions table: the install failed' "$f" 2>/dev/null; then echo ocv-install; return 0; fi
+  if grep -aq '^versions table: installed, but the read-back' "$f" 2>/dev/null; then echo ocv-readback; return 0; fi
   low=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]')
   case $low in
     *wrangler*|*'[error]'*|*'cloudflare api'*) echo wrangler;;
@@ -1230,7 +1234,7 @@ addsite() {  # addsite <site> <suite>
   if [ $rc != 0 ]; then   # pagefeather#3026: the class word is the only channel for the add log's cause; pagefeather#3055: exit 42 is the job's own grants guard (the add log is the log of a deploy that PASSED), pagefeather#3054: class1 only from the fixed list
     local cls c1=""
     if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi
-    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
+    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
     jobfail "site add $s failed (exit $rc) class=$cls$c1"
   fi
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused

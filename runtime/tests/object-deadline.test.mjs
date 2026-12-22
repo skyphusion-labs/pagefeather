@@ -10,6 +10,9 @@ import assert from 'node:assert/strict';
 import { WRITE_LOSS_CODE, WRITE_LOSS_MESSAGE, ROLLED_BACK_MESSAGE } from '../write-loss.mjs';
 import { classifyObjectError } from '../object-error.mjs';
 
+/** A request with only what object-error.mjs mayWrite reads (#4037). */
+const rq = (method) => ({ method, headers: new Headers(), url: 'https://site.test/' });
+
 async function load() {
 	return import('../object-deadline.mjs');
 }
@@ -100,7 +103,6 @@ test('a PHP_RUNTIME stub that never answers is aborted within T and answered 503
 	const e = await within(1000, () => callPhpObject(stub, req, {
 		deadlineMs,
 		controller: ac,
-		method: 'GET',
 		objectName: name,
 		json: false,
 	}).then(() => { throw new Error('the hanging stub resolved'); }, (err) => err));
@@ -138,7 +140,6 @@ test('a stub that answers inside T is unchanged', async () => {
 	const r = await within(1000, () => callPhpObject(quick.stub, req, {
 		deadlineMs: 400,
 		controller: ac,
-		method: 'GET',
 		objectName: 'php-0',
 		json: false,
 	}));
@@ -165,7 +166,6 @@ test('an exempt path is not cut when it runs longer than T', async () => {
 	const t0 = Date.now();
 	const r = await within(1000, () => callPhpObject(slow.stub, req, {
 		deadlineMs,
-		method: 'POST',
 		objectName: 'php-0',
 		json: false,
 	}));
@@ -186,7 +186,6 @@ test('an exempt path is not cut when it runs longer than T', async () => {
 	const e = await within(1000, () => callPhpObject(cut.stub, admin, {
 		deadlineMs: tiny,
 		controller: ac,
-		method: 'GET',
 		objectName: 'php-0',
 		json: false,
 	}).then(() => { throw new Error('late admin stub was not cut'); }, (err) => err));
@@ -208,7 +207,6 @@ test('a method that may have written gets write-loss, and does not say nothing w
 	const e = await within(1000, () => callPhpObject(hang.stub, req, {
 		deadlineMs: 50,
 		controller: ac,
-		method: 'POST',
 		objectName: 'php-0',
 		json: true,
 		pfReq: 'req-1',
@@ -234,7 +232,7 @@ test('a method that may have written gets write-loss, and does not say nothing w
 
 	// OPTIONS writes nothing (object-error.mjs), so it stays a 503.
 	const { objectDeadlineAnswer } = await load();
-	const opt = objectDeadlineAnswer({ method: 'OPTIONS', objectName: 'php-0', json: false });
+	const opt = objectDeadlineAnswer({ request: rq('OPTIONS'), objectName: 'php-0', json: false });
 	assert.equal(opt.status, 503);
 	assert.equal(opt.headers['x-write-loss'], undefined);
 	assert.equal(opt.headers['retry-after'], '5');
@@ -247,7 +245,7 @@ test('an object reset still rejects with the platform error', async () => {
 	const ac = new AbortController();
 	const req = new Request('https://site.test/wp-admin/', { signal: ac.signal });
 	await assert.rejects(
-		() => callPhpObject(stub, req, { deadlineMs: 1000, controller: ac, method: 'GET', objectName: 'php-0', json: false }),
+		() => callPhpObject(stub, req, { deadlineMs: 1000, controller: ac, objectName: 'php-0', json: false }),
 		(e) => e === err,
 	);
 });

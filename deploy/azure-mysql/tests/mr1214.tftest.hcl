@@ -44,6 +44,15 @@ run "mr1214_server_is_apart_from_every_other_server" {
   }
 }
 
+run "mr1214_is_in_eastus2" {
+  command = plan
+
+  assert {
+    condition     = azurerm_resource_group.this.location == "eastus2" && azurerm_mysql_flexible_server.this.location == "eastus2"
+    error_message = "The mr1214 servers are in eastus2: the conformance subscription cannot create one in eastus, and box-job.sh places the Workers at azure:eastus2 (#4039)."
+  }
+}
+
 run "mr1214_runs_with_max_connections_800" {
   command = plan
 

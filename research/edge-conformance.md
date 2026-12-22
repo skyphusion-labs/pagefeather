@@ -48,11 +48,15 @@ Follow the WASI build instructions with these additions.
    origin with /site appended. Read login_password from private owner.json
    for the fixture account. The setup password changes during seeding.
 
-FastEdge setup presets the permalink structure and activates Twenty Twenty-One.
-Two seed checks confirm those values. They do not prove that saving permalinks
-or activating a theme through wp-admin works. The permalink redirect and
-activation query route still need hosted verification with changed values
-and separate readback (#3877). Keep both cases in the upstream suite.
+FastEdge starts with the fixture theme and plain permalinks. For a separate
+settings rehearsal before seeding, set B to the generated HTTPS origin plus
+/site and ADMIN_PASSWORD to the private setup password. With both throwaway
+flags still set, run `python3 -I research/wasi-edge/check-wp-settings.py`.
+It checks the marker, logs in, submits the permalink form and activates
+the other pinned theme through its nonce-bearing link. Each operation
+requires a 302 to the expected admin URL and an independent readback.
+Run it twice to leave the fixture theme active and a date-based permalink
+structure for the seed to change. Keep both cases in the upstream suite.
 
 ## Provider job
 
@@ -66,13 +70,22 @@ NEW/env contain credentials and must never be published.
 
 ## Cache-off browser rehearsal
 
+Report this condition with every FastEdge editor result, including upstream
+results. The FastEdge rehearsal fixture adds `wp.apiFetch` middleware on
+`post-new.php` and `post.php`. Within one editor document, each write waits
+for the previous write to finish. Stock WordPress does not order these
+writes. Reads can still run in parallel. Two separate clients can write
+against the same SQLite revision, so one can still receive HTTP 409.
+
 Run `node research/edge-browser.cjs` with Playwright available through
 NODE_PATH from the WordPress test checkout. Use its Chromium installation
 or specify the matching executable in PF_CHROMIUM. Keep the throwaway flags,
 pass B as the exact job URL, and supply WP_USERNAME and WP_PASSWORD from
 the private seed output. Use a separate process without provider credentials.
 The browser blocks other origins and disables its cache. It checks the marker,
-theme, login, dashboard and editor. It saves a draft and reads it back over
+theme, login, dashboard, posts, media, profile, general settings and editor.
+It checks each admin destination for its own markup and reports missing
+screens before opening the editor. It saves a draft and reads it back over
 REST. Exit zero requires a successful read and no recorded HTTP errors.
 This is a preparation check. It does not create an upstream result.
 

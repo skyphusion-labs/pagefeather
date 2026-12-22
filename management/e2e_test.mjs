@@ -1,0 +1,332 @@
+// The parts of the end-to-end run (tests/management/e2e.mjs) that need no provider.
+import assert from 'node:assert/strict';
+import { homedir, userInfo } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { build } from './bundle/build.mjs';
+import { runManage } from './install/command.mjs';
+import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds } from '../tests/management/e2e.mjs';
+import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { cloudflareProvider } from './install/cloudflare.mjs';
+import { workerBindings } from './hosts/cloudflare-config.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
+
+const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
+await build(dist);
+globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
+
+Deno.test('e2e: the revision is the commit, says that there are changes, or is not known', async () => {
+  const folder = await Deno.makeTempDir();
+  const git = (...args) => {
+    const reply = new Deno.Command('git', { args: ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+      '-c', 'commit.gpgsign=false', ...args], cwd: folder, env: { GIT_CONFIG_GLOBAL: '/dev/null' },
+      stdout: 'piped', stderr: 'piped' }).outputSync();
+    assert.ok(reply.success, new TextDecoder().decode(reply.stderr));
+    return new TextDecoder().decode(reply.stdout).trim();
+  };
+  try {
+    assert.equal(revision(folder), 'not known');
+    git('init', '-q');
+    assert.equal(revision(folder), 'not known', 'no commit yet');
+    await Deno.writeTextFile(folder + '/a', '1');
+    git('add', 'a');
+    git('commit', '-qm', 'one');
+    const commit = git('rev-parse', 'HEAD');
+    assert.equal(revision(folder), commit);
+    await Deno.writeTextFile(folder + '/a', '2');
+    assert.equal(revision(folder), commit + ' with uncommitted changes');
+    await Deno.writeTextFile(folder + '/a', '1');
+    await Deno.writeTextFile(folder + '/new', '');
+    assert.equal(revision(folder), commit + ' with uncommitted changes', 'a new file');
+    await Deno.remove(folder + '/new');
+    // The control of the next line: the folder is clean again.
+    assert.equal(revision(folder), commit);
+    await Deno.mkdir(folder + '/inner');
+    assert.equal(revision(folder + '/inner'), 'not known', 'a folder inside another repository');
+  } finally { await Deno.remove(folder, { recursive: true }); }
+});
+
+const address = port => `http://127.0.0.1:${port}`;
+const serve = port => Deno.serve({ hostname: '127.0.0.1', port, onListen() {} }, () => new Response('ok'));
+const listener = port => `'${Deno.execPath()}' eval 'Deno.serve({hostname:"127.0.0.1",port:${port}},()=>new Response("ok"))'`;
+
+Deno.test('e2e: only a number is a local port, and with none the count is not known', () => {
+  assert.equal(portCount([5001, 5002, 5001]), 2);
+  assert.equal(portCount([5001, undefined, null, '5002']), 1);
+  assert.equal(portCount([undefined, undefined]), 'not known');
+  assert.equal(portCount([]), 'not known');
+});
+
+Deno.test('e2e: the local start counts only the process that it started', async () => {
+  // The control: a process that says that it listens, and answers.
+  const port = freePort();
+  const stop = await startShipped(listener(port), address(port));
+  await stop();
+  // Another service holds the port and answers health.
+  const other = serve(port);
+  await assert.rejects(startShipped('sleep 30', address(port), 20), /the port \d+ is in use/);
+  await other.shutdown();
+  // The other service comes after the check of the port. The started process never says that it listens.
+  const waiting = startShipped('sleep 30', address(port), 20);
+  const late = serve(port);
+  await assert.rejects(waiting, /did not say that it listens/);
+  await late.shutdown();
+});
+
+Deno.test('e2e: a service that ends fails the start at once, with its error line', async () => {
+  const port = freePort(), started = Date.now();
+  await assert.rejects(startShipped(`sh -c 'echo "error: the store is not here" >&2; exit 1'`, address(port), 600),
+    /it ended: error: the store is not here/);
+  assert.ok(Date.now() - started < 30_000);
+});
+
+Deno.test('simulated cloudflare: e2e reads that only the switch changed', async () => {
+  const cloud = fakeCloud();
+  const record = { name: 'pf-mgmt-aaaaaaaa', origin: 'https://pf-mgmt-aaaaaaaa.fake-team.workers.dev',
+    storeId: 'store-1', generation: 1, steps: { database: { id: 'd1-1' }, script: { id: 'pf-mgmt-aaaaaaaa' } } };
+  const code = 'export default {}';
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code)))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify({ main_module: 'service.mjs', compatibility_date: '2025-09-01',
+    bindings: workerBindings({ origin: record.origin, databaseId: 'd1-1', storeId: record.storeId,
+      generation: record.generation, writes: true }) })]));
+  form.append('service.mjs', new Blob([code]), 'service.mjs');
+  await cloud.fetchImpl(`https://api.cloudflare.com/client/v4/accounts/a/workers/scripts/${record.name}`,
+    { method: 'PUT', body: form });
+  const holds = () => workerHolds({ fetchImpl: cloud.fetchImpl, account: 'a', token: 't', name: record.name });
+  const before = await holds();
+  await cloudflareProvider({ token: 't', account: 'a', fetchImpl: cloud.fetchImpl, sleep: async () => {} })
+    .writesOff(record);
+  const after = await holds();
+  workerChange(before, after, record, digest);
+  // Each change that the read must see.
+  const bindings = change => ({ ...after, bindings: change(structuredClone(after.bindings)) });
+  for (const [broken, why] of [
+    [before, /bindings by name and type/],
+    [bindings(list => list.slice(1)), /bindings by name and type/],
+    [bindings(list => { list[0].id = 'd1-2'; return list; }), /database binding changed/],
+    [bindings(list => { list[3].text = 'store-2'; return list; }), /PF_MANAGEMENT_STORE_ID changed/],
+    [{ ...after, code: 'other' }, /not the code of the bundle/],
+    [{ ...after, route: '[true,true]' }, /preview setting changed/],
+    [{ ...after, compatibility: '[]' }, /date or flags changed/],
+    [{ ...after, served: before.served }, /does not serve all requests/],
+  ]) assert.throws(() => workerChange(before, broken, record, digest), why);
+  // The newest version serves a part of the requests only.
+  const split = async (url, init) => !String(url).endsWith('/deployments') ? cloud.fetchImpl(url, init)
+    : Response.json({ success: true, result: { deployments: [{ versions: [
+      { version_id: 'version-2', percentage: 90 }, { version_id: 'version-1', percentage: 10 }] }] } });
+  const parted = await workerHolds({ fetchImpl: split, account: 'a', token: 't', name: record.name });
+  assert.equal(parted.newest, after.newest);
+  assert.throws(() => workerChange(before, parted, record, digest), /does not serve all requests/);
+});
+
+// The whole order with the shipped commands and the shipped local service. Without the wait for the
+// expiry, that one step is not run, so the run is not a pass (exit 3).
+Deno.test('simulated local: e2e runs the whole order', async () => {
+  const work = await Deno.makeTempDir(), lines = [];
+  try {
+    const code = await runE2e({ provider: 'local', work, env: {}, expiryWait: 0, out: line => lines.push(line) });
+    const report = lines.join('\n');
+    assert.equal(code, 3, report);
+    const expired = 'refused: an expired challenge', allowed = notApplicable('local');
+    for (const step of STEPS) {
+      const line = lines.find(text => text.slice(9) === step || text.slice(9).startsWith(step + ' ('));
+      assert.equal(line?.slice(0, 7).trim(), step === expired || allowed[step] ? 'not run' : 'pass', step + '\n' + report);
+    }
+    assert.ok(lines.includes('revision ' + revision(fileURLToPath(new URL('../', import.meta.url)))), report);
+    assert.match(report, /^pass {5}seeded failure is reported red \(reported red: /m);
+    assert.match(report, /^pass {5}turn the write switch off while the service is on \(off at most /m);
+    assert.match(report, /^0 failed, 1 not run that had to run$/m);
+    assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), []);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+const providerEnv = {
+  cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
+  bunny: { BUNNYNET_API_KEY: 'fixture' },
+};
+
+// The whole order against a simulated provider whose service is the real host code. It says nothing
+// about the real APIs.
+for (const provider of ['cloudflare', 'bunny']) {
+  Deno.test(`simulated ${provider}: e2e runs the whole order`, async () => {
+    const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+    try {
+      const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
+        fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
+        out: line => lines.push(line) });
+      const report = lines.join('\n');
+      assert.equal(code, 3, report);
+      assert.match(report, /^0 failed, 1 not run that had to run$/m);
+      // Each read of a quiet wait is on a connection of its own, and the report says how many (#4045).
+      const [, waits, reads, ports] = report.match(
+        /^quiet waits that ended as good: (\d+), with (\d+) reads, each through a new socket by construction; different local ports: (\d+)$/m);
+      assert.ok(Number(waits) > 0 && Number(reads) >= 20 * Number(waits) && ports === reads, report);
+      assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
+      // A hosted "remove" keeps the record as the list of what was made. No lock stays.
+      assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);
+    } finally { await Deno.remove(work, { recursive: true }); }
+  });
+}
+
+// An edge of the provider answers in place of the service with its own 404 (#3958), for the reads that
+// "when" picks by their number.
+async function behindEdge(when, pick) {
+  const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+  let count = 0;
+  const fetchImpl = async (url, init = {}) => pick(String(url), init) && when(++count)
+    ? new Response('<p>There is nothing here yet</p>', { status: 404, headers: { 'content-type': 'text/html' } })
+    : cloud.fetchImpl(url, init);
+  try {
+    const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
+      waits: async () => {}, fetchImpl, freshImpl: freshOf(fetchImpl), extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+      out: line => lines.push(line) });
+    return { code, report: lines.join('\n'), count };
+  } finally { await Deno.remove(work, { recursive: true }); }
+}
+
+Deno.test('simulated cloudflare: a 404 that the service did not send is never a pass', async () => {
+  const { code, report } = await behindEdge(number => number === 1, url => url.endsWith('/cancel'));
+  assert.equal(code, 1, report);
+  assert.match(report, /^FAIL {5}write switch off: write routes answer 404 \(.*a reply that the service did not send: status 404, text\/html, not from the service, body: <p>There is nothing here yet<\/p>\)$/m);
+  assert.doesNotMatch(report, /pf-mgmt-[a-z0-9]{8}|workers\.dev/);
+});
+
+// The 10th to the 14th read of an unknown path are of the wait after the first install: a short run of good
+// replies does not end it.
+Deno.test('simulated cloudflare: an edge 404 during the wait is read again and counted', async () => {
+  const { code, report, count } = await behindEdge(number => number >= 10 && number <= 14,
+    url => url.endsWith('/no-such-path'));
+  assert.equal(code, 3, report);
+  assert.match(report, /^0 failed, 1 not run that had to run$/m);
+  assert.match(report, /^replies that the service did not send, during a wait: 5$/m);
+  assert.ok(count > 30, String(count));
+});
+
+// The case that was measured (#4003): after five good replies, a copy from before answers once.
+Deno.test('simulated cloudflare: a late reply of an old copy during the wait starts it again and is counted', async () => {
+  const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+  let wait = 0, slept = 0, old = false, ended = false, reads = 0;
+  const fetchImpl = async (url, init = {}) => {
+    // The first call to the provider after the old reply is of the repeat install: the first wait has ended.
+    if (old && new URL(url).hostname === 'api.cloudflare.com') ended = true;
+    if (init.headers?.['idempotency-key'] !== 'wait') return cloud.fetchImpl(url, init);
+    if (!ended) reads++;
+    if (++wait !== 6) return cloud.fetchImpl(url, init);
+    old = true;
+    return new Response('{"error":{"kind":"unauthorized"}}', { status: 401, headers: { 'x-content-type-options': 'nosniff' } });
+  };
+  try {
+    const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
+      waits: async ms => { if (old && !ended) slept += ms; }, fetchImpl, freshImpl: freshOf(fetchImpl),
+      extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist }, out: line => lines.push(line) });
+    const report = lines.join('\n');
+    assert.equal(code, 3, report);
+    assert.match(report, /^0 failed, 1 not run that had to run$/m);
+    assert.match(report, /^replies of the version from before a change, during a wait: 1$/m);
+    assert.equal(reads, 6 + 61);
+    assert.ok(slept > 2 * 14_100, String(slept));
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+const found = path => Deno.lstat(path).then(() => true, () => false);
+
+Deno.test('e2e: a record that is there stops the run, and nothing is touched', async () => {
+  const work = await Deno.makeTempDir(), lines = [];
+  const run = change => runE2e({ provider: 'local', work, env: {}, expiryWait: 0, out: line => lines.push(line), ...change });
+  try {
+    assert.equal(await runManage(['install', '--provider', 'local', '--record', work + '/record.json',
+      '--store', work + '/management.db', '--port', String(freePort())], {}, { out() {}, terminal: false }), 0);
+    const before = await Deno.readTextFile(work + '/record.json');
+    assert.equal(await run({}), 2);
+    assert.deepEqual(lines, ['A record is in the work directory. Run with --teardown first. Nothing was touched.']);
+    assert.equal(await Deno.readTextFile(work + '/record.json'), before);
+    assert.equal(await found(work + '/management.db'), true);
+    // The control: "--teardown" removes this install. A second one has nothing to remove, and says so.
+    assert.equal(await run({ teardownOnly: true }), 0, lines.join('\n'));
+    assert.equal(await found(work + '/management.db'), false);
+    lines.length = 0;
+    assert.equal(await run({ teardownOnly: true }), 2);
+    assert.deepEqual(lines, ['There is no record in the work directory. Nothing was removed.']);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('simulated cloudflare: e2e names the hand command for a step with no id', async () => {
+  const work = await Deno.makeTempDir(), lines = [];
+  try {
+    await Deno.writeTextFile(work + '/record.json', JSON.stringify({ record: 1, provider: 'cloudflare', account: 'a',
+      name: 'pf-mgmt-aaaaaaaa', origin: null, storeId: 'store-1', generation: 1, store: {}, hostAccepted: null,
+      release: null, steps: { database: { state: 'sent', name: 'pf-mgmt-aaaaaaaa' } } }), { mode: 0o600 });
+    assert.equal(await runE2e({ provider: 'cloudflare', work, env: {}, teardownOnly: true, out: line => lines.push(line),
+      fetchImpl: () => { throw new Error('no network in a test'); } }), 1);
+    const report = lines.join('\n');
+    assert.match(report, /^The step "database" was sent and has no id.*--record DIR\/record\.json --resolve-step database=ID .*--abandon-step database/m);
+    assert.doesNotMatch(report, /pf-mgmt-aaaaaaaa/);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('e2e: the local service gets no variable of the run', async () => {
+  const before = Deno.env.get('BUNNYNET_API_KEY');
+  Deno.env.set('BUNNYNET_API_KEY', 'planted');
+  try {
+    await assert.rejects(startShipped(`sh -c 'echo "error: key=\${BUNNYNET_API_KEY:-absent} home=\${HOME:+set}" >&2; exit 1'`,
+      address(freePort()), 600), /error: key=absent home=set$/);
+  } finally {
+    if (before === undefined) Deno.env.delete('BUNNYNET_API_KEY'); else Deno.env.set('BUNNYNET_API_KEY', before);
+  }
+});
+
+Deno.test('e2e: the report keeps no home folder, user name or work folder, in any case of letters', () => {
+  assert.equal(redact('at Some Person/pf/x, then SOME PERSON', ['Some Person']), 'at <redacted>/pf/x, then <redacted>');
+  assert.equal(redact('open /users/some/x.db'), 'open <path>');
+  assert.equal(redact('open /System/Volumes/Data/Users/some/x.db'), 'open <path>');
+  assert.equal(redact('open /Library/some/x.db'), 'open <path>');
+});
+
+Deno.test('e2e: a failed step redacts the home folder, the user name and the work folder', async () => {
+  // Directly in /tmp, with a short name: no other rule of the redaction hides this folder without its first
+  // slash, so only the list of known values does (#4050). The temp folder of a run can be another one.
+  const work = await Deno.makeTempDir({ dir: '/tmp' }), lines = [];
+  const user = userInfo().username, home = homedir();
+  try {
+    // The start of the service fails with a text that holds each of them.
+    await runE2e({ provider: 'local', work, env: {}, out: line => lines.push(line), serve: () => {
+      throw new Error(`no ${user} in rel:${home.slice(1)} at ${work.slice(1)}`);
+    } });
+    const line = lines.find(text => text.startsWith('FAIL') && text.includes(' install ('));
+    assert.ok(line, lines.join('\n'));
+    for (const value of [user, home.slice(1), work.slice(1)]) assert.ok(!line.toLowerCase().includes(value.toLowerCase()), line);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('e2e: a relative work folder is redacted as it is', async () => {
+  const folder = await Deno.makeTempDir(), lines = [], cwd = Deno.cwd();
+  try {
+    Deno.chdir(folder);
+    await Deno.mkdir('work');
+    await runE2e({ provider: 'local', work: 'work', env: {}, out: line => lines.push(line), serve: () => {
+      throw new Error('a fork in work');
+    } });
+    const line = lines.find(text => text.startsWith('FAIL') && text.includes(' install ('));
+    assert.ok(line?.includes('a fork in <redacted>'), lines.join('\n'));
+  } finally {
+    Deno.chdir(cwd);
+    await Deno.remove(folder, { recursive: true });
+  }
+});
+
+Deno.test('e2e: the report keeps no file path, so no name of a home folder', async () => {
+  const error = await startShipped(
+    `sh -c 'echo "error: cannot open /Users/Some Person/pf data/management.db: not permitted" >&2; exit 1'`,
+    address(freePort()), 600).then(() => null, raised => raised);
+  assert.equal(redact(error.message), 'the local service did not start: it ended: error: cannot open <path>: not permitted');
+  for (const [text, said] of [
+    ["open '/home/some person/x.db'", "open '<path>'"],
+    ['at file:///home/some/x.mjs', 'at <path>'],
+    ['open C:\\Users\\Some Person\\x.db', 'open <path>'],
+    ['open ~/pf/x.db', 'open <path>'],
+    ['open (/private/var/folders/aa/x)', 'open (<path>'],
+  ]) assert.equal(redact(text), said);
+  // The control: the path of a route is no file path.
+  assert.equal(redact('/api/v1/health: expected 404, got 200'), '/api/v1/health: expected 404, got 200');
+});

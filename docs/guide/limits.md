@@ -217,6 +217,14 @@ These notes are dated 2026-12-04. The 2026-12-13 paragraph above reports a later
 - **Not measured.** The JavaScript heap beside the wasm memory; a continuous peak inside a request.
 - **`/_evict` no longer retires (#3294, measured locally on workerd 2026-12-19).** `ctx.abort()` resets the object, not the isolate, so `/_evict` now keeps the runtime: on a new build the object comes back in the new version's isolate, and on the same build the kept runtime is already the current code. Before the change, the first page after an idle evict started with 2 live memories (one retired, 70.9 MiB); after it, 1 and 0 retired. It does not reset the object under a live PHP run (that used to strand the PHP lock for about 60 s and shed a 503), with one exception: a run that is still running at the 10 s bound. It answers 200 at once and drains. Page requests that arrive during the drain answer a retryable 503 (`retry-after: 1`, `x-pf-evicting: 1`) and run no PHP. The abort runs when no PHP run is queued or running, and at the latest 10 s after the evict (logged `evict-abort` with `why: bound`), so a run that does not end cannot hold a deploy; that run is reset with the object. No cron leg starts during the drain (it runs at the next alarm). An operator `/_*` run (an install, an export) is not refused: the drain waits for it, up to the bound. A run the stuck-run bound ends no longer counts for the drain. The drain flag also expires 15 s after the evict, so a reset by another path cannot leave the object refusing pages. `x-pf-evict-drop: 1` keeps the old drop for a throwaway probe that needs a fresh runtime on the same build, and carries the same retire risk. The recycle, crash and origin-change drops (#598) are not changed.
 
+### Four experimental store writes returned HTTP 500 (#3819)
+
+In the first sustained eight-product repeat, two standalone savepoint requests returned HTTP 500. On Workers for Platforms, a commit and an abort also returned 500. No later valid read showed any of the four versions. That observation cannot tell us which writes took effect. We do not know why they failed.
+
+On 22 December the replay validated all 6,149 writes across ten windows. No write returned 500. Four windows still failed the full history check because [105 reads lacked the required reader evidence](https://github.com/skyphusion-labs/pagefeather/issues/3989). Successful writes on a later run cannot explain the earlier failures.
+
+Keep [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819) open. An unexplained write failure blocks the 0.8.0 release. Check the stored result before repeating a write. See the [replay record](../results/runs/3819-writer-replay.md) for the failed histories and the evidence to collect next time.
+
 ### Parallel REST reads can fail on the built-in database option (#1042)
 
 #1042 is open. Parallel REST reads answer 503 with `x-sql-failure`. The same wc rows count that class: 2 tests on Paid DO, about 6 on WfP. No later wc row has re-run those tiers.
@@ -226,6 +234,17 @@ These notes are dated 2026-12-04. The 2026-12-13 paragraph above reports a later
 - **16 readers, 10 rounds, no writers:** 0 failed, 0 different. **16 readers with 4 editors saving drafts at the same time, 10 rounds:** 0 failed, 0 different. That is 160 reads with writers.
 - **What this does not show:** the wc suite's load on an isolate near the memory line. The one 503 that earlier tails traced to its error was `Network connection lost.` (the platform dropping the object's storage link; a read, so nothing was lost). The same error cut `/_dbexport` off in 3 of 36 attempts in the #1022 readback runs. The limit is that a read can answer 503 when the platform drops the object; it is honest and retryable.
 
+### Uncached requests can queue or fail on the built-in database (#3668, #3815)
+
+Each site sends uncached PHP work to one Durable Object. It runs one PHP request at a time. At 100 clients, the median uncached response took 32.2 s on Workers Paid and 32.9 s on Workers for Platforms (WfP) in [cq5a23](../results/latency/cq5a23.md). Neither tier returned a 5xx in that step. In [cq61u7](../results/latency/cq61u7.md), the Paid median at 100 clients was 20.9 s. That figure includes 99 server errors (HTTP 5xx) in 375 uncached requests. These runs do not separate time in the object inbox from time waiting for the PHP lock.
+
+**Experimental read replicas ([#3793](https://github.com/skyphusion-labs/pagefeather/issues/3793)).** The [160-product trial](https://github.com/skyphusion-labs/pagefeather/pull/3797) used 16 read replicas, 96 Store API clients and four writers. Each replica needs a database copy and must check for committed changes with the primary. The primary also handles reads that a replica cannot serve. This experiment is outside the published 0.7.2 package.
+
+- At `2448cd24`, the second 45 s standalone run on one product returned [one HTTP 502 in 1,978 requests](https://github.com/skyphusion-labs/pagefeather/issues/3815). The client did not record the method or a request ID for that failure. The cause and the outcome of that operation are unknown. The [eight-product runs](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928264654) had one standalone timeout and two WfP timeouts. On WfP, another 22 requests returned HTTP 200 but the client raised `KeyError` during validation.
+- The repeat used the same engine with client `53158838`. In the eight-product runs, [four writes returned HTTP 500](https://github.com/skyphusion-labs/pagefeather/issues/3819). Two were standalone savepoint requests. The other two were a commit and an abort on WfP. The records cannot tell us which changes, if any, the database kept. The client could not validate [43 other responses](https://github.com/skyphusion-labs/pagefeather/pull/3797) because the `calls` field was missing (`KeyError:calls`). The 45-second runs on one product accounted for 24 of these failures (2 and 9 on standalone, 13 on WfP). The other 19 came from the 120-second WfP run on eight products.
+- At `c87b461b`, [all 19,212 requests across six runs returned HTTP 200](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928855344). Only 19,186 passed validation. The primary served nine reads after a replica declined on standalone and 17 after an overload on WfP. All 26 passed the product checks but lacked the reader metrics. Both affected runs failed the full history check.
+
+The 502 did not recur in the six runs with client `53158838` or the six runs at `c87b461b`. We have no fix for it. It can happen again. The successful requests alone cannot show that every operation ran in a consistent order. Use the [MySQL option](start-here-mysql.md) for a store.
 
 ## The sample store is a maintainer fixture (#2173)
 
@@ -400,7 +419,7 @@ When the site is too busy to run a request (the PHP lock sheds it), Cloudflare s
 So the engine answers that busy refusal with a **429** instead, with the same "site is busy" text and `Retry-After`, because a 429 reaches the client as is (3 of 3). This applies only to a page GET or HEAD whose URL can have a stored copy but which carries a WordPress cookie, authorization or an operator header (`page-copy.mjs`). Guests keep the stale copy on a shed. REST, ajax, the Store API, admin, cart, checkout and my-account keep their 503.
 
 What this does not cover:
-- **Other errors:** a PHP error (500), a write-loss answer, or a Worker that throws or runs out of memory on such a request can still be answered by the stale guest copy. Only the busy answers (`x-overloaded`) are changed. Tracked in #1373, with the options.
+- **Other errors:** only the busy answers (`x-overloaded`) are changed. A PHP error (500), a write-loss answer, or a Worker that throws or runs out of memory on such a request may still be answered by the stale guest copy. On approach A the edge did this for a busy 503 (#1328). A test on `b-dosql` (Workers Free, 2026-12-22) did not see it on a cart request: for a forced 500 up to 650 s after the copy was stored, or for a thrown error up to 60 s. That test had no positive control: guests got the stale copy, but no forced cart request did. It is one site and one location, and it is not proof that it cannot happen. Approach A with these errors, and a reset of the Worker, are not measured (#1373).
 - **Not measured yet:** whether a cookie request's 429 replaces the stored guest copy, so that the next guest gets a MISS.
 
 ## Memory limits: the three figures
@@ -501,14 +520,89 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 ## A lost write on the built-in database is a whole request (#3177)
 
-On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. A lost write is therefore a whole request lost, and the client is told (an HTTP 500 with `x-write-loss`), not a half-saved request.
+On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
 
-It is not whole-or-nothing in three cases:
-- After a commit point. A DDL statement, a non-GET outbound HTTP call, or an R2 copy or delete closes the frame, and what ran before it is kept.
+These limits apply to recovery:
+- After a commit point. A DDL statement, an outbound HTTP call with a method other than GET, HEAD or OPTIONS, or an R2 copy or delete closes the frame, and what ran before it is kept.
 - When recovery fails. The frame is then stranded and PHP is refused until a recovery works.
 - For R2 files. They are outside the Durable Object's transaction.
 
+### A rollback cannot undo a remote action (#3852)
+
+An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin that uses GET to reserve stock can leave a reservation at another service even if the order disappears from the site database. The checkout POST can return HTTP 500 with `x-write-loss: rolled-back` and `rolledBack: true`. These describe the site database only. The gateway can also retry an incoming GET after a reset and send the outbound call again (not a GET with a method override, see below).
+
+Use a read-only operation for GET. If an integration changes remote state, use a method such as POST and a unique key that the remote service uses to reject duplicates. Check the remote result before you retry a failed checkout. A commit point cannot guarantee that the remote call succeeded.
+
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
+
+### When a database statement fails on the platform (#3969)
+
+An isolate memory reset follows the lost write rules above (#4020). The statement failure rules below cover other platform failures.
+
+If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
+
+A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine treats a request with either override as one that can write (#4037). This covers every query name that PHP reads as `_method`, such as `.method` or `_method[]`, and every header spelling that PHP reads as `HTTP_X_HTTP_METHOD_OVERRIDE`. An override that names GET counts too.
+
+For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
+
+A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
+
+## The persistent object cache is off by default (#2648)
+
+This is about the built-in database. The persistent object cache is the second level of the object cache, in KV or Redis (`OBJECT_CACHE_L2`). It is off unless you turn it on.
+
+We measured it on 2026-12-22 on Workers Free. A cold page was slower with it on: the p50 was 436 ms higher for the front page, 362 ms for an admin page and 479 ms for a REST request. The store answered every read, but a request made 51 to 80 reads, and they took 388 to 644 ms (p50 for each arm). The full table is in [the run](../results/runs/2648-object-cache-l2.md). Limits: one site with 20 posts, one client, a KV lifetime floor raised to 3600 s. Workers Paid and Redis were not measured.
+
+An update turns it off for a site with no recorded choice, also where you chose `on` before the choice was recorded. See [start-here.md](start-here.md). To turn it on for a site that exists, run `worker update` or `site update` with `OBJECT_CACHE_L2=on`.
+
+## The KV deletes that one request can use (#4081)
+
+This applies when the persistent object cache is on, with pagefeather#4068.
+
+One request writes at most 32 object cache entries to the store. For each further key that it sets, it sends a delete, so that an old value cannot be read there. On a site with the built-in database, one request sends at most 200 such deletes (8 with Redis). A site without a key token (approach A) has no such bound. On an instance that is already warm, the deletes also cover keys whose value did not change and was last written or read more than 45 s ago.
+
+Measured in a test with a stand-in store, one writer, 100 unchanged values set in one request:
+
+| When | Deletes |
+| --- | --- |
+| A new instance | 68 |
+| The same page 10 s later | 36 |
+| The same page 60 s after that | 68 |
+| The values were read, then set unchanged 60 s later | 68 |
+
+Workers Free allows 1,000 KV deletes a day ([KV limits](https://developers.cloudflare.com/kv/platform/limits/)). So a few such requests can use a large part of the day limit. A request with 32 writes or fewer sends none of these deletes. We did not measure how many entries a real page sets.
+
+## A rolled-back transaction can leave a value in the persistent object cache (#3966)
+
+This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
+
+## A set past the write cap can leave an older object cache entry (#4048)
+
+One request starts at most 32 writes to the persistent object cache. For a set past that, the site deletes the key. Some cases stay, with KV or Redis. We read them in the code. We did not test them on the platform.
+
+- A request reads a key, finds nothing, and then sets it past the cap. No delete is sent. If another instance wrote the key in between, or KV still answered an earlier "not found", that value stays until it expires.
+- A site without the built-in database has no key token, so it deletes every such key. A request that does this for very many keys can pass the platform limit for one invocation (1,000 KV operations; with Redis on Workers Free, 50 external subrequests). The deletes past the limit fail, and those values stay until they expire.
+- A delete that the store refuses (for example the daily KV delete limit on Workers Free) leaves the value.
+- Past the delete limit on the built-in database, the site drops the key token and sends no more deletes in that request. If storage refuses the token change, the keys past the limit are not deleted. This instance does not use the old token again. If it ends before the new token is stored, the next one reads those values until they expire.
+
+## A failed token change can bring old object cache entries back (#3851, #4016)
+
+This is about the built-in database. The site puts a random token in each key of the persistent object cache (KV or Redis), and drops the token when old entries must not be read again. A storage failure can stop that. The log line is `oc-token-failed`, with `op: delete` or `op: read`. That instance does not use the old token again, but it keeps this only in memory. If the instance ends before the next good storage access, the next one reads the old token, and entries made before are readable until they expire. On the built-in database, an entry with no expiry of its own lives 60 seconds in KV or Redis. An entry with its own expiry lives for that time, at most 24 hours. It can happen:
+
+- at a start without the persistent cache (`OBJECT_CACHE=off`, `OBJECT_CACHE_L2` off, or no usable store), and at a start with the other store;
+- at `wp cache flush`, `wp_cache_flush_group`, a WP-CLI run, the install and a database import. These say that they failed, or did not run;
+- when the token could not be read: a delete made then does not reach KV or Redis.
+
+## Other ways an old object cache entry can come back (#4015)
+
+With the built-in database:
+
+- You go back to a release without the token, and then forward again within 24 hours. The old release does not drop the token.
+- You point the same backend at another store (another KV namespace, or another Redis database), change the site, and then point it back. The site cannot tell the two stores apart.
+- You change the site name (`SITE_NAME`) or the site address (`SITE_ORIGIN`), change the site, and then change it back. The KV and Redis keys hold the site name and the host, and the token does not change. Entries made under the first address, and changed under the second, are read again.
+- You go back to a release without the token, and do not go forward again. The old release reads keys without a token. These can hold entries from before the upgrade, so an old value can come back at the rollback itself. We read this in the code. We did not test it.
+
+On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the install and an SQL import do not clear KV or Redis there. The default groups are safe. A group that you add with `OBJECT_CACHE_GROUPS` can be read old until it expires.
 
 ## Database move checks row counts (#2374)
 

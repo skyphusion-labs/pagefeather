@@ -366,3 +366,58 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     assert http.call_args_list[1].args[0].get_header("Authorization").startswith("Basic ")
 
 print("Stable build IDs, private tokens, lost responses and destroy ownership passed")
+
+# Terraform can report a numeric binary ID while the app inventory
+# represents the same ID as a string. Both forms must block deletion.
+lifecycle = import_module("terraform-lifecycle")
+with tempfile.TemporaryDirectory() as tmp:
+    receipt = Path(tmp) / "fastedge-binary-ownership.json"
+    previous = {"app_id": 7, "binary_id": 9}
+    actions = {"gcore_fastedge_binary.runtime": ["delete"]}
+    api = Mock()
+    api.call.return_value = {"count": 1, "apps": [{"id": 7, "binary": 9}]}
+    try:
+        lifecycle.verify_binary_ownership(api, receipt, previous, actions, None)
+    except ValueError as error:
+        assert "no ownership receipt" in str(error)
+    else:
+        raise AssertionError("delete without an ownership receipt")
+    receipt.write_text(json.dumps(previous))
+    assert lifecycle.verify_binary_ownership(api, receipt, previous, actions, None) is None
+    for shared in (9, "9"):
+        api.call.return_value = {"count": 2, "apps": [{"id": 7, "binary": 9}, {"id": 8, "binary": shared}]}
+        try:
+            lifecycle.verify_binary_ownership(api, receipt, previous, actions, None)
+        except ValueError as error:
+            assert "in use" in str(error)
+        else:
+            raise AssertionError("a shared binary was eligible for deletion")
+
+# A preset or a redirect alone cannot establish that a settings change persisted.
+settings_job = runpy.run_path(str(deploy.source / 'check-wp-settings.py'))
+base = 'https://pagefeather-wasi-012345abcdef-92.fastedge.app/site'
+admin = base + '/wp-admin/'
+
+def settings_site(saved_link, saved_theme):
+    site = Mock(base=base)
+    def form(value):
+        return (200, {}, b'name="_wpnonce" value="abcdef" name="permalink_structure" value="' + value + b'"')
+    destination = (200, {}, b'<div id="wpadminbar">')
+    site.req.side_effect = [
+        form(b''),
+        (302, {'Location': admin + 'options-permalink.php?settings-updated=true'}, b''), destination,
+        form(saved_link),
+        (200, {}, b'action=activate&amp;stylesheet=twentytwentyone&amp;_wpnonce=abc123'),
+        (302, {'location': admin + 'themes.php?activated=true'}, b''), destination,
+    ]
+    site.json.side_effect = [(200, [{'stylesheet': 'pagefeather-wasi-fixture'}]), (200, [{'stylesheet': saved_theme}])]
+    return site
+
+
+verify = settings_job['verify_changes']
+verify(settings_site(b'/%postname%/', 'twentytwentyone'))
+rejected(lambda: verify(settings_site(b'', 'twentytwentyone')), 'Permalink did not persist')
+rejected(lambda: verify(settings_site(b'/%postname%/', 'pagefeather-wasi-fixture')), 'Theme did not persist')
+rejected(lambda: settings_job['redirect'](Mock(base=base), (302, {'Location': base + '/'}, b''), 'themes.php'),
+         'Unexpected redirect')
+print('Settings redirects and independent readbacks passed')

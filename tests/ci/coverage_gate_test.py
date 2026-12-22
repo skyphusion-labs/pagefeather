@@ -146,6 +146,21 @@ check("first introduction: the base has neither file -> allowed", cg.base_floor_
 check("rename bypass: the base has the gate but not the floor file -> red", cg.base_floor_text(SHA, "pull_request", fake({cg.GATE_FILE}))[1] is not None)
 check("the base has both -> its floor text", cg.base_floor_text(SHA, "pull_request", fake({cg.GATE_FILE, cg.FLOOR_FILE})) == ("php 1\njs 1\n", None))
 check("the base has the floor file only -> its floor text", cg.base_floor_text(SHA, "pull_request", fake({cg.FLOOR_FILE}))[0] is not None)
+# A listed floor can still fail to read. Even plausible stdout must be
+# discarded on error. Exercise both event paths that require the base.
+def unreadable_floor(cmd):
+    if cmd[1] == "show":
+        return R(1, "php 1\njs 1\n", "missing blob")
+    return fake({cg.GATE_FILE, cg.FLOOR_FILE})(cmd)
+
+
+for event in ("pull_request", "merge_group"):
+    value, error = cg.base_floor_text(SHA, event, unreadable_floor)
+    check(event + ": a listed but unreadable floor fails closed",
+          value is None and error and "git show" in error and "missing blob" in error)
+    check(event + ": a genuinely new gate needs no base floor",
+          cg.base_floor_text(SHA, event, fake(set())) == (None, None))
+
 NOSLEEP = []
 check("a failed fetch -> red", cg.base_floor_text(SHA, "pull_request", fake(set(), fetch_rc=1), NOSLEEP.append)[1] is not None)
 
