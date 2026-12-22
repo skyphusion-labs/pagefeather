@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
 import { fakeD1, fakePipeline } from './fixtures/hosted-databases.mjs';
-import { callStore, withoutWriterRow } from './race/call.mjs';
+import { callStore, MARK, withoutWriterRow } from './race/call.mjs';
 import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contract.mjs';
 import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
 import { DEFECTS, runFlow } from './race/flow.mjs';
@@ -331,8 +331,12 @@ test('Bunny driver: the token goes only to a database address of the exact form'
 
 test('the test Worker answers only with its key and before its end time', async () => {
   const calls = [], db = new DatabaseSync(':memory:');
-  const ask = async (env, header) => (await testWorker.fetch(new Request('https://w.example/', { method: 'POST', body: '{"op":"info"}',
-    headers: header ? { authorization: header } : {} }), { DB: fakeD1(db, calls), ...env })).status;
+  const ask = async (env, header, body = '{"op":"info"}') => {
+    const reply = await testWorker.fetch(new Request('https://w.example/', { method: 'POST', body,
+      headers: header ? { authorization: header } : {} }), { DB: fakeD1(db, calls), ...env });
+    assert.equal(reply.headers.get(MARK), '1', 'a reply of the Worker has no mark');
+    return reply.status;
+  };
   const later = String(Date.now() + 60000);
   for (const [env, header] of [[{ RACE_KEY: 'k', RACE_END: later }], [{ RACE_KEY: 'k', RACE_END: later }, 'Bearer wrong'], [{ RACE_END: later }, 'Bearer undefined'],
     [{ RACE_KEY: '', RACE_END: later }, 'Bearer '], [{ RACE_KEY: 'k', RACE_END: String(Date.now() - 1) }, 'Bearer k'], [{ RACE_KEY: 'k' }, 'Bearer k'],
@@ -340,6 +344,8 @@ test('the test Worker answers only with its key and before its end time', async 
   assert.equal(calls.length, 0, 'a refused request reached the database');
   assert.equal(await ask({ RACE_KEY: 'k', RACE_END: later }, 'Bearer k'), 200);
   assert.equal(calls.length, 1);
+  // A failure in the database is a marked reply too.
+  assert.equal(await ask({ RACE_KEY: 'k', RACE_END: later }, 'Bearer k', '{"op":"read","body":{"sql":"SELECT * FROM none","params":[]}}'), 200);
   assert.ok(WORKER_LIFE <= 7200000);
   db.close();
 });
@@ -745,6 +751,56 @@ test('race: a failed case and a run that stopped name the failure that the store
   // The first revocation of this process. The clients do not use this driver.
   const { report } = await raceWith(failing((sql, params) => params.includes('token.revoke')));
   assert.deepEqual([report.verdict, report.cause.what, named(report.cause.failures)], ['stopped', 'A change of authority was not stored', hiddenCause]);
+});
+
+// The real test Worker on SQLite, behind a network that can answer for it. network(body) gives a reply, or null
+// if the request reaches the Worker.
+async function behindNetwork(network, run) {
+  const db = new DatabaseSync(':memory:'), env = { RACE_KEY: 'k', RACE_END: String(Date.now() + 600000), DB: fakeD1(db) };
+  const real = globalThis.fetch, seen = { requests: 0 };
+  globalThis.fetch = async (url, init) => {
+    seen.requests++;
+    return network(String(init.body), seen.requests) ?? testWorker.fetch(new Request(url, init), env);
+  };
+  try { return { report: await run({ kind: 'worker', url: 'https://w.example/', key: 'k' }), seen }; }
+  finally { globalThis.fetch = real; db.close(); }
+}
+const notFound = marked => new Response('not found', { status: 404, headers: marked ? { [MARK]: '1' } : {} });
+const onFlow = target => runFlow(target, { maxRows: Infinity });
+
+test('a new address: only a 404 without the mark of the Worker is a lost reply', async () => {
+  for (const [status, marked, lost] of [[404, false, true], [404, true, false], [403, false, false], [403, true, false], [429, false, false]]) {
+    await behindNetwork(() => new Response('', { status, headers: marked ? { [MARK]: '1' } : {} }), async target => {
+      const error = await connect(target).driver.atomic([s('SELECT 1')]).then(() => null, e => e);
+      assert.deepEqual([error.kind, !!lostBy(error)], ['unknown', lost], status + ' ' + marked);
+      assert.match(reason(error), new RegExp(status + (marked ? '$' : ', not from the test Worker$')));
+    });
+  }
+});
+
+test('a new address: a 404 without the mark starts the case again, and the result shows it', async () => {
+  let sent = 0;
+  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(false) : null, onFlow);
+  const [first] = Object.values(report.cases);
+  assert.deepEqual([report.verdict, report.failed, first.verdict, first.triedAgain, report.noReplies.count], ['pass', 0, 'pass', 1, 1]);
+  assert.deepEqual(first.failures.list.map(row => [row.lost, row.cause]), [[true, 'HTTP 404, not from the test Worker']]);
+});
+
+test('a new address: a 404 with the mark is an answer and fails the case', async () => {
+  let sent = 0;
+  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(true) : null, onFlow);
+  const [first] = Object.values(report.cases);
+  assert.deepEqual([report.verdict, report.failed, first.verdict, first.triedAgain, report.noReplies.count], ['fail', 1, 'fail', 0, 0]);
+  assert.match(first.failures.list[0].cause, /Worker status 404$/);
+});
+
+test('a new address: a constant 404 stops each of the three runs and is never a pass', async () => {
+  for (const [name, run, stopped] of [['passkeys', onFlow, 'A case got no reply'], ['move', target => runMove(target), 'A case got no reply'],
+    ['race', target => runRace(target, { againWait: 1 }), 'A check got no reply']]) {
+    const { report, seen } = await behindNetwork(() => notFound(false), run);
+    assert.deepEqual([report.verdict, report.stopped, report.cause.what, seen.requests], ['stopped', stopped, 'HTTP 404, not from the test Worker', 3], name);
+    assert.ok(Object.values(report.cases).every(c => c.verdict !== 'pass'), name);
+  }
 });
 
 test('passkey test: the dump leaves out only the tables of the provider, and names them', async () => {

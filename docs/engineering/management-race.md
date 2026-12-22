@@ -464,6 +464,13 @@ provider confirmed the end date of the token.
 the type of the error, the time of the request and the time since the start of
 the race. A lost reply is a request with no complete reply, a status of 500 or
 more, or a D1 message that says the connection to the database broke.
+
+The test Worker sets the header `x-race-worker` on each of its replies. A 404
+without this header did not come from the Worker, because not every part of the
+network knows a new address yet. Nothing was stored, so it counts as a lost reply
+with the cause `HTTP 404, not from the test Worker`. A 404 with the header, and
+each other 4xx status with or without it, is an answer.
+
 `race.otherErrors` has the other errors of the races, and `providerNoReplies` has
 the lost replies of the provider API. If a run stopped, `cause` says why.
 

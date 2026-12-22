@@ -52,7 +52,7 @@ export async function request(url, options) {
   try { response = await fetch(url, options); text = await response.text(); }
   catch (error) { throw new NoReply(errorType(error), ms()); }
   if (response.status >= 500) throw new NoReply('HTTP ' + response.status, ms());
-  return { status: response.status, ok: response.ok, text, ms: ms() };
+  return { status: response.status, ok: response.ok, text, headers: response.headers, ms: ms() };
 }
 
 // A failure as data. A failed constraint is a normal answer, so it gives null.
