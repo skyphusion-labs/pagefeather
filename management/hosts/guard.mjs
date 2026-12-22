@@ -1,6 +1,6 @@
 // The one gate in front of the shared handler on every host (#3866). It runs before routing.
 // It holds no provider code. A host file gives it the configured origin and the shared handler.
-import { gated } from '../store-driver.mjs';
+import { closed } from '../store-driver.mjs';
 
 // The header that each reply has for the visitor. The install command gives it to a pull zone too.
 export const NO_CACHE = 'private, no-store, no-cache, max-age=0';
@@ -25,7 +25,7 @@ export const WRITES_ON = 'test-change';
 export const writesEnabled = value => value === WRITES_ON;
 // The driver that a hosted service gives its store. With the switch off it refuses each write and sends
 // nothing, so a read path that also writes cannot change a store that its owner did not open (#3963).
-export const hostedDriver = (driver, writes) => !driver || writesEnabled(writes) ? driver : gated(driver, false);
+export const hostedDriver = (driver, writes) => !driver || writesEnabled(writes) ? driver : closed(driver);
 
 // A public DNS name: at least two labels, a last label that starts with a letter, no final dot.
 // This also refuses IP addresses and "localhost".
