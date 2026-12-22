@@ -14,6 +14,11 @@
 # (python3 binds port 0) and printed on one line, "inspector port N".
 # A port another process holds is refused, never killed.
 #
+# A picked port is free when it is picked, and wrangler binds it later (pagefeather#4091).
+# When PORT was not set and wrangler reports "Address already in use", this script picks again
+# (the inspector port too, when it chose that) and starts again, 3 tries in all, with one line
+# for each new try. No other start error is tried again. An explicit PORT is never changed.
+#
 # ./run.sh --stop stops the server this script started, and nothing else.
 # At start the server is put in its own session. .dev-<PORT>.pid records
 # every pid in that tree (wrangler, its node, and every workerd child), not
@@ -170,8 +175,9 @@ recorded_process_running() {
 # Stop the server recorded for this port, then prove nothing is listening.
 # 20 waits of 0.5 s is the 10 s bound. No pid file: say so and check the
 # port, and do not signal whatever is listening.
+# $2 "ours": another process holds the port (a start that lost it), so wait for our processes only.
 stop_port() {
-	local port=$1 pidf p line i
+	local port=$1 ours=${2:-} pidf p line i
 	local PIDS="" WALKED="" RECORDED=""
 	pidf=".dev-$port.pid"
 	if [ ! -f "$pidf" ]; then
@@ -198,7 +204,7 @@ stop_port() {
 	signal_recorded TERM
 	i=0
 	while [ "$i" -lt 20 ]; do
-		if [ -z "$(listener_on "$port")" ] && ! recorded_process_running; then
+		if { [ -n "$ours" ] || [ -z "$(listener_on "$port")" ]; } && ! recorded_process_running; then
 			rm -f "$pidf"
 			clear_recorded_port "$port"
 			return 0
@@ -234,6 +240,21 @@ if [ "${1:-}" = --stop ]; then
 	stop_port "$PORT"
 	exit $?
 fi
+# A free port that is not an inspector port the caller named.
+given_inspector=${INSPECTOR_PORT:-}
+pick_port() {
+	local i=0 p
+	while [ "$i" -lt 20 ]; do
+		p=$(pick_free_port) || return 1
+		if [ "$p" != "$given_inspector" ]; then
+			PORT=$p
+			export PORT
+			return 0
+		fi
+		i=$((i + 1))
+	done
+	return 1
+}
 port_chose=0
 if [ -z "${PORT:-}" ]; then
 	# Stop a server this script already recorded, then pick a free port.
@@ -246,8 +267,7 @@ if [ -z "${PORT:-}" ]; then
 			fi
 		fi
 	fi
-	PORT=$(pick_free_port) || { echo "could not pick a free port" >&2; exit 1; }
-	export PORT
+	pick_port || { echo "could not pick a free port" >&2; exit 1; }
 	port_chose=1
 else
 	export PORT
@@ -272,10 +292,9 @@ fi
 # another process still holds is refused. Unset picks a free port.
 free_port() { bind_free_port; }
 inspector_listener() { lsof -t -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | sort -u | head -1; }
-inspector_chose=0
-if [ -z "${INSPECTOR_PORT:-}" ]; then
-	inspector_chose=1
-	i=0
+# A free inspector port that is not PORT.
+pick_inspector() {
+	local i=0 ih
 	INSPECTOR_PORT=
 	while [ "$i" -lt 20 ]; do
 		INSPECTOR_PORT=$(free_port) || { echo "could not pick a free inspector port" >&2; exit 1; }
@@ -293,10 +312,12 @@ if [ -z "${INSPECTOR_PORT:-}" ]; then
 		INSPECTOR_PORT=
 		i=$((i + 1))
 	done
-	if [ -z "$INSPECTOR_PORT" ]; then
-		echo "could not pick a free inspector port" >&2
-		exit 1
-	fi
+	[ -n "$INSPECTOR_PORT" ]
+}
+inspector_chose=0
+if [ -z "${INSPECTOR_PORT:-}" ]; then
+	inspector_chose=1
+	pick_inspector || { echo "could not pick a free inspector port" >&2; exit 1; }
 else
 	case "$INSPECTOR_PORT" in
 		*[!0-9]*)
@@ -332,7 +353,7 @@ fi
 if [ "$inspector_chose" = 1 ]; then
 	echo "inspector port $INSPECTOR_PORT"
 fi
-rm -f out.json; : > dev.log
+rm -f out.json
 # LOCAL_HTTPS=1 (#924, port.sh local_scheme): serve over HTTPS with wrangler's self-signed localhost certificate,
 # so a local seed reaches the application password step (WordPress allows those only over HTTPS). The seed then
 # runs under a Python that honours SSL_CERT_FILE (Homebrew's; tests/conformance/seed.py says how). The other local
@@ -352,6 +373,24 @@ rm -f out.json; : > dev.log
 local_scheme || exit 1
 vars=()
 for v in ${DEV_VARS:-}; do vars+=(--var "$v"); done
+devlog() { grep -v '^\s*$' dev.log | grep -v '🪵' | tail -20 | cut -c1-400 >&2; }
+# The start failed. Status 0: it lost its port, and new ports are chosen for another try.
+try=1
+next_try() {
+	local old=$PORT
+	[ "$port_chose" = 1 ] && [ "$try" -lt 3 ] && grep -q 'Address already in use' dev.log || return 1
+	stop_port "$old" ours || return 1
+	pick_port || return 1
+	if [ "$inspector_chose" = 1 ]; then
+		pick_inspector || return 1
+	fi
+	try=$((try + 1))
+	PIDF=".dev-$PORT.pid"
+	printf '%s\n' "$PORT" > .dev-port
+	echo "address already in use at the start on port $old: try $try of 3 on port $PORT, inspector port $INSPECTOR_PORT" >&2
+}
+while :; do
+: > dev.log
 # Own session: the process group is this server alone, so a group signal
 # cannot reach the shell that started it. The pid is the process group id.
 python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
@@ -359,16 +398,17 @@ python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])
 started=$!
 record_server "$started" "$PORT"
 up=0
-devlog() { grep -v '^\s*$' dev.log | grep -v '🪵' | tail -20 | cut -c1-400 >&2; }
 for _ in $(seq 1 "$DEV_WAIT_S"); do
 	# Refresh the tree while the server is coming up, so a child that
 	# appears after the first record is in the pid file if the parent dies.
 	record_server "$started" "$PORT"
-	grep -q 'ERROR' dev.log && { devlog; stop_port "$PORT" || true; exit 1; }
+	grep -q 'ERROR' dev.log && { next_try && continue 2; devlog; stop_port "$PORT" || true; exit 1; }
 	# wrangler dev exited (a start failure that prints no ERROR): say so now, with its log.
-	kill -0 "$started" 2>/dev/null || { echo "wrangler dev exited before it answered on port $PORT; last lines of dev.log:" >&2; devlog; stop_port "$PORT" || true; exit 1; }
+	kill -0 "$started" 2>/dev/null || { next_try && continue 2; echo "wrangler dev exited before it answered on port $PORT; last lines of dev.log:" >&2; devlog; stop_port "$PORT" || true; exit 1; }
 	curl -q "${LOCAL_CURL_K[@]}" -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 2 -o /dev/null "$LOCAL_SCHEME://localhost:$PORT/_ping" 2>/dev/null && { up=1; break; }
 	sleep 1
+done
+break
 done
 [ "$up" = 1 ] || { echo "wrangler dev did not answer on port $PORT in $DEV_WAIT_S s; last lines of dev.log:" >&2; devlog; stop_port "$PORT" || true; exit 1; }
 # The port was free before the start. Record the listener and the whole tree.

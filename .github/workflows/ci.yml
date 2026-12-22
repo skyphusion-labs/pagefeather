@@ -2018,6 +2018,7 @@ jobs:
           # Each of these holds one fixed local port on purpose (9230, 8797, 8798): a port is one machine, not one checkout, so they run alone, after the rest.
           runtime/tests/inspector-port-test.sh
           runtime/tests/free-port-test.sh
+          runtime/tests/port-retry-test.sh
           runtime/tests/opcache-a-port-test.sh
           LIST
   ci-rest-b2:
