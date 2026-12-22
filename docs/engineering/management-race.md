@@ -467,6 +467,13 @@ more, or a D1 message that says the connection to the database broke.
 `race.otherErrors` has the other errors of the races, and `providerNoReplies` has
 the lost replies of the provider API. If a run stopped, `cause` says why.
 
+The store does not tell its caller why a request failed. So each case has
+`failures`: the number of failed requests under it, and for the first 20 the
+cause, the time since the start, and `lost`, which is true for a lost reply. The
+control has this list too, and so does `cause` if a run stopped. A database that
+refuses a row by a constraint gave a normal answer, so that is not in the list.
+The list never changes a verdict.
+
 ## What the test does not show
 
 - The clock of the database after a failover, or on another primary.

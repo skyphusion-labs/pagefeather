@@ -8,7 +8,7 @@ import { schemaText } from '../store-contract.mjs';
 import { WORK } from '../store-driver.mjs';
 import { emptyStore } from './assumptions.mjs';
 import { connect } from './connect.mjs';
-import { clean, lostBy, oneTry, reason, watched } from './noreply.mjs';
+import { clean, failureList, lostBy, oneTry, reason, watched } from './noreply.mjs';
 import { CHECK_AGAIN, MAX_ROWS, RunStopped } from './race.mjs';
 
 // The control: a store with one rule less must make its case red, at the check of
@@ -36,11 +36,14 @@ export async function runFlow(target, { maxRows = MAX_ROWS, log: show = () => {}
   const started = Date.now(), main = connect(target);
   const log = text => show(clean(text));
   const report = { test: 'passkeys', cases: {}, control: null, stopped: null, cause: null, tablesNotRead: null, noReplies: { count: 0, list: [] } };
+  const under = failureList(started);
   let phase = 'the start';
-  const hosted = watched(adapt(main.driver), ({ lost, why, ms, when }) => {
-    if (!lost) return;
-    report.noReplies.count++;
+  const hosted = watched(adapt(main.driver), found => {
+    const { lost, why, ms, when } = found;
+    under.add(found);
     const row = { in: phase, cause: clean(why), requestTime: ms, sinceStart: when - started };
+    if (!lost) { log('an error: ' + JSON.stringify(row)); return; }
+    report.noReplies.count++;
     if (report.noReplies.list.length < 50) report.noReplies.list.push(row);
     log('no reply: ' + JSON.stringify(row));
   });
@@ -69,30 +72,32 @@ export async function runFlow(target, { maxRows = MAX_ROWS, log: show = () => {}
       };
       try { await Promise.race([work(), one.lost]); break; }
       catch (caught) {
-        if (!lostBy(caught)) { error = caught; break; }
+        // Wait for the open requests, so that their failures are under this case.
         await one.settled();
+        if (!lostBy(caught)) { error = caught; break; }
         if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: caught });
       }
     }
     const after = main.usage();
-    return { error, count: { triedAgain: count, requests: after.requests - before.requests, written: after.written - before.written, ms: Date.now() - at } };
+    return { error, count: { triedAgain: count, requests: after.requests - before.requests, written: after.written - before.written, ms: Date.now() - at }, failures: under.take() };
   }
   try {
     for (const [name, run] of [...Object.entries(passkeyCases), ...(limited ? Object.entries(limitCases) : [])]) {
-      const { error, count } = await once(name, run);
-      report.cases[name] = { verdict: error ? 'fail' : 'pass', ...count, limitLifted: limited && liftedCases.includes(name), faults: error ? [reason(error)] : [] };
+      const { error, count, failures } = await once(name, run);
+      report.cases[name] = { verdict: error ? 'fail' : 'pass', ...count, limitLifted: limited && liftedCases.includes(name), faults: error ? [reason(error)] : [], failures };
       log(name + ': ' + JSON.stringify(report.cases[name]));
     }
-    const red = [], notRed = [];
+    const red = [], notRed = [], failures = {};
     for (const [rule, name, from, to, failure] of DEFECTS) {
-      const { error } = await once(name, passkeyCases[name], driver => without(driver, from, to));
+      const { error, failures: found } = await once(name, passkeyCases[name], driver => without(driver, from, to));
+      if (found.count) failures[rule] = found;
       (String(error?.message).startsWith(failure) ? red : notRed).push(rule);
     }
-    report.control = { verdict: notRed.length ? 'NOT RED' : 'red, as expected', red, notRed };
+    report.control = { verdict: notRed.length ? 'NOT RED' : 'red, as expected', red, notRed, failures };
     log('control: ' + JSON.stringify(report.control));
   } catch (error) {
     report.stopped = error instanceof RunStopped ? error.message : 'The run failed';
-    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started };
+    report.cause = { in: phase, what: reason(error instanceof RunStopped ? error.cause ?? error : error), sinceStart: Date.now() - started, failures: under.take() };
     log(report.stopped + ': ' + JSON.stringify(report.cause));
   } finally { main.close(); }
   report.usage = main.usage();

@@ -711,6 +711,42 @@ test('passkey test: a lost reply starts the case again, and the row limit stops 
   assert.deepEqual([full.verdict, full.usage.written], ['stopped', 0]);
 });
 
+// The store turns a failure into 'unknown'. The result must still name its cause, under its case. The verdict stays red.
+const failing = (match, times = 1) => driver => ({ ...driver, async atomic(list) {
+  if (times > 0 && list.some(({ sql, params }) => match(sql, params))) {
+    times--;
+    throw new StoreError('unknown', { cause: new Error('Status 418 at https://a.example/x') });
+  }
+  return driver.atomic(list);
+} });
+const named = ({ count, list }) => [count, list.map(row => [row.lost, /Status 418 at <address>/.test(row.cause), row.sinceStart >= 0])];
+const hiddenCause = [1, [[false, true, true]]], noFailure = { count: 0, list: [] };
+
+test('passkey test: a failed case names the failure that the store hides', async () => {
+  const report = await flowPart(failing((sql, params) => params.includes('passkey.accept')));
+  const [first, second] = Object.values(report.cases);
+  assert.deepEqual([first.verdict, first.triedAgain, report.verdict, report.failed], ['fail', 0, 'fail', 1]);
+  assert.match(first.faults[0], /unknown/);
+  assert.deepEqual([named(first.failures), second.failures, report.noReplies.count], [hiddenCause, noFailure, 0]);
+  assert.equal(report.control.verdict, 'red, as expected');
+});
+
+test('move test: a failed case names the failure that the store hides', async () => {
+  const report = await movePart(failing((sql, params) => params.includes('store.restore')));
+  const [first, second] = Object.values(report.cases);
+  assert.deepEqual([first.verdict, first.triedAgain, report.verdict], ['fail', 0, 'fail']);
+  assert.deepEqual([named(first.failures), second.failures, report.noReplies.count], [hiddenCause, noFailure, 0]);
+});
+
+test('race: a failed case and a run that stopped name the failure that the store hides', async () => {
+  const whole = (await raceWith(failing(sql => /CREATE TRIGGER fail_run/.test(sql)))).report;
+  const { verdict, failures } = whole.cases['a later statement that fails leaves nothing behind'];
+  assert.deepEqual([verdict, whole.verdict, named(failures)], ['fail', 'stopped', hiddenCause]);
+  // The first revocation of this process. The clients do not use this driver.
+  const { report } = await raceWith(failing((sql, params) => params.includes('token.revoke')));
+  assert.deepEqual([report.verdict, report.cause.what, named(report.cause.failures)], ['stopped', 'A change of authority was not stored', hiddenCause]);
+});
+
 test('passkey test: the dump leaves out only the tables of the provider, and names them', async () => {
   const db = new DatabaseSync(':memory:'), inner = sqliteDriver(db), read = [];
   const driver = { ...inner, read: statement => { read.push(statement.sql); return inner.read(statement); } };

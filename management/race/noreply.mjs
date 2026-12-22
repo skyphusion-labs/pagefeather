@@ -61,6 +61,19 @@ export function failure(error) {
   if (!lost && /constraint/i.test(String(error?.cause?.message ?? error?.message))) return null;
   return { lost: !!lost, why: reason(error), ms: lost?.ms ?? null, when: lost?.when ?? Date.now() };
 }
+// The failures under the part of a run that runs now. The store turns a failure into 'unknown', so without this
+// list a result cannot say why a case failed. It never changes a verdict.
+const MOST_FAILURES = 20;
+export function failureList(started) {
+  let count = 0, list = [];
+  return {
+    add({ lost, why, ms, when }) {
+      count++;
+      if (list.length < MOST_FAILURES) list.push({ lost, cause: clean(why), requestTime: ms, sinceStart: when - started });
+    },
+    take() { const found = { count, list }; count = 0; list = []; return found; },
+  };
+}
 // The same driver, but sink gets each failure. The store hides the cause of a failure.
 export const watched = (driver, sink) => ({ work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
   try { return await driver[name](input); }
