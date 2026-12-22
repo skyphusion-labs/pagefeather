@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
-import { withoutWriterRow } from './race/call.mjs';
+import { callStore, withoutWriterRow } from './race/call.mjs';
 import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contract.mjs';
 import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
 import { DEFECTS, runFlow } from './race/flow.mjs';
@@ -603,6 +603,33 @@ test('passkey test: local SQLite passes, and a store without one rule is red', a
   assert.deepEqual([report.control.red, report.control.notRed], [DEFECTS.map(([rule]) => rule), []]);
   assert.deepEqual([report.work, report.tablesNotRead], [{ declared: 'any', liftedFor: [] }, []]);
   assert.ok(Object.values(report.cases).every(c => c.requests > 0 && c.written > 0 && !c.limitLifted));
+});
+
+test('race: only the claim runs without the limit of the driver', async () => {
+  // A connection keeps the limit that its driver declares.
+  for (const [target, work] of [[{ kind: 'bunny', endpoint: 'https://01ABC-made.lite.bunnydb.net/v2/pipeline', token: 't' }, WORK.testChange], [{ kind: 'sqlite', path: ':memory:' }, WORK.any]]) {
+    const connection = connect(target);
+    assert.equal(connection.driver.work, work, target.kind);
+    connection.close();
+  }
+  // The statements show the limit that the store used.
+  const identity = { storeId: 'store-1', generation: 1 };
+  const sent = async (work, call) => {
+    const list = [];
+    await call({ work, read: async s => { list.push(s); return { rows: [], changes: 0 }; }, atomic: async all => { list.push(...all); throw new StoreError('unknown'); } }).catch(() => {});
+    assert.ok(list.length, 'the store sent nothing');
+    return JSON.stringify(list);
+  };
+  const same = { claimId: id(), tenant: 't', site: 's', operationId: id() };
+  for (const [method, input, lifted] of [
+    ['operations.claim', { ...same, approvalId: id(), configRevision: 'c1' }, true],
+    ['challenges.confirm', { ...same, challengeDigest: 'a'.repeat(64), credentialId: 'cred', signCount: 1, backupState: false }, false]]) {
+    const [group, name] = method.split('.'), direct = driver => managementStore(driver, identity)[group][name](input);
+    const race = await sent(WORK.testChange, driver => callStore(driver, { method, input, identity }));
+    const limited = await sent(WORK.testChange, direct), open = await sent(WORK.any, direct);
+    assert.notEqual(limited, open, 'control: the limit is in the statements of ' + method);
+    assert.equal(race, lifted ? open : limited, method);
+  }
 });
 
 test('passkey test: only the named cases run without the limit of the driver', async () => {

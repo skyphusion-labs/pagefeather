@@ -250,6 +250,9 @@ const raceMutants = [
   ['R81', 'race/flow.mjs', '...(limited ? Object.entries(limitCases) : [])', '', 'passkey test: only the named cases'],
   ['R82', 'fixtures/passkeys-contract.mjs', "name.startsWith('_cf_')", "name.includes('_cf')", 'passkey test: the dump leaves out'],
   // S85 to S87 are the same edits on the local store.
+  ['R93', 'race/call.mjs', 'LIFTED_FOR.includes(method) ? {', 'true ? {', 'race: only the claim runs'],
+  ['R94', 'race/call.mjs', 'LIFTED_FOR.includes(method) ? {', 'false ? {', 'race: only the claim runs'],
+  ['R95', 'race/connect.mjs', '({ work: driver.work, ...Object', '({ work: WORK.any, ...Object', 'race: only the claim runs'],
   ['R83', store, 'all(startPermitted, queued, tokenApproves', 'all(queued, tokenApproves', 'Bunny limit: approve refuses other work'],
   ['R84', store, 'all(startPermitted, tokenApproves', 'all(tokenApproves', 'Bunny limit: claim refuses other work'],
   ['R85', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'Bunny limit: confirm refuses other work'],
