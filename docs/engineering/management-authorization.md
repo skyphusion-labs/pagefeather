@@ -74,11 +74,12 @@ routes remain pending in #3232 and #3234. Remote agent read-only defaults
 require a session policy that is not yet implemented.
 
 After authorization, status requests for the same tenant and site share
-one run. Each service process permits four concurrent runs. A new run
-at capacity gets 503 busy. A cancelling run holds its slot until the
+one run. Each service process permits four concurrent runs, and two for one
+tenant. Thus one tenant cannot hold every slot. A new run above either limit
+gets 503 busy, and no process starts. A cancelling run holds its slot until the
 supervisor exits. The last disconnected caller cancels the run. Status
 sets a 10 second timeout and a 64 KiB output limit. These limits apply
-per service process. There is no per-tenant share or request rate limit.
+per service process. There is no limit on the request rate of status reads.
 
 Keep API tokens separate from provider credentials. A separate process
 does not isolate a hostile tenant. Restrict deployment to one trusted
