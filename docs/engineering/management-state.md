@@ -47,6 +47,9 @@ Any person who can open a page can ask it for a challenge. Therefore one
 operation, and one registration link, can have at most 5 live challenges. The
 statement that adds the challenge counts them. At the limit it adds nothing: no
 challenge and no audit row. An expired or used challenge does not count.
+`challenges.retryAfter` gives the milliseconds until the oldest live challenge
+expires, or `null` below the limit. An unknown operation or link also gives
+`null`.
 
 Each new challenge also removes at most 10 expired challenges that were not
 used. The audit rows of those challenges stay.

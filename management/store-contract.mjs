@@ -842,6 +842,41 @@ export const contractCases = {
     assert.ok(!(await f.store.audit.list('u')).some(row => row.tenant !== 'u'));
   },
 
+  async 'challenges: the wait at the limit is the time until the oldest live challenge expires'(host, create) {
+    const f = await setup(host, create);
+    const linkDigest = digestOf(), submission = testChange(f, 'a');
+    await kind(f.store.passkeys.issueLink({ claimId: id(), actor: 'op', ...site, principal: 'dev', digest: linkDigest, ttl: TTL }), 'won');
+    await kind(f.store.operations.submit(submission), 'won');
+    const audits = async () => (await rows(f, 'SELECT count(*) AS n FROM audit'))[0].n;
+    for (const [target, purpose, unknown] of [[{ operationId: submission.claimId }, 'confirm', { operationId: id() }],
+      [{ linkDigest }, 'register', { linkDigest: digestOf() }]]) {
+      const wait = (where = target, tenant = 't', at = 's') => f.store.challenges.retryAfter(tenant, at, where);
+      const issue = async ttl => {
+        const digest = digestOf();
+        await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose, digest, ttl, ...target }), 'won', purpose);
+        return digest;
+      };
+      const oldest = await issue(TTL / 2);
+      for (let i = 1; i < MAX_LIVE_CHALLENGES - 1; i++) await issue(TTL);
+      assert.equal(await wait(), null, purpose + ': one below the limit');
+      await issue(TTL);
+      const before = await audits(), first = await wait();
+      assert.ok(first > TTL / 4 && first <= TTL / 2, purpose + ': ' + first);
+      assert.equal(await wait(unknown), null, purpose + ': an unknown target');
+      assert.equal(await wait(target, 'u'), null, purpose + ': another tenant');
+      assert.equal(await wait(target, 't', 's2'), null, purpose + ': another site');
+      assert.equal(await audits(), before);
+      await raw(f, 'UPDATE challenges SET expires_at = ' + PAST + ' WHERE digest = ?', oldest);
+      assert.equal(await wait(), null, purpose + ': after the oldest expired');
+      await issue(TTL);
+      const next = await wait();
+      assert.ok(next > TTL / 2 && next <= TTL, purpose + ': an expired challenge is not the oldest: ' + next);
+    }
+    for (const where of [{}, { operationId: id(), linkDigest }, { operationId: 'x' }, { linkDigest: 'x' }]) {
+      await assert.rejects(async () => f.store.challenges.retryAfter('t', 's', where), /Invalid store input/);
+    }
+  },
+
   async 'challenges: the number of live challenges for one operation and one link is fixed'(host, create) {
     const f = await setup(host, create);
     const count = async (where = '1 = 1') => (await rows(f, 'SELECT count(*) AS n FROM challenges WHERE ' + where))[0].n;

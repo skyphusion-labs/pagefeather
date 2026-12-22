@@ -451,8 +451,8 @@ export function managementStore(driver, { storeId, generation }) {
   }
 
   // Any person can ask a page for a challenge, so the number is limited here.
-  const belowLimit = match => sql`(SELECT count(*) FROM challenges WHERE ${match} AND used_claim IS NULL
-    AND expires_at > ${NOW}) < ${MAX_LIVE_CHALLENGES}`;
+  const live = match => sql`${match} AND used_claim IS NULL AND expires_at > ${NOW}`;
+  const belowLimit = match => sql`(SELECT count(*) FROM challenges WHERE ${live(match)}) < ${MAX_LIVE_CHALLENGES}`;
   const removeExpired = won => ({ optional: sql`DELETE FROM challenges WHERE ${won} AND digest IN (
     SELECT digest FROM challenges WHERE used_claim IS NULL AND expires_at <= ${NOW} ORDER BY expires_at LIMIT ${EXPIRED_BATCH})` });
 
@@ -480,6 +480,18 @@ export function managementStore(driver, { storeId, generation }) {
             enrollment_revision, policy_revision, expires_at)
           SELECT ${digest}, o.tenant, o.site, ${purpose}, o.id, o.digest, o.enrollment_revision, o.policy_revision, ${expires}
           FROM operations o WHERE o.id = ${operationId} AND ${won}`]);
+    },
+    // The milliseconds until the oldest live challenge of one operation or one
+    // link expires, if the limit is reached. If not, null. An unknown target
+    // gives null too, so the answer does not show whether the target exists.
+    async retryAfter(tenant, site, { operationId = null, linkDigest = null }) {
+      check({ tenant, site }, scope);
+      if ((operationId === null) === (linkDigest === null)) throw new Error('Invalid store input: operationId or linkDigest');
+      if (operationId === null) check({ linkDigest }, { linkDigest: 'digest' });
+      else check({ operationId }, { operationId: 'uuid' });
+      const match = operationId === null ? sql`link_digest = ${linkDigest}` : sql`operation_id = ${operationId}`;
+      return (await one(sql`SELECT min(expires_at) - ${NOW} AS wait FROM challenges
+        WHERE tenant = ${tenant} AND site = ${site} AND ${live(match)} AND NOT ${belowLimit(match)}`)).wait;
     },
     // Call these only after the WebAuthn assertion is verified.
     confirm: input => decide('confirm', input),
