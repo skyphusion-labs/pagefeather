@@ -5,6 +5,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseUnparsed } from './parses.mjs';
 import { refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
@@ -72,6 +73,7 @@ for (const [id, file, from, , tests, name] of mutants) {
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
 const chosen = mutants.filter(([id]) => !only || id === only);
 if (!chosen.length) throw new Error('No mutant has the ID ' + only);
+refuseUnparsed(chosen.map(([id, file, from, to]) => ['Route rule ' + id, file, read(file).split(from).join(to)]));
 
 function run(directory, tests, name) {
   const args = ['test', '-A', '--reporter=tap'];

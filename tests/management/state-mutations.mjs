@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseUnparsed } from './parses.mjs';
 import { refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
@@ -194,6 +195,8 @@ for (const [number, file, from, , name] of raceMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+refuseUnparsed([...storeMutants, ...raceMutants].map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)])
+  .concat(mutants.map(([number, file, from, to]) => ['Guard ' + number, file, read(file).replace(from, to)])));
 if (process.argv.includes('--check')) {
   console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
 } else {
