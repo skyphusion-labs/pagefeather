@@ -207,13 +207,66 @@ export async function dbping(env, url, sql) {
 // - Booleans are bound as 1 and 0.
 // BEGIN, COMMIT and SAVEPOINT never reach here: d1-pdo.php answers them in PHP,
 // as for D1 (sql.exec() refuses them).
+// The driver often inlines values. Only tokenize statements containing a
+// candidate name. SQLite also accepts single quotes in table-name slots.
+function namesRecoveryTable(sql) {
+	if (!/_wp_(?:undo|frame|plugin_hold)/i.test(sql)) return false;
+	const reserved = /^_wp_(?:undo|frame|plugin_hold$)/i;
+	const from = [];
+	let depth = 0, previous = '';
+	for (let i = 0; i < sql.length;) {
+		const c = sql[i++];
+		if (/\s/.test(c)) continue;
+		if (c === '-' && sql[i] === '-') {
+			const end = sql.indexOf('\n', i + 1);
+			if (end < 0) break;
+			i = end + 1;
+			continue;
+		}
+		if (c === '/' && sql[i] === '*') {
+			const end = sql.indexOf('*/', i + 1);
+			if (end < 0) break;
+			i = end + 2;
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`' || c === '[') {
+			const close = c === '[' ? ']' : c;
+			const start = i;
+			while (i < sql.length) {
+				if (sql[i] === close) {
+					if (close === ']' || sql[i + 1] !== close) break;
+					i++;
+				}
+				i++;
+			}
+			const identifier = c !== "'" || /^(?:TABLE|VIEW|TRIGGER|INDEX|EXISTS|FROM|JOIN|INTO|UPDATE|REFERENCES|REINDEX|ANALYZE|TO|\.)$/.test(previous) ||
+				(previous === ',' && from[depth]);
+			if (identifier && reserved.test(sql.slice(start, i))) return true;
+			i++;
+			previous = 'quoted';
+			continue;
+		}
+		if (c === '(') from[++depth] = false;
+		if (c === ')' && depth) depth--;
+		if (c === ';') from[depth] = false;
+		if (!/[a-z0-9_$\u0080-\uffff]/i.test(c)) { previous = c; continue; }
+		const start = i - 1;
+		while (i < sql.length && /[a-z0-9_$\u0080-\uffff]/i.test(sql[i])) i++;
+		previous = sql.slice(start, i).toUpperCase();
+		if (reserved.test(previous)) return true;
+		if (previous === 'FROM') from[depth] = true;
+		if (/^(?:WHERE|GROUP|ORDER|LIMIT|UNION|EXCEPT|INTERSECT|RETURNING|SET)$/.test(previous)) from[depth] = false;
+	}
+	return false;
+}
+
 export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 	const t = Date.now();
 	stats.calls++;
 	try {
 		// Only the engine issues SQL against its recovery journal. Check the
 		// PHP statement before even a DDL commit point. Bound values are data.
-		if (/(?:^|[^a-z0-9_])_wp_(?:undo|frame|plugin_hold)/i.test(m.sql)) {
+		if (namesRecoveryTable(m.sql)) {
 			throw new Error('reserved recovery table');
 		}
 		// #766: the injected statement failure (a measurement; fault-inject.mjs). It throws before the statement runs,

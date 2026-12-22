@@ -7,6 +7,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isPlatformFailure } from '../write-loss.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import {
 	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
@@ -371,6 +372,33 @@ test('#1999 no bare old state name is left in the engine: every read and write i
 		const bare = (code.match(new RegExp('(?<![\\w$.])' + n + '\\b(?!:)', 'g')) || []).length;
 		assert.equal(bare, 0, 'a bare ' + n + ' is left');
 	}
+});
+
+test('#3876 SQLite literals and comments are data, reserved names are deterministic refusals', () => {
+	const { db } = fakeSql();
+	const failures = [];
+	const run = (sql) => sqlStatement(db, { sql }, createDbState(), createFaultState(), newStats(), (f) => failures.push(f));
+	db.exec('CREATE TABLE sample(v TEXT)');
+	db.exec('CREATE TABLE _wp_undo(v TEXT)');
+	for (const sql of [
+		"INSERT INTO sample VALUES ('How do I read _wp_frame in Pagefeather?')",
+		"UPDATE sample SET v = 'it''s _wp_undo'",
+		"SELECT * FROM sample WHERE v = '_wp_frame'",
+		"SELECT '_wp_undo', '_wp_frame' FROM sample /* _wp_undo */ -- _wp_frame",
+		"SELECT '/*', '--', 'a''_wp_undo' FROM sample",
+	]) assert.equal(run(sql).ok, true, sql);
+	assert.equal(failures.length, 0);
+	for (const sql of [
+		"SELECT 'ordinary' FROM /* test */ _wp_undo",
+		"SELECT v FROM '_wp_undo'",
+		"DROP TABLE IF EXISTS '_wp_undo'",
+		"DROP TABLE main.'_wp_undo'",
+		"DROP TABLE '_wp_undo'",
+	]) {
+		assert.equal(run(sql).error, 'reserved recovery table', sql);
+		assert.equal(isPlatformFailure(failures.at(-1)), false);
+	}
+	assert.equal(db.exec('SELECT count(*) AS n FROM _wp_undo').one().n, 0);
 });
 
 test('#3876: PHP cannot change or query the private recovery tables', () => {
