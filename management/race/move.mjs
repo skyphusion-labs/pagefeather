@@ -24,7 +24,7 @@ export const MIN_BOTH = 0.5;
 // [the side that the target is, the case of state-move-contract.mjs]
 export const LIVE_CASES = Object.freeze([
   ['copy', 'the copy keeps the history, and repeats nothing'],
-  ['copy', 'a passkey of the source is refused after the move'],
+  ['copy', 'a passkey of the source is refused after the move, until the operator enables it'],
   ['copy', 'after a write of the copy, only a move into a new store goes back'],
   ['source', 'after the move no kind of write from the old writer changes a store'],
 ]);

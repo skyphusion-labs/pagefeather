@@ -221,6 +221,7 @@ ID for a second store.
 8. Set the store ID and the generation in the configuration of the new service,
    and start it.
 9. Make new tokens. All old tokens are revoked, on both sides.
+10. [Enable each passkey again](#enable-a-passkey-again), one at a time.
 
 `claimIds` is `{ retire, open }`. Make them with `newClaimId()` and write them
 down before the call. If a step says that it is not confirmed, run the same step
@@ -231,6 +232,26 @@ of step 7 none does.
 
 To move the state back later, do the same steps in the other direction, into a
 new empty store. The old source stays retired.
+
+### Enable a passkey again
+
+Each passkey is off after a move. `passkeys.list(tenant, site)` shows them.
+`passkeys.enable({ claimId, actor, tenant, site, credentialId, host })` turns on
+one of them. There is no call that enables all.
+
+1. Look at `created` of the passkey, and ask its person if they still use it. If
+   a passkey was disabled after the snapshot, the copy does not know it.
+2. Call `enable` with the host name from the configuration of the new service.
+
+The store refuses the call in these cases. Then the person registers a new
+passkey.
+
+- The host name is not the one that the source had. A passkey belongs to one host
+  name. This counts for each move that the passkey went through.
+- The passkey was registered less than 24 hours after a move with another host
+  name, and then moved again. Two databases can have different clocks, so the
+  store cannot be sure that the passkey is newer than that move.
+- An operator disabled the passkey, before or after the move.
 
 ### Stop a move
 
@@ -256,7 +277,7 @@ revoke tokens.
 | Approvals | The history. None can be used |
 | Tokens | The digests, all revoked |
 | Enrollments and policies | The same, with the next revision |
-| Passkeys | The same, all off |
+| Passkeys | The same, all off until the operator enables each one |
 | Audit record | Each row, and one new row `store.restore` |
 | Challenges, registration links, pending registrations | Not copied |
 
