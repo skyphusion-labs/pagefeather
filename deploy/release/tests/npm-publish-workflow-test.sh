@@ -5,7 +5,8 @@
 #   id-token and never publishes; no workflow_run, no input, no cache, no install; every action pinned by sha; npm-pin.sh is called
 #   with --attest in publish and --dry in dry; publish packs, then publishes that tarball with provenance and --ignore-scripts.
 #   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only;
-#   it compares each file it attests with the build (cmp, a whole line, in the download step, before the first attest step; #3855).
+#   it compares each file it attests with the build (cmp, in one pinned block at the start of the download step, and the attest
+#   steps follow that step directly; #3855, #3860).
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
@@ -78,26 +79,39 @@ has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check 
 a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$u" ] && [ -n "$d" ] && [ "$u" -lt "$a" ] && [ "$a" -lt "$d" ]; ok "order in release-bundle: upload, attest, dispatch" $?
 
-# What is attested is what was built (#3855): the download step compares each file to attest with the build. The lines are
-# matched WHOLE, so "|| true", an "if", a comment or another indent is red; a missing line or step is red, never an empty pass.
-# LIMIT: this reads lines. It does not run the shell, so a construct AROUND a line (if ... fi at the same indent) is not seen.
-rsteps=$(awk '/^      - /{n++} n{print n "\t" $0}' <<< "$rpub")
-vs=$(awk -F'\t' '$2=="      - name: Download them again and verify what was published"{s=$1} s && $1==s' <<< "$rsteps" | cut -f2-)
-vn=$(awk -F'\t' '$2=="      - name: Download them again and verify what was published"{print $1; exit}' <<< "$rsteps")
-an=$(awk -F'\t' '$2 ~ /^(      - |        )uses: actions\/attest-build-provenance@/{print $1; exit}' <<< "$rsteps")
-ln() { grep -nxF -e "$1" <<< "$vs" | head -1 | cut -d: -f1; }   # line number of a whole line in the download step
-sn() { WANT="$1" awk '{t=index($0,"\t"); if (substr($0,t+1)==ENVIRON["WANT"]) {print substr($0,1,t-1); exit}}' <<< "$rsteps"; }   # step number of a whole line
-pf=$(ln '          set -euo pipefail'); dl=$(ln '          gh release download "$TAG" --dir "$d"')
-for line in '          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"' \
-            '          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"' \
-            '          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"'; do
-  what=${line#*cmp \"\$RUNNER_TEMP/}; what=${what%%\"*}
-  c=$(ln "$line"); n=$(sn "$line")
-  [ -n "$pf" ] && [ -n "$dl" ] && [ -n "$c" ] && [ "$pf" -lt "$dl" ] && [ "$dl" -lt "$c" ]; ok "the download step compares $what, a whole line, after set -euo pipefail and the download" $?
-  [ -n "$n" ] && [ -n "$an" ] && [ "$n" -lt "$an" ]; ok "the comparison of $what is in a step before the first attest step" $?
-done
-[ -n "$vn" ] && [ -n "$an" ] && [ "$vn" -lt "$an" ]; ok "the download step is before the first attest step" $?
-[ -n "$vs" ] && ! grep -qE '^(      - |        )if:' <<< "$vs"; ok "the download step has no if:" $?
+# What is attested is what was built (#3855, #3860). The download step starts with one exact block: its name, env, run, the
+# download and the three comparisons, contiguous and in order, so nothing can sit before or between those lines. The step has no
+# other key (no if:, shell: or continue-on-error:, before or after run:). The first attest step is the next step, and the three
+# attest steps are adjacent. A missing line or step is red, never an empty pass.
+# LIMIT: this reads the file. It does not run the shell, and it does not see what an earlier step leaves in the environment.
+# Lines of the download step AFTER the block are not pinned, so a later line that rewrites a compared file is not seen.
+IFS= read -r -d '' block <<'BLOCK'
+      - name: Download them again and verify what was published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/published"; mkdir -p "$d/modules"
+          gh release download "$TAG" --dir "$d"
+          # What is attested must be what was built (#3855). The b-dosql sums file is the one build-bundle.sh wrote.
+          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+          # The same comparison for the approach-A sums file.
+          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
+          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
+BLOCK
+block=${block%$'\n'}
+rsteps=$(awk '/^      -([ \t]|$)/{n++} n{print n "\t" $0}' <<< "$rpub")
+dname=${block%%$'\n'*}
+vn=$(WANT="$dname" awk '{t=index($0,"\t"); if (substr($0,t+1)==ENVIRON["WANT"]) {print substr($0,1,t-1); exit}}' <<< "$rsteps")
+vs=$(awk -F'\t' -v s="$vn" 's!="" && $1==s' <<< "$rsteps" | cut -f2-)
+[ -n "$vs" ] && [ "$(head -n "$(grep -c '' <<< "$block")" <<< "$vs")" = "$block" ]; ok "the download step starts with the pinned block: set -euo pipefail, the download, the three comparisons" $?
+[ "$(grep -E '^        [^ #]' <<< "$vs")" = "        env:
+        run: |" ]; ok "the download step has no key but env and run (no if:, shell: or continue-on-error:)" $?
+attn=$(awk -F'\t' '$2 ~ /^(      - |        )uses: actions\/attest-build-provenance@/{print $1}' <<< "$rsteps")
+[ -n "$vn" ] && [ "$(head -n 1 <<< "$attn")" = "$((vn + 1))" ]; ok "the first attest step is the step directly after the download step" $?
+[ -n "$vn" ] && [ "$attn" = "$((vn + 1))
+$((vn + 2))
+$((vn + 3))" ]; ok "the three attest steps are adjacent, by step position" $?
 ! has "$rpub" 'continue-on-error'; ok "no step of release-bundle publish has continue-on-error, so a failed comparison blocks the attestations" $?
 
 # ---- mutations: only at the top level
@@ -207,6 +221,27 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate cmp-no-pipefail release-bundle.yml 'set -euo pipefail
           d="$RUNNER_TEMP/published"' 'set -uo pipefail
           d="$RUNNER_TEMP/published"'
+  # #3860: a construct around or before the comparisons, and a step between the comparisons and an attestation
+  dl='          gh release download "$TAG" --dir "$d"
+'
+  mutate cmp-inside-if-false release-bundle.yml "$dl" "$dl          if false; then
+" "$c_wasix" "$c_wasix          fi
+"
+  mutate cmp-after-set-plus-e release-bundle.yml "$dl" "$dl          set +e
+"
+  mutate cmp-after-exit-0 release-bundle.yml "$dl" "$dl          exit 0
+"
+  mutate cmp-shadowed release-bundle.yml "$dl" "$dl          cmp() { :; }
+"
+  touch_step='      - name: Touch a compared file
+        run: echo x >> "$RUNNER_TEMP/published/SHA256SUMS"
+'
+  attest_1='      - name: Attest a.SHA256SUMS'
+  attest_3='      - name: Attest the WASIX operator for the npm package'
+  mutate step-before-attest release-bundle.yml "$attest_1" "$touch_step$attest_1"
+  mutate step-between-attests release-bundle.yml "$attest_3" "$touch_step$attest_3"
+  mutate cmp-step-shell-after-run release-bundle.yml "$attest_1" "        shell: bash {0}
+$attest_1"
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
