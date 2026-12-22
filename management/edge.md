@@ -66,11 +66,15 @@ the routes did not exist.
   without `operations.read`. An operation of another person and a missing
   operation both give 404.
 - Only the person who asked can cancel, and only while the operation is queued.
-- To stop the queued operation of another person, an operator revokes the token
-  of that person (`tokens.revoke`). The operation can then not start. It stays
-  `queued` until its expiry time, and then `operations.expire` ends it. The
-  revoked token stops all other work of that person too. `operations.settle` is
-  for work in the state `unknown` only. A direct operator cancel does not exist
+- To stop the queued operations of other persons, an operator first suspends the
+  site: `enrollments.set` with the state `suspended`. No queued package work or
+  test change of that site can then be confirmed, also not after the site is
+  active again. New requests for that work are refused until then.
+- The second choice is to revoke the token of the person (`tokens.revoke`). It
+  stops all queued work that this token asked for, on each site.
+- In both cases the operation stays `queued` until its expiry time. Then
+  `operations.expire` ends it. `operations.settle` is for work in the state
+  `unknown` only. An operator cannot cancel one operation directly
   ([#3915](https://github.com/skyphusion-labs/pagefeather/issues/3915)).
 - No route here confirms an operation. A bearer token cannot confirm. The
   confirmation needs a passkey, and its page does not exist yet
