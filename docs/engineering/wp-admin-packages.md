@@ -136,18 +136,22 @@ Plugins and themes use the same steps.
 | 4. Watch | The same screen shows confirmation, build, deployment and verification. | The same. |
 | 5. Use it | Click the normal **Activate**. | Click the normal **Activate**. |
 
-One change can hold several packages and needs one confirmation. The screen
+For a ZIP, the person selects the same file again in step 3. The page compares
+it with the upload. The section on confirmation gives the reason.
+
+One change can hold a few packages and needs one confirmation. The screen
 says that the site is rebuilt and that visitors keep the current version
 during the build. We have not measured the build time for this flow. Record
 it in #3249 before a page states a figure.
 
-- **Updates.** An update of an active plugin, the active theme or its parent
-  changes the live site when the deployment ends. Say so before step 3.
-  Keep the activation state.
+- **Updates.** An update or a removal changes live code when the deployment
+  ends. Say so before step 3. Keep the activation state.
 - **Child themes.** Refuse a child theme when its parent is not on the site
   or in the same change. Offer to add the parent.
-- **Removal.** Use the same steps. Refuse an active plugin, the active theme,
-  the parent of the active theme and a package that another one requires.
+- **Removal.** Use the same steps. wp-admin refuses an active plugin, the active
+  theme and its parent. That check uses site data, so it is help and not
+  a control. The service refuses what the manifest proves: the parent of an
+  installed child theme and a plugin that another one requires.
   Removal of code does not delete its data and does not run an uninstall hook.
 - **Closing the tab.** The job continues. The screen shows it again on return.
 - **Failure.** Say which version serves, what failed and one safe next step.
@@ -174,7 +178,11 @@ is not enrolled, keep the current notice.
 | Builder | Build from the recorded inputs on disposable data. | Hold production data, deployment credentials, a shared writable cache or open network access. |
 | Deployment service | Deploy the recorded build output for a claimed operation. | Run an uploaded script, or take a path, profile or argument from a request. |
 
-A solo owner confirms their own changes. The operator can require a second
+A solo owner confirms their own changes. One principal can confirm alone only
+with a passkey assertion for this exact change, only for `packages.write` and
+a code-only return to a verified release, and only when the site policy allows
+it. A bearer token never approves its own request. `sites.write`, `sites.remove`,
+`sites.delete_data` and data restore keep a different principal or the local CLI. The operator can require a second
 approver for a site, for example when an agency runs it for a client. The
 default is one person. The operator sets the policy outside WordPress. A
 draft cannot select or relax it. The service can prove that two principals
@@ -186,6 +194,8 @@ PHP holds an **intake key**. It belongs to one enrollment. It can open a
 draft, get an upload grant for that draft and read the package changes of
 this site. Store it as a deployment secret of the site, never in the
 database, an option, a page or a log. A copied site must enroll again.
+The service stores only a digest of the key. Rotate the key as a step of the
+cleanup after a site was hacked.
 
 The browser gets a **status pass** for one change. It can read the stages of
 that change and nothing else. It expires one hour after the change ends and
@@ -209,21 +219,19 @@ exact registered admin origin, refuse cookies and require the grant or pass.
 2. The service resolves the packages. For WordPress.org it downloads the
    named version itself and never takes the file from the site. It computes
    every SHA-256, reads the package headers in isolation and freezes the
-   change. An edit makes a new change with a new ID.
+   change. It derives add or update from the base manifest and refuses a draft
+   that disagrees. An edit makes a new change with a new ID.
 3. The tab goes to the management origin with the change ID only. The ID is
-   random with at least 128 bits. The page reads the stored record. It shows the
-   site address, each action, package name, slug, version, source and SHA-256,
-   the replaced version, whether live code changes, and that a code rollback
-   cannot undo database changes. Show the author that WordPress.org reports.
-   Mark an uploaded ZIP as **not checked by WordPress.org**. Escape all
-   package text.
-4. The person uses a passkey. The challenge is random, single use, expires
-   in five minutes and belongs to the digest of the frozen change. Verify the
-   signature, challenge, exact origin, RP ID and user verification. Refuse a
-   cross-origin ceremony. Then map the credential to a principal and check
+   random with at least 128 bits. The page reads the stored record and shows
+   what the next section lists.
+4. The person uses a passkey. The challenge is random and single use. It expires
+   in five minutes. Derive it from a random value and the digest of the frozen
+   change, its purpose (confirm, approve, refuse or recover) and the policy
+   revision. Keep the assertion as evidence. Verify the signature, challenge,
+   exact origin, RP ID and user verification. Refuse a cross-origin ceremony. Then map the credential to a principal and check
    its grant on the tenant and site.
-5. Record the confirmation. Return to the admin URL from the enrollment, never
-   to a URL from the request. Add the change ID only.
+5. Record the confirmation and the credential used. Return to the admin URL
+   from the enrollment, never to a URL from the request. Add the change ID only.
 
 The passkey signs one change. There is no login session, password, cookie or
 emailed code in this flow. So there is no session for a site to steal,
@@ -235,25 +243,63 @@ plant or reuse. A management console with sessions (#3237) needs its own review.
   `Content-Security-Policy: frame-ancestors 'none'` and
   `Referrer-Policy: no-referrer` on every management page. A site that opened the
   page in a window then loses its handle.
-- The operator CLI issues a single-use, short-lived link to register a
-  passkey for a named principal. Ask for two passkeys, so one lost device
-  does not lock out a solo owner. A lost passkey is revoked and replaced
-  through the CLI. WordPress never starts registration.
-- A second approver opens management directly or from a message of the
-  service, never from a link in WordPress.
+- No host at or below the RP ID serves an upload, a stored ZIP or the upload,
+  status and intake routes. Send a policy with `default-src 'none'` and only
+  same-origin scripts and styles, `X-Content-Type-Options: nosniff` and
+  `Cache-Control: no-store`. Confirm routes send no CORS headers and require
+  `Sec-Fetch-Site: same-origin` on the POST. The service reads no cookie.
+- Use discoverable credentials and send an empty `allowCredentials` list, so
+  the page does not reveal credential IDs. Limit the live challenges per change
+  and the rate. A new read does not cancel a challenge in use.
+- The operator CLI issues a single-use link to register a passkey for a named
+  principal. It lives 10 minutes at most. Require a discoverable credential
+  and user verification. The new passkey is pending until the operator
+  accepts it in the CLI, which shows the same short code as the page. Record
+  the backup flags. A policy can refuse a synced passkey. Ask for two
+  passkeys, so one lost device does not lock out a solo owner. A lost passkey is
+  revoked and replaced through the CLI. WordPress never starts registration.
+- A second approver opens management directly, never from a link in WordPress.
+  A message from the service needs its own design first.
+
+### What the confirmation page must show
+
+A passkey proves that the person was on the real page. It does not prove that
+they read it. A hacked site can draft any change and send the person there. So
+this page is the main control.
+
+- Show the site address, the number of items and every item above the passkey
+  button. Never fold the list. Set a low limit on the items in one change.
+- For each item show the action that the service derived, kind, name, slug,
+  version, source, SHA-256, file size and file count, and the version that it
+  replaces. Mark an update that changes the source.
+- **ZIP.** Mark it as **not checked by WordPress.org**. The passkey button stays
+  off until the person selects each ZIP again and its local SHA-256 equals
+  the stored one. This is needed because a hacked page can upload a different
+  file with the same name and version. The operator can turn it off for a
+  site. Record that as a decision to accept the swap risk.
+- **WordPress.org.** Show the author it reports. State if the version is not the
+  latest release. Refuse a version lower than the installed one unless the
+  operator policy allows it.
+- Say that an update or removal changes live code at deployment, that added
+  code runs when it is activated, and that a hacked site can activate it
+  without the person. The service cannot see what is active. Never say that
+  added code is inactive or that the live site does not change.
+- Say that a code rollback cannot undo database changes.
+- Put package text in a marked field. Escape it, limit its length and remove
+  control and direction characters.
 
 ### What a hacked site can still do
 
-- It can use up its draft quota, read the package changes of this site, show
-  false status and send the person to a false page. A passkey does not sign
+- It can use up its draft quota, read the package changes of this site, cancel
+  a change before its claim, show false status and send the person to a false
+  page. It can copy the intake key, which works from any place until the
+  operator rotates it, also after a clean rebuild. A passkey does not sign
   for a false origin, so that page gets nothing that confirms a change.
-- It can swap the package before the confirmation. The confirmation page
-  shows the swapped package, so the person can refuse it. WordPress.org
-  packages show the name and author from WordPress.org. For a custom ZIP the
-  name and version come from the file, and an attacker can copy them. **This
-  is the main open risk of ZIP upload.** The SHA-256 detects it only if the
-  person compares it. Offer **Check my file** on the confirmation page: the
-  person selects the ZIP again and the page compares the hash locally.
+- It can swap a package, add items or ask for an old version before the
+  confirmation. The page shows this, and the second file selection stops a
+  swapped ZIP. A person who does not read the page can still confirm an item
+  that they did not ask for. **This is the main open risk.** A second approver
+  is the control for a site that needs more.
 - A person who confirms a harmful package gives it all data that the site can
   read. A successful build does not prove that a package is safe.
 - The attacker already runs code on that site. A confirmed swap would make
@@ -267,26 +313,33 @@ revoke it. Give each grant an expiry.
 ### Build and deploy after confirmation
 
 The confirmation covers the exact inputs: tenant, site, enrollment revision,
-base manifest revision, ordered actions and package digests. It does not cover
-the build output, which does not exist yet. Claim the operation immediately,
+policy revision, base manifest revision, ordered actions and package digests. A
+policy change moves the enrollment revision. The confirmation does not cover
+the build output, which does not exist yet. The builder is trusted for that step,
+and its candidate start runs package code. Claim the operation immediately,
 within the five-minute limit. The build is its first stage, so a slow build
 does not outlive the confirmation.
 
 - With a second approver, claim only after both decisions. If either one
   expires, ask again.
+- Start every build from the recorded originals, never from an earlier output.
+- For a change with only add actions, compare the output with the last verified
+  release. Refuse a difference outside the paths of the added packages, except
+  in generated index files that the build names.
 - Recheck every package digest at build. Compute the output digest outside the
   process that ran package code. Deploy only that output, for that operation.
-- Before deployment, recheck the enrollment, the policy, the grant and the base
-  revision. A revocation or a changed base stops the job and leaves the live
+- Before deployment, recheck the enrollment, the policy, the grant, the base
+  revision and that no passkey used for the change is revoked. A revocation or a changed base stops the job and leaves the live
   site as it was.
 - Take the command from the stored action (#3446). Accept no CLI arguments.
 - Deduplicate two clicks to one operation. Never repeat an uncertain write.
 - Verify the serving release before reporting success.
 
-If the live check fails after a change that only added inactive code, return
-to the last verified release. The original confirmation covers this. If the
-change updated active code, its database changes can make the old code unsafe.
-Stop, report it and ask the operator to recover.
+If the live check fails after a change that holds only add actions, as the
+service derived them, return to the last verified release. The original
+confirmation covers this. After an update or a removal, database changes can make
+the old code unsafe. Stop, report it and ask for a recovery. Never decide this
+from the activation state that the site reports.
 
 ### Bound the work
 
@@ -300,6 +353,12 @@ Stop, report it and ask the operator to recover.
 - Keep staged and original ZIPs in a bucket that the site Worker does not bind.
   Quarantine and expire unclaimed files.
 - Check paths, links, duplicate entries and expansion in isolation.
+- A slug is lowercase letters, digits and hyphens. A ZIP has one top directory,
+  equal to the slug. A plugin lands only under `plugins/<slug>/` and a theme
+  only under `themes/<slug>/`. Refuse must-use plugins, drop-ins and the slugs
+  that Pagefeather owns.
+- The service builds the WordPress.org URL itself on one fixed host. It follows no
+  redirect to another host.
 - Record actor, change, digests, decisions, times and recovery in a restricted
   audit log. Exclude ZIP content, URLs, keys, passes and provider output.
 
@@ -320,7 +379,10 @@ Cancellation: a person can cancel a change until it is claimed. After the
 claim, closing the page or losing the connection does not cancel it.
 
 Recovery does not need WordPress. A person with `sites.restore` confirms it
-with a passkey, under the same approver policy as the site. The local CLI
+with a passkey, under the same approver policy as the site. The service derives
+the target from the operation. No request field selects it. The page shows
+every version that changes and marks each one that goes down. The passkey signs
+a frozen recovery record with its own digest. The local CLI
 of the operator remains the break-glass path. It uses the operator's own
 provider credentials and no approver can stop it. Suspend the enrollment
 first, record the act and verify the serving digest before new writes. Data
@@ -333,12 +395,17 @@ the whole mechanism. Build and test each item before the feature is on.
 
 | Need | Today | Owner |
 | --- | --- | --- |
-| One person confirms their own change, only when the site policy allows it | `issue` and `claim` always refuse the same principal. | #3231 |
+| One person confirms their own change, within the limits above | `issue` and `claim` always refuse the same principal. Keep that for bearer tokens. | #3231 |
+| A store for passkeys, challenges and registration links | None in the schema. | #3231 |
 | A passkey confirmation bound to the change digest | `issue` and `claim` read bearer tokens from `tokens`. | #3231 |
 | A package action, proposed `packages.write` | `write` maps to the general `sites.write`. Do not grant that for this flow. | #3231 |
 | Enrollment revision per tenant and site, read inside the claim transaction | The caller supplies one revision string. No enrollment table exists. | #3231 |
 | One running or unknown operation per site | `claim` guards one operation row. | #3233 |
 | Expiry and cancellation of queued work | A queued operation has neither. | #3233 |
+| One operation at most per change | The unique key is tenant, principal and idempotency key. | #3233 |
+| The output digest on the operation | No column. | #3233 |
+| A restart during a build that does not block the site | `recover` sets every running operation to unknown. Record the first provider write and use failed before it. | #3233 |
+| An audit log | Pending. | #3229 |
 | Intake key, upload and status routes with exact-origin access | No such routes. | #3234, #3245 |
 | Builder with no open network access | A GitHub-hosted runner has open egress. | #3246 |
 | A management service that a solo owner can install in their own account | Not part of any site install command. | #3242 |
@@ -355,8 +422,12 @@ refusal a valid control.
 - Refuse a passkey from another principal, origin or RP ID, without user
   verification, for another digest, and a replayed or expired challenge.
 - Refuse self-confirmation when the policy requires a second approver.
+- Swap a ZIP before the freeze and see the passkey button stay off. Draft an
+  add for an installed slug, a lower version, too many items, a must-use
+  plugin and a bad slug. Refuse each one.
 - Swap a package after the freeze, replay an upload and exceed each limit.
   The live site does not change.
+- Refuse a pending passkey, and a bearer token that approves its own request.
 - Race two clicks, a base change and a revocation against the claim. See one
   dispatch at most and none after an earlier revocation.
 - Close the tab, lose a provider reply and disable wp-admin. The status is

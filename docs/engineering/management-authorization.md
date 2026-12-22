@@ -86,6 +86,10 @@ different principal from the requester and hold operations.approve on the
 same site. A separate authenticated request supplies the approver token.
 A confirmation string cannot grant approval.
 
+The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes one
+exception for #3231: a passkey assertion for one exact package change, under
+a site policy. It is not implemented. A bearer token never approves its own request.
+
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
 Approval expires within five minutes of issuance. Both the requester and
