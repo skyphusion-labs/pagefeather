@@ -19,11 +19,21 @@ export default {
         return replies;
       },
     });
+    // The store hides the cause of a failure, so the Worker reports it beside the value.
+    const causes = [];
+    const watch = name => async input => {
+      try { return await driver[name](input); }
+      catch (error) {
+        const message = String(error.cause?.message ?? error.message).slice(0, 300);
+        if (!/constraint/i.test(message)) causes.push(message);
+        throw error;
+      }
+    };
     try {
-      const value = op === 'store' ? await callStore(driver, body)
+      const value = op === 'store' ? await callStore({ atomic: watch('atomic'), read: watch('read') }, body)
         : op === 'info' ? { colo: request.cf?.colo ?? null, database: (await env.DB.prepare('SELECT 1').all()).meta.served_by_region ?? null }
         : op === 'atomic' || op === 'read' ? await driver[op](body) : null;
-      return Response.json({ ok: true, value, written });
+      return Response.json({ ok: true, value, written, causes });
     } catch (error) {
       return Response.json({ ok: false, kind: error.kind ?? 'unknown', message: String(error.cause?.message ?? error.message).slice(0, 300), written });
     }

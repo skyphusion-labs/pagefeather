@@ -3,6 +3,7 @@
 import { createInterface } from 'node:readline';
 import process from 'node:process';
 import { connect } from './connect.mjs';
+import { failure, reason } from './noreply.mjs';
 
 const clock = () => performance.timeOrigin + performance.now();
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
@@ -14,10 +15,13 @@ async function run({ n, at, body, plain }) {
   if (wait > 0) await new Promise(done => setTimeout(done, wait));
   while (clock() < at);
   const start = clock();
-  let value;
+  let value, failed;
   try { value = plain ? await connection.plain(...plain) : await connection.call(body); }
-  catch (error) { value = { kind: error.kind ?? 'error', message: String(error.cause?.message ?? error.message).slice(0, 300) }; }
-  send({ n, start, end: clock(), value, usage: connection.usage() });
+  catch (error) { value = { kind: error.kind ?? 'error', message: reason(error) }; failed = failure(error); }
+  const end = clock(), failures = connection.take();
+  // A store call puts its failures in the list. A plain read does not.
+  if (failed && !failures.length) failures.push(failed);
+  send({ n, start, end, value, failures, usage: connection.usage() });
 }
 
 createInterface({ input: process.stdin }).on('line', line => {

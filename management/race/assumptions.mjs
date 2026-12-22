@@ -14,6 +14,8 @@ export async function emptyStore(driver) {
   if (rows.length) await driver.atomic(rows.map(({ name }) => s('DROP TABLE "' + name + '"')));
 }
 
+// A third value of true marks a check that starts with an empty store. A check
+// can use what the checks before it made, back to the last one with that mark.
 // hosted: a network is between the driver and the database, so a request can arrive twice.
 export function assumptions(schemaText, hosted) {
   const rows = async (d, sql, ...params) => (await d.read(s(sql, ...params))).rows;
@@ -99,7 +101,7 @@ export function assumptions(schemaText, hosted) {
       await emptyStore(d);
       assert.deepEqual(await migrateStore(d, schemaText), { from: 0, to: SCHEMA_VERSION });
       assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'new store');
-    }],
+    }, true],
     ['foreign keys are enforced', async d => {
       await refused(d.atomic([s("INSERT INTO sites VALUES ('none', 's')")]), 'a site of no tenant');
       assert.equal(await count(d, 'sites'), 0);
@@ -171,6 +173,6 @@ export function assumptions(schemaText, hosted) {
       await refused(migrateStore(d, schemaText), 'a store with an extra table');
       assert.equal(await schemaDigest(d), before);
       assert.deepEqual((await rows(d, 'SELECT version FROM schema_version')).map(r => r.version), [1]);
-    }],
+    }, true],
   ];
 }

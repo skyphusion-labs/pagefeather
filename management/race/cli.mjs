@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import process from 'node:process';
 import { MAX_ROWS, PLAN, runRace } from './race.mjs';
 import { bunny, cloudflare } from './providers.mjs';
+import { clean, errorType } from './noreply.mjs';
 import { loadRecord, newRecord, outside, Stop, teardown } from './record.mjs';
 import { localBunny, localD1, localSqlite, runContract } from './rehearse.mjs';
 
@@ -44,6 +45,7 @@ export function printTeardown(down, log) {
 }
 
 export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, log = print }) {
+  const started = Date.now();
   const gate = await check();
   log('local check: ' + gate.verdict + ', control ' + (gate.control?.verdict ?? 'not run'));
   // A loaded computer can make a local case 'not valid', because SQLite is so
@@ -56,21 +58,26 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   await provider.preflight?.();
   const record = newRecord(recordPath, { provider: name, resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
   provider.use(record);
-  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan: PLAN, regions: null, race: null };
+  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan: PLAN, regions: null, race: null, cause: null };
   let failure = null;
   try {
     const { target, regions, tokenEndShown } = await provider.up();
     Object.assign(result, { regions, tokenEndShown });
     result.race = await race(target, { log });
+    result.cause = result.race.cause ?? null;
   } catch (error) {
     failure = error instanceof Stop ? error.message : 'The run failed';
     log(failure);
+    result.cause = { in: 'the setup or the race', what: error instanceof Stop ? clean(failure) : errorType(error), sinceStart: Date.now() - started };
     result.stopped = record.data.resources.some(r => r.state === 'unknown') ? 'possible leftover, not confirmed' : 'the setup or the race stopped';
   }
   const down = await teardown(record, provider, wait);
   printTeardown(down, log);
   result.teardown = { method: 'Each resource was read by its recorded id before and after its delete, and then the same key was used again. No unproven list was used.',
     resources: down.result.map(shown), testSecretRefused: down.witness.refused, everythingInTheRecordIsGone: down.gone, notConfirmed: down.unknown.length };
+  // The lost replies of the provider calls. result.race has those of the database calls.
+  result.providerNoReplies = { count: provider.lost.length, list: provider.lost.slice(0, 50).map(({ cause, when }) => ({ cause, sinceStart: when - started })) };
+  for (const row of result.providerNoReplies.list) log('no reply of a provider call: ' + JSON.stringify(row));
   result.verdict = !failure && result.race?.verdict === 'pass' && down.gone ? 'pass' : 'fail';
   return result;
 }
