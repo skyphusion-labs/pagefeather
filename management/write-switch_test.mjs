@@ -14,7 +14,7 @@ import { serviceStore } from './hosts/store.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
 import { runManage } from './install/command.mjs';
 import { startCommand } from './install/local.mjs';
-import { QUIET_READS, WAIT_READS } from './install/quiet.mjs';
+import { QUIET_GAP_MS, QUIET_MS, WAIT_READS } from './install/quiet.mjs';
 import { switchText } from './install/record.mjs';
 import { managementStore } from './store.mjs';
 
@@ -407,7 +407,8 @@ for (const host of ['cloudflare', 'bunny']) {
     };
     const off = await run.at({ sleep: async ms => { quietTime += ms; } }, 'install', '--writes', 'off');
     assert.equal(off.code, 0, off.text);
-    assert.equal(reads, 6 + QUIET_READS);
+    // With reads that take no time, the gaps alone give the quiet time.
+    assert.equal(reads, 6 + QUIET_MS / QUIET_GAP_MS + 1);
     assert.ok(quietTime > 2 * 14_100, String(quietTime));
     assert.deepEqual([...connections], ['close']);
     assert.match(off.text, /An old copy of the service can still answer .*"suspend --tenant T --site S"/);

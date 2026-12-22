@@ -236,8 +236,8 @@ Then:
 
 After step 6 (Cloudflare and Bunny), an old copy of the service can still answer, and it names the
 old store. So the command sends a short-lived token of the new store to the service until it was
-taken without a break for about 30 seconds, on new connections. Each other answer starts the time
-again. If that does not happen in 2 minutes, the move is "not confirmed" and the command exits with 3.
+taken without a break for 30 seconds and at least 20 times, on new connections. Each other answer
+starts both again. If that does not happen in 2 minutes, the move is "not confirmed" and the command exits with 3.
 Run it again. A late write of an old copy does not change the old store: that store refuses each write
 that names its earlier writer.
 

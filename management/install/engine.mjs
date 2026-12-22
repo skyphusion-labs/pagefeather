@@ -235,7 +235,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   // The quiet wait, with a hard end. read gets the time that is left.
   function lasting(read) {
     const end = Date.parse(now()) + SWITCH_WAIT_MS;
-    return quiet(() => read(end - Date.parse(now())), { sleep, inTime: () => Date.parse(now()) < end });
+    return quiet(() => read(end - Date.parse(now())),
+      { sleep, inTime: () => Date.parse(now()) < end, clock: () => Date.parse(now()) });
   }
   const serves = (record, wanted) => lasting(async wait => await running(record, wait) === wanted);
   // Read after "on" was sent.
