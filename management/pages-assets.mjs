@@ -9,7 +9,8 @@ body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }
 main { max-width: 40rem; margin: 0 auto; padding: 1rem; }
 h1, h2 { line-height: 1.2; }
 dt { font-weight: 600; margin-top: .75rem; }
-dd { margin: 0; overflow-wrap: anywhere; }
+dt, dd { overflow-wrap: anywhere; }
+dd { margin: 0; }
 /* A stored value is read only, so it has no box that looks like an input. */
 .stored { padding-left: .75rem; white-space: pre-wrap; direction: ltr; unicode-bidi: isolate; }
 .mark { padding-left: .75rem; font-size: .875rem; font-style: italic; }
@@ -29,8 +30,9 @@ a { color: var(--accent); }
 // writes nothing to the browser. Stored text is set as text only (N24).
 export const ui = String.raw`export const TEXT_LIMIT = 200;
 
-// A character that a person cannot see, or cannot tell from a space.
-const HIDDEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/gu;
+// A character that a person cannot see, or cannot tell from a space. U+2800 and
+// U+FFFC show as a blank or a box.
+const HIDDEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]|(?! )\p{Zs}/gu;
 
 function codePoint(char) {
   const hex = char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
@@ -38,15 +40,18 @@ function codePoint(char) {
 }
 
 // The text to show for a value. Each hidden character becomes its code point.
-// cut and replaced say that the text is not exactly the value.
+// cut and replaced say that the text is not exactly the value. spaced and
+// decomposed say that a person can read it as a different value.
 export function clean(value, limit = TEXT_LIMIT) {
   let replaced = false;
-  const all = Array.from(String(value).replace(HIDDEN, char => {
+  const source = String(value);
+  const all = Array.from(source.replace(HIDDEN, char => {
     replaced = true;
     return codePoint(char);
   }));
   const cut = all.length > limit;
-  return { text: all.slice(0, limit).join(''), cut, replaced };
+  return { text: all.slice(0, limit).join(''), cut, replaced, spaced: /^ | $| {2}/.test(source),
+    decomposed: source !== source.normalize('NFC') };
 }
 
 export const byId = id => document.getElementById(id);
@@ -61,16 +66,18 @@ export function fact(list, label, value, stored = false, kind = '') {
   detail.textContent = shown.text;
   if (stored) detail.className = 'stored';
   list.append(term, detail);
-  const cut = name.cut || shown.cut, replaced = name.replaced || shown.replaced;
-  const marks = [kind, cut && 'Cut. Not all of it is shown.', replaced && 'Hidden characters are shown as codes.']
-    .filter(Boolean).join(' ');
+  const either = flag => name[flag] || shown[flag];
+  const doubts = [either('cut') && 'Cut. Not all of it is shown.', either('replaced') && 'Hidden characters are shown as codes.',
+    either('spaced') && 'Has a space at an end, or two spaces together.',
+    either('decomposed') && 'Has accents in an unusual form.'].filter(Boolean);
+  const marks = [kind, ...doubts].filter(Boolean).join(' ');
   if (marks) {
     const mark = document.createElement('dd');
     mark.className = 'mark';
     mark.textContent = marks;
     list.append(mark);
   }
-  return !(cut || replaced);
+  return !doubts.length;
 }
 
 export const fromBase64 = text =>
@@ -231,7 +238,9 @@ function render(change) {
   const test = change.action === TEST_ACTION, all = members(change.request);
   const address = clean(change.adminOrigin, 300);
   byId('site-address').textContent = address.text;
-  let exact = !(address.cut || address.replaced);
+  // A request that is not a plain object has no names, so a row would need a made-up one.
+  const object = Boolean(change.request) && typeof change.request === 'object' && !Array.isArray(change.request);
+  let exact = object && !(address.cut || address.replaced);
   byId('items').textContent = test ? 'Packages in this change: 0' : 'Packages in this change: not shown';
   byId('test-note').hidden = !test;
   const request = byId('request');
