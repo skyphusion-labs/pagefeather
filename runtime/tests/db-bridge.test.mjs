@@ -4,7 +4,7 @@
 // The moved functions take their state as parameters (dbState, fault, stats, callbacks), so each test builds
 // its own state and reads it back; nothing reaches index.js. The call sites in index.js are pinned by the
 // count tests at the bottom (the undef check cannot see a dropped argument).
-import { engineSrc } from './engine-src.mjs';
+import { engineSrc, engineEntryUrl } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isPlatformFailure } from '../write-loss.mjs';
@@ -463,4 +463,105 @@ test('#3874 a second database cannot clear an open frame or a stranded first dat
 	rebuilt.recover(a.db, a.storage);
 	assert.equal(rebuilt.stranded(), false);
 	assert.equal(row(), 'seed');
+});
+
+// Run the production constructor in one module. Replace only platform imports
+// and generated assets, and expose private state in this test module alone.
+test('#3875 PhpRuntime rebuild and a peer in the same module start with clean state', async () => {
+	const { registerHooks } = await import('node:module');
+	const entry = engineEntryUrl;
+	const hook = registerHooks({
+		resolve(specifier, context, next) {
+			if (context.parentURL === entry && /^(cloudflare:|\.\/(build|vendor)\/)/.test(specifier)) {
+				const source = 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } ' +
+					'export class WorkerEntrypoint {} export const connect = null, PHP_ENGINE = "test", ENGINE_RECYCLE_MIB = 100; export default null;';
+				return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
+			}
+			return next(specifier, context);
+		},
+		load(url, context, next) {
+			const mod = next(url, url === entry || url === new URL('./sql-import.js', entry).href ? { ...context, format: 'module' } : context);
+			if (url !== entry) return mod;
+			const source = Buffer.from(mod.source).toString().replace('#engine;', '#engine; inspect() { return this.#engine; }');
+			return { ...mod, source };
+		},
+	});
+	try {
+		const { PhpRuntime } = await import(entry);
+		async function construct(storage) {
+			let ready;
+			const obj = new PhpRuntime({ storage, blockConcurrencyWhile(fn) { ready = fn(); } }, { DB_IN_DO: 'on', REQUEST_FRAMES: 'on' });
+			assert.ok(ready);
+			await ready;
+			return obj.inspect();
+		}
+		const fixture = () => {
+			const { db, storage } = fakeSql();
+			return Object.assign(storage, { sql: db });
+		};
+		const a = fixture();
+		a.sql.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY, v TEXT)');
+		const old = await construct(a);
+		const ctx = old.objectRequestContext;
+		const log = old.undo();
+		log.arm(a.sql, 'unfinished');
+		const sql = "INSERT INTO sample VALUES(1,'partial')";
+		log.statement(a.sql, a, sql, () => {
+			a.sql.exec(sql);
+			log.afterStatement(a.sql, sql, 1);
+			return { reply: { ok: true, changes: 1 }, rowsWritten: 1 };
+		}, []);
+		assert.equal(log.frameOpen(), true);
+		ctx.oc.objectCache.set('sample', 'partial');
+		ctx.phpPending = 7;
+		ctx.dbState.undoFailOn = true;
+		ctx.dbState.shapeTables = new Map();
+		ctx.dbState.sqlStorage = a;
+		ctx.dbState.sqlDb = a.sql;
+		ctx.fault.sqlFailAt = 'fake';
+		old.purge.gatewayPurger = {};
+		old.runtimeAlarmContext.rt.bootPromise = Promise.resolve('old');
+		const oldRt = old.runtimeAlarmContext.rt;
+		const memory = new WebAssembly.Memory({ initial: 1 });
+		const offer = { on: true, current: false, guarded: true, inFlight: 0 };
+		oldRt.lastBootedPhp = {};
+		oldRt.memOf.set(oldRt.lastBootedPhp, memory);
+		assert.equal(oldRt.spare.offer(memory, { ...offer, inFlight: 1 }), 'in-flight');
+		const peer = await construct(fixture());
+		assert.equal(peer.runtimeAlarmContext.rt.spare.take(), null);
+		oldRt.lastBootedPhp = null;
+		assert.equal(oldRt.spare.offer(memory, offer), 'kept');
+		assert.equal(old.undo(), log);
+		assert.equal(old.undo().frameOpen(), true);
+		assert.equal(a.sql.exec('SELECT v FROM sample').one().v, 'partial');
+		const rebuilt = await construct(a);
+		assert.equal(rebuilt.runtimeAlarmContext.rt.spare.take(), memory);
+		assert.equal(peer.runtimeAlarmContext.rt.spare.take(), null);
+		assert.equal(a.sql.exec('SELECT count(*) AS n FROM sample').one().n, 0);
+		for (const current of [peer, rebuilt]) {
+			const live = current.objectRequestContext;
+			const rt = current.runtimeAlarmContext.rt;
+			assert.notEqual(rt, oldRt);
+			assert.equal(rt.lastBootedPhp, null);
+			assert.equal(rt.memoryPool, oldRt.memoryPool);
+			assert.equal(rt.gateClock, oldRt.gateClock);
+			assert.equal(rt.memOf, oldRt.memOf);
+			assert.notEqual(rt.retirer, oldRt.retirer);
+			for (const key of ['oc', 'fault', 'turnstileSlot', 'phpLock', 'mailState', 'dbState', 'packs', 'r2State', 'evictDrain']) {
+				assert.notEqual(live[key], ctx[key], key);
+			}
+			assert.equal(live.dbState, current.runtimeAlarmContext.dbState);
+			assert.equal(current.undo(), live.dbState.undoLog);
+			assert.notEqual(current.undo(), log);
+			assert.equal(current.undo().stranded(), false);
+			assert.equal(current.undo().frameOpen(), false);
+			assert.deepEqual({ ...live.dbState, undoLog: null }, createDbState());
+			assert.deepEqual(live.fault, createFaultState());
+			assert.equal(live.oc.objectCache.size, 0);
+			assert.equal(live.phpPending, 0);
+			assert.equal(live.runEpoch, 0);
+			assert.equal(current.runtimeAlarmContext.rt.bootPromise, undefined);
+			assert.equal(current.purge.gatewayPurger, null);
+		}
+	} finally { hook.deregister(); }
 });

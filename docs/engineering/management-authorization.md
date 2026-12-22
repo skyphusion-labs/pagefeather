@@ -98,7 +98,7 @@ A confirmation string cannot grant approval.
 The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
 exceptions for #3231, under a site policy: a passkey assertion for one exact
 package change, or for a code-only return to a verified release. The store has the
-tables and the atomic methods for the first one. WebAuthn verification, routes and execution are not implemented. A bearer token never approves its own request.
+tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) exist, but no host serves the routes. Execution is not implemented. A bearer token never approves its own request.
 
 A bearer token approves site work only: write, restore, remove and delete data.
 The list is `approvalActions` in `management/actions.mjs`, and both the approval
@@ -115,7 +115,10 @@ cannot record two confirmations yet ([#3892](https://github.com/skyphusion-labs/
 The principal of the passkey must also hold a grant for the exact action on the
 same tenant and site. The statement that starts the work reads the grant. Thus a
 removed grant stops the passkey at once, also after its challenge was made.
-An enabled passkey can always refuse the work, with or without a grant.
+
+A refusal needs an enabled passkey of the site, but no grant. This is on purpose: a
+refusal can only stop work. If you remove a grant, the person can still refuse. To
+take this right from a person, disable each passkey of that person on the site.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
@@ -148,6 +151,121 @@ integration remains disabled.
 If you suspend a site, no queued operation of that site can be confirmed with a
 passkey. A test change that was confirmed before the suspension still gets its
 end, because that end changes only the record. It has no effect on the site.
+
+## Passkeys
+
+`management/webauthn.mjs` verifies WebAuthn replies. `management/passkeys.mjs`
+holds the registration and confirmation flow and its four route handlers.
+Both use Web Crypto only, with no dependency and no host API.
+
+**The routes are off.** No host imports them, and a test proves that each host
+answers 404 for them. The switch of the write routes does not turn them on.
+
+| POST below `/api/v1/tenants/{tenant}/sites/{site}/passkeys/` | Body | Reply |
+| --- | --- | --- |
+| `registration/begin` | `link` | `nonce`, `adminOrigin`, `options` |
+| `registration/finish` | `link`, `nonce`, `credentialId`, `clientDataJSON`, `attestationObject` | `pendingId`, `shortCode` |
+| `decision/begin` | `operationId`, `purpose` | `nonce`, `options`, `change` |
+| `decision/finish` | `operationId`, `purpose`, `nonce`, `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` | `operationId`, `changeId`, `state`, `final`, `adminOrigin` |
+
+Each member of a body is a string, and binary values are base64url text with no padding.
+`purpose` is `confirm` or `refuse`. The body is the exact output of
+`JSON.stringify`, 16 KiB at most. `options` is the `publicKey` value for
+the browser, with `challenge` and `user.id` as base64url text.
+
+### Checks before the flow
+
+A route refuses a request that carries `Authorization` or a query, a
+`Sec-Fetch-Site` that is not exactly `same-origin`, an `Origin` that is not
+exactly the management origin, a content type that is not exactly
+`application/json`, and a body with a missing, extra or repeated member. It
+sets no cookie and sends no CORS header. An error is one fixed code.
+Each refusal of the flow is `refused`, so the reply does not say which check failed.
+`unknown` means that the reply of the store was lost. Read the state. Do not send
+the request again.
+
+### What the passkey signs
+
+The challenge is the SHA-256 of 256 random bits (the nonce), the purpose and the
+record. The record of a decision is the tenant, site, operation ID, change digest,
+enrollment revision and policy revision. The record of a registration is the
+tenant, site and link digest. The service keeps only the digest of the
+challenge. The page returns the nonce, and the service makes the challenge again
+from the stored record. Thus an assertion for one change is not valid for another.
+The statement that uses the challenge checks each of these fields again.
+
+A challenge lives for 300 seconds. The value is a constant, and no request can
+change it. One operation, or one registration link, has five live challenges at
+most. At that limit the begin routes answer 429 with the kind `limited` and
+`retryAfter`, the milliseconds until the oldest one expires.
+
+The [limit on submissions](management-state.md#limits-on-submissions) is a different
+limit. When the tenant is at that limit, `retryAfter` tells each person with the grant
+when the next place becomes free. Thus that person learns a little about the work of
+other people of the tenant.
+
+### The end of a test change
+
+A confirmed test change has no work to do, so `decision/finish` records its end at
+once and answers `completed` with `final: true`. If the store does not take the end,
+the confirmation still counts: the answer is `running` with `final: false`. Send the
+same reply again to store the end. The service verifies the signature again, but
+not the counter, and it starts nothing twice. No begin route records an end.
+
+A repeat must be the confirmation that the store has. The store must have a used
+challenge with the same digest, the claim that used it must be the claim that
+started the operation, and the audit row of that claim must name the same passkey.
+Thus a new nonce, a challenge that was not used and another passkey are refused. A
+true repeat still works after the challenge expired, and after the person lost the
+grant, because it can only store the end of a change that is already confirmed. The
+passkey must still be enabled.
+
+If the service stops between the two steps, that test change stays `running` and
+blocks its site. The next confirmation on the site ends it first. This occurs only
+after the signed reply is verified, and never for a refusal, a begin route or a read.
+It cannot end other work. If this end is not stored, the site is not free and the
+store does not take the new confirmation.
+
+### What the verifier checks
+
+- The type, the challenge, the exact origin and the RP ID hash.
+- No cross-origin frame. `topOrigin` is refused, whatever its value.
+- User presence and user verification.
+- ES256 on P-256, or RS256 with 2048 to 4096 bits and exponent 65537. No other
+  algorithm. The verifier checks that an ES256 point is on the curve, because one
+  host (Deno) accepts a point that is not.
+- The signature. ES256 must be in strict DER form.
+- The credential ID and the counter. The counter must grow, or be zero each time.
+- The backup flags. Backup eligibility must not change after registration. The
+  store keeps both flags and the counter.
+- One correct form of each input. It refuses trailing bytes, repeated keys and
+  CBOR that is not in its shortest form.
+
+The RP ID is the full host of the management origin. The flow refuses a site if
+its WordPress admin host equals the RP ID or is below it.
+
+### Limits
+
+- **Attestation is not trusted.** The service asks for none, and it ignores a
+  statement that arrives. It cannot say which device or product holds the key.
+  Registration also has no proof that the person holds the private key. The one-time
+  link and the short code that the operator compares are the control.
+- A synced passkey is accepted. The backup flags are recorded, and no policy
+  refuses them yet.
+- The service does not keep the assertion. The audit row names the credential.
+- The operation ID is random, with 122 bits. A person who has it can read the stored
+  change through `decision/begin` before any passkey is used.
+- `confirm` and `refuse` share the five live challenges of an operation. Thus a
+  person who has the operation ID can open five `refuse` challenges and block a new
+  `confirm` challenge until one expires, 300 seconds at most, and can repeat this
+  until the operation expires. It does not stop a challenge that is open already, it
+  decides nothing, and it reaches no other operation. A new request has a new ID.
+- A passkey for `localhost` is shared by every port and local program. It gives no
+  defence against a different program of the same user. A service at `127.0.0.1` has
+  no RP ID, so it has no passkeys.
+- The tests use a software authenticator and fixed vectors from the W3C. No
+  physical authenticator or browser is tested yet (#3868). The store cases run on local
+  SQLite only until the D1 and Bunny Database adapters exist.
 
 ## Evidence and recovery
 

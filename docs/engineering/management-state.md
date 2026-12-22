@@ -81,6 +81,10 @@ challenge and no audit row. An expired or used challenge does not count.
 expires, or `null` below the limit. An unknown operation or link also gives
 `null`.
 
+`challenges.startedWith` tells if one challenge and one passkey started an
+operation. A repeated confirmation needs this. It reads the used challenge and the
+audit row of the claim that started the operation. It checks no expiry.
+
 Each new challenge also removes at most 10 expired challenges that were not
 used. The audit rows of those challenges stay.
 

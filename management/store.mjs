@@ -602,6 +602,19 @@ function parts(driver, { storeId, generation }) {
       return (await one(sql`SELECT min(expires_at) - ${NOW} AS wait FROM challenges
         WHERE tenant = ${tenant} AND site = ${site} AND ${live(match)} AND NOT ${belowLimit(match)}`)).wait;
     },
+    // True if this passkey started this operation with this challenge. It has no
+    // expiry, so a late repeat can still store the end of a test change. The audit
+    // row of the claim names the passkey, and a trigger keeps that row permanent.
+    async startedWith({ tenant, site, operationId, challengeDigest, credentialId }) {
+      check({ tenant, site, operationId, challengeDigest, credentialId },
+        { ...scope, operationId: 'uuid', challengeDigest: 'digest', credentialId: 'blob' });
+      return await one(sql`SELECT 1 FROM operations o
+        JOIN challenges c ON c.used_claim = o.run_claim
+        JOIN audit a ON a.claim_id = o.run_claim
+        WHERE o.id = ${operationId} AND o.tenant = ${tenant} AND o.site = ${site}
+          AND c.digest = ${challengeDigest}
+          AND a.actor = ${'passkey:' + credentialId}`) != null;
+    },
     // Call these only after the WebAuthn assertion is verified.
     confirm: input => decide('confirm', input),
     refuse: input => decide('refuse', input),
