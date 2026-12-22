@@ -103,6 +103,9 @@ def secret_file(path):
     return value
 
 
+# Older releases gave the site the operator's QStash API token under this name (GHSA-qrp2-f3g6-rjc8).
+# The site never gets it now. `update`, `up --resume` and `down --keep-data` remove what an older release left.
+WAKE_SECRET = 'QSTASH_WAKE_TOKEN'
 RESOURCE_KEYS = ('script_id', 'script_zone_id', 'asset_id', 'asset_zone_id', 'media_id', 'jobs')
 
 
@@ -457,6 +460,42 @@ class Deployment:
         status, response = http(method, BUNNY_API + path, headers={'AccessKey': self.key},
                                 body=body, statuses=statuses)
         return status, json.loads(response) if response else None
+
+    def scrub_wake_token(self):
+        envfile = self.directory / 'site.env'
+        if not envfile.is_file():
+            return False
+        lines = envfile.read_text().splitlines(keepends=True)
+        kept = [line for line in lines if line.partition('=')[0].strip().upper() != WAKE_SECRET]
+        if len(kept) == len(lines):
+            return False
+        private_write(envfile, ''.join(kept))
+        return True
+
+    def wake_token_entries(self, script_id):
+        path = f'/compute/script/{script_id}'
+        _, secret_list = self.bunny_api('GET', path + '/secrets')
+        _, script = self.bunny_api('GET', path)
+        return [f'{path}/{kind}/{int(entry["Id"])}'
+                for kind, entries in (('secrets', secret_list['Secrets']), ('variables', script.get('EdgeScriptVariables')))
+                for entry in entries or () if (entry['Name'] or '').upper() == WAKE_SECRET]
+
+    def retire_wake_token(self):
+        """Remove the operator's QStash token from an existing site, and read back that it is gone."""
+        local = self.scrub_wake_token()
+        script_id = int(self.state['script_id'])
+        try:
+            entries = self.wake_token_entries(script_id)
+            for entry in entries:
+                self.bunny_api('DELETE', entry, statuses=(204, 404))
+            if entries and self.wake_token_entries(script_id):
+                raise RuntimeError('Bunny still lists it after the delete')
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise RuntimeError(f'Could not remove {WAKE_SECRET} from Edge Script {script_id}: {error}. '
+                               'The site may still hold your QStash API token. No release was switched. Run this command again.') from error
+        if local or entries:
+            print('Removed the QStash API token from this site and its run directory. '
+                  'The site held it, so rotate the QStash token in Upstash now.', flush=True)
 
     def search(self, kind):
         entries = []
@@ -1057,6 +1096,8 @@ class Deployment:
             if not qstash_token:
                 raise Refused('Supply the QStash token to remove the recorded schedules first')
             self.jobs('stop', qstash_token, self.state['jobs']['region'])
+        # `--keep-data` keeps site.env. A full removal deletes it below.
+        self.scrub_wake_token()
         errors = []
         cleanup = [('Bunny', lambda: self.down_bunny(keep_data))]
         if not keep_data and self.database_owner == 'bunny':
@@ -1155,7 +1196,7 @@ class Deployment:
         if qstash_token:
             keys = args.qstash_keys
             configuration.update(QSTASH_CURRENT_SIGNING_KEY=keys['current'], QSTASH_NEXT_SIGNING_KEY=keys['next'],
-                                 QSTASH_WAKE_TOKEN=qstash_token, QSTASH_REGION=args.qstash_region)
+                                 QSTASH_REGION=args.qstash_region)
             if args.snapshot:
                 configuration['BUNNY_JOB_SNAPSHOTS'] = '1'
         if getattr(args, 'resend_token', None):
@@ -1246,6 +1287,9 @@ class Deployment:
                 fixed_name = bool(args.terraform_storage or args.terraform_upstash)
                 self.restart_preparation(fixed_name=fixed_name)
             self.prepare_site(args, ranges)
+        else:
+            # An interrupted install by an older release can hold the token in site.env and on the script.
+            self.retire_wake_token()
         if getattr(args, 'prepare_only', False):
             hostname = self.state.get('hostname')
             if hostname:
@@ -1273,7 +1317,7 @@ class Deployment:
                 self.save(install_database_ready=True)
         script_id = self.state['script_id']
         secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_MYSQL_PASSWORD_B64', 'BUNNY_STORAGE_ACCESS_KEY',
-                         'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN',
+                         'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'BUNNY_RESEND_TOKEN',
                          'UPSTASH_REDIS_REST_TOKEN')
         if not self.state.get('published'):
             self.publish_initial(script_id, envfile, configuration, secrets_names, token, restoring, origin)
@@ -1369,7 +1413,7 @@ def main():
             entry.add_argument('--restore-bundle', type=Path, help='Restore a transfer archive into the newly created site')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
             entry.add_argument('--qstash-region', choices=('us-east-1', 'eu-central-1'), default='us-east-1')
-            entry.add_argument('--qstash-external-schedules', action='store_true', help='Configure the QStash receiver and wake token while an operator manages schedules')
+            entry.add_argument('--qstash-external-schedules', action='store_true', help='Configure the QStash receiver while an operator manages schedules')
             entry.add_argument('--cron', default='*/2 * * * *')
             entry.add_argument('--snapshot', action='store_true', help='Schedule a daily private SQLite snapshot')
             entry.add_argument('--optimizer-config', type=Path, help='Private JSON credentials for an operator-owned Optimizer staging zone')

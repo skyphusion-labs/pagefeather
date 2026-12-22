@@ -7,7 +7,7 @@ need content that no real site may carry, so a deploy that carries it is for a t
 
 A round is one dispatch and one results PR. A person dispatches the `conformance-start` workflow with a merged `main` sha, a mode and optional kinds. START (`.github/workflows/conformance-start.yml`) makes the boxes and a signed run record in R2, and dispatches COLLECT. COLLECT (`.github/workflows/conformance-collect.yml`) runs until the round is closed: it deletes each box token and reads 404, fetches and scans the output, scores it, tears the box down with a read-back, and opens the results PR through a GitHub App that holds no cloud secret. The code is in `tests/conformance/round/` (its README lists each file). The steps, the inputs, the secrets, the refusal codes and the lead's duty while a round is open are in the [runbook](../runbooks/conformance.md). No script on a laptop, no broker process and no queue is part of a round.
 
-Limits: the round is tested against fakes. The first canary round is the real check (see the runbook, "Limits of the round").
+The [round results](../results.md) include canaries `cq5a23` on main `3d4f4236` (2026-12-20) and `cq61u7` on `d273d4ba` (2026-12-21). Each result covers the named build, tier and test arms. A canary does not qualify a release.
 
 ## The content and the gate (#764)
 

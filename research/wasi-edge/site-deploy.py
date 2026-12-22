@@ -165,7 +165,8 @@ def health(run, api, state, *, wait=False):
         checks = {
             "component": root["status"] == 200 and root["build"] == expected
                          and check.body_object(data).get("sqlite_result") == 323,
-            "private_gate": bare["status"] == 404,
+            **({"public_rehearsal": bare["status"] == 200} if state.get("wp_rehearsal")
+               else {"private_gate": bare["status"] == 404}),
             "wordpress": page["status"] == 200 and page["build"] == expected
                          and page["no_store"] and html.rstrip().endswith(b"</html>"),
         }
@@ -238,6 +239,11 @@ def find_pending_secret(api, name):
 
 
 def add(run, api, token, args):
+    rehearsal = getattr(args, "wp_rehearsal", False) is True
+    if rehearsal and (os.getenv("CONFORMANCE") != "on" or os.getenv("THROWAWAY") != "1"
+                      or args.kind != "sqlite" or not args.wordpress
+                      or not (args.wordpress / "wp-content/mu-plugins/pf-conformance-throwaway.php").is_file()):
+        raise ValueError("A public rehearsal requires the isolated conformance build and a fresh SQLite relay")
     config = bridge_settings(args.bridge_config, args.kind)
     if args.kind == "sqlite":
         probe = Request(config["origin"] + "/fixture", headers={"Authorization": "Bearer " + config["secret"],
@@ -256,6 +262,8 @@ def add(run, api, token, args):
                        stdout=stream, stderr=stream, check=True)
     state = {"kind": args.kind, "name": "pagefeather-wasi-" + secrets.token_hex(6),
              "versions": [version], "secret_ids": {}, "previous": None}
+    if rehearsal:
+        state["wp_rehearsal"] = True
     if args.kind == "mysql":
         state["mysql"] = {field: config[field] for field in ("database", "marker", "title")}
     write_json(run / "site.json", state)
@@ -268,9 +276,12 @@ def add(run, api, token, args):
         write_json(run / "site.json", state)
     mode = "PF_WASI_SITE" if args.kind == "sqlite" else "PF_WASI_MYSQL"
     origin_env = "PF_DURABLE_ORIGIN" if worker_origin.fullmatch(config["origin"]) else "PF_MYSQL_ORIGIN"
+    environment = {mode: "1", "PF_WASI_BINARY_SEED": "1", origin_env: config["origin"]}
+    if rehearsal:
+        environment.update(PF_WASI_PUBLIC_SITE="1", USE_ZEND_ALLOC="0")
     write_json(scope / "deployment.auto.tfvars.json", {
         "name": state["name"], "artifact": str(run / version["path"]), "secret_ids": state["secret_ids"],
-        "environment": {mode: "1", "PF_WASI_BINARY_SEED": "1", origin_env: config["origin"]},
+        "environment": environment,
     })
     terraform_apply(run, token, version)
     origin = health(run, api, state, wait=True)
@@ -324,7 +335,10 @@ def main():
     parser.add_argument("--artifact", type=Path)
     parser.add_argument("--build")
     parser.add_argument("--wordpress", type=Path)
+    parser.add_argument("--wp-rehearsal", action="store_true", help="Publish a disposable WordPress conformance site")
     args = parser.parse_args()
+    if args.wp_rehearsal and args.command != "add":
+        parser.error("--wp-rehearsal applies only to add")
     if args.command in ("add", "update") and (not args.artifact or not args.build):
         parser.error("Add and update need --artifact and --build")
     if args.command == "add" and (not args.kind or not args.bridge_config

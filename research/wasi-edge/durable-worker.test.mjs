@@ -97,7 +97,15 @@ try {
   const attempts = await Promise.all(Array.from({ length: 34 }, () => send('/fixture/login-budget', 'POST', '')));
   assert.equal(attempts.filter(reply => reply.status === 204).length, 30);
   assert.equal(attempts.filter(reply => reply.status === 429).length, 4);
+  assert.equal((await send('/fixture/login-snapshot', 'POST', '')).status, 429);
   Date.now = () => 120_000;
+  assert.equal((await send('/fixture/login-snapshot', 'GET')).status, 404);
+  assert.equal((await send('/fixture/login-snapshot', 'POST', '', undefined, false)).status, 404);
+  const guarded = await send('/fixture/login-snapshot', 'POST', '');
+  const original = await send('/fixture', 'GET');
+  assert.equal(guarded.status, 200);
+  assert.equal(guarded.headers.get('etag'), original.headers.get('etag'));
+  assert.equal(await guarded.text(), await original.text());
   assert.equal((await send('/fixture/login-budget', 'POST', '')).status, 204);
 } finally {
   Date.now = frozenNow;

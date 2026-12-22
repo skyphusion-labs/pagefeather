@@ -1,4 +1,4 @@
-"""Prime the file-only cache by running the protected WooCommerce smoke locally."""
+"""Prime the file-only cache by running WordPress or the protected WooCommerce smoke locally."""
 
 import argparse
 from importlib import import_module
@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 
 
 class LocalHTTP:
@@ -26,6 +27,7 @@ def main():
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--fixture", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--wp", action="store_true", help="Prime a WordPress-only build via /wordpress")
     args = parser.parse_args()
     args.cache.mkdir(mode=0o700)
     live = import_module("fastedge-live")
@@ -63,7 +65,13 @@ def main():
                     time.sleep(0.1)
             else:
                 raise RuntimeError(f"Wasmtime startup timed out. See {log}")
-            live.verify_woo_stages(f"http://127.0.0.1:{port}", key, {}, True, deferred_mail=True)
+            if args.wp:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(f"http://127.0.0.1:{port}/wordpress", timeout=45) as response:
+                    if response.status != 200 or not response.read():
+                        raise RuntimeError("WordPress did not boot during cache priming")
+            else:
+                live.verify_woo_stages(f"http://127.0.0.1:{port}", key, {}, True, deferred_mail=True)
         finally:
             process.terminate()
             try:

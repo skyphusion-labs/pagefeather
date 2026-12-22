@@ -2,7 +2,7 @@
 
 **New here? Pick your plan.** [Workers Free: Start here](start-here.md). [Workers Paid: Start here](start-paid.md). Each page covers how to install a site, how to log in, the limits and how to remove it. Every other way is on [Other ways to install](other-ways-to-install.md).
 
-**On Workers Free and want the MySQL option?** [Move a Free blog to Azure MySQL](move-to-azure.md) (a new site and a copy; not yet proven end to end).
+**On Workers Free and want the MySQL option?** [Move a Free blog to Azure MySQL](move-to-azure.md) (a new site and a copy, tested from Paid only).
 
 **Plugins and themes:** you add them when you deploy, not in wp-admin. [How to add, update and remove them](plugins-and-themes.md).
 
@@ -17,7 +17,7 @@ This page helps you pick a path. It is for you if you want to run a WordPress si
 You want one site. It can be a WordPress site, or a light WooCommerce storefront. Deploy with `deploy/deploy.sh` on Workers Paid or on Workers Free. Set `VARIANT=b-dosql`.
 
 - Workers Paid is $5 a month. Workers Free costs nothing, with lower limits ([cost](cost.md)).
-- On Workers Free, WooCommerce does not install today ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)); a plain WordPress site does. On Workers Paid it installs ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358)); placing an order was not tested. Editing a WooCommerce store in wp-admin also does not fit Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)).
+- On Workers Free, start with plain WordPress. A [shell deploy with the pack store](../results/runs/3212-woo-shop-free.md) activated WooCommerce and completed eight orders. Memory resets still put writes at risk (#1572). On Workers Paid it installs ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358)); placing an order was not tested. Editing a WooCommerce store in wp-admin also does not fit Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)).
 - One site handles about 5 uncached requests a second. Cached pages do not count toward that ([evidence](../research/perf-dosql.md#what-sets-b-dosqls-limit)).
 - We do not recommend WooCommerce here until the write-loss defects are fixed. Any store uses the MySQL option ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572); [limits](limits.md)).
 

@@ -10,7 +10,7 @@ per-object alarm that covers these uses. [Bunny documentation index](https://bun
 | Current function | Bunny design |
 | --- | --- |
 | Cron Trigger wakes the MySQL site's cron object, and dispatcher cron starts SQLite snapshots. | A per-site schedule calls an authenticated `POST /_jobs/tick`, every two minutes by default. SQLite snapshots use a separate daily schedule. Managed MySQL keeps the database provider's backup path. [Cron trigger](../../runtime/a-cron.mjs), [Snapshot schedule](../../deploy/wfp/README.md#the-scheduled-snapshot-533), [QStash schedules](https://upstash.com/docs/qstash/features/schedules) |
-| Durable Object alarm runs bounded WP-Cron and Action Scheduler, including deferred WooCommerce email. It wakes early for urgent work and recovers missing alarms. | The periodic tick reads due work from SQL and skips PHP when no WordPress work is due. Checkout also publishes an immediate wake. The periodic tick catches a missed wake. [Cron leg](../../runtime/index/cron.mjs), [Alarm policy](../../runtime/alarm-arm.mjs), [QStash delayed delivery](https://upstash.com/docs/qstash/features/delay) |
+| Durable Object alarm runs bounded WP-Cron and Action Scheduler, including deferred WooCommerce email. It wakes early for urgent work and recovers missing alarms. | The periodic tick reads due work from SQL and skips PHP when no WordPress work is due. The site cannot ask for an early tick, so due work waits for the next one: up to 2 minutes at the default schedule. [Cron leg](../../runtime/index/cron.mjs), [Alarm policy](../../runtime/alarm-arm.mjs), [QStash delayed delivery](https://upstash.com/docs/qstash/features/delay) |
 | Workers Queue hands off mail for retry and dead-letter handling. The alarm can also drain the durable mail retry store. | Use a private per-site SQL mail outbox. Each row carries the payload, stable message ID, due time, attempts, and outcome. The SQL claim allows one runner to drain the outbox at a time. Deliver through the configured mail API and keep exhausted items for operator review. Send QStash only a wake signal. Its dead-letter queue tells us about failed HTTP delivery. The outbox tells us about failed mail. [Current mail consumer](../../runtime/index/email.mjs), [QStash dead-letter delivery](https://upstash.com/docs/qstash/features/dlq) |
 | Durable Object alarm coalesces page purges and retries rejected purges. | Enable this work when Bunny guest HTML caching ships. Persist the latest requested purge generation and retry time. A delayed wake sends the due purge, and an older successful purge cannot clear a newer request. [Current purge policy](../../runtime/purge-state.mjs), [Bunny purge API guide](https://bunny.net/docs/cdn/purge-cache) |
 
@@ -43,9 +43,21 @@ deployed probe source SHA-256 was
 The [disposable installer](HANDOFF.md#automated-mysql-example) sets the two QStash signing keys and
 registers the periodic tick for either `--sqlite` or the Azure MySQL fixture.
 Pass `--qstash-token-file FILE`. The default `--cron '*/2 * * * *'` sends 720
-periodic requests each day, plus retries and immediate wakes. The token is
-also installed as an Edge Script secret for immediate wakes. Use a dedicated
-QStash instance or token for the site when available. [QStash pricing](https://upstash.com/pricing/qstash)
+periodic requests each day, plus retries. The installer does not give the
+QStash API token to the site. That token can create, read, and delete every
+schedule in your Upstash account. The token stays with you, and the site gets
+only the two signing keys and the region. Use a dedicated QStash instance or
+token for the site when available. [QStash pricing](https://upstash.com/pricing/qstash)
+
+### A site that an older release installed
+
+Releases before this change also stored your QStash API token in the site
+secret `QSTASH_WAKE_TOKEN`. Run `bunny update` on that site. It deletes the
+secret, reads back that it is gone, and removes the copy in `site.env`. If it
+cannot delete the secret, it fails before it switches the release. Run it
+again. Then rotate the QStash token in Upstash, because the old site held it.
+Give the new token to your later commands. If you replace the signing keys too,
+the site's copies of the old keys no longer verify a tick.
 
 The packaged CLI can reconcile schedules on an installed example using its
 private `run.json` ledger. Set `QSTASH_TOKEN` through your local secret store.
@@ -56,17 +68,20 @@ overdue or exhausted mail, or a missing or stale configured snapshot. The defaul
 fail until the scheduler records a successful tick and any configured backup.
 
 ```sh
-npx pagefeather bunny-jobs start --ledger /path/to/run.json
-npx pagefeather bunny-jobs check --ledger /path/to/run.json --max-age-seconds 900
-npx pagefeather bunny-jobs stop --ledger /path/to/run.json
+npx pagefeather@0.7.2 bunny-jobs start --ledger /path/to/run.json
+npx pagefeather@0.7.2 bunny-jobs check --ledger /path/to/run.json --max-age-seconds 900
+npx pagefeather@0.7.2 bunny-jobs stop --ledger /path/to/run.json
 ```
 
 The signed `POST /_jobs/tick` verifies the request body and destination.
 It runs up to two due Action Scheduler actions and one due WP-Cron event.
 WooCommerce mail gets priority in the first action slot. The runner sends at
-most one outbox message per tick. Checkout asks QStash for an
-immediate wake after the response's database work finishes. A periodic tick
-also checks the database. The signed runner disables the direct `wp-cron.php`
+most one outbox message per tick. Checkout does not wake the site early.
+Its mail and deferred work wait for the next scheduled tick: up to the
+schedule period, which is 2 minutes by default. Because the outbox sends one
+message per tick, queued mail leaves at most one message per period (720 a day
+at the default). A shorter `--cron` period shortens the wait and sends more
+requests. The signed runner disables the direct `wp-cron.php`
 route. [QStash delivery logs](https://upstash.com/docs/qstash/api-reference/logs/list-logs)
 
 A completed run releases its SQL claim. When the outcome is uncertain, the

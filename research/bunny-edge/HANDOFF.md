@@ -244,7 +244,7 @@ Put no credentials in the repository or the shell command line.
 | `BUNNY_MYSQL_CA_1` through `BUNNY_MYSQL_CA_4` | Optional consecutive pieces of the base64-encoded public CA bundle. Keep each piece below 2 KB. Deno uses its trust store when these are absent. |
 | `BUNNY_SQL_URL`, `BUNNY_SQL_TOKEN`, `PROBE_OPTIMIZED` | For SQLite, set the pipeline URL, database token as a secret, and `1` for the measured SQL settings. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Optional Redis object cache for either database backend. Set both. Use the Redis HTTPS endpoint and store its write-capable REST token as an Edge Script secret. |
-| `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`, `QSTASH_WAKE_TOKEN`, `QSTASH_REGION` | Both signing keys enable the QStash receiver. Add the optional publish token for immediate wakes. Use `us-east-1` (default) or `eu-central-1`. See the [background jobs guide](BACKGROUND-JOBS.md#deploy-and-monitor) for schedules and monitoring. |
+| `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`, `QSTASH_REGION` | Both signing keys enable the QStash receiver. Do not give the site the QStash API token: the runtime does not read one, so due work waits for the next scheduled tick. Use `us-east-1` (default) or `eu-central-1`. See the [background jobs guide](BACKGROUND-JOBS.md#deploy-and-monitor) for schedules and monitoring. |
 | `SMTP_PLUGIN_RELAY` | Optional relay DNS name and port for a [WordPress SMTP plugin](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin). |
 
 The installer records a fresh `BUNNY_CACHE_NAMESPACE` with the site name

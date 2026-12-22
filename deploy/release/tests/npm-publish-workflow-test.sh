@@ -4,7 +4,9 @@
 #   npm-publish.yml: the publish job is on a tag ref only, in environment npm, with id-token; the dry job has no environment and no
 #   id-token and never publishes; no workflow_run, no input, no cache, no install; every action pinned by sha; npm-pin.sh is called
 #   with --attest in publish and --dry in dry; publish packs, then publishes that tarball with provenance and --ignore-scripts.
-#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only.
+#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only;
+#   it compares each file it attests with the build (cmp, in one pinned block at the start of the download step, and the attest
+#   steps follow that step directly; #3855, #3860).
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
@@ -76,6 +78,50 @@ has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check 
 ! has "$(job "$rb" package)" 'write'; ok "the release-bundle pull request job holds no write permission" $?
 a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$u" ] && [ -n "$d" ] && [ "$u" -lt "$a" ] && [ "$a" -lt "$d" ]; ok "order in release-bundle: upload, attest, dispatch" $?
+
+# What is attested is what was built (#3855, #3860). The download step starts with one exact block: its name, env, run, the
+# download and the three comparisons, contiguous and in order, so nothing can sit before or between those lines. The step has no
+# other key (no if:, shell: or continue-on-error:, before or after run:). The first attest step is the next step, and the three
+# attest steps are adjacent. An attest step has the keys name, uses and with, in that order, and no other. No step of the job has
+# an if:, so no attest or dispatch step can run after a failed step. A missing line or step is red, never an empty pass.
+# LIMIT: this reads the file. It does not run the shell, and it does not see what an earlier step leaves in the environment.
+# Lines of the download step AFTER the block are not pinned, so a later line that rewrites a compared file is not seen.
+IFS= read -r -d '' block <<'BLOCK'
+      - name: Download them again and verify what was published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/published"; mkdir -p "$d/modules"
+          gh release download "$TAG" --dir "$d"
+          # What is attested must be what was built (#3855). The b-dosql sums file is the one build-bundle.sh wrote.
+          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+          # The same comparison for the approach-A sums file.
+          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
+          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
+BLOCK
+block=${block%$'\n'}
+rsteps=$(awk '/^      -([ \t]|$)/{n++} n{print n "\t" $0}' <<< "$rpub")
+dname=${block%%$'\n'*}
+vn=$(WANT="$dname" awk '{t=index($0,"\t"); if (substr($0,t+1)==ENVIRON["WANT"]) {print substr($0,1,t-1); exit}}' <<< "$rsteps")
+vs=$(awk -F'\t' -v s="$vn" 's!="" && $1==s' <<< "$rsteps" | cut -f2-)
+[ -n "$vs" ] && [ "$(head -n "$(grep -c '' <<< "$block")" <<< "$vs")" = "$block" ]; ok "the download step starts with the pinned block: set -euo pipefail, the download, the three comparisons" $?
+[ "$(grep -E '^        [^ #]' <<< "$vs")" = "        env:
+        run: |" ]; ok "the download step has no key but env and run (no if:, shell: or continue-on-error:)" $?
+attn=$(awk -F'\t' '$2 ~ /^(      - |        )uses: actions\/attest-build-provenance@/{print $1}' <<< "$rsteps")
+[ -n "$vn" ] && [ "$(head -n 1 <<< "$attn")" = "$((vn + 1))" ]; ok "the first attest step is the step directly after the download step" $?
+[ -n "$vn" ] && [ "$attn" = "$((vn + 1))
+$((vn + 2))
+$((vn + 3))" ]; ok "the three attest steps are adjacent, by step position" $?
+# keys <step number>: the keys of one step, on its "- " line and at key indent
+keys() { awk -F'\t' -v s="$1" '$1==s { l=substr($0, index($0,"\t")+1); if (sub(/^      -[ \t]*/, "", l) || (l ~ /^        [^ #]/ && sub(/^        /, "", l))) { sub(/:.*/, "", l); print l } }' <<< "$rsteps"; }
+for i in 1 2 3; do
+  [ -n "$vn" ] && [ "$(keys "$((vn + i))")" = "name
+uses
+with" ]; ok "attest step $i has no key but name, uses and with" $?
+done
+[ -n "$rsteps" ] && ! grep -qE "$(printf '\t')(      -[ \t]+|        )[\"']?if[\"']?[ \t]*:" <<< "$rsteps"; ok "no step of release-bundle publish has an if:" $?
+! has "$rpub" 'continue-on-error'; ok "no step of release-bundle publish has continue-on-error, so a failed comparison blocks the attestations" $?
 
 # ---- mutations: only at the top level
 if [ -z "${WF_DIR:-}" ]; then
@@ -154,6 +200,67 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate smoke-continue-on-error npm-publish.yml 'run: bash tests/ci/npx-smoke.sh "$TGZ"' 'run: bash tests/ci/npx-smoke.sh "$TGZ"
         continue-on-error: true'
   mutate pack-or-true npm-pack-check.sh 'tarball-scan.sh "$tgz" >&2' 'tarball-scan.sh "$tgz" >&2 || true'
+  # #3855: each comparison removed, made non-fatal, or moved after the attest steps
+  c_wp='          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+'
+  c_a='          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
+'
+  c_wasix='          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
+'
+  dispatch='      - name: Start npm-publish.yml on the tag ref (no workflow_run, no input)'
+  late='      - name: Compare late
+        run: |
+'
+  i=0
+  for c in "$c_wp" "$c_a" "$c_wasix"; do
+    i=$((i + 1))
+    mutate "no-cmp-$i" release-bundle.yml "$c" ''
+    mutate "cmp-or-true-$i" release-bundle.yml "$c" "${c%?} || true
+"
+    mutate "cmp-after-attest-$i" release-bundle.yml "$c" '' "$dispatch" "$late$c$dispatch"
+  done
+  mutate cmp-step-conditional release-bundle.yml '      - name: Download them again and verify what was published
+' '      - name: Download them again and verify what was published
+        if: false
+'
+  mutate cmp-step-continues release-bundle.yml '      - name: Download them again and verify what was published
+' '      - name: Download them again and verify what was published
+        continue-on-error: true
+'
+  mutate cmp-no-pipefail release-bundle.yml 'set -euo pipefail
+          d="$RUNNER_TEMP/published"' 'set -uo pipefail
+          d="$RUNNER_TEMP/published"'
+  # #3860: a construct around or before the comparisons, and a step between the comparisons and an attestation
+  dl='          gh release download "$TAG" --dir "$d"
+'
+  mutate cmp-inside-if-false release-bundle.yml "$dl" "$dl          if false; then
+" "$c_wasix" "$c_wasix          fi
+"
+  mutate cmp-after-set-plus-e release-bundle.yml "$dl" "$dl          set +e
+"
+  mutate cmp-after-exit-0 release-bundle.yml "$dl" "$dl          exit 0
+"
+  mutate cmp-shadowed release-bundle.yml "$dl" "$dl          cmp() { :; }
+"
+  touch_step='      - name: Touch a compared file
+        run: echo x >> "$RUNNER_TEMP/published/SHA256SUMS"
+'
+  attest_1='      - name: Attest a.SHA256SUMS'
+  attest_3='      - name: Attest the WASIX operator for the npm package'
+  mutate step-before-attest release-bundle.yml "$attest_1" "$touch_step$attest_1"
+  mutate step-between-attests release-bundle.yml "$attest_3" "$touch_step$attest_3"
+  mutate cmp-step-shell-after-run release-bundle.yml "$attest_1" "        shell: bash {0}
+$attest_1"
+  n_first='      - name: Attest a.SHA256SUMS (the npm package pins its digest, #2006)
+'
+  n_last='      - name: Attest the WASIX operator for the npm package
+'
+  always='        if: always()
+'
+  mutate attest-first-always release-bundle.yml "$n_first" "$n_first$always"
+  mutate attest-last-always release-bundle.yml "$n_last" "$n_last$always"
+  mutate dispatch-always release-bundle.yml "$dispatch" "$dispatch
+        if: always()"
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

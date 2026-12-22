@@ -283,10 +283,17 @@ def write_record(store, key, rec, prev=None):
     return data
 
 
+def _read_refused(code, text, status):
+    """The refusal of a read, with the HTTP status of that read as a number (pagefeather#3843). The code stays the field that other code compares."""
+    e = Refused(code, text)
+    e.status = status
+    return e
+
+
 def _must_be_absent(store, k):
     c, _ = store.get(k)
     if c != 404:
-        raise Refused("RECORD_LIST_SHORT", "an object the list did not show reads present (or unreadable): the list is not the whole history")
+        raise _read_refused("RECORD_LIST_SHORT", "an object the list did not show reads present (or unreadable): the list is not the whole history", c)
 
 
 def read_record(store, key, run_id):
@@ -304,7 +311,7 @@ def read_record(store, key, run_id):
     for n in counters:
         c, data = store.get(history_key(run_id, n))
         if c != 200:
-            raise Refused("RECORD_UNREADABLE", "a history object could not be read")
+            raise _read_refused("RECORD_UNREADABLE", "a history object could not be read", c)
         rec = open_signed(data, key, run_id)
         if rec["counter"] != n:
             raise Refused("RECORD_COUNTER_MISMATCH", "a history object holds another counter than its key")
@@ -339,7 +346,7 @@ def release_lock(store, run_id):
     if c == 404:
         return
     if c != 200:
-        raise Refused("LOCK_UNREADABLE", "the lock could not be read")
+        raise _read_refused("LOCK_UNREADABLE", "the lock could not be read", c)
     if body != run_id.encode("ascii"):
         raise Refused("LOCK_NOT_OURS", "the lock is held by another run")
     store.delete(LOCK_KEY)
