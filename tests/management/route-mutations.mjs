@@ -13,6 +13,7 @@ const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/clou
 const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
 const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
+const offSent = 'N21 off is absent on a Worker';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
@@ -56,11 +57,15 @@ const mutants = [
   ['R38', guard, "frame-ancestors 'none'\"", '"', hostTests, 'N17 only the exact origin'],
   ['R39', guard, "'referrer-policy': 'no-referrer',", '', hostTests, 'N17 only the exact origin'],
   ['R40', workerConfig, "if (writes && (writes.type !== 'plain_text' || !writesEnabled(writes.text))) refuse();", '', hostTests, 'N21 an install list'],
-  ['R41', bunnyConfig, "if (writes && (writes.type !== 'variable' || !writesEnabled(writes.value))) refuse();", '', hostTests, 'N21 an install list'],
+  ['R41', bunnyConfig, "if (!writesEnabled(writes.value) && writes.value !== WRITES_OFF) refuse();", '', hostTests, 'N21 an install list'],
   ['R42', 'status-limit.mjs', ' || held >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
   ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],
+  ['R46', bunnyConfig, 'value: writes === true ? WRITES_ON : WRITES_OFF }', 'value: writes ? WRITES_ON : WRITES_OFF }', hostTests, offSent],
+  ['R47', workerConfig, 'writes === true ? [{', 'writes ? [{', hostTests, offSent],
+  ['R48', bunnyConfig, "export const WRITES_OFF = 'off';", "export const WRITES_OFF = '';", hostTests, offSent],
+  ['R49', 'hosts/store.mjs', 'await check(); return owner', 'return owner', hostTests, 'the service store has the whole contract'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

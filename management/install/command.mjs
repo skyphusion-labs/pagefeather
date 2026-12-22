@@ -1,0 +1,205 @@
+// "pagefeather manage": arguments and credentials. A credential comes from the environment or from a
+// mode 600 file. It is never an argument.
+import { readFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import { readTokenFile } from '../../deploy/provision/site-command.mjs';
+import { bunnyProvider } from './bunny.mjs';
+import { cloudflareProvider } from './cloudflare.mjs';
+import { manager } from './engine.mjs';
+import { installLocal, sqliteAt, upgradeLocal } from './local.mjs';
+import { operate } from './operator.mjs';
+import { loadRecord, refuse } from './record.mjs';
+import { hostedStore } from './store-ops.mjs';
+
+export const manageUsage = `usage: pagefeather manage <command> --provider cloudflare|bunny|local [options]
+
+The management service. The record file is the only list of what install made. Keep it.
+
+service:
+  install | status | upgrade | remove     (local: no remove)
+operator:
+  tenant add      --tenant T
+  principal add   --tenant T --principal P
+  site add        --tenant T --site S
+  site list       --tenant T
+  enroll          --tenant T --site S --admin-origin https://HOST
+  policy          --tenant T --site S [--self-confirm yes|no]
+  suspend         --tenant T --site S
+  list            --tenant T --site S        enrollment, grants, passkeys, tokens
+  grant add       --tenant T --site S --principal P --action ACTION
+  grant remove    --tenant T --site S --principal P --action ACTION
+  rotate          --tenant T --principal P [--token-id ID] [--days N]
+  revoke          --tenant T --token-id ID
+  passkey link    --tenant T --site S --principal P
+  passkey pending --tenant T --site S
+  passkey accept  --tenant T --site S --id ID --code CODE
+  passkey refuse  --tenant T --site S --id ID
+  passkey revoke  --tenant T --site S --credential ID
+
+  --record FILE                   default: ~/.pagefeather/manage-<provider>.json
+  --print-secret                  print a one-time token or link when the output is not a terminal
+  --token-file FILE               the API token or key, in a mode 600 file
+                                  (else CLOUDFLARE_API_TOKEN or BUNNYNET_API_KEY)
+  --account ID                    Cloudflare account (else CLOUDFLARE_ACCOUNT_ID)
+status:
+  --audit-count N --audit-full H  the pair of an earlier status, to check that no row of then has changed
+install:
+  --origin https://HOST           a host name that you control (else the provider name)
+  --port N, --store FILE          local only: the loopback port and the store file
+  --accept-host-name HOST         passkeys will belong to this host name
+  --change-host-name-ending-passkeys
+  --ignore-existing-service       a service answers at the origin and you have no record of it
+  --region CODE                   Bunny: primary region of a new database (default NY)
+  --storage-region NAME           Bunny: storage region of a new database (default us-east-1)
+install and remove, after a lost reply:
+  --resolve-step KIND=ID          this is the resource that was made
+  --abandon-step KIND             give up this step
+upgrade:
+  --rotate-store-credential       Bunny: end every service store token and make a new one. The
+                                  service is down until the new code is published
+remove:
+  --delete-store                  delete the database too (default: keep it)
+
+Exit: 0 done, 2 refused, 3 not confirmed.`;
+
+const service = ['install', 'status', 'upgrade', 'remove'];
+const passkeyVerbs = ['link', 'pending', 'accept', 'refuse', 'revoke'];
+const valued = { '--provider': 'provider', '--record': 'record' };
+const cloud = { '--token-file': 'tokenFile', '--account': 'account' };
+const site = { '--tenant': 'tenant', '--site': 'site' };
+const only = {
+  install: { ...cloud, '--origin': 'origin', '--port': 'port', '--store': 'store', '--accept-host-name': 'acceptHost',
+    '--change-host-name-ending-passkeys': true, '--ignore-existing-service': true, '--region': 'region',
+    '--storage-region': 'storageRegion', '--resolve-step': 'resolve',
+    '--abandon-step': 'abandon' },
+  status: { ...cloud, '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
+  upgrade: { ...cloud, '--rotate-store-credential': true },
+  remove: { ...cloud, '--delete-store': true, '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
+  'tenant add': { ...cloud, '--tenant': 'tenant' },
+  'principal add': { ...cloud, '--tenant': 'tenant', '--principal': 'principal' },
+  'site add': { ...cloud, ...site },
+  'site list': { ...cloud, '--tenant': 'tenant' },
+  enroll: { ...cloud, ...site, '--admin-origin': 'adminOrigin' },
+  policy: { ...cloud, ...site, '--self-confirm': 'selfConfirm' },
+  suspend: { ...cloud, ...site },
+  list: { ...cloud, ...site },
+  rotate: { ...cloud, '--tenant': 'tenant', '--principal': 'principal', '--token-id': 'tokenId', '--days': 'days',
+    '--print-secret': true },
+  revoke: { ...cloud, '--tenant': 'tenant', '--token-id': 'tokenId' },
+  'grant add': { ...cloud, ...site, '--principal': 'principal', '--action': 'action' },
+  'grant remove': { ...cloud, ...site, '--principal': 'principal', '--action': 'action' },
+  'passkey link': { ...cloud, ...site, '--principal': 'principal', '--print-secret': true },
+  'passkey pending': { ...cloud, ...site },
+  'passkey accept': { ...cloud, ...site, '--id': 'id', '--code': 'code' },
+  'passkey refuse': { ...cloud, ...site, '--id': 'id' },
+  'passkey revoke': { ...cloud, ...site, '--credential': 'credential' },
+};
+const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
+  '--rotate-store-credential': 'rotateCredential', '--delete-store': 'deleteStore', '--print-secret': 'showSecret' };
+
+// No message here repeats a value that the person typed.
+export function parseManage(argv) {
+  let [verb, ...rest] = argv;
+  if (verb === 'passkey' && passkeyVerbs.includes(rest[0])) verb = 'passkey ' + rest.shift();
+  if (verb === 'grant' && ['add', 'remove'].includes(rest[0])) verb = 'grant ' + rest.shift();
+  if (['tenant', 'principal', 'site'].includes(verb) && ['add', 'list'].includes(rest[0])) verb += ' ' + rest.shift();
+  if (!Object.hasOwn(only, verb)) refuse(manageUsage);
+  const options = { verb, resolve: {}, abandon: [] };
+  for (let index = 0; index < rest.length; index++) {
+    const flag = rest[index];
+    if (Object.hasOwn(switches, flag) && only[verb][flag] === true) { options[switches[flag]] = true; continue; }
+    const name = Object.hasOwn(valued, flag) ? valued[flag] : Object.hasOwn(only[verb], flag) ? only[verb][flag] : null;
+    const value = rest[++index];
+    if (typeof name !== 'string' || value === undefined || value.startsWith('--')) {
+      refuse(`manage ${verb} has an argument that it does not take, or a flag with no value. Run "pagefeather manage --help".`);
+    }
+    if (name === 'resolve') {
+      const [kind, ...id] = value.split('=');
+      if (!kind || !id.join('=')) refuse('--resolve-step needs KIND=ID.');
+      options.resolve[kind] = id.join('=');
+    } else if (name === 'abandon') options.abandon.push(value);
+    else options[name] = value;
+  }
+  if (!['cloudflare', 'bunny', 'local'].includes(options.provider)) refuse('--provider must be cloudflare, bunny or local.');
+  if (options.provider !== 'bunny' && (options.region || options.storageRegion)) {
+    refuse('--region and --storage-region are for --provider bunny.');
+  }
+  return options;
+}
+
+export function providerFor(options, env, extra = {}) {
+  const variable = options.provider === 'cloudflare' ? 'CLOUDFLARE_API_TOKEN' : 'BUNNYNET_API_KEY';
+  if (options.tokenFile !== undefined && env[variable]) refuse(`${variable} is set and --token-file is given. Use one source. Nothing was run.`);
+  const secret = options.tokenFile === undefined ? env[variable] : readTokenFile(options.tokenFile);
+  if (!secret) refuse(`No credential. Set ${variable} or give --token-file. Nothing was run.`);
+  if (options.provider === 'bunny') {
+    return bunnyProvider({ key: secret, region: options.region, storageRegion: options.storageRegion, ...extra });
+  }
+  const account = options.account ?? env.CLOUDFLARE_ACCOUNT_ID;
+  if (!account) refuse('No account. Set CLOUDFLARE_ACCOUNT_ID or give --account. Nothing was run.');
+  return cloudflareProvider({ token: secret, account, ...extra });
+}
+
+// The kept pair of "status". Both values or neither.
+export function keptPair({ auditCount, auditFull }) {
+  if (auditCount === undefined && auditFull === undefined) return undefined;
+  if (!/^[1-9][0-9]{0,8}$/.test(auditCount ?? '') || !/^[a-f0-9]{64}$/.test(auditFull ?? '')) {
+    refuse('--audit-count and --audit-full are a pair from an earlier "status". Give both, as they were printed.');
+  }
+  return { count: Number(auditCount), full: auditFull };
+}
+
+// Commands that only read the store. Every other operator command writes to it.
+const writesStore = ({ verb, selfConfirm }) => !['status', 'list', 'site list', 'passkey pending'].includes(verb) &&
+  !(verb === 'policy' && selfConfirm === undefined);
+
+// The store of a hosted install, opened with the operator credential (N10).
+async function openHosted({ options, record, store, env, extra }) {
+  // Before any provider call: with hosted writes off, a command that writes stops here.
+  if (writesStore(options)) store.ready(options.provider);
+  const provider = providerFor(options, env, extra);
+  if (provider.account && record.account !== provider.account) refuse('The record belongs to another account. Nothing was run.');
+  if (record.steps.database?.state !== 'created' || !record.store.setUp) refuse('The install is not complete. Run "install".');
+  return store.open(provider.storeAccess(record));
+}
+
+// openDriver replaces the store that would be opened. Only a test gives it.
+export async function runManage(argv, env, io, { store, openDriver, terminal = Boolean(process.stdout.isTTY),
+  actor = userInfo().username, ...extra } = {}) {
+  const options = parseManage(argv);
+  const { verb, provider: target } = options;
+  options.keep = keptPair(options);
+  store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
+  const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);
+  const out = line => io.out(line);
+
+  if (!service.includes(verb) || (target === 'local' && verb === 'status')) {
+    const record = loadRecord(recordPath) ?? refuse('There is no record. Run "pagefeather manage install" first.');
+    if (record.provider !== target) refuse('The record belongs to another provider. Nothing was run.');
+    let opened;
+    if (openDriver) opened = await openDriver(record);
+    else if (target === 'local') opened = await sqliteAt(record.storePath);
+    else opened = await openHosted({ options, record, store, env, extra });
+    try { return await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep }); }
+    finally { opened.close?.(); }
+  }
+
+  if (target === 'local') {
+    if (verb === 'install') return installLocal({ options, recordPath, out, actor });
+    if (verb === 'upgrade') return upgradeLocal({ recordPath, out });
+    refuse(`manage ${verb} is not built for the local target. The record names the store file.`);
+  }
+  if (options.port !== undefined || options.store !== undefined) refuse('--port and --store are for the local target.');
+  const provider = providerFor(options, env, extra);
+  const packageVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+  const commands = manager({ provider, store, recordPath, packageVersion, out, ...extra });
+  try {
+    return await commands[verb](options);
+  } catch (error) {
+    if (error.message === 'bundle_digest_mismatch') {
+      refuse('bundle_digest_mismatch: the service bundle in this package is absent or changed. Nothing was run.');
+    }
+    throw error;
+  }
+}

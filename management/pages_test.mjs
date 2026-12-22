@@ -32,7 +32,7 @@ const hosts = {
   },
   'hosts/cloudflare.mjs': pages => ({ origin: edge, handle: request => cloudflareHost().fetch(request,
     { PF_MANAGEMENT_ORIGIN: edge, CONTROLLER: { auth: {}, pages } }) }),
-  'hosts/bunny.mjs': pages => ({ origin: edge, handle: bunnyHost({ origin: edge, auth: {}, pages }) }),
+  'hosts/bunny.mjs': pages => ({ origin: edge, handle: bunnyHost({ origin: edge, environmentNames: [], auth: {}, pages }) }),
 };
 const post = (origin, path, change = {}) => new Request(origin + path, { method: 'POST', body: '{"link":"x"}',
   headers: { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...change } });

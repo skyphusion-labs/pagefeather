@@ -1,0 +1,256 @@
+// Test support, not shipped: fake Cloudflare and Bunny APIs behind one fetch function. Each database
+// is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
+// assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
+import { DatabaseSync } from 'node:sqlite';
+import { ungatedBunnyDriver } from '../bunny-driver.mjs';
+import { ungatedD1Driver } from '../d1-driver.mjs';
+import { hostedStore } from '../install/store-ops.mjs';
+import { gated } from '../store-driver.mjs';
+
+// One statement, as both providers answer it: rows for a read, a count for a change.
+function run(db, sql, args) {
+  const prepared = db.prepare(sql);
+  const names = prepared.columns().map(column => column.name);
+  if (names.length) return { names, rows: prepared.all(...args), changes: 0 };
+  return { names, rows: [], changes: Number(prepared.run(...args).changes) };
+}
+
+function d1Query(db, body) {
+  const written = () => Number(db.prepare('SELECT total_changes() AS n').get().n);
+  const one = ({ sql, params = [] }) => {
+    const before = written();
+    const { rows, changes } = run(db, sql, params);
+    const rows_written = written() - before;
+    return { success: true, results: rows.map(row => ({ ...row })),
+      meta: { changes, changed_db: rows_written > 0, rows_written } };
+  };
+  if (!body.batch) return [one(body)];
+  db.exec('BEGIN');
+  try { const replies = body.batch.map(one); db.exec('COMMIT'); return replies; }
+  catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
+function pipeline(db, body) {
+  const results = [], errors = [];
+  const holds = condition => !condition ? true : condition.type === 'ok' ? results[condition.step] !== null
+    : condition.type === 'not' ? !holds(condition.cond) : condition.conds.every(holds);
+  const value = arg => arg.type === 'null' ? null : arg.type === 'integer' ? Number(arg.value) : arg.value;
+  const cell = v => v === null ? { type: 'null' } : typeof v === 'string' ? { type: 'text', value: v }
+    : { type: 'integer', value: String(v) };
+  for (const { condition, stmt } of body.requests[0].batch.steps) {
+    let result = null, failed = null;
+    if (holds(condition)) {
+      try {
+        const { names, rows, changes } = run(db, stmt.sql, (stmt.args ?? []).map(value));
+        result = { cols: names.map(name => ({ name })), rows: rows.map(row => names.map(name => cell(row[name]))),
+          affected_row_count: changes };
+      } catch (error) { failed = { message: error.message }; }
+    }
+    results.push(result); errors.push(failed);
+  }
+  return { baton: null, results: [{ type: 'ok', response: { type: 'batch',
+    result: { step_results: results, step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] };
+}
+
+// The regions that a live account accepted (#3870). Each other name is refused here.
+const DATABASE_REGIONS = ['NY', 'DE'];
+const STORAGE_REGIONS = ['us-east-1'];
+// A live revoke acted some seconds after its answer (#3870). Here the old token is taken for this many reads.
+export const REVOKE_DELAY_READS = 3;
+
+const reply = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
+
+export function fakeCloud() {
+  const state = {
+    databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
+    calls: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
+  };
+  let next = 100;
+  const id = () => String(++next);
+  const list = (kind, items) => state.emptyLists.has(kind) ? [] : items;
+  const addDatabase = (key, name) => state.databases.set(key, { name, db: new DatabaseSync(':memory:'), tokens: new Set(), ending: null });
+  // The host name of a Bunny database, as the provider writes it: with capitals.
+  const hostOf = key => `${key.replace('_', '-').toUpperCase()}-Fake.lite.bunnydb.net`;
+  const code = value => state.tamper ?? value;
+
+  async function cloudflare(method, path, init) {
+    const json = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    let match;
+    if ((match = /^\/accounts\/[^/]+\/d1\/database(?:\/([^/?]+))?/.exec(path))) {
+      const key = match[1];
+      if (!key && method === 'POST') { const made = 'd1-' + id(); addDatabase(made, json.name); return reply(200, { result: { uuid: made } }); }
+      if (!key) return reply(200, { result: list('database', [...state.databases].map(([uuid, item]) => ({ uuid, name: item.name }))) });
+      if (!state.databases.has(key)) return reply(404);
+      if (path.endsWith('/query')) {
+        try { return reply(200, { success: true, result: d1Query(state.databases.get(key).db, json) }); }
+        catch (error) { return reply(400, { success: false, errors: [{ message: error.message }] }); }
+      }
+      if (method === 'DELETE') { state.databases.delete(key); return reply(200, {}); }
+      return reply(200, { result: { uuid: key, name: state.databases.get(key).name } });
+    }
+    if (/\/workers\/subdomain$/.test(path)) return reply(200, { result: { subdomain: 'fake-team' } });
+    if (path.startsWith('/zones?name=')) {
+      const name = path.slice('/zones?name='.length);
+      return reply(200, { result: name === 'example.com' ? [{ id: 'zone1', name }] : [] });
+    }
+    if ((match = /\/workers\/domains(?:\/([^/?]+))?$/.exec(path))) {
+      const key = match[1];
+      if (!key && method === 'PUT') { const made = 'dom' + id(); state.domains.set(made, json); return reply(200, { result: { id: made } }); }
+      if (!key) return reply(200, { result: list('domain', [...state.domains].map(([domain, item]) => ({ id: domain, hostname: item.hostname }))) });
+      if (!state.domains.has(key)) return reply(404);
+      if (method === 'DELETE') { state.domains.delete(key); return reply(200, {}); }
+      return reply(200, { result: { id: key, ...state.domains.get(key) } });
+    }
+    if ((match = /\/workers\/scripts(?:\/([^/?]+))?(\/.*)?$/.exec(path))) {
+      const [, name, rest] = match;
+      if (!name) return reply(200, { result: list('script', [...state.scripts.keys()].map(key => ({ id: key }))) });
+      if (method === 'PUT' && !rest) {
+        const metadata = JSON.parse(await init.body.get('metadata').text());
+        const old = state.scripts.get(name);
+        state.scripts.set(name, { bindings: metadata.bindings, code: await init.body.get('service.mjs').text(),
+          subdomain: old?.subdomain ?? { enabled: false, previews_enabled: true } });
+        return reply(200, {});
+      }
+      const script = state.scripts.get(name);
+      if (!script) return reply(404);
+      if (method === 'DELETE') { state.scripts.delete(name); return reply(200, {}); }
+      if (rest === '/settings') return reply(200, { result: { bindings: script.bindings } });
+      if (rest === '/subdomain') { if (method === 'POST') script.subdomain = json; return reply(200, { result: script.subdomain }); }
+      if (rest === '/content/v2') {
+        const form = new FormData();
+        form.append('service.mjs', new Blob([code(script.code)]), 'service.mjs');
+        return new Response(form);
+      }
+    }
+    return reply(400);
+  }
+
+  function bunny(method, path, init) {
+    const json = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    let match;
+    if ((match = /^\/database\/v2\/databases(?:\/([^/?]+))?(\/auth\/[a-z]+)?(\?.*)?$/.exec(path))) {
+      const [, key, action, query = ''] = match;
+      // The provider refuses a list that names no page.
+      if (!key && method === 'GET' && !/^\?page=\d+&per_page=\d+$/.test(query)) return reply(400);
+      if (!key && method === 'POST') {
+        // As strict as the real provider: at most 16 characters and a known region.
+        if (json.name.length > 16) return reply(400, { detail: 'name: at most 16 characters' });
+        if (!STORAGE_REGIONS.includes(json.storage_region)) {
+          return reply(400, { detail: `storage region "${json.storage_region}" is not supported` });
+        }
+        if (![...json.primary_regions, ...json.replicas_regions].every(item => DATABASE_REGIONS.includes(item))) {
+          return reply(400, { detail: 'region is not supported' });
+        }
+        const made = 'db_' + id();
+        addDatabase(made, json.name);
+        return reply(201, { db_id: made });
+      }
+      if (!key) return reply(200, { databases: list('database', [...state.databases].map(([db, item]) => ({ id: db, name: item.name }))) });
+      const database = state.databases.get(key);
+      if (!database) return reply(404);
+      if (action === '/auth/generate') { const token = 'tok-' + id(); database.tokens.add(token); return reply(200, { token }); }
+      // The version 2 API has no auth/invalidate: it falls to the 404 below.
+      if (action === '/auth/revoke') {
+        if (init.body !== undefined) return reply(400);
+        // 'ignored': the provider says yes and ends nothing. 'outage' and 'gone': the database stops
+        // answering, with 503 or 404.
+        if (state.afterRevoke !== 'ignored') database.ending = { tokens: new Set(database.tokens), reads: REVOKE_DELAY_READS };
+        if (state.afterRevoke === 'outage') database.down = 503;
+        if (state.afterRevoke === 'gone') database.down = 404;
+        return reply(state.revokeStatus, state.revokeStatus === 204 ? undefined : {});
+      }
+      if (action) return reply(404);
+      if (method === 'DELETE') { state.databases.delete(key); return reply(204); }
+      return reply(200, { db: { name: database.name, url: `libsql://${hostOf(key)}/` } });
+    }
+    if ((match = /^\/compute\/script(?:\/(\d+))?(\/[a-z]+)?(\?.*)?$/.exec(path))) {
+      const [, key, rest] = match;
+      if (!key && method === 'POST') {
+        const made = id(), zone = id();
+        state.pullzones.set(zone, { Name: json.Name, Hostnames: [{ Value: json.Name + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
+          CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
+        state.scripts.set(made, { Name: json.Name, variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
+        return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: json.Name }] });
+      }
+      if (!key) return reply(200, { Items: list('script', [...state.scripts].map(([item, script]) => ({ Id: Number(item), Name: script.Name }))) });
+      const script = state.scripts.get(key);
+      if (!script) return reply(404);
+      if (method === 'DELETE') { state.scripts.delete(key); return reply(204); }
+      if (rest === '/variables') { script.variables.set(json.Name, json.DefaultValue); return reply(204); }
+      if (rest === '/secrets') { script.secrets.set(json.Name, json.Secret); return reply(204); }
+      if (rest === '/code' && method === 'POST') { script.code = json.Code; return reply(204); }
+      if (rest === '/publish') { script.published = script.code; script.live = new Map(script.secrets); return reply(204); }
+      if (rest === '/code') return reply(200, { Code: code(script.published) });
+      return reply(200, { Id: Number(key), Name: script.Name,
+        EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
+    }
+    if (path.startsWith('/pullzone/loadFreeCertificate')) return reply(200, {});
+    if ((match = /^\/pullzone(?:\/(\d+))?(\/[A-Za-z]+)?(\?.*)?$/.exec(path))) {
+      const [, key, action] = match;
+      if (!key) return reply(200, { Items: list('pullzone', [...state.pullzones].map(([item, zone]) => ({ Id: Number(item), Name: zone.Name }))) });
+      const zone = state.pullzones.get(key);
+      if (!zone) return reply(404);
+      if (method === 'DELETE') { state.pullzones.delete(key); return reply(204); }
+      if (action === '/addHostname') { zone.Hostnames.push({ Value: json.Hostname, ForceSSL: false }); return reply(204); }
+      if (action === '/setForceSSL') { zone.Hostnames.find(item => item.Value === json.Hostname).ForceSSL = json.ForceSSL; return reply(204); }
+      if (method === 'POST') { Object.assign(zone, json); return reply(200, {}); }
+      return reply(200, { Id: Number(key), ...zone });
+    }
+    return reply(400);
+  }
+
+  // A rule is "METHOD path-part". lose: the provider acts and the reply does not arrive.
+  const matches = (rules, method, path) => [...rules].some(rule => {
+    const [verb, part] = rule.split(' ');
+    return verb === method && path.endsWith(part);
+  });
+
+  async function fetchImpl(url, init = {}) {
+    const { hostname, pathname, search } = new URL(url);
+    if (hostname.endsWith('.lite.bunnydb.net')) {
+      const database = [...state.databases].find(([key]) => hostOf(key).toLowerCase() === hostname)?.[1];
+      if (database?.down) return reply(database.down);
+      const token = /^Bearer (.+)$/.exec(init.headers.authorization)?.[1];
+      if (!database?.tokens.has(token)) return reply(401);
+      // Ending tokens are taken for some reads of any of them, and then all of them are gone at once.
+      const ending = database.ending;
+      if (ending?.tokens.has(token) && ending.reads-- === 0) {
+        for (const old of ending.tokens) database.tokens.delete(old);
+        database.ending = null;
+        return reply(401);
+      }
+      return reply(200, pipeline(database.db, JSON.parse(init.body)));
+    }
+    const method = init.method ?? 'GET';
+    const path = pathname.replace(/^\/client\/v4/, '') + search;
+    state.calls.push(`${method} ${path}`);
+    if (hostname === 'api.cloudflare.com' || hostname === 'api.bunny.net') {
+      if (matches(state.refuseWrite, method, path)) return reply(403);
+      const response = await (hostname === 'api.bunny.net' ? bunny : cloudflare)(method, path, init);
+      if (matches(state.lose, method, path)) throw new TypeError('connection reset');
+      return response;
+    }
+    if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
+    // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
+    const zone = [...state.pullzones.values()].find(item => item.Hostnames.some(name => name.Value === hostname));
+    const script = zone && [...state.scripts.values()].find(item => item.Name === zone.Name);
+    if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
+      state.calls.push(`service ${pathname}`);
+      const url = script.live.get('PF_MANAGEMENT_DB_URL');
+      const found = [...state.databases].find(([key]) => url === `libsql://${hostOf(key)}/`)?.[1];
+      const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
+      const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
+      return reply(reads ? 401 : 503);
+    }
+    throw new TypeError('name not found');
+  }
+
+  // A store on these databases, with the writes of both providers on. The real constants are off.
+  // The one place outside the race test that uses the ungated drivers: it turns the writes on for a test.
+  const drivers = writes => ({
+    cloudflare: { open: binding => gated(ungatedD1Driver(binding), writes.cloudflare), writes: writes.cloudflare },
+    bunny: { open: config => gated(ungatedBunnyDriver(config), writes.bunny), writes: writes.bunny },
+  });
+  const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, drivers: drivers(writes) });
+  return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
+}

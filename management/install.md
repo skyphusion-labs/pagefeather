@@ -1,0 +1,181 @@
+# Install the hosted management service
+
+Status: tested with simulated providers only. No install has run on a real account.
+Hosted writes are off, so `install` stops before it calls a provider. See
+[Hosted writes](#hosted-writes).
+
+```
+pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
+pagefeather manage install|status|upgrade --provider local
+```
+
+Run `pagefeather manage --help` for the options.
+
+## Hosted writes
+
+This package does not write to a D1 or Bunny store yet. The switch is one constant in each
+driver, and no option or variable turns it on.
+
+- `install` stops with `hosted_writes_off` and makes nothing.
+- `upgrade` stops the same way only when the store needs a change of its schema.
+- `status` and `remove` work. `remove` writes nothing to the store.
+- The operator commands that only read work: `list`, `site list`, `passkey pending`, and
+  `policy` without `--self-confirm`. Every other operator command stops with
+  `hosted_writes_off` before it calls a provider.
+
+## Status and the audit chain
+
+`status` prints the `count` and `full` value of the audit chain in the store. Keep the pair
+outside the provider. Give it back with `--audit-count` and `--audit-full`, and `status`
+checks that the first rows are still the same. A difference is red (exit 3).
+
+## Service configuration
+
+`install` sets these on the service. `status` compares them.
+
+| Name | Value |
+| --- | --- |
+| `PF_MANAGEMENT_ORIGIN` | the one origin of the service |
+| `PF_MANAGEMENT_STORE_ID` | the store of this install |
+| `PF_MANAGEMENT_GENERATION` | the generation of its writer |
+
+Bunny also gets the database URL and the database token as script secrets. Cloudflare binds
+the database to the Worker.
+
+## The record
+
+`install` writes a record file before it makes anything. The default is
+`~/.pagefeather/manage-<provider>.json`, mode 600. It holds names and ids, and no token or key.
+
+**The record is the only list of what was made. Keep a copy.** If you lose it, the resources
+stay live, with their service credential, until you delete them by hand. A list from the
+provider does not replace it: a list can show nothing while resources exist.
+
+## A new API token
+
+A new Cloudflare token can get 401 for some seconds. `install` waits at most 20 seconds on its
+first read. It never sends a create again.
+
+## A lost reply
+
+If a create call gets no reply, the command stops and does not send it again. `status` and
+`remove` name that step and exit 3. Then do one of these:
+
+- Find the resource in the provider dashboard. Run `install` with `--resolve-step KIND=ID`.
+- Give the step up with `--abandon-step KIND`. The record never makes that resource again.
+  To install, start a new record with `--record`, and delete the old resource by hand.
+
+## The host name
+
+Passkeys belong to the host name of the service. Use a name on a domain that you control. A
+provider name (`workers.dev`, `b-cdn.net`) cannot move with you. Give no first registration
+link until you run `install --accept-host-name HOST`. A new host name ends every passkey.
+
+## Local target
+
+`install --provider local` makes a SQLite store file with mode 600 beside the record, applies
+the schema, and prints the command that starts the service on the loopback address. It never
+replaces a store. `--port` and `--store` set the port and the file. A new port is a new origin,
+and it is refused. To move a store to a new schema, stop the service, make a backup, and run
+`upgrade --provider local`.
+
+## Operator commands
+
+These commands change who can do what. No HTTP route does this work. Each one checks the schema
+version and digest of the store first, and writes its audit row in the same transaction.
+
+| Command | What it does |
+| --- | --- |
+| `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. |
+| `site list` | Show the sites of a tenant. An empty list does not prove that there are none. |
+| `enroll` | Enroll a site with its exact `https` admin origin. |
+| `policy` | Show or set `--self-confirm yes\|no`. |
+| `suspend` | Stop the site. A queued change cannot start. |
+| `list` | Show the enrollment, policy, grants, passkeys and tokens of a site. |
+| `grant add`, `grant remove` | Give or take one action for one person on one site. |
+| `rotate` | Make a token. With `--token-id`, revoke that one after the new one is stored. |
+| `revoke` | Revoke a token by its id. The id is not the secret. |
+| `passkey link` | Print a one-time registration link (10 minutes). |
+| `passkey pending` | Show the passkeys that wait, with their short code. |
+| `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
+| `passkey revoke` | Disable one passkey. |
+
+A token or a link is shown once. The command prints it only to a terminal, unless you add
+`--print-secret`. No command takes a secret as an argument.
+
+With `--self-confirm no`, a second approver is necessary. That is not built yet (#3892), so every
+package confirmation is refused.
+
+On Bunny Database a write that was reported can be lost. `suspend`, `revoke`, `grant remove`,
+`passkey accept` and `passkey revoke` wait 15 seconds, read the change back, and say
+`not confirmed` if it is not there.
+
+On a hosted install, the operator commands open the store with the operator credential from
+the record. They take `--token-file` and `--account` as `install` does.
+
+## Credentials
+
+| Function | Cloudflare | Bunny |
+| --- | --- | --- |
+| Operator (these commands) | API token in `CLOUDFLARE_API_TOKEN` or `--token-file` | API key in `BUNNYNET_API_KEY` or `--token-file` |
+| Service to its store | D1 binding, no credential | a token for the one database, in a script secret |
+
+The Bunny service token has no end date. `status` shows the date it was made. To replace it,
+run `pagefeather manage upgrade --provider bunny --rotate-store-credential` (see "Revoke").
+
+To read or set up a store, these commands use the operator credential: the D1 query API on
+Cloudflare, and on Bunny a database token that ends after 15 minutes.
+
+## Remove
+
+`remove` deletes only what the record names, after it reads each id and finds the recorded
+name there. It keeps the database unless you add `--delete-store`. It cannot see resources
+that are not in the record. A released provider host name can be taken by another party,
+and the passkeys stay on the devices.
+
+On Bunny, `remove` revokes the service token first, reads the refusal while the database is
+alive, and only then deletes the database with `--delete-store`. If it cannot read the refusal, it
+keeps the database, says "not confirmed" and exits 3. Run it again.
+
+## Revoke
+
+On Bunny, a revoke ends every token of that one database. A live test on 2026-12-22 UTC showed
+that a second database was not touched, and that the old token was still taken 0.3 seconds after
+the call and refused 3.6 seconds after it (#3870; one run, region `NY`). So the command does not
+trust the answer of the call. It makes a test token, proves that the database accepts it, sends the
+revoke and then reads with the test token each second, at most 60 times, until the database
+answers 401 or 403. Each other answer, 404 too, is not a refusal.
+
+The call is `POST /database/v2/databases/{id}/auth/revoke`.
+
+`upgrade --rotate-store-credential` does these steps: revoke, make a new token, set the secret,
+publish, and then ask the service until it shows that it reads the store. **The service is down
+for a short time**, from the revoke until the new code is live. If the command stops in between,
+run it again.
+
+## Bunny database
+
+| Item | Value |
+| --- | --- |
+| Name | `pf-mgmt-` and 8 characters. The provider takes at most 16 characters. |
+| Primary region | `NY`. Change it with `--region`. |
+| Storage region | `us-east-1`. Change it with `--storage-region`. |
+| Replicas | none |
+
+The two options are used only when `install` makes the database. If the provider refuses a
+region, the command shows the refusal text of the provider and nothing is made.
+
+## Limits
+
+- No local `remove` command: delete the store file and the record by hand.
+- No `manage` command has run on a real account. On 2026-12-22 UTC a probe ran the provider
+  client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
+  Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
+  secrets, code upload, publish, read back and delete passed.
+- A second test checked the Bunny revoke call. The `remove` and rotation steps around it did not
+  run on a real account.
+- Not checked live: adding a host name and its certificate, the provider lists, and each part that
+  no test called.
+- No command enables a disabled passkey again.
+- The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
+  refuses each request that is not for its one origin.

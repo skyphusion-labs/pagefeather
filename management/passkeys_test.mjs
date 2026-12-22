@@ -136,8 +136,8 @@ test('the routes are off: every host answers 404 and no other file imports them'
     worker: request => cloudflareHost().fetch(request, { CONTROLLER: {}, PF_MANAGEMENT_ORIGIN: origin }),
     'worker, writes on': request => cloudflareHost().fetch(request,
       { CONTROLLER: {}, PF_MANAGEMENT_ORIGIN: origin, [WRITES_VAR]: WRITES_ON }),
-    bunny: bunnyHost({ origin }),
-    'bunny, writes on': bunnyHost({ origin, writes: WRITES_ON }),
+    bunny: bunnyHost({ origin, environmentNames: [] }),
+    'bunny, writes on': bunnyHost({ origin, environmentNames: [], writes: WRITES_ON }),
   };
   const headers = { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
   for (const [name, handle] of Object.entries(hosts)) {

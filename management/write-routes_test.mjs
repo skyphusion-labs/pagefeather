@@ -133,9 +133,9 @@ const hosts = {
       return host.fetch(request, { CONTROLLER, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: value });
     }];
   },
-  bunny: (f, value) => [hosted, serveBunny(sdk, { origin: hosted, driver: f.driver, createStore: f.using, writes: value })],
+  bunny: (f, value) => [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], driver: f.driver, createStore: f.using, writes: value })],
   'bunny with private adapters': (f, value) =>
-    [hosted, serveBunny(sdk, { origin: hosted, ...f.store, writeStore: f.store, writes: value })],
+    [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], ...f.store, writeStore: f.store, writes: value })],
 };
 for (const [name, make] of Object.entries(hosts)) {
   test('simulated ' + name + ': N21 only the exact word turns the write routes on', () => setup(async f => {
@@ -167,7 +167,7 @@ test('simulated: hosts without the whole store contract refuse a submission', ()
   const cloudflare = cloudflareHost();
   const on = { PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: 'test-change' };
   for (const handle of [request => cloudflare.fetch(request, { ...on, DB: {} }), request => cloudflare.fetch(request, { ...on, CONTROLLER: reads }),
-    serveBunny(sdk, { origin: hosted, writes: 'test-change' }), serveBunny(sdk, { origin: hosted, writes: 'test-change', ...reads })]) {
+    serveBunny(sdk, { origin: hosted, environmentNames: [], writes: 'test-change' }), serveBunny(sdk, { origin: hosted, environmentNames: [], writes: 'test-change', ...reads })]) {
     assert.deepEqual(await refusal(await send(handle, f.tokens.dev)), [503, 'store_unavailable']);
   }
 }));
