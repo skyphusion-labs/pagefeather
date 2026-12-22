@@ -92,7 +92,7 @@ const mutants = [
   ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
   ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
   // The state move in the end-to-end run: each edit takes one check away.
-  ['R80', moveSteps, 'if (hosted) return oldCopiesGone(ask, { waits });', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the move is waited out'],
+  ['R80', moveSteps, 'if (hosted) return oldCopiesGone(ask, { waits });', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the cancel is waited out'],
   ['R81', moveSteps, 'must(paused.status === 409 || paused.status === 503,', 'must(true,', 'e2e-move_test.mjs', 'a write is taken while the move is stopped'],
   ['R82', moveSteps, 'red.status === \'FAIL\' && /^the service', 'true || /^the service', 'e2e-move_test.mjs', 'the service that names the old store is not reported'],
   ['R83', moveSteps, 'expect(await readChange(next, done), kept, \'the completed change\');', 'await readChange(next, done);', 'e2e-move_test.mjs', 'the completed change is not the same after the move'],
@@ -112,6 +112,8 @@ const mutants = [
   ['R97', moveSteps, 'expect(await storeStatus(credential), 200, \'the control: the new credential reads the new store\');', '', 'e2e-move_test.mjs', 'the new credential does not read'],
   ['R98', harness, 'expect(await databases.there(), 0, \'databases that are still there\');', '', 'e2e-move_test.mjs', 'a database that is still there after remove is reported'],
   ['R99', moveSteps, 'expect((await finish(first, used.input)).status, 200, \'confirm\');\n    // After the last confirm, so that its audit rows are in the pair.\n    pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));', 'pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));\n    expect((await finish(first, used.input)).status, 200, \'confirm\');', 'e2e-move_test.mjs', 'an audit row of the last confirm is not the row from before the move'],
+  ['R100', moveSteps, '    await servesNew();\n', '', 'e2e-move_test.mjs', 'the service still reads the old store after the move'],
+  ['R101', moveSteps, 'expect(await status(next, done), 200, \'the control: the new bearer token\');', '', 'e2e-move_test.mjs', 'an old copy answers late after the move'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

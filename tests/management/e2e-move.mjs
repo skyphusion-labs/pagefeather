@@ -29,7 +29,7 @@ export const PASSKEY = 'refused after the move: the passkey, until the operator 
 export const NEW_ONLY = 'after the move: a new write is in the new store only';
 export const OLD_WRITER = 'after the move: the old writer changes nothing in the old store';
 export const OLD_CREDENTIAL = 'after the move: the old store refuses its service credential, and it is still there';
-export const MOVE_STEPS = Object.freeze([PREPARE, CANCELLED, SEEDED, MOVE, HISTORY, NO_REPLAY, PASSKEY, NEW_ONLY,
+export const MOVE_STEPS = Object.freeze([PREPARE, CANCELLED, SEEDED, MOVE, NO_REPLAY, PASSKEY, HISTORY, NEW_ONLY,
   OLD_WRITER, OLD_CREDENTIAL]);
 export const GONE = 'remove: each store database is gone, read by its id';
 
@@ -214,21 +214,17 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     const { n } = await withStore(before.where, driver => one(driver, "SELECT count(*) AS n FROM operations WHERE state = 'queued'"));
     must(n > 0, 'the old store has no queued work');
     expect(cancelled, n, 'the printed number of cancelled operations');
-    await serves(printed, servesNew);
+    // The command has just done the quiet wait, so one read is enough. An old copy that still answers later
+    // makes a later step red.
+    if (!hosted) await up(printed);
+    await servesNew();
     const now = place();
     must(now.where !== before.where && now.storeId !== before.storeId, 'the record still names the old store');
     expect(record().origin, origin, 'origin');
   })) return;
   const after = place();
 
-  await step(HISTORY, async () => {
-    expect(await readChange(next, done), kept, 'the completed change');
-    expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
-    const printed = await manage(['status', '--audit-count', pair[1], '--audit-full', pair[2]], { allow: [0, 3] });
-    must(printed.split('\n').includes(`audit: the first ${pair[1]} rows are the rows of the kept pair`),
-      'the audit rows are not those from before the move');
-  });
-
+  const age = () => `the decisions were ${Math.round((Date.now() - madeAt) / 1000)} s old`;
   const replays = async when => {
     must(Date.now() - madeAt < life, 'the decision is too old: its refusal would show nothing');
     expect((await finish(unused.begun, unused.input)).status, 403, `a decision that was not sent before the move, ${when}`);
@@ -239,7 +235,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     expect((await submit(site, token, 'move-old-token')).status, 401, 'a write with the old bearer token');
     expect(await status(next, done), 200, 'the control: the new bearer token');
     await replays('with the passkey off');
-    return { note: REPLAY_LIMIT };
+    return { note: `${age()}. ${REPLAY_LIMIT}` };
   });
 
   let enabled = false;
@@ -253,13 +249,24 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     must(time, 'the first "passkey enable" does not ask for the time');
     expect((await decide(owner, site, id)).status, 403, 'the passkey after the first "passkey enable"');
     await manage([...enable, '--created', time]);
+    // At once, because the decisions get old. The control after it shows that the passkey is on, so the
+    // passkey is not the reason for this refusal.
+    await replays('with the passkey on');
+    const replayed = age();
     expect((await decide(owner, site, id)).status, 200, 'the control: the same passkey after "passkey enable"');
     expect(await stateOf(site, next, id), 'completed', 'state');
     enabled = true;
-    // The passkey is on, so it is not the reason for this refusal.
-    await replays('with the passkey on');
     expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
-    return { note: `the decisions were ${Math.round((Date.now() - madeAt) / 1000)} s old. ${REPLAY_LIMIT}` };
+    return { note: `${replayed}. ${REPLAY_LIMIT}` };
+  });
+
+  // The steps before this one use the decisions, and those live for some minutes only.
+  await step(HISTORY, async () => {
+    expect(await readChange(next, done), kept, 'the completed change');
+    expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
+    const printed = await manage(['status', '--audit-count', pair[1], '--audit-full', pair[2]], { allow: [0, 3] });
+    must(printed.split('\n').includes(`audit: the first ${pair[1]} rows are the rows of the kept pair`),
+      'the audit rows are not those from before the move');
   });
 
   const has = (where, id) => withStore(where, async driver =>

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { runE2e } from '../tests/management/e2e.mjs';
-import { CANCELLED, GONE, HISTORY, NEW_ONLY, NO_REPLAY, OLD_CREDENTIAL, OLD_WRITER, PASSKEY, SEEDED,
+import { CANCELLED, GONE, HISTORY, MOVE, NEW_ONLY, NO_REPLAY, OLD_CREDENTIAL, OLD_WRITER, PASSKEY, SEEDED,
   oldCopiesGone } from '../tests/management/e2e-move.mjs';
 
 const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
@@ -23,7 +23,7 @@ const taken = () => answer(200, { state: 'completed' });
 async function run(provider, wrong) {
   const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
   const seen = {}, count = name => `${name} ${seen[name] = (seen[name] ?? 0) + 1}`;
-  let old = null, moved = false;
+  let old = null, moved = false, paused = false;
   const stores = () => [...cloud.state.databases.values()].map(item => item.db);
   const world = { cloud,
     // The stores before and after the move. The second store is the one of the cancelled move.
@@ -42,11 +42,14 @@ async function run(provider, wrong) {
         world.generation = world.before().prepare('SELECT generation FROM writer_authority').get().generation;
       }
       if (key === 'move-old-token') moved = true;
+      if (key === 'move-paused') paused = true;
       name = 'submit ' + key;
     } else if (old && token === old && method === 'GET' && /operations\/[^/]+$/.test(pathname)) {
       name = count('old read');
     } else if (old && token !== old && method === 'GET' && /operations\/[^/]+$/.test(pathname)) {
       name = count('new read');
+    } else if (paused && !old && method === 'GET' && /operations\/[^/]+$/.test(pathname)) {
+      name = count('read after the cancel');
     } else if (moved && pathname.endsWith('/decision/finish')) name = count('finish');
     const reply = name && await wrong(name, world, () => cloud.fetchImpl(url, init));
     return reply ?? cloud.fetchImpl(url, init);
@@ -76,6 +79,7 @@ const otherAudit = changedAudit('seq = 2');
 // The newest row before the pause: a row of the last confirm.
 const lastConfirm = changedAudit("seq = (SELECT max(seq) FROM audit WHERE event NOT LIKE 'writer.%' AND " +
   "seq < (SELECT max(seq) FROM audit WHERE event = 'writer.paused'))");
+const unauthorized = () => answer(401, { error: { kind: 'unauthorized' } });
 const cases = [
   ['the service that names the old store is not reported', SEEDED, 'the seeded failure was not reported', at('new read 1', taken)],
   ['an audit row is not the row from before the move', HISTORY, 'the audit rows are not those from before the move',
@@ -87,7 +91,11 @@ const cases = [
   ['the completed change is not the same after the move', HISTORY, 'the completed change',
     at('new read 1', sql('after', "UPDATE operations SET updated = updated + 1 WHERE state = 'completed'"))],
   ['the queued change is still queued after the move', HISTORY, 'the queued change: expected cancelled, got queued',
-    at('new read 1', sql('after', "UPDATE operations SET state = 'queued' WHERE state = 'cancelled' AND created = (SELECT max(created) FROM operations)"))],
+    at('new read 7', sql('after', "UPDATE operations SET state = 'queued' WHERE state = 'cancelled' AND created = (SELECT max(created) FROM operations WHERE state = 'cancelled')"))],
+  ['the service still reads the old store after the move', MOVE, 'the service does not read the new store: expected 200, got 401',
+    at('new read 2', unauthorized)],
+  ['an old copy answers late after the move', NO_REPLAY, 'the control: the new bearer token: expected 200, got 401',
+    at('new read 3', unauthorized)],
   ['the old bearer token reads', NO_REPLAY, 'a read with the old bearer token: expected 401, got 200', at('old read 1', taken)],
   ['the old bearer token writes', NO_REPLAY, 'a write with the old bearer token: expected 401, got 202',
     at('submit move-old-token', () => answer(202, { operation: { id: 'x' } }))],
@@ -96,9 +104,9 @@ const cases = [
   ['the passkey is on after the move', PASSKEY, 'the passkey after the move: expected 403, got 200',
     at('submit move-new', sql('after', 'UPDATE passkeys SET enabled = 1'))],
   ['the first "passkey enable" already turns the passkey on', PASSKEY, 'the passkey after the first "passkey enable"', at('finish 4', taken)],
-  ['the passkey stays off after it is enabled', PASSKEY, 'the control: the same passkey', at('finish 5', () => answer(403, { error: { kind: 'forbidden' } }))],
-  ['a decision that was not sent is taken once the passkey is on', PASSKEY, 'not sent before the move, with the passkey on', at('finish 6', taken)],
-  ['a used decision is taken once the passkey is on', PASSKEY, 'used before the move, with the passkey on', at('finish 7', taken)],
+  ['the passkey stays off after it is enabled', PASSKEY, 'the control: the same passkey', at('finish 7', () => answer(403, { error: { kind: 'forbidden' } }))],
+  ['a decision that was not sent is taken once the passkey is on', PASSKEY, 'not sent before the move, with the passkey on', at('finish 5', taken)],
+  ['a used decision is taken once the passkey is on', PASSKEY, 'used before the move, with the passkey on', at('finish 6', taken)],
   ['a new write is in the old store too', NEW_ONLY, 'the rows of the old store',
     at('submit move-new-only', sql('before', "INSERT INTO tenants (id) VALUES ('both')"))],
   ['the old store is changed in place by a new write', NEW_ONLY, 'the rows of the old store',
@@ -126,12 +134,14 @@ for (const provider of ['cloudflare', 'bunny']) {
     });
   }
 
-  Deno.test(`simulated ${provider}: an old copy that answers late after the move is waited out`, async () => {
-    // The first replies are good. Then one copy still reads the old store, as #4003 measured.
+  Deno.test(`simulated ${provider}: an old copy that answers late after the cancel is waited out`, async () => {
+    // The first reply is good. Then one copy still reads the old store, as #4003 measured.
     let late = 0;
-    const { report } = await run(provider, at('new read 6', () => { late++; return answer(401, { error: { kind: 'unauthorized' } }); }));
+    const { report } = await run(provider, at('read after the cancel 2', () => { late++; return unauthorized(); }));
     assert.equal(late, 1);
     assert.match(report, /^0 failed, 1 not run that had to run$/m);
+    // Each of the two replay checks prints the age of its decisions.
+    assert.equal(report.match(/the decisions were \d+ s old/g)?.length, 2, report);
   });
 
   Deno.test(`simulated ${provider}: a database that is still there after remove is reported`, async () => {
