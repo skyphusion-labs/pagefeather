@@ -56,6 +56,7 @@ const storeMutants = [
   ['S22', store, 'all(tokenApproves, queued, ', 'all(queued, ', 'N23: two bearer tokens'],
   ['S23', 'schema.mjs', "params: [] }, sameObjects(statements)]);", 'params: [] }]);', 'N7: a store without the rules'],
   ['S24', 'schema.mjs', 'await schemaDigest(driver) !== SCHEMA_DIGEST', 'false', 'N7: a store without the rules'],
+  ['S25', store, 'passkeyGranted, requesterCurrent', 'requesterCurrent', 'N23: a passkey confirms only with a current grant'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

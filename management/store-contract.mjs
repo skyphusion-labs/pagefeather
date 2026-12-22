@@ -98,9 +98,9 @@ async function enabledPasskey(f, principal, credentialId) {
   return credentialId;
 }
 // A queued test change with a passkey and a challenge that can confirm it.
-async function confirmable(f, changeId = 'c1', purpose = 'confirm') {
+async function confirmable(f, changeId = 'c1', purpose = 'confirm', principal = 'dev') {
   const credentialId = 'cred_' + changeId;
-  await enabledPasskey(f, 'dev', credentialId);
+  await enabledPasskey(f, principal, credentialId);
   const submission = testChange(f, changeId);
   await kind(f.store.operations.submit(submission), 'won');
   const challengeDigest = digestOf();
@@ -135,6 +135,7 @@ const passkeyWithdrawals = {
   'enrollment revision moved': 'UPDATE enrollments SET revision = 2',
   'policy revision moved': 'UPDATE policies SET revision = 2',
   'policy needs a second person': 'UPDATE policies SET self_confirm = 0',
+  'passkey grant removed': "DELETE FROM grants WHERE principal = 'lead'",
   'passkey disabled': 'UPDATE passkeys SET enabled = 0',
   'challenge expired': 'UPDATE challenges SET expires_at = ' + PAST,
   'challenge used': "UPDATE challenges SET used_claim = 'other' WHERE purpose = 'confirm'",
@@ -279,8 +280,11 @@ export const contractCases = {
   },
 
   async 'N1 N23: a withdrawal that commits first gives no winner for a passkey claim'(host, create) {
-    await withdrawnBeforeWrite(host, create, passkeyWithdrawals, f => confirmable(f),
-      (store, input) => store.challenges.confirm(input));
+    // The passkey belongs to another principal than the requester, so each grant is tested alone.
+    await withdrawnBeforeWrite(host, create, passkeyWithdrawals, async f => {
+      await kind(f.store.grants.add(f.grant('lead', actions.testChange)), 'won');
+      return confirmable(f, 'c1', 'confirm', 'lead');
+    }, (store, input) => store.challenges.confirm(input));
   },
 
   async 'N1: many claims at the same time give one winner'(host, create) {
@@ -556,6 +560,7 @@ export const contractCases = {
     const f = await setup(host, create);
     const input = await confirmable(f);
     await enabledPasskey(f, 'lead', 'lead_key');
+    await kind(f.store.grants.add(f.grant('lead', actions.testChange)), 'won');
     const refused = async reason => {
       // The first passkey belongs to the requester, the second to another person.
       for (const credentialId of [input.credentialId, 'lead_key']) {
@@ -579,6 +584,32 @@ export const contractCases = {
     await refused('the policy needs a second person');
     await raw(f, 'UPDATE policies SET self_confirm = 1');
     await kind(f.store.challenges.confirm({ ...input, credentialId: 'lead_key', claimId: id() }), 'won', 'control');
+  },
+
+  async 'N23: a passkey confirms only with a current grant of its principal'(host, create) {
+    const f = await setup(host, create);
+    const right = () => f.grant('lead', actions.testChange);
+    await kind(f.store.grants.add(right()), 'won');
+    const input = await confirmable(f, 'c1', 'confirm', 'lead');
+    const confirm = () => f.store.challenges.confirm({ ...input, claimId: id() });
+    await kind(f.store.grants.remove(right()), 'won');
+    await kind(confirm(), 'refused', 'the grant was removed after the challenge');
+    await raw(f, "DELETE FROM grants WHERE principal = 'lead'");
+    await kind(confirm(), 'refused', 'no grant');
+    for (const [name, grant] of [['another site', f.grant('lead', actions.testChange, { tenant: 't', site: 's2' })],
+      ['another tenant', f.grant('lead', actions.testChange, { tenant: 'u', site: 's' })],
+      ['another action', f.grant('lead', actions.packagesWrite)]]) {
+      await kind(f.store.grants.add(grant), 'won');
+      await kind(confirm(), 'refused', 'a grant for ' + name);
+    }
+    assert.equal(await stateOf(f, input.operationId), 'queued');
+    await kind(f.store.grants.add(right()), 'won');
+    await kind(confirm(), 'won', 'control');
+    // A refusal only stops work, so it needs no grant.
+    await kind(f.store.operations.recover({ claimId: id(), actor: 'op', ...site, operationId: input.operationId }), 'won');
+    await raw(f, "DELETE FROM grants WHERE principal = 'lead'");
+    const refusal = await confirmable(f, 'c2', 'refuse', 'lead');
+    await kind(f.store.challenges.refuse({ ...refusal, claimId: id() }), 'won', 'a refusal with no grant');
   },
 
   async 'N23: two bearer tokens never start package work'(host, create) {

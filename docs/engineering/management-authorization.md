@@ -108,7 +108,12 @@ as the intake key of the site. It is not the person who confirms. The person is
 the principal of the passkey. A passkey confirms only if the site has a policy
 that lets one person confirm. If the policy needs a second approver, or if there
 is no policy, each confirmation is refused, whoever holds the passkey. The store
-cannot record two confirmations yet ([#3892](https://github.com/skyphusion-labs/pagefeather/issues/3892)). A passkey can always refuse the work.
+cannot record two confirmations yet ([#3892](https://github.com/skyphusion-labs/pagefeather/issues/3892)).
+
+The principal of the passkey must also hold a grant for the exact action on the
+same tenant and site. The statement that starts the work reads the grant. Thus a
+removed grant stops the passkey at once, also after its challenge was made.
+An enabled passkey can always refuse the work, with or without a grant.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.

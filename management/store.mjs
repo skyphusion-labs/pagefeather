@@ -384,7 +384,11 @@ export function managementStore(driver, { storeId, generation }) {
       AND c.change_digest = o.digest AND c.enrollment_revision = o.enrollment_revision
       AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL AND c.expires_at > ${NOW})`;
     const conditions = [queued, revisionsCurrent, passkey, challenge];
-    if (confirm) conditions.push(onePersonConfirms, requesterCurrent, siteFree);
+    // The person must hold the action now. A refusal needs no grant, because it only stops work.
+    const passkeyGranted = sql`EXISTS (SELECT 1 FROM passkeys k JOIN grants g ON g.tenant = k.tenant AND g.site = k.site
+        AND g.principal = k.principal
+      WHERE k.tenant = o.tenant AND k.site = o.site AND k.credential_id = ${credentialId} AND g.action = o.required_action)`;
+    if (confirm) conditions.push(onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
       actor: sql`(SELECT 'passkey:' || principal FROM passkeys WHERE tenant = ${tenant} AND site = ${site}
         AND credential_id = ${credentialId})` },
