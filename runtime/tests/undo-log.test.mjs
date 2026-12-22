@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog, mayWrite, isDdl, pluginStatusWrite } from '../undo-log.mjs';
+import { dumpTo, importInto, txnRecover } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
 	const d = new DatabaseSync(':memory:');
@@ -1271,3 +1272,45 @@ test('an existing undo table with a missing state row cannot masquerade as first
 	assert.equal(b.u.stranded(), true);
 	assert.equal(db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n, 1);
 });
+
+for (const replace of [false, true]) {
+	test('#3826: restore and restart before the first write, replace=' + replace, async () => {
+		const source = site();
+		const { u } = isolate();
+		u.arm(source.db, 'finished');
+		run(u, source.db, "UPDATE t SET v = 'saved'");
+		u.end(source.db, source.storage);
+		const chunks = [];
+		await dumpTo({ async write(bytes) { chunks.push(bytes); }, async close() {} }, {}, 'object', { sqlDb: source.db });
+		const text = Buffer.concat(chunks).toString();
+		assert.match(text, /_wp_frame/);
+		assert.doesNotMatch(text, /_wp_undo/);
+		const target = replace ? source : objectSql();
+		assert.ok(importInto(target.db, target.storage, text, replace, false).end.end);
+		const next = isolate().u;
+		await txnRecover(target.db, target.storage, () => next);
+		assert.equal(next.stranded(), false);
+		assert.equal(next.status(target.db, 'finished').state, 'kept');
+		assert.deepEqual(ids(target.db), ['saved']);
+		next.arm(target.db, 'after-restore');
+		run(next, target.db, "UPDATE t SET v = 'pending'");
+		assert.equal(next.frameOpen(), true);
+		assert.equal(isolate().u.recover(target.db, target.storage).undone, 1);
+		assert.deepEqual(ids(target.db), ['saved']);
+	});
+}
+
+for (const missing of ['_wp_undo_state', '_wp_undo']) {
+	test('#3826: incomplete undo schema refuses recovery with no marker and missing ' + missing, () => {
+		const { db, storage } = site();
+		const { u } = isolate();
+		u.arm(db, 'partial');
+		run(u, db, "UPDATE t SET v = 'pending'");
+		db.exec('DELETE FROM _wp_undo_state');
+		db.exec('DROP TABLE ' + missing);
+		const next = isolate().u;
+		assert.throws(() => next.recover(db, storage));
+		assert.equal(next.stranded(), true);
+		assert.throws(() => run(next, db, "UPDATE t SET v = 'late'"), /stranded/);
+	});
+}

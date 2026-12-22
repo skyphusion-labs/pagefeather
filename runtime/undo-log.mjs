@@ -776,8 +776,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			try {
 				active = db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').one().active;
 			} catch (error) {
-				// A reset or a missing marker row is not evidence of a fresh site.
-				const tables = db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('_wp_undo_state', '_wp_undo', '_wp_frame')").one();
+				// A dump keeps _wp_frame outcomes but omits both undo tables.
+				// Either undo table still requires a readable marker.
+				const tables = db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name COLLATE NOCASE IN ('_wp_undo_state', '_wp_undo')").one();
 				if (tables.n !== 0) throw error;
 				log({ m: 'frame-recover', active: 0, tables: false, frames: framesOn() });
 				recovered = true;
