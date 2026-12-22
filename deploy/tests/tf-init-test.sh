@@ -95,7 +95,7 @@ printf 'Error: Failed to install provider from shared cache\n\nthe provider cach
 printf 'Error: Failed to install provider\n\nError while installing cloudflare/cloudflare v5.28.1: unsuccessful request to https://releases.hashicorp.com/x.zip: 503 Service Unavailable\n' > "$T/e/install503"
 printf 'Error: Failed to install provider\n\nError while installing cloudflare/cloudflare v5.28.1: unsuccessful request to https://releases.hashicorp.com/x.zip: 404 Not Found\n' > "$T/e/install404"
 # #4123: the text of Terraform 1.17.3 when the connection closes before any answer to the zip request (wrapped as printed).
-printf 'Error: Failed to install provider\n\nError while installing hashicorp/null v3.2.3: releases.hashicorp.com: Get\n"https://releases.hashicorp.com/terraform-provider-null/3.2.3/terraform-provider-null_3.2.3_linux_amd64.zip":\nEOF\n' > "$T/e/zip-eof"
+printf 'Error: Failed to install provider\n\nError while installing hashicorp/null v3.2.3: releases.hashicorp.com: Get\n"https://releases.hashicorp.com/x.zip":\nEOF\n' > "$T/e/zip-eof"
 { cat "$T/e/zip-eof"; printf '\nError: Inconsistent dependency lock file\n'; } > "$T/e/both-eof-lockfile"
 printf 'Error: Failed to install provider\n\nError while installing hashicorp/null v3.2.3: "local.zip": EOF\n' > "$T/e/file-eof"
 printf 'Error: CANARY-TF-STDERR-9f3a registry failed: could not query provider registry for registry.terraform.io/x/y: the request failed after 2 attempts, please try again later\n' > "$T/e/canary"
