@@ -257,6 +257,14 @@ passkey.
   store cannot be sure that the passkey is newer than that move.
 - An operator disabled the passkey, before or after the move.
 
+**The limit of the 24 hours.** This counts for a store that moved two times or
+more, with a change of the host name in an earlier move. The time of a move comes
+from the clock of the new database. If the clock of that middle database was more
+than 24 hours slow, an older passkey can look newer than the move. Then the store
+does not refuse to enable it. A browser does not use a passkey on another host
+name, but do not depend on that. Compare `created` with your own record of each
+move, and do not enable a passkey that is older than a change of the host name.
+
 ### Stop a move
 
 - Before step 7, `resumeSource` lets the source go on, with a new generation. The
