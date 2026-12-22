@@ -11,6 +11,7 @@
 //   isolateId   ISOLATE_ID, for the one log line that carries it.
 // oc.ocCtx is the current request ctx. index.js sets it at the start of handleInner; outbound HTTP (selfFetchFromCache,
 // httpHop, httpOp) READS it for the self-fetch recursion guard (inObject, overflowed), so it stays on the one oc object.
+// A write to the persistent store never depends on it (ocHold): an object that woke for its alarm has none.
 import { createL2Writer } from '../oc-l2-writer.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from '../object-cache-cap.mjs';
 import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
@@ -22,6 +23,16 @@ import { REDIS_READ_BUDGET_MS, REDIS_READS_PER_REQUEST, RedisCacheError, redisCo
 // WordPress's own deletes keep it exact. Least recently used goes first past
 // OBJECT_CACHE_BYTES (values are base64 strings; their length is counted).
 export const OBJECT_CACHE_BYTES = OBJECT_CACHE_MAX_BYTES;
+// pagefeather#4026: every write to the persistent store is held in oc.held until it settles, and given to the request's
+// waitUntil when there is one. An object that woke for its alarm has served no request, and in a Durable Object waitUntil
+// does not keep the alarm open, so the alarm waits for the held writes itself (ocSettle). The writer's promises never reject.
+function ocHold(oc, write) {
+	const held = (oc.held ||= new Set());
+	held.add(write);
+	write.finally(() => held.delete(write));
+	try { oc.ocCtx?.waitUntil(write); } catch { /* that request is over; the write has started and is held here */ }
+}
+export function ocSettle(oc) { return Promise.allSettled([...(oc?.held ?? [])]); }
 export function objectCacheClear(oc) {
 	oc.objectCache.clear();
 	oc.objectCacheBytes = 0;
@@ -117,7 +128,7 @@ export function ocReqForget(oc, getEnv) {
 		const g = ocGroupOf(k).slice(-40);
 		groups[g] = (groups[g] || 0) + 1;
 		const t = oc.token ? oc.token.now() : undefined;
-		if (l2 && oc.ocCtx && t !== null) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocL2Key(env, k, t))); } catch {} }
+		if (l2 && t !== null) { try { ocHold(oc, ocL2Writer(oc, getEnv).del(ocL2Key(env, k, t))); } catch {} }
 	}
 	return { n: r.writes.size, groups };
 }
@@ -278,24 +289,24 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			// A rejected replacement must not leave the previous value readable.
 			cancelHeldCacheWrites(getUndoLog(), (key) => key === op.k);
 			objectCacheDrop(op.k, oc);
-			if (l2all && oc.ocCtx) {
+			if (l2all) {
 				const l2key = await ocL2KeyNow(oc, env0, op.k);
-				if (l2key !== null) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(l2key)); } catch {} }
+				if (l2key !== null) { try { ocHold(oc, ocL2Writer(oc, getEnv).del(l2key)); } catch {} }
 			}
 			return { ok: false };
 		}
 		const ttlS = op.ttl;
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : ttlS > 0 ? now + ttlS * 1000 : 0, oc); // #1078: a versioned key cannot go stale
 		// The key is built now, so a set that the undo log holds past a bulk change stays under the old token (#3851).
-		const kvKey = l2all && ocL2Allowed(op.k) && oc.ocCtx ? await ocL2KeyNow(oc, env0, op.k) : null;
+		const kvKey = l2all && ocL2Allowed(op.k) ? await ocL2KeyNow(oc, env0, op.k) : null;
 		if (kvKey !== null) { // #2646
 			const ttl = Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0))); // N6: a ceiling on every persistent set
-			const key = op.k, value = op.v, ctx = oc.ocCtx;
+			const key = op.k, value = op.v;
 			const doSet = () => {
 				if (req0 && req0.poisoned) return;
 				try {
 					const write = ocL2Writer(oc, getEnv).set(kvKey, value, ttl);
-					if (write) ctx.waitUntil(write);
+					if (write) ocHold(oc, write);
 				} catch {}
 			};
 			const undo = getUndoLog();
@@ -310,7 +321,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const keys = new Set(op.k);
 		cancelHeldCacheWrites(getUndoLog(), (key) => keys.has(key));
 		let n = 0;
-		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2all && oc.ocCtx) { const l2key = await ocL2KeyNow(oc, env0, k); if (l2key !== null) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(l2key)); } catch {} } } }
+		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2all) { const l2key = await ocL2KeyNow(oc, env0, k); if (l2key !== null) { try { ocHold(oc, ocL2Writer(oc, getEnv).del(l2key)); } catch {} } } }
 		return { n };
 	}
 	if (op.op === 'cap') {

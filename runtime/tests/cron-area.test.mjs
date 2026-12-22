@@ -168,3 +168,12 @@ test('pagefeather#3221 (REVIEW-3255-ERNST F2): the cron leg binds the alarm obje
 	assert.equal(atBoot, storage, 'set before the leg boots or reuses the runtime');
 	assert.equal(x.packs.storageOf, 'php-0');
 });
+
+test('runCron: the leg starts its own object-cache request state, not the one the last request left (#4026)', async () => {
+	let begun = 0;
+	const oc = { ocReq: { writes: new Set(['posts\0old']), poisoned: true }, ocL2W: { beginRequest: () => { begun++; } } };
+	await leg({ oc });
+	assert.equal(oc.ocReq.poisoned, false, 'a poisoned request would stop every store write of the leg');
+	assert.equal(oc.ocReq.writes.size, 0);
+	assert.equal(begun, 1, 'the PUT cap starts again');
+});

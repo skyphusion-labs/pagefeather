@@ -28,7 +28,11 @@ class JS_Object_Cache {
 	private $persist_allow = null;
 	/** @var int Default expire (seconds) for a persistent set in approach-A isolated mode; 0 means none. */
 	private $default_ttl = 0;
-	/** @var bool Force the cache off this request (spike-gated x-oc-off), for a clean same-binary bracket. */
+	/**
+	 * @var bool Force the cache off this request (spike-gated x-oc-off), for a clean same-binary bracket. Nothing is read
+	 * from the cross-request store or kept in it. A set, replace, incr or delete still DROPS the stored entry (#4027), so
+	 * that a later request does not read the old value; add() is a fill and drops nothing.
+	 */
 	private $force_off = false;
 	/**
 	 * @var array<string,bool> Groups under exact invalidation (#296 (2)): JS_OBJECT_CACHE_VERSIONED.
@@ -116,8 +120,8 @@ class JS_Object_Cache {
 	 * nobody asks for any more. No table, no row or an error: the group keeps its unversioned posture
 	 * (for options on approach A, #491: per request only).
 	 */
-	private function version_gate( $group ) {
-		if ( null !== $this->versions || ! isset( $this->versioned[ $group ] ) || $this->force_off ) {
+	private function version_gate( $group, $write = false ) {
+		if ( null !== $this->versions || ! isset( $this->versioned[ $group ] ) || ( $this->force_off && ! $write ) ) {
 			return;
 		}
 		$this->versions = array();
@@ -391,9 +395,22 @@ class JS_Object_Cache {
 	}
 
 	private function persistent( $group ) {
-		if ( $this->force_off ) {
-			return false;
+		return ! $this->force_off && $this->stores( $group );
+	}
+
+	/** #4027: under x-oc-off, drop what the store holds for a key that this request writes. */
+	private function drop_stored( $key, $group ) {
+		if ( ! $this->force_off || self::durable( $group ) ) {
+			return;
 		}
+		$this->version_gate( $group, true ); // the key must be the stored one: a versioned group has its version in it
+		if ( $this->stores( $group ) ) {
+			$this->call( array( 'op' => 'del', 'k' => array( $this->pkey( $key, $group ) ) ) );
+		}
+	}
+
+	/** Whether the group is kept in the cross-request store at all. */
+	private function stores( $group ) {
 		// #1199: transients never go to the cross-request cache: the database holds them (durable(); per request while
 		// WordPress installs).
 		if ( 'transient' === $group || 'site-transient' === $group ) {
@@ -555,6 +572,11 @@ class JS_Object_Cache {
 	}
 
 	public function set( $key, $data, $group = 'default', $expire = 0 ) {
+		$this->drop_stored( $key, $group );
+		return $this->put( $key, $data, $group, $expire );
+	}
+
+	private function put( $key, $data, $group, $expire ) {
 		if ( self::durable( $group ) ) {
 			return $this->durable_set( $key, $data, $group, $expire );
 		}
@@ -587,7 +609,7 @@ class JS_Object_Cache {
 		}
 		$found = false;
 		$this->get( $key, $group, false, $found );
-		return $found ? false : $this->set( $key, $data, $group, $expire );
+		return $found ? false : $this->put( $key, $data, $group, $expire );
 	}
 
 	public function add_multiple( array $data, $group = 'default', $expire = 0 ) {
@@ -601,18 +623,22 @@ class JS_Object_Cache {
 	public function replace( $key, $data, $group = 'default', $expire = 0 ) {
 		$found = false;
 		$this->get( $key, $group, false, $found );
-		return $found ? $this->set( $key, $data, $group, $expire ) : false;
+		if ( ! $found ) {
+			$this->drop_stored( $key, $group ); // under x-oc-off the get did not look in the store
+			return false;
+		}
+		return $this->set( $key, $data, $group, $expire );
 	}
 
 	public function delete( $key, $group = 'default' ) {
 		if ( self::durable( $group ) ) {
 			return $this->durable_delete( $key, $group );
 		}
-		$this->version_gate( $group );
+		$this->version_gate( $group, true );
 		$had = $this->has_local( $key, $group );
 		unset( $this->cache[ $group ][ $key ] );
 		$this->missing[ $group ][ $key ] = true;
-		if ( $this->persistent( $group ) ) {
+		if ( $this->stores( $group ) ) { // #4027: also under x-oc-off
 			$r = $this->call( array( 'op' => 'del', 'k' => array( $this->pkey( $key, $group ) ) ) );
 			return $had || ! empty( $r['n'] );
 		}
@@ -640,6 +666,7 @@ class JS_Object_Cache {
 		$found = false;
 		$value = $this->get( $key, $group, false, $found );
 		if ( ! $found ) {
+			$this->drop_stored( $key, $group );
 			return false;
 		}
 		$value = max( 0, ( is_numeric( $value ) ? (int) $value : 0 ) + (int) $offset );

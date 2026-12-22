@@ -15,7 +15,7 @@ import { approachACronEnabled } from '../a-cron.mjs';
 import { platformFailures, frameProvesRollback } from '../write-loss.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { DEDUPE_PREFIX } from '../email-handoff.mjs';
-import { ocReqForget } from './object-cache.mjs';
+import { ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { txnEnd } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
@@ -91,6 +91,10 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		if (frame && frame.ctx) bindPackStorage(x.packs, frame.ctx); // pagefeather#3221: the alarm's object, inside the lock (REVIEW-3255-ERNST F2)
 		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const runEpochAtStart = x.runEpoch();
+		// #4026: the leg is its own object-cache request. Without this it kept the last request's state: a poisoned one stopped
+		// every store write of the leg, and its PUT count could be used up.
+		ocReqBegin(x.oc);
+		x.oc.ocL2W?.beginRequest();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.

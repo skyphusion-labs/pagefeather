@@ -169,5 +169,20 @@ $m2 = new JS_Object_Cache();
 $m2->get( 'alloptions', 'options', false, $found );
 check( '#734: the table there: no vmiss', 0 === $vmiss() );
 
+// #4027: under x-oc-off a delete must drop the entry the store really holds: a versioned group has its version in the key.
+$GLOBALS['ops'] = array();
+$live = new JS_Object_Cache();
+$live->set( 'k4027', 'old', 'options' );
+$stored = $GLOBALS['ops'][0]['k'];
+$_SERVER['HTTP_X_OC_OFF'] = '1';
+foreach ( array( 'delete', 'set' ) as $write ) {
+	$GLOBALS['ops'] = array();
+	$off = new JS_Object_Cache();
+	'delete' === $write ? $off->delete( 'k4027', 'options' ) : $off->set( 'k4027', 'new', 'options' );
+	$dels = array_values( array_filter( $GLOBALS['ops'], function ( $op ) { return 'del' === $op['op']; } ) );
+	check( "#4027: a $write of a versioned group under x-oc-off drops the versioned key", 1 === count( $dels ) && $stored === $dels[0]['k'][0] );
+}
+unset( $_SERVER['HTTP_X_OC_OFF'] );
+
 echo $fail ? "$fail failing check(s)\n" : "all checks pass\n";
 exit( $fail ? 1 : 0 );
