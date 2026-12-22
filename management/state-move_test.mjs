@@ -61,16 +61,16 @@ async function loseEachRequest(prepare, step, end) {
     let two = false;
     for (const name of ['source', 'destination']) {
       const { driver } = start[name];
-      const checked = { read: s => driver.read(s), async atomic(statements) {
+      const checked = { ...driver, async atomic(statements) {
         try { return await driver.atomic(statements); } finally {
           if ((await Promise.all(sides.map(canWrite))).every(Boolean)) two = true;
         }
       } };
       const lossy = loss?.name === name ? losing(checked, loss.method, loss.at, loss.arrived) : checked;
-      input[name] = { ...start[name], driver: Object.fromEntries(['read', 'atomic'].map(method => [method, s => {
+      input[name] = { ...start[name], driver: { ...driver, ...Object.fromEntries(['read', 'atomic'].map(method => [method, s => {
         count[name + ' ' + method] = (count[name + ' ' + method] ?? 0) + 1;
         return lossy[method](s);
-      }])) };
+      }])) } };
     }
     await check(() => step(input), () => step(start), count, sides);
     assert.equal(two, false, 'two stores can write: ' + JSON.stringify(loss));
@@ -151,7 +151,7 @@ test('a store with more rows than one page and one request is copied', () => loc
     INSERT INTO principals SELECT 't', printf('p%05d', i) || ? FROM n`, params: ['x'.repeat(700)] }]);
   const snapshot = await readSnapshot(source);
   let requests = 0;
-  const counting = { read: s => destination.driver.read(s), atomic: s => { requests++; return destination.driver.atomic(s); } };
+  const counting = { ...destination.driver, atomic: s => { requests++; return destination.driver.atomic(s); } };
   await stageSnapshot({ ...destination, driver: counting }, snapshot, { expectedStoreId: 'store-2' });
   assert.ok(requests > 1200 * 700 / 100000, 'the limit in characters: ' + requests);
   assert.ok(requests < 30, String(requests));
@@ -161,7 +161,7 @@ test('a hosted driver with writes off is not a destination, and it gets no write
   const f = await usedStore(await open());
   const source = sideOf(f, 'store-1'), { driver } = await open();
   let writes = 0;
-  const destination = sideOf({ driver: gated({ read: s => driver.read(s), atomic: s => { writes++; return driver.atomic(s); } }, false) }, 'store-2');
+  const destination = sideOf({ driver: gated({ ...driver, atomic: s => { writes++; return driver.atomic(s); } }, false) }, 'store-2');
   await assert.rejects(stageSnapshot(destination, await readSnapshot(source), { expectedStoreId: 'store-2' }), error => error.code === 'stage');
   assert.equal(writes, 0);
 }));

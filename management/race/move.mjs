@@ -30,6 +30,9 @@ export const LIVE_CASES = Object.freeze([
 ]);
 const schemaText = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
+// The cases use each kind of work. A driver can declare a limit on the work that
+// its store may start, so the test lifts it. A host cannot.
+const lifted = driver => ({ ...driver, work: 'any' });
 const newStore = async driver => { await emptyStore(driver); await migrateStore(driver, schemaText); return { driver }; };
 
 // Run one case with the target on one side.
@@ -80,7 +83,7 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
     if (report.noReplies.list.length < 50) report.noReplies.list.push(row);
     log('no reply: ' + JSON.stringify(row));
   };
-  const hosted = watched(adapt(main.driver), note);
+  const hosted = lifted(watched(adapt(main.driver), note));
   const usage = () => {
     const a = main.usage(), b = pool?.usage() ?? { written: 0, requests: 0 };
     return { written: a.written + b.written, requests: a.requests + b.requests };
@@ -257,7 +260,7 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
 
 // Offline only: each case, with the target on each side in turn.
 export async function runMoveContract({ target, close }, log) {
-  const { driver, close: disconnect } = connect(target);
+  const { driver: declared, close: disconnect } = connect(target), driver = lifted(declared);
   let passed = 0, failed = 0;
   try {
     for (const side of ['source', 'copy', 'third']) for (const name of Object.keys(moveCases)) {

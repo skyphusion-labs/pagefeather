@@ -250,7 +250,9 @@ ID for a second store.
    the store IDs, the generation, the number of rows, the work that is running,
    queued or not known, the sites with no binding on the new side, and what is
    not copied. Go on only if `canPause` is true.
-3. Stop the services that use the source.
+3. Stop the services that use the source. If the source is Bunny DB, compare it
+   with your own record now. See the last Bunny DB item in the
+   [limits](#limits-of-a-move).
 4. `pauseSource({ source, generation, claimId, actor })` stops each write of the
    source. It is refused while an operation runs. Finish that operation, or
    settle it, first.
@@ -377,6 +379,13 @@ archive, the [backup](management-backup.md) adds a key.
   in which Bunny DB can lose it. The other limit of Bunny DB, 4096 frames, has no
   time, so a loss after the wait is still possible in theory. `lossWindow: 0` on
   a side is only for a provider that does not lose a confirmed write.
+- A move does not find a removal that Bunny DB lost before the move. If the
+  removal of a grant or a passkey was lost, the copy has that grant or passkey.
+  On Bunny DB it can start only the test change. On a store with no limit, such
+  as SQLite or D1, it can start all work that the grant permits. So before you
+  move from Bunny DB, compare the tokens, grants, passkeys, enrollments and
+  policies with your own record, and do each lost change again. See "Writes that
+  Bunny Database can lose" in the [race test page](management-race.md).
 - The writer row stops each write that goes through `management/store.mjs`. A
   party with the database key can write past it. After a move, revoke the
   database key of the old service.
