@@ -288,6 +288,13 @@ test('a hosted read refuses each statement that is not a read, before any reques
     db.close();
   }
   assert.throws(() => checkRead(s('DELETE FROM a')), StoreError);
+  // A name in brackets is left out, and one with a bracket in it is refused.
+  checkRead(s('SELECT [a b] FROM t'));
+  assert.throws(() => checkRead(s('SELECT [a[b] FROM t')), StoreError);
+  // Many open brackets and no close. A pattern that looks to the end from each one takes many seconds here.
+  const started = performance.now();
+  assert.throws(() => checkRead(s('SELECT ' + '['.repeat(1_000_000))), StoreError);
+  assert.ok(performance.now() - started < 2000);
 });
 
 test('D1 driver: a read whose reply shows a write is an error', async () => {

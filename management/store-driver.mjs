@@ -66,7 +66,9 @@ export const NOW = sql`CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS 
 // SQLite reads $a(...) as one parameter name, also with a quote mark in it, and
 // then this check and SQLite do not agree where a text starts. So a named
 // parameter ($, @, # or :) is refused. The store uses only ? parameters.
-const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g;
+// A name in brackets holds no bracket: an open bracket stays in the text and the statement is refused. So the
+// time of this check grows only with the length of the text.
+const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\[\]]*\]/g;
 export function checkRead(statement) {
   const text = checkStatement(statement).sql.replace(quoted, ' x ');
   if (!/^\s*(?:SELECT\b|WITH\b|PRAGMA\s+table_info\s*\()/i.test(text) || /;|--|\/\*|['"`[]/.test(text) || /[$@#:]/.test(text) ||

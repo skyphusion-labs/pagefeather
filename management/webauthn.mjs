@@ -16,7 +16,7 @@ const need = (condition, code) => { if (!condition) throw new WebAuthnError(code
 export function encodeBase64url(bytes) {
   let text = '';
   for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 // One text for one value: no padding, no other alphabet, no loose final bits.
 export function decodeBase64url(text) {

@@ -134,6 +134,24 @@ test('N7: a store without the rules of version 2 is refused, and a migration lea
   } finally { control.db.close(); }
 });
 
+// The last statement of a migration names each object of the schema file with its type and its table.
+test('the objects that a migration expects, also for long hostile text', async () => {
+  const expected = async text => {
+    let sent;
+    await migrateStore({ read: async () => ({ rows: [] }), atomic: async statements => { sent = statements.at(-1); } }, text);
+    return JSON.parse(sent.params[0]).map(row => row.slice(0, 3));
+  };
+  assert.deepEqual(await expected([
+    'CREATE TABLE IF NOT EXISTS a (b);', 'CREATE UNIQUE INDEX i ON a (b);',
+    'CREATE TRIGGER t BEFORE DELETE ON a BEGIN', 'SELECT 1 FROM c JOIN d ON d.e = 1;', 'END;',
+  ].join('\n')), [['table', 'a', 'a'], ['index', 'i', 'a'], ['trigger', 't', 'a']]);
+  const name = '0'.repeat(200_000);
+  const started = performance.now();
+  assert.deepEqual(await expected(`CREATE TABLE ${name} (b);`), [['table', name, name]]);
+  assert.deepEqual(await expected(`CREATE INDEX ${name}${' ON'.repeat(100_000)};`), [['index', name, 'ON']]);
+  assert.ok(performance.now() - started < 2000);
+});
+
 test('migration refuses a store that it does not know', async () => {
   for (const text of ['CREATE TABLE tokens (x)', version1 + 'INSERT INTO schema_version VALUES (3);',
     version1 + 'DELETE FROM schema_version;', version1 + 'ALTER TABLE operations ADD COLUMN extra TEXT;']) {
