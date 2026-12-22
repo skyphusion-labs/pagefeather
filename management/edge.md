@@ -123,7 +123,15 @@ frame-ancestors 'none'`. A page can set its own policy for the last two.
 Every response from the three hosts has `Cache-Control: private, no-store,
 no-cache, max-age=0`, `CDN-Cache-Control: no-store` and
 `Surrogate-Control: no-store`. Also keep caches off for these paths in the
-provider, including the Bunny Pull Zone. The provider caches are not measured.
+provider.
+
+A Bunny Pull Zone, as Bunny makes it, gives the visitor `public, max-age=0` in
+place of the header of the service (measured on one live zone on 2026-12-22 UTC).
+The install command thus adds one edge rule that sets the header for all paths,
+and keeps both cache time values at 0. `install` and `upgrade` then read one
+reply of the service and need `no-store` in it. `status` names a zone where the
+rule is absent, disabled or different, or where a cache time value is not 0.
+The other provider caches are not measured.
 Every protected request needs a fresh grant decision.
 
 ## Store
