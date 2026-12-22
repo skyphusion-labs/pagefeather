@@ -7,7 +7,7 @@
 // source and destination are { driver, storeId, host, lossWindow }. A claim ID
 // comes from the caller, who writes it down before the call.
 import { canonical, isEmptyStore, readSnapshot, stagedGeneration, transferError, validateSnapshot, verifyStaged } from './state-snapshot.mjs';
-import { managementStore } from './store.mjs';
+import { managementStore, moveSteps } from './store.mjs';
 
 // Bunny Database can lose a write that it reported as done, if its primary
 // fails within 10 seconds. So each step waits, and then reads what is stored.
@@ -19,6 +19,7 @@ const notConfirmed = 'The step is not confirmed. Do not start a service. Run the
 const ownWrite = 'The copy has a write of its own. Move the state back into a new store.';
 
 const storeOf = ({ driver, storeId }, generation) => managementStore(driver, { storeId, generation });
+const stepsOf = ({ driver, storeId }, generation) => moveSteps(driver, { storeId, generation });
 const missing = (sites, bindings) => {
   if (!Array.isArray(bindings)) transferError('bindings');
   const ready = new Set(bindings.filter(b => b?.ready === true).map(b => canonical([b.tenant, b.site])));
@@ -103,13 +104,13 @@ export async function activateMove({ source, destination, snapshot, bindings, cl
     const now = await readSnapshot(source);
     const content = ({ digest, cutoff: { at, ...cutoff }, ...rest }) => canonical({ ...rest, cutoff });
     if (content(now) !== content(snapshot)) transferError('reconcile', 'The source is not equal to the snapshot. Make a new snapshot.');
-    const { kind } = await storeOf(source, snapshot.cutoff.generation).writers.retire({ claimId: claimIds.retire, actor,
+    const { kind } = await stepsOf(source, snapshot.cutoff.generation).retire({ claimId: claimIds.retire, actor,
       destination: destination.storeId, snapshot: snapshot.digest, last: snapshot.audit.last });
     if (kind === 'refused') transferError('reconcile', 'The source changed after the snapshot. Make a new snapshot.');
   }
   await confirm(source, generation, 'paused');
   if (!await lastStep(source, 'writer.moved', destination.storeId, snapshot.digest)) transferError('reconcile', notConfirmed);
-  const { kind } = await storeOf(destination, generation).writers.open({ claimId: claimIds.open, actor,
+  const { kind } = await stepsOf(destination, generation).open({ claimId: claimIds.open, actor,
     source: source.storeId, snapshot: snapshot.digest, last: copy.last });
   if (kind === 'refused') transferError('reconcile', 'The copy changed after it was checked.');
   await confirm(destination, generation + 1, 'active');
@@ -133,14 +134,14 @@ export async function cancelMove({ source, destination, snapshot, claimIds, acto
       if (!open && row?.generation !== generation) transferError('reconcile', ownWrite);
       const current = open ? generation + 1 : generation;
       const last = open?.digest ?? (await verifyStaged(destination, snapshot, { expectedStoreId: destination.storeId })).last;
-      const { kind } = await storeOf(destination, current).writers.abandon({ claimId: claimIds.abandon, actor,
+      const { kind } = await stepsOf(destination, current).abandon({ claimId: claimIds.abandon, actor,
         source: source.storeId, snapshot: digest, last, phase: open ? 'active' : 'paused' });
       if (kind === 'refused') transferError('reconcile', ownWrite);
     }
     await settled(destination);
     given = await lastStep(destination, 'writer.abandoned', source.storeId, digest);
     if (!given) transferError('reconcile', notConfirmed);
-    const { kind } = await storeOf(source, generation).writers.reclaim({ claimId: claimIds.reclaim, actor,
+    const { kind } = await stepsOf(source, generation).reclaim({ claimId: claimIds.reclaim, actor,
       destination: destination.storeId, snapshot: digest, last: moved.digest });
     if (kind === 'refused') transferError('reconcile', notConfirmed);
   }

@@ -8,7 +8,7 @@ import { approved, confirmable, everyWrite, everything, id, kind, raw, registerP
   submitWrite, digestOf, TTL, writeRequest } from './store-contract.mjs';
 import { STATE_TABLES, StateTransferError, canonical, readSnapshot, stageSnapshot, validateSnapshot, verifyStaged } from './state-snapshot.mjs';
 import { activateMove, cancelMove, pauseSource, previewMove, resumeSource } from './state-move.mjs';
-import { HOST_CHANGE_MARGIN, managementStore } from './store.mjs';
+import { HOST_CHANGE_MARGIN, managementStore, moveSteps } from './store.mjs';
 import { StoreError } from './store-driver.mjs';
 
 export const HOST = 'manage.example';
@@ -434,7 +434,8 @@ export const moveCases = {
     const snapshot = await stagedMove(source, destination);
     const other = digestOf(), { last, generation } = await verifyStaged(destination, snapshot, { expectedStoreId: 'store-2' });
     const input = side => ({ ...op(), destination: 'store-2', source: 'store-1', snapshot: snapshot.digest, last: other, ...side });
-    const from = storeAt(f, 'store-1', 2).writers, to = storeAt(copy, 'store-2', generation).writers;
+    const stepsAt = (host, storeId, at) => moveSteps(host.driver, { storeId, generation: at });
+    const from = stepsAt(f, 'store-1', 2), to = stepsAt(copy, 'store-2', generation);
     const head = async side => (await rows(side, 'SELECT digest FROM audit ORDER BY seq DESC LIMIT 1'))[0].digest;
     assert.equal(await head(f), snapshot.audit.last);
     await kind(from.reclaim(input({ last: snapshot.audit.last })), 'refused', 'reclaim of a source that did not move');
@@ -443,9 +444,9 @@ export const moveCases = {
     await kind(to.open(input()), 'refused', 'open with another last row');
     await kind(to.abandon(input({ phase: 'paused' })), 'refused', 'abandon with another last row');
     await kind(to.abandon(input({ last, phase: 'paused' })), 'won');
-    await kind(storeAt(copy, 'store-2', generation + 1).writers.open(input({ last: await head(copy) })), 'refused', 'open of a copy that was given up');
-    await kind(storeAt(f, 'store-1', 3).writers.reclaim(input()), 'refused', 'reclaim with another last row');
-    await kind(storeAt(f, 'store-1', 3).writers.reclaim(input({ last: await head(f) })), 'won');
+    await kind(stepsAt(copy, 'store-2', generation + 1).open(input({ last: await head(copy) })), 'refused', 'open of a copy that was given up');
+    await kind(stepsAt(f, 'store-1', 3).reclaim(input()), 'refused', 'reclaim with another last row');
+    await kind(stepsAt(f, 'store-1', 3).reclaim(input({ last: await head(f) })), 'won');
     assert.deepEqual([(await writerOf(source)).phase, (await writerOf(copy)).phase], ['active', 'paused']);
   },
 

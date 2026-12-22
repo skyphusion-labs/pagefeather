@@ -344,6 +344,14 @@ archive, the [backup](management-backup.md) adds a key.
 
 ## Limits of a move
 
+- **The four steps that move the authority do not check the other store.** They
+  are `retire`, `open`, `abandon` and `reclaim`. Each one reads only its own
+  database. `open` sees that the store is a copy that no one gave up. It cannot
+  see a second copy. So a direct call of `open` on a second copy gives a
+  second active writer. `managementStore` does not have these steps. `moveSteps`
+  has them, only `management/state-move.mjs` may use it, and a test fails if
+  another shipped file does. Always use `activateMove` and `cancelMove`, which
+  read both stores.
 - **A copy of a store that was not paused cannot become active.** You can stage
   it and look at it. An operation can have run after that snapshot, and the copy
   does not know it. Activation could then repeat that operation. The refusal
