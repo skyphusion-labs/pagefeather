@@ -167,7 +167,8 @@ test('the operator command migrates one existing store', () => {
 
 // The product modules of this directory. The rest are tests and test tools. No
 // product module may import one of those, because they can write.
-const testCode = /_test\.mjs$|^(fixtures|race)\/|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
+// bundle/dist is ignored by git. build.mjs makes it from the files that are scanned.
+const testCode = /_test\.mjs$|^(fixtures|race|bundle\/dist)\/|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
 const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
   .filter(name => name.endsWith('.mjs') && !testCode.test(name)).sort()
   .map(name => ({ name, text: readFileSync(new URL(name, import.meta.url), 'utf8') }));

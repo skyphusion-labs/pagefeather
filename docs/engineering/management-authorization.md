@@ -2,8 +2,9 @@
 
 Design for #3229. The architecture is tracked in #3228. The current
 service exposes health, OpenAPI, authorized operation reads and the
-configured read-only site status route. Submission remains disabled.
-The remaining controls below are requirements for future submission.
+configured read-only site status route. It can also submit and cancel a harmless
+test change. Those [write routes](../../management/edge.md#write-routes) are off
+by default. The remaining controls below are requirements for other work.
 
 ## Grants
 
@@ -30,7 +31,7 @@ match the actions used by the service.
 | sites.delete_data | Site | Pending deletion, #3234 |
 | operations.approve | Site | Internal approval store only. Pending route, #3234 |
 | packages.write | Site | Store only. No route and no executor |
-| packages.test_change | Site | Store only. No route and no executor |
+| packages.test_change | Site | Enforced by the write routes, which are off by default. No executor |
 
 `packages.test_change` permits the harmless test change only. It is separate
 from `packages.write` and `sites.write`, so a grant for one gives nothing for
@@ -69,8 +70,8 @@ read-only site status command. It selects the package, executable, state
 directory, site name, edge and provider credentials from operator
 configuration. Callers cannot supply arguments, paths or credentials.
 Pin and verify the CLI artifact at installation. Use a separate read-only
-provider token scoped to the account. Other execution and submission
-routes remain pending in #3232 and #3234. Remote agent read-only defaults
+provider token scoped to the account. Execution routes and the submission of
+other work remain pending in #3232 and #3234. Remote agent read-only defaults
 require a session policy that is not yet implemented.
 
 After authorization, status requests for the same tenant and site share
@@ -89,7 +90,7 @@ process and credential boundaries and resource limits are verified.
 ## Independent approval
 
 The [store contract](management-state.md#store-contract) implements independent approval.
-There is no HTTP approval or submission route. An approver must be a
+There is no HTTP approval route. An approver must be a
 different principal from the requester and hold operations.approve on the
 same site. A separate authenticated request supplies the approver token.
 A confirmation string cannot grant approval.
@@ -131,15 +132,22 @@ The digest is lowercase SHA-256 hex of the UTF-8 JSON encoding of
 `[site, request]`. The request is the exact validated canonical JSON string
 stored with the operation. It cannot change after submission. The approval stores
 the tenant, requester, operation ID, expiry, action and configuration revision in
-their own columns, and the claim compares each one. The server supplies the
+their own columns, and the claim compares each one. The code that runs the work
+takes the action from that column, or from `requiredAction()`, and never from a
+second parser. See [the action of an
+operation](../../management/README.md#the-action-of-an-operation). The server supplies the
 configuration revision at approval and dispatch. It must change when the
 execution configuration changes.
 
 One transaction checks the binding, the expiry and the two authorities,
 consumes the approval and changes the queued operation to running. A failed
 check changes neither record. A failed update cancels both changes. Only a
-claim that won permits execution. CLI confirmation remains required. Submission
-and execution integration remain disabled.
+claim that won permits execution. CLI confirmation remains required. Execution
+integration remains disabled.
+
+If you suspend a site, no queued operation of that site can be confirmed with a
+passkey. A test change that was confirmed before the suspension still gets its
+end, because that end changes only the record. It has no effect on the site.
 
 ## Evidence and recovery
 
@@ -148,8 +156,9 @@ outcomes. Public result projection excludes arbitrary messages.
 The read routes omit results from history. Each write through the
 [store contract](management-state.md#store-contract) adds an audit row in the
 same transaction. Retention limits for audit records remain pending in #3233.
-Request size, rate and concurrency limits for submission remain pending
-in #3234. Cookie-based sessions and CSRF protection remain pending for
+The write routes have fixed limits for the request size, the queued operations
+and the new operations of a tenant. A limit on the rate of reads and of refused
+requests remains pending in #3234. Cookie-based sessions and CSRF protection remain pending for
 browser integration. No cookie authentication is currently exposed.
 
 Disconnect must not cancel an accepted write. Interrupted writes have

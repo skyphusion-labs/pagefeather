@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { actions } from './actions.mjs';
+import { actions, requiredAction } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
 import { StoreError } from './store-driver.mjs';
@@ -75,8 +75,8 @@ async function submitWrite(f, key = 'k', extra = {}) {
     requesterDigest: f.dev.digest, ttl: TTL, ...extra }), 'won');
   return claimId;
 }
-async function approved(f, key) {
-  const operationId = await submitWrite(f, key);
+async function approved(f, key, extra) {
+  const operationId = await submitWrite(f, key, extra);
   const approvalId = id();
   await kind(f.store.approvals.issue({ claimId: approvalId, ...site, operationId, approverDigest: f.lead.digest,
     configRevision: 'c1', ttl: TTL }), 'won');
@@ -619,6 +619,20 @@ export const contractCases = {
     assert.equal(page.operations.length, 1);
     assert.equal((await f.store.operations.historyPage('t', 's', { cursor: page.nextCursor })).operations.length, 1);
     assert.equal(await f.store.operations.get('u', 's', late), null);
+  },
+
+  async 'operations: the action of a row decides, also when another parser reads a different command'(host, create) {
+    const f = await setup(host, create);
+    await kind(f.store.grants.add(f.grant('dev', actions.remove)), 'won');
+    // Go decodes this text into a struct as "remove" (#3446). JavaScript reads "write".
+    const request = '{"command":"write","Command":"remove"}';
+    const input = { ...site, key: 'k', request, requesterDigest: f.dev.digest, ttl: TTL };
+    await assert.rejects(async () => f.store.operations.submit({ ...input, claimId: id(), action: actions.remove }), /Invalid store input: action/);
+    const operation = await approved(f, 'k', { request });
+    await kind(f.store.operations.claim({ ...operation, claimId: id() }), 'won');
+    // An executor uses one of these two values, and they are equal.
+    const row = await f.store.operations.get('t', 's', operation.operationId);
+    assert.deepEqual([row.state, row.required_action, requiredAction(row.request)], ['running', actions.write, actions.write]);
   },
 
   async 'passkeys: a link and challenge work once, and the code must match'(host, create) {

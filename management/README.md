@@ -45,7 +45,12 @@ The service accepts only one origin and one Host header. The default is
 stops the start. A request with another host or port gets `wrong_origin`.
 See [hosting](edge.md).
 The current routes expose health, OpenAPI and authorized operation reads.
-Submission remains disabled pending the CLI metadata and approval contracts.
+The routes that submit and cancel a harmless test change are off by default.
+See [write routes](edge.md#write-routes). To turn them on for this local
+service, set `PF_MANAGEMENT_WRITES=test-change`, `PF_MANAGEMENT_STORE_ID` and
+`PF_MANAGEMENT_GENERATION`, and add the three names to `--allow-env` below. The
+two store values must be the same as in the database. Without access to the
+switch variable, the routes stay off.
 
 From the repository root, use a dedicated database directory.
 Startup requires exactly one row in `schema_version` with version 2.
@@ -145,6 +150,34 @@ its rules, and
 for the approval rules. `operationStore` in `management/operations.mjs` gives the
 service its reads only.
 
-No HTTP route submits, approves or runs work. Keep submission disabled until the
-transport and recovery contracts are complete. The transport must authenticate
-the requester and validate the complete request before it calls the store.
+One HTTP route submits the harmless test change, and one cancels it. No HTTP
+route approves or runs work. `completeTestChange` in `management/test-change.mjs`
+records the end of a confirmed test change. It has no executor.
+
+### The action of an operation
+
+A part of the service that runs work must take the action from `required_action`
+of the operation row, or from the command that `requiredAction()` in
+`management/actions.mjs` reads. Do not decode the stored request again with
+another parser and take the command from that. Parsers differ. For example, Go
+matches the names of struct fields without the letter case, so it can read
+`{"command":"write","Command":"remove"}` as `remove`. JavaScript reads `write`,
+and the store approved `write`.
+
+### The canonical request
+
+The store accepts a request only if it is exactly the text that JavaScript
+`JSON.stringify` gives for the parsed value:
+
+- UTF-8 with no byte order mark, no whitespace between tokens and no newline at
+  the end.
+- Each key one time. Keys that look like an array index (`0`, `7`, `12`) come
+  first, in ascending order. The other keys keep their order.
+- Numbers in the shortest JavaScript form: `1` and not `1.0`, `1e+21` and not
+  `1e21`, `0` and not `-0`. An integer above 2^53 must keep its exact value in
+  JavaScript.
+- `/` and characters outside ASCII are not escaped. Control characters use the
+  short escapes `\b`, `\t`, `\n`, `\f` and `\r`, or `\u00xx` in lowercase.
+- A surrogate without its partner is a lowercase `\udxxx` escape.
+
+The digest of the change covers these exact bytes.

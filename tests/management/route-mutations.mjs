@@ -1,0 +1,100 @@
+// Named mutants for the write routes, their switch and the status limit (#3234,
+// #3577). Each edit removes one rule, and the named test must then fail. CI runs
+// all of them. --check reads the anchors only. --only=<id> runs one mutant.
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const source = resolve(import.meta.dirname, '../../management');
+const read = file => readFileSync(join(source, file), 'utf8');
+const routes = 'write-routes.mjs', http = 'http.mjs', helper = 'test-change.mjs';
+const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/cloudflare.mjs', bunny = 'hosts/bunny.mjs';
+const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
+const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs';
+const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
+const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
+// [id, file, from, to, test file, part of the test name]
+const mutants = [
+  ['R01', routes, 'return accepted.includes(text) ?', 'return accepted.includes(text.trim()) ?', own, one],
+  ['R02', routes, `['{"command":"test-change"}']`, `['{"command":"test-change"}', '{"command":"write"}']`, own, one],
+  ['R03', routes, 'fatal: true, ignoreBOM: true', 'fatal: true', own, one],
+  ['R04', routes, "import { newClaimId } from './store.mjs';", "import { newClaimId } from './store.mjs';\nimport './execution.mjs';", own, 'N20: no executor is reachable'],
+  ['R05', routes, "if (request.headers.get('content-type') !== 'application/json') return refuse(415, 'unsupported_media_type');", '', own, refusals],
+  ['R06', routes, "if (new URL(request.url).search) return refuse(400, 'invalid_query');", '', own, refusals],
+  ['R07', routes, "if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) return refuse(400, 'invalid_idempotency_key');", '', own, refusals],
+  ['R08', routes, 'if (size + value.length > MAX_COMMAND_BYTES)', 'if (size > 4 * MAX_COMMAND_BYTES)', own, 'N22: a body without an end'],
+  ['R09', routes, 'reader.cancel().catch(() => {});', '', own, 'N22: a body without an end'],
+  ['R10', routes, "return result.kind === 'unknown' ? store.resolve(result.claimId) : result;", 'return result;', own, retry],
+  ['R11', routes, 'JSON.stringify([principal, key])', 'JSON.stringify([key])', own, retry],
+  ['R12', routes, "if (result.kind === 'existing')", 'if (false)', own, retry],
+  ['R13', routes, 'limited: 429,', '', own, 'N22: a tenant at its limit'],
+  ['R14', routes, 'row?.required_action === actions.testChange && row.principal', 'row?.principal', own, reads],
+  ['R15', routes, ' && row.principal === caller.principal', '', own, reads],
+  ['R16', routes, "if (!isOwnTestChange(row, caller)) return refuse(404, 'not_found');", "if (!row) return refuse(404, 'not_found');", own, cancels],
+  ['R17', routes, "if (row.state === 'cancelled') return cancelled;", '', own, cancels],
+  ['R18', routes, "refuseBody(request, [''])", "refuseBody(request, ['', ...acceptedCommands])", own, cancels],
+  ['R19', http, 'const caller = await authorized(request, tenant, site, actions.testChange);', 'const caller = await authorized(request, tenant, site, actions.write);', own, refusals],
+  ['R20', http, 'if (!caller.allowed) return denied(caller);', '', own, refusals],
+  ['R21', http, "writeStore && id && decision.kind === 'forbidden'", "id && decision.kind === 'forbidden'", own, reads],
+  ['R22', http, "writeStore && id && decision.kind === 'forbidden'", "writeStore && decision.kind === 'forbidden'", own, reads],
+  ['R23', http, '(decision.allowed || isOwnTestChange(operation, requester))', 'true', own, reads],
+  ['R24', guard, 'value => value === WRITES_ON', 'value => Boolean(value)', own, word],
+  ['R25', guard, 'value => value === WRITES_ON', 'value => String(value).toLowerCase().trim() === WRITES_ON', own, word],
+  ['R26', worker, 'writeStore: writes ? adapters : undefined', '...(writes ? { writeStore: adapters } : {})', own, 'cloudflare with private adapters: ' + word],
+  ['R27', worker, "cache[writes ? 'on' : 'off']", 'cache.on', own, 'cloudflare with private adapters: ' + word],
+  ['R28', bunny, 'writeStore: writesEnabled(writes) ? all : undefined', '...(writesEnabled(writes) ? { writeStore: all } : {})', own, 'bunny with private adapters: ' + word],
+  ['R29', local, 'if (!writesEnabled(value)) return undefined;', '', own, 'local: ' + word],
+  ['R30', local, "!storeId || ", '', own, 'N4: the local host takes'],
+  ['R31', local, "!/^[1-9][0-9]{0,14}$/.test(generation ?? '')", '!generation', own, 'N4: the local host takes'],
+  ['R32', local, 'generation: Number(generation) }', 'generation: 1 }', own, 'N4: the local host takes'],
+  ['R33', helper, 'if (row?.required_action !== actions.testChange)', 'if (!row)', own, 'test change: the helper'],
+  ['R34', helper, "if (row.state === 'completed') return { kind: 'completed' };", '', own, end],
+  ['R35', helper, "now.state === 'completed' ? 'completed' : kind", 'kind', own, 'test change: a completion with a stored'],
+  ['R36', guard, "headers.set('x-content-type-options', 'nosniff');", '', hostTests, 'simulated: a page keeps'],
+  ['R37', guard, 'if (!headers.has(name)) headers', 'headers', hostTests, 'simulated: a page keeps'],
+  ['R38', guard, "frame-ancestors 'none'\"", '"', hostTests, 'N17 only the exact origin'],
+  ['R39', guard, "'referrer-policy': 'no-referrer',", '', hostTests, 'N17 only the exact origin'],
+  ['R40', workerConfig, "if (writes && (writes.type !== 'plain_text' || !writesEnabled(writes.text))) refuse();", '', hostTests, 'N21 an install list'],
+  ['R41', bunnyConfig, "if (writes && (writes.type !== 'variable' || !writesEnabled(writes.value))) refuse();", '', hostTests, 'N21 an install list'],
+  ['R42', 'status-limit.mjs', ' || held >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
+];
+
+for (const [id, file, from, , tests, name] of mutants) {
+  if (read(file).split(from).length !== 2 || !read(tests).includes(name.replace(/^(cloudflare|bunny|local)( with private adapters)?: /, ''))) {
+    throw new Error('Invalid mutation anchor or test: ' + id);
+  }
+}
+const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
+const chosen = mutants.filter(([id]) => !only || id === only);
+if (!chosen.length) throw new Error('No mutant has the ID ' + only);
+
+function run(directory, tests, name) {
+  const args = ['test', '-A', '--reporter=tap'];
+  if (name) args.push('--filter=' + name);
+  args.push(join(directory, tests));
+  return spawnSync('deno', args, { encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1' } });
+}
+const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + name, 'm');
+if (process.argv.includes('--check')) {
+  console.log('Verified ' + mutants.length + ' unique route mutation anchors and named tests');
+} else {
+  const baselines = {};
+  for (const [id, file, from, to, tests, name] of chosen) {
+    baselines[tests] ??= run(source, tests, only && name);
+    const baseline = baselines[tests];
+    if (baseline.status !== 0) throw new Error('Unmodified tests failed: ' + tests + baseline.stderr + baseline.stdout.slice(-1000));
+    if (!line('ok', name).test(baseline.stdout)) throw new Error('The test for ' + id + ' did not run');
+    const scratch = mkdtempSync(join(tmpdir(), 'pf-route-mutant-'));
+    try {
+      const directory = join(scratch, 'management');
+      cpSync(source, directory, { recursive: true });
+      writeFileSync(join(directory, file), read(file).split(from).join(to));
+      const result = run(directory, tests, name);
+      if (result.status !== 1 || !line('not ok', name).test(result.stdout)) {
+        throw new Error('Route rule ' + id + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+      }
+      console.log('Route rule ' + id + ' failed as expected');
+    } finally { rmSync(scratch, { recursive: true }); }
+  }
+}
