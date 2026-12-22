@@ -308,6 +308,15 @@ try:
     pubd = os.path.join(T, "pub4")
     raises("a secret that equals a valid field makes the mask change the row: refused, never an edit (RV2-1653 S1)", lambda: P.publish_rows([lrow], lpins, pubd, VALS + [leaky_slug]), ValueError)
     check("  and nothing is written", os.path.exists(pubd), False)
+    # A pattern mask can also alter valid data after the first validation.
+    original_redact = P.R.redact_text
+    try:
+        P.R.redact_text = lambda text: (text.replace(BID, "aaaaaaaaaaaa"), 1)
+        raises("a different but well-formed build id after redaction is refused",
+               lambda: P.publish_rows([row], pins, pubd, VALS), ValueError)
+        check("pattern redaction left no changed file", os.path.exists(pubd), False)
+    finally:
+        P.R.redact_text = original_redact
     om, orx = P.R.mask_values, P.R.redact_text
     P.R.mask_values = lambda s, f: (s, 0)
     try:
@@ -750,6 +759,10 @@ try:
     check("  and does not find it by data-slug", RUN.plugin_row(page, "yoast-seo-name"), None)
     check("  and a prefix of the dir does not match (p0 is not p01)", RUN.plugin_row(page, "wordpress"), None)
     check("not_proven_off lists a row with no activate link, by dir", RUN.not_proven_off(b'<tr data-plugin="a/a.php"><td>x</td></tr>' + page), ["a"])
+    lookalike = page.replace(b'data-plugin=', b'data-old-data-plugin=')
+    check("a different attribute cannot select the plugin file", RUN.plugin_row(lookalike, "wordpress-seo"), None)
+    check("a different attribute cannot add an active plugin", RUN.not_proven_off(
+        b'<tr data-old-data-plugin="a/a.php"><td>x</td></tr>'), [])
     # RV2-1653 S3: liveness is the END marker, not any line
     State.drop_marker = True
     rc, out, err, *_ = run_main("a", only="classic-editor")
