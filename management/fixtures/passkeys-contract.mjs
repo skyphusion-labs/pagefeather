@@ -272,6 +272,21 @@ export const passkeyCases = {
     await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'enrollment', 'suspended site');
   },
 
+  async 'a passkey confirms only for a person with the grant on this site'(host) {
+    const f = await world(host);
+    for (const [principal, elsewhere] of [['guest', null], ['away', { tenant: 't', site: 's2' }]]) {
+      await kind(f.store.principals.add({ claimId: id(), actor: 'op', tenant: 't', principal }), 'won');
+      if (elsewhere) await kind(f.store.grants.add(f.grant(principal, actions.testChange, elsewhere)), 'won');
+      const device = await f.enabled({}, principal), target = await f.change();
+      await refused(f.flow.finishDecision(await f.sign(device, target)), 'store', principal);
+      assert.equal(await f.state(target), 'queued', principal);
+      // Only the grant on this site was missing.
+      await kind(f.store.grants.add(f.grant(principal, actions.testChange)), 'won');
+      await kind(f.flow.finishDecision(await f.sign(device, target)), 'ok', principal);
+      assert.equal(await f.state(target), 'completed', principal);
+    }
+  },
+
   async 'a policy for two people refuses a confirmation and permits a refusal'(host) {
     const f = await world(host);
     const device = await f.enabled();
@@ -284,6 +299,11 @@ export const passkeyCases = {
     assert.equal(result.state, 'refused');
     assert.equal(await f.state(target), 'refused');
     await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'store', 'decided change');
+    // The policy refused it, not the new revision: one person confirms again at revision 3.
+    await kind(f.store.policies.set({ claimId: id(), actor: 'op', ...site, selfConfirm: true, expectedRevision: 2 }), 'won');
+    const alone = await f.change({ policyRevision: 3 });
+    await kind(f.flow.finishDecision(await f.sign(device, alone)), 'ok');
+    assert.equal(await f.state(alone), 'completed');
   },
 
   async 'the admin address of a registration comes from the store'(host) {
