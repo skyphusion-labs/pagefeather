@@ -415,7 +415,7 @@ route, page or executor uses it. Build and test each item before the feature is 
 | --- | --- | --- |
 | One person confirms their own change, within the limits above | In the store, under the site policy. `approvals.issue` and `operations.claim` always refuse the same principal. Keep that for bearer tokens. | #3231 |
 | A store for passkeys, challenges and registration links | In the store. | #3231 |
-| A passkey confirmation bound to the change digest | In the store: `challenges.confirm`. The verifier and the routes are in `management/passkeys.mjs`. No host serves them. | #3231 |
+| A passkey confirmation bound to the change digest | In the store: `challenges.confirm`. The verifier and the routes are in `management/passkeys.mjs`. One switch, off by default, serves them for the test change only. | #3231 |
 | A package action, proposed `packages.write` | The action exists, and no executor does. `write` maps to the general `sites.write`. Do not grant that for this flow. | #3231 |
 | Enrollment revision per tenant and site, read inside the claim transaction | In the store. | #3231 |
 | One running or unknown operation per site | In the store. | #3233 |

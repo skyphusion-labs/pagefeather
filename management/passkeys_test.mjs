@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { WRITES_ON, WRITES_VAR } from './hosts/guard.mjs';
+import { WRITES_ON, WRITES_VAR, parseOrigin } from './hosts/guard.mjs';
 import { managementHandler, openapi } from './http.mjs';
 import { origin, passkeyCases, post, rpId } from './fixtures/passkeys-contract.mjs';
 import { adminHostAllowed, deriveChallenge, passkeyFlow, passkeyPurposes, passkeyRoutes } from './passkeys.mjs';
@@ -127,17 +127,19 @@ test('N25: the purposes are a closed set, and no code sets a cookie', () => {
   assert.doesNotMatch(source, /cookie|access-control/i);
 });
 
-// The switch of the write routes does not turn these on. The first host that
-// imports them must change this test.
-test('the routes are off: every host answers 404 and no other file imports them', async () => {
+// The one switch of the host turns these on (#3926). mount_test.mjs has the same
+// cases on each host with a real store.
+test('the routes are off without the switch, and only the shared handler has them', async () => {
+  const target = parseOrigin(origin);
   const hosts = {
-    shared: managementHandler({}),
-    'shared, writes on': managementHandler({ writeStore: {} }),
+    shared: managementHandler({ origin: target }),
+    'shared, no origin': managementHandler({ writeStore: {} }),
+    'shared, on': managementHandler({ writeStore: {}, origin: target }),
     worker: request => cloudflareHost().fetch(request, { CONTROLLER: {}, PF_MANAGEMENT_ORIGIN: origin }),
-    'worker, writes on': request => cloudflareHost().fetch(request,
+    'worker, on': request => cloudflareHost().fetch(request,
       { CONTROLLER: {}, PF_MANAGEMENT_ORIGIN: origin, [WRITES_VAR]: WRITES_ON }),
     bunny: bunnyHost({ origin, environmentNames: [] }),
-    'bunny, writes on': bunnyHost({ origin, environmentNames: [], writes: WRITES_ON }),
+    'bunny, on': bunnyHost({ origin, environmentNames: [], writes: WRITES_ON }),
   };
   const headers = { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
   for (const [name, handle] of Object.entries(hosts)) {
@@ -146,15 +148,15 @@ test('the routes are off: every host answers 404 and no other file imports them'
       const url = origin + path.replace('{tenant}', 't').replace('{site}', 's');
       for (const method of ['POST', 'GET']) {
         const response = await handle(new Request(url, { method, headers, body: method === 'POST' ? '{}' : undefined }));
-        assert.equal(response.status, 404, name + ' ' + method + ' ' + path);
+        // A route that is on refuses this empty input itself.
+        assert.equal(response.status, name.endsWith(', on') ? { POST: 400, GET: 405 }[method] : 404, name + ' ' + method + ' ' + path);
       }
     }
   }
   for (const writes of [false, true]) assert.ok(!Object.keys(openapi({ writes }).paths).some(path => path.includes('passkeys')));
   const directory = new URL('./', import.meta.url);
-  const files = readdirSync(directory, { recursive: true }).filter(file => /\.(mjs|js|ts)$/.test(file));
+  const files = readdirSync(directory, { recursive: true }).filter(file => /\.(mjs|js|ts)$/.test(file) &&
+    !/_test\.mjs$|^fixtures\//.test(file));
   const users = files.filter(file => /['"/]passkeys\.mjs['"]/.test(readFileSync(new URL(file, directory), 'utf8')));
-  // pages.mjs serves the routes. It is off too: see pages_test.mjs.
-  assert.deepEqual(users.sort(), ['fixtures/passkeys-contract.mjs', 'pages.mjs', 'pages_browser_test.mjs', 'pages_test.mjs',
-    'passkeys_test.mjs']);
+  assert.deepEqual(users.sort(), ['http.mjs', 'pages.mjs']);
 });

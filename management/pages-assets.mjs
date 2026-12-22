@@ -121,7 +121,7 @@ export function failureText(kind) {
 }
 `;
 
-export const register = String.raw`import { byId, clean, failureText, fromBase64, limitedText, messages, post, say, toBase64 } from './ui.js';
+export const register = String.raw`import { byId, clean, failureText, fromBase64, limitedText, messages, post, say, toBase64 } from '/assets/pages/ui.js';
 
 const api = document.querySelector('main').dataset.api, button = byId('register');
 const noLink = 'Open the one-time link that the operator gave you.';
@@ -209,7 +209,7 @@ button.addEventListener('click', async () => {
 });
 `;
 
-export const confirm = String.raw`import { byId, clean, fact, failureText, fromBase64, limitedText, messages, post, say, toBase64 } from './ui.js';
+export const confirm = String.raw`import { byId, clean, fact, failureText, fromBase64, limitedText, messages, post, say, toBase64 } from '/assets/pages/ui.js';
 
 const { api, operation: operationId } = document.querySelector('main').dataset;
 const confirmButton = byId('confirm'), refuseButton = byId('refuse'), buttons = [confirmButton, refuseButton];

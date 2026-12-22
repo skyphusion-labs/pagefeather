@@ -3,7 +3,8 @@
 // every host serves the same bytes. The rules are in
 // docs/engineering/management-authorization.md, section "Passkey pages".
 //
-// Off, with the passkey routes: no host gives the shared handler this function.
+// Off by default. http.mjs calls this only when the switch of the host is on, for
+// the pages and the passkey routes together (#3926).
 import { confirm, register, style, ui } from './pages-assets.mjs';
 import { registerPagePath } from './page-paths.mjs';
 import { passkeyRoutes } from './passkeys.mjs';

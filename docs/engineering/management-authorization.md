@@ -3,8 +3,9 @@
 Design for #3229. The architecture is tracked in #3228. The current
 service exposes health, OpenAPI, authorized operation reads and the
 configured read-only site status route. It can also submit and cancel a harmless
-test change. Those [write routes](../../management/edge.md#write-routes) are off
-by default. The remaining controls below are requirements for other work.
+test change, and a person can confirm it with a passkey on a page. Those routes
+and pages are off by default behind
+[one switch](../../management/edge.md#the-switch). The remaining controls below are requirements for other work.
 
 ## Grants
 
@@ -98,7 +99,7 @@ A confirmation string cannot grant approval.
 The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
 exceptions for #3231, under a site policy: a passkey assertion for one exact
 package change, or for a code-only return to a verified release. The store has the
-tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) exist, but no host serves the routes. Execution is not implemented. A bearer token never approves its own request.
+tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) serve only the test change, not a package change. Execution is not implemented. A bearer token never approves its own request.
 
 A bearer token approves site work only: write, restore, remove and delete data.
 The list is `approvalActions` in `management/actions.mjs`, and both the approval
@@ -159,8 +160,11 @@ holds the registration and confirmation flow and its four route handlers.
 Both use Web Crypto only, with no dependency and no host API.
 [Two pages](#passkey-pages) use the routes.
 
-**The routes are off.** No host imports them, and a test proves that each host
-answers 404 for them. The switch of the write routes does not turn them on.
+**The routes are off by default.** `PF_MANAGEMENT_WRITES`, with the exact value
+`test-change`, turns on the write routes, these routes and the pages, on each host.
+Any other value means off, and each path then gets the 404 of an unknown path. See
+[the switch](../../management/edge.md#the-switch). `passkeyFlow` accepts the test
+change only, so a stored package change gets the usual refusal.
 
 | POST below `/api/v1/tenants/{tenant}/sites/{site}/passkeys/` | Body | Reply |
 | --- | --- | --- |
@@ -268,15 +272,33 @@ its WordPress admin host equals the RP ID or is below it.
   physical authenticator is tested. The store cases run on local
   SQLite only until the D1 and Bunny Database adapters exist.
 
+### CPU time of one check
+
+Cloudflare Workers Free allows 10 ms of CPU time for one request. One check was
+measured on 2026-12-21 in local `workerd` 2026-12-16 on an Apple A18 Pro. This is
+not Cloudflare hardware, and the load of the computer was high.
+
+| CPU time of the process, median | ES256 | RS256, 2048 bits |
+| --- | --- | --- |
+| Request with no check, warm | 0.11 ms | 0.12 ms |
+| Request with one full `decision/finish` flow, warm | 0.26 ms | 0.26 ms |
+| More time for the first request of a new process | 3.3 ms | 3.5 ms |
+
+The warm values are 7 runs of 10,000 requests, and the highest run was 0.79 ms for
+one request. The last row is the difference between the medians of 40 new processes with
+the flow and 40 without it. The store was a stub, so the time of the store calls
+is not in these values. A check on a Cloudflare account is still necessary before
+hosted writes start.
+
 ## Passkey pages
 
 `management/pages.mjs` serves the two pages and their routes, and
 `management/pages-assets.mjs` holds the style and the scripts. The shared handler
 serves them, so each host serves the same bytes. No host asset service is used.
 
-**The pages are off**, as the routes are. A host gets them only if it passes
-`pages` to the handler, and no host file does. A test proves that only tests
-import `pages.mjs`.
+**The pages are off by default**, as the routes are. Only the shared handler makes
+them, and only when a host gives it a store for the switch and an origin with an
+RP ID. A test proves that no host file imports `pages.mjs`.
 
 | GET | Page |
 | --- | --- |

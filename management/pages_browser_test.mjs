@@ -23,7 +23,9 @@ async function won(promise) {
 }
 
 // A browser, the local host with the pages on, and a store with one enrolled site.
-async function world(run, { wrap = handler => handler, failedEnds = 0 } = {}) {
+// accepts is for the text of a change that no host takes today. The flow of the
+// host refuses it, so the pages then come before the host.
+async function world(run, { wrap = handler => handler, failedEnds = 0, accepts } = {}) {
   const dir = await Deno.makeTempDir({ prefix: 'pf-pages-' });
   const db = new DatabaseSync(dir + '/store.sqlite');
   let server, browser;
@@ -38,8 +40,9 @@ async function world(run, { wrap = handler => handler, failedEnds = 0 } = {}) {
     // The store does not take the end of a test change this many times.
     const completeTest = input => failedEnds-- > 0 ? { kind: 'unavailable' } : f.store.operations.completeTest(input);
     const store = { ...f.store, operations: { ...f.store.operations, completeTest } };
-    const flow = passkeyFlow({ store, origin: origin.origin, rpId: origin.rpId });
-    handler = wrap(localHandler({ origin, auth: {}, pages: passkeyPages({ flow }) }));
+    const flow = passkeyFlow({ store, origin: origin.origin, rpId: origin.rpId, accepts });
+    const host = localHandler({ origin, auth: {}, writeStore: store }), other = passkeyPages({ flow });
+    handler = wrap(accepts ? async request => await other(request) ?? host(request) : host);
     browser = await launch();
     const page = await browser.tab();
     const api = { f, flow, page, origin: origin.origin };
@@ -293,6 +296,15 @@ pages('a change that the page cannot show in full, or that needs two people, has
   await api.open(await api.change({ policyRevision: 2 }));
   assert.ok(await page.value(hidden('confirm') + ' && !' + hidden('refuse')));
   assert.match(await page.value(text('blocked')), /needs a second person/);
+}, { accepts: [actions.testChange, actions.packagesWrite] });
+
+pages('a host shows no change other than the test change', async api => {
+  const { page, f } = api;
+  await won(f.store.grants.add(f.grant('dev', actions.packagesWrite)));
+  await page.goto(api.changePage(await api.change({ action: actions.packagesWrite, request: '{"packages":["one"]}' })));
+  await api.status('This change cannot be shown');
+  await api.noButtons();
+  assert.ok(await page.value(hidden('change')));
 });
 
 pages('a cancelled passkey request changes nothing and can be tried again', async api => {

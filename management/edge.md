@@ -1,12 +1,13 @@
 # Management hosts
 
 One shared handler serves three hosts. The files in [hosts/](hosts/) hold
-configuration and wiring only. All three serve the same five GET routes, the
-same two write routes if you turn them on, and the same OpenAPI document.
+configuration and wiring only. All three serve the same five GET routes and the
+same OpenAPI document. If you turn [the switch](#the-switch) on, all three also
+serve the same write routes, passkey routes and pages.
 
 | Host | File | Configuration |
 | --- | --- | --- |
-| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG`; for the write routes `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION` |
+| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG`; for the switch `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION` |
 | Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
 | Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, optional `PF_MANAGEMENT_WRITES` |
 
@@ -34,12 +35,38 @@ The passkey RP ID is the full host name. An IP address cannot be an RP ID, so
 local passkeys need the `localhost` origin. A passkey on `localhost` gives no
 protection against another program of the same user.
 
+## The switch
+
+One variable, `PF_MANAGEMENT_WRITES`, turns on three parts together: the
+[write routes](#write-routes), the
+[passkey routes](../docs/engineering/management-authorization.md#passkeys) and
+the [pages](../docs/engineering/management-authorization.md#passkey-pages).
+
+| Value | Result |
+| --- | --- |
+| `test-change` | On |
+| `off` | Off. Bunny always gets this value for off |
+| No value, an empty value or any other value | Off |
+
+- The value must be exact. `Test-Change`, `true` and `1` mean off.
+- While the switch is off, each path of the three parts gets the same 404
+  `not_found` as an unknown path.
+- With the switch on, the test change is the only command that a person can ask
+  for, and the only one that a passkey can confirm or refuse.
+- The passkey routes and the pages need an RP ID. With the origin
+  `http://127.0.0.1` they stay off, and the write routes work.
+- The passkey routes are for the pages of this service only, so they are not in
+  the OpenAPI document.
+
+The local host also needs the ID and the generation of its store. It does not
+start with the switch on if one of them is missing or invalid. On a hosted host
+the switch does not turn on store writes: each hosted driver has its own
+constant, and today it is false. With the switch on, the pages open, and a write
+gets 503 `store_unavailable` or `unavailable`.
+
 ## Write routes
 
-The write routes are off by default. They exist only if `PF_MANAGEMENT_WRITES`
-is exactly `test-change`. Any other value, an empty value or no value means off.
-While they are off, each request that is not a GET gets 404 `not_found`, as if
-the routes did not exist.
+The write routes are off by default. See [the switch](#the-switch).
 
 | Route | Result |
 | --- | --- |
@@ -79,18 +106,11 @@ the routes did not exist.
   `operations.expire` ends it. `operations.settle` is for work in the state
   `unknown` only. An operator cannot cancel one operation directly
   ([#3915](https://github.com/skyphusion-labs/pagefeather/issues/3915)).
-- No route here confirms an operation. A bearer token cannot confirm. The
-  confirmation needs a passkey, and its page does not exist yet
-  ([#3865](https://github.com/skyphusion-labs/pagefeather/issues/3865)). A queued
-  test change expires after one hour.
+- No route here confirms an operation. A bearer token cannot confirm. A person
+  confirms with a passkey on the page `/changes/{tenant}/{site}/{operationId}`.
+  A queued test change expires after one hour.
 - There is no limit on the rate of reads or of refused requests
   ([#3914](https://github.com/skyphusion-labs/pagefeather/issues/3914)).
-
-The local host also needs the ID and the generation of its store. It does not
-start with the switch on if one of them is missing or invalid. On a hosted host
-the switch does not turn on store writes: each hosted driver has its own
-constant, and today it is false. With the switch on, a write gets 503
-`store_unavailable`.
 
 ## Security headers
 
@@ -121,8 +141,7 @@ writes are off (see [install.md](install.md)).
 A hosted service never holds a provider account key.
 
 The Worker has one D1 binding and three plain variables: the origin, the store
-id and the generation. If you turn the write routes on, it also has the switch
-variable. It has no secret. If the
+id and the generation. If you turn the switch on, it also has that variable. It has no secret. If the
 Worker environment has a variable with a Cloudflare API token name, every
 request gets 503 `forbidden_credential`.
 
@@ -147,6 +166,17 @@ The install command makes and checks these lists.
 version. `verifyBundle` in `management/bundle/verify.mjs` checks the files
 before an upload. `verifyDeployed` compares what a provider returns. The npm
 package holds the bundles and the manifest.
+
+A bundle holds the pages, the passkey routes and the write routes also when the
+switch is off. A test makes sure that no bundle holds text of a test or a
+fixture. The size of `service.mjs` before and after
+[#3926](https://github.com/skyphusion-labs/pagefeather/issues/3926), in bytes:
+
+| Host | Before | Before, gzip | After | After, gzip |
+| --- | --- | --- | --- | --- |
+| Local | 53,738 | 16,380 | 86,986 | 27,688 |
+| Cloudflare | 50,162 | 15,164 | 83,478 | 26,440 |
+| Bunny | 56,996 | 17,628 | 90,276 | 28,871 |
 
 ### For contributors
 

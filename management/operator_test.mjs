@@ -10,6 +10,8 @@ import { runManage } from './install/command.mjs';
 import { LOSS_WINDOW_MS } from './install/operator.mjs';
 import { loadRecord, saveRecord } from './install/record.mjs';
 import { registerPagePath } from './page-paths.mjs';
+import { parseOrigin } from './hosts/guard.mjs';
+import { localHandler } from './hosts/local.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId } from './store.mjs';
 
@@ -190,8 +192,12 @@ Deno.test('N18: no registration link before the host name is accepted, and only 
     const url = new URL(printed);
     assert.equal(url.origin, 'http://localhost:8799');
     assert.match(url.hash, /^#[\w-]{43}$/);
-    // The page route pattern itself, so the printed link and the served page cannot differ.
     assert.deepEqual(registerPagePath.exec(url.pathname)?.slice(1), [where[1], where[3]], url.pathname);
+    // The printed link opens the register page of the service, with the switch on.
+    const page = await localHandler({ origin: parseOrigin(url.origin, { localPort: 8799 }), auth: {}, writeStore: {} })(
+      new Request(url, { headers: { host: url.host } }));
+    assert.equal(page.status, 200, url.pathname);
+    assert.ok((await page.text()).includes('src="/assets/pages/register.js"'));
   } finally { await w.done(); }
 });
 

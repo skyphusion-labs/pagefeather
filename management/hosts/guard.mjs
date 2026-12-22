@@ -14,8 +14,9 @@ const pageDefaults = {
   'referrer-policy': 'no-referrer',
 };
 
-// The switch of the write routes (N21). Only this exact word turns them on, and
-// it names the one command that they take.
+// The one switch of the owner (N21, #3926). It controls the write routes, the
+// passkey routes and the pages. Only this exact word turns them on, and it names
+// the one command that they take.
 export const WRITES_VAR = 'PF_MANAGEMENT_WRITES';
 export const WRITES_ON = 'test-change';
 export const writesEnabled = value => value === WRITES_ON;
