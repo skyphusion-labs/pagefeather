@@ -48,11 +48,15 @@ Follow the WASI build instructions with these additions.
    origin with /site appended. Read login_password from private owner.json
    for the fixture account. The setup password changes during seeding.
 
-FastEdge setup presets the permalink structure and activates Twenty Twenty-One.
-Two seed checks confirm those values. They do not prove that saving permalinks
-or activating a theme through wp-admin works. The permalink redirect and
-activation query route still need hosted verification with changed values
-and separate readback (#3877). Keep both cases in the upstream suite.
+FastEdge starts with the fixture theme and plain permalinks. For a separate
+settings rehearsal before seeding, set B to the generated HTTPS origin plus
+/site and ADMIN_PASSWORD to the private setup password. With both throwaway
+flags still set, run `python3 -I research/wasi-edge/check-wp-settings.py`.
+It checks the marker, logs in, submits the permalink form and activates
+the other pinned theme through its nonce-bearing link. Each operation
+requires a 302 to the expected admin URL and an independent readback.
+Run it twice to leave the fixture theme active and a date-based permalink
+structure for the seed to change. Keep both cases in the upstream suite.
 
 ## Provider job
 
