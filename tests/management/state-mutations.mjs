@@ -113,6 +113,9 @@ const raceMutants = [
   ['R10', 'race/record.mjs', 'if (!found.owned) {', 'if (false) {', 'a resource with another name'],
   ['R11', 'race/record.mjs', '.includes(r.state)) && witness.refused;', '.includes(r.state));', 'a delete without its proof'],
   ['R12', 'race/record.mjs', "before[row.name] !== true ? 'unproven, not used'", "false ? 'unproven, not used'", 'live run: names and ids'],
+  ['R13', 'race/providers.mjs', "api('?page=1&per_page=100')", "api('')", 'live run: names and ids'],
+  ['R14', 'race/cli.mjs', 'if (control !== 200) throw', 'if (false) throw', 'the control call of the teardown must work'],
+  ['R15', 'race/providers.mjs', 'replicas: regionsOf(body.db.replicas_regions)', 'replicas: wanted.replicas_regions', 'the result shows only the regions'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

@@ -44,6 +44,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
     if (status !== 200 || !Array.isArray(body?.result)) throw new Stop('A Cloudflare list could not be read, status ' + status);
     return body.result;
   };
+  const verify = () => api('/tokens/verify');
   const d1List = () => listed('/d1/database?per_page=1000');
   const workerList = () => listed('/workers/scripts');
   const workerPath = name => '/workers/scripts/' + encodeURIComponent(name);
@@ -56,7 +57,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       return [{ type: 'd1', name: PREFIX + end }, { type: 'worker', name: worker, id: worker }]; },
     use(value) { record = value; },
     async preflight() {
-      const { status, body } = await api('/tokens/verify');
+      const { status, body } = await verify();
       if (status !== 200 || body?.result?.status !== 'active') throw new Stop('The Cloudflare token is not an active token of this account, status ' + status);
       const end = Date.parse(body.result.expires_on ?? '');
       if (!(end - Date.now() <= DAY)) throw new Stop('The Cloudflare token must end within 24 hours');
@@ -114,7 +115,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
         (body?.result?.bindings ?? []).some(b => b.type === 'd1' && (b.id ?? b.database_id) === d1.id) };
     },
     remove: async resource => (await api(resource.type === 'd1' ? '/d1/database/' + encodeURIComponent(resource.id) : workerPath(resource.id), 'DELETE')).status,
-    control: async () => (await api('/tokens/verify')).status,
+    control: async () => (await verify()).status,
     async lists() {
       try { return { d1: (await d1List()).map(row => row.uuid), worker: (await workerList()).map(row => row.id) }; }
       catch { return {}; }
@@ -125,11 +126,19 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
   };
 }
 
+// Only what the provider said. A field that it did not show is null.
+const regionsOf = value => Array.isArray(value) ? value.filter(id => /^[A-Za-z0-9-]{1,20}$/.test(id)) : null;
+
+// The v2 calls are the ones that work with an account key. The region lookup
+// (/v1/config) refuses that key, so the regions are constants.
 export function bunny({ key, fetcher = fetch, wait = pause }) {
   if (!key) throw new Stop('Set RACE_BUNNY_API_KEY');
-  const base = 'https://api.bunny.net/database/v3';
+  const base = 'https://api.bunny.net/database/v2/databases';
   const api = (path, method, body) => call(fetcher, base + path, { AccessKey: key }, method, body);
-  const primary = 'DE', replica = 'NY';
+  const one = id => '/' + encodeURIComponent(id);
+  // The provider refuses a list call that has no page.
+  const list = () => api('?page=1&per_page=100');
+  const wanted = { storage_region: 'us-east-1', primary_regions: ['NY'], replicas_regions: ['DE'] };
   let record;
   const query = () => call(fetcher, record.data.secrets.endpoint, { authorization: 'Bearer ' + record.data.secrets.token }, 'POST',
     { baton: null, requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] });
@@ -138,53 +147,46 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
     // The provider takes at most 16 characters.
     plan: () => [{ type: 'database', name: PREFIX + suffix() }],
     use(value) { record = value; },
-    async preflight() {
-      const { status, body } = await api('/config');
-      const has = (list, id) => (list ?? []).some(region => region.Id === id);
-      const storage = (body?.StorageRegionAvailable ?? []).find(region => region.Group === 'EU');
-      if (status !== 200 || !has(body?.PrimaryRegions, primary) || !has(body?.ReplicaRegions, replica) || !storage) {
-        throw new Stop('The Bunny regions of the run are not available, status ' + status);
-      }
-      this.storage = storage.Id;
-    },
     async up() {
       const [database] = record.data.resources;
       await create(record, database, async () => {
-        const { status, body } = await api('/databases', 'POST', { Name: database.name, StorageRegion: this.storage,
-          PrimaryRegions: [primary], ReplicasRegions: [replica] });
-        return { status, id: body?.DbId };
+        const { status, body } = await api('', 'POST', { name: database.name, ...wanted });
+        return { status, id: body?.db_id };
       });
-      const { status, body } = await api('/databases/' + encodeURIComponent(database.id));
-      if (status !== 200 || body?.Db?.Name !== database.name) throw new Stop('The new database could not be read, status ' + status);
-      const url = new URL(body.Db.Url);
+      const { status, body } = await api(one(database.id));
+      if (status !== 200 || body?.db?.name !== database.name) throw new Stop('The new database could not be read, status ' + status);
+      const url = new URL(body.db.url);
       if (!/^[a-z0-9-]+\.lite\.bunnydb\.net$/.test(url.hostname)) throw new Stop('The address of the new database has another form');
       record.data.secrets.endpoint = 'https://' + url.hostname + '/v2/pipeline';
-      const made = await api('/databases/' + encodeURIComponent(database.id) + '/auth/generate', 'PUT',
-        { Authorization: 'full-access', ExpiresAt: new Date(Date.now() + 3600000).toISOString() });
-      if (made.status !== 200 || !made.body?.Token) throw new Stop('No database token was made, status ' + made.status);
-      record.data.secrets.token = made.body.Token;
+      const end = Date.now() + 3600000;
+      const made = await api(one(database.id) + '/auth/generate', 'PUT', { authorization: 'full-access', expires_at: new Date(end).toISOString() });
+      if (made.status !== 200 || !made.body?.token) throw new Stop('No database token was made, status ' + made.status);
+      record.data.secrets.token = made.body.token;
       record.save();
+      const regions = { requested: { storage: wanted.storage_region, primary: wanted.primary_regions, replicas: wanted.replicas_regions },
+        shown: { storage: regionsOf([body.db.storage_region])?.[0] ?? null, primary: regionsOf(body.db.primary_regions), replicas: regionsOf(body.db.replicas_regions) } };
+      // The provider can cut the part of a second.
+      const tokenEndShown = Math.abs(Date.parse(made.body.expires_at ?? '') - end) <= 60000;
       for (let i = 0; i < READY_TRIES; i++) {
         const reply = await query();
         if (reply.status === 200 && reply.body?.results?.[0]?.type === 'ok') {
           return { target: { kind: 'bunny', endpoint: record.data.secrets.endpoint, token: record.data.secrets.token },
-            regions: { primary, replica } };
+            regions, tokenEndShown };
         }
         await wait(READY_WAIT);
       }
       throw new Stop('The new database gave no good reply');
     },
     async read(resource) {
-      const { status, body } = await api('/databases/' + encodeURIComponent(resource.id));
-      return { status, owned: body?.Db?.Name === resource.name && body.Db.Id === resource.id };
+      const { status, body } = await api(one(resource.id));
+      return { status, owned: body?.db?.name === resource.name && body.db.id === resource.id };
     },
-    remove: async resource => (await api('/databases/' + encodeURIComponent(resource.id), 'DELETE')).status,
+    remove: async resource => (await api(one(resource.id), 'DELETE')).status,
     // The status shows that the key still works. The items show nothing.
-    control: async () => (await api('/databases')).status,
+    control: async () => (await list()).status,
     async lists() {
-      const { body } = await api('/databases');
-      const rows = body?.Databases ?? body?.Items ?? [];
-      return { database: Array.isArray(rows) ? rows.map(row => row.Id) : [] };
+      const rows = (await list()).body?.databases;
+      return { database: Array.isArray(rows) ? rows.map(row => row.id) : [] };
     },
     witness: async () => record.data.secrets.token ? refusal(READY_TRIES, wait, async () => (await query()).status)
       : { refused: true, note: 'no token was made' },
