@@ -196,8 +196,11 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     if (hosted) {
       // The command itself must see that the service still names the old store.
       held = heldPublish(provider);
-      // No publish arrives, so a pause between the reads of its proof would only use up time.
-      printed = await manage(['move-store'], { allow: [3], through: held.send, sleep: async () => {} });
+      // No publish arrives, so a pause between the reads of its proof would only use up time. The clock of the
+      // command goes on by 3 seconds for each pause, so that the wait still ends, after about 40 reads.
+      let clock = 0;
+      printed = await manage(['move-store'], { allow: [3], through: held.send, clock: () => clock,
+        sleep: async () => { clock += 3000; } });
       must(held.count(), 'no publish was held back');
       must(/^The move is not finished\. Run "move-store" again\.$/m.test(printed), 'the command does not say that the move is not finished');
     } else printed = await manage(['move-store']);
@@ -226,7 +229,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
 
   const age = () => `the decisions were ${Math.round((Date.now() - madeAt) / 1000)} s old`;
   const replays = async when => {
-    must(Date.now() - madeAt < life, 'the decision is too old: its refusal would show nothing');
+    must(Date.now() - madeAt < life, `the decision is too old: its refusal would show nothing, ${age()}`);
     expect((await finish(unused.begun, unused.input)).status, 403, `a decision that was not sent before the move, ${when}`);
     expect((await finish(used.begun, used.input)).status, 403, `a decision that was used before the move, ${when}`);
   };
