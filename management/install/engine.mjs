@@ -14,9 +14,12 @@ export const TOKEN_READS = 60;
 // The token that a revoke is tested with ends by itself. It lives far longer than the reads take, so
 // a refusal inside them comes from the revoke and not from this end.
 export const PROBE_TOKEN_MS = 30 * 60000;
-// A value that was sent is not yet in force everywhere.
-const SWITCH_DELAY = 'The running service can take the old value for a short time. It is off when a submit gets ' +
-  'the answer of an unknown path.';
+// The running service shows its switch in the answer to a write with no token. It is read this many
+// times in a row, each on a new connection.
+export const SWITCH_READS = 5;
+const SWITCH_PATH = '/api/v1/tenants/pf-check/sites/pf-check/operations';
+const STOP_NOW = '"suspend --tenant T --site S" stops new writes of one site at once, because the store decides that.';
+const SWITCH_DELAY = `The running service was read from one place, and other places can be later. ${STOP_NOW}`;
 export const STALE_TOKEN = 'not confirmed: a service store token of this install may still be valid. ' +
   'Run "upgrade --rotate-store-credential" until this line is gone.';
 const PREFIX = 'pf-mgmt-';
@@ -152,29 +155,42 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (!await owned(record, 'script', step, found)) refuse('The recorded script has another name. Nothing was changed.');
     record.writes = false;
     save(record);
-    let live;
+    const recorded = record.release?.digest ?? sha256(bundle['service.mjs']);
+    const isRecorded = async read => {
+      try {
+        const files = await read(record);
+        return Object.keys(files).join() === 'service.mjs' && sha256(files['service.mjs']) === recorded;
+      } catch { return false; }
+    };
+    let live, stopped = false;
     const problems = [];
     try {
       await provider.writesOff(record);
-      // The switch is sent. Before anything else goes to the service, its code is read.
-      let same = false;
-      try {
-        verifyDeployed(bundle, await provider.deployed(record));
-        same = true;
-      } catch { problems.push('the deployed code is not the code of this package, or it was not read'); }
-      if (provider.publish) {
-        if (same) await provider.publish(record);
-        else problems.push('nothing was published, so that no other code goes live');
+      // Where a running service needs a publish, only the recorded code is published.
+      let publish = Boolean(provider.publish);
+      if (publish && !await isRecorded(provider.draft)) {
+        publish = false;
+        problems.push('the draft of the script is not the recorded code, or it was not read, so nothing was ' +
+          'published. Run "install" again to replace the draft');
       }
+      if (publish) await provider.publish(record);
+      // The draft can change between its read and the publish.
+      if (!await isRecorded(provider.deployed)) problems.push('the published code is not the recorded code, or it was not read');
       live = await provider.liveWrites(record);
+      // The variable or binding alone does not show what runs.
+      if (!live && (publish || !provider.publish)) stopped = await serves(record, 'off');
     } catch (error) {
-      out('not confirmed: the service may still have the write switch on. Run "install --writes off" again.');
+      out(`not confirmed: the service may still have the write switch on. ${STOP_NOW} Run "install --writes off" again.`);
       throw error;
     }
-    out(switchText(record));
+    if (stopped) out(switchText(record));
     out('Only the write switch was sent.');
-    out(SWITCH_DELAY);
-    if (live) out(`not confirmed: ${switchDiffers(live, record)}. Run "install --writes off" again.`);
+    if (stopped) out(SWITCH_DELAY);
+    else {
+      out('not confirmed: the record says off, and the running service did not show it. Writes can still be on. ' +
+        `${STOP_NOW} Run "install --writes off" again.`);
+    }
+    if (live) out(`not confirmed: ${switchDiffers(live, record)}.`);
     // The other settings are read too, so that a changed service is not left green.
     try {
       for (const problem of await provider.check(record)) {
@@ -182,8 +198,30 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
     } catch { problems.push('the settings of the service were not read'); }
     for (const problem of problems) out(`not confirmed: ${problem}`);
-    return live || problems.length || record.store.rotation ? 3 : 0;
+    return !stopped || problems.length || record.store.rotation ? 3 : 0;
   }
+
+  // What the running service does with a write that has no token: 401 when it takes writes, and the
+  // answer of an unknown path when it does not. Each other answer says nothing.
+  async function running(record) {
+    try {
+      const response = await fetchImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
+        headers: { connection: 'close' }, signal: AbortSignal.timeout(10_000) });
+      if (response.status === 404) return (await response.json())?.error?.kind === 'not_found' ? 'off' : 'unknown';
+      await response.body?.cancel();
+      return response.status === 401 ? 'on' : 'unknown';
+    } catch { return 'unknown'; }
+  }
+  async function serves(record, wanted) {
+    let row = 0;
+    return until(async () => {
+      row = await running(record) === wanted ? row + 1 : 0;
+      return row >= SWITCH_READS;
+    });
+  }
+  // Read after "on" was sent.
+  const notOn = async record => record.writes === true && !await serves(record, 'on')
+    ? `the running service did not show that it takes writes. ${STOP_NOW}` : null;
 
   // What a store call needs. The store says "issuing" before it makes a token.
   const accessTo = record => ({ ...provider.storeAccess(record), issuing: () => reopen(recordPath, record) });
@@ -203,8 +241,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     await provider.provision(record, bundle, ensureIn(record));
     // Read the code back. A difference stops here, before a route changes (N14).
     verifyDeployed(bundle, await provider.deployed(record));
-    // Only a host where the switch is sent apart from the code has this.
-    await provider.writesOn?.(record);
+    // Only a host where the switch is sent apart from the code has this. Its publish takes the draft,
+    // so the draft is read before it and the published code after it.
+    if (provider.writesOn && record.writes === true) {
+      verifyDeployed(bundle, await provider.draft(record));
+      await provider.writesOn(record);
+      verifyDeployed(bundle, await provider.deployed(record));
+    }
     record.release = { version: packageVersion, digest: sha256(bundle['service.mjs']) };
     save(record);
   }
@@ -272,6 +315,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await deploy(record, bundle);
       await provider.route(record, ensure);
       const problems = await provider.check(record);
+      const off = await notOn(record);
+      if (off) problems.push(off);
 
       const host = new URL(record.origin).hostname;
       if (options.acceptHost !== undefined) {
@@ -380,6 +425,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       await deploy(record, bundle);
       const problems = await provider.check(record);
+      const off = await notOn(record);
+      if (off) problems.push(off);
       out(`upgraded: ${provider.name} ${record.name}, version ${record.release.version}`);
       out(switchText(record));
       for (const problem of problems) out(`not confirmed: ${problem}`);
@@ -463,6 +510,18 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         verifyDeployed(bundle, await provider.deployed(record));
         out(`code: the deployed code is the code of this package (${packageVersion})`);
       } catch { bad('code: RED. The deployed code is not the code of this package, or it was not read.'); }
+      if (provider.draft) {
+        try { verifyDeployed(bundle, await provider.draft(record)); }
+        catch {
+          bad('code: RED. The draft of the script is not the code of this package, or it was not read. ' +
+            '"install --writes off" publishes nothing over it. Run "install" to replace it.');
+        }
+      }
+      const seen = record.origin ? await running(record) : 'unknown';
+      if (seen !== (record.writes === true ? 'on' : 'off')) {
+        bad(seen === 'unknown' ? 'write switch: not confirmed. The running service did not show it.'
+          : `write switch: RED. The running service has it ${seen}, the record says ${record.writes === true ? 'on' : 'off'}.`);
+      }
       try { for (const problem of await provider.check(record)) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
     } else bad('code: nothing is deployed');

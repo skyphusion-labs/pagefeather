@@ -154,6 +154,33 @@ export const mountCases = {
     assert.equal((await json(await passkey(host, 'decision/finish', { operationId: allowed, ...signed }), 200)).state, 'completed');
   },
 
+  async 'on, a suspended site takes no new write on any route'(w, make) {
+    const host = await make(ON), device = await registered(w, host), secret = await link(w);
+    const control = await json(await submit(w, host, 'control'), 201);
+    const spare = await json(await submit(w, host, 'spare'), 201);
+    const registration = await json(await passkey(host, 'registration/begin', { link: secret }), 200);
+    const created = await device.create(registration.options), signed = {};
+    for (const purpose of ['confirm', 'refuse']) {
+      const { nonce, options } = await json(await passkey(host, 'decision/begin', { operationId: control.operationId, purpose }), 200);
+      signed[purpose] = { nonce, ...await device.get(options) };
+    }
+    await won(w.store.enrollments.set(w.by({ adminOrigin: 'https://wp.example', state: 'suspended', expectedRevision: 1 })));
+    const before = w.count();
+    await refusedKind(await submit(w, host, 'new'), 409, 'refused');
+    await refusedKind(await passkey(host, 'registration/begin', { link: secret }), 403, 'refused');
+    await refusedKind(await passkey(host, 'registration/finish', { link: secret, nonce: registration.nonce, ...created }), 403, 'refused');
+    for (const purpose of ['confirm', 'refuse']) {
+      const input = { operationId: control.operationId, purpose };
+      await refusedKind(await passkey(host, 'decision/begin', input), 403, 'refused');
+      await refusedKind(await passkey(host, 'decision/finish', { ...input, ...signed[purpose] }), 403, 'refused');
+    }
+    assert.equal(w.count(), before);
+    assert.equal((await w.store.operations.get('t', 's', control.operationId)).state, 'queued');
+    // A cancel only takes work away, so it stays.
+    await json(await send(host, base + 'operations/' + spare.operationId + '/cancel',
+      { headers: { authorization: 'Bearer ' + w.person.token } }), 200);
+  },
+
   async 'on, a store adapter that takes no write stays without writes'(w, make) {
     // Each write starts on a host that takes writes, so only the driver can refuse its end.
     const open = await make(ON), device = await registered(w, open), secret = await link(w);

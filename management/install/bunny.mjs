@@ -13,6 +13,11 @@
 // a read-only token reads the store and its write gets 403. Bunny does not give the linked pull zone
 // the name of the script: it adds a hyphen and 5 characters.
 //
+// GET /code gives the draft of a script and GET /releases/active the code that is published. A publish
+// by the uuid of the active release publishes the draft too, so it is not used. A variable that was set
+// with no publish was not seen by the running service in 90 seconds in 3 of 4 runs; after a publish it
+// was seen from 3 seconds. A secret was seen 3 seconds after a publish.
+//
 // Not checked: addHostname, loadFreeCertificate and the three lists of this file.
 import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, WRITES_OFF, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
@@ -55,6 +60,11 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     },
   };
 
+  const codeAt = async (record, path) => {
+    const found = await call('GET', `${scripts}/${id(record.steps.script.id)}/${path}`);
+    if (typeof found.Code !== 'string') throw new ProviderError('lost');
+    return { 'service.mjs': found.Code };
+  };
   const databaseUrl = async record => required((await call('GET', `${databases}/${id(record.steps.database.id)}`)).db?.url);
   const hostname = record => new URL(record.origin).hostname;
   const switchOn = script => (script?.EdgeScriptVariables ?? [])
@@ -62,18 +72,19 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
 
   return {
     name: 'bunny',
-    // The value of the variable. Not checked: whether the published release reads it before a publish.
+    // The value of the variable. The running service can hold another one, until a publish.
     liveWrites: async record => switchOn(await readScript(record.steps.script.id)),
-    // Sends the switch off. The variable is live at once, with no publish. Nothing else is sent.
+    // Sends the switch off. Nothing else is sent. The running service can need the publish to see it.
     async writesOff(record) {
       await call('PUT', `${scripts}/${id(record.steps.script.id)}/variables`,
         { json: { Name: WRITES_VAR, DefaultValue: WRITES_OFF, Required: true } });
     },
-    // Publishes the draft of the script. The caller reads the draft first.
+    // Publishes the draft of the script, with its variables. The caller reads the draft first.
     async publish(record) {
       await call('POST', `${scripts}/${id(record.steps.script.id)}/publish`, { json: {} });
     },
-    // "on" is sent last: after the publish and after the code was read back.
+    // "on" is sent last: after the publish and after the published code was read back. The caller reads
+    // the draft before this call, and the published code after it.
     async writesOn(record) {
       const gate = bunnyEnvironment(record).find(item => item.name === WRITES_VAR);
       if (!writesEnabled(gate.value)) return;
@@ -136,23 +147,22 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     },
     async provision(record, bundle) {
       const script = `${scripts}/${id(record.steps.script.id)}`;
-      // A variable is live when it is set, before the publish (measured 2026-12-22). So "off" is sent
-      // first. "on" is not sent here: writesOn sends it after the code was read back.
+      // "off" is sent first, also when the record says on, so that no new code runs with writes before
+      // it was read back. writesOn sends "on" after that. An upgrade thus has a short time with writes off.
       const variables = checkBunnyEnvironment(bunnyEnvironment(record));
-      const gate = variables.find(item => item.name === WRITES_VAR), on = writesEnabled(gate.value);
+      const gate = variables.find(item => item.name === WRITES_VAR);
       const set = ({ name, value }) =>
         call('PUT', `${script}/variables`, { json: { Name: name, DefaultValue: value, Required: true } });
       const publish = () => call('POST', `${script}/publish`, { json: {} });
-      if (!on) await set(gate);
+      await set({ name: gate.name, value: WRITES_OFF });
       for (const item of variables) if (item !== gate) await set(item);
       await call('POST', `${script}/code`, { json: { Code: new TextDecoder().decode(bundle['service.mjs']) } });
       await publish();
     },
-    async deployed(record) {
-      const found = await call('GET', `${scripts}/${id(record.steps.script.id)}/code`);
-      if (typeof found.Code !== 'string') throw new ProviderError('lost');
-      return { 'service.mjs': found.Code };
-    },
+    // The code that is published. The draft of the script can be another one.
+    deployed: record => codeAt(record, 'releases/active'),
+    // What the next publish makes live.
+    draft: record => codeAt(record, 'code'),
     // Add the chosen name, force TLS and turn the caches off. The provider name of the pull zone
     // stays: the service refuses each request that is not for the one origin (N17).
     async route(record) {

@@ -31,22 +31,46 @@ The switch is off on a first install. A repeat install without `--writes` keeps 
 
 - Off always works. On an installed service, `install --writes off` sends the switch first. It
   does not call the store, so it also works while hosted writes are off or the store does not
-  answer. Give it with no other change. It then reads the deployed code and the settings of the
-  service, and exits 3 if one of them is not right. On Bunny it publishes only when the code of
-  the script is the code of this package.
+  answer. Give it with no other change.
 - On needs your word. If the service and the record do not agree, `install` without `--writes`
   and `upgrade` stop and change nothing. `status` is red and names both sides.
-- If `--writes off` stops with an error, the service can still be on. Run it again.
 - While hosted writes are off, a hosted `install` other than `--writes off` is refused, and so
   is `upgrade` of a record that has the switch on.
 
 A local service reads the switch when it starts, so restart it with the printed command.
 
-`--writes off` sends the value. The running service can take the old value for a short time
-after the command ends. The switch is off when a submit gets the answer of an unknown path. On
-Bunny a variable is in force before a publish (measured 2026-12-22), so an install sends "off"
-before all other variables. It sends "on" last, after the publish and after the code was read
-back.
+### What "off" and "on" mean on a hosted service
+
+`--writes off` says "off" only when the running service showed it. The command sends a write
+with no token five times in a row, each on a new connection, and each answer must be the answer
+of an unknown path. It tries for 60 reads. If the service does not show it, the command says
+"not confirmed" and exits 3. `install --writes on` and `upgrade` with the switch on read the
+service in the same way. `status` reads it one time.
+
+The reads are from one place. Other places can be later. **To stop new writes at once in each
+place, use `manage suspend --tenant T --site S` for each site**, because the store decides that
+one. A suspended site takes no new change, passkey registration or decision. A requester can
+still cancel its own queued change.
+
+If `--writes off` stops with an error, or exits 3, writes can still be on. Use `suspend`, then
+run the command again.
+
+### Bunny
+
+A Bunny script has a draft and a published release, and a publish takes the draft.
+
+- A variable is not reliably seen by the running service before a publish. So `--writes off`
+  publishes. It publishes only when the draft is the code that the record names. If the draft is
+  another one, nothing is published, the draft stays, and the command exits 3. A repeat of
+  `install` replaces the draft.
+- After the publish the command reads the published code, because the draft can change between
+  the read and the publish. A publish by another person in that time takes effect.
+- `install` and `upgrade` send "off" before all other variables, also when the switch is on.
+  They send "on" last, after the published code was read back. So each `upgrade` has a short
+  time with writes off.
+
+While an `upgrade` or a change of the service store token runs, a read on a hosted service can
+change between the answer 200 and the answer 503.
 
 ## Status and the audit chain
 

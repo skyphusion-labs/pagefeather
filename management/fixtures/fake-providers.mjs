@@ -185,14 +185,15 @@ export function fakeCloud() {
       if (method === 'DELETE') { state.databases.delete(key); return reply(204); }
       return reply(200, { db: { name: database.name, url: `libsql://${hostOf(key)}/` } });
     }
-    if ((match = /^\/compute\/script(?:\/(\d+))?(\/[a-z]+)?(\?.*)?$/.exec(path))) {
+    if ((match = /^\/compute\/script(?:\/(\d+))?(\/[a-z]+(?:\/[a-z0-9-]+)?)?(\?.*)?$/.exec(path))) {
       const [, key, rest] = match;
       if (!key && method === 'POST') {
         // A live account adds 5 characters to the name of the linked pull zone (#3870).
         const made = id(), zone = id(), zoneName = `${json.Name}-${'c6' + zone}`;
         state.pullzones.set(zone, { Name: zoneName, Hostnames: [{ Value: zoneName + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
           CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
-        state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: zoneName }], variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
+        state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: zoneName }], variables: new Map(), secrets: new Map(), live: new Map(),
+          liveVariables: new Map(), release: null, code: '', published: '' });
         return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: zoneName }] });
       }
       if (!key) return reply(200, { Items: list('script', [...state.scripts].map(([item, script]) => ({ Id: Number(item), Name: script.Name }))) });
@@ -202,8 +203,20 @@ export function fakeCloud() {
       if (rest === '/variables') { script.variables.set(json.Name, json.DefaultValue); return reply(204); }
       if (rest === '/secrets') { script.secrets.set(json.Name, json.Secret); return reply(204); }
       if (rest === '/code' && method === 'POST') { script.code = json.Code; return reply(204); }
-      if (rest === '/publish') { script.published = script.code; script.live = new Map(script.secrets); return reply(204); }
-      if (rest === '/code') return reply(200, { Code: code(script.published) });
+      // As measured: a publish, also one by the uuid of the active release, takes the draft. The running
+      // service has the variables and secrets of its last publish.
+      if (rest === '/publish' || script.release && rest === `/publish/${script.release}`) {
+        script.published = script.code;
+        script.live = new Map(script.secrets);
+        script.liveVariables = new Map(script.variables);
+        script.release = 'release-' + id();
+        return reply(204);
+      }
+      // GET /code is the draft, and the active release is what was published.
+      if (rest === '/code') return reply(200, { Code: code(script.code) });
+      if (rest === '/releases/active') {
+        return script.release ? reply(200, { Uuid: script.release, Code: code(script.published) }) : reply(404);
+      }
       return reply(200, { Id: Number(key), Name: script.Name, LinkedPullZones: script.linked,
         EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
     }
@@ -260,8 +273,19 @@ export function fakeCloud() {
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
     const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname))?.[0];
     const script = zone && [...state.scripts.values()].find(item => item.linked.some(link => String(link.Id) === zone));
+    // A write with no token: 401 with the switch on, and the answer of an unknown path without it.
+    const write = method === 'POST' && pathname.endsWith('/operations') && !init.headers?.authorization;
+    const answer = on => on ? reply(401, { error: { kind: 'unauthorized' } }) : reply(404, { error: { kind: 'not_found' } });
+    const worker = [...state.scripts].find(([name, item]) => item.bindings && (
+      item.subdomain.enabled && hostname === `${name}.fake-team.workers.dev` ||
+      [...state.domains.values()].some(domain => domain.hostname === hostname && domain.service === name)))?.[1];
+    if (write && worker) {
+      state.calls.push(`service ${pathname}`);
+      return answer(worker.bindings.some(binding => binding.name === 'PF_MANAGEMENT_WRITES' && binding.text === 'test-change'));
+    }
     if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
       state.calls.push(`service ${pathname}`);
+      if (write) return answer(script.liveVariables.get('PF_MANAGEMENT_WRITES') === 'test-change');
       const url = script.live.get('PF_MANAGEMENT_DB_URL');
       const found = [...state.databases].find(([key]) => url === `libsql://${hostOf(key)}/`)?.[1];
       const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
