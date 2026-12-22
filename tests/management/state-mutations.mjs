@@ -185,6 +185,16 @@ const raceMutants = [
   ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
+  ['R60', 'race/move.mjs', "if (paused) faults.push(", 'if (false) faults.push(', 'move test: the judge reads'],
+  ['R61', 'race/move.mjs', 'if (stale.has(claim)) faults.push(', 'if (false) faults.push(', 'move test: the judge reads'],
+  ['R62', 'race/move.mjs', "kind === 'won' && !stored.has(claimId)", 'false', 'move test: the judge reads'],
+  ['R63', 'race/move.mjs', "kind === 'refused' && stored.has(claimId)", 'false', 'move test: the judge reads'],
+  ['R64', 'race/move.mjs', "error?.code === 'ERR_ASSERTION' && !lostBy(error)", 'true', 'move test: a provider on which'],
+  ['R65', 'race/move.mjs', 'verdict: after && error', 'verdict: error', 'move test: a provider on which'],
+  ['R66', 'race/move.mjs', "report.control?.verdict !== 'red, as expected' ?", 'false ?', 'move test: a provider on which'],
+  ['R67', 'race/move.mjs', 'result.bothOrders >= Math.ceil(plan.pauses * MIN_BOTH)', 'true', 'move test: a pause that no write meets'],
+  ['R68', 'race/move.mjs', 'usage().written + rows > maxRows', 'false', 'move test: a pause that no write meets'],
+  ['R69', 'race/move.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'move test: a case with a lost reply'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

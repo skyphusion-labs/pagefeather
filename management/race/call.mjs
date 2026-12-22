@@ -5,17 +5,22 @@ import { managementStore } from '../store.mjs';
 
 const methods = ['operations.claim', 'challenges.confirm', 'tokens.revoke', 'grants.add', 'auth.check'];
 
-// racy selects the control below. The connection handles lose, which drops the
-// reply of the write after the database stored it.
-export async function callStore(driver, { method, input, identity, racy = 0 }) {
+// racy and noWriterRow select the controls below. The connection handles lose,
+// which drops the reply of the write after the database stored it.
+export async function callStore(driver, { method, input, identity, racy = 0, noWriterRow = false }) {
   if (!methods.includes(method)) throw new Error('Unknown store method');
+  if (noWriterRow) driver = withoutWriterRow(driver);
   const store = racy ? racyStore(driver, identity, racy) : managementStore(driver, identity);
   if (method === 'auth.check') return authorize(store.auth, input.token, input.scope);
   const [group, name] = method.split('.');
   return store[group][name](input);
 }
 
-// The control: a store that is wrong on purpose. Its claim reads the authority
+// The control of the move test: each write ignores the row of the current writer.
+export const withoutWriterRow = driver => ({ read: s => driver.read(s), atomic: list => driver.atomic(list.map(({ sql, params }) =>
+  ({ sql: sql.replace(/EXISTS \(SELECT 1 FROM writer_authority[^()]*phase = 'active'\)/g, '($& OR 1 = 1)'), params }))) });
+
+// The control of the race: a store that is wrong on purpose. Its claim reads the authority
 // with the full conditions, waits, and then writes without them. pause is the
 // wait in milliseconds. The race test must report it red.
 export function racyStore(driver, identity, pause) {

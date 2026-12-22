@@ -80,6 +80,41 @@ On a busy computer `check` can say `not valid`, because SQLite is so fast that
 requests do not overlap. A live run goes on in that case, but only if no case
 failed and the control was red.
 
+## The test of a state move
+
+Add `--test move` to `check`, `rehearse` or `run`. It tests the
+[move of a store](management-state.md#move-the-state-to-another-store) with the
+provider on one side and SQLite in memory on the other side. There is no live
+result for it yet.
+
+| Case | The provider is | Must be true |
+| --- | --- | --- |
+| The copy keeps the history, and repeats nothing | the copy | The rows and the audit record are equal. No token, challenge, approval or queued work of the source works |
+| A passkey of the source is refused | the copy | It is off after the move |
+| After a write of the copy | the copy | Only a move into a new store goes back |
+| No kind of write from the old writer changes a store | the source | 28 kinds of write are refused, and no row changes. Each kind wins with the current writer |
+| A pause while clients write | the source | In 12 rounds, eight client processes write while the operator pauses the store. No write is stored after the pause. One client keeps generation 1 and stores nothing |
+| A whole move while clients write | the source | The clients also write during the export and after it. Each write that won is in the copy, and no later one is stored |
+| The control | the source | Red |
+
+The control is a store whose writes do not look at the writer row. It must store
+a write after a pause, and the 28 kinds must fail on it.
+
+The pauses are `not valid` if fewer than half of the rounds have a write that won
+and a write that was refused at the time of the pause. For Bunny Database the
+whole move uses the real wait of 15 seconds two times. The other cases use no
+wait, so they do not test a write that the provider loses. If a reply is lost in
+one of the first four cases, the case starts again on an empty store, at most 2
+times. In the whole move the operator sends a step again with the same claim ID.
+A wrong answer is never tried again.
+
+`rehearse` also runs every case of `management/state-move-contract.mjs` with the
+provider on each side. A live move between two hosted stores, or between D1 and
+Bunny Database, is not tested.
+
+A run writes about 4,500 rows and makes about 3,000 requests. It uses the same
+resources, limits, record and teardown as the race.
+
 ## Live
 
 A person runs this. No workflow holds a key for it. Commit all changes in
@@ -88,6 +123,8 @@ A person runs this. No workflow holds a key for it. Commit all changes in
 ```sh
 node management/race/cli.mjs run d1 --record /path/d1-record.json --result /path/d1-result.json
 node management/race/cli.mjs run bunny --record /path/bunny-record.json --result /path/bunny-result.json
+node management/race/cli.mjs run d1 --test move --record /path/d1-move-record.json --result /path/d1-move-result.json
+node management/race/cli.mjs run bunny --test move --record /path/bunny-move-record.json --result /path/bunny-move-result.json
 ```
 
 The command reads keys only from the environment:
@@ -119,7 +156,7 @@ The account must hold no other D1 database and no other Worker, or the run stops
 before it creates anything. If you expect some, give the numbers with
 `--expect-d1` and `--expect-workers`.
 
-A run writes about 7,000 rows. It counts its writes and stops before 20,000. All
+A race run writes about 7,000 rows. It counts its writes and stops before 20,000. All
 rows are synthetic.
 
 ## The run record
