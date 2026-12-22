@@ -55,6 +55,8 @@ function pipeline(db, body) {
 // The regions that a live account accepted (#3870). Each other name is refused here.
 const DATABASE_REGIONS = ['NY', 'DE'];
 const STORAGE_REGIONS = ['us-east-1'];
+// A live account took a token for about 60 seconds after its expires_at (measured 2026-12-22).
+export const EXPIRY_GRACE_MS = 60000;
 // A live revoke acted some seconds after its answer (#3870). Here the old token is taken for this many reads.
 export const REVOKE_DELAY_READS = 3;
 
@@ -62,7 +64,7 @@ const reply = (status, body) => new Response(body === undefined ? null : JSON.st
 
 export function fakeCloud() {
   const state = {
-    // now and expiry: a token with expires_at is refused from that time.
+    // now and expiry: a token with expires_at is refused from that time and the grace of the provider.
     now: () => Date.now(), expiry: new Map(),
     databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
     calls: [], generated: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
@@ -221,7 +223,7 @@ export function fakeCloud() {
       const database = [...state.databases].find(([key]) => hostOf(key).toLowerCase() === hostname)?.[1];
       if (database?.down) return reply(database.down);
       const token = /^Bearer (.+)$/.exec(init.headers.authorization)?.[1];
-      if (!database?.tokens.has(token) || state.expiry.get(token) <= state.now()) return reply(401);
+      if (!database?.tokens.has(token) || state.expiry.get(token) + EXPIRY_GRACE_MS <= state.now()) return reply(401);
       // Ending tokens are taken for some reads of any of them, and then all of them are gone at once.
       const ending = database.ending;
       if (ending?.tokens.has(token) && ending.reads-- === 0) {

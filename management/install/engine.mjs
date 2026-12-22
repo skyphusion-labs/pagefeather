@@ -36,9 +36,21 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // A record can be changed. A resource is this install's only if the name that the record gives is one
   // that the install name makes, the provider has that name, and its links agree.
-  const owned = async (record, kind, step, found) =>
-    (provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]) &&
-    found.name === step.name && await provider.belongs(record, kind, step.id, found);
+  // null when the resource is of this install. Else why it is not, from what was read.
+  const stranger = async (record, kind, step, found) => {
+    if (!(provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]) ||
+      found.name !== step.name) return 'name';
+    const seen = {};
+    if (await provider.belongs(record, kind, step.id, found, seen)) return null;
+    if (kind !== 'pullzone') return 'name';
+    return seen.script ? 'unlinked' : 'no-script';
+  };
+  const owned = async (record, kind, step, found) => !await stranger(record, kind, step, found);
+  const strangerText = {
+    name: ' has another name at its id.',
+    unlinked: ': the script of this install is there and is not linked to this zone.',
+    'no-script': ' cannot be shown to be of this install, because the script is not there.',
+  };
 
   const unknownLine = ({ kind, name }) =>
     `unknown: ${kind} ${name} was sent and no id came back. It is a possible leftover, not confirmed. ` +
@@ -152,6 +164,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   async function installInto(record, bundle, options) {
+      reopen(record);
       await settle(record, options);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       await present(record);
@@ -249,6 +262,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     save(record);
   }
 
+  // A store call makes a token, so an earlier revoke no longer covers every token. It is sent again.
+  function reopen(record) {
+    if (!record.store.revoked) return;
+    delete record.store.revoked;
+    save(record);
+  }
+
   // Say that an old token may be valid, also when the command stops with an error.
   async function marked(record, body) {
     try { return await body(); }
@@ -263,6 +283,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const needed = provider.order.filter(kind => kind !== 'domain');
       if (!record.origin || needed.some(kind => record.steps[kind]?.state !== 'created')) refuse('The install is not complete. Run "install".');
       await present(record);
+      reopen(record);
       const state = await storeState(record);
       // Only this command, run by the operator, moves the schema. It never lowers it.
       if (state.version < store.version) {
@@ -326,6 +347,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   // keep: { count, full } of an earlier run, to see whether a row of then has changed.
+  // A step that the record holds as removed is read again. Gives the line to print, or null.
+  async function stillThere(kind, step) {
+    let found;
+    try { found = await provider.kinds[kind].read(step.id); }
+    catch { return `not confirmed: ${kind} ${step.name} is recorded as removed, and it was not read.`; }
+    return found ? `not confirmed: ${kind} ${step.name} is recorded as removed and is there at its id. It was not deleted.` : null;
+  }
+
   async function status({ keep } = {}) {
     const bundle = await bundleOf();
     const record = open() ?? refuse('There is no record. This command cannot tell what exists.');
@@ -336,13 +365,20 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     for (const step of unknownSteps(record)) bad(unknownLine(step));
     for (const [kind, step] of Object.entries(record.steps)) {
       if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);
-      if (step.state === 'deleted') out(`removed${step.unproven ? ' by your choice, not proven' : ''}: ${kind} ${step.name}`);
+      if (step.state === 'deleted') {
+        out(`removed${step.unproven ? ' by your choice, not proven' : ''}: ${kind} ${step.name}`);
+        const there = await stillThere(kind, step);
+        if (there) bad(there);
+      }
       if (step.state !== 'created') continue;
       try {
         const found = await provider.kinds[kind].read(step.id);
         if (!found) bad(`${kind} ${step.name}: not there`);
-        else if (!await owned(record, kind, step, found)) bad(`${kind} ${step.name}: the id has another name`);
-        else out(`${kind} ${step.name}: there`);
+        else {
+          const why = await stranger(record, kind, step, found);
+          if (why) bad(`${kind} ${step.name}${why === 'name' ? ': the id has another name' : strangerText[why]}`);
+          else out(`${kind} ${step.name}: there`);
+        }
       } catch { bad(`${kind} ${step.name}: not read`); }
       for (const line of await listHints(kind, step)) out(line);
     }
@@ -354,7 +390,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       try { for (const problem of await provider.check(record)) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
     } else bad('code: nothing is deployed');
-    if (record.steps.database?.state === 'created') {
+    // A store read makes a token. After a revoke none is made, so that the revoke stays complete.
+    if (record.store.revoked && !record.store.rotation) {
+      bad('store: not read. Its service tokens were ended, and a read would make a new token.');
+    } else if (record.steps.database?.state === 'created') {
       try {
         const state = await store.read(provider.storeAccess(record));
         const writer = state.writer?.storeId === record.storeId ? 'this install' : 'NOT this install';
@@ -399,8 +438,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const gone = unproven => {
       const lines = [`${unproven ? 'recorded as removed, not proven' : 'removed'}: ${kind} ${step.name}`];
       if (unproven) {
-        lines.push(`not confirmed: ${kind} ${step.name} is recorded as removed because you accepted it. ` +
-          'The delete was sent with another key, and only this key read that it is absent.');
+        lines.push(`not confirmed: ${kind} ${step.name} is recorded as removed because you accepted it. ${unproven}`);
       }
       if (kind === 'database' && record.store.rotation) {
         lines.push('not confirmed: a service store token of this install was not proven to be ended. ' +
@@ -416,16 +454,26 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const before = await api.read(step.id);
       if (!before) {
         // An earlier run checked the resource, sent the delete and did not get its proof.
-        if (step.deleteSent === undefined) return fail('was not there before the delete, so this run proves nothing');
+        if (step.deleteSent === undefined) {
+          // Only a pull zone can be accepted here: the owner can have to delete it by hand.
+          if (kind !== 'pullzone') return fail('was not there before the delete, so this run proves nothing');
+          if (!accepted) {
+            return fail('was not there before the delete, so this run proves nothing. If you deleted it, see ' +
+              '--accept-unproven-delete pullzone.');
+          }
+          if (!await isGone(kind, step)) return fail('is still there, or a list shows it. Run "remove" again.');
+          return gone('This command sent no delete, and only a read says that it is absent.');
+        }
         const other = step.deleteSent !== provider.keyMark;
         if (other && !accepted) {
           return fail('is not found, with another key than the one that sent the delete. Use that key, or see ' +
             `--accept-unproven-delete ${kind}.`);
         }
         if (!await isGone(kind, step)) return fail('is still there, or a list shows it. Run "remove" again.');
-        return gone(other);
+        return gone(other && 'The delete was sent with another key, and only this key read that it is absent.');
       }
-      if (!await owned(record, kind, step, before)) return fail('has another name at its id. It was not deleted.');
+      const why = await stranger(record, kind, step, before);
+      if (why) return { confirmed: false, text: `not confirmed: ${kind} ${step.name}${strangerText[why]} It was not deleted.` };
       // Written before the call, for a stop or a lost reply. A refused delete was not accepted.
       record.steps[kind] = { ...step, deleteSent: provider.keyMark };
       save(record);
@@ -484,6 +532,26 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     } catch { return 'because its link to the pull zone was not read. Run "remove" again.'; }
   }
 
+  // A pull zone that remove cannot show to be ours is left to the owner. The record is the only list of
+  // what is live, so nothing lets it go before every other step is proven or kept by choice.
+  function zoneAdvice(record, options, foreign, live) {
+    const zone = record.steps.pullzone;
+    const accepted = zone?.state === 'deleted' && zone.unproven;
+    if (!accepted && foreign.get('pullzone') !== 'no-script') return [];
+    const onlyZone = !record.store.rotation && Object.entries(record.steps).every(([kind, step]) => kind === 'pullzone' ||
+      (step.state === 'deleted' && !step.unproven && !live.has(kind)) ||
+      (kind === 'database' && step.state === 'created' && !options.deleteStore && !foreign.has(kind)));
+    if (!onlyZone) return ['Do not delete the record yet: run "remove" again until this is the only line left.'];
+    if (accepted) {
+      return ['Nothing else in the record is left to remove. If that pull zone is not in your Bunny dashboard, ' +
+        'you can delete the record file.'];
+    }
+    if (!record.origin) return [];
+    return [`To tell if it is yours: in the Bunny dashboard, the pull zone with id ${zone.id} and name ${zone.name} ` +
+      `has the host name ${new URL(record.origin).hostname}. If it does, delete it there, then run ` +
+      '"remove --accept-unproven-delete pullzone".'];
+  }
+
   // Remove needs no store write, so it works while hosted writes are off.
   async function remove(options = {}) {
     return locked(recordPath, async () => {
@@ -497,32 +565,43 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const accept = new Set(options.acceptUnproven);
       for (const kind of accept) {
         const step = record.steps[kind];
-        if (step?.state !== 'created' || step.deleteSent === undefined || step.deleteSent === provider.keyMark) {
-          refuse(`--accept-unproven-delete is for a delete that was sent with another key. ${kind} has none. Nothing was changed.`);
+        const sent = step?.state === 'created' && step.deleteSent !== undefined && step.deleteSent !== provider.keyMark;
+        let neverSent = false;
+        if (kind === 'pullzone' && step?.state === 'created' && step.deleteSent === undefined) {
+          try { neverSent = await isGone(kind, step); } catch { /* not read, so not taken */ }
+        }
+        if (!sent && !neverSent) {
+          refuse('--accept-unproven-delete is for a delete that was sent with another key, or for a pull zone that ' +
+            `is not there. ${kind} is neither. Nothing was changed.`);
         }
       }
       // Check every recorded resource before the first delete, while the links between them are there.
       // One that is not this install's is never deleted or revoked.
-      const absent = new Set(), foreign = new Set();
+      const absent = new Set(), foreign = new Map();
+      const earlier = Object.entries(record.steps).filter(([, step]) => step.state === 'deleted');
       for (const [kind, step] of Object.entries(record.steps)) {
         if (step.state !== 'created') continue;
-        let found, mine = true;
+        let found, why = null;
         try {
           found = await provider.kinds[kind].read(step.id);
-          if (found) mine = await owned(record, kind, step, found);
+          if (found) why = await stranger(record, kind, step, found);
           else absent.add(kind);
         } catch { continue; } // The delete of this one reads again and says so.
-        if (!mine) foreign.add(kind);
+        if (why) foreign.set(kind, why);
       }
       let confirmed = true;
-      for (const kind of foreign) {
+      for (const [kind, why] of foreign) {
         confirmed = false;
-        const { name } = record.steps[kind];
-        if (kind === 'pullzone' && record.steps.script?.state !== 'created') {
-          out(`not confirmed: ${kind} ${name} cannot be shown to be of this install, because the script is gone. ` +
-            'It was not deleted. If it is yours, delete it in the Bunny dashboard. Then delete the record file: ' +
-            '"remove" cannot prove that delete.');
-        } else out(`not confirmed: ${kind} ${name} has another name at its id. It was not deleted.`);
+        out(`not confirmed: ${kind} ${record.steps[kind].name}${strangerText[why]} It was not deleted.`);
+      }
+      // A script that is there can still run, whatever the record says of it.
+      const live = new Set();
+      for (const [kind, step] of earlier) {
+        const there = await stillThere(kind, step);
+        if (!there) continue;
+        live.add(kind);
+        confirmed = false;
+        out(there);
       }
       for (const step of unknownSteps(record)) { confirmed = false; out(unknownLine(step)); }
       const created = kind => record.steps[kind]?.state === 'created' && !foreign.has(kind);
@@ -570,6 +649,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           out(`removed by your choice, not proven: ${kind} ${step.name}`);
         }
       }
+      for (const line of zoneAdvice(record, options, foreign, live)) out(line);
       for (const kind of provider.order) {
         if (record.steps[kind]?.state === 'deleted') for (const line of await listHints(kind, record.steps[kind])) out(line);
       }
