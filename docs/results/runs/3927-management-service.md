@@ -44,7 +44,9 @@ A run at commit `11ec151b58f7464147351fadf9797af6d00e6b36` (tree `6a7f1cd52aca8e
 
 On Workers, after the quiet waits had ended as good, the passkey check after `passkey enable` got 403 and not 200, and the read of the completed change with the new token got 401 `unauthenticated` and not 200. Each unexpected reply was a refusal. The cause is not yet known: [#4076](https://github.com/skyphusion-labs/pagefeather/issues/4076). So Workers did not pass at this commit.
 
-Run at the head of the pull request for #4045: not yet recorded.
+A probe on Workers with D1, on 2026-12-22, read the service after three moves of the store, each read on a new connection, for 10 minutes after each `move-store` ended. From about 62 to 67 s after the publish, 10960 replies came from the new settings and none from old settings. A copy that still names the old store, made on purpose, answered 401 and 403 when it had read its store before the move, and 503 when it had not. Its limits: the probe did not bring the failure back, it did not do a cancelled move first as the end-to-end run does, and all reads came from one place. So it is not proven that an old copy sent the two replies of the failed run. [The probe result](https://github.com/skyphusion-labs/pagefeather/issues/4076#issuecomment-7963062416).
+
+Final live run on the three hosts: not yet recorded. It comes after the fix for #4076, with the pull request of that fix or later, and not with the pull request for #4045.
 
 ### Commands
 
