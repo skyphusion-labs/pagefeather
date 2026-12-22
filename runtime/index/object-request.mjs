@@ -205,13 +205,14 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// #3876: authorize first. Check recovery after acquiring the same lock as
 	// PHP, so a queued operator cannot inherit a newly stranded frame.
 	const operator = (work) => withPhp(async () => {
+		const epoch = workerState.runEpoch;
 		const storage = this.ctx.storage;
 		const sql = env.DB_IN_DO === 'on' ? storage.sql : null;
 		const guarded = sql && env.REAL_TRANSACTIONS !== 'off';
 		if (guarded) {
 			await txnRecover(sql, storage, undo, deleteFrameR2);
 			const log = undo(env);
-			if (log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
+			if (epoch !== workerState.runEpoch || log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
 				return Response.json({ ok: false, error: 'recovery-pending' }, {
 					status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' },
 				});
@@ -219,7 +220,18 @@ export async function fetchRuntimeObject(workerState, raw) {
 		}
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? storage : null;
-		return work(!!guarded);
+		// Never signal progress on a successor's lock. A slow stream can
+		// lose its turn while waiting for the consumer to read.
+		const progress = () => {
+			if (epoch !== workerState.runEpoch) return false;
+			if (guarded) {
+				const log = undo(env);
+				if (log.stranded() || log.frameOpen() || log.phpTxnOpen()) return false;
+			}
+			phpLock.progress();
+			return true;
+		};
+		return work(!!guarded, progress);
 	});
 	// #1258: POST /_pf/wp-cli runs in this object (the one writer) when WP_CLI_ENDPOINT=on.
 	// Unset: the /_pf/ answer below, and the module is not loaded.
@@ -243,9 +255,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (snapAlarm.state !== 'ok') console.log(JSON.stringify({ m: 'alarm', rearmedBy: 'snapshot', was: snapAlarm.state }));
 		const sql = env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 		if (!sql || !env.MEDIA) return Response.json({ ok: false, error: 'no-db-or-bucket' }, { status: 409 });
-		return operator(async (verified) => {
+		return operator(async (verified, progress) => {
 			const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
-			const r = await takeSnapshot({ dump: (w) => dumpTo(w, env, 'object', dbState), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm, verified });
+			const r = await takeSnapshot({ dump: (w) => dumpTo(w, env, 'object', dbState, progress), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm, verified, progress });
 			console.log('@event snapshot ' + JSON.stringify(r.body));
 			return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
 		});
@@ -328,10 +340,10 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// Return headers only after the gate opens. Keep the lock until the
 		// consumer drains the stream, without waiting on backpressure here.
 		return new Promise((resolve, reject) => {
-			const job = operator(() => {
+			const job = operator((verified, progress) => {
 				const { readable, writable } = new TransformStream();
 				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
-				return dumpTo(writable.getWriter(), env, from, dbState);
+				return dumpTo(writable.getWriter(), env, from, dbState, progress);
 			});
 			this.ctx.waitUntil(job);
 			job.then(resolve, reject);

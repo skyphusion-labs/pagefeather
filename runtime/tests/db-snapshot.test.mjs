@@ -154,3 +154,11 @@ test('#3876: a verified snapshot records a closed frame in R2 and the response',
 	assert.equal(r.body.openFrame, false);
 	assert.equal(b.store.get(r.body.key).opts.customMetadata.openFrame, 'false');
 });
+
+test('#3876 a completed dump that lost its lock cannot publish a closed-frame snapshot', async () => {
+	const media = bucket();
+	const r = await takeSnapshot({ dump: dumpOf(LINES), media, now: NOW, verified: true, progress: () => false });
+	assert.equal(r.status, 503);
+	assert.equal(media.store.size, 0);
+	assert.equal(r.body.openFrame, undefined);
+});

@@ -352,7 +352,7 @@ test('#1999 index.js call sites pass the state and callbacks the moved functions
 	assert.equal(count(/(?<!function )dbConnStats\(workerState\.dbHandler\)/g), 2);
 	assert.equal(count(/(?<!function )shapeTableNames\(dbState\)/g), 2, 'the provider and the warm read');
 	assert.equal(count(/countTable\(String\(m\.mysql\), stats\)/g), 1);
-	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState\)/g), 2, 'the snapshot and the /_dump route');
+	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState, progress\)/g), 2, 'the snapshot and the /_dump route');
 	assert.equal(count(/\(\) => dbState\.undoLog,/g), 1, 'object-cache reads the undo log through an accessor, live');
 	assert.ok(src.includes('return undoFor(dbState, stats, oc, () => ENV, env);'), 'undo() keeps its env = ENV default');
 	assert.ok(src.includes('function undo(env = ENV) {'));
@@ -391,6 +391,8 @@ test('#3876 SQLite literals and comments are data, reserved names are determinis
 	for (const sql of [
 		"SELECT 'ordinary' FROM /* test */ _wp_undo",
 		"SELECT v FROM '_wp_undo'",
+		 "UPDATE OR IGNORE '_wp_undo' SET v = 1",
+		"CREATE INDEX test_idx ON '_wp_undo'(v)",
 		"DROP TABLE IF EXISTS '_wp_undo'",
 		"DROP TABLE main.'_wp_undo'",
 		"DROP TABLE '_wp_undo'",
@@ -413,4 +415,18 @@ test('#3876: PHP cannot change or query the private recovery tables', () => {
 		assert.equal(db.exec('SELECT * FROM "' + name + '"').toArray().length, 0);
 	}
 	assert.equal(run('SELECT ? AS v', ['_wp_undo']).ok, true);
+});
+
+test('#3876 losing the run while a client reads aborts the export before another line', async () => {
+	const { db } = fakeSql();
+	db.exec('CREATE TABLE sample(v TEXT)');
+	db.exec("INSERT INTO sample VALUES ('one'),('two')");
+	let owns = true, aborted = false, writes = 0;
+	await dumpTo({
+		async write() { writes++; owns = false; },
+		async abort() { aborted = true; },
+		async close() { assert.fail('stale export closed as successful'); },
+	}, {}, 'object', { sqlDb: db }, () => owns);
+	assert.equal(writes, 1);
+	assert.equal(aborted, true);
 });

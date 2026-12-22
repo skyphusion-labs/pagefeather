@@ -62,7 +62,7 @@ const startsWith = (chunk, pre) => chunk.byteLength >= pre.length && pre.every((
  * `media` is the site's R2 binding (put, head).
  * Returns {status, body}.
  */
-export async function takeSnapshot({ dump, media, now = Date.now(), build = '', held = false, maxRawBytes = SNAPSHOT_MAX_RAW_BYTES, clock = Date.now, alarm = null, verified = false }) {
+export async function takeSnapshot({ dump, media, now = Date.now(), build = '', held = false, maxRawBytes = SNAPSHOT_MAX_RAW_BYTES, clock = Date.now, alarm = null, verified = false, progress = () => true }) {
 	const t0 = clock();
 	if (held) return { status: 409, body: { ok: false, error: 'import-held' } };
 	const { readable, writable } = new TransformStream();
@@ -123,6 +123,7 @@ export async function takeSnapshot({ dump, media, now = Date.now(), build = '', 
 		off += p.byteLength;
 	}
 	const key = snapshotKey(now);
+	if (!progress()) return { status: 503, body: { ok: false, error: 'dump-interrupted' } };
 	await media.put(key, bytes, {
 		httpMetadata: { contentType: 'application/gzip' },
 		// #841: the cron alarm's state from before this snapshot re-armed it (snapshotRearm), when given.
