@@ -116,8 +116,8 @@ The service does not accept caller arguments, paths or credentials.
 
 After authorization, concurrent requests for the same tenant and site
 share one execution. At most four status executions run at once per
-service process. A new site request at the limit returns HTTP 503 with
-kind busy. Joined requests receive the same result. The service does
+service process, and at most two for one tenant. A new site request above
+either limit returns HTTP 503 with kind busy. Joined requests receive the same result. The service does
 not cache results after execution ends, including on failure. Multiple
 service processes each have their own limit. Status executions have a
 10 second timeout and a 64 KiB output limit. A disconnected caller

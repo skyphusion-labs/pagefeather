@@ -1,4 +1,6 @@
 export const STATUS_EXECUTION_LIMIT = 4;
+// Lower than the service limit, so one tenant cannot hold every slot (#3577).
+export const STATUS_TENANT_LIMIT = 2;
 
 // Only the host may share results, after checking each caller independently.
 // The edge bounds outstanding private calls without pooling their authority.
@@ -9,8 +11,9 @@ export function limitStatus(run, { share = true } = {}) {
     if (signal?.aborted) return { kind: 'unknown' };
     let group = flights.get(key);
     if (!group) {
-      if (flights.size >= STATUS_EXECUTION_LIMIT) return { kind: 'busy' };
-      group = new Set();
+      const held = [...flights.values()].filter(other => other.tenant === tenant).length;
+      if (flights.size >= STATUS_EXECUTION_LIMIT || held >= STATUS_TENANT_LIMIT) return { kind: 'busy' };
+      group = Object.assign(new Set(), { tenant });
       flights.set(key, group);
     }
     if (group.size >= 32 || [...group].some(item => item.controller.signal.aborted)) return { kind: 'busy' };
