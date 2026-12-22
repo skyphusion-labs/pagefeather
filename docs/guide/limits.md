@@ -535,6 +535,12 @@ Use a read-only operation for GET. If an integration changes remote state, use a
 
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
 
+### When a database statement fails on the platform (#3969)
+
+If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
+
+A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
+
 ## Database move checks row counts (#2374)
 
 The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.

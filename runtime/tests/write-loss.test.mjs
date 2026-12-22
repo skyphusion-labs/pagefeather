@@ -297,6 +297,31 @@ test('#795 statementFailureResponse: never a plausible wrong answer; retryable o
 	assert.equal(j.data.status, 500);
 });
 
+test('#3969 only read methods get a retry delay after PHP ran and the site database kept nothing', () => {
+	for (const json of [false, true]) {
+		for (const method of ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'CUSTOM']) {
+			const retry = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+			const sf = statementFailureResponse(2, json, false, method);
+			assert.equal(sf.status, 503);
+			assert.equal(sf.headers['retry-after'], retry ? '5' : undefined, method);
+			assert.equal(sf.headers['x-write-loss'], 'none');
+			assert.equal(sf.headers['cache-control'], 'no-store');
+			const message = json ? JSON.parse(sf.body).message : sf.body;
+			assert.match(message, /Nothing was saved in the site database/);
+			if (retry) {
+				assert.doesNotMatch(message, /external services/i);
+				assert.match(message, /try again in a few seconds/i);
+			} else {
+				assert.match(message, /Check external services before you try again/);
+			}
+			const unknown = statementFailureResponse(2, json, true, method);
+			assert.equal(unknown.status, 500);
+			assert.equal(unknown.headers['retry-after'], undefined);
+		}
+	}
+	assert.match(engineSrc(), /statementFailureResponse\(d\.failures\.length, [^;]+, saved, req\.method\)/);
+});
+
 test('#795 the failure class: platform failures (retryable) against deterministic statement errors (WordPress handles them)', () => {
 	const platform = [
 		"Durable Object's isolate exceeded its memory limit and was reset.",
