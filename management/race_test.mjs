@@ -729,12 +729,13 @@ test('the result shows only the regions that the provider shows', async () => {
   }
 });
 
-function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404 } = {}) {
+function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404, answers = [] } = {}) {
   const d1 = new Map(), scripts = new Map(workers.map(name => [name, []])), log = [];
   const fetcher = async (input, { method, body, headers }) => {
     const url = new URL(input), path = url.pathname.replace('/client/v4/accounts/' + ACCOUNT, '');
     log.push([method, path, body]);
     const reply = (result, status = 200) => Response.json({ success: status === 200, result }, { status });
+    if (url.hostname.endsWith('.workers.dev') && (answers.shift() ?? 200) !== 200) return new Response('', { status: 404 });
     if (url.hostname.endsWith('.workers.dev')) return scripts.has(url.hostname.split('.')[0]) ? Response.json({ ok: true, value: { colo: 'EWR', database: 'WEUR' } }) : new Response('', { status: 404 });
     assert.equal(headers.authorization, 'Bearer ' + KEY);
     if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
@@ -776,6 +777,27 @@ test('live D1 run: one database and one Worker, both with their own proof', work
   const left = Number(bindings[2].text) - Date.now();
   assert.ok(left > 0 && left <= 7200000, 'the Worker has no near end');
   for (const text of [JSON.stringify(result), lines.join('\n')]) for (const secret of [KEY, ACCOUNT, 'uuid-1', 'workers.dev', record.secrets.key]) assert.ok(!text.includes(secret));
+}));
+
+test('a new Worker is ready only after 5 good replies in sequence, with a wait between them', workspace(async dir => {
+  const fake = fakeCloudflare({ answers: [200, 200, 200, 404] }), events = [];
+  const provider = fetcher => cloudflare({ account: ACCOUNT, token: KEY, wait: async ms => { events.push(ms); },
+    fetcher: (url, options) => { if (new URL(url).hostname.endsWith('.workers.dev')) events.push(options.headers.connection ?? 'later'); return fetcher(url, options); } });
+  const { result, lines } = await run(dir, fake, { ...onCloudflare, provider });
+  assert.equal(result.verdict, 'pass', lines.join('\n'));
+  // 3 good replies, a 404 and 5 good replies.
+  assert.deepEqual(events.slice(0, 17), Array.from({ length: 17 }, (_, i) => i % 2 ? 2000 : 'close'));
+  assert.ok(!events.slice(17).includes('close'), 'more replies than necessary');
+}));
+
+test('a new Worker that never gives 5 good replies in sequence stops the run', workspace(async dir => {
+  const fake = fakeCloudflare({ answers: Array.from({ length: 30 }, (_, i) => i % 5 === 4 ? 404 : 200) });
+  const { result } = await run(dir, fake, onCloudflare);
+  assert.match(result.cause.what, /gave no good reply/);
+  assert.equal(result.verdict, 'fail');
+  assert.equal(fake.d1.size + fake.scripts.size, 0);
+  // The address never counted as good, so its 404 after the delete proves nothing about the secret.
+  assert.equal(result.teardown.testSecret, 'NOT confirmed');
 }));
 
 test('no Worker is uploaded if its name is not shown to be free', async () => {

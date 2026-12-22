@@ -8,6 +8,7 @@ import { COMPATIBILITY_DATE, MAIN_MODULE, WORKER_LIFE, workerModules } from './m
 const TIMEOUT = 30000;
 const READY_TRIES = 30;
 const READY_WAIT = 2000;
+const READY_GOOD = 5;
 const DAY = 86400000;
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const suffix = () => randomBytes(2).toString('hex');
@@ -65,7 +66,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
   const workerList = () => listed('/workers/scripts');
   const workerPath = name => '/workers/scripts/' + encodeURIComponent(name);
   let record;
-  const query = () => call(record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key }, 'POST', { op: 'info' });
+  const query = headers => call(record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key, ...headers }, 'POST', { op: 'info' });
   return {
     name: 'cloudflare-d1', lost, credential: digestOf('cloudflare', account, token),
     plan: () => { const end = suffix(); // The name of a Worker is its id, so a lost create reply can be looked up.
@@ -113,14 +114,17 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       const on = await api(workerPath(worker.name) + '/subdomain', 'POST', { enabled: true, previews_enabled: false });
       if (on.status !== 200) throw new Stop('The address of the test Worker could not be turned on, status ' + on.status);
       const target = { kind: 'worker', url: record.data.secrets.url, key: record.data.secrets.key };
-      // A new address can answer late. Ask for several good replies in sequence.
+      // A new address can give good replies and then a 404, because not every part of the
+      // network knows it yet. Ask for good replies in sequence, with a wait between them
+      // and each on a new connection. A bad reply starts the count again.
       let good = 0, info;
-      for (let i = 0; i < READY_TRIES && good < 3; i++) {
-        const reply = await query();
+      for (let i = 0; i < READY_TRIES && good < READY_GOOD; i++) {
+        if (i) await wait(READY_WAIT);
+        const reply = await query({ connection: 'close' });
         good = reply.status === 200 && reply.body?.ok ? good + 1 : 0;
-        if (good) info = reply.body.value; else await wait(READY_WAIT);
+        if (good) info = reply.body.value;
       }
-      if (good < 3) throw new Stop('The test Worker gave no good reply');
+      if (good < READY_GOOD) throw new Stop('The test Worker gave no good reply');
       record.data.secrets.worked = digestOf(record.data.secrets.url, record.data.secrets.key);
       record.save();
       return { target, regions: { worker: info.colo, database: info.database } };

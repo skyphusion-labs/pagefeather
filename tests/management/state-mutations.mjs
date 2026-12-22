@@ -170,6 +170,9 @@ const raceMutants = [
   ['R47', 'race/race.mjs', "if (stored !== 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R90', 'race/providers.mjs', 'if (i) await wait(READY_WAIT);', '', 'a new Worker is ready only after 5'],
+  ['R91', 'race/providers.mjs', 'reply.body?.ok ? good + 1 : 0', 'reply.body?.ok ? good + 1 : good', 'a new Worker is ready only after 5'],
+  ['R92', 'race/providers.mjs', "query({ connection: 'close' })", 'query()', 'a new Worker is ready only after 5'],
   ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
 ];
 
