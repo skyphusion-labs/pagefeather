@@ -7,7 +7,7 @@ serve the same write routes, passkey routes and pages.
 
 | Host | File | Configuration |
 | --- | --- | --- |
-| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG`; for the switch `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION` |
+| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION`, `PF_MANAGEMENT_STATUS_CONFIG`; for the switch `PF_MANAGEMENT_WRITES` |
 | Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
 | Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, optional `PF_MANAGEMENT_WRITES` |
 

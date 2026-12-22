@@ -291,6 +291,8 @@ const engineMutants = [
   ['E41', engine, "if (gone && accept.has('database') &&", 'if (false &&', 'bunny: a database that was deleted by hand is accepted'],
   ['E42', engine, 'try { await provider.kinds[kind].list(); }', 'try {}', 'bunny: nothing is accepted with a key'],
   ['E43', engine, 'another name. Nothing was changed.`);\n      // The key reads a resource of this record. A replaced key of the same account is kept this way.\n      record.keyMark = provider.keyMark;', 'another name. Nothing was changed.`);', 'bunny: the record holds the digest'],
+  ['E44', 'install/store-ops.mjs', 'access.issuing();\n', '', 'bunny: a store used after a revoke'],
+  ['E45', engine, 'reopen(recordPath, record);\n      probe =', 'probe =', 'bunny: the mark of a revoke is off'],
   ['E39', engine, 'await linkedScript(record, step)) {', 'false) {', 'bunny: a pull zone is not accepted while the script'],
   ['E05', engine, "refuse('There is no record. Run \"install\".');\n      if (unknownSteps(record).length)", "refuse('There is no record. Run \"install\".');\n      if (false)", 'an unknown step stops'],
   ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],

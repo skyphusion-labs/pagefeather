@@ -3,6 +3,7 @@
 // so the mutation runner can run it too.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { chmod, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -454,6 +455,18 @@ test('bunny: a store used after a revoke is revoked again', () => fixture('bunny
   world.state.calls.length = 0;
   await world.run('remove');
   assert.ok(world.state.calls.some(call => call.endsWith('/auth/revoke')), world.state.calls.join('\n'));
+}));
+
+test('bunny: the mark of a revoke is off the record before the next revoke makes its test token', () => fixture('bunny', async world => {
+  await installed(world);
+  // By hand: a record that has the mark of a revoke and of a rotation.
+  await world.edit(record => { record.store.revoked = record.store.rotation = { started: 'before' }; });
+  const marks = [];
+  world.fail = url => {
+    if (url.pathname.endsWith('/auth/generate')) marks.push(JSON.parse(readFileSync(world.path, 'utf8')).store.revoked);
+  };
+  const removed = await world.run('remove');
+  assert.deepEqual([removed.code, marks[0]], [0, undefined], removed.text);
 }));
 
 // Each operator command with all its arguments. Some are refused by the store: they open it first.

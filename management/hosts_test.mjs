@@ -234,16 +234,19 @@ Deno.test('N19 a real local listener binds loopback and checks the exact Host he
   const path = directory + '/auth.db';
   const store = sqliteStore(path);
   store.db.exec(schema);
+  store.db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
   store.close();
   const probe = Deno.listen({ hostname: '127.0.0.1', port: 0 });
   const port = probe.addr.port;
   probe.close();
   const child = new Deno.Command(Deno.execPath(), {
     cwd: new URL('../', import.meta.url),
-    args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN',
+    args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,' +
+        'PF_MANAGEMENT_STORE_ID,PF_MANAGEMENT_GENERATION',
       '--allow-read=' + directory, '--allow-write=' + directory, '--allow-net=127.0.0.1:' + port,
       'management/serve.mjs'],
-    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: path, PF_MANAGEMENT_PORT: String(port) },
+    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: path, PF_MANAGEMENT_PORT: String(port),
+      PF_MANAGEMENT_STORE_ID: 'store-1', PF_MANAGEMENT_GENERATION: '1' },
     stdout: 'null', stderr: 'null',
   }).spawn();
   try {
@@ -485,23 +488,48 @@ Deno.test('the local service does not start on a store that is not the configure
   const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
   const port = listener.addr.port;
   listener.close();
-  const start = storeId => new Deno.Command(Deno.execPath(), {
-    args: ['run', '-A', new URL('./serve.mjs', import.meta.url).pathname], stdout: 'piped', stderr: 'piped',
-    env: { PF_MANAGEMENT_SQLITE: path, PF_MANAGEMENT_PORT: String(port), PF_MANAGEMENT_STORE_ID: storeId,
-      PF_MANAGEMENT_GENERATION: '1' } }).spawn();
-  const wrong = await start('store-2').output();
-  assert.notEqual(wrong.code, 0);
-  assert.match(new TextDecoder().decode(wrong.stderr), /The store is not the one of/);
-  const right = start('store-1');
-  let answer;
-  for (let tries = 0; !answer && tries < 200; tries++) {
-    try { answer = await fetch(`http://127.0.0.1:${port}/api/v1/health`); await answer.body?.cancel(); }
-    catch { await new Promise(done => setTimeout(done, 50)); }
-  }
-  right.kill();
-  await right.output();
-  await Deno.remove(dir, { recursive: true });
-  assert.equal(answer?.status, 200, 'the control');
+  const names = ['PF_MANAGEMENT_STORE_ID', 'PF_MANAGEMENT_GENERATION'];
+  const start = (values, readable = true) => new Deno.Command(Deno.execPath(), {
+    args: ['run', '--no-prompt', '--allow-read', '--allow-write=' + dir, '--allow-net=127.0.0.1:' + port,
+      '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,' +
+      'PF_MANAGEMENT_WRITES' + (readable ? ',' + names.join(',') : ''),
+      new URL('./serve.mjs', import.meta.url).pathname],
+    clearEnv: true, stdout: 'null', stderr: 'piped',
+    env: { PF_MANAGEMENT_SQLITE: path, PF_MANAGEMENT_PORT: String(port),
+      ...(values[0] === undefined ? {} : { PF_MANAGEMENT_STORE_ID: values[0] }),
+      ...(values[1] === undefined ? {} : { PF_MANAGEMENT_GENERATION: values[1] }) } }).spawn();
+  // A service that does not end by itself is stopped here, and the assertion fails.
+  const refusal = async (values, readable) => {
+    const child = start(values, readable);
+    let stopped = false;
+    const timer = setTimeout(() => { stopped = true; child.kill(); }, 10_000);
+    const { code, stderr } = await child.output();
+    clearTimeout(timer);
+    assert.equal(stopped, false, 'the service did not end: ' + JSON.stringify(values));
+    assert.notEqual(code, 0);
+    return new TextDecoder().decode(stderr);
+  };
+  try {
+    for (const values of [['store-2', '1'], ['store-1', '2']]) {
+      assert.match(await refusal(values), /The store is not the one of/, JSON.stringify(values));
+    }
+    const missing = /need PF_MANAGEMENT_STORE_ID and PF_MANAGEMENT_GENERATION/;
+    for (const values of [[], ['', ''], ['store-1'], [undefined, '1'], ['store-1', ''], ['', '1'],
+      ['store-1', '1e0'], ['store-1', '01'], ['store-1', ' 1']]) {
+      assert.match(await refusal(values), missing, JSON.stringify(values));
+    }
+    assert.match(await refusal(['store-1', '1'], false), missing, 'the two variables are not readable');
+    const right = start(['store-1', '1']);
+    right.stderr.cancel();
+    let answer;
+    for (let tries = 0; !answer && tries < 200; tries++) {
+      try { answer = await fetch(`http://127.0.0.1:${port}/api/v1/health`); await answer.body?.cancel(); }
+      catch { await new Promise(done => setTimeout(done, 50)); }
+    }
+    right.kill();
+    await right.status;
+    assert.equal(answer?.status, 200, 'the control');
+  } finally { await Deno.remove(dir, { recursive: true }); }
 });
 
 Deno.test('simulated bunny: the driver gets the database host name in small letters', async () => {

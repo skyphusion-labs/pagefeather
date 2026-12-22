@@ -3,7 +3,7 @@
   "bundler": "deno 2.9.9",
   "hosts": {
     "local": {
-      "service.mjs": "7e7c8a25915b8a0a82ee867a0f8b0a3e301a23f46fa6b32b8e87d542b95db2d6",
+      "service.mjs": "497fad4c3f414cb88258be99c3491d230ea71d8014c4a626ef9c70823d0844dc",
       "node-runner.mjs": "93707090808997d42376719d48d1df67cd9806f2ce41d5d9459cdb7fc9ae3199"
     },
     "cloudflare": {

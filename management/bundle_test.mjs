@@ -160,11 +160,13 @@ Deno.test('the built local bundle starts and answers health', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(data + '/auth.db');
   db.exec(schema);
+  db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
   db.close();
   const child = new Deno.Command(Deno.execPath(), {
     args: ['run', '--no-prompt', '--no-config', '--allow-env', '--allow-read=' + data + ',' + directory,
       '--allow-write=' + data, '--allow-net=127.0.0.1:' + port, directory + '/local/service.mjs'],
-    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: data + '/auth.db', PF_MANAGEMENT_PORT: String(port) },
+    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: data + '/auth.db', PF_MANAGEMENT_PORT: String(port),
+      PF_MANAGEMENT_STORE_ID: 'store-1', PF_MANAGEMENT_GENERATION: '1' },
     stdout: 'null', stderr: 'null',
   }).spawn();
   try {
