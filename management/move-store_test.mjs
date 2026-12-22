@@ -177,6 +177,38 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       assert.equal((await writer(before.storeId)).phase, 'active');
     });
 
+  if (host !== 'local') {
+    // The reads of the proof: a token of the new store on a protected route. An old copy does not know it.
+    const proof = (url, init) => String(url).endsWith('/sites/pf-check/operations') &&
+      init?.method !== 'POST' && init?.headers?.authorization !== `Bearer ${'A'.repeat(43)}`;
+    const old = () => new Response(JSON.stringify({ error: { kind: 'unauthorized' } }),
+      { status: 401, headers: { 'x-content-type-options': 'nosniff' } });
+
+    pair('a late reply of an old copy starts the proof of the new store again', async ({ ok, fetchWith }) => {
+      let reads = 0;
+      fetchWith(real => (url, init) => {
+        if (!proof(url, init)) return real(url, init);
+        assert.equal(init.headers.connection, 'close');
+        return ++reads === 6 ? Promise.resolve(old()) : real(url, init);
+      });
+      await ok('move-store');
+      assert.equal(reads, 6 + 61);
+    });
+
+    pair('a move is not confirmed while an old copy answers', async ({ run, ok, read, fetchWith }) => {
+      let reads = 0;
+      fetchWith(real => (url, init) => proof(url, init) && ++reads % 30 === 0
+        ? Promise.resolve(old()) : real(url, init));
+      const result = await run('move-store');
+      assert.equal(result.code, 3, result.text);
+      assert.match(result.text, /not confirmed: the running service did not take a token of the new store/);
+      assert.equal(reads, 240);
+      fetchWith();
+      assert.equal((await read()).move.pointed, true);
+      await ok('move-store');
+    });
+  }
+
   pair('a snapshot file that is not the one of the move is not staged', async ({ run, ok, read, failAt, snapshot, storeOf }) => {
     failAt('store.restore');
     await run('move-store');

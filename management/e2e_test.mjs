@@ -124,6 +124,66 @@ for (const provider of ['cloudflare']) {
   });
 }
 
+// An edge of the provider answers in place of the service with its own 404 (#3958), for the reads that
+// "when" picks by their number.
+async function behindEdge(when, pick) {
+  const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+  let count = 0;
+  const fetchImpl = async (url, init = {}) => pick(String(url), init) && when(++count)
+    ? new Response('<p>There is nothing here yet</p>', { status: 404, headers: { 'content-type': 'text/html' } })
+    : cloud.fetchImpl(url, init);
+  try {
+    const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
+      waits: async () => {}, fetchImpl, extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+      out: line => lines.push(line) });
+    return { code, report: lines.join('\n'), count };
+  } finally { await Deno.remove(work, { recursive: true }); }
+}
+
+Deno.test('simulated cloudflare: a 404 that the service did not send is never a pass', async () => {
+  const { code, report } = await behindEdge(number => number === 1, url => url.endsWith('/cancel'));
+  assert.equal(code, 1, report);
+  assert.match(report, /^FAIL {5}write switch off: write routes answer 404 \(.*a reply that the service did not send: status 404, text\/html, not from the service, body: <p>There is nothing here yet<\/p>\)$/m);
+  assert.doesNotMatch(report, /pf-mgmt-[a-z0-9]{8}|workers\.dev/);
+});
+
+// The 10th to the 14th read of an unknown path are of the wait after the first install: a short run of good
+// replies does not end it.
+Deno.test('simulated cloudflare: an edge 404 during the wait is read again and counted', async () => {
+  const { code, report, count } = await behindEdge(number => number >= 10 && number <= 14,
+    url => url.endsWith('/no-such-path'));
+  assert.equal(code, 3, report);
+  assert.match(report, /^0 failed, 1 not run that had to run$/m);
+  assert.match(report, /^replies that the service did not send, during a wait: 5$/m);
+  assert.ok(count > 30, String(count));
+});
+
+// The case that was measured (#4003): after five good replies, a copy from before answers once.
+Deno.test('simulated cloudflare: a late reply of an old copy during the wait starts it again and is counted', async () => {
+  const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+  let wait = 0, slept = 0, old = false, ended = false, reads = 0;
+  const fetchImpl = async (url, init = {}) => {
+    // The first call to the provider after the old reply is of the repeat install: the first wait has ended.
+    if (old && new URL(url).hostname === 'api.cloudflare.com') ended = true;
+    if (init.headers?.['idempotency-key'] !== 'wait') return cloud.fetchImpl(url, init);
+    if (!ended) reads++;
+    if (++wait !== 6) return cloud.fetchImpl(url, init);
+    old = true;
+    return new Response('{"error":{"kind":"unauthorized"}}', { status: 401, headers: { 'x-content-type-options': 'nosniff' } });
+  };
+  try {
+    const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
+      waits: async ms => { if (old && !ended) slept += ms; }, fetchImpl,
+      extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist }, out: line => lines.push(line) });
+    const report = lines.join('\n');
+    assert.equal(code, 3, report);
+    assert.match(report, /^0 failed, 1 not run that had to run$/m);
+    assert.match(report, /^replies of the version from before a change, during a wait: 1$/m);
+    assert.equal(reads, 6 + 61);
+    assert.ok(slept > 2 * 14_100, String(slept));
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
 const found = path => Deno.lstat(path).then(() => true, () => false);
 
 Deno.test('e2e: a record that is there stops the run, and nothing is touched', async () => {

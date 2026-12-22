@@ -5,6 +5,8 @@ import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { issueToken } from '../auth.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
+import { fromService } from './api.mjs';
+import { NEW_CONNECTION, quiet } from './quiet.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { isMovedName, kindOf, loadRecord, locked, movedName, newRecord, refuse, reopen, saveRecord, switchDiffers,
@@ -18,14 +20,13 @@ export const TOKEN_READS = 60;
 // The token that a revoke is tested with ends by itself. It lives far longer than the reads take, so
 // a refusal inside them comes from the revoke and not from this end.
 export const PROBE_TOKEN_MS = 30 * 60000;
-// The running service shows its switch in the answer to a write with no token. It is read this many
-// times in a row, a second apart.
-export const SWITCH_READS = 5;
-// All the reads of one wait end inside this time.
+// The running service shows its switch in the answer to a write with no token. The wait for it is the
+// quiet wait, and all its reads end inside this time.
 export const SWITCH_WAIT_MS = 120_000;
 const SWITCH_PATH = '/api/v1/tenants/pf-check/sites/pf-check/operations';
 const STOP_NOW = '"suspend --tenant T --site S" stops new writes of one site at once, because the store decides that.';
-const SWITCH_DELAY = `The running service was read from one place, and other places can be later. ${STOP_NOW}`;
+const SWITCH_DELAY = 'An old copy of the service can still answer for some seconds after a change. ' +
+  `The running service was read from one place, and other places can be later. ${STOP_NOW}`;
 export const STALE_TOKEN = 'not confirmed: a service store token of this install may still be valid. ' +
   'Run "upgrade --rotate-store-credential" until this line is gone.';
 const PREFIX = 'pf-mgmt-';
@@ -222,20 +223,19 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function running(record, wait = 10_000) {
     try {
       const response = await fetchImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
-        signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
-      if (response.status === 404) return (await response.json())?.error?.kind === 'not_found' ? 'off' : 'unknown';
-      await response.body?.cancel();
+        headers: NEW_CONNECTION, signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
+      const body = await response.json().catch(() => null);
+      if (!fromService(response, body)) return 'unknown';
+      if (response.status === 404) return body.error.kind === 'not_found' ? 'off' : 'unknown';
       return response.status === 401 ? 'on' : 'unknown';
     } catch { return 'unknown'; }
   }
-  async function serves(record, wanted) {
+  // The quiet wait, with a hard end. read gets the time that is left.
+  function lasting(read) {
     const end = Date.parse(now()) + SWITCH_WAIT_MS;
-    let row = 0;
-    return until(async () => {
-      row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : 0;
-      return row >= SWITCH_READS;
-    }, () => Date.parse(now()) < end);
+    return quiet(() => read(end - Date.parse(now())), { sleep, inTime: () => Date.parse(now()) < end });
   }
+  const serves = (record, wanted) => lasting(async wait => await running(record, wait) === wanted);
   // Read after "on" was sent.
   const notOn = async record => record.writes === true && !await serves(record, 'on')
     ? `the running service did not show that it takes writes. ${STOP_NOW}` : null;
@@ -485,12 +485,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   // A protected route reads the store before it refuses an unknown token: 401. Without the store: 503.
-  const serviceReads = record => until(async () => {
+  async function readsStore(record) {
     const response = await fetchImpl(record.origin + '/api/v1/tenants/pf-check/sites/pf-check/operations',
-      { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${'A'.repeat(43)}` } });
-    await response.body?.cancel();
-    return response.status === 401;
-  });
+      { redirect: 'manual', signal: AbortSignal.timeout(10_000),
+        headers: { ...NEW_CONNECTION, authorization: `Bearer ${'A'.repeat(43)}` } });
+    const body = await response.json().catch(() => null);
+    return response.status === 401 && fromService(response, body);
+  }
+  const serviceReads = record => until(() => readsStore(record));
 
   // A list counts only when the same call returned the recorded id (N29). Even then it is a hint.
   async function listHints(kind, step, record) {
@@ -562,7 +564,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           : `write switch: RED. One read, from one place: the running service has it ${seen}, ` +
             `the record says ${record.writes === true ? 'on' : 'off'}.`);
       } else out(`running service: write switch ${seen} (one read, from one place)`);
-      try { for (const problem of await provider.check(record)) bad(`not confirmed: ${problem}`); }
+      try { for (const problem of await provider.check(record, { status: true })) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
     } else bad('code: nothing is deployed');
     // A store read makes a token. After a revoke none is made, so that the revoke stays complete.
@@ -913,12 +915,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // The running service takes a token that only the new store holds. It checks the store ID and the
   // generation of its own configuration against that store first, so no other store gives this answer.
+  // An old copy of the service can still name the old store (#4003), so this wait is the quiet one too.
   async function prove(record) {
     const { driver } = await store.open(accessTo(record));
     const { rows: [who] } = await driver.read({ sql: 'SELECT tenant, id FROM principals LIMIT 1', params: [] });
     if (!who) {
       out('The store has no principal, so the proof is only that the service reads a store with its store ID.');
-      return await serviceReads(record) ? null : 'the service did not show that it reads its store';
+      return await lasting(() => readsStore(record)) ? null : 'the service did not show that it reads its store';
     }
     const identity = managementStore(driver, { storeId: record.storeId, generation: record.generation });
     const { token, digest } = issueToken();
@@ -926,11 +929,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       principal: who.id, digest, ttl: PROOF_MS });
     if (issued.kind !== 'won') return 'no test token was stored in the new store';
     try {
-      const seen = await until(async () => {
+      const seen = await lasting(async () => {
         const response = await fetchImpl(`${record.origin}/api/v1/tenants/${who.tenant}/sites/pf-check/operations`,
-          { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${token}` } });
-        await response.body?.cancel();
-        return response.status === 200 || response.status === 403;
+          { redirect: 'manual', signal: AbortSignal.timeout(10_000),
+            headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });
+        const body = await response.json().catch(() => null);
+        return (response.status === 200 || response.status === 403) && fromService(response, body);
       });
       return seen ? null : 'the running service did not take a token of the new store';
     } finally {

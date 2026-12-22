@@ -181,6 +181,18 @@ test('a rotation is not confirmed when the service does not read the store', () 
   assert.match(rotated.text, /not confirmed: the service did not show that it reads the store/);
 }));
 
+test('a rotation is not confirmed by a 401 that the service did not send', () => fixture(async ({ cloud, run }) => {
+  await run('install');
+  const real = cloud.fetchImpl;
+  cloud.fetchImpl = async (url, init) => String(url).includes('/tenants/pf-check/') && !init?.method
+    ? new Response('{"error":{"kind":"unauthorized"}}', { status: 401 }) : real(url, init);
+  const rotated = await run('upgrade', '--rotate-store-credential');
+  assert.equal(rotated.code, 3, rotated.text);
+  assert.match(rotated.text, /not confirmed: the service did not show that it reads the store/);
+  cloud.fetchImpl = real;
+  assert.equal((await run('upgrade', '--rotate-store-credential')).code, 0, 'the control');
+}));
+
 test('a rotation that cannot prove the revoke is not confirmed', () => fixture(async ({ state, run, serviceToken }) => {
   await run('install');
   const first = serviceToken();
