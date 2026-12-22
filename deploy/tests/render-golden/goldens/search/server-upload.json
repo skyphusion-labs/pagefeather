@@ -17,13 +17,6 @@
     }
   },
   {
-    "method": "POST",
-    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces",
-    "body": {
-      "title": "wp-wfp-find-oc"
-    }
-  },
-  {
     "method": "PUT",
     "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/workers/dispatch/namespaces/wp-wfp/scripts/site-find",
     "body": {
@@ -103,11 +96,6 @@
             "text": "find"
           },
           {
-            "type": "plain_text",
-            "name": "OBJECT_CACHE_L2",
-            "text": "on"
-          },
-          {
             "type": "images",
             "name": "IMAGES"
           },
@@ -124,11 +112,6 @@
           {
             "type": "send_email",
             "name": "EMAIL"
-          },
-          {
-            "type": "kv_namespace",
-            "name": "OC_KV",
-            "namespace_id": "kv-namespace-test-id"
           },
           {
             "type": "secret_text",

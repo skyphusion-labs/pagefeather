@@ -40,7 +40,7 @@ import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
 import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, INSTALL_CACHE_WARNING, buildScriptForm } from './ops.mjs';
-import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
+import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
@@ -499,6 +499,11 @@ function readRetryRecord(path) {
 
 const retryNonce = /^[a-f0-9]{20}$/;
 const retryTagPrefix = 'pagefeather-add-';
+const retryNonceOf = (tags) => {
+  const found = tags.filter((tag) => tag.startsWith(retryTagPrefix));
+  const nonce = found.length === 1 ? found[0].slice(retryTagPrefix.length) : '';
+  return retryNonce.test(nonce) ? nonce : null;
+};
 const retryName = (name, nonce) => nonce ? `${name}-${nonce}` : name;
 
 function unlinkRetryFile(path) {
@@ -645,8 +650,8 @@ export function requireAbsent(own, a) {
 }
 
 // pagefeather#3201: the object cache default by plan. Workers Free caps KV at 1,000 PUTs and 1,000 DELETEs a day, and the L2 object cache
-// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF and no OC_KV namespace is made.
-// Paid is unchanged. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
+// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF. Since pagefeather#2648 the L2
+// is off by default on Paid too; only OBJECT_CACHE_L2=on makes an OC_KV namespace. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
 const CACHE_SWITCH = /^(on|off)$/;
 // pagefeather#3212: the PACK_STORE default by plan, the CLI copy of deploy/deploy.sh's rule (deploy/lib/pack-store.sh; the message below is
 // that file's, word for word). Free or an unknown plan: on (the store is what lets WooCommerce activate under the fetch cap of 50, #3196).
@@ -668,22 +673,22 @@ export function objectCacheDefaults(state, env = {}) {
   const set = (name) => (env[name] === 'on' || env[name] === 'off' ? env[name] : undefined);
   const paid = state === 'paid';
   const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off'); // undefined: the var is not sent, as today
-  const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');
+  const l2 = set('OBJECT_CACHE_L2') ?? 'off';
   const chose = (name, value, fromEnv) => (fromEnv ? `${name}=${value} (from your environment)` : `${name}=${value}`);
   const line = `worker add: object cache ${chose('OBJECT_CACHE', cache ?? 'on', set('OBJECT_CACHE') !== undefined)}, ${chose('OBJECT_CACHE_L2', l2, set('OBJECT_CACHE_L2') !== undefined)}. `
-    + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
+    + (state === 'paid' ? 'The plan read is Workers Paid: the persistent object cache (OBJECT_CACHE_L2) is off by default (docs/guide/start-here.md).'
       : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
         : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
   const ps = packStoreDefault(state, env);
-  return { cache, l2, packStore: ps.value, line: `${line} ${ps.note}.` };
+  return { cache, l2, l2Set: set('OBJECT_CACHE_L2'), packStore: ps.value, line: `${line} ${ps.note}.` };
 }
 
-// Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
-export function applyObjectCache(bindings, { cache, l2, packStore }) {
-  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === 'PACK_STORE')));
-  if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
+// Applies the switches to a b-dosql binding set: the L2 var and the optional OBJECT_CACHE var. OC_KV is there only with L2 on.
+export function applyObjectCache(bindings, { cache, l2, l2Set, packStore }) {
+  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === OC_L2_RECORD || b.name === 'PACK_STORE')));
   const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
   if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
+  if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });
   if (packStore) vars.push({ type: 'plain_text', name: 'PACK_STORE', text: packStore }); // #3212
   const at = out.findIndex((b) => b.type !== 'plain_text');
   out.splice(at < 0 ? out.length : at, 0, ...vars);
@@ -765,7 +770,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     made.push(`R2 bucket ${bucket}`);
     let bindings; let placement; let limits;
     if (a.kind === 'wp') {
-      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
+      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam', enable: ocDefaults.l2 === 'on' ? ['object-cache-l2'] : [] });
       // pagefeather#2564: the default b-dosql set binds OC_KV (the object-cache L2) with no id, because an id exists only after the namespace is
       // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
       bindings = applyObjectCache(bindings, ocDefaults);
@@ -1040,14 +1045,18 @@ async function readUpdate(ctx, a, env, io) {
     if (!a.placement) refuse('worker update of an approach A site needs --placement <aws|gcp|azure>:<region> or none: an upload without it would drop the placement. Nothing was uploaded.');
     placement = placementOf(a.placement, 'update');
   } else if (a.placement) refuse('--placement is for an approach A site only.');
-  const { bindings } = splitLiveBindings(live);
+  const oc = kind === 'wp' // pagefeather#2648
+    ? objectCacheAtUpdate(live, env, { command: `pagefeather worker update ${a.name}`, fail: (m) => refuse(`worker update: ${m}`) })
+    : { bindings: live };
+  if (oc.line) io.err(`worker update: ${oc.line}`);
+  const { bindings } = splitLiveBindings(oc.bindings);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
-  return { kind, placement, bindings, bundle, remote };
+  return { kind, placement, bindings, bundle, remote, needsKv: oc.needsKv === true };
 }
 
 async function updateCmd(ctx, a, env, io) {
-  const { kind, placement, bindings, bundle, remote } = await readUpdate(ctx, a, env, io);
+  const { kind, placement, bindings, bundle, remote, needsKv } = await readUpdate(ctx, a, env, io);
   const own1 = await ownership(ctx, a.name);
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
@@ -1058,12 +1067,44 @@ async function updateCmd(ctx, a, env, io) {
   };
   if (placement) metadata.placement = placement;
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
-  await applyPacks(ctx, a.name, remote, metadata, io, io.err);
-  const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
-  if (!up.ok) throw opError('worker update upload', a.name, up);
+  let madeKv = null; // the namespace THIS run created: the only one a failure here may delete
+  if (needsKv) { // #2648: the title `worker remove` expects, and the adoption rule of add: only a retry-file title is reused.
+    const nonce = retryNonceOf(own1.tags);
+    const title = retryName(ocKvTitleFor(a.name), nonce);
+    const kv = await ensureKVNamespace(ctx, title);
+    if (kv.created !== true && !nonce) refuse(`worker update: a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, then run the update again. Nothing was uploaded.`);
+    bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
+    io.err(`worker update: KV namespace ${title} (${kv.id}) for the object cache.`);
+    if (kv.created === true) madeKv = { id: kv.id, title };
+  }
+  let up;
+  try {
+    await applyPacks(ctx, a.name, remote, metadata, io, io.err);
+    up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
+    if (!up.ok) throw opError('worker update upload', a.name, up);
+  } catch (e) {
+    if (madeKv) await releaseUpdateKv(ctx, a.name, madeKv, up, io);
+    throw e;
+  }
   await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove
   io.out(JSON.stringify({ name: a.name, kind, updated: true }, null, 2));
   return 0;
+}
+
+// #2648: a failed update must not leave a namespace that stops the next run. A refused upload (4xx), or none, cannot have bound it: it is
+// deleted. After a timeout or a 5xx the upload may have landed, so nothing is deleted: the live bindings are read and the next step is named.
+async function releaseUpdateKv(ctx, name, kv, up, io) {
+  const what = `KV namespace ${kv.title} (${kv.id}), made by this run`;
+  if (!up || (up.status >= 400 && up.status < 500)) {
+    const d = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/storage/kv/namespaces/${kv.id}`);
+    io.err(d.ok || d.status === 404 ? `worker update: deleted ${what}. Run the update again.`
+      : `worker update: ${what}, could not be deleted (HTTP ${d.status}). Delete it, then run the update again.`);
+    return;
+  }
+  let bound = null;
+  try { bound = (await activeWorkerVersion(ctx, name, 'worker update')).bindings.some((b) => b.namespace_id === kv.id); } catch { /* unknown */ }
+  io.err(bound ? `worker update: the upload failed to report, but the live Worker binds ${what}. It stays.`
+    : `worker update: the upload result is unknown, so ${what}, stays. Run the update again. If it says the namespace exists, delete it first.`);
 }
 
 // Do not copy provider messages or fetch exceptions into the public report.
@@ -1377,9 +1418,7 @@ async function readRemoval(ctx, a) {
   const name = a.name;
   const own = await ownership(ctx, name);
   requireOurs(own, 'remove', name);
-  const retryTags = own.tags.filter((tag) => tag.startsWith(retryTagPrefix));
-  const nonce = retryTags.length === 1 && retryNonce.test(retryTags[0].slice(retryTagPrefix.length))
-    ? retryTags[0].slice(retryTagPrefix.length) : null;
+  const nonce = retryNonceOf(own.tags);
   const live = await activeVersionBindings(ctx, name, 'worker remove');
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
@@ -1585,11 +1624,10 @@ async function previewAdd(ctx, a, env, io) {
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   checkNewPath(resolve(a.tokenFile), '--site-token-out');
-  // pagefeather#3211: a preview writes nothing, so it cannot run the plan probe. For kind wp the KV namespace (OC_KV, the L2 object cache) exists
-  // only on Workers Paid: add reads the plan first. OBJECT_CACHE_L2 in the environment, when set, decides it here as it does for add (a bad value is refused).
+  // pagefeather#3211: a preview writes nothing. For kind wp the KV namespace (OC_KV, the L2 object cache) is made only with
+  // OBJECT_CACHE_L2=on (pagefeather#2648), on every plan; a bad value is refused, as add refuses it.
   if (a.kind === 'wp') objectCacheDefaults('paid', env);
-  const l2Env = a.kind === 'wp' && (env.OBJECT_CACHE_L2 === 'on' || env.OBJECT_CACHE_L2 === 'off') ? env.OBJECT_CACHE_L2 : undefined;
-  const kvWanted = l2Env !== 'off';
+  const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';
   const { nonce, claimed } = await previewRetry(ctx, a);
   if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;
@@ -1611,10 +1649,6 @@ async function previewAdd(ctx, a, env, io) {
   refuseAdoption('r2', bucket, hasBucket, a.retryFile);
   if (kvWanted) refuseAdoption('kv', title, hasKv, a.retryFile);
   const kvRow = { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' };
-  if (a.kind === 'wp' && l2Env === undefined) {
-    kvRow.action = 'create on Workers Paid only';
-    kvRow.reason = 'the object cache L2 and this KV namespace apply only on Workers Paid; worker add reads the plan first and makes neither on Workers Free; set OBJECT_CACHE_L2 on or off to decide here';
-  }
   const resources = [
     { type: 'R2 media bucket', id: bucket + suffix, action: nonce && hasBucket ? 'reuse' : 'create' },
     ...(kvWanted ? [kvRow] : []),
@@ -1665,7 +1699,9 @@ async function previewCmd(ctx, a, env, io) {
   } else if (a.verb === 'update') {
     const update = await readUpdate(ctx, a, env, io);
     const database = await previewDatabase(ctx, a.name, update.kind, liveHyperdrive(update.bindings, update.kind), 'retain');
-    plan = { ...update, database, resources: retainedStorage(update.bindings) };
+    const resources = retainedStorage(update.needsKv ? update.bindings.filter((b) => b.name !== 'OC_KV') : update.bindings);
+    if (update.needsKv) resources.push({ type: 'KV namespace', id: ocKvTitleFor(a.name), action: 'create' });
+    plan = { ...update, database, resources };
   } else {
     if (a.report) checkNewPath(resolve(a.report), '--report'); // remove refuses an existing report path before it deletes
     const { live, kind, items } = await readRemoval(ctx, a);

@@ -11,11 +11,9 @@
         "user": [
           "durable_object_namespace PHP_RUNTIME",
           "images IMAGES",
-          "kv_namespace OC_KV",
           "plain_text DB_IN_DO",
           "plain_text MAIL_FROM",
           "plain_text MAIL_FROM_NAME",
-          "plain_text OBJECT_CACHE_L2",
           "plain_text OPCACHE_MC",
           "plain_text PAGE_CACHE_PRODUCT_TTL",
           "plain_text PHP_DO_POOL",

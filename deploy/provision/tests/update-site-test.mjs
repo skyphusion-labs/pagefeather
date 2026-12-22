@@ -62,6 +62,7 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
     // The key list, as the real API answers it (#1806: the remove read-back judges absence from the value GET and this list).
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
+    if (m === 'POST' && p.endsWith('/storage/kv/namespaces')) return okJ({ id: 'NEWKV' });
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => st.entry } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { st.entry = null; return okJ({}); }
@@ -167,6 +168,40 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
   ok('update: every secret name is kept by that type, and no secret value is in the payload',
     meta && ['WP_SALT', 'SPIKE_TOKEN', 'INVOICE_TOKEN'].every((n) => (r.secrets || []).includes(n)) && !metaText.includes(SECRET_VALUE) && !sent.some((b) => b.type === 'secret_text'));
   ok('update: the upload is the new bundle module', body && typeof body.get === 'function' && /new/.test(await body.get('index.js').text()));
+}
+
+// 4b. pagefeather#2648: update turns off an L2 `on` that nobody chose, keeps OC_KV, and says how to keep it on.
+// The Redis case is in tests/package/standalone-test.mjs: no file under deploy/ may name the backend (N9).
+for (const [label, extra, env, want, line] of [
+  ['an unrecorded on', [], {}, 'off', /turns the persistent object cache off.*OBJECT_CACHE_L2=on pagefeather site update acme --edge cloudflare-wfp/],
+  ['a recorded on', [{ type: 'plain_text', name: 'OBJECT_CACHE_L2_SET', text: 'on' }], {}, 'on', null],
+  ['OBJECT_CACHE_L2=on in the environment', [], { OBJECT_CACHE_L2: 'on' }, 'on', /OBJECT_CACHE_L2=on \(from your environment\)/],
+]) {
+  const dir = bundleDir();
+  const A = account({ bindings: [...LIVE, { type: 'plain_text', name: 'OBJECT_CACHE_L2', text: 'on' }, ...extra] });
+  const errs = [];
+  let meta = null;
+  try {
+    await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, ...env, BDOSQL_BUNDLE_DIR: dir }, { out: () => {}, err: (x) => errs.push(String(x)) });
+    meta = JSON.parse(await A.uploaded().get('metadata').text());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const l2 = meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text;
+  const said = errs.filter((x) => x.includes('OBJECT_CACHE_L2'));
+  ok(`#2648 update of ${label}: L2 ${want}, OC_KV kept`, l2 === want && meta.bindings.some((b) => b.name === 'OC_KV'));
+  ok(`#2648 update of ${label}: ${line ? 'one line says why' : 'no line'}`, line ? said.length === 1 && line.test(said[0]) : said.length === 0);
+}
+
+// 4c. pagefeather#2648: a site added with L2 off has no namespace. Update with OBJECT_CACHE_L2=on makes it and binds it.
+{
+  const dir = bundleDir();
+  const A = account({ bindings: LIVE.filter((b) => b.name !== 'OC_KV') });
+  let meta = null;
+  try {
+    await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, OBJECT_CACHE_L2: 'on', BDOSQL_BUNDLE_DIR: dir }, { out: () => {}, err: () => {} });
+    meta = JSON.parse(await A.uploaded().get('metadata').text());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  ok('#2648 update with L2=on and no OC_KV makes the namespace and binds it',
+    A.calls.includes('POST /accounts/ACCT/storage/kv/namespaces') && meta.bindings.find((b) => b.name === 'OC_KV')?.namespace_id === 'NEWKV');
 }
 
 // 5. update refuses when the live script is missing, before any upload.

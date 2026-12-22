@@ -142,7 +142,7 @@ With `DB_IN_DO=on` every L2 key also holds a random site token that the object k
 
 The `options` group goes to L2 only under a versioned key (approach A with `OBJECT_CACHE_VERSIONS=on`), where an options write renames every options key. On b-dosql it stays in the in-memory cache and the database (#3369): the group holds the role table, and a set from an older instance that lands after a change would stay readable until its TTL.
 
-**Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. `worker add` on Workers Paid turns L2 on by default (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.
+**Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. L2 is off by default (#2648); `OBJECT_CACHE_L2=on` at add time turns it on (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.
 
 **Limits.**
 - One Redis database may serve several sites, but the token is not per site: a holder of the token can read and write every site's cache. A cache write is code-execution grade in WordPress (a cached value can be a serialised object). Give each trust domain its own database.

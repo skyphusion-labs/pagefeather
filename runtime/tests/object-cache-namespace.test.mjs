@@ -363,12 +363,21 @@ test('N3: no oc: key literal and no backend call outside the key function and th
 test('N9: no deploy path renders OBJECT_CACHE_BACKEND or an Upstash name for a Workers site (static)', () => {
 	const walk = (d) => readdirSync(d).flatMap((n) => { const p = join(d, n); if (n === 'node_modules' || n === '.terraform') return []; return statSync(p).isDirectory() ? walk(p) : [p]; });
 	const deploy = join(ROOT, 'deploy');
+	// #2648: an update must not turn off a site where the operator set up Redis, so this one line READS the
+	// name. Only this exact line is removed before the check; any other use, and any render, stays red.
+	const read = "const redis = live.some((b) => b.name === 'OBJECT_CACHE_BACKEND' && (b.type === 'secret_text' || (b.type === 'plain_text' && b.text === 'redis')));";
+	let reads = 0;
 	for (const f of walk(deploy)) {
 		const rel = f.slice(ROOT.length + 1);
-		const src = readFileSync(f, 'utf8');
+		let src = readFileSync(f, 'utf8');
+		if (/(^|\/)wp-site-config\.mjs$/.test(rel) && src.includes(read)) {
+			reads++;
+			src = src.replace(read, '').replace('// Read only: no deploy path writes this name (N9).', '');
+		}
 		assert.ok(!/OBJECT_CACHE_BACKEND/.test(src), rel + ' names OBJECT_CACHE_BACKEND');
 		if (!/bunny/i.test(rel)) assert.ok(!/UPSTASH_REDIS|OBJECT_CACHE_BACKEND/i.test(src), rel + ' names an Upstash variable (the Bunny runtime is a separate runtime, out of scope)');
 	}
+	assert.equal(reads, 2, 'the read line is in wp-site-config.mjs and its vendored copy');
 	assert.ok(!/OBJECT_CACHE_BACKEND|UPSTASH/.test(readFileSync(join(ROOT, 'runtime', 'wrangler.toml'), 'utf8')), 'runtime/wrangler.toml renders neither');
 });
 
