@@ -66,11 +66,18 @@ the routes did not exist.
   without `operations.read`. An operation of another person and a missing
   operation both give 404.
 - Only the person who asked can cancel, and only while the operation is queued.
+- To stop the queued operation of another person, an operator revokes the token
+  of that person (`tokens.revoke`). The operation can then not start. It stays
+  `queued` until its expiry time, and then `operations.expire` ends it. The
+  revoked token stops all other work of that person too. `operations.settle` is
+  for work in the state `unknown` only. A direct operator cancel does not exist
+  ([#3915](https://github.com/skyphusion-labs/pagefeather/issues/3915)).
 - No route here confirms an operation. A bearer token cannot confirm. The
   confirmation needs a passkey, and its page does not exist yet
   ([#3865](https://github.com/skyphusion-labs/pagefeather/issues/3865)). A queued
   test change expires after one hour.
-- There is no limit on the rate of reads or of refused requests.
+- There is no limit on the rate of reads or of refused requests
+  ([#3914](https://github.com/skyphusion-labs/pagefeather/issues/3914)).
 
 The local host also needs the ID and the generation of its store. It does not
 start with the switch on if one of them is missing or invalid. The hosted hosts
