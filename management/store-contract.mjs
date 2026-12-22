@@ -399,6 +399,32 @@ export const contractCases = {
     assert.equal(copies, sent);
   },
 
+  async 'N3: a used claim ID with other input leaves the first change as it is'(host, create) {
+    // The audit digest does not cover a lifetime or the principal of a token.
+    const f = await setup(host, create);
+    const claimId = id(), digest = digestOf();
+    const issue = change => f.store.tokens.issue({ claimId, actor: 'op', tenant: 't', principal: 'dev', digest, ttl: TTL, ...change });
+    await kind(issue(), 'won');
+    const before = await everything(f);
+    for (const change of [{}, { ttl: TTL * 2 }, { principal: 'lead' }]) {
+      assert.deepEqual(await issue(change), { kind: 'unknown', claimId }, JSON.stringify(change));
+      assert.deepEqual(await f.store.resolve(claimId), { kind: 'won', claimId, event: 'token.issue', subject: digest });
+    }
+    assert.equal(await everything(f), before);
+    assert.equal((await rows(f, 'SELECT principal FROM tokens WHERE digest = ?', digest))[0].principal, 'dev');
+  },
+
+  async 'N3: a repeat with the same claim ID after an unknown result runs one time'(host, create) {
+    const f = await setup(host, create);
+    const input = { claimId: id(), actor: 'op', tenant: 't', principal: 'dev', digest: digestOf(), ttl: TTL };
+    const lost = f.using({ read: s => f.driver.read(s), async atomic() { throw new StoreError('unknown'); } });
+    await kind(lost.tokens.issue(input), 'unknown');
+    await kind(f.store.resolve(input.claimId), 'unknown');
+    await kind(f.store.tokens.issue(input), 'won');
+    await kind(f.store.tokens.issue(input), 'unknown');
+    assert.equal((await rows(f, 'SELECT count(*) AS n FROM audit WHERE claim_id = ?', input.claimId))[0].n, 1);
+  },
+
   async 'N3: if the store cannot say that a change is stored, the result is unknown'(host, create) {
     const f = await setup(host, create);
     const submission = testChange(f, 'a'), claimId = submission.claimId;

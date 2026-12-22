@@ -7,7 +7,8 @@
 // after it change state only if that claim row exists. A write resolves to:
 //   { kind: 'won', claimId }      the change is stored
 //   { kind: 'refused' }           a condition was not true; nothing changed
-//   { kind: 'unavailable' }       this request stored nothing
+//   { kind: 'unavailable' }       this request stored nothing that the store
+//                                 can see. A copy in transit can still arrive.
 //   { kind: 'unknown', claimId }  the reply was lost, or this same change is
 //                                 already stored. Call resolve(claimId).
 //                                 Never send the change again with a new claim.
@@ -153,8 +154,13 @@ export function managementStore(driver, { storeId, generation }) {
     catch (error) {
       if (!(error instanceof StoreError) || error.kind !== 'unavailable') return { kind: 'unknown', claimId };
       // This copy stored nothing. The network can deliver one request two times,
-      // so an earlier copy can have stored the change. The digest covers who
-      // acted on what. If the read fails, nobody knows.
+      // so an earlier copy can have stored the change. If the read fails, nobody
+      // knows. A copy that is not committed yet is not visible here, so this read
+      // makes a wrong 'unavailable' less likely and cannot exclude it.
+      // The digest covers the claim ID, event, tenant, site, subject and actor.
+      // It does not cover the other input, such as a lifetime, a principal, a
+      // result or a revision. So the service makes one claim ID for each write,
+      // and does not take one from a request.
       try {
         const row = await one(sql`SELECT digest FROM audit WHERE claim_id = ${claimId}`);
         return { kind: row?.digest === digest ? 'stored' : 'unavailable' };

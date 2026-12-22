@@ -9,7 +9,7 @@ defines it:
 - `driver.atomic([{ sql, params }])` runs the statements in order, as one
   transaction in one request. It gives one `{ rows, changes }` for each.
 - `driver.read({ sql, params })` reads from the primary.
-- `StoreError('unavailable')` means that nothing was stored.
+- `StoreError('unavailable')` means that this request stored nothing.
   `StoreError('unknown')` means that the reply was lost.
 
 The only driver today is local SQLite, `sqliteDriver` in
@@ -21,15 +21,28 @@ grant, the state, the revision and the expiry. The later statements act only
 if that row exists. If one of them changes no row, the transaction stops. Thus
 no change exists without its audit row, and no part of a change is visible.
 
-The caller makes a claim ID for each write, and the audit row stores it. After
-an unknown result, call `resolve(claimId)`. If the row exists, the write won.
-If it does not exist, the result stays unknown, because the request can still
-arrive. Never send the change again with a new claim ID.
+The service makes each claim ID, one for each write, and the audit row stores
+it. It does not take a claim ID from a request. After an unknown result, call
+`resolve(claimId)`. If the row exists, the write won. If it does not exist, the
+result stays unknown, because the request can still arrive. You can then send the
+same input again with the same claim ID. The change runs at most one time, and the
+answer can be `unknown` again. Do not send the change again with a new claim ID.
+
+After `unavailable` from the driver, the store reads the claim row. During a short
+outage that read fails too, and the result is `unknown`.
 
 The network can deliver one request two times. The second copy changes nothing.
-If the caller gets the reply of the second copy, the result is `unknown`, and
-`resolve` finds the stored change. `submit` finds the operation itself and gives
-`existing`. A claim ID of other work changes nothing and gives `unavailable`.
+If the caller gets the reply of the second copy, the result is usually `unknown`,
+and `resolve` finds the stored change. `submit` finds the operation itself and
+gives `existing`. If the first copy is not committed yet when the second one
+fails, the read finds no row and the result can be `unavailable`. The read makes
+this less likely and does not exclude it.
+
+A claim ID of other work changes nothing and gives `unavailable`. The store
+compares the event, the tenant, the site, the subject and the actor. It does not
+compare the other input, such as a lifetime, the principal of a new token, a
+result or a revision. If only that input differs, the result is `unknown`, and
+`resolve` gives `won` for the first input.
 
 The database clock decides each expiry. The clock of the host does not.
 
