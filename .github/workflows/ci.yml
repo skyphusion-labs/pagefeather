@@ -2421,6 +2421,12 @@ jobs:
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
           node tests/management/route-mutations.mjs --check
           node tests/management/route-mutations.mjs
+      - name: Management passkeys, named mutants (#3865)
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node tests/management/passkey-mutations.mjs --check
+          node tests/management/passkey-mutations.mjs
       - name: Independent integration checks on merged components
         run: |
           set -euo pipefail

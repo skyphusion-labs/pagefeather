@@ -211,7 +211,7 @@ test('public key: only an exact ES256 or RS256 key', async () => {
     ['public_key', es, set(es.cose, -3, true), 'compressed point'],
     ['public_key', es, [...es.cose, [-4, new Uint8Array(32)]], 'a private key member'],
     ['public_key', rs, [...rs.cose, [-3, new Uint8Array(32)]], 'one member more'],
-    ['public_key', rs, set(rs.cose, -1, n.subarray(128)), '1024 bits'],
+    ['public_key', rs, set(rs.cose, -1, Uint8Array.of(255, ...n.subarray(129))), '1024 bits'],
     ['public_key', rs, set(rs.cose, -1, Uint8Array.of(0, ...n)), 'leading zero'],
     ['public_key', rs, set(rs.cose, -1, Uint8Array.of(...n.subarray(0, 255), 2)), 'even modulus'],
     ['public_key', rs, set(rs.cose, -1, new Uint8Array(513).fill(255)), 'more than 4096 bits'],
