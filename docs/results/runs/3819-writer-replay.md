@@ -19,6 +19,22 @@ It does not qualify the replica or establish capacity. The four earlier writes r
 - Use [load.py](https://github.com/skyphusion-labs/pagefeather/blob/c87b461b/research/replica/load.py) with 96 Store API readers and four writers. Each series starts at the UTC time in the table. The first plan on each path was `woo 100 45`, `woo 100 45`, `wide 100 120`. The second used two `wide 100 120` windows on the same store. Reset all eight slots to Version6 before **each** wide window, including the first window of the second plan. Wait for the prior window to drain. Do not retry a failed operation.
 - Run `python3 research/replica/check_history.py RESULT.json` at `2448cd24` on each window separately. The checker starts at Version6, follows unique writes per product, checks aborts, and rejects impossible time order. A two-event commit and read passed locally. Both an omitted event and a stale read after a completed commit failed. The client also rejected a mismatched title and content pair.
 
+### Client inputs
+
+The table gives the workload arguments. The runner supplied a Python preamble before the client source. It sent the combined file to each disposable client and ran `python3 -I load.py`. The file held the load credential and temporary result URLs, so it stayed private. The equivalent inputs below use the fixture's hostname without a scheme, its nine product IDs in slot order and its load key. Use separate, short-lived PUT URLs for each series. Never give the client the operator token.
+
+```python
+hosts = {"woo": hostname, "wide": hostname}
+product_ids = ids
+product_id = ids[0]
+reader_count = 16
+key = load_key
+urls = {name: put_urls[name] for name in ("start", "progress", "result", "error")}
+plan = [["woo", 100, 45], ["woo", 100, 45], ["wide", 100, 120]]
+```
+
+For the second series, set `plan = [["wide", 100, 120], ["wide", 100, 120]]`. In that copy of the client only, change `if results['runs'] and mode in ('wide','woo'):` to `if mode in ('wide','woo'):`. This calls `reset_store(mode)` before **both** windows. It sends `POST /commit/6/0` through `POST /commit/6/7` in order and checks for HTTP 200 and `Version6` after each. The original guard skips the first reset when the results list is empty.
+
 ### Results
 
 | Path | Series UTC | Window | Seconds | Valid / admitted | Valid writes / attempted | Peak CPU % | Drain s | Full history |
@@ -39,6 +55,8 @@ All 44,685 natural requests returned HTTP 200. Of those, 44,580 passed validatio
 All four single-product windows and two of the six wide windows passed the full checker. In the other four wide windows, 42 standalone and 63 WfP reads passed the product check but lacked a reader ID and the required calls metric. No failed read was removed to get a passing history. The original gateway can fall through to the primary on either an empty replica result or an exception. Missing headers do not distinguish those paths. See [#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989).
 
 ### Induced failure after the load
+
+These controls ran the recovery code at `2448cd24`. Recovery on main changed in #3830 and #3874. These measurements do not establish a defect on current main.
 
 On the standalone store I deployed a separate control version, `cf7e2089-b0e1-464a-b5ba-96b7ce11f151`. Only the operator could select the existing frame-close failure in `runtime/fault-inject.mjs`. The load key could still perform a normal commit with the same control header. The first two attempts at version 7101 returned 200. They do not establish that the fault fired.
 
