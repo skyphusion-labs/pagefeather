@@ -556,6 +556,7 @@ One request starts at most 32 writes to the persistent object cache. For a set p
 - A request reads a key, finds nothing, and then sets it past the cap. No delete is sent. If another instance wrote the key in between, or KV still answered an earlier "not found", that value stays until it expires.
 - A site without the built-in database has no key token, so it deletes every such key. A request that does this for very many keys can pass the platform limit for one invocation (1,000 KV operations; with Redis on Workers Free, 50 external subrequests). The deletes past the limit fail, and those values stay until they expire.
 - A delete that the store refuses (for example the daily KV delete limit on Workers Free) leaves the value.
+- Past the delete limit on the built-in database, the site drops the key token and sends no more deletes in that request. If storage refuses the token change, the keys past the limit are not deleted. This instance does not use the old token again. If it ends before the new token is stored, the next one reads those values until they expire.
 
 ## A failed token change can bring old object cache entries back (#3851, #4016)
 

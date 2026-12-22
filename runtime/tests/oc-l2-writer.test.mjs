@@ -119,13 +119,122 @@ test('a set past the cap deletes the older value from the store (#4048)', async 
 	assert.equal(log.r429, 0);
 });
 
-test('a capped set deletes nothing when the store holds the same value or did not hold the key (#4048)', async () => {
+test('a capped set deletes nothing when the store did not hold the key (#4048)', async () => {
 	const { w, log } = await capped();
-	w.noteRead('same', 'v');
 	w.noteMiss('absent');
-	await w.set('same', 'v', 60);
 	await w.set('absent', 'v', 60);
 	assert.equal(log.dels, 0);
+});
+
+// The last value this isolate knows is no proof of what the store holds now.
+test('a capped set after a failed PUT of the same value deletes the key (#4048)', async () => {
+	const store = new Map([['k', 'OLD']]);
+	let t = 1_000_000;
+	const w = createL2Writer({ put: async (k) => { if (k === 'k') throw new Error('KV PUT failed: 429 Too Many Requests'); }, del: async (k) => { store.delete(k); }, now: () => t, sleep: async (ms) => { t += ms; }, capPerRequest: 1 });
+	await w.set('k', 'NEW', 60);
+	t += 3_600_000;
+	w.beginRequest();
+	await w.set('spent', 'v', 60);
+	await w.set('k', 'NEW', 60);
+	assert.equal(store.has('k'), false);
+});
+
+test('a capped set deletes a key that another instance wrote after this writer did (#4048)', async () => {
+	const { w, store, clock } = rig({ capPerRequest: 1 });
+	await w.set('k', 'v1', 60);
+	store.set('k', 'v2');
+	clock.advance(3_600_000);
+	w.beginRequest();
+	await w.set('spent', 'v', 60);
+	await w.set('k', 'v1', 60);
+	assert.equal(store.has('k'), false);
+});
+
+test('a capped set after a read of another value deletes the key (#4048)', async () => {
+	const { w, store, clock } = rig({ capPerRequest: 1 });
+	await w.set('k', 'v1', 60);
+	store.set('k', 'v2');
+	clock.advance(50_000);
+	w.beginRequest();
+	w.noteRead('k', 'v2');
+	await w.set('spent', 'v', 60);
+	await w.set('k', 'v1', 60);
+	assert.equal(store.has('k'), false);
+});
+
+test('a set of an older value after a read of another value is written (#4075)', async () => {
+	const { w, store, clock } = rig();
+	await w.set('k', 'v1', 60);
+	store.set('k', 'v2');
+	clock.advance(5000);
+	w.noteRead('k', 'v2');
+	await w.set('k', 'v1', 60);
+	assert.equal(store.get('k'), 'v1');
+});
+
+// KV can still answer the value from before this writer's own PUT.
+test('a read of another value just after an own write is not taken as stored (#4075)', async () => {
+	const { w, log, clock } = rig();
+	await w.set('k', 'v1', 60);
+	clock.advance(5000);
+	await w.set('k', 'v2', 60);
+	clock.advance(5000);
+	w.noteRead('k', 'v1');
+	await w.set('k', 'v1', 60);
+	assert.equal(log.puts, 3);
+});
+
+test('a read of another value long after an own write is taken as stored (#4075)', async () => {
+	const { w, clock } = rig();
+	await w.set('k', 'v1', 60);
+	clock.advance(120_000);
+	w.noteRead('k', 'v2');
+	assert.equal(w.set('k', 'v2', 60), null);
+});
+
+test('after a failed PUT the same value is written again (#4075)', async () => {
+	let t = 1_000_000, fail = true, puts = 0;
+	const w = createL2Writer({ put: async () => { puts++; if (fail) throw new Error('KV PUT failed'); }, del: async () => {}, now: () => t, sleep: async (ms) => { t += ms; } });
+	await w.set('k', 'v', 60);
+	fail = false;
+	t += 5000;
+	await w.set('k', 'v', 60);
+	assert.equal(puts, 2);
+});
+
+test('a failed PUT does not forget a newer value of the key (#4075)', async () => {
+	let t = 1_000_000, puts = 0, refuse;
+	const w = createL2Writer({ put: () => (++puts === 1 ? new Promise((ok, no) => { refuse = no; }) : Promise.resolve()), del: async () => {}, now: () => t, sleep: async (ms) => { t += ms; } });
+	const first = w.set('k', 'v1', 60);
+	t += 5000;
+	await w.set('k', 'v2', 60);
+	refuse(new Error('KV PUT failed'));
+	await first;
+	assert.equal(w.set('k', 'v2', 60), null);
+	assert.equal(puts, 2);
+});
+
+test('a value read after a miss ends the miss: a capped set deletes (#4048)', async () => {
+	const { w, store } = await capped();
+	w.noteMiss('k');
+	store.set('k', 'OLD');
+	w.noteRead('k', 'OLD');
+	await w.set('k', 'NEW', 60);
+	assert.equal(store.has('k'), false);
+});
+
+test('capped sets of a key that waits for its delete use the drop limit once (#4073)', async () => {
+	const open = [];
+	let asked = 0;
+	const { w, log } = rig({ capPerRequest: 1, maxDrops: () => 3, overflow: () => { asked++; return Promise.resolve(true); }, sleep: () => new Promise((ok) => open.push(ok)) });
+	await w.set('k', 'v0', 60);
+	const sets = [];
+	for (let i = 1; i <= 10; i++) sets.push(w.set('k', 'v' + i, 60));
+	assert.equal(asked, 0);
+	assert.equal(w.counts.dropped, 1);
+	for (const ok of open.splice(0)) ok();
+	await Promise.all(sets);
+	assert.equal(log.dels, 1);
 });
 
 test('a miss does not count after this writer wrote the key, or in the next request (#4048)', async () => {

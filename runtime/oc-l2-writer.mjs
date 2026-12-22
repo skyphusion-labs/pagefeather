@@ -9,9 +9,11 @@
 //     when the gap ends (the LATEST value, never dropped, so KV does not keep an old one);
 //   - caps the PUTs one request may start (capPerRequest); past the cap the value stays in the
 //     isolate's Map only, and the store must not keep an older one (#4048): the key is deleted, unless
-//     the store is known to hold the same value, or this request read the key and it was not there.
+//     this request read the key and it was not there. The last value this isolate knows is no proof:
+//     it can be old, and another instance writes the same keys.
 //     Deletes are bounded per request (maxDrops); past the bound, overflow() may leave the whole
-//     store behind (a new key token). When it cannot, every key is still deleted;
+//     store behind (a new key token). When it returns null (there is no token), every key is still
+//     deleted. When it starts and then fails, no more deletes are sent in that request (#4074);
 //   - counts every outcome (put, skipped, coalesced, capped, throttled for a 429, failed) instead of
 //     logging each one. A delete always goes through (it removes a value; a stale one would serve).
 //   - bounds the memory of that comparison (#711). `last` keeps at most 1024 keys and 2 MiB of
@@ -65,7 +67,9 @@ export function createL2Writer({ put, del, now = () => Date.now(), minGapMs = 10
 		} catch (e) {
 			p = Promise.reject(e);
 		}
-		return p.catch(fail); // a 429 is counted, never an unhandled rejection
+		// A 429 is counted, never an unhandled rejection. The store does not hold v, so it is forgotten, unless a newer value
+		// of k took its place (#4075).
+		return p.catch((e) => { fail(e); if (last.get(k)?.v === v) forget(k); });
 	};
 	const forget = (k) => {
 		const prev = last.get(k);
@@ -89,11 +93,12 @@ export function createL2Writer({ put, del, now = () => Date.now(), minGapMs = 10
 		lastPut.set(k, now());
 		return remove(k);
 	});
-	// #4048: v is not written, so the store must not keep an older value of k.
-	const drop = (k, v) => {
+	// #4048: the new value is not written, so the store must not keep an older value of k.
+	const drop = (k) => {
 		const had = pending.has(k);
-		if (!had && (missed.has(k) || last.get(k)?.v === v)) return null;
+		if (!had && missed.has(k)) return null;
 		forget(k);
+		if (had && pending.get(k).drop) return null; // its delete waits already: no new delete, none counted (#4073)
 		if (left) { pending.delete(k); return null; }
 		if (drops >= maxDrops()) {
 			const gone = overflow();
@@ -112,13 +117,20 @@ export function createL2Writer({ put, del, now = () => Date.now(), minGapMs = 10
 		beginRequest() { thisRequest = 0; drops = 0; left = false; missed.clear(); },
 		/** A store read answered that it holds nothing for k (never call this for a read that failed or was not made). */
 		noteMiss(k) { forget(k); missed.add(k); },
-		/** A KV read returned v for k: a later set of the same v needs no PUT. */
-		noteRead(k, v) { if (last.has(k)) touch(k); else remember(k, v); },
+		/** A store read returned v for k: a later set of the same v needs no PUT, and a set of any other value does.
+		 * Within a minute of an own write, another value can be a late KV answer: then nothing is known. */
+		noteRead(k, v) {
+			missed.delete(k);
+			const seen = last.get(k);
+			if (seen && seen.v === v) touch(k);
+			else if (seen && now() - (lastPut.get(k) || -Infinity) < 60_000) forget(k);
+			else remember(k, v);
+		},
 		/** A persistent set of k to v (KV ttl seconds). Returns the promise to waitUntil, or null. */
 		set(k, v, ttl) {
 			const seen = last.get(k);
 			if (seen && seen.v === v && now() - seen.t < refreshAfterMs && !pending.has(k)) { counts.skipped++; touch(k); return null; }
-			if (thisRequest >= capPerRequest) { counts.capped++; return drop(k, v); }
+			if (thisRequest >= capPerRequest) { counts.capped++; return drop(k); }
 			const since = now() - (lastPut.get(k) || -Infinity);
 			if (since >= minGapMs && !pending.has(k)) return start(k, v, ttl);
 			// Inside the gap: keep the newest value, and write it once when the gap ends.

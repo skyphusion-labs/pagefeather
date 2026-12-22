@@ -153,13 +153,29 @@ mutant "a cron leg keeps the last request's state" index/cron.mjs tests/cron-are
   "ocReqBegin(x.oc);" ""
 # pagefeather#4048: a set past the write cap must not leave an older value in the store.
 mutant "a capped set leaves the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a set past the cap deletes the older value from the store' \
-  'counts.capped++; return drop(k, v);' 'counts.capped++; return null;'
-mutant "a capped set of a key the store did not hold deletes" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'deletes nothing when the store holds the same value' \
-  'missed.has(k) || ' ''
+  'counts.capped++; return drop(k);' 'counts.capped++; return null;'
+mutant "a capped set of a key the store did not hold deletes" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'deletes nothing when the store did not hold the key' \
+  '!had && missed.has(k)' 'false'
+mutant "a capped set trusts the last value this isolate knows" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'another instance wrote after this writer did' \
+  '!had && missed.has(k)) return null;' '!had && (missed.has(k) || last.has(k))) return null;'
+mutant "a failed PUT keeps its value as written" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'after a failed PUT the same value is written again' \
+  'if (last.get(k)?.v === v) forget(k); });' '});'
+mutant "a failed PUT forgets a newer value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'does not forget a newer value' \
+  'if (last.get(k)?.v === v) forget(k); });' 'forget(k); });'
+mutant "a read keeps the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a set of an older value after a read of another value is written' \
+  'if (seen && seen.v === v) touch(k);' 'if (seen) touch(k);'
+mutant "a late read after an own write is taken as stored" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'just after an own write is not taken as stored' \
+  '< 60_000) forget(k);' '< 0) forget(k);'
+mutant "a read does not end a miss" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a value read after a miss ends the miss' \
+  'missed.delete(k);
+			const seen' 'const seen'
+mutant "a waiting delete is counted again" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'use the drop limit once' \
+  'if (had && pending.get(k).drop) return null;' ''
 mutant "a miss of an earlier request still counts" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a miss does not count after this writer wrote the key' \
   'missed.clear(); ' ''
 mutant "a miss still counts after this writer wrote the key" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a miss does not count after this writer wrote the key' \
-  'missed.delete(k);' ''
+  'missed.delete(k);
+		remember(k, v);' 'remember(k, v);'
 mutant "a drop does not wait for the gap" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'deletes when the gap ends' \
   'if (!had && since >= minGapMs) {' 'if (!had) {'
 mutant "no drop limit" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'past the drop limit the writer asks once' \
