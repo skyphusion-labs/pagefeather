@@ -1679,8 +1679,14 @@ az = lambda verb, *rest, d=AZ: ["azion", verb, d] + list(rest)
 azc = lambda cid, argv, site="ls1220-az", **kw: wcase(cid, argv, site, **dict({"env_files": az_files}, **kw))
 CFT = ["--cloudflare-token-file", cftok]
 AZT = ["--azion-token-file", aztok]
+az_spec = Path(AZ) / "site.json"
+az_spec.parent.mkdir(parents=True)
+az_name = "pf-azion-abc123"
+az_data = json.dumps(dict(name=az_name, account_id=ID_A, backend="sqlite", workers_subdomain="example"))
+az_spec.write_text(az_data)
+az_delete = azc("az-rm-del", az("remove", "--delete-data", "--confirm", az_name, *(AZT + CFT)))
 reset_log()
-rc, r, _, _ = drive([
+rc, r, az_record, _ = drive([
     azc("az-setup", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--site-url", "https://x.example.invalid")),
     azc("az-build", az("build", "--wordpress-archive", SCR + "/wp.zip", "--out", SCR + "/next.mjs")),
     azc("az-add", az("add", *(AZT + CFT))),
@@ -1691,10 +1697,41 @@ rc, r, _, _ = drive([
     azc("az-rollback", az("rollback", *AZT)),
     azc("az-backup", az("backup", "--out", SCR + "/snap.db")),
     azc("az-remove", az("remove", "--keep-data", *(AZT + CFT))),
-    azc("az-rm-del", az("remove", "--delete-data", *(AZT + CFT)), expect_exit=0),
+    az_delete,
     azc("az-restore", az("restore", "--wordpress-archive", SCR + "/wp.zip", "--snapshot", SCR + "/snap.db",
                         "--login-file", SCR + "/seed.json", d=DD + "ls1220-az2"), "ls1220-az2")])
 ok("every 0.7.2 azion verb with its flags runs", len(r) == 11 and all(r[i]["status"] == "pass" for i in r if i.startswith("az-")))
+ok("Azion delete sends the confirmed provider name", "--confirm " + az_name in stub_calls())
+for confirmation in ([], ["--confirm", "ls1220-az"], ["--confirm", "pf-azion-x"]):
+    ok("Azion rejects missing or malformed confirmation at file load",
+       refused_file([azc("az-bad", az("remove", "--delete-data", *confirmation, *(AZT + CFT)))], "--confirm"))
+az_history = ["--record", az_record]
+ok("Azion accepts a matching add record", drive([az_delete], extra=az_history)[0] == 0)
+az_site = azc("az-site", ["site", "remove", "ls1220-az", "--edge", "azion", "--state", AZ,
+                         "--delete-data", "--confirm", az_name] + AZT + CFT)
+ok("the site spelling uses the recorded Azion directory", drive([az_site], extra=az_history)[0] == 0)
+ok("setup alone cannot authorize Azion deletion", refused_row(
+    [azc("setup-only", az("setup", "--wordpress-archive", SCR + "/wp.zip")), az_delete], "az-rm-del")
+   and "remove" not in stub_calls())
+other_az = Path(SCR) / "other-az" / "ls1220-az"
+other_az.mkdir(parents=True)
+(other_az / "site.json").write_text(az_data)
+for label, command in [
+        ("different directory", az("remove", "--delete-data", "--confirm", az_name, *(AZT + CFT), d=str(other_az))),
+        ("other name", az("remove", "--delete-data", "--confirm", "pf-azion-other", *(AZT + CFT)))]:
+    ok("Azion refuses " + label, refused_row([azc("az-other", command)], "az-other", extra=az_history) and not stub_calls())
+for label, data in [("missing", None), ("malformed", "{"), ("not an object", "[]"),
+                    ("another account", az_data.replace(ID_A, ID_B)), ("invalid name", az_data.replace(az_name, "other")),
+                    ("changed same name", az_data + " "), ("symlink", None)]:
+    az_spec.unlink(missing_ok=True)
+    if label == "symlink":
+        az_spec.symlink_to(other_az / "site.json")
+    elif data is not None:
+        az_spec.write_text(data)
+    ok("Azion refuses " + label + " site.json before CLI launch",
+       refused_row([az_delete], "az-rm-del", extra=az_history) and not stub_calls())
+az_spec.unlink()
+az_spec.write_text(az_data)
 cl = lambda av: cm.classify(av[0:]).kind
 ok("azion setup, restore, build and add are adds", all(cl(["azion", v, AZ]) == "add" for v in ("setup", "restore", "build", "add")))
 ok("azion update, rollback, backup and remove are delete-class", all(cl(["azion", v, AZ]) == "delete" for v in (
