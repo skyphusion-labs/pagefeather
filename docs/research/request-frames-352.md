@@ -91,8 +91,9 @@ AUTOINCREMENT, so a ROLLED-BACK insert's id IS reused by the next insert.
   - a commit point (outbound HTTP except GET, HEAD and OPTIONS, R2 delete and copy).
 - An id taken before a commit point is KEPT and never reused; the test shows the next insert after a
   commit point gets a new id.
-- One residual: an outbound GET carries an id in its URL and is not a commit point. A GET must not change
-  remote state by HTTP's contract. If a plugin breaks that contract, its effect survives the rollback.
+- One residual: outbound GET, HEAD and OPTIONS requests do not create a commit point.
+  A plugin can send an id in the URL before the frame is kept. If the remote service changes state
+  on that request, the effect survives the rollback and a later insert can reuse the id.
 
 ## What the client sees (ruling (iii))
 
