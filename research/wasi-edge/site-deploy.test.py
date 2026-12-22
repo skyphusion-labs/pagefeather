@@ -93,6 +93,72 @@ with tempfile.TemporaryDirectory(prefix="pf-asset-pair-") as directory:
         assert json.loads((work / "site.json").read_text())["deployment"] == deployment
 print("Conformance gate, matching private assets and generated origins passed")
 
+
+def paired_removal(*, runtime_exists=True, fail_once=False):
+    with tempfile.TemporaryDirectory(prefix="pf-fastedge-pair-") as directory:
+        run = Path(directory).resolve()
+        assets = run / "assets"
+        assets.mkdir(mode=0o700)
+        php = {"app_id": 1, "binary_id": 2}
+        static = {"app_id": 3, "binary_id": 4}
+        state = {"name": "pagefeather-wasi-123456789012", "split_assets": True,
+                 "secret_ids": {"PF_DURABLE_SECRET": 5, "PF_PROBE_SECRET": 6}}
+        live = {assets: static}
+        if runtime_exists:
+            live[run] = state["deployment"] = php
+        deploy.write_json(run / "site.json", state)
+        deploy.write_json(assets / "site.json", {"kind": "assets", "deployment": static, "secret_ids": {}})
+        events = []
+        secrets = {f"/secrets/{i}": deploy.secret_name(state, key) for key, i in state["secret_ids"].items()}
+
+        def listing(command, *, cwd, **kwargs):
+            assert command == ["terraform", "state", "list"]
+            return Namespace(returncode=0, stdout="resources" if cwd.parent in live else "", stderr="")
+
+        def destroy(path, token, *, expected):
+            nonlocal fail_once
+            assert expected == live[path]
+            if path == assets and fail_once:
+                fail_once = False
+                raise ValueError("asset destroy interrupted")
+            events.append("assets" if path == assets else "php")
+            del live[path]
+
+        def read(path, *, absent):
+            assert absent
+            if path in secrets:
+                return {"name": secrets[path], "app_count": len(live), "secret_slots": [1]}
+            assert path in ("/apps/1", "/apps/3", "/binaries/2", "/binaries/4")
+            assert int(path.split("/")[-1]) not in [i for pair in live.values() for i in pair.values()]
+            return None
+
+        def delete(path, *, force):
+            assert force and not live
+            events.append(path)
+            del secrets[path]
+
+        api = Mock()
+        api.call.side_effect = read
+        api.delete_verified.side_effect = delete
+        with patch.object(deploy.subprocess, "run", side_effect=listing), \
+                patch.object(deploy, "terraform_apply", side_effect=destroy):
+            if fail_once:
+                rejected(lambda: deploy.remove(run, api, None, state), "asset destroy interrupted")
+                assert events == ["php"] and live == {assets: static}
+                api.delete_verified.assert_not_called()
+                state = json.loads((run / "site.json").read_text())
+                assert len(state["secret_ids"]) == 2
+            deploy.remove(run, api, None, state)
+        assert events == (["php"] if runtime_exists else []) + ["assets", "/secrets/5", "/secrets/6"]
+        assert not live and not secrets
+        assert not json.loads((run / "site.json").read_text())["secret_ids"]
+
+
+paired_removal()
+paired_removal(runtime_exists=False)
+paired_removal(fail_once=True)
+print("Paired removal, interrupted add and asset destroy recovery passed")
+
 with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directory:
     work = Path(directory)
     first = {"path": "digest.wasm", "build": "a" * 12}
