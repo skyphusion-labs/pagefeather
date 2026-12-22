@@ -2,6 +2,7 @@
 // may still be valid, and what stops a command early. The providers are simulated. Plain node:test,
 // so the mutation runner can run it too.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,8 @@ async function fixture(provider, body) {
   const world = { cloud, state: cloud.state, path, store: cloud.store, env: environments[provider], fail: null };
   const fetchImpl = (url, init = {}) => {
     world.fail?.(new URL(url), init.method ?? 'GET', init);
+    const answer = world.answer?.(new URL(url), init.method ?? 'GET');
+    if (answer) return Promise.resolve(answer);
     return cloud.fetchImpl(url, init);
   };
   world.run = async (verb, ...args) => {
@@ -200,6 +203,80 @@ test('bunny: the looser name rule is for the pull zone only', () => fixture('bun
   assert.equal(removed.code, 3, removed.text);
   assert.match(removed.text, /database \S+-c6w52 has another name at its id/);
   assert.ok(world.state.databases.has(id));
+}));
+
+// Answer 404 for the reads of the database, as long as count says.
+const falseAbsent = (world, count) => {
+  let left = count;
+  world.answer = (url, method) => method === 'GET' && /\/databases\/db_\d+$/.test(url.pathname) && left-- > 0
+    ? new Response(null, { status: 404 }) : null;
+};
+const lostDelete = async world => {
+  await installed(world);
+  world.state.lose.add('DELETE /databases/' + [...world.state.databases.keys()][0]);
+  assert.equal((await world.run('remove', '--delete-store')).code, 3);
+  world.state.lose.clear();
+};
+
+test('bunny: two false 404 reads and an empty list do not mark a live database as gone', () => fixture('bunny', async world => {
+  await installed(world);
+  const [id] = world.state.databases.keys();
+  world.state.refuseWrite.add('DELETE /databases/' + id);
+  assert.equal((await world.run('remove', '--delete-store')).code, 3);
+  assert.equal((await world.read()).steps.database.deleteSent, undefined, 'a refused delete was not sent');
+  world.state.refuseWrite.clear();
+  await world.edit(record => {
+    record.steps.database.deleteSent = createHash('sha256').update('pf-key-mark fixture-account-key').digest('hex').slice(0, 16);
+    delete record.store.revoked; // As after a lost reply of a remove that did not revoke.
+  });
+  world.state.emptyLists.add('database');
+  falseAbsent(world, 2);
+  world.state.calls.length = 0;
+  const removed = await world.run('remove', '--delete-store');
+  assert.ok(world.state.calls.some(call => call.endsWith(`/${id}/auth/revoke`)), removed.text);
+  assert.ok(removed.text.indexOf('service store credential: ended') < removed.text.indexOf('removed: database'), removed.text);
+}));
+
+test('bunny: a resource that a list shows is not gone, whatever its reads say', () => fixture('bunny', async world => {
+  await installed(world);
+  const [[id, script]] = [...world.state.scripts];
+  world.state.lose.add(`DELETE /compute/script/${id}?deleteLinkedPullZones=false`);
+  assert.equal((await world.run('remove')).code, 3);
+  world.state.lose.clear();
+  world.state.scripts.set(id, script);
+  world.answer = (url, method) => method === 'GET' && url.pathname === `/compute/script/${id}`
+    ? new Response(null, { status: 404 }) : null;
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /script pf-mgmt-\w{8} is still there, or a list shows it/);
+  assert.equal((await world.read()).steps.script.state, 'created');
+}));
+
+test('bunny: a removed database with an unproven old token says so', () => fixture('bunny', async world => {
+  await lostDelete(world);
+  await world.edit(record => { record.store.rotation = { started: 'before' }; });
+  const removed = await world.run('remove', '--delete-store');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /not confirmed: a service store token of this install was not proven to be ended/);
+  assert.equal((await world.read()).steps.database.state, 'deleted');
+}));
+
+test('bunny: a delete that was sent with another key ends only by the named option', () => fixture('bunny', async world => {
+  await lostDelete(world);
+  world.env = { BUNNYNET_API_KEY: 'another-account-key' };
+  for (const again of [1, 2]) {
+    const stuck = await world.run('remove', '--delete-store');
+    assert.equal(stuck.code, 3, again + stuck.text);
+    assert.match(stuck.text, /--accept-unproven-delete database/);
+  }
+  assert.equal((await world.run('remove', '--accept-unproven-delete', 'script')).code, 2);
+  const accepted = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+  assert.equal(accepted.code, 3, accepted.text);
+  assert.match(accepted.text, /is recorded as removed because you accepted it/);
+  assert.ok((await world.read()).steps.database.unproven);
+  const after = await world.run('remove');
+  assert.equal(after.code, 0, after.text);
+  assert.match(after.text, /removed by your choice, not proven: database/);
 }));
 
 test('an unknown step stops install and upgrade, and nothing is sent again', () => fixture('cloudflare', async world => {

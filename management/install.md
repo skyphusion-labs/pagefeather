@@ -42,6 +42,8 @@ the database to the Worker.
 
 `install` writes a record file before it makes anything. The default is
 `~/.pagefeather/manage-<provider>.json`, mode 600. It holds names and ids, and no token or key.
+A Bunny record also holds 16 hex characters of a digest of the key, to show that a later run
+uses the same key.
 
 **The record is the only list of what was made. Keep a copy.** If you lose it, the resources
 stay live, with their service credential, until you delete them by hand. A list from the
@@ -71,6 +73,16 @@ If a create call gets no reply, the command stops and does not send it again. `s
   pull zone step is unknown, `remove` keeps the script.
 - Give the step up with `--abandon-step KIND`. The record never makes that resource again.
   To install, start a new record with `--record`, and delete the old resource by hand.
+
+## A delete that is not proven
+
+`remove` counts a resource as gone only after some reads in a row do not find it, and no list
+shows its id or name. An empty list proves nothing. If a delete was sent and you then changed
+the account key, `remove` cannot prove that delete, and it exits 3 each time. First look in the
+provider dashboard. If the resource is not there, add `--accept-unproven-delete KIND` to
+`remove` (with `--delete-store` for the database). It records the resource as removed, says
+that this is not proven, and exits 3. It takes only a resource whose delete was sent with
+another key.
 
 ## The host name
 

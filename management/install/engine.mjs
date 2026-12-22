@@ -336,7 +336,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     for (const step of unknownSteps(record)) bad(unknownLine(step));
     for (const [kind, step] of Object.entries(record.steps)) {
       if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);
-      if (step.state === 'deleted') out(`removed: ${kind} ${step.name}`);
+      if (step.state === 'deleted') out(`removed${step.unproven ? ' by your choice, not proven' : ''}: ${kind} ${step.name}`);
       if (step.state !== 'created') continue;
       try {
         const found = await provider.kinds[kind].read(step.id);
@@ -377,37 +377,68 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return good ? 0 : 3;
   }
 
+  // One 404 can be false. A resource is gone after DELETE_READS reads in a row that do not find it, and
+  // no list shows its id or name. An empty list adds nothing: a list can show nothing for a live one.
+  async function isGone(kind, step) {
+    const api = provider.kinds[kind];
+    let absent = 0;
+    for (let attempt = 1; attempt < 2 * DELETE_READS && absent < DELETE_READS; attempt++) {
+      if (attempt > 1) await sleep(1000);
+      absent = await api.read(step.id) ? 0 : absent + 1;
+    }
+    if (absent < DELETE_READS) return false;
+    return !(await api.list()).some(item => item.id === step.id || item.name === step.name);
+  }
+
   // Delete one recorded resource after the owned check, and prove it (A2, A3, B6).
-  async function deleteOne(record, kind) {
+  // accepted: the operator takes a delete that was sent with another key, which cannot be proven.
+  async function deleteOne(record, kind, accepted = false) {
     const step = record.steps[kind];
     const api = provider.kinds[kind];
     const fail = why => ({ confirmed: false, text: `not confirmed: ${kind} ${step.name} ${why}` });
-    const gone = () => {
-      record.steps[kind] = { ...record.steps[kind], state: 'deleted' };
+    const gone = unproven => {
+      const lines = [`removed: ${kind} ${step.name}`];
+      if (unproven) {
+        lines.push(`not confirmed: ${kind} ${step.name} is recorded as removed because you accepted it. ` +
+          'The delete was sent with another key, and only this key read that it is absent.');
+      }
+      if (kind === 'database' && record.store.rotation) {
+        lines.push('not confirmed: a service store token of this install was not proven to be ended. ' +
+          'It was for this database, which the record now holds as removed.');
+      }
+      const confirmed = lines.length === 1;
+      record.steps[kind] = { ...record.steps[kind], state: 'deleted', ...(unproven && { unproven: now() }) };
       if (kind === 'database') record.store = {};
       save(record);
-      return { confirmed: true, text: `removed: ${kind} ${step.name}` };
+      return { confirmed, text: lines.join('\n') };
     };
     try {
       const before = await api.read(step.id);
       if (!before) {
         // An earlier run checked the resource, sent the delete and did not get its proof.
         if (step.deleteSent === undefined) return fail('was not there before the delete, so this run proves nothing');
-        if (step.deleteSent !== provider.keyMark) return fail('is not found, with another key than the one that sent the delete');
-        await api.list();
-        return gone();
+        const other = step.deleteSent !== provider.keyMark;
+        if (other && !accepted) {
+          return fail('is not found, with another key than the one that sent the delete. Use that key, or see ' +
+            `--accept-unproven-delete ${kind}.`);
+        }
+        if (!await isGone(kind, step)) return fail('is still there, or a list shows it. Run "remove" again.');
+        return gone(other);
       }
       if (!await owned(record, kind, step, before)) return fail('has another name at its id. It was not deleted.');
+      // Written before the call, for a stop or a lost reply. A refused delete was not accepted.
       record.steps[kind] = { ...step, deleteSent: provider.keyMark };
       save(record);
-      await api.destroy(step.id);
-      let after = before;
-      for (let attempt = 1; after && attempt <= DELETE_READS; attempt++) {
-        if (attempt > 1) await sleep(1000);
-        after = await api.read(step.id);
+      try { await api.destroy(step.id); }
+      catch (error) {
+        if (error.kind === 'refused') {
+          record.steps[kind] = step;
+          save(record);
+        }
+        throw error;
       }
-      if (after) return fail('is still there');
-      await api.list(); // An answer with the same key shows that the 404 was not a lost key.
+      // The list also shows that the key was not lost.
+      if (!await isGone(kind, step)) return fail('is still there, or a list shows it');
     } catch { return fail('delete or read failed. Run "remove" again.'); }
     return gone();
   }
@@ -463,6 +494,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   async function removeFrom(record, options) {
       await settle(record, options);
+      const accept = new Set(options.acceptUnproven);
+      for (const kind of accept) {
+        const step = record.steps[kind];
+        if (step?.state !== 'created' || step.deleteSent === undefined || step.deleteSent === provider.keyMark) {
+          refuse(`--accept-unproven-delete is for a delete that was sent with another key. ${kind} has none. Nothing was changed.`);
+        }
+      }
       // Check every recorded resource before the first delete, while the links between them are there.
       // One that is not this install's is never deleted or revoked.
       const absent = new Set(), foreign = new Set();
@@ -484,7 +522,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       for (const step of unknownSteps(record)) { confirmed = false; out(unknownLine(step)); }
       const created = kind => record.steps[kind]?.state === 'created' && !foreign.has(kind);
       const drop = async kind => {
-        const result = await deleteOne(record, kind);
+        const result = await deleteOne(record, kind, accept.has(kind));
         confirmed = result.confirmed && confirmed;
         out(result.text);
       };
@@ -501,7 +539,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       // The order is: revoke, read the refusal while the database is alive, then delete the database.
       let ended = true;
       // A database that is gone after an earlier delete takes no token. There is nothing to revoke.
-      const gone = absent.has('database') && record.steps.database.deleteSent !== undefined;
+      let gone = false;
+      const sent = record.steps.database?.deleteSent;
+      if (absent.has('database') && sent !== undefined && (sent === provider.keyMark || accept.has('database'))) {
+        try { gone = await isGone('database', record.steps.database); } catch { /* revoke, and so keep it */ }
+      }
       if (provider.serviceCredential && created('database') && !gone && (!record.store.revoked || record.store.rotation)) {
         const why = await revoke(record);
         ended = why === null;
@@ -518,6 +560,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       for (const [kind, step] of Object.entries(record.steps)) {
         if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);
+        if (step.unproven) out(`removed by your choice, not proven: ${kind} ${step.name}`);
       }
       for (const kind of provider.order) {
         if (record.steps[kind]?.state === 'deleted') for (const line of await listHints(kind, record.steps[kind])) out(line);

@@ -184,6 +184,11 @@ const engineMutants = [
   ['E19', 'install/bunny.mjs', "kind === 'pullzone'\n      ? new RegExp", "kind !== 'none'\n      ? new RegExp", 'bunny: the looser name rule'],
   ['E20', engine, "const why = kind === 'script' &&", 'const why = false &&', 'bunny: the script stays while'],
   ['E21', engine, 'zone.link = provider.linkMark(record);', '', 'bunny: after the script is gone'],
+  ['E22', engine, 'absent = await api.read(step.id) ? 0 : absent + 1;', 'absent = await api.read(step.id) ? 0 : DELETE_READS;', 'bunny: two false 404 reads'],
+  ['E23', engine, 'return !(await api.list()).some(item => item.id === step.id || item.name === step.name);', 'return true;', 'bunny: a resource that a list shows'],
+  ['E24', engine, 'record.steps[kind] = step;\n          save(record);', '', 'bunny: two false 404 reads'],
+  ['E25', engine, "if (kind === 'database' && record.store.rotation) {", 'if (false) {', 'bunny: a removed database with an unproven'],
+  ['E26', engine, 'if (other && !accepted) {', 'if (false) {', 'bunny: a delete that was sent with another key'],
   ['E05', engine, "refuse('There is no record. Run \"install\".');\n      if (unknownSteps(record).length)", "refuse('There is no record. Run \"install\".');\n      if (false)", 'an unknown step stops'],
   ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],
   ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],
@@ -194,7 +199,7 @@ const engineMutants = [
   ['E12', engine, '} catch { return NOT_SENT; }', "} catch { return 'the database did not refuse the token'; }", 'a revoke that was not sent'],
   ['E13', 'install/store-ops.mjs', "readOnly ? 'read-only' : 'full-access'", "'full-access'", 'a command that only reads'],
   ['E14', engine, 'if (step.deleteSent === undefined)', 'if (true)', 'cloudflare: a delete whose last read'],
-  ['E15', engine, 'if (step.deleteSent !== provider.keyMark)', 'if (false)', 'bunny: a lost delete'],
+  ['E15', engine, 'const other = step.deleteSent !== provider.keyMark;', 'const other = false;', 'bunny: a lost delete'],
   ['E16', 'install/record.mjs', '(stat.mode & 0o077) !== 0 ||', '', 'a record that is a link'],
 ];
 

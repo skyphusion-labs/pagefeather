@@ -35,6 +35,8 @@ upgrade:
                                   service is down until the new code is published
 remove:
   --delete-store                  delete the database too (default: keep it)
+  --accept-unproven-delete KIND   the delete of KIND was sent with another key and cannot be proven:
+                                  record it as removed. Exits 3
 
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 
@@ -45,7 +47,8 @@ const only = {
     '--ignore-existing-service': true, '--region': 'region', '--storage-region': 'storageRegion', '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
   status: { '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
   upgrade: { '--rotate-store-credential': true },
-  remove: { '--delete-store': true, '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
+  remove: { '--delete-store': true, '--accept-unproven-delete': 'acceptUnproven', '--resolve-step': 'resolve',
+    '--abandon-step': 'abandon' },
 };
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
   '--rotate-store-credential': 'rotateCredential', '--delete-store': 'deleteStore' };
@@ -54,7 +57,7 @@ const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore
 export function parseManage(argv) {
   const [verb, ...rest] = argv;
   if (!verbs.includes(verb)) refuse(manageUsage);
-  const options = { verb, resolve: {}, abandon: [] };
+  const options = { verb, resolve: {}, abandon: [], acceptUnproven: [] };
   for (let index = 0; index < rest.length; index++) {
     const flag = rest[index];
     if (Object.hasOwn(switches, flag) && only[verb][flag] === true) { options[switches[flag]] = true; continue; }
@@ -67,7 +70,7 @@ export function parseManage(argv) {
       const [kind, ...id] = value.split('=');
       if (!kind || !id.join('=')) refuse('--resolve-step needs KIND=ID.');
       options.resolve[kind] = id.join('=');
-    } else if (name === 'abandon') options.abandon.push(value);
+    } else if (name === 'abandon' || name === 'acceptUnproven') options[name].push(value);
     else options[name] = value;
   }
   if (!['cloudflare', 'bunny'].includes(options.provider)) refuse('--provider must be cloudflare or bunny.');
