@@ -381,7 +381,7 @@ const switchMutants = [
   ['W32', 'install/bunny.mjs', 'await checkDraft();', '', 'bunny: a draft that changes while'],
   ['W33', 'install/engine.mjs', 'await backToOff(record, draft);', '', 'bunny: a last read of the published code that fails'],
   ['W34', 'install/engine.mjs', 'inTime: () => clock() < end, clock', 'clock', 'bunny: the wait for the running service ends'],
-  ['W35', 'install/engine.mjs', 'const end = clock() + SWITCH_WAIT_MS;', 'clock = () => Date.parse(now()); const end = clock() + SWITCH_WAIT_MS;', 'bunny: a wall clock that jumps forward'],
+  ['W35', 'install/engine.mjs', 'const end = clock() + SWITCH_WAIT_MS;', 'clock = () => Date.parse(now()); const end = clock() + SWITCH_WAIT_MS;', 'bunny: a wall clock that jumps'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.
@@ -540,7 +540,7 @@ for (const [number, file, from, , name] of quietMutants) {
 }
 const switchTests = read('write-switch_test.mjs');
 for (const [number, file, from, , name] of switchMutants) {
-  if (read(file).split(from).length !== 2 || !(switchTests.includes("'" + name) ||
+  if (read(file).split(from).length !== 2 || !(switchTests.includes("'" + name) || switchTests.includes('`' + name) ||
     switchTests.includes('`${host}: ' + name.replace(/^\w+: /, '')))) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
