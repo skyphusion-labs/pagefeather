@@ -766,7 +766,10 @@ async function behindNetwork(network, run) {
   finally { globalThis.fetch = real; db.close(); }
 }
 const notFound = marked => new Response('not found', { status: 404, headers: marked ? { [MARK]: '1' } : {} });
-const onFlow = target => runFlow(target, { maxRows: Infinity });
+// Each run gets a clock that does not wait. It writes down each wait in milliseconds.
+const onFlow = waits => target => runFlow(target, { maxRows: Infinity, pause: async ms => { waits.push(ms); } });
+const onMove = waits => target => runMove(target, { pause: async ms => { waits.push(ms); } });
+const onRace = waits => target => runRace(target, { plan: TINY, againWait: 1, pause: async ms => { waits.push(ms); } });
 
 test('a new address: only a 404 without the mark of the Worker is a lost reply', async () => {
   for (const [status, marked, lost] of [[404, false, true], [404, true, false], [403, false, false], [403, true, false], [429, false, false]]) {
@@ -780,7 +783,9 @@ test('a new address: only a 404 without the mark of the Worker is a lost reply',
 
 test('a new address: a 404 without the mark starts the case again, and the result shows it', async () => {
   let sent = 0;
-  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(false) : null, onFlow);
+  const waits = [];
+  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(false) : null, onFlow(waits));
+  assert.deepEqual(waits, [10000]);
   const [first] = Object.values(report.cases);
   assert.deepEqual([report.verdict, report.failed, first.verdict, first.triedAgain, report.noReplies.count], ['pass', 0, 'pass', 1, 1]);
   assert.deepEqual(first.failures.list.map(row => [row.lost, row.cause]), [[true, 'HTTP 404, not from the test Worker']]);
@@ -788,18 +793,29 @@ test('a new address: a 404 without the mark starts the case again, and the resul
 
 test('a new address: a 404 with the mark is an answer and fails the case', async () => {
   let sent = 0;
-  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(true) : null, onFlow);
+  const waits = [];
+  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(true) : null, onFlow(waits));
+  assert.deepEqual(waits, []);
   const [first] = Object.values(report.cases);
   assert.deepEqual([report.verdict, report.failed, first.verdict, first.triedAgain, report.noReplies.count], ['fail', 1, 'fail', 0, 0]);
   assert.match(first.failures.list[0].cause, /Worker status 404$/);
 });
 
 test('a new address: a constant 404 stops each of the three runs and is never a pass', async () => {
-  for (const [name, run, stopped] of [['passkeys', onFlow, 'A case got no reply'], ['move', target => runMove(target), 'A case got no reply'],
-    ['race', target => runRace(target, { againWait: 1 }), 'A check got no reply']]) {
-    const { report, seen } = await behindNetwork(() => notFound(false), run);
+  for (const [name, run, stopped] of [['passkeys', onFlow, 'A case got no reply'], ['move', onMove, 'A case got no reply'],
+    ['race', onRace, 'A check got no reply']]) {
+    const waits = [], { report, seen } = await behindNetwork(() => notFound(false), run(waits));
+    assert.deepEqual(waits, [10000, 10000], name);
     assert.deepEqual([report.verdict, report.stopped, report.cause.what, seen.requests], ['stopped', stopped, 'HTTP 404, not from the test Worker', 3], name);
     assert.ok(Object.values(report.cases).every(c => c.verdict !== 'pass'), name);
+  }
+});
+
+test('a new address: only a 404 without the mark waits before the next try', async () => {
+  // A 503 is a lost reply too. It has no such wait. The start checks of the race keep their own short one.
+  for (const [name, run, expected] of [['passkeys', onFlow, []], ['move', onMove, []], ['race', onRace, [1, 1]]]) {
+    const waits = [], { report, seen } = await behindNetwork(() => new Response('', { status: 503 }), run(waits));
+    assert.deepEqual([report.verdict, report.cause.what, seen.requests, waits], ['stopped', 'HTTP 503', 3, expected], name);
   }
 });
 

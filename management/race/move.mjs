@@ -14,7 +14,7 @@ import { managementStore, newClaimId as id } from '../store.mjs';
 import { emptyStore } from './assumptions.mjs';
 import { withoutWriterRow } from './call.mjs';
 import { connect } from './connect.mjs';
-import { clean, failureList, lostBy, oneTry, reason, watched } from './noreply.mjs';
+import { clean, failureList, lostBy, oneTry, reason, sleep, waitBefore, watched } from './noreply.mjs';
 import { openPool } from './pool.mjs';
 import { CHECK_AGAIN, MAX_ROWS, RunStopped } from './race.mjs';
 
@@ -30,7 +30,6 @@ export const LIVE_CASES = Object.freeze([
   ['source', 'after the move no kind of write from the old writer changes a store'],
 ]);
 const schemaText = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-const sleep = ms => new Promise(done => setTimeout(done, ms));
 // The cases use each kind of work. A driver can declare a limit on the work that
 // its store may start, so the test lifts it. A host cannot.
 const lifted = driver => ({ ...driver, work: WORK.any });
@@ -70,7 +69,7 @@ export function judgePauses(rows, replies, stale = new Set()) {
   return { writes, faults };
 }
 
-export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver,
+export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver, pause = sleep,
   // The wait between two waves of writes during the whole move. An offline test makes it short.
   waveWait = 1500,
   // Only Bunny Database can lose a write that it confirmed.
@@ -115,6 +114,7 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
           await one.settled();
           if (!lostBy(error)) return { count, error };
           if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: error });
+          if (waitBefore(error)) await pause(waitBefore(error));
         }
       }
     };

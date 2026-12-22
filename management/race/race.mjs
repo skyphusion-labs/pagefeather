@@ -11,7 +11,7 @@ import { managementStore, newClaimId as id } from '../store.mjs';
 import { assumptions, emptyStore } from './assumptions.mjs';
 import { LIFTED_FOR } from './call.mjs';
 import { connect } from './connect.mjs';
-import { clean, failureList, lostBy, oneTry, reason, watched } from './noreply.mjs';
+import { clean, failureList, lostBy, oneTry, reason, sleep, waitBefore, watched } from './noreply.mjs';
 import { openPool } from './pool.mjs';
 
 // With no fault in n rounds, a fault that shows in more than 1 - 0.05^(1/n) of
@@ -124,7 +124,7 @@ export function judgeCopies(rounds, after) {
 export const controlVerdict = (claims, revoked) => claims.some(f => /: \d+ claims are stored$/.test(f)) &&
   revoked.some(f => f.includes('after the revocation')) ? 'red, as expected' : 'NOT RED';
 
-export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT } = {}) {
+export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT, pause = sleep } = {}) {
   const started = Date.now();
   const main = connect(target);
   // Only a test of this file passes adapt, to put a fault in the driver.
@@ -185,7 +185,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         if (error.kind !== 'unknown' || count >= CHECK_AGAIN || report.triedAgain >= RUN_AGAIN) return { verdict: 'no reply', count, error };
         report.triedAgain++;
         log('no reply in ' + phase + ': it runs again, number ' + (count + 1) + ' of ' + CHECK_AGAIN);
-        await new Promise(done => setTimeout(done, againWait));
+        await pause(waitBefore(error) || againWait);
       }
     }
   }

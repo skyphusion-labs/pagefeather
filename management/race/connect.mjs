@@ -5,7 +5,7 @@ import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import { StoreError, WORK, checkStatement } from '../store-driver.mjs';
 import { callStore, MARK } from './call.mjs';
-import { answerOrLost, failure, NoReply, request, watched } from './noreply.mjs';
+import { answerOrLost, failure, NoReply, NOT_OURS, request, watched } from './noreply.mjs';
 
 // The database rows that one changed row costs: the row and one entry for each
 // index of its table. Used when a reply does not give the rows that it wrote.
@@ -69,7 +69,7 @@ export function connect(target) {
         const ours = response.headers.get(MARK) === '1';
         // Late 404s without our Worker were seen in live runs, after the readiness check had passed. Such a
         // request did not reach the Worker, so nothing was stored, and no rule was tested.
-        if (response.status === 404 && !ours) throw new NoReply('HTTP 404, not from the test Worker', response.ms);
+        if (response.status === 404 && !ours) throw new NoReply(NOT_OURS, response.ms);
         if (!response.ok) throw new Error('Worker status ' + response.status + (ours ? '' : ', not from the test Worker'));
         reply = JSON.parse(response.text);
         ms = response.ms;

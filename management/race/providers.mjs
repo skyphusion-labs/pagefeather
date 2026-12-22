@@ -115,8 +115,9 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       if (on.status !== 200) throw new Stop('The address of the test Worker could not be turned on, status ' + on.status);
       const target = { kind: 'worker', url: record.data.secrets.url, key: record.data.secrets.key };
       // A new address can give good replies and then a 404, because not every part of the
-      // network knows it yet. Ask for good replies in sequence, with a wait between them
-      // and each on a new connection. A bad reply starts the count again.
+      // network knows it yet. Ask for good replies in sequence, with a wait between them.
+      // The header asks for a new connection each time, but on HTTP/2 fetch can keep the old one.
+      // A bad reply starts the count again.
       let good = 0, info;
       for (let i = 0; i < READY_TRIES && good < READY_GOOD; i++) {
         if (i) await wait(READY_WAIT);

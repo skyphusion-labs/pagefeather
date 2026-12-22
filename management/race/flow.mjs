@@ -8,7 +8,7 @@ import { schemaText } from '../store-contract.mjs';
 import { WORK } from '../store-driver.mjs';
 import { emptyStore } from './assumptions.mjs';
 import { connect } from './connect.mjs';
-import { clean, failureList, lostBy, oneTry, reason, watched } from './noreply.mjs';
+import { clean, failureList, lostBy, oneTry, reason, sleep, waitBefore, watched } from './noreply.mjs';
 import { CHECK_AGAIN, MAX_ROWS, RunStopped } from './race.mjs';
 
 // The control: a store with one rule less must make its case red, at the check of
@@ -32,7 +32,7 @@ const CASE_ROWS = 1500;
 const without = (driver, from, to) => ({ ...driver, atomic: list =>
   driver.atomic(list.map(({ sql, params }) => ({ sql: sql.replaceAll(from, to), params }))) });
 
-export async function runFlow(target, { maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver } = {}) {
+export async function runFlow(target, { maxRows = MAX_ROWS, log: show = () => {}, adapt = driver => driver, pause = sleep } = {}) {
   const started = Date.now(), main = connect(target);
   const log = text => show(clean(text));
   const report = { test: 'passkeys', cases: {}, control: null, stopped: null, cause: null, tablesNotRead: null, noReplies: { count: 0, list: [] } };
@@ -76,6 +76,7 @@ export async function runFlow(target, { maxRows = MAX_ROWS, log: show = () => {}
         await one.settled();
         if (!lostBy(caught)) { error = caught; break; }
         if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: caught });
+        if (waitBefore(caught)) await pause(waitBefore(caught));
       }
     }
     const after = main.usage();

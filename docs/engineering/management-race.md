@@ -469,8 +469,14 @@ The test Worker sets the header `x-race-worker` on each of its replies. A 404
 without this header did not come from the Worker. Late 404s without our Worker
 were seen in live runs, after the readiness check had passed. Nothing was stored,
 so such a 404 counts as a lost reply with the cause
-`HTTP 404, not from the test Worker`. A 404 with the header, and
-each other 4xx status with or without it, is an answer.
+`HTTP 404, not from the test Worker`. A 404 with the header, and each other 4xx
+status with or without it, is an answer.
+
+After such a 404 a start check, a passkey case and a move case wait 10 s before
+they start again. One run got three of these 404s in less than a second, so a new
+try at once does not help. After the wait `fetch` also opens a new connection.
+The number of tries is the same as for each other lost reply. A race round is not
+tried again.
 
 `race.otherErrors` has the other errors of the races, and `providerNoReplies` has
 the lost replies of the provider API. If a run stopped, `cause` says why.

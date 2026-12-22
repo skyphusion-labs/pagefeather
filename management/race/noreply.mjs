@@ -13,6 +13,14 @@ export class NoReply extends Error {
   }
 }
 
+// The cause of a 404 without the mark of the test Worker. It came in a live run, three times in less than a
+// second, so a new try at once gets it again. After this wait fetch also opens a new connection, because it
+// closes one with no request for about 4 s. The header 'connection: close' does not do that on HTTP/2.
+export const NOT_OURS = 'HTTP 404, not from the test Worker';
+export const NOT_OURS_WAIT = 10000;
+export const waitBefore = error => lostBy(error)?.why === NOT_OURS ? NOT_OURS_WAIT : 0;
+export const sleep = ms => new Promise(done => setTimeout(done, ms));
+
 // Text for the terminal and the result file: no address, key, id or name.
 export const clean = text => String(text)
   .replace(/\w+:\/\/\S+/g, '<address>')
