@@ -1638,6 +1638,8 @@ jobs:
           node --test research/azion-edge/staging-worker.test.mjs
           python3 -I research/azion-edge/azure-bootstrap.test.py
           python3 -I research/azion-edge/staging-lifecycle.test.py
+          node --test research/azion-edge/probe.test.mjs
+          python3 -I research/azion-edge/probe.test.py
   ci-rest-a6:
     # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
     runs-on: ubuntu-latest
