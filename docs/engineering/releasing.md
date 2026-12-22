@@ -42,6 +42,8 @@ The package `pagefeather` on npm is published by `.github/workflows/npm-publish.
 
 **What happens after the bundle job.** In `release-bundle.yml` (job `publish`), after the assets are uploaded and downloaded again and verified:
 
+Before any attestation, the job compares the downloaded `SHA256SUMS`, `a.SHA256SUMS`, and `wasix.operator.tar.gz` byte for byte with the files that it built (#3855). A difference stops the job. The job then checks the downloaded assets against the two sums files. Limit: the attestation covers the files as downloaded at that moment. It says nothing about a later change to an asset; `npm-publish.yml` checks the attestation, and an install checks the pin.
+
 1. It attests `a.SHA256SUMS`, `SHA256SUMS`, and `wasix.operator.tar.gz` (`actions/attest-build-provenance`, #2244). This ties each digest to this workflow, on this tag, at this commit. The first release cut after #2244 merged is the first with the second attestation; the npm package pins the b-dosql bundle only from that release on.
 2. It starts `npm-publish.yml` ON THE TAG REF (`gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z`). There is no `workflow_run` and no input. The environment `npm` allows only `v*` tag refs, and only organization admins can create a `v*` tag (ruleset 19175737), so no branch and no pull request can reach the npm token.
 
