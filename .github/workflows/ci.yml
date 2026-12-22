@@ -418,6 +418,7 @@ jobs:
         run: |
           python3 -I tests/ci/ci_split_test.py
           python3 -I tests/ci/ci_balance_test.py
+          python3 -I tests/ci/nightly_test.py
       - name: Service images come from our GHCR mirror, pinned by digest (#3713)
         # tests/ci/service_images.py: a service or job container image that is not a line of tests/ci/service-images.txt fails. The test plants each defect.
         run: python3 -I tests/ci/service_images_test.py
