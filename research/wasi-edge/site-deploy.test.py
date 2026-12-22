@@ -2,7 +2,7 @@
 
 from argparse import Namespace
 from importlib import import_module
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ import tempfile
 from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 
+component_kind = import_module("component_kind")
 deploy = import_module("site-deploy")
 
 with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
@@ -21,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
     with deploy.workspace(run, create=True):
         assert (run / ".gitignore").read_text() == "*\n"
     artifact = work / "fixture.wasm"
-    artifact.write_bytes(b"\0asm\r\0\x01\0")
+    artifact.write_bytes(b"\0asm\r\0\x01\0" + component_kind.section("normal", "f" * 12))
     config = work / "bridge.json"
     config.write_text(json.dumps({"origin": "https://relay.alpha.example",
                                   "secret": "a" * 64, "database": "wordpress", "marker": "test marker",
@@ -57,6 +58,85 @@ def rejected(action, fragment):
     else:
         raise AssertionError(f"Expected refusal: {fragment}")
 
+
+
+def component_mode_checks():
+    with tempfile.TemporaryDirectory(prefix="pf-component-mode-") as directory:
+        work = Path(directory).resolve()
+        artifact = work / "component.wasm"
+        header = b"\0asm\r\0\x01\0"
+        build = "a" * 12
+        marker = work / "wp-content/mu-plugins/pf-conformance-throwaway.php"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        config = work / "bridge.json"
+        config.write_text(json.dumps({"origin": "https://pf-wasi-db-123456789012.fixture.workers.dev",
+                                      "secret": "a" * 64}))
+        config.chmod(0o600)
+        api = Mock()
+        with patch.dict(os.environ, {"CONFORMANCE": "on", "THROWAWAY": "1"}), \
+                patch.object(deploy.live.HTTP, "open") as relay, patch.object(deploy, "terraform_apply") as apply:
+            for role, rehearsal in (("rehearsal", False), ("normal", True), ("assets", True)):
+                artifact.write_bytes(header + component_kind.section(role, build))
+                args = Namespace(kind="sqlite", wordpress=work, wp_rehearsal=rehearsal, build=build,
+                                 artifact=artifact, bridge_config=config)
+                rejected(lambda: deploy.add(work, api, None, args), "component kind")
+            artifact.write_bytes(header + component_kind.section("rehearsal", build))
+            args.assets_artifact = artifact
+            rejected(lambda: deploy.add(work, api, None, args), "component kind assets")
+            relay.assert_not_called()
+            apply.assert_not_called()
+            assert not api.mock_calls
+
+        for role in ("normal", "rehearsal", "assets"):
+            artifact.write_bytes(header + component_kind.section(role, build))
+            assert deploy.store_artifact(work, artifact, build, role)["build"] == build
+            rejected(lambda: deploy.store_artifact(work, artifact, "b" * 12, role), "component kind")
+        for invalid in (header, header + component_kind.section("normal", build)[:-1]):
+            artifact.write_bytes(invalid)
+            rejected(lambda: deploy.store_artifact(work, artifact, build, "normal"), "component kind")
+
+        for role, rehearsal in (("normal", True), ("rehearsal", False), ("assets", False)):
+            artifact.write_bytes(header + component_kind.section(role, build))
+            state = {"kind": "sqlite", "wp_rehearsal": rehearsal, "versions": [], "previous": None}
+            deploy.write_json(work / "site.json", state)
+            argv = ["site-deploy.py", "update", str(work), "--artifact", str(artifact),
+                    "--build", build, "--gcore-token-file", "unused"]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO) as err, \
+                    patch.object(deploy.live, "FastEdge"), patch.object(deploy, "deployed") as deployed, \
+                    patch.object(deploy, "terraform_apply") as apply:
+                try:
+                    deploy.main()
+                except SystemExit as error:
+                    assert error.code and "component kind" in err.getvalue(), err.getvalue()
+                else:
+                    raise AssertionError("Accepted a mismatched update")
+                deployed.assert_not_called()
+                apply.assert_not_called()
+                assert json.loads((work / "site.json").read_text()) == state
+
+        # A previous receipt may predate enforcement. Do not deploy its wrong-role component.
+        artifact.write_bytes(header + component_kind.section("normal", build))
+        prior = deploy.store_artifact(work, artifact, build, "normal")
+        current = {"path": "current.wasm", "build": "b" * 12}
+        state = {"kind": "sqlite", "wp_rehearsal": True, "versions": [prior, current], "previous": prior}
+        deploy.write_json(work / "site.json", state)
+        argv = ["site-deploy.py", "rollback", str(work), "--gcore-token-file", "unused"]
+        with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO) as err, \
+                patch.object(deploy.live, "FastEdge"), patch.object(deploy, "deployed", return_value=("", {}, current)), \
+                patch.object(deploy, "terraform_apply") as apply:
+            try:
+                deploy.main()
+            except SystemExit as error:
+                assert error.code and "component kind rehearsal" in err.getvalue(), err.getvalue()
+            else:
+                raise AssertionError("Accepted a mismatched rollback")
+            apply.assert_not_called()
+            assert json.loads((work / "site.json").read_text()) == state
+
+
+component_mode_checks()
+print("Normal, rehearsal and asset component boundaries passed")
 
 # Opting into the rehearsal must be explicit and must never reconfigure a normal site.
 adapter = runpy.run_path(str(deploy.source.parent / 'edge-conformance.py'))
