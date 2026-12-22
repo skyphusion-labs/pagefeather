@@ -1,0 +1,5 @@
+# The images that a workflow runs as a service or a job container (#3713). One line each: mirror:tag  index digest  upstream repository.
+# A workflow names `mirror:tag@digest`, exactly as here. tests/ci/service_images.py checks it.
+# To bump one: change its digest here and in the workflows, then run tests/ci/mirror-service-images.sh BEFORE you push.
+ghcr.io/skyphusion-labs/pagefeather-ci-mysql:8.4 sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac public.ecr.aws/docker/library/mysql
+ghcr.io/skyphusion-labs/pagefeather-ci-mysql:8.0 sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b public.ecr.aws/docker/library/mysql

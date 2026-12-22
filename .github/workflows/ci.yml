@@ -418,6 +418,9 @@ jobs:
         run: |
           python3 -I tests/ci/ci_split_test.py
           python3 -I tests/ci/ci_balance_test.py
+      - name: Service images come from our GHCR mirror, pinned by digest (#3713)
+        # tests/ci/service_images.py: a service or job container image that is not a line of tests/ci/service-images.txt fails. The test plants each defect.
+        run: python3 -I tests/ci/service_images_test.py
       - name: HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
         # tests/ci/hashicorp-retry-test.sh runs the shipped "Install Terraform" step against a local server that answers 503 twice:
         # a good zip installs after 3 attempts, a zip with the wrong sha256 is refused after the same retries, a dead server stops at 6.
@@ -1693,7 +1696,8 @@ jobs:
     timeout-minutes: 60
     services:
       mysql:
-        image: public.ecr.aws/docker/library/mysql:8.4
+        # Our mirror, by digest: an anonymous pull from ECR Public hits its data limit (#3713). The list is tests/ci/service-images.txt.
+        image: ghcr.io/skyphusion-labs/pagefeather-ci-mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
         env:
           # Public fixture password for this disposable service.
           MYSQL_ROOT_PASSWORD: isolation-fixture
@@ -2011,7 +2015,8 @@ jobs:
     timeout-minutes: 60
     services:
       mysql:
-        image: public.ecr.aws/docker/library/mysql:8.4
+        # Our mirror, by digest: an anonymous pull from ECR Public hits its data limit (#3713). The list is tests/ci/service-images.txt.
+        image: ghcr.io/skyphusion-labs/pagefeather-ci-mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
         env:
           # Public fixture password for this disposable service.
           MYSQL_ROOT_PASSWORD: isolation-fixture
