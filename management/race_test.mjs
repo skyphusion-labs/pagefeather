@@ -227,6 +227,8 @@ const driverFaults = files => {
       }
       continue;
     }
+    // The scan stops mistakes, not intent: a computed name, a dynamic import or an "export" after other
+    // text on its line still passes.
     // Under another name, a call of the gate is not counted below.
     const rest = text.replace(/^\s*\/\/.*$/gm, '')
       .replace(/^import\s*\{[^}]*\}\s*from\s*'[^']*';/gm, line => /\bgated\s+as\b/.test(line) ? line : '');
