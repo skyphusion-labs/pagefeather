@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -149,7 +149,7 @@ if (process.argv.includes('--check')) {
   for (const [id, file, from, to, tests, name] of chosen) {
     baselines[tests] ??= run(source, tests, only && name);
     const baseline = baselines[tests];
-    if (baseline.status !== 0) throw new Error('Unmodified tests failed: ' + tests + baseline.stderr + baseline.stdout.slice(-1000));
+    refuseFailedBaseline(tests, baseline);
     if (!line('ok', name).test(baseline.stdout)) throw new Error('The test for ' + id + ' did not run');
     const scratch = mkdtempSync(join(tmpdir(), 'pf-route-mutant-'));
     try {
