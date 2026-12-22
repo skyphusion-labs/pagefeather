@@ -27,7 +27,7 @@ const COMMAND = '{"command":"test-change"}';
 const CHALLENGE_LIFE = 300000;
 // A connection for each read, for the quiet wait. HTTP/2 would keep one connection.
 let oneEach = null;
-const newConnections = (url, init) => fetch(url, { ...init,
+export const newConnections = (url, init) => fetch(url, { ...init,
   client: oneEach ??= Deno.createHttpClient({ http2: false, poolMaxIdlePerHost: 0 }) });
 const root = new URL('../../', import.meta.url);
 
