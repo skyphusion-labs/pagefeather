@@ -1,6 +1,7 @@
 import { inflateSync } from 'fflate';
 import { b64encode } from './base64.mjs';
 import { shedAnswer } from '../start-by.mjs';
+import { isVersionedKey } from '../oc-l1.mjs';
 
 export { b64encode };
 
@@ -19,7 +20,14 @@ export const OC_SEP = String.fromCharCode(0); // the NUL that object-cache-js.ph
 // other isolates for the KV edge TTL (about 60 s). These groups hold sessions, logins and capabilities (wp_capabilities is
 // user meta), so their one authority is the database. L1 (the isolate Map, per object on b) and the per request PHP array stay.
 export const OC_L2_NEVER_GROUPS = Object.freeze(['users', 'user_meta', 'userlogins', 'useremail', 'usernicename', 'userslugs']);
-export function ocL2Allowed(k) { return !OC_L2_NEVER_GROUPS.includes(ocGroupOf(k)); }
+// pagefeather#3369: 'options' goes to L2 only under a versioned key (approach A with OBJECT_CACHE_VERSIONS=on), where an options
+// write renames every options key. Without a version (b-dosql) a set that lands after an options change, from an older
+// instance, would stay readable until its TTL, and the group holds the role table. So it stays in L1 and the database.
+export function ocL2Allowed(k) {
+	const g = ocGroupOf(k);
+	if (OC_L2_NEVER_GROUPS.includes(g)) return false;
+	return g !== 'options' || isVersionedKey(k);
+}
 export function ocGroupOf(k) { const i = k.indexOf(OC_SEP); return i < 0 ? k : k.slice(0, i); }
 export function dbTableOf(sql) { const m = /\b(?:FROM|INTO|UPDATE|JOIN)\s+`?([A-Za-z0-9_]+)`?/i.exec(sql); if (m) return m[1].toLowerCase(); const w = /^\s*([A-Za-z]+)/.exec(sql); return w ? w[1].toLowerCase() : "?"; }
 export function diffCounts(now, was) { const o = {}; for (const k in now) { const dv = now[k] - (was[k] || 0); if (dv) o[k] = dv; } return o; }
@@ -49,14 +57,11 @@ export function ocNamespace(env) {
 	return ns;
 }
 export function ocL2Key(env, k) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(k); }
-// The prefix of every L2 key of one group of this site (group 'options' gives oc:<ns>:options%00), for the KV list.
-export function ocL2GroupPrefix(env, group) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(group + OC_SEP); }
 // Redis layout: one hash per group. hash = oc:<ns>:<encoded group>, field = the encoded pkey. Both are read from the L2 key.
 export function ocL2HashOf(l2key) { const i = l2key.indexOf('%00'); return i < 0 ? l2key : l2key.slice(0, i); }
 export function ocL2FieldOf(l2key) { return l2key.slice(l2key.indexOf(':', 3) + 1); }
 // True when k is a key of THIS site's namespace: every L2 get, set and delete checks it (SM-18).
 export function ocOwnKey(env, k) { const ns = ocNamespace(env); return ns !== null && typeof k === 'string' && k.startsWith('oc:' + ns + ':'); }
-export function ocL2GroupHash(env, group) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(group); }
 export class RunEnded extends Error { constructor() { super('this PHP run was ended by the lock after it made no progress (php-lock stuck, #1571)'); this.runEnded = true; } }
 export const RUN_ENDED_REPLY = JSON.stringify({ ok: false, error: 'this PHP run was ended by the lock (php-lock stuck, #1571)' });
 // The lock's bounds from the site settings (a deployed site keeps the defaults; the e2e shortens them).

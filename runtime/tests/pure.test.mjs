@@ -20,7 +20,7 @@ test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(pure).sort(), [
 		'OC_HOST_RE', 'OC_L2_NEVER_GROUPS', 'OC_L2_TTL_CEILING_S', 'OC_L2_TTL_FLOOR_S', 'OC_NAME_RE', 'OC_SEP', 'RUN_ENDED_REPLY', 'RunEnded', 'b64decode',
 		'b64encode', 'buildZipIndex', 'cleanAlt', 'dbTableOf', 'diffCounts', 'disposeRpc', 'domainOfAddress', 'isMediaUpload', 'lazyEntryData',
-		'lazyEntrySize', 'lockBoundsFromEnv', 'newStats', 'ocGroupOf', 'ocL2Allowed', 'ocL2FieldOf', 'ocL2GroupHash', 'ocL2GroupPrefix', 'ocL2HashOf',
+		'lazyEntrySize', 'lockBoundsFromEnv', 'newStats', 'ocGroupOf', 'ocL2Allowed', 'ocL2FieldOf', 'ocL2HashOf',
 		'ocL2Key', 'ocNamespace', 'ocOwnKey', 'phpShedResponse', 'quoteId', 'readFailed', 'siteRefusal', 'sqlChanges', 'sqlParams', 'sqlRow',
 		'tablePrefix', 'zipEntries',
 	]);
