@@ -237,7 +237,12 @@ if mode == "report-now":
 parsed = inner_installed(raw)
 if isinstance(parsed, dict) and not retryable(status, parsed):
     out = parsed.get("out") or ""
-    if json.loads(out).get("installed") == "already":
+    said = json.loads(out)
+    if said.get("password_set") is False:
+        # pagefeather#4032: WordPress checked the stored password. It is not this run's, so nothing is uncertain.
+        sys.stdout.write(redact("already installed, password unchanged %s ms\n" % parsed.get("ms")))
+        sys.exit(0)
+    if said.get("installed") == "already":
         # #1566: WordPress was installed before this run; the password this run holds was never set.
         late = ""
         if int(os.environ.get("INSTALL_ATTEMPT", "1")) > 1:

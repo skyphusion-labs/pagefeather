@@ -202,6 +202,35 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   ok('#1566 already: reported as already installed, password unchanged', r.alreadyInstalled === true && r.installNote === 'already installed, password unchanged');
 }
 
+// pagefeather#4031, #4032: a password that may or may not work comes back under its own name, with the words that say so.
+{
+  const clockOf = () => { let t = 0; return { now: () => t, sleep: async (ms) => { t += ms; } }; };
+  const go = async (answers) => {
+    const rec = recorder(); const inner = rec.fetchImpl; let n = 0;
+    const fetchImpl = async (url, init) => {
+      if (init.method === 'POST' && url.endsWith('/_install')) {
+        const a = answers[Math.min(n, answers.length - 1)]; n++;
+        if (a === 'lost') throw new Error('lost');
+        return { ok: true, status: 200, json: async () => ({ out: a }) };
+      }
+      return inner(url, init);
+    };
+    return provisionSite({ acct: ACCT, token: 'T', fetchImpl }, {
+      kind: 'wp', name: 'readyblog', namespace: 'wp-wfp', kvId: 'KV', hostname: 'readyblog.skyphusionwp.dev', saasZoneId: 'ZONE',
+      compatibilityDate: '2026-07-01', modules: [{ name: 'index.js', content: 'x' }], initialPassword: 'fixture-password-1',
+      secrets: { WP_SALT: 's1', SPIKE_TOKEN: 'spk' }, buckets: { media: 'wp-wfp-readyblog-media' },
+      installIntervalMs: 1000, installBudgetMs: 3000, installClock: clockOf(),
+    });
+  };
+  const a = await go(['lost', '{"installed":"already"}']);
+  ok('4031: uncertain: the password is returned as unconfirmed, never as good', a.admin.password === undefined && a.admin.unconfirmedPassword === 'fixture-password-1');
+  ok('4031: uncertain: the note names a step', /Try to sign in/.test(a.installNote) && !/unchanged/.test(a.installNote));
+  const b = await go(['lost']);
+  ok('4031: every answer lost: not installed, the password is kept as unconfirmed', b.installed === false && b.admin.password === undefined && b.admin.unconfirmedPassword === 'fixture-password-1' && /Try to sign in/.test(b.installNote));
+  const c = await go(['{"installed":true,"password_set":false}']);
+  ok('4032: password_set false: no password of either kind, password unchanged', c.admin.password === undefined && c.admin.unconfirmedPassword === undefined && c.installNote === 'already installed, password unchanged');
+}
+
 // #215: idempotent re-provision of an INSTALLED site returns existing, no re-install.
 {
   const rec = recorder({ existing: { script: 'site-readyblog', kind: 'wp', installed: true, adminUrl: 'https://readyblog.skyphusionwp.dev/wp-admin/', adminUser: 'admin' } });

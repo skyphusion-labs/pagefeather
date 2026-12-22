@@ -39,7 +39,7 @@ import { dirname, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
-import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, INSTALL_CACHE_WARNING, buildScriptForm } from './ops.mjs';
+import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, installCacheWarning, buildScriptForm } from './ops.mjs';
 import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
@@ -920,7 +920,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${hint}`);
   }
   // pagefeather#4024: said here, before any early return below.
-  if (installed?.cacheNotDropped) err(`worker add ${a.name}: ${INSTALL_CACHE_WARNING}`);
+  if (installed?.cacheNotDropped) err(`worker add ${a.name}: ${installCacheWarning(installed)}`);
   // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
   // the standalone door never made it, and the check below only WARNed on "no table", so the summary said passed on an Azure site with no table.
   // A failure here is logged, not thrown: the check judges the site next, and with versionsRequired a missing table is red (exit 1).
@@ -974,7 +974,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
   const addReport = {
     name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile,
-    ...(installed?.cacheNotDropped ? { cacheWarning: INSTALL_CACHE_WARNING } : {}),
+    ...(installed?.cacheNotDropped ? { cacheWarning: installCacheWarning(installed) } : {}),
     ...(check ? { check: checkState } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
   };

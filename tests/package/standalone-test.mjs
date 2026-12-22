@@ -854,11 +854,14 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 }
 // pagefeather#4024: the object cache warning from the install step is shown, in the JSON and in the text
 {
-  const WARN = 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.';
+  const WARN = 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.';
   const withInstall = (result) => ({ extra: { install: async () => result } });
   const j = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false, cacheNotDropped: true }));
   const t = await go(['add', '--kind', 'wp', 'blog'], makeCf(), { extra: { ...withInstall({ installed: true, already: false, cacheNotDropped: true }).extra, json: false } });
   const clean = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false }));
+  const why = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false, cacheNotDropped: true, cacheNotDroppedReason: 'the site refused the token' }));
+  const whole = `${WARN} The last try got no install answer: the site refused the token.`;
+  ok('4030 worker add: the refusal is shown next to the warning, on stderr and in the report', why.code === 0 && JSON.parse(why.out).cacheWarning === whole && why.err.includes(whole), `${why.code} ${why.out} ${why.err}`);
   ok('4024 worker add: the install warning is one stderr line and a field of the report', j.code === 0 && JSON.parse(j.out).cacheWarning === WARN && j.err.split(WARN).length === 2 && t.out.includes(`cacheWarning: ${WARN}`) && !`${clean.out}${clean.err}`.includes('old object cache'), `${j.code} ${t.out} ${j.err}`);
 }
 
