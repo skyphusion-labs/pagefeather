@@ -187,3 +187,13 @@ The store accepts a request only if it is exactly the text that JavaScript
 - A surrogate without its partner is a lowercase `\udxxx` escape.
 
 The digest of the change covers these exact bytes.
+
+## Process cleanup test (#3972)
+
+Run `deno test -A management/execution-process_test.mjs`.
+The tracked fixture signals readiness after its grandchild writes the PID.
+The test allows 15 seconds for that signal. It then starts a three-second
+timer to cancel the command through the executor's abort signal.
+The test checks that the recorded process disappears. The output cap
+has a separate case. The inherited pipe test still uses the supervisor's
+own timeout. These tests do not change production deadlines.
