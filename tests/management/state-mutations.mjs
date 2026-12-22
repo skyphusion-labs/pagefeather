@@ -198,6 +198,12 @@ const operatorMutants = [
   ['O17', 'install/engine.mjs', 'of await store.tenants(access, record))', 'of [])', 'tenant list and status show'],
   ['O18', commands, 'actor.search(HIDDEN) >= 0', 'false', 'the audit chain of a hosted store'],
   ['O19', 'install/engine.mjs', "out(tenantLine(row).replace(HIDDEN, '?'));", 'out(tenantLine(row));', 'a value from the store cannot'],
+  ['LR1', 'install/local.mjs', "if (open) refuse(", "if (false) refuse(", 'local remove refuses while a program answers'],
+  ['LR2', 'install/local.mjs', "db.exec('BEGIN EXCLUSIVE');", "db.exec('BEGIN');", 'local remove refuses a store that another program'],
+  ['LR3', 'install/local.mjs', 'if (!stat.isFile() ||', 'if (false &&', 'local remove refuses a link and a directory'],
+  ['LR4', 'install/local.mjs', 'if (await storeIn(path) !== record.storeId)', 'if (await storeIn(path) === undefined)', 'local remove refuses a store of another install'],
+  ['LR5', 'install/local.mjs', '} else if (!record.store.deleting) {', '} else if (false) {', 'local remove refuses a missing store'],
+  ['LR6', 'install/local.mjs', 'if (!options.deleteStore) {', 'if (false) {', 'local remove keeps the store'],
 ];
 
 // The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
