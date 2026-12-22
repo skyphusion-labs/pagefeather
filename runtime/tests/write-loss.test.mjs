@@ -76,12 +76,12 @@ test('the request-killed path reports the failed count as unknown', () => {
 test('mayHaveWritten: every method but GET and HEAD; those keep the #349 retry', () => {
 	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'post']) assert.equal(mayHaveWritten(m), true, m);
 	for (const m of ['GET', 'HEAD', 'get']) assert.equal(mayHaveWritten(m), false, m);
-	assert.equal(shouldRetryObjectError('memory', 'GET', 0), true);
-	assert.equal(shouldRetryObjectError('memory', 'POST', 0), false);
+	assert.equal(shouldRetryObjectError('memory', rq('GET'), 0), true);
+	assert.equal(shouldRetryObjectError('memory', rq('POST'), 0), false);
 });
 test('index.js toPhpObject: a writing method killed by a reset gets the 500 before the 503 is built', () => {
 	const src = engineSrc();
-	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {");
+	const branch = src.indexOf("if (objectErrorOutcome(kind, req, res.unsafe === true) === 'write-loss') {");
 	const wl = src.indexOf("writeLossResponse('unknown'", branch);
 	const h503 = src.indexOf('const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);', branch);
 	assert.ok(branch > 0 && wl > branch && h503 > wl, 'the write-loss answer comes before the 503 headers');
@@ -504,6 +504,9 @@ test('#1578 (ernst R1582 finding 4): a SAVEPOINT that does not exist (MySQL 1305
 
 // #1619: the write-loss event names the statements that failed: verb and table and the error CLASS, never a value.
 import { failedStatements } from '../write-loss.mjs';
+
+/** A request with only what object-error.mjs mayWrite reads (#4037). */
+const rq = (method) => ({ method, headers: new Headers(), url: 'https://site.test/' });
 test('#1619 failedStatements: verb, table and class; never the SQL values or the error text', () => {
 	const f = [
 		{ sql: "INSERT INTO wp_posts (post_title) VALUES ('jane@example.com')", error: "Durable Object's isolate exceeded its memory limit and was reset. secret-token-123" },

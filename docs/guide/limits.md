@@ -529,7 +529,7 @@ These limits apply to recovery:
 
 ### A rollback cannot undo a remote action (#3852)
 
-An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin that uses GET to reserve stock can leave a reservation at another service even if the order disappears from the site database. The checkout POST can return HTTP 500 with `x-write-loss: rolled-back` and `rolledBack: true`. These describe the site database only. The gateway can also retry an incoming GET after a reset and send the outbound call again.
+An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin that uses GET to reserve stock can leave a reservation at another service even if the order disappears from the site database. The checkout POST can return HTTP 500 with `x-write-loss: rolled-back` and `rolledBack: true`. These describe the site database only. The gateway can also retry an incoming GET after a reset and send the outbound call again (not a GET with a method override, see below).
 
 Use a read-only operation for GET. If an integration changes remote state, use a method such as POST and a unique key that the remote service uses to reject duplicates. Check the remote result before you retry a failed checkout. A commit point cannot guarantee that the remote call succeeded.
 
@@ -541,7 +541,9 @@ An isolate memory reset follows the lost write rules above (#4020). The statemen
 
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
 
-A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine withholds retry advice when either override is present. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
+A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine treats a request with either override as one that can write (#4037). This covers every query name that PHP reads as `_method`, such as `.method` or `_method[]`, and every header spelling that PHP reads as `HTTP_X_HTTP_METHOD_OVERRIDE`. An override that names GET counts too.
+
+For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
