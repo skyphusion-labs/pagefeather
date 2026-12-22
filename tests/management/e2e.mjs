@@ -17,7 +17,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { fromService } from '../../management/install/api.mjs';
-import { NEW_CONNECTION, quiet } from '../../management/install/quiet.mjs';
+import { quiet, readerFor } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
 import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
@@ -25,10 +25,6 @@ import { GONE, MOVE_STEPS, OLD_CREDENTIAL, databasesOf, moveSteps } from './e2e-
 
 const COMMAND = '{"command":"test-change"}';
 const CHALLENGE_LIFE = 300000;
-// A connection for each read, for the quiet wait. HTTP/2 would keep one connection.
-let oneEach = null;
-const newConnections = (url, init) => fetch(url, { ...init,
-  client: oneEach ??= Deno.createHttpClient({ http2: false, poolMaxIdlePerHost: 0 }) });
 const root = new URL('../../', import.meta.url);
 
 // The commit that the run came from, or "not known". A folder inside the repository of another project is not
@@ -175,6 +171,8 @@ export async function workerHolds({ fetchImpl, account, token, name }) {
 }
 const digestOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
   .map(byte => byte.toString(16).padStart(2, '0')).join('');
+// How many different local ports the sockets of the reads had. A reader that names no port gives none.
+export const portCount = ports => new Set(ports.filter(Number.isInteger)).size || 'not known';
 export const bundleDigest = async () =>
   digestOf(await Deno.readFile(new URL('management/bundle/dist/cloudflare/service.mjs', root)));
 
@@ -197,7 +195,9 @@ export function workerChange(before, after, record, code) {
   must(after.served === JSON.stringify([[after.newest, 100]]), 'the newest version does not serve all requests');
 }
 
-export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = newConnections,
+export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = fetch,
+  // The reads of the service, each on a new connection, as in the installer (#4045).
+  freshImpl = readerFor(fetchImpl),
   extra = {}, serve = startShipped, expiryWait = CHALLENGE_LIFE + 5000, waits = pause, teardownOnly = false,
   port, out = line => console.log(line) }) {
   const hosted = provider !== 'local';
@@ -219,7 +219,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   const known = () => {
     const found = record();
     return [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, env.BUNNYNET_API_KEY, credential.token, found?.account,
-      ...[resolve(work), work, homedir()].flatMap(path => [path, path.slice(1)]), userInfo().username,
+      ...[resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\//, '')]), userInfo().username,
       found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
   };
 
@@ -241,7 +241,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     let code;
     try {
       code = await runManage(argv, env, { out: text => lines.push(text) },
-        { ...extra, ...(hosted ? { fetchImpl: through ? (url, init) => through(url, init, observed) : observed } : {}),
+        { ...extra, ...(hosted ? { fetchImpl: through ? (url, init) => through(url, init, observed) : observed, freshImpl } : {}),
           ...change, terminal: false, actor: 'e2e' });
     } catch (error) {
       throw new Error(`manage ${line[0]} exit ${error.exitCode ?? 'error'}: ${error.message}`);
@@ -267,15 +267,25 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   // Replies that the service did not send, and replies of the version from before the last change: a count
   // of those that came during a wait.
   let waitingFor = 0, foreign = 0, older = 0;
+  // The connection of each reply, in order, and what the quiet waits that ended as good counted (#4045).
+  const trail = [], waited = { waits: 0, reads: 0, ports: [] }, portOf = new WeakMap();
+  // Called right after a wait that ended as good, so its reads are the last ones of the trail.
+  const count = done => {
+    waited.waits++;
+    waited.reads += done.reads;
+    for (const connection of trail.slice(-done.reads)) waited.ports.push(portOf.get(connection));
+  };
   // A reply as a failed check prints it, on one line, with no host, id or token.
   const said = (response, text, ours) => `status ${response.status}, ${response.headers.get('content-type') ?? 'no content type'}, ` +
     `${ours ? 'from the service' : 'not from the service'}, body: ${redact(text.replace(/\s+/g, ' ')
       .replaceAll(new URL(origin).hostname, '<host>').replace(/"shortCode":"[^"]*"/g, '"shortCode":"<code>"')
       .replace(/[A-Za-z0-9_-]{16,}/g, '<id>').replace(/(\d{1,3}\.){3}\d{1,3}/g, '<address>').slice(0, 200), known())}`;
   const send = async (path, { method = 'GET', token, headers = {}, body } = {}) => {
-    const response = await fetchImpl(origin + path, { method, redirect: 'manual', body,
-      headers: { ...NEW_CONNECTION, ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
+    const response = await freshImpl(origin + path, { method, redirect: 'manual', body,
+      headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
       signal: AbortSignal.timeout(30000) });
+    trail.push(response.connection);
+    if (response.connection) portOf.set(response.connection, response.localPort);
     const text = await response.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* a page */ }
@@ -396,16 +406,18 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     let round = 0, last = 'no reply';
     waitingFor++;
     try {
-      if (await quiet(async () => {
+      const done = await quiet(async () => {
+        const from = trail.length;
         try {
           const write = await submit('main', null, 'wait');
           if (write.status !== (record().writes === true ? 401 : 404)) older++;
           want(write, record().writes === true ? 401 : 404, 'the write switch');
           if (round++ % 2) want(await send('/no-such-path', { method: 'POST', body: '{}' }), 404, 'an unknown path');
           else want(await send('/api/v1/health'), 200, 'health');
-          return true;
+          return trail.slice(from);
         } catch (error) { last = error.message; throw error; }
-      }, { sleep: waits })) return;
+      }, { sleep: waits });
+      if (done) return count(done);
     } finally { waitingFor--; }
     throw new Error('not confirmed: the service did not answer without a break: ' + last);
   }
@@ -663,7 +675,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     await up(await install('on'));
     await until(async () => (await submit('main', null, 'on')).status === 401, 'the write route does not answer');
     await moveSteps({ provider, hosted, recordPath, record, env, extra, fetchImpl, waits, results, step, manage, up, send,
-      base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus, life: CHALLENGE_LIFE },
+      base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus, trail, count, life: CHALLENGE_LIFE },
     { owner });
   }
 
@@ -762,8 +774,10 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   }
   if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);
   if (hosted) out(`replies of the version from before a change, during a wait: ${older}`);
-  // Deno takes the request for no idle connection, but it does not show which connection a read used.
-  if (hosted) out('reads on a new connection: not known (Deno does not show it)');
+  // The reader opens a new socket for each read, so one socket for each read is how it is built, not a
+  // result. The local ports are counted from the sockets. A port can come back later.
+  if (hosted) out(`quiet waits that ended as good: ${waited.waits}, with ${waited.reads} reads, each through a ` +
+    `new socket by construction; different local ports: ${portCount(waited.ports)}`);
   out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
   out('commands:\n  ' + [...new Set(commands)].join('\n  '));
   if (!clean) {

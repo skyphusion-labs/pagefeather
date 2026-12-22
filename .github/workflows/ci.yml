@@ -2422,6 +2422,8 @@ jobs:
           unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
           export PATH="$deno_dir:$PATH"
           bash management/run-tests.sh
+          # The installed command runs on Node, so the reader of its quiet wait is tested there too (#4045).
+          node --test management/fresh-read_test.mjs
       - name: Controller state transfer guards, named mutants (#3592)
         run: |
           set -euo pipefail

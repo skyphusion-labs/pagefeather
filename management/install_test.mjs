@@ -8,6 +8,7 @@ import { bunnyProvider } from './install/bunny.mjs';
 import { manageUsage, parseManage, providerFor, runManage } from './install/command.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { requireAcceptedHost } from './install/record.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 // Build the pinned bundle from source, so a stale committed dist/ cannot change these tests.
 const dist = await mkdtemp(join(tmpdir(), 'pf-dist-'));
@@ -39,7 +40,7 @@ async function fixture(host, body) {
     try {
       const code = await runManage([verb, '--provider', host, '--record', record, ...args], providers[host].env,
         { out: line => { text += line + '\n'; } },
-        { store, fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist });
+        { store, fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), sleep: async () => {}, bundleDirectory: dist });
       return { code, text };
     } catch (error) {
       return { code: error.exitCode ?? 1, text: text + error.message };
@@ -121,7 +122,7 @@ for (const host of ['cloudflare', 'bunny']) {
     await cp(dist, copy, { recursive: true });
     await Deno.writeTextFile(join(copy, host, 'service.mjs'), 'changed', { append: true });
     await assert.rejects(runManage(['install', '--provider', host, '--record', record], providers[host].env,
-      { out() {} }, { store: cloud.store, fetchImpl: cloud.fetchImpl, bundleDirectory: copy }), /bundle_digest_mismatch/);
+      { out() {} }, { store: cloud.store, fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), bundleDirectory: copy }), /bundle_digest_mismatch/);
     assert.deepEqual(state.calls, []);
   });
 
@@ -371,7 +372,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const { runManage, remove } = await writesOffCommand();
       const env = { ...providers[host].env, D1_WRITES_ENABLED: 'true', BUNNY_WRITES_ENABLED: 'true', PF_MANAGEMENT_WRITES: '1' };
       const install = () => assert.rejects(runManage(['install', '--provider', host, '--record', record], env, { out() {} },
-        { fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist }), /hosted_writes_off/);
+        { fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), sleep: async () => {}, bundleDirectory: dist }), /hosted_writes_off/);
       await install();
       // A record file that names drivers or writes changes nothing.
       await Deno.writeTextFile(record, JSON.stringify({ record: 1, provider: host, account: 'fake-account',
@@ -381,7 +382,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const saved = JSON.parse(await Deno.readTextFile(record));
       await Deno.writeTextFile(record, JSON.stringify({ ...saved, writes: { cloudflare: true, bunny: true } }), { mode: 0o600 });
       await assert.rejects(runManage(['install', '--provider', host, '--record', record], env, { out() {} },
-        { fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist }), /not true or false/);
+        { fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), sleep: async () => {}, bundleDirectory: dist }), /not true or false/);
       assert.deepEqual(state.calls, []);
       for (const flag of ['--drivers', '--writes', '--enable-writes']) {
         assert.throws(() => parseManage(['install', '--provider', host, flag, 'x']), error => error.exitCode === 2);

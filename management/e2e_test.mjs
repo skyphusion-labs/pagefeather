@@ -4,10 +4,11 @@ import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
 import { runManage } from './install/command.mjs';
-import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, workerChange, workerHolds } from '../tests/management/e2e.mjs';
+import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
 await build(dist);
@@ -47,6 +48,13 @@ Deno.test('e2e: the revision is the commit, says that there are changes, or is n
 const address = port => `http://127.0.0.1:${port}`;
 const serve = port => Deno.serve({ hostname: '127.0.0.1', port, onListen() {} }, () => new Response('ok'));
 const listener = port => `'${Deno.execPath()}' eval 'Deno.serve({hostname:"127.0.0.1",port:${port}},()=>new Response("ok"))'`;
+
+Deno.test('e2e: only a number is a local port, and with none the count is not known', () => {
+  assert.equal(portCount([5001, 5002, 5001]), 2);
+  assert.equal(portCount([5001, undefined, null, '5002']), 1);
+  assert.equal(portCount([undefined, undefined]), 'not known');
+  assert.equal(portCount([]), 'not known');
+});
 
 Deno.test('e2e: the local start counts only the process that it started', async () => {
   // The control: a process that says that it listens, and answers.
@@ -145,11 +153,15 @@ for (const provider of ['cloudflare', 'bunny']) {
     const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
     try {
       const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
-        fetchImpl: cloud.fetchImpl, extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
+        fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
         out: line => lines.push(line) });
       const report = lines.join('\n');
       assert.equal(code, 3, report);
       assert.match(report, /^0 failed, 1 not run that had to run$/m);
+      // Each read of a quiet wait is on a connection of its own, and the report says how many (#4045).
+      const [, waits, reads, ports] = report.match(
+        /^quiet waits that ended as good: (\d+), with (\d+) reads, each through a new socket by construction; different local ports: (\d+)$/m);
+      assert.ok(Number(waits) > 0 && Number(reads) >= 20 * Number(waits) && ports === reads, report);
       assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
       // A hosted "remove" keeps the record as the list of what was made. No lock stays.
       assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);
@@ -167,7 +179,7 @@ async function behindEdge(when, pick) {
     : cloud.fetchImpl(url, init);
   try {
     const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
-      waits: async () => {}, fetchImpl, extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+      waits: async () => {}, fetchImpl, freshImpl: freshOf(fetchImpl), extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
       out: line => lines.push(line) });
     return { code, report: lines.join('\n'), count };
   } finally { await Deno.remove(work, { recursive: true }); }
@@ -206,7 +218,7 @@ Deno.test('simulated cloudflare: a late reply of an old copy during the wait sta
   };
   try {
     const code = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
-      waits: async ms => { if (old && !ended) slept += ms; }, fetchImpl,
+      waits: async ms => { if (old && !ended) slept += ms; }, fetchImpl, freshImpl: freshOf(fetchImpl),
       extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist }, out: line => lines.push(line) });
     const report = lines.join('\n');
     assert.equal(code, 3, report);
@@ -272,7 +284,9 @@ Deno.test('e2e: the report keeps no home folder, user name or work folder, in an
 });
 
 Deno.test('e2e: a failed step redacts the home folder, the user name and the work folder', async () => {
-  const work = await Deno.makeTempDir(), lines = [];
+  // Directly in /tmp, with a short name: no other rule of the redaction hides this folder without its first
+  // slash, so only the list of known values does (#4050). The temp folder of a run can be another one.
+  const work = await Deno.makeTempDir({ dir: '/tmp' }), lines = [];
   const user = userInfo().username, home = homedir();
   try {
     // The start of the service fails with a text that holds each of them.
@@ -283,6 +297,22 @@ Deno.test('e2e: a failed step redacts the home folder, the user name and the wor
     assert.ok(line, lines.join('\n'));
     for (const value of [user, home.slice(1), work.slice(1)]) assert.ok(!line.toLowerCase().includes(value.toLowerCase()), line);
   } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('e2e: a relative work folder is redacted as it is', async () => {
+  const folder = await Deno.makeTempDir(), lines = [], cwd = Deno.cwd();
+  try {
+    Deno.chdir(folder);
+    await Deno.mkdir('work');
+    await runE2e({ provider: 'local', work: 'work', env: {}, out: line => lines.push(line), serve: () => {
+      throw new Error('a fork in work');
+    } });
+    const line = lines.find(text => text.startsWith('FAIL') && text.includes(' install ('));
+    assert.ok(line?.includes('a fork in <redacted>'), lines.join('\n'));
+  } finally {
+    Deno.chdir(cwd);
+    await Deno.remove(folder, { recursive: true });
+  }
 });
 
 Deno.test('e2e: the report keeps no file path, so no name of a home folder', async () => {

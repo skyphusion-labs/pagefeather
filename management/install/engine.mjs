@@ -6,7 +6,7 @@ import { issueToken } from '../auth.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { fromService } from './api.mjs';
-import { NEW_CONNECTION, quiet } from './quiet.mjs';
+import { quiet, readerFor } from './quiet.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { isMovedName, kindOf, loadRecord, locked, movedName, newRecord, refuse, reopen, saveRecord, switchDiffers,
@@ -41,7 +41,10 @@ export const lostRecord = 'The record is the only list of what was made. If you 
 
 export function manager({ provider, store, recordPath, out, packageVersion, bundleDirectory, fetchImpl = fetch, lossWindow,
   sleep = ms => new Promise(done => setTimeout(done, ms)), now = () => new Date().toISOString(),
-  clock = () => performance.now() }) {
+  clock = () => performance.now(),
+  // The reads of the running service, each on a new connection. A caller that gives its own fetch gives its
+  // own reader too. Without one, no reply names a connection, so no wait ends as good.
+  freshImpl = readerFor(fetchImpl) }) {
   const save = record => saveRecord(recordPath, record);
   const bundleOf = () => verifyBundle(provider.name, bundleDirectory ? { directory: bundleDirectory } : {});
 
@@ -223,10 +226,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // What the running service does with a write that has no token: 401 when it takes writes, and the
   // answer of an unknown path when it does not. Each other answer says nothing.
-  async function running(record, wait = 10_000) {
+  async function running(record, wait = 10_000, on) {
     try {
-      const response = await fetchImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
-        headers: NEW_CONNECTION, signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
+      const response = await freshImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
+        signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
+      on?.(response.connection);
       const body = await response.json().catch(() => null);
       if (!fromService(response, body)) return 'unknown';
       if (response.status === 404) return body.error.kind === 'not_found' ? 'off' : 'unknown';
@@ -239,7 +243,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const end = clock() + SWITCH_WAIT_MS;
     return quiet(() => read(end - clock()), { sleep, inTime: () => clock() < end, clock });
   }
-  const serves = (record, wanted) => lasting(async wait => await running(record, wait) === wanted);
+  const serves = (record, wanted) => lasting(async wait => {
+    let connection;
+    return await running(record, wait, used => { connection = used; }) === wanted && connection;
+  });
   // Read after "on" was sent.
   const notOn = async record => record.writes === true && !await serves(record, 'on')
     ? `the running service did not show that it takes writes. ${STOP_NOW}` : null;
@@ -490,11 +497,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // A protected route reads the store before it refuses an unknown token: 401. Without the store: 503.
   async function readsStore(record) {
-    const response = await fetchImpl(record.origin + '/api/v1/tenants/pf-check/sites/pf-check/operations',
+    const response = await freshImpl(record.origin + '/api/v1/tenants/pf-check/sites/pf-check/operations',
       { redirect: 'manual', signal: AbortSignal.timeout(10_000),
-        headers: { ...NEW_CONNECTION, authorization: `Bearer ${'A'.repeat(43)}` } });
+        headers: { authorization: `Bearer ${'A'.repeat(43)}` } });
     const body = await response.json().catch(() => null);
-    return response.status === 401 && fromService(response, body);
+    return response.status === 401 && fromService(response, body) && response.connection;
   }
   const serviceReads = record => until(() => readsStore(record));
 
@@ -937,11 +944,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (issued.kind !== 'won') return 'no test token was stored in the new store';
     try {
       const seen = await lasting(async () => {
-        const response = await fetchImpl(`${record.origin}/api/v1/tenants/${who.tenant}/sites/pf-check/operations`,
+        const response = await freshImpl(`${record.origin}/api/v1/tenants/${who.tenant}/sites/pf-check/operations`,
           { redirect: 'manual', signal: AbortSignal.timeout(10_000),
-            headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });
+            headers: { authorization: `Bearer ${token}` } });
         const body = await response.json().catch(() => null);
-        return (response.status === 200 || response.status === 403) && fromService(response, body);
+        return (response.status === 200 || response.status === 403) && fromService(response, body) && response.connection;
       });
       return seen ? null : 'the running service did not take a token of the new store';
     } finally {

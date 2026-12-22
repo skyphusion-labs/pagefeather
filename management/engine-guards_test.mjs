@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { runManage } from './install/command.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const environments = {
   cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
@@ -31,7 +32,7 @@ async function fixture(provider, body) {
     let text = '';
     try {
       const code = await runManage([verb, '--provider', provider, '--record', path, ...args], world.env,
-        { out: line => { text += line + '\n'; } }, { store: world.store, fetchImpl, sleep: async () => {} });
+        { out: line => { text += line + '\n'; } }, { store: world.store, fetchImpl, freshImpl: freshOf(fetchImpl), sleep: async () => {} });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
@@ -499,7 +500,7 @@ const manage = async (world, verb, ...args) => {
   let text = '';
   try {
     const code = await runManage([...verb.split(' '), '--provider', 'bunny', '--record', world.path, ...args], world.env,
-      { out: line => { text += line + '\n'; } }, { store: world.store, fetchImpl: world.cloud.fetchImpl, sleep: async () => {} });
+      { out: line => { text += line + '\n'; } }, { store: world.store, fetchImpl: world.cloud.fetchImpl, freshImpl: freshOf(world.cloud.fetchImpl), sleep: async () => {} });
     return { code, text };
   } catch (error) { return { code: error.exitCode ?? 1, text: error.message }; }
 };

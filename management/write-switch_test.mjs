@@ -17,6 +17,7 @@ import { startCommand } from './install/local.mjs';
 import { QUIET_GAP_MS, QUIET_MS, WAIT_READS } from './install/quiet.mjs';
 import { switchText } from './install/record.mjs';
 import { managementStore } from './store.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const environments = {
   cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
@@ -47,7 +48,7 @@ async function fixture(provider, body) {
     let text = '';
     try {
       const code = await runManage([verb, '--provider', provider, '--record', path, ...args], environments[provider] ?? {},
-        { out: line => { text += line + '\n'; } }, { store, fetchImpl, sleep: async () => {}, ...ports });
+        { out: line => { text += line + '\n'; } }, { store, fetchImpl, freshImpl: freshOf(fetchImpl), sleep: async () => {}, ...ports });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
@@ -402,10 +403,9 @@ for (const host of ['cloudflare', 'bunny']) {
   // An old copy answered 4.3 seconds after "off" was reported, after five good replies (#4003).
   test(`${host}: an old copy that answers late starts the quiet time again`, () => fixture(host, async ({ run, hooks }) => {
     assert.equal((await run('install', '--writes', 'on')).code, 0);
-    let reads = 0, quietTime = 0, connections = new Set();
+    let reads = 0, quietTime = 0;
     hooks.answer = (url, init) => {
       if (!isProbe(url, init)) return undefined;
-      connections.add(init.headers?.connection);
       if (++reads !== 6) return takesNone();
       quietTime = 0;
       return takes();
@@ -415,7 +415,6 @@ for (const host of ['cloudflare', 'bunny']) {
     // With reads that take no time, the gaps alone give the quiet time.
     assert.equal(reads, 6 + QUIET_MS / QUIET_GAP_MS + 1);
     assert.ok(quietTime > 2 * 14_100, String(quietTime));
-    assert.deepEqual([...connections], ['close']);
     assert.match(off.text, /An old copy of the service can still answer .*"suspend --tenant T --site S"/);
   }));
 
