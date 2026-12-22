@@ -83,7 +83,9 @@ or specify the matching executable in PF_CHROMIUM. Keep the throwaway flags,
 pass B as the exact job URL, and supply WP_USERNAME and WP_PASSWORD from
 the private seed output. Use a separate process without provider credentials.
 The browser blocks other origins and disables its cache. It checks the marker,
-theme, login, dashboard and editor. It saves a draft and reads it back over
+theme, login, dashboard, posts, media, profile, general settings and editor.
+It checks each admin destination for its own markup and reports missing
+screens before opening the editor. It saves a draft and reads it back over
 REST. Exit zero requires a successful read and no recorded HTTP errors.
 This is a preparation check. It does not create an upstream result.
 
