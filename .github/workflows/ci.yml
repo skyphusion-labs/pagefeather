@@ -33,7 +33,7 @@ jobs:
   # tests/ci/ci_split.py fails with the line to change. Do not edit the job `ci`, its `needs`, or add `if:` to a step.
   ci-doctor:
     # deploy/doctor --check (#1723), alone: 3.7 min (median of 5 successful runs, jobs API, 2026-12-16; the old note said about 10 min).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -88,7 +88,7 @@ jobs:
           bash deploy/doctor-lib/tests/site-check-mutations.sh
   ci-plugins:
     # Gate 2 plugin harness (#426), alone: 8.7 min, one 518 s step (median of 5 successful runs, jobs API, 2026-12-16; the old note said about 30 min).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -158,7 +158,7 @@ jobs:
     # text against each other, and that every step and job key is an exact bare allowlisted key): each calls tests/ci/cibox-run.sh with its number, so the same list and the same diff decide for all of them, and all of them run
     # or all of them skip a pull_request or merge_group whose whole diff touches no path of tests/ci/cibox-paths.txt (#2633). schedule, workflow_dispatch and
     # every other event run every part in full, all mutants included. Every part is in ci.needs, so a part that is missing, red or cancelled is a red ci.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -225,7 +225,7 @@ jobs:
         run: bash tests/ci/cibox-run.sh 1
   ci-box2:
     # Part 2 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -292,7 +292,7 @@ jobs:
         run: bash tests/ci/cibox-run.sh 2
   ci-box3:
     # Part 3 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -359,7 +359,7 @@ jobs:
         run: bash tests/ci/cibox-run.sh 3
   ci-rest-a:
     # Steps 1 to 26 of the old ci-rest-a: the release, deploy-script and engine-guard steps up to /_install (#2635). About 5.8 min (sum of the step medians of 5 successful runs, jobs API, 2026-12-16).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -549,7 +549,7 @@ jobs:
         run: bash deploy/tests/install-retry-test.sh
   ci-rest-a2:
     # Steps 27 to 84: the engine as code (the inline npm ci steps), the import steps, the conformance content step and the box job test (#2635). About 5.8 min (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -908,7 +908,7 @@ jobs:
         run: bash tests/conformance/box-job-test.sh
   ci-rest-a3:
     # Steps 85 to 92: the conformance runner, matrix, gaps, seed, routes and broker, then the probes and traces up to the memory trace hooks (#2635). About 4.5 min (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1053,7 +1053,7 @@ jobs:
           WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
   ci-rest-a4:
     # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1145,6 +1145,12 @@ jobs:
         run: |
           node --test runtime/tests/object-error.test.mjs
           node --test runtime/tests/opcache-size.test.mjs
+      - name: a read with a method override is not sent twice and gets no retry advice (pagefeather#4037)
+        # object-error.mjs mayWrite: `_method` (as PHP reads the name) or X-HTTP-Method-Override. Compares with the host PHP.
+        # Then 17 mutants, each must make its NAMED test not ok.
+        run: |
+          node --test runtime/tests/method-override.test.mjs
+          bash runtime/tests/method-override-mutations.sh
       - name: a memory-reset retry re-sends the request body (issue #1352)
         # retry-body.mjs: new Request(req) disturbs the body, so the second attempt
         # threw before fetch. The bytes are read once and sent on every attempt.
@@ -1467,7 +1473,7 @@ jobs:
         run: runtime/tests/build-fetch-retry-test.sh
   ci-rest-a5:
     # Steps 218 to 232: WfP slice 5, the c1 steps and the Terraform locks (#2635). About 6.3 min (step medians, as above). The old ci-rest-a took 27 to 28 min.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1644,7 +1650,7 @@ jobs:
           python3 -I research/azion-edge/probe.test.py
   ci-rest-a6:
     # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1698,7 +1704,7 @@ jobs:
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     services:
       mysql:
@@ -2017,7 +2023,7 @@ jobs:
   ci-rest-b2:
     # Steps 21 to 57 of the old ci-rest-b: the MySQL 8.4 isolation test, the deploy checks, and, on Node 24 and then Python 3.12 (switched on inside this part only), the engine and package steps (#2635).
     # About 6.2 min plus 26 s for the MySQL service container (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     services:
       mysql:
@@ -2458,7 +2464,7 @@ jobs:
     # Any change to this job or its `needs` is a security review (ernst, TM-CI1207).
     needs: [ci-doctor, ci-plugins, ci-box, ci-box2, ci-box3, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-a6, ci-rest-b, ci-rest-b2]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     env:
@@ -2498,7 +2504,7 @@ jobs:
   coverage:
     # The coverage gate (#2636, ernst TM-CT1216-14..16): no `if:`, no `continue-on-error`, no `name:` (the job id is the required
     # context), a timeout, no path filter. tests/ci/ci_split.py fails on each. The floors live in tests/ci/coverage-floor.txt, not here.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

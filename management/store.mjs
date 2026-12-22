@@ -49,7 +49,7 @@ const readActions = [actions.operationsRead, actions.siteRead, actions.preflight
 const writeActions = allActions.filter(action => !readActions.includes(action));
 const outcomes = ['completed', 'refused', 'failed', 'partial'];
 
-const checks = {
+export const checks = {
   id: value => typeof value === 'string' && value.length > 0 && value.length <= 256,
   uuid: value => typeof value === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value),
   digest: value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value),
@@ -155,6 +155,13 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
+// For the start check of a host: whether the writer row of the store names this store and generation.
+// It answers yes or no, so a service never takes its generation from the store.
+export async function namesStore(driver, { storeId, generation }) {
+  const row = await managementStore(driver, { storeId, generation }).writers.get();
+  return row?.store_id === storeId && row.generation === generation;
+}
+
 function parts(driver, { storeId, generation }) {
   check({ storeId, generation }, { storeId: 'id', generation: 'positive' });
   const writer = sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
@@ -235,6 +242,14 @@ function parts(driver, { storeId, generation }) {
         sql`NOT EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`,
         won => [sql`INSERT INTO tenants (id) SELECT ${tenant} WHERE ${won}`]);
     },
+    // Each tenant with its counts. A token counts while it is live.
+    list: () => read(sql`SELECT t.id,
+      (SELECT count(*) FROM sites WHERE tenant = t.id) AS sites,
+      (SELECT count(*) FROM enrollments WHERE tenant = t.id AND state = 'active') AS enrolled,
+      (SELECT count(*) FROM principals WHERE tenant = t.id) AS principals,
+      (SELECT count(*) FROM passkeys WHERE tenant = t.id AND enabled = 1) AS passkeys,
+      (SELECT count(*) FROM tokens WHERE tenant = t.id AND revoked_at IS NULL AND expires_at > ${NOW}) AS tokens
+      FROM tenants t ORDER BY t.id`),
   };
   const tenantExists = tenant => sql`EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`;
   const principals = {
@@ -314,13 +329,16 @@ function parts(driver, { storeId, generation }) {
     get: (tenant, site) => one(sql`SELECT * FROM enrollments WHERE tenant = ${tenant} AND site = ${site}`),
     // expectedRevision is 0 for a new enrollment. Each change, and each
     // suspension, moves the revision, so queued work of the old one is refused.
-    set({ claimId, actor, tenant, site, adminOrigin, state, expectedRevision }) {
+    set({ claimId, actor, tenant, site, adminOrigin, state, expectedRevision, resume = false }) {
       check({ actor, tenant, site, adminOrigin, expectedRevision },
         { actor: 'id', ...scope, adminOrigin: 'origin', expectedRevision: 'count' });
-      if (!['active', 'suspended'].includes(state)) throw new Error('Invalid store input: state');
-      return write({ claimId, event: 'enrollment.' + state, tenant, site, subject: adminOrigin, actor },
-        sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
+      if (!['active', 'suspended'].includes(state) || resume && state !== 'active') throw new Error('Invalid store input: state');
+      return write({ claimId, event: 'enrollment.' + (resume ? 'resumed' : state), tenant, site, subject: adminOrigin, actor },
+        all(sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
           AND COALESCE((SELECT revision FROM enrollments WHERE tenant = ${tenant} AND site = ${site}), 0) = ${expectedRevision}`,
+          // A resume is only of a suspended row, with the origin that it has.
+          ...(resume ? [sql`EXISTS (SELECT 1 FROM enrollments WHERE tenant = ${tenant} AND site = ${site}
+            AND state = 'suspended' AND admin_origin = ${adminOrigin})`] : [])),
         won => [sql`INSERT INTO enrollments (tenant, site, admin_origin, revision, state)
           SELECT ${tenant}, ${site}, ${adminOrigin}, 1, ${state} WHERE ${won}
           ON CONFLICT (tenant, site) DO UPDATE SET admin_origin = excluded.admin_origin,

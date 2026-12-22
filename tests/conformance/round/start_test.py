@@ -18,6 +18,12 @@ import shutil
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The real offline preflight checks the box contract and overlays deploy scripts.
+# A tests-only export fails before START can populate the fake registry (#3861).
+for required in ("tools/box/box.py", "deploy/deploy.sh"):
+    if not os.path.isfile(os.path.join(HERE, "../../..", required)):
+        sys.exit("start_test.py needs a full checkout for offline preflight (missing %s)" % required)
+
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import start as T  # noqa: E402
@@ -814,6 +820,8 @@ check("stream 1: the two boxes got two different bearers", len(set(bearers)) == 
 check("stream 1: KV holds box:<stem> for each primary and for no other stem", sorted(w.kv) == sorted(_kvkey(s) for s in PRIMARIES))
 ok_rec = True
 for stem in PRIMARIES:
+    if _kvkey(stem) not in w.kv:
+        sys.exit("FAIL stream 1: missing KV registration for %s. Check the START control above." % stem)
     val, exp = w.kv[_kvkey(stem)]
     d = json.loads(val)
     tok = [t for t in w.tokens.values() if t["name"] == stem + "-cf"][0]

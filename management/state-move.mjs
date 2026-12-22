@@ -117,6 +117,19 @@ export async function activateMove({ source, destination, snapshot, bindings, cl
   return result;
 }
 
+// Give up a copy that did not become active, so that it never takes a write. A
+// store with no staged copy has nothing to give up. It throws if this is not confirmed.
+export async function abandonCopy({ copy, sourceStoreId, digest, claimId, actor }) {
+  const newest = async () => (await copy.driver.read({ sql: 'SELECT event, digest FROM audit ORDER BY seq DESC LIMIT 1',
+    params: [] })).rows[0];
+  const row = await storeOf(copy, 1).writers.get();
+  if (!row || (await newest())?.event === 'writer.abandoned') return;
+  const { kind } = await stepsOf(copy, row.generation).abandon({ claimId, actor, source: sourceStoreId, snapshot: digest,
+    last: (await newest()).digest, phase: 'paused' });
+  await settled(copy);
+  if (kind === 'refused' || (await newest())?.event !== 'writer.abandoned') transferError('reconcile', notConfirmed);
+}
+
 // Go back to the source after activateMove. This works only while the copy has
 // no write of its own. After such a write, move the state back into a new store.
 export async function cancelMove({ source, destination, snapshot, claimIds, actor }) {

@@ -630,6 +630,9 @@ async function isDispatcherNoSite(res) {
 // A fixed reason per class, never a header or a body.
 const installReason = (status, noSite) => noSite ? 'the site map entry has not reached this edge yet' : status === 401 || status === 403 ? 'the site refused the token' : status === 404 ? 'the site is not ready yet (normal while a new site starts)' : status >= 500 ? 'server error' : status ? 'unexpected answer' : 'no answer';
 
+// pagefeather#4024: the one line an operator sees when the install is done but /_install kept answering 503.
+export const INSTALL_CACHE_WARNING = 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.';
+
 // One install header. Empty, too long, or a control character is omitted. The
 // worker then uses the site name, or the hostname. Never a product name.
 function installHeader(value) {
@@ -659,6 +662,18 @@ export async function installWordPress({
   if (nameHeader) headers['x-site-name'] = nameHeader;
   let last = 'no attempt';
   let earlierReplyUncertain = false;
+  // pagefeather#4024: /_install answers 503 with installed true or "already" when it could not change the object cache token. That
+  // is asked again. setHere is the answer of a try that installed (so this call set the password); uncached is the last such 503.
+  let setHere = null, uncached = null;
+  const done = (result, cacheNotDropped) => {
+    const already = !setHere && result.already;
+    return {
+      installed: true, already, userId: (setHere || result).userId,
+      via: viaDispatch ? 'dispatch' : 'http',
+      ...(already && earlierReplyUncertain ? { earlierReplyUncertain } : {}),
+      ...(cacheNotDropped ? { cacheNotDropped } : {}),
+    };
+  };
   // The short budget (retries) counts every answer except the dispatcher's no-site 404; that one is waited out for
   // noSiteWaitMs from its first answer (#1815). 401, 403, another 404 and 5xx never extend the wait.
   // #2572: on the HTTP path the other answers (404, 5xx, no answer) are waited out for budgetMs from the first try, with the
@@ -667,7 +682,7 @@ export async function installWordPress({
   const startedAt = clock.now();
   while (true) {
     tries++;
-    let noSite = false, status = 0;
+    let noSite = false, status = 0, answered = false;
     try {
       let res;
       if (viaDispatch) {
@@ -680,16 +695,17 @@ export async function installWordPress({
       if (status >= 300 && status < 400) throw new Error(`HTTP ${status}, a redirect; it is never followed (the request carries the site token and the admin password)`);
       noSite = !viaDispatch && await isDispatcherNoSite(res);
       const parsed = await parseInstallResponse(res);
-      if (parsed.ok) return {
-        ...parsed.result,
-        via: viaDispatch ? 'dispatch' : 'http',
-        ...(parsed.result.already && earlierReplyUncertain ? { earlierReplyUncertain } : {}),
-      };
-      last = parsed.error;
+      if (parsed.ok) {
+        if (!parsed.result.already) setHere ??= parsed.result;
+        if (status < 500) return done(parsed.result, false);
+        answered = true;
+        uncached = parsed.result;
+        last = `HTTP ${status}, installed, but the object cache entries were not dropped`;
+      } else last = parsed.error;
     } catch (e) { last = (e && e.message) || String(e); }
     if (noSite) { if (firstNoSite === null) firstNoSite = clock.now(); } else others++;
     // An HTTP install may have committed before it returned an unreadable reply.
-    if (!viaDispatch && (status === 0 || (status >= 200 && status < 300) || status >= 500)) earlierReplyUncertain = true;
+    if (!answered && !viaDispatch && (status === 0 || (status >= 200 && status < 300) || status >= 500)) earlierReplyUncertain = true;
     const fatal = status === 401 || status === 403 || (status >= 300 && status < 400);
     const wait = noSite ? intervalMs : delay; // the no-site wait keeps its fixed step (#1815)
     let more;
@@ -703,6 +719,7 @@ export async function installWordPress({
     await clock.sleep(wait);
     if (!viaDispatch) delay = Math.min(Math.max(delay * 2, intervalMs), Math.max(INSTALL_BACKOFF_CAP_MS, intervalMs));
   }
+  if (uncached) return done(uncached, true); // installed: a throw here would lose the password this call set
   throw new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
 }
 

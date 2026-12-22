@@ -32,15 +32,15 @@ LATENCY_REFS = ("docs", "results", "latency")
 FAILURES_PATH_RE = re.compile(r"docs/results/failures/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one failing-test file, checked the same way (#3215; MUST 24 extended by name)
 FAILURES_REFS = ("docs", "results", "failures")
 RETENTION_DAYS = 7          # artifact retention, in the workflow (MUST 25d); tested there
-TIER = {   # kind -> (Id tier text, plan cell). The plan cells equal the existing rc1212 rows so the README tiers do not split.
-    "p-approach-a": ("approach A", "Paid (approach A, Hyperdrive, Azure eastus)"),
+TIER = {   # kind -> (Id tier text, plan cell). The plan cells name the real region: eastus2 since #4039, eastus in older rows.
+    "p-approach-a": ("approach A", "Paid (approach A, Hyperdrive, Azure eastus2)"),
     "p-paid-dosql": ("paid-dosql", "Paid (paid-dosql, built-in Durable Object SQLite)"),
-    "p-upgrade-a": ("approach A upgrade", "Paid (approach A, Hyperdrive, Azure eastus)"),
+    "p-upgrade-a": ("approach A upgrade", "Paid (approach A, Hyperdrive, Azure eastus2)"),
     "p-upgrade-paid-dosql": ("paid-dosql upgrade", "Paid (paid-dosql, built-in Durable Object SQLite)"),
-    "w-kind-a": ("WfP kind a", "Paid (WfP, kind a, Azure eastus)"),
+    "w-kind-a": ("WfP kind a", "Paid (WfP, kind a, Azure eastus2)"),
     "w-b-dosql": ("WfP b-dosql", "Paid (WfP, b-dosql, built-in Durable Object SQLite)"),
-    "w-site-import": ("WfP kind a import", "Paid (WfP, kind a, Azure eastus)"),
-    "w-upgrade-kind-a": ("WfP kind a upgrade", "Paid (WfP, kind a, Azure eastus)"),
+    "w-site-import": ("WfP kind a import", "Paid (WfP, kind a, Azure eastus2)"),
+    "w-upgrade-kind-a": ("WfP kind a upgrade", "Paid (WfP, kind a, Azure eastus2)"),
     "w-upgrade-b-dosql": ("WfP b-dosql upgrade", "Paid (WfP, b-dosql, built-in Durable Object SQLite)"),
 }
 _ID_OK = re.compile(r"^[A-Za-z0-9#][A-Za-z0-9 #().,/-]{0,79}$")

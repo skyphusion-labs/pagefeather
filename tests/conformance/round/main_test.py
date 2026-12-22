@@ -1023,6 +1023,27 @@ class Ops(unittest.TestCase):
         r = self._stub_fetch(None, {"held_back_binary": ["STOP.txt"]}, ["STOP.txt"])
         self.assertEqual((r["decision"], r["files"]), ("hold", {}))
 
+    def test_latency_member_release_and_size(self):
+        self.assertEqual(IO.LAT.MAX_FILE, 4096)
+        for size in (100, 4096, 4097):
+            data = b"x" * size
+            with tempfile.TemporaryDirectory() as d:
+                with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                    member = tarfile.TarInfo("latency.txt")
+                    member.size = size
+                    t.addfile(member, io.BytesIO(data))
+                for released in (set(), {"results/latency.txt"}):
+                    with self.subTest(size=size, released=released):
+                        expected = {}
+                        if released:
+                            expected = {"latency.txt": data} if size <= IO.LAT.MAX_FILE else {"latency.big": b"1"}
+                        guard = contextlib.nullcontext()
+                        if "latency.txt" not in expected:
+                            guard = patch.object(tarfile.TarFile, "extractfile", side_effect=AssertionError("unexpected read"))
+                        with guard:
+                            got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, released)
+                        self.assertEqual(got, expected)
+
     def test_read_members_refuses_a_repeated_member_name_on_its_own(self):
         for names in (("job.log", "job.log"), ("./job.log", "job.log"), (".//job.log", "job.log")):
             with tempfile.TemporaryDirectory() as d:

@@ -561,3 +561,10 @@ test('turnstileOp in an object only takes the saved result', async (t) => {
 	assert.deepEqual(slot.take.mock.calls[0].arguments, ['fixture-token']);
 	assert.equal(fetch.mock.callCount(), 0);
 });
+
+test('#4019 a verifier outage cannot restore retry advice on a failed SQL write', () => {
+	const timeout = { error: 'timeout' };
+	assert.equal(retryAfterFor('store', timeout, 503, new Headers({ 'x-sql-failure': '1' })), '');
+	assert.equal(retryAfterFor('store', timeout, 503, new Headers()), '5');
+	assert.match(engineSrc(), /retryAfterFor\(pre && pre\.route, pre && pre\.res, out\.status, out\.headers\)/);
+});

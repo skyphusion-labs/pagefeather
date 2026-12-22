@@ -12,7 +12,15 @@ globalThis.addEventListener('unload', () => Deno.removeSync(directory, { recursi
 
 Deno.test('N14 the committed digests match a rebuild', () => {
   assert.deepEqual(rebuilt, manifest,
-    'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json');
+    'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json and dist/');
+});
+
+Deno.test('N14 the committed bundles are the ones the manifest pins', async () => {
+  for (const host of Object.keys(bundleFiles)) {
+    await verifyBundle(host).catch(() => {
+      throw new Error('management/bundle/dist is stale. Run: deno run -A management/bundle/build.mjs and commit manifest.json and dist/');
+    });
+  }
 });
 
 Deno.test('N14 one changed byte, a missing file or an unknown host is refused', async () => {
@@ -74,7 +82,8 @@ Deno.test('N10 the hosted bundles name no provider account API and no account ke
   for (const host of ['cloudflare', 'bunny']) {
     const source = await Deno.readTextFile(directory + '/' + host + '/service.mjs');
     assert.doesNotMatch(source, accountAccess, host);
-    assert.doesNotMatch(source, /node:|sqlite|child_process/, host);
+    // The SQL text names sqlite_master. The Node SQLite module and its class must not be there.
+    assert.doesNotMatch(source, /node:|DatabaseSync|child_process/, host);
   }
 });
 
@@ -151,11 +160,13 @@ Deno.test('the built local bundle starts and answers health', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(data + '/auth.db');
   db.exec(schema);
+  db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
   db.close();
   const child = new Deno.Command(Deno.execPath(), {
     args: ['run', '--no-prompt', '--no-config', '--allow-env', '--allow-read=' + data + ',' + directory,
       '--allow-write=' + data, '--allow-net=127.0.0.1:' + port, directory + '/local/service.mjs'],
-    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: data + '/auth.db', PF_MANAGEMENT_PORT: String(port) },
+    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: data + '/auth.db', PF_MANAGEMENT_PORT: String(port),
+      PF_MANAGEMENT_STORE_ID: 'store-1', PF_MANAGEMENT_GENERATION: '1' },
     stdout: 'null', stderr: 'null',
   }).spawn();
   try {

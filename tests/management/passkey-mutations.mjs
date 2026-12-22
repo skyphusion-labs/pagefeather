@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { refuseSurvivors, survived } from './survivors.mjs';
+import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -91,6 +91,7 @@ const mutants = [
 
 const tests = read('webauthn_test.mjs') + read('passkeys_test.mjs') + read('fixtures/passkeys-contract.mjs');
 const written = name => tests.includes("'" + name) || tests.includes("name + '" + name.replace(/^[ER]S256/, ''));
+refuseRepeatedIds(mutants);
 for (const [id, file, from, , name] of mutants) {
   if (read(file).split(from).length !== 2 || !written(name)) throw new Error('Invalid mutation anchor or test: ' + id);
 }

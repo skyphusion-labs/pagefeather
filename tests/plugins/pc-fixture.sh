@@ -18,6 +18,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=${PC_ROOT:-$(cd "$here/../.." && pwd)}
 mode=install
+if [ "${1:-}" = --check-build ]; then
+  mode=build
+  tier=${2:?tier required}
+  recorded=${3:?recorded build id required}
+  shift 3
+fi
 if [ "${1:-}" = --check ]; then mode=check; shift; fi
 dest=${1:?usage: PC_FIXTURE=1 THROWAWAY=1 SITE=<name> pc-fixture.sh [--check] <dir>}
 refuse() { echo "pc-fixture: $1; refused" >&2; exit 1; }
@@ -33,6 +39,15 @@ conditions() {
     [ ! -e "$marker" ] || refuse "$site is a live or demo site"
   done
 }
+# The trusted S2 job always stages a fixture. Remote packs may already
+# contain it, so do not decide by searching the unpacked plugins tree.
+if [ "$mode" = build ]; then
+  conditions
+  case "$tier:$site" in a:pc1202a|b:pc1202b) ;; *) refuse "tier and destination differ" ;; esac
+  actual=$(sed -n 's/^export default "\(.*\)";$/\1/p' "$dest/build-id.js") || refuse "cannot read staged build id"
+  [ "$actual" = "$recorded" ] || refuse "staged build id differs"
+  exit 0
+fi
 if [ "$mode" = check ]; then
   [ -d "$dest" ] || refuse "no directory $dest"
   if [ -e "$dest/pc-known-bad" ] || find "$dest" -maxdepth 3 -name 'pc-known-bad*' 2>/dev/null | grep -q .; then

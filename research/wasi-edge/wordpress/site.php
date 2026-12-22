@@ -136,11 +136,6 @@ if ($pf_site_setup) {
                 throw new RuntimeException('WordPress could not save the login hash');
             }
         }
-        if ($rehearsal) {
-            switch_theme('twentytwentyone');
-            $GLOBALS['wp_rewrite']->set_permalink_structure('/%postname%/');
-            flush_rewrite_rules(false);
-        }
         foreach (['auth', 'secure_auth', 'logged_in', 'nonce'] as $scheme) {
             wp_salt($scheme);
         }
@@ -248,7 +243,33 @@ if ($rehearsal && in_array($pf_site_path, ['/site/wp-admin/options-permalink.php
         echo 'Forbidden';
         return;
     }
-    require ABSPATH . 'wp-admin/' . basename($pf_site_path);
+    $activate = $pf_site_path === '/site/wp-admin/themes.php' && isset($_GET['action']);
+    if ($activate && (($_GET['action'] ?? '') !== 'activate'
+        || !in_array($_GET['stylesheet'] ?? '', ['twentytwentyone', 'pagefeather-wasi-fixture'], true)
+        || !is_string($_GET['_wpnonce'] ?? null))) {
+        http_response_code(400);
+        echo 'Invalid theme activation.';
+        return;
+    }
+    // Keep core's permission and nonce checks. Its successful redirect normally
+    // exits PHP before the embedding host can persist the changed database.
+    if ($activate || PF_WASI_SITE_METHOD === 'POST') {
+        final class PF_Settings_Saved extends Exception {}
+        $target = admin_url($activate ? 'themes.php?activated=true' : 'options-permalink.php?settings-updated=true');
+        add_filter('x_redirect_by', static function ($by, $status, $location) use ($target) {
+            if ($status === 302 && $location === $target) {
+                throw new PF_Settings_Saved($location);
+            }
+            return $by;
+        }, PHP_INT_MAX, 3);
+    }
+    try {
+        require ABSPATH . 'wp-admin/' . basename($pf_site_path);
+    } catch (PF_Settings_Saved $done) {
+        pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+        header('Location: ' . $done->getMessage(), true, 302);
+        echo 'Settings saved.';
+    }
     return;
 }
 if ($pf_site_admin) {
@@ -258,6 +279,24 @@ if ($pf_site_admin) {
         return;
     }
     if ($editor) {
+        // A preference update and a draft save share one SQLite revision.
+        // Sequence editor writes in this document. Independent clients still
+        // race at the relay and receive a conflict on a stale snapshot.
+        add_action('admin_enqueue_scripts', static function () {
+            wp_add_inline_script('wp-api-fetch', <<<'PF_EDITOR_WRITES'
+(() => {
+    let pending = Promise.resolve();
+    wp.apiFetch.use((options, next) => {
+        const method = (options.method || 'GET').toUpperCase();
+        if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next(options);
+        const result = pending.then(() => next(options));
+        pending = result.then(() => undefined, () => undefined);
+        return result;
+    });
+})();
+PF_EDITOR_WRITES
+            );
+        });
         chdir(ABSPATH . 'wp-admin');
         require ABSPATH . 'wp-admin/' . basename($pf_site_path);
         if ($pf_site_path === '/site/wp-admin/post-new.php') {

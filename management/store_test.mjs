@@ -134,6 +134,24 @@ test('N7: a store without the rules of version 2 is refused, and a migration lea
   } finally { control.db.close(); }
 });
 
+// The last statement of a migration names each object of the schema file with its type and its table.
+test('the objects that a migration expects, also for long hostile text', async () => {
+  const expected = async text => {
+    let sent;
+    await migrateStore({ read: async () => ({ rows: [] }), atomic: async statements => { sent = statements.at(-1); } }, text);
+    return JSON.parse(sent.params[0]).map(row => row.slice(0, 3));
+  };
+  assert.deepEqual(await expected([
+    'CREATE TABLE IF NOT EXISTS a (b);', 'CREATE UNIQUE INDEX i ON a (b);',
+    'CREATE TRIGGER t BEFORE DELETE ON a BEGIN', 'SELECT 1 FROM c JOIN d ON d.e = 1;', 'END;',
+  ].join('\n')), [['table', 'a', 'a'], ['index', 'i', 'a'], ['trigger', 't', 'a']]);
+  const name = '0'.repeat(200_000);
+  const started = performance.now();
+  assert.deepEqual(await expected(`CREATE TABLE ${name} (b);`), [['table', name, name]]);
+  assert.deepEqual(await expected(`CREATE INDEX ${name}${' ON'.repeat(100_000)};`), [['index', name, 'ON']]);
+  assert.ok(performance.now() - started < 2000);
+});
+
 test('migration refuses a store that it does not know', async () => {
   for (const text of ['CREATE TABLE tokens (x)', version1 + 'INSERT INTO schema_version VALUES (3);',
     version1 + 'DELETE FROM schema_version;', version1 + 'ALTER TABLE operations ADD COLUMN extra TEXT;']) {
@@ -172,7 +190,31 @@ const testCode = /_test\.mjs$|^(fixtures|race|bundle\/dist)\/|^(store-contract|s
 const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
   .filter(name => name.endsWith('.mjs') && !testCode.test(name)).sort()
   .map(name => ({ name, text: readFileSync(new URL(name, import.meta.url), 'utf8') }));
-const having = pattern => product.filter(({ text }) => pattern.test(text)).map(({ name }) => name);
+// An HTTP method in a call to a provider API is not SQL.
+const noMethods = text => text.replace(/call\('DELETE'/g, '');
+const having = pattern => product.filter(({ text }) => pattern.test(noMethods(text))).map(({ name }) => name);
+// passkeyFlow takes the actions that a passkey can decide as accepts, and only the
+// default is allowed (#4014). So outside its own module a product file can import it
+// and call it with exactly these three values. No other form or use passes.
+// A namespace, star or dynamic import of the module can also reach it.
+const widens = text => /\bpasskeyFlow\b|(\*|\bimport\()[^;\n]*passkeys\.mjs/.test(text
+  .replace(/^\s*\/\/.*$/gm, '')
+  .replace(/^import \{ passkeyFlow \} from '(?:\.\.?\/)+passkeys\.mjs';$/gm, '')
+  .replace(/\bpasskeyFlow\(\{ store: \w+, origin: [\w.]+, rpId: [\w.]+ \}\)/g, ''));
+
+test('only the passkey module says which actions a passkey can decide', () => {
+  const good = "import { passkeyFlow } from './passkeys.mjs';\nconst flow = passkeyFlow({ store: writeStore, origin: at.origin, rpId: at.rpId });";
+  assert.equal(widens(good), false, 'control');
+  assert.equal(widens("import { passkeyRoutes } from './passkeys.mjs';"), false, 'another export of the module');
+  for (const bad of [good.replace('rpId: at.rpId', 'rpId: at.rpId, accepts: wider'), good.replace('rpId: at.rpId', 'rpId: at.rpId, ...rest'),
+    good.replace('passkeyFlow({', 'passkeyFlow(options ?? {'), "import { passkeyFlow as open } from '../passkeys.mjs';",
+    "import * as keys from './passkeys.mjs';", "export * from './passkeys.mjs';",
+    "const keys = await import('./passkeys.mjs');"]) assert.equal(widens(bad), true, bad);
+  const others = product.filter(({ name }) => name !== 'passkeys.mjs');
+  assert.ok(others.some(({ text }) => text.includes('passkeyFlow(')), 'the scan reads the one caller');
+  assert.deepEqual(others.filter(({ text }) => widens(text)).map(({ name }) => name), []);
+});
+
 const writesRows = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b|(?:insert|replace)\s+into\s|(?:delete|update)\s+[\w\s]*(?:from|set)\s|\.atomic\(/;
 
 // The gate of the hosted drivers names the words that write, and passes a write
@@ -202,11 +244,11 @@ test('the service takes its generation from its configuration, never from the st
   for (const text of ['await store.writers.get()', 'const { writers } = store', 'SELECT generation FROM writer_authority']) {
     assert.match(text, reads, 'control');
   }
-  // The two modules of a state move also do. Only an operator uses them, and no
-  // module of the service imports them.
+  // The two modules of a state move also do. Only an operator uses them
+  // ("manage move-store"), and no module of the service imports them.
   const readers = having(reads).filter(name => !name.startsWith('install/'));
   assert.deepEqual(readers, ['state-move.mjs', 'state-snapshot.mjs', 'store.mjs']);
-  assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['state-move.mjs']);
+  assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['install/move-store.mjs', 'state-move.mjs']);
   const { db, driver } = memory(schemaText);
   try {
     for (const generation of [undefined, null, 0, '1']) {
