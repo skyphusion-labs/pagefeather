@@ -172,6 +172,19 @@ const revokeMutants = [
   ['B07', 'install/engine.mjs', 'return response.status === 401;', 'return true;', 'a rotation is not confirmed when the service'],
 ];
 
+// The operator commands. The named case of operator-commands_test.mjs must fail.
+const commands = 'install/command.mjs';
+const operator = 'install/operator.mjs';
+const operatorMutants = [
+  ['O01', commands, 'if (writesStore(options)) store.ready(options.provider);', '', 'writes off refuses a write before any provider call'],
+  ['O02', commands, "['status', 'list', 'site list', 'passkey pending']", "['status', 'list', 'passkey pending']", 'commands that only read work with writes off'],
+  ['O03', commands, 'auditCount === undefined && auditFull === undefined', 'auditCount === undefined || auditFull === undefined', 'a kept pair needs both values'],
+  ['O04', operator, 'return lines.every(line => line.good) ? 0 : 3;', 'return 0;', 'local status is red for a changed pair'],
+  ['O05', operator, 'const rows = await store.sites.list(tenant);', 'const rows = [];', 'the add commands add'],
+  ['O06', operator, ', ...await store.grants.list(tenant, site)]) {', ']) {', 'list shows the grants of the site'],
+  ['O07', operator, 'row.principal === principal && row.action === options.action', 'false', 'grant remove is not confirmed while the grant is there'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -212,8 +225,14 @@ for (const [number, file, from, , name] of revokeMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const operatorTests = read('operator-commands_test.mjs');
+for (const [number, file, from, , name] of operatorMutants) {
+  if (read(file).split(from).length !== 2 || !(operatorTests.includes("'" + name) || operatorTests.includes('`' + name))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length + operatorMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -233,7 +252,8 @@ if (process.argv.includes('--check')) {
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
-    ['revoke_test.mjs', revokeMutants]]) {
+    ['revoke_test.mjs', revokeMutants],
+    ['operator-commands_test.mjs', operatorMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {
@@ -244,6 +264,9 @@ if (process.argv.includes('--check')) {
       try {
         const directory = join(scratch, 'management');
         cpSync(source, directory, { recursive: true });
+        // The install command also reads these, outside the management folder.
+        cpSync(join(root, 'deploy'), join(scratch, 'deploy'), { recursive: true });
+        cpSync(join(root, 'package.json'), join(scratch, 'package.json'));
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
         if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {

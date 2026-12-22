@@ -1,12 +1,10 @@
 // Operator commands (#3867). The store is a real SQLite file. The Bunny cases use a driver that loses
-// a write after the reply: the provider is simulated, and so are the hosted stores below.
+// a write after the reply: the provider is simulated.
 import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { actions } from './actions.mjs';
-import { build as buildBundles } from './bundle/build.mjs';
-import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { tokenDigest } from './auth.mjs';
 import { runManage } from './install/command.mjs';
 import { LOSS_WINDOW_MS } from './install/operator.mjs';
@@ -284,68 +282,3 @@ Deno.test('N9: on Bunny, revoke, suspend, accept and grant remove report "not co
     assert.ok(LOSS_WINDOW_MS > 10000);
   } finally { await w.done(); }
 });
-
-Deno.test('tenant, principal and site add; site list; a second add is refused and writes nothing', async () => {
-  const w = await world();
-  try {
-    assert.match(ok(await w.run(['site', 'list', '--tenant', 't'])), /^site s$/);
-    const before = w.rows();
-    refused(await w.run(['tenant', 'add', '--tenant', 't']), /there already/);
-    refused(await w.run(['principal', 'add', '--tenant', 'none', '--principal', 'p']), /tenant does not exist/);
-    refused(await w.run(['site', 'add', ...where]), /there already/);
-    assert.equal(w.rows(), before);
-    ok(await w.run(['grant', 'add', ...where, '--principal', 'p', '--action', 'packages.write']));
-    assert.match(ok(await w.run(['list', ...where])), /grant p packages\.write: this site/);
-  } finally { await w.done(); }
-});
-
-Deno.test('local status prints the audit count and full value, and checks a kept pair', async () => {
-  const w = await world();
-  try {
-    const first = ok(await w.run(['status']));
-    const [, count, full] = first.match(/audit: count (\d+), full ([a-f0-9]{64})/);
-    assert.match(ok(await w.run(['status', '--audit-count', count, '--audit-full', full])), /rows of the kept pair/);
-    const wrong = await w.run(['status', '--audit-count', count, '--audit-full', '0'.repeat(64)]);
-    assert.equal(wrong.code, 3);
-    assert.match(wrong.text, /audit: RED/);
-    refused(await w.run(['status', '--audit-count', count]), /are a pair/);
-  } finally { await w.done(); }
-});
-
-// The same commands on a hosted install: simulated providers, a real SQLite database behind each.
-for (const host of ['cloudflare', 'bunny']) {
-  Deno.test(`simulated ${host}: operator commands open the hosted store, and writes off refuses them in clear words`, async () => {
-    const dir = await Deno.makeTempDir();
-    const record = join(dir, 'record.json');
-    const dist = join(dir, 'dist');
-    const cloud = fakeCloud();
-    const env = host === 'cloudflare' ? { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'account' }
-      : { BUNNYNET_API_KEY: 'fixture' };
-    const lines = [];
-    const run = async (args, on) => {
-      lines.length = 0;
-      let code, message = '';
-      try {
-        code = await runManage([...args, '--provider', host, '--record', record], env, { out: line => lines.push(line) },
-          { store: cloud.storeWith({ cloudflare: on, bunny: on }), fetchImpl: cloud.fetchImpl, sleep: async () => {},
-            bundleDirectory: dist, terminal: true });
-      } catch (error) { code = error.exitCode; message = error.message; }
-      return { code, message, text: lines.join('\n') };
-    };
-    try {
-      await buildBundles(dist);
-      ok(await run(['install'], true));
-      cloud.state.calls.length = 0;
-      const off = await run(['tenant', 'add', '--tenant', 't'], false);
-      refused(off, /hosted_writes_off/);
-      assert.deepEqual(cloud.state.calls, [], 'a refused write calls no provider');
-      ok(await run(['tenant', 'add', '--tenant', 't'], true));
-      ok(await run(['site', 'add', ...where], true));
-      // Reading needs no write.
-      assert.match(ok(await run(['site', 'list', '--tenant', 't'], false)), /^site s$/);
-      assert.match(ok(await run(['list', ...where], false)), /enrollment: none/);
-      assert.match(ok(await run(['policy', ...where], false)), /no policy/);
-      refused(await run(['policy', ...where, '--self-confirm', 'yes'], false), /hosted_writes_off/);
-    } finally { await Deno.remove(dir, { recursive: true }); }
-  });
-}
