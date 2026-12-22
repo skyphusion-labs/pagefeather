@@ -71,6 +71,9 @@ const NO_SNAPSHOT = 'The old store is retired, and without this file the move ca
   'cancelled. The old store stays closed to writes.';
 const NEW_STORE_GONE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
   'stays closed to writes, and no command opens it again.';
+// A local run makes the lost file again from the snapshot file.
+const NEW_STORE_REMADE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
+  'stays closed to writes. Run "move-store" again: it makes the new file again and ends the move.';
 
 const newestEvent = async driver =>
   (await driver.read({ sql: 'SELECT event, digest FROM audit ORDER BY seq DESC LIMIT 1', params: [] })).rows[0];
@@ -171,6 +174,8 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         await stageSnapshot(destination, snapshot, { expectedStoreId: destination.storeId, claimId: move.claims.stage, actor });
       }
       // Step 4. activateMove reads both stores for what is done, after the loss window.
+      // Before the old store is retired: without these two, the move cannot end after that.
+      out(`Keep ${snapshotPath(recordPath)} and the new database until this move ends.`);
       snapshot = await load();
       // The same service with the same host name serves every site, so each site is ready.
       const bindings = snapshot.tables.sites.map(row => ({ tenant: row.tenant, site: row.id, ready: true }));
@@ -191,8 +196,8 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         refuse('The new store is active, so this move cannot be cancelled. Run "move-store" to finish it. ' +
           'Only a new move goes back. Nothing was changed.');
       }
-      move.cancelling = true;
-      save();
+      // The record says "cancelling" only when the cancel can go on: from then "move-store" does not go on.
+      const going = () => { move.cancelling = true; save(); };
       await target.again(record, { ...options, newStoreMayBeGone: true });
       const made = await target.exists(record);
       const source = await side('old', move.source.storeId);
@@ -200,13 +205,15 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       let row = await writerOf(source);
       if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {
         if (!made) {
-          out(NEW_STORE_GONE);
+          out(target.remakes && !move.cancelling ? NEW_STORE_REMADE : NEW_STORE_GONE);
           return 3;
         }
         let destination;
         try {
           destination = await side('new', move.destination.storeId);
-          await cancelMove({ source, destination, snapshot: await fileSnapshot(recordPath, move.digest), actor,
+          const snapshot = await fileSnapshot(recordPath, move.digest);
+          going();
+          await cancelMove({ source, destination, snapshot, actor,
             claimIds: { abandon: move.claims.abandon, reclaim: move.claims.reclaim } });
         } catch (error) {
           out(`not confirmed: the old store was not opened again: ${error.message}`);
@@ -218,7 +225,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
           }
           return 3;
         }
-      } else if (row.phase === 'paused') {
+      } else if (going(), row.phase === 'paused') {
         await resumeSource({ source, generation: row.generation, claimId: move.claims.resume, actor });
       }
       row = await writerOf(source);

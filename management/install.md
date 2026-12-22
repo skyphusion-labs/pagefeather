@@ -252,7 +252,8 @@ the old store is not retired.
 
 Two cases have no way out. The old store then stays closed to writes, and no command opens it:
 
-- the old store is retired and the new database is gone;
+- Bunny and Cloudflare: the old store is retired and the new database is gone (on local, run
+  `move-store` again: it makes the new file again from the snapshot file);
 - the old store is retired and the snapshot file is gone or changed. Keep this file until the move
   ends.
 

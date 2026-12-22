@@ -311,7 +311,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
   }
 
   pair('a new database that is gone after the retire leaves the old store closed',
-    async ({ run, read, failAt, writer, loseNew }) => {
+    async ({ run, ok, read, failAt, writer, loseNew }) => {
       const before = await read();
       failAt('writer.open');
       await run('move-store');
@@ -319,8 +319,13 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       const result = await run('move-store', '--cancel');
       assert.equal(result.code, 3, result.text);
       assert.match(result.text, /the new database is gone, and the old store is retired/);
-      assert.match((await run('move-store')).text, /This move is being cancelled/);
       assert.equal((await writer(before.storeId)).phase, 'paused');
+      // The cancel could not go on, so it does not close the way forward. Only local has one.
+      assert.equal((await read()).move.cancelling, undefined);
+      if (host === 'local') {
+        assert.match(result.text, /Run "move-store" again: it makes the new file again/);
+        await ok('move-store');
+      } else assert.match(result.text, /no command opens it again/);
     });
 
   pair('a lost snapshot file after the retire is named, and so is the dead end',
@@ -336,6 +341,12 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       assert.match(cancel.text, /cannot end and cannot be cancelled/);
       assert.doesNotMatch(cancel.text, /Both stores/);
     });
+
+  pair('the command says what to keep before it retires the old store', async ({ run, failAt, snapshot }) => {
+    failAt('writer.moved');
+    const stopped = await run('move-store');
+    assert.ok(stopped.text.includes(`Keep ${snapshot} and the new database until this move ends.`), stopped.text);
+  });
 
   pair('a lost snapshot file before the retire asks for a cancel', async ({ run, ok, failAt, snapshot }) => {
     failAt('writer.moved');
@@ -359,6 +370,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       const result = await run('move-store', '--cancel');
       assert.equal(result.code, 3, result.text);
       assert.match(result.text, /The new store is open/);
+      assert.match((await run('move-store')).text, /This move is being cancelled/);
       assert.doesNotMatch(result.text, /Both stores/);
     });
 

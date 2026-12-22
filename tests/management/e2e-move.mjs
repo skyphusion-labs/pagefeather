@@ -16,6 +16,9 @@ import { quiet } from '../../management/install/quiet.mjs';
 import { StoreError } from '../../management/store-driver.mjs';
 import { managementStore, newClaimId } from '../../management/store.mjs';
 
+// What the refused decisions do not show.
+const REPLAY_LIMIT = 'A refused decision shows that a replay is refused, not that the move is the reason: ' +
+  'its operation is already completed or cancelled, and that alone refuses it';
 export const PREPARE = 'before the move: a completed change, a queued change, a passkey and a bearer token';
 export const CANCELLED = 'a move that stops before the old store is retired and is then cancelled: the old store works again';
 export const SEEDED = 'seeded failure: a service that still names the old store is reported red';
@@ -181,12 +184,13 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     const first = await begin(site, confirmed);
     used = { begun: first, input: await assertion(owner, first) };
     waiting = await queued(site, token, 'move-queued');
-    pair = auditPair(await manage(['status'], { allow: [0, 3] }));
-    must(pair.length, '"status" shows no audit pair');
     madeAt = Date.now();
     const begun = await begin(site, waiting);
     unused = { begun, input: await assertion(owner, begun) };
     expect((await finish(first, used.input)).status, 200, 'confirm');
+    // After the last confirm, so that its audit rows are in the pair.
+    pair = auditPair(await manage(['status'], { allow: [0, 3] }));
+    must(pair.length, '"status" shows no audit pair');
     const { origin } = record();
     let printed, held;
     if (hosted) {
@@ -235,6 +239,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     expect((await submit(site, token, 'move-old-token')).status, 401, 'a write with the old bearer token');
     expect(await status(next, done), 200, 'the control: the new bearer token');
     await replays('with the passkey off');
+    return { note: REPLAY_LIMIT };
   });
 
   let enabled = false;
@@ -254,7 +259,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     // The passkey is on, so it is not the reason for this refusal.
     await replays('with the passkey on');
     expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
-    return { note: `the decisions were ${Math.round((Date.now() - madeAt) / 1000)} s old` };
+    return { note: `the decisions were ${Math.round((Date.now() - madeAt) / 1000)} s old. ${REPLAY_LIMIT}` };
   });
 
   const has = (where, id) => withStore(where, async driver =>

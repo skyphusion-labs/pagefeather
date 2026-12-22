@@ -67,15 +67,21 @@ const reopened = generation => world => {
     `UPDATE writer_authority SET phase = 'active', generation = ${generation(world)}`);
 };
 // One audit row is not the row from before the move. The rules of the store stay.
-const otherAudit = world => {
+const changedAudit = where => world => {
   const rule = world.after().prepare("SELECT sql FROM sqlite_master WHERE name = 'audit_update'").get().sql;
-  world.after().exec("DROP TRIGGER audit_update; UPDATE audit SET actor = 'x' WHERE seq = 2");
+  world.after().exec(`DROP TRIGGER audit_update; UPDATE audit SET actor = 'x' WHERE ${where}`);
   world.after().exec(rule);
 };
+const otherAudit = changedAudit('seq = 2');
+// The newest row before the pause: a row of the last confirm.
+const lastConfirm = changedAudit("seq = (SELECT max(seq) FROM audit WHERE event NOT LIKE 'writer.%' AND " +
+  "seq < (SELECT max(seq) FROM audit WHERE event = 'writer.paused'))");
 const cases = [
   ['the service that names the old store is not reported', SEEDED, 'the seeded failure was not reported', at('new read 1', taken)],
   ['an audit row is not the row from before the move', HISTORY, 'the audit rows are not those from before the move',
     at('new read 2', otherAudit)],
+  ['an audit row of the last confirm is not the row from before the move', HISTORY,
+    'the audit rows are not those from before the move', at('new read 2', lastConfirm)],
   ['a write is taken while the move is stopped', CANCELLED, 'a write during the stopped move: got 202',
     at('submit move-paused', () => answer(202, { operation: { id: 'x' } }))],
   ['the completed change is not the same after the move', HISTORY, 'the completed change',

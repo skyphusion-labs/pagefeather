@@ -300,6 +300,7 @@ export function localTarget({ recordPath, out }) {
     },
     // A cancelled move leaves the new file. It holds token digests and passkeys, so the record keeps its
     // path, and "remove --delete-store" deletes it.
+    remakes: true,
     async end(record, which) {
       const { move } = record;
       if (which === 'new' && !(record.retired ?? []).some(item => item.path === move.path)) {

@@ -111,6 +111,7 @@ const mutants = [
   ['R96', moveSteps, 'must(refused === 401 || refused === 403, `the old store answered ${refused}`);', '', 'e2e-move_test.mjs', 'the old store still takes its credential'],
   ['R97', moveSteps, 'expect(await storeStatus(credential), 200, \'the control: the new credential reads the new store\');', '', 'e2e-move_test.mjs', 'the new credential does not read'],
   ['R98', harness, 'expect(await databases.there(), 0, \'databases that are still there\');', '', 'e2e-move_test.mjs', 'a database that is still there after remove is reported'],
+  ['R99', moveSteps, 'expect((await finish(first, used.input)).status, 200, \'confirm\');\n    // After the last confirm, so that its audit rows are in the pair.\n    pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));', 'pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));\n    expect((await finish(first, used.input)).status, 200, \'confirm\');', 'e2e-move_test.mjs', 'an audit row of the last confirm is not the row from before the move'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {
