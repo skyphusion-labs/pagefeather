@@ -774,6 +774,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   lost.failUpload = 'unknown';
   const unk = await go(['update', 'blog'], lost, l2on);
   ok('#2648 an upload with an unknown result deletes nothing and names the namespace', unk.code !== 0 && lost.kvs.size === 1 && /result is unknown, so KV namespace pf-sa-blog-oc .*stays/.test(unk.err), `${unk.code} ${unk.err} kvs=${lost.kvs.size}`);
+  const free = makeCf({ plan: 'free' });
+  await go(['add', '--kind', 'wp', 'blog'], free);
+  const textOf = (n) => free.scripts.get('blog').meta.bindings.find((b) => b.name === n)?.text;
+  const quiet = await go(['update', 'blog'], free, l2on);
+  ok('#2648 update on a site with OBJECT_CACHE=off says L2 is not used and names the command', quiet.code === 0 && textOf('OBJECT_CACHE') === 'off' && /OBJECT_CACHE=on OBJECT_CACHE_L2=on pagefeather worker update blog/.test(quiet.err), `${quiet.code} ${quiet.err}`);
+  const both = await go(['update', 'blog'], free, { env: { ...l2on.env, OBJECT_CACHE: 'on' } });
+  ok('#2648 that command turns the object cache on too', both.code === 0 && textOf('OBJECT_CACHE') === 'on' && textOf('OBJECT_CACHE_L2') === 'on', `${both.code} ${both.err}`);
   const u = await go(['update', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
   ok('#2648 update uploads the new choice and records it', u.code === 0 && rec() === 'off' && st.scripts.get('blog').meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off', `${u.code} ${u.err}`);
   const st2 = makeCf({ plan: 'paid' });

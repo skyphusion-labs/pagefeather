@@ -785,8 +785,15 @@ export function objectCacheAtUpdate(live, env = {}, { command, fail }) {
   bindings.push({ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: to });
   if (chosen) bindings.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });
   if (needsKv) bindings.push({ type: 'kv_namespace', name: 'OC_KV' });
-  const line = chosen ? `OBJECT_CACHE_L2=${to} (from your environment).`
+  let line = chosen ? `OBJECT_CACHE_L2=${to} (from your environment).`
     : `This update turns the persistent object cache off (the new default). To keep it on, run: OBJECT_CACHE_L2=on ${command}`;
+  // A site added on Workers Free has OBJECT_CACHE=off, and the persistent cache is not used while it is.
+  if (chosen === 'on' && textOf('OBJECT_CACHE') === 'off') {
+    if (env.OBJECT_CACHE === 'on') {
+      bindings.splice(bindings.findIndex((b) => b.type === 'plain_text' && b.name === 'OBJECT_CACHE'), 1, { type: 'plain_text', name: 'OBJECT_CACHE', text: 'on' });
+      line += ' OBJECT_CACHE=on (from your environment).';
+    } else line += ` The object cache is off on this site (OBJECT_CACHE=off), so the persistent cache is not used. To use it, run: OBJECT_CACHE=on OBJECT_CACHE_L2=on ${command}`;
+  }
   return { bindings, line, needsKv };
 }
 
