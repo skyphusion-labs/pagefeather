@@ -279,6 +279,24 @@ if ($pf_site_admin) {
         return;
     }
     if ($editor) {
+        // A preference update and a draft save share one SQLite revision.
+        // Sequence editor writes in this document. Independent clients still
+        // race at the relay and receive a conflict on a stale snapshot.
+        add_action('admin_enqueue_scripts', static function () {
+            wp_add_inline_script('wp-api-fetch', <<<'PF_EDITOR_WRITES'
+(() => {
+    let pending = Promise.resolve();
+    wp.apiFetch.use((options, next) => {
+        const method = (options.method || 'GET').toUpperCase();
+        if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next(options);
+        const result = pending.then(() => next(options));
+        pending = result.then(() => undefined, () => undefined);
+        return result;
+    });
+})();
+PF_EDITOR_WRITES
+            );
+        });
         chdir(ABSPATH . 'wp-admin');
         require ABSPATH . 'wp-admin/' . basename($pf_site_path);
         if ($pf_site_path === '/site/wp-admin/post-new.php') {

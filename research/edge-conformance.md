@@ -70,6 +70,13 @@ NEW/env contain credentials and must never be published.
 
 ## Cache-off browser rehearsal
 
+Report this condition with every FastEdge editor result, including upstream
+results. The FastEdge rehearsal fixture adds `wp.apiFetch` middleware on
+`post-new.php` and `post.php`. Within one editor document, each write waits
+for the previous write to finish. Stock WordPress does not order these
+writes. Reads can still run in parallel. Two separate clients can write
+against the same SQLite revision, so one can still receive HTTP 409.
+
 Run `node research/edge-browser.cjs` with Playwright available through
 NODE_PATH from the WordPress test checkout. Use its Chromium installation
 or specify the matching executable in PF_CHROMIUM. Keep the throwaway flags,
