@@ -16,8 +16,7 @@ export async function emptyStore(driver) {
 
 // A third value of true marks a check that starts with an empty store. A check
 // can use what the checks before it made, back to the last one with that mark.
-// hosted: a network is between the driver and the database, so a request can arrive twice.
-export function assumptions(schemaText, hosted) {
+export function assumptions(schemaText) {
   const rows = async (d, sql, ...params) => (await d.read(s(sql, ...params))).rows;
   const count = async (d, table) => (await rows(d, 'SELECT count(*) AS n FROM ' + table))[0].n;
   const refused = async (promise, what) => {
@@ -132,8 +131,7 @@ export function assumptions(schemaText, hosted) {
       const kindOf = promise => promise.then(() => 'stored', error => error.kind);
       const audit = (claim, digest) => s('INSERT INTO audit (claim_id, event, subject, actor, at, digest) VALUES (?, ?, ?, ?, 1, ?)', claim, 'probe', 'x', 'x', digest);
       await d.atomic([audit('probe-1', 'one')]);
-      // A second copy of one request finds its own claim. That is not 'nothing stored'.
-      assert.equal(await kindOf(d.atomic([audit('probe-1', 'two')])), hosted ? 'unknown' : 'unavailable', 'the same claim');
+      assert.equal(await kindOf(d.atomic([audit('probe-1', 'two')])), 'unavailable', 'the same claim');
       assert.equal(await kindOf(d.atomic([audit('probe-2', 'two'), s("INSERT INTO tenants VALUES ('t')")])), 'unavailable', 'a constraint');
       // Both answers are true here, because nothing is stored. 'stored' is not.
       assert.notEqual(await kindOf(d.atomic([audit('probe-3', 'three'), s('INSERT INTO no_such_table VALUES (1)')])), 'stored', 'another error');

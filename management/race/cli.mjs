@@ -23,7 +23,7 @@ async function local(target, options) {
 }
 // The gate of each live run: the same harness and judge must be red for the
 // broken store, and green for the real one, on local SQLite.
-const SMALL = Object.freeze({ clients: 8, claimRounds: 10, challengeRounds: 10, revokeRounds: 20, staleRounds: 5, firstRounds: 2, controlRounds: 10 });
+const SMALL = Object.freeze({ clients: 8, claimRounds: 10, challengeRounds: 10, revokeRounds: 20, staleRounds: 5, firstRounds: 2, copyRounds: 2, controlRounds: 10 });
 export const localCheck = (log = () => {}) => local(localSqlite(), { plan: SMALL, log });
 
 export function providerFor(name, env, options = {}) {

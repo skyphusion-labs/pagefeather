@@ -103,7 +103,7 @@ const storeMutants = [
 const raceMutants = [
   ['R01', 'd1-driver.mjs', 'D1_WRITES_ENABLED = false', 'D1_WRITES_ENABLED = true', 'hosted writes are off'],
   ['R02', 'bunny-driver.mjs', 'BUNNY_WRITES_ENABLED = false', 'BUNNY_WRITES_ENABLED = true', 'hosted writes are off'],
-  ['R03', 'store-driver.mjs', ' && !/audit\\.claim_id/.test(message)', '', 'a driver says unavailable only'],
+  ['R03', 'store-driver.mjs', '/constraint/i.test(message) ?', 'true ?', 'a driver says unavailable only'],
   ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
   ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
   ['R06', 'race/race.mjs', 'stored.some(row => row.seq > revoked.seq)', 'false', 'the judge reads the stored rows'],
@@ -132,7 +132,7 @@ const raceMutants = [
   ['R29', 'race/worker.mjs', "request.headers.get('authorization') !== 'Bearer ' + env.RACE_KEY", 'false', 'the test Worker answers only with its key'],
   ['R30', 'race/worker.mjs', '!(Date.now() < Number(env.RACE_END))', 'false', 'the test Worker answers only with its key'],
   ['R31', 'race/providers.mjs', 'Date.now() + WORKER_LIFE', 'Date.now() + 99 * WORKER_LIFE', 'live D1 run: one database and one Worker'],
-  ['R32', 'serve.mjs', 'import { SCHEMA_VERSION', "import './race" + "/call.mjs';\nimport { SCHEMA_VERSION", 'only the race test uses the ungated drivers'],
+  ['R32', 'serve.mjs', 'import { startLocal }', "import './race" + "/call.mjs';\nimport { startLocal }", 'only the race test uses the ungated drivers'],
   ['R33', 'race/providers.mjs', 'status === 401 || status === 403', 'status >= 400 && status < 500 && status !== 404', 'a delete without its proof'],
   ['R34', 'race/providers.mjs', 'status === 404 && gone', 'status === 404', 'the test secret: refused is 401 or 403'],
   ['R35', 'race/providers.mjs', 'secrets.worked === digestOf(address, secret) && ', '', 'the test secret: refused is 401 or 403'],
@@ -143,6 +143,12 @@ const raceMutants = [
   ['R40', 'race/record.mjs', "startsWith('..' + sep)", "startsWith('..')", 'down finishes a run that stopped'],
   ['R41', 'race/providers.mjs', 'if (found !== 404) throw', 'if (false) throw', 'no Worker is uploaded if its name'],
   ['R42', 'race/providers.mjs', ": 'no secret was recorded' }; },\n  };\n}\n\n// Only", ": 'no secret was made' }; },\n  };\n}\n\n// Only", 'a run that made no secret says'],
+  ['R44', 'd1-driver.mjs', 'inTime(prepare(statement).all(), timeout)', 'prepare(statement).all()', 'each hosted call has a time limit'],
+  ['R45', 'd1-driver.mjs', 'inTime(binding.batch(prepared), timeout)', 'binding.batch(prepared)', 'each hosted call has a time limit'],
+  ['R46', 'bunny-driver.mjs', ' signal: AbortSignal.timeout(timeout),', '', 'each hosted call has a time limit'],
+  ['R47', 'race/race.mjs', "if (stored !== 1) fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
 ];
 

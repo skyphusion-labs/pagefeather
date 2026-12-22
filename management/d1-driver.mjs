@@ -8,8 +8,16 @@ export const D1_WRITES_ENABLED = false;
 
 export const d1Driver = binding => gated(ungatedD1Driver(binding), D1_WRITES_ENABLED);
 
+// A call of the binding has no time limit of its own.
+const TIMEOUT = 15000;
+async function inTime(call, ms) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('D1 gave no reply in time')), ms); });
+  try { return await Promise.race([call, late]); } finally { clearTimeout(timer); }
+}
+
 // For the race test only. A host must use d1Driver.
-export function ungatedD1Driver(binding) {
+export function ungatedD1Driver(binding, timeout = TIMEOUT) {
   const prepare = statement => {
     const { sql, params } = checkStatement(statement);
     return binding.prepare(sql).bind(...params);
@@ -27,7 +35,7 @@ export function ungatedD1Driver(binding) {
       try { prepared = statements.map(prepare); }
       catch (cause) { throw new StoreError('unavailable', { cause }); }
       try {
-        const replies = await binding.batch(prepared);
+        const replies = await inTime(binding.batch(prepared), timeout);
         if (replies.length !== statements.length) throw new Error('Invalid D1 result');
         return replies.map(result);
       } catch (cause) {
@@ -39,7 +47,7 @@ export function ungatedD1Driver(binding) {
     // this check of the reply stops the caller, but the change is stored then.
     async read(statement) {
       let reply;
-      try { reply = await prepare(statement).all(); }
+      try { reply = await inTime(prepare(statement).all(), timeout); }
       catch (cause) { throw new StoreError('unavailable', { cause }); }
       if (reply?.meta?.changed_db !== false || reply.meta.rows_written !== 0) {
         throw new StoreError('unknown', { cause: new Error('D1 does not report this as a read') });
