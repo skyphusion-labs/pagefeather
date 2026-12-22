@@ -136,9 +136,12 @@ env
 steps" ]; ok "release-bundle publish has no job key but if, runs-on, timeout-minutes, permissions, env and steps" $?
 [ "$(awk '/^    [^ #]/{on=($0 ~ /^    env:/)} on && !/^[[:space:]]*(#|$)/' <<< "$rpub")" = "    env:
       TAG: \${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}" ]; ok "the job env: of release-bundle publish holds the one TAG: line" $?
-# a step key is on the "- " line (one space after the dash, so key indent is the same for every step) or at key indent
-other=$(awk '{ l=substr($0, index($0,"\t")+1); if (sub(/^      -/, "", l)) sub(/^ /, "", l); else if (l ~ /^        [^ #]/) sub(/^        /, "", l); else next; sub(/:.*/, "", l); if (l !~ /^(name|uses|with|env|run)$/) print l }' <<< "$rsteps")
+# a step key is on the "- " line (one space after the dash, so key indent is the same for every step) or at key indent. A dash
+# line with no key prints [], so it is red: its keys could sit at an indent that this does not read.
+other=$(awk '{ l=substr($0, index($0,"\t")+1); if (sub(/^      -/, "", l)) sub(/^ /, "", l); else if (l ~ /^        [^ #]/) sub(/^        /, "", l); else next; sub(/:.*/, "", l); if (l !~ /^(name|uses|with|env|run)$/) print "[" l "]" }' <<< "$rsteps")
 [ -n "$rsteps" ] && [ -z "$other" ]; ok "every step key of release-bundle publish is name, uses, with, env or run" $?
+# the word at any indent
+! has "$rpub" 'continue-on-error'; ok "no step of release-bundle publish has continue-on-error, so a failed comparison blocks the attestations" $?
 
 # ---- mutations: only at the top level
 if [ -z "${WF_DIR:-}" ]; then
@@ -302,6 +305,30 @@ jobs:
 "
   mutate dispatch-If-cased release-bundle.yml "$dispatch" "$dispatch
         If: always()"
+  # a step written as a bare dash, so its keys can sit at another indent
+  tag_step='      - name: The tag is a vX.Y.Z tag on main, and its release has no assets yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+'
+  mutate bare-dash-continue-on-error release-bundle.yml "$tag_step" '      -
+         name: The tag is a vX.Y.Z tag on main, and its release has no assets yet
+         continue-on-error: true
+         env:
+          GH_TOKEN: ${{ github.token }}
+         run: |
+'
+  mutate bare-dash-dispatch-always release-bundle.yml "$dispatch
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+" '      -
+         name: Start npm-publish.yml on the tag ref (no workflow_run, no input)
+         if: always()
+         env:
+          GH_TOKEN: ${{ github.token }}
+         run: |
+'
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
