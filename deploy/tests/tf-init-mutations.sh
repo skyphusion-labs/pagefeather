@@ -41,6 +41,8 @@ unit e-lock-break-kept 's/unset TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE;?
 unit f-no-readonly-lockfile 's/ -lockfile=readonly//'
 # (l) #3140: the per-try limit is dropped from the init command.
 unit l-no-per-try-limit 's/\$lim terraform init/terraform init/'
+# (p) #4123: a bare EOF on the provider zip is not read as a network cause.
+unit p-zip-eof-not-retried 's/\|\(get\|head\) "https:\/\/\[\^"\]\*": eof\( \|\$\)//'
 # (m) #3140: a try the limit stopped (status 124) is not retried.
 unit m-timeout-not-retried '/^    \[ "\$rc" != 124 \]/d'
 

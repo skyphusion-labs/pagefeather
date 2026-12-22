@@ -133,11 +133,13 @@ _tf_init_has() {
 }
 
 # _tf_init_classify <file>: prints retry or stop. Retry needs a registry door AND a network cause AND no deny signature.
+# #4123: a connection closed before any answer to the provider zip prints only `Get "https://...zip": EOF` (measured
+# 2026-12-22, Terraform 1.17.3); Terraform does not try that download again, so the cause list has that one shape.
 _tf_init_classify() {
   local txt rc
   local deny='backend configuration changed|backend initialization required|error acquiring the state lock|state lock|match any of the checksums|inconsistent dependency lock file|dependency lock file|shared cache|invalidaccesskeyid|signaturedoesnotmatch|accessdenied|access denied|forbidden|unauthorized|(^|[^0-9])(401|403)([^0-9]|$)|unsupported terraform core version|error refreshing state|error loading state|failed to get existing workspaces|no available releases match'
   local door='could not query provider registry|could not connect to registry|failed to request discovery document|failed to install provider|error while installing|failed to query available provider packages'
-  local cause='context deadline exceeded|client\.timeout|timeout|timed out|connection reset|connection refused|no such host|unexpected eof|tls handshake|temporary failure|the request failed after|(^|[^0-9])50[0-9]([^0-9]|$)|service unavailable|bad gateway|gateway timeout|too many requests|network is unreachable|broken pipe'
+  local cause='context deadline exceeded|client\.timeout|timeout|timed out|connection reset|connection refused|no such host|unexpected eof|tls handshake|temporary failure|the request failed after|(^|[^0-9])50[0-9]([^0-9]|$)|service unavailable|bad gateway|gateway timeout|too many requests|network is unreachable|broken pipe|(get|head) "https://[^"]*": eof( |$)'
   txt=$(_tf_init_norm "$1") || { echo stop; return 0; }
   [ -n "$txt" ] || { echo stop; return 0; }
   rc=0; _tf_init_has "$deny" "$txt" || rc=$?
