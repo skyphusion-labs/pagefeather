@@ -151,6 +151,10 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/published"; mkdir -p "$d/modules"
           gh release download "$TAG" --dir "$d"
+          # What is attested must be what was built (#3855). The b-dosql sums file is the one build-bundle.sh wrote.
+          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+          # The same comparison for the approach-A sums file.
+          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
           (cd "$d" && sha256sum -c SHA256SUMS)
           for m in $(node -e 'for (const x of require(process.argv[1]).modules) console.log(x.name)' "$d/manifest.json"); do cp "$d/$m" "$d/modules/"; done
           node deploy/release/bundle-cli.mjs verify "$d/modules" "$d/manifest.json"
