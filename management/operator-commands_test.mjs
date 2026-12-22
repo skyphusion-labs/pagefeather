@@ -1,7 +1,7 @@
 // The commands that add a tenant, a principal and a site, local status, and the operator commands on a
 // hosted install (#3867). The providers are simulated; each has a real SQLite database behind it.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -29,7 +29,7 @@ async function world(provider) {
     } catch (error) { code = error.exitCode; message = error.message; }
     return { code, message, text: lines.join('\n') };
   };
-  return { cloud, run, done: () => rm(directory, { recursive: true }) };
+  return { cloud, run, record, done: () => rm(directory, { recursive: true }) };
 }
 
 const ok = result => { assert.equal(result.code, 0, result.message || result.text); return result.text; };
@@ -99,4 +99,96 @@ test('grant remove is not confirmed while the grant is there (simulated bunny)',
   assert.match(lost.text, /not confirmed/);
   // The control: the same command with the write kept.
   assert.doesNotMatch(ok(await w.run(['grant', 'remove', ...grant])), /not confirmed/);
+}));
+
+// What the store of the simulated provider holds.
+const database = w => [...w.cloud.state.databases.values()][0].db;
+const count = (w, table) => database(w).prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+const enrolled = ['enroll', ...where, '--admin-origin', 'https://wp.example.com'];
+
+test('tenant list and status show each tenant with its counts', () => withSite('bunny', async w => {
+  ok(await w.run(enrolled));
+  ok(await w.run(['tenant', 'add', '--tenant', 'u']));
+  ok(await w.run(['rotate', '--tenant', 't', '--principal', 'p']));
+  const lines = ['tenant t: sites 1, enrolled 1, principals 1, enabled passkeys 0, live tokens 1',
+    'tenant u: sites 0, enrolled 0, principals 0, enabled passkeys 0, live tokens 0'];
+  assert.equal(ok(await w.run(['tenant', 'list'], { writes: false })), lines.join('\n'));
+  assert.ok(ok(await w.run(['status'], { writes: false })).includes(lines.join('\n')));
+}));
+
+test('a tenant or a site with an id that no link can hold is refused', () => withSite('bunny', async w => {
+  const before = count(w, 'audit');
+  refused(await w.run(['tenant', 'add', '--tenant', 'a/b']), /can have no registration link/);
+  refused(await w.run(['site', 'add', '--tenant', 't', '--site', 'a b']), /can have no registration link/);
+  assert.equal(count(w, 'audit'), before);
+}));
+
+// A site of an earlier package can have such an id.
+test('passkey link writes nothing when the link cannot be made', () => withSite('bunny', async w => {
+  const db = database(w);
+  db.exec("INSERT INTO sites (tenant, id) VALUES ('t', 'a b')");
+  db.exec("INSERT INTO enrollments (tenant, site, admin_origin, revision, state) VALUES ('t', 'a b', 'https://wp.example.com', 1, 'active')");
+  const host = new URL(JSON.parse(await readFile(w.record, 'utf8')).origin).hostname;
+  ok(await w.run(['install', '--accept-host-name', host]));
+  const before = count(w, 'audit');
+  refused(await w.run(['passkey', 'link', '--tenant', 't', '--site', 'a b', '--principal', 'p']), /not valid: tenant or site/);
+  assert.equal(count(w, 'audit'), before);
+  assert.equal(count(w, 'registration_links'), 0);
+}));
+
+test('a suspended site takes no enroll, and resume has its own audit row', () => withSite('bunny', async w => {
+  ok(await w.run(enrolled));
+  refused(await w.run(['resume', ...where]), /not suspended/);
+  ok(await w.run(['suspend', ...where]));
+  const before = count(w, 'audit');
+  refused(await w.run(enrolled), /suspended\. Run "resume" first/);
+  assert.equal(count(w, 'audit'), before);
+  assert.match(ok(await w.run(['resume', ...where])), /resumed: t\/s with admin origin https:\/\/wp\.example\.com/);
+  assert.equal(database(w).prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event, 'enrollment.resumed');
+  assert.match(ok(await w.run(['list', ...where])), /enrollment: active, https:\/\/wp\.example\.com, revision 3/);
+}));
+
+test('a value from the store cannot add a line or move the cursor', () => withSite('bunny', async w => {
+  const db = database(w);
+  db.prepare("INSERT INTO principals (tenant, id) VALUES ('t', ?)").run('x\nenrollment: active\u001b[2J');
+  db.prepare("INSERT INTO grants (tenant, principal, site, action) VALUES ('t', ?, 's', 'packages.write')")
+    .run('x\nenrollment: active\u001b[2J');
+  const text = ok(await w.run(['list', ...where]));
+  assert.match(text, /grant x\?enrollment: active\?\[2J packages\.write/);
+  assert.doesNotMatch(text, /\u001b|\nenrollment: active/);
+}));
+
+const lastActor = w => database(w).prepare('SELECT actor FROM audit ORDER BY seq DESC LIMIT 1').get().actor;
+
+test('the audit chain of a hosted store gets a label, not the name of the OS user', () => withSite('bunny', async w => {
+  assert.match(lastActor(w), /(^|:)operator$/);
+  ok(await w.run(['tenant', 'add', '--tenant', 'u', '--actor', 'night shift']));
+  assert.match(lastActor(w), /(^|:)night shift$/);
+  refused(await w.run(['tenant', 'add', '--tenant', 'v', '--actor', 'a\nb']), /--actor is 1 to 64 characters/);
+}));
+
+test('an operator command that only reads gets a read-only token', () => withSite('bunny', async w => {
+  const made = async args => {
+    const before = w.cloud.state.generated.length;
+    ok(await w.run(args));
+    return w.cloud.state.generated.slice(before).map(token => token.authorization);
+  };
+  for (const args of [['list', ...where], ['tenant', 'list'], ['status']]) {
+    const tokens = await made(args);
+    assert.ok(tokens.length && tokens.every(value => value === 'read-only'), args.join(' ') + tokens);
+  }
+  assert.ok((await made(['tenant', 'add', '--tenant', 'u'])).includes('full-access'));
+}));
+
+test('passkey pending does not print the short code', () => withSite('bunny', async w => {
+  ok(await w.run(enrolled));
+  const db = database(w);
+  const later = Date.now() + 3600000;
+  db.prepare("INSERT INTO registration_links (digest, tenant, site, principal, enrollment_revision, expires_at) VALUES ('d', 't', 's', 'p', 1, ?)").run(later);
+  db.prepare(`INSERT INTO pending_registrations (id, link_digest, tenant, site, principal, credential_id, public_key, short_code,
+    sign_count, backup_eligible, backup_state, enrollment_revision, expires_at, state)
+    VALUES ('one', 'd', 't', 's', 'p', 'c', 'k', 'SHORTC0DE', 0, 0, 0, 1, ?, 'pending')`).run(later);
+  const text = ok(await w.run(['passkey', 'pending', ...where]));
+  assert.match(text, /^pending one: p, /);
+  assert.doesNotMatch(text, /SHORTC0DE|short code/);
 }));

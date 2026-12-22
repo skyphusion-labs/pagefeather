@@ -60,7 +60,10 @@ async function pending(w) {
     ttl: 60000 });
   assert.equal(result.kind, 'won');
   const text = ok(await w.run(['passkey', 'pending', ...where]));
-  const [, id, code] = text.match(/^pending (\S+): p, short code (\S+),/);
+  const [, id] = text.match(/^pending (\S+): p, /);
+  // The command does not print the short code. The person reads it from their own screen.
+  const { short_code: code } = w.db.prepare('SELECT short_code FROM pending_registrations WHERE id = ?').get(id);
+  assert.ok(!text.includes(code), 'the short code was printed');
   return { token, id, code };
 }
 
