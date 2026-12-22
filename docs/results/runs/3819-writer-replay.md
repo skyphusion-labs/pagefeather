@@ -52,6 +52,8 @@ All four client and firewall deletions returned 204. Inventory checks found none
 
 ### Capture the next failure
 
+The December replay accepted only `kept`, `open` and `rolled-back`. It would have reported `ended-at-reset` as `unavailable`. For the next run the helper below also records `ended-at-reset` (#3992). At `2448cd24`, `relabelEnded` in `runtime/undo-log.mjs` can mark an open frame this way during recovery. The state alone does not establish rollback.
+
 On the private research fixture only, in the harness subclass of `PhpRuntime.fetch`, copy the synthetic write's `x-pf-req` from the object request to the response when present. Add `x-trial-status` from the object response status alongside `x-trial-timing`. After `site.fetch`, call the following helper only for commit, abort and savepoint. Keep the normal response unchanged for other operations.
 
 ```js
@@ -67,7 +69,7 @@ export async function explain(response,env) {
   if(check.ok) {
    const {frame}=await check.json();
    if(frame===null) marker='absent';
-   else if(frame.req===id && ['kept','open','rolled-back'].includes(frame.state) && Number.isInteger(frame.points) && Number.isInteger(frame.undone)) {
+   else if(frame.req===id && ['kept','open','rolled-back','ended-at-reset'].includes(frame.state) && Number.isInteger(frame.points) && Number.isInteger(frame.undone)) {
     marker=[frame.state,frame.points,frame.undone].join('/');
    }
   }
@@ -80,5 +82,21 @@ export async function explain(response,env) {
 For a failed operation, retain the operation, slot, version, start and end, validation stage, object status, frame result, SQL, write-loss and reset headers. Keep request IDs and edge trace IDs private. The client also stopped on quota responses. The probe ran only after an error response with a request ID. A frame lookup can run recovery. It reports the state at lookup time. A null result does not prove that the request never ran. A kept frame can include an intentional abort.
 
 Local controls checked matching kept and rolled-back records, a null record, a different request ID and a missing frame field. They preserved the status, body and write-loss marker. A 200 and a 500 without an ID made no probe call.
+
+Before using the revised helper, save it as `probe.mjs` and run this local check beside it with `node check.mjs`. The matching reset row must retain its counts. A row for a different request must still fail the check for identity.
+
+```js
+import assert from 'node:assert/strict';
+import { explain } from './probe.mjs';
+
+for (const [req, expected] of [['q', 'ended-at-reset/2/1'], ['other', 'unavailable']]) {
+  const frame = { req, state: 'ended-at-reset', points: 2, undone: 1 };
+  const stub = { fetch: async () => Response.json({ frame }) };
+  const env = { PHP_RUNTIME: { idFromName: name => name, get: () => stub } };
+  const failed = new Response(null, { status: 500, headers: { 'x-pf-req': 'q' } });
+  const result = await explain(failed, env);
+  assert.equal(result.headers.get('x-trial-frame'), expected);
+}
+```
 
 For the next load run, use the [durable receipts experiment](https://github.com/skyphusion-labs/pagefeather/pull/3833) to join the intent to object entry, PHP result, frame close and client receipt even when no response arrives. Keep those stages separate. The old experiment cannot recover missing receipts after teardown.
