@@ -194,6 +194,9 @@ challenge. The page returns the nonce, and the service makes the challenge again
 from the stored record. Thus an assertion for one change is not valid for another.
 The statement that uses the challenge checks each of these fields again.
 
+A challenge lives for 300 seconds. The value is a constant, and no request can
+change it. A limit on live challenges bounds the request rate only for this reason.
+
 ### What the verifier checks
 
 - The type, the challenge, the exact origin and the RP ID hash.
@@ -224,6 +227,10 @@ its WordPress admin host equals the RP ID or is below it.
   the credential ([#3888](https://github.com/skyphusion-labs/pagefeather/issues/3888)).
 - The operation ID is random, with 122 bits. A person who has it can read the stored
   change through `decision/begin` before any passkey is used.
+- The limit of #3894 is five live challenges for one operation, and `confirm` and
+  `refuse` share it. Thus five open `refuse` challenges block a new `confirm`
+  challenge until one expires (300 seconds). A person who has the operation ID can
+  cause this, and can repeat it.
 - A confirmed test change stays `running` until an executor finishes it (#3234).
 - A passkey for `localhost` is shared by every port and local program. It gives no
   defence against a different program of the same user. A service at `127.0.0.1` has
