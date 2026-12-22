@@ -277,7 +277,9 @@ Deno.test('e2e: the report keeps no home folder, user name or work folder, in an
 });
 
 Deno.test('e2e: a failed step redacts the home folder, the user name and the work folder', async () => {
-  const work = await Deno.makeTempDir(), lines = [];
+  // Directly in /tmp, with a short name: no other rule of the redaction hides this folder without its first
+  // slash, so only the list of known values does (#4050). The temp folder of a run can be another one.
+  const work = await Deno.makeTempDir({ dir: '/tmp' }), lines = [];
   const user = userInfo().username, home = homedir();
   try {
     // The start of the service fails with a text that holds each of them.
@@ -288,6 +290,22 @@ Deno.test('e2e: a failed step redacts the home folder, the user name and the wor
     assert.ok(line, lines.join('\n'));
     for (const value of [user, home.slice(1), work.slice(1)]) assert.ok(!line.toLowerCase().includes(value.toLowerCase()), line);
   } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+Deno.test('e2e: a relative work folder is redacted as it is', async () => {
+  const folder = await Deno.makeTempDir(), lines = [], cwd = Deno.cwd();
+  try {
+    Deno.chdir(folder);
+    await Deno.mkdir('work');
+    await runE2e({ provider: 'local', work: 'work', env: {}, out: line => lines.push(line), serve: () => {
+      throw new Error('a fork in work');
+    } });
+    const line = lines.find(text => text.startsWith('FAIL') && text.includes(' install ('));
+    assert.ok(line?.includes('a fork in <redacted>'), lines.join('\n'));
+  } finally {
+    Deno.chdir(cwd);
+    await Deno.remove(folder, { recursive: true });
+  }
 });
 
 Deno.test('e2e: the report keeps no file path, so no name of a home folder', async () => {

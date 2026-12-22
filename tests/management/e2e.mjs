@@ -217,7 +217,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   const known = () => {
     const found = record();
     return [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, env.BUNNYNET_API_KEY, credential.token, found?.account,
-      ...[resolve(work), work, homedir()].flatMap(path => [path, path.slice(1)]), userInfo().username,
+      ...[resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\//, '')]), userInfo().username,
       found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
   };
 
