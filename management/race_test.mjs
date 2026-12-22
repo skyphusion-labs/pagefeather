@@ -237,28 +237,46 @@ function workspace(fn) {
   return async () => { const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')); try { await fn(dir); } finally { rmSync(dir, { recursive: true }); } };
 }
 const KEY = 'account-key-secret', DB_TOKEN = 'database-token-secret', ACCOUNT = 'a'.repeat(32);
-function fakeBunny({ path, lose = false, lists = false, deletes = true, rename = false, keyDies = false, tokenLives = false } = {}) {
-  const live = new Map([['other', { Name: 'not-ours' }]]), log = [];
-  const region = Id => ({ Id });
+// Each reply here was measured on the live service, or is in the API description
+// of the provider (the token call). A call that was not measured is refused.
+function fakeBunny({ path, lose = false, lists = false, deletes = true, rename = false, keyDies = false, tokenLives = false, replicas, control = 200, wrongForm = false } = {}) {
+  const live = new Map([['db_other', { name: 'not-ours' }]]), log = [];
+  const exact = (data, keys) => assert.deepEqual(Object.keys(data).sort(), keys);
   let deleted = false;
-  const fetcher = async (input, { method, body, headers }) => {
+  const fetcher = async (input, { method = 'GET', body, headers }) => {
     const url = new URL(input), data = body ? JSON.parse(body) : null;
-    log.push([method, url.pathname, path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null]);
+    log.push([method, url.pathname, path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null, data]);
     const reply = (value, status = 200) => Response.json(value, { status });
     if (url.hostname.endsWith('.lite.bunnydb.net')) {
       assert.equal(headers.authorization, 'Bearer ' + DB_TOKEN);
       return live.size > 1 || tokenLives ? reply({ results: [{ type: 'ok' }] }) : reply({}, 404);
     }
     assert.equal(headers.AccessKey, KEY);
-    const [, , , what, id, action] = url.pathname.split('/');
+    const [, , version, what, id, action, verb] = url.pathname.split('/');
+    if (what === 'config') return reply({}, version === 'v2' ? 404 : 403);
+    assert.deepEqual([version, what], ['v2', 'databases']);
     if (keyDies && deleted) return reply({}, id ? 404 : 401);
-    if (what === 'config') return reply({ StorageRegionAvailable: [{ Id: 'EU1', Group: 'EU' }], PrimaryRegions: [region('DE')], ReplicaRegions: [region('NY')] });
-    if (!id && method === 'GET') return reply({ Items: lists ? [...live].map(([Id, row]) => ({ Id, ...row })) : [] });
-    if (!id) { live.set('db_1', { Name: rename ? 'another-name' : data.Name }); if (lose) throw new Error('lost'); return reply({ DbId: 'db_1' }); }
-    if (!live.has(id)) return reply({}, 404);
-    if (action === 'auth') return reply({ Token: DB_TOKEN });
-    if (method === 'DELETE') { deleted = true; if (deletes) live.delete(id); return reply({ DbId: id }); }
-    return reply({ Db: { Id: id, ...live.get(id), Url: 'libsql://made.lite.bunnydb.net/' } });
+    if (!id && method === 'GET') {
+      if (!url.searchParams.has('page')) return reply({ error: 'missing field page' }, 400);
+      return control === 200 ? reply({ databases: lists ? [...live].map(([id, row]) => ({ id, ...row })) : [] }) : reply({}, control);
+    }
+    if (!id) {
+      assert.equal(method, 'POST');
+      exact(data, ['name', 'primary_regions', 'replicas_regions', 'storage_region']);
+      live.set('db_1', { ...data, ...(replicas ? { replicas_regions: replicas } : {}), ...(rename ? { name: 'another-name' } : {}) });
+      if (lose) throw new Error('lost');
+      return reply({ db_id: 'db_1' });
+    }
+    if (!/^db_[A-Za-z0-9]+$/.test(id)) return reply({}, 403);
+    if (!live.has(id)) return reply({}, wrongForm ? 403 : 404);
+    if (action) {
+      assert.deepEqual([method, action, verb], ['PUT', 'auth', 'generate']);
+      exact(data, ['authorization', 'expires_at']);
+      return reply({ token: DB_TOKEN, expires_at: data.expires_at });
+    }
+    if (method === 'DELETE') { deleted = true; if (deletes) live.delete(id); return reply({ db_id: id }); }
+    assert.equal(method, 'GET');
+    return reply({ db: { id, ...live.get(id), url: 'libsql://made.lite.bunnydb.net/' } });
   };
   return { fetcher, log, live };
 }
@@ -283,7 +301,7 @@ test('live run: names and ids are on disk first, and each delete has three readi
   assert.deepEqual(record.resources[0].proof, { owned: true, before: 200, after: 404, control: 200 });
   assert.equal(result.teardown.testSecretRefused, true);
   assert.equal(result.teardown.resources[0].list, 'unproven, not used');
-  assert.deepEqual([...fake.live.keys()], ['other'], 'a resource of another owner was touched');
+  assert.deepEqual([...fake.live.keys()], ['db_other'], 'a resource of another owner was touched');
   assert.equal(statSync(recordPath).mode & 0o777, 0o600);
   for (const text of [JSON.stringify(result), lines.join('\n')]) {
     for (const secret of [KEY, DB_TOKEN, 'db_1', 'bunnydb.net']) assert.ok(!text.includes(secret), secret);
@@ -314,7 +332,7 @@ test('a lost create reply stops the run, is never sent again and stays unknown',
 }));
 
 test('a delete without its proof is not reported as gone', async () => {
-  for (const [name, options] of [['the resource stays', { deletes: false }], ['the key dies', { keyDies: true }], ['the database token lives', { tokenLives: true }]]) {
+  for (const [name, options] of [['the resource stays', { deletes: false }], ['the key dies', { keyDies: true }], ['the read says 403, not 404', { wrongForm: true }], ['the database token lives', { tokenLives: true }]]) {
     await workspace(async dir => {
       const { result, lines } = await run(dir, fakeBunny(options));
       assert.equal(result.verdict, 'fail', name);
@@ -336,19 +354,43 @@ test('down finishes a run that stopped, and an id that was never seen is no proo
   const provider = bunny({ key: KEY, fetcher: fake.fetcher, wait: now });
   const record = newRecord(join(dir, 'r.json'), { provider: 'bunny', resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
   provider.use(record);
-  await provider.preflight();
   await provider.up();
   const later = loadRecord(join(dir, 'r.json'));
   provider.use(later);
   assert.equal((await teardown(later, provider, now)).gone, true);
-  const missing = newRecord(join(dir, 'm.json'), { provider: 'bunny', resources: [{ type: 'database', name: 'n', id: 'never', state: 'created' }] });
-  provider.use(missing);
-  assert.equal((await teardown(missing, provider, now)).gone, false);
+  for (const id of ['db_never', 'never']) {
+    const missing = newRecord(join(dir, id + '.json'), { provider: 'bunny', resources: [{ type: 'database', name: 'n', id, state: 'created' }] });
+    provider.use(missing);
+    assert.equal((await teardown(missing, provider, now)).gone, false);
+  }
   assert.throws(() => newRecord(join(dir, 'r.json'), {}), /exists/);
   assert.throws(() => outside(new URL('./record.json', import.meta.url).pathname), /outside the repository/);
 }));
 
-function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false } = {}) {
+test('the control call of the teardown must work before the first create', async () => {
+  const noPage = fetcher => bunny({ key: KEY, wait: now, fetcher: (url, options) => fetcher(String(url).split('?')[0], options) });
+  for (const [fake, message, provider] of [[fakeBunny(), /control call .* status 400/, noPage], [fakeBunny({ control: 401 }), /control call .* status 401/],
+    [fakeCloudflare({ verify: 403 }), /control call .* status 403/, onCloudflare.provider]]) {
+    await workspace(async dir => {
+      await assert.rejects(run(dir, fake, { provider }), message);
+      assert.equal(fake.log.length, 1);
+      assert.equal(fake.log[0][0], 'GET');
+      assert.equal(existsSync(join(dir, 'record.json')), false);
+    })();
+  }
+});
+
+test('the result shows only the regions that the provider shows', async () => {
+  for (const [options, replicas] of [[{}, ['DE']], [{ replicas: [] }, []], [{ replicas: 'none' }, null]]) {
+    await workspace(async dir => {
+      const { result } = await run(dir, fakeBunny(options));
+      assert.deepEqual(result.regions, { requested: { storage: 'us-east-1', primary: ['NY'], replicas: ['DE'] }, shown: { storage: 'us-east-1', primary: ['NY'], replicas } });
+      assert.equal(result.tokenEndShown, true);
+    })();
+  }
+});
+
+function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200 } = {}) {
   const d1 = new Map(), scripts = new Map(workers.map(name => [name, []])), log = [];
   const fetcher = async (input, { method, body, headers }) => {
     const url = new URL(input), path = url.pathname.replace('/client/v4/accounts/' + ACCOUNT, '');
@@ -356,7 +398,7 @@ function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker =
     const reply = (result, status = 200) => Response.json({ success: status === 200, result }, { status });
     if (url.hostname.endsWith('.workers.dev')) return scripts.has(url.hostname.split('.')[0]) ? Response.json({ ok: true, value: { colo: 'EWR', database: 'WEUR' } }) : new Response('', { status: 404 });
     assert.equal(headers.authorization, 'Bearer ' + KEY);
-    if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() });
+    if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
     if (path === '/workers/subdomain') return reply({ subdomain: 'test-name' });
     if (path === '/workers/scripts') return reply([...scripts.keys()].map(id => ({ id })));
     if (path.startsWith('/workers/scripts/')) {

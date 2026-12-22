@@ -49,14 +49,18 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   // A loaded computer can make a local case 'not valid', because SQLite is so
   // fast that requests may not overlap. The two checks that matter are these.
   if (!['pass', 'not valid'].includes(gate.verdict) || gate.control?.verdict !== 'red, as expected') throw new Stop('The local check did not pass. Nothing was created');
-  await provider.preflight();
+  // The teardown proves each delete with this same call. If it does not work now,
+  // no delete could be proven, so nothing may be created.
+  const control = await provider.control();
+  if (control !== 200) throw new Stop('The control call of the teardown does not work with this key, status ' + control + '. Nothing was created');
+  await provider.preflight?.();
   const record = newRecord(recordPath, { provider: name, resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
   provider.use(record);
   const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan: PLAN, regions: null, race: null };
   let failure = null;
   try {
-    const { target, regions } = await provider.up();
-    result.regions = regions;
+    const { target, regions, tokenEndShown } = await provider.up();
+    Object.assign(result, { regions, tokenEndShown });
     result.race = await race(target, { log });
   } catch (error) {
     failure = error instanceof Stop ? error.message : 'The run failed';

@@ -84,8 +84,14 @@ It creates these resources and deletes them at the end:
   Worker `ms1221-race-w-<4 hex>`. The Worker has the binding `DB` to that
   database, a random secret `RACE_KEY` that each request must send, and its
   workers.dev address. Preview addresses are off.
-- Bunny: one database `ms1221-race-<4 hex>` with the primary in DE and a replica
-  in NY, and one token for it that ends after one hour.
+- Bunny: one database `ms1221-race-<4 hex>` with storage in `us-east-1`, the
+  primary in NY and one replica in DE, and one token for it that ends after one
+  hour. These regions are constants, because an account key may not read the
+  region lookup of the provider. The provider can refuse the replica. Then the
+  run stops, and nothing was created.
+
+Before the first create, the run makes the control call that proves each delete
+later. If that call does not give 200 with this key, the run stops.
 
 The account must hold no other D1 database and no other Worker, or the run stops
 before it creates anything. If you expect some, give the numbers with
@@ -118,14 +124,22 @@ again. The result says `possible leftover, not confirmed`. This stays so even if
 the command found a Worker by its name and deleted it, because the lost request
 can still arrive. A person must read the dashboard.
 
+Only 404 proves a delete. Bunny gives 403 for an ID that does not have its form,
+so 403 is not a proof.
+
 The result file holds counts, verdicts, regions, the date and the revision. It
-holds no secret, account ID, host name, or name or ID of a resource.
+holds no secret, account ID, host name, or name or ID of a resource. For Bunny,
+`regions.requested` is what the run asked for and `regions.shown` is what the
+provider then showed for the new database. `tokenEndShown` is true if the
+provider confirmed the end date of the token.
 
 ## What the test does not show
 
 - The clock of the database after a failover, or on another primary.
 - A confirmed write that Bunny Database loses when its primary fails.
 - The D1 REST path. The run uses the binding, as the service does.
+- That a replica was running. The provider shows the regions where a replica can
+  run, not where one runs.
 - A stale replica, if the plain reads of the Bunny run were never stale. The
   result gives that number. With zero, the test did not show that it can see one.
 - Resources outside the record.
