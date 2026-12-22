@@ -1,9 +1,10 @@
-// Hosted only. The static mode checks edit anchors without running any mutant.
+// CI runs all of them. --check reads the anchors only. --only=<id> runs one mutant.
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { refuseUnparsed } from './parses.mjs';
+import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -257,6 +258,9 @@ const raceMutants = [
   ['R47', 'race/race.mjs', "if (stored !== 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R90', 'race/providers.mjs', 'if (i) await wait(READY_WAIT);', '', 'a new Worker is ready only after 5'],
+  ['R91', 'race/providers.mjs', 'reply.body?.ok ? good + 1 : 0', 'reply.body?.ok ? good + 1 : good', 'a new Worker is ready only after 5'],
+  ['R92', 'race/providers.mjs', "query({ connection: 'close' })", 'query()', 'a new Worker is ready only after 5'],
   ['R70', 'store-driver.mjs', ' || /[$@#:]/.test(text)', '', 'a hosted read refuses each statement'],
   ['R71', 'race/race.mjs', 'if (stored > 0 && !kinds.some(toldOrUnsure)) fault(', 'if (false) fault(', 'the judge of two copies'],
   ['R72', 'race/race.mjs', 'if (after && !toldOrUnsure(kinds[0])) fault(', 'if (false) fault(', 'the judge of two copies'],
@@ -276,10 +280,22 @@ const raceMutants = [
   ['R74', 'race/rehearse.mjs', 'SQLD_CHECKPOINT_INTERVAL_S: CHECKPOINT_INTERVAL,', '', 'the local libSQL server does no automatic checkpoint'],
   ['R75', 'race/cli.mjs', "if (report.verdict !== 'pass') showLog(first);", '', 'the local libSQL server does no automatic checkpoint'],
   ['R76', 'race/cli.mjs', "report.verdict = 'fail'; showLog(second);", "report.verdict = 'fail';", 'the local libSQL server does no automatic checkpoint'],
+  ['R104', 'race/cli.mjs', 'if (test.contract) {\n      const second = await target();', 'const second = await target();\n    if (test.contract) {', 'a rehearsal with no contract starts one server'],
   ['R77', 'race/cli.mjs', " + (first.setting ? ' ' + first.setting : '')", '', 'the local libSQL server does no automatic checkpoint'],
   ['R87', 'race/flow.mjs', "notRed.length ? 'NOT RED'", "false ? 'NOT RED'", 'passkey test: a broken provider fails'],
   ['R88', 'race/flow.mjs', "report.failed ? 'fail' :", "false ? 'fail' :", 'passkey test: a broken provider fails'],
   ['R89', 'race/flow.mjs', 'main.usage().written + CASE_ROWS > maxRows', 'false', 'passkey test: a lost reply'],
+  ['R105', 'race/flow.mjs', '    under.add(found);', '    if (lost) under.add(found);', 'passkey test: a failed case names'],
+  ['R106', 'race/move.mjs', '    under.add(found);', '    if (lost) under.add(found);', 'move test: a failed case names'],
+  ['R107', 'race/race.mjs', '    under.add(found);', '    if (lost) under.add(found);', 'race: a failed case and a run that stopped name'],
+  ['R108', 'race/race.mjs', "sinceStart: Date.now() - started, failures: under.take() };", 'sinceStart: Date.now() - started };', 'race: a failed case and a run that stopped name'],
+  ['R109', 'race/connect.mjs', "if (response.status === 404 && !ours) throw", 'if (false) throw', 'a new address: a 404 without the mark starts'],
+  ['R110', 'race/connect.mjs', 'response.status === 404 && !ours', 'response.status === 404', 'a new address: a 404 with the mark is an answer'],
+  ['R111', 'race/connect.mjs', 'response.status === 404 && !ours', '!response.ok && !ours', 'a new address: only a 404 without the mark'],
+  ['R112', 'race/worker.mjs', "reply.headers.set(MARK, '1');", '', 'the test Worker answers only with its key'],
+  ['R113', 'race/flow.mjs', "if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: caught });", 'if (count >= CHECK_AGAIN) break;', 'a new address: a constant 404 stops'],
+  ['R114', 'race/flow.mjs', 'if (!lostBy(caught)) {', 'if (count) {', 'passkey test: a failed case names'],
+  ['R115', 'race/noreply.mjs', '=== NOT_OURS ? NOT_OURS_WAIT : 0', '=== NOT_OURS ? 0 : 0', 'a new address: a constant 404 stops'],
   ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
   ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
   ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],
@@ -576,9 +592,13 @@ for (const [number, file, from, , name] of engineMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const all = [...storeMutants, ...raceMutants, ...moveMutants, ...verbMutants, ...hostMutants, ...installMutants, ...zoneMutants,
+  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants];
+const only = oneMutant(all);
+const chosen = list => list.filter(([number]) => !only || number === only);
+refuseUnparsed(chosen(all).map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)]));
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (moveMutants.length + verbMutants.length + storeMutants.length + raceMutants.length + hostMutants.length
-    + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length + quietMutants.length + freshMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + all.length + ' unique mutation anchors and named tests');
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
@@ -597,9 +617,10 @@ if (process.argv.includes('--check')) {
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
     ['quiet_test.mjs', quietMutants], ['fresh-read_test.mjs', freshMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
-    const storeBaseline = runStore(source, null, testFile);
+    if (only && !chosen(list).length) continue;
+    const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
-    for (const [number, file, from, to, name] of list) {
+    for (const [number, file, from, to, name] of chosen(list)) {
       if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(storeBaseline.stdout)) {
         throw new Error('The store test for ' + number + ' did not run');
       }

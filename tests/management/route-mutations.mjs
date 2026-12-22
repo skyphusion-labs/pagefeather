@@ -5,7 +5,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { refuseUnparsed } from './parses.mjs';
+import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -130,9 +131,9 @@ for (const [id, file, from, , tests, name] of mutants) {
     throw new Error('Invalid mutation anchor or test: ' + id);
   }
 }
-const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
+const only = oneMutant(mutants);
 const chosen = mutants.filter(([id]) => !only || id === only);
-if (!chosen.length) throw new Error('No mutant has the ID ' + only);
+refuseUnparsed(chosen.map(([id, file, from, to]) => ['Route rule ' + id, file, read(file).split(from).join(to)]));
 
 function run(directory, tests, name) {
   const args = ['test', '-A', '--reporter=tap'];

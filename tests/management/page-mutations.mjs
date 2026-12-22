@@ -5,7 +5,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { refuseRepeatedIds } from './survivors.mjs';
+import { refuseUnparsed } from './parses.mjs';
+import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -80,9 +81,11 @@ for (const [id, file, from, , name] of mutants) {
     throw new Error('Invalid mutation anchor or test: ' + id);
   }
 }
-const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
+const only = oneMutant(mutants);
 const chosen = mutants.filter(([id]) => !only || id === only);
-if (!chosen.length) throw new Error('No mutant has the ID ' + only);
+// A function keeps each dollar sign of the new text as written.
+const changed = (file, from, to) => read(file).replace(from, () => to);
+refuseUnparsed(chosen.map(([id, file, from, to]) => ['Page rule ' + id, file, changed(file, from, to)]));
 
 function run(directory, name) {
   const args = ['test', '-A', '--reporter=tap'];
@@ -102,13 +105,12 @@ if (process.argv.includes('--check')) {
     try {
       const directory = join(scratch, 'management');
       cpSync(source, directory, { recursive: true });
-      // A function keeps each dollar sign of the new text as written.
-      writeFileSync(join(directory, file), read(file).replace(from, () => to));
+      writeFileSync(join(directory, file), changed(file, from, to));
       const result = run(directory, name);
       if (result.status !== 1 || !line('not ok', name).test(result.stdout)) {
-        throw new Error('Page rule ' + id + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Page rule ' + id + ' failed as expected');
+        survived('Page rule ' + id, name, result);
+      } else console.log('Page rule ' + id + ' failed as expected');
     } finally { rmSync(scratch, { recursive: true }); }
   }
+  refuseSurvivors();
 }
