@@ -114,7 +114,8 @@ test database, so it has mode 600. Delete it after the run is closed.
 Only the IDs in the record are deleted. Before each delete the command reads the
 ID and compares the name. A delete is proven by three readings: 200 before it,
 404 after it, and then 200 for another call with the same key. After that, the
-saved test secret must be refused. A list is not used as proof, because a list
+saved test secret must be refused. If the run stopped before it made a secret,
+the result says `no secret was made`. A list is not used as proof, because a list
 can be empty while resources exist.
 
 If the run stopped, or if you stopped it with Ctrl-C, delete what the record
@@ -152,6 +153,11 @@ the lost replies of the provider API. If a run stopped, `cause` says why.
 - The D1 REST path. The run uses the binding, as the service does.
 - That a replica was running. The provider shows the regions where a replica can
   run, not where one runs.
-- A stale replica, if the plain reads of the Bunny run were never stale. The
-  result gives that number. With zero, the test did not show that it can see one.
+- What the store does when a replica is behind. The result gives the number of
+  plain reads that were stale. In the first Bunny run that passed, this number
+  was 0 (see the
+  [record](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
+  So that run did not show a replica that was behind, or that the test can see
+  one. No accepted read of a revoked token in that run is not a proof for a
+  replica that is behind.
 - Resources outside the record.
