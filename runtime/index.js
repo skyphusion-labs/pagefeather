@@ -320,7 +320,6 @@ async function abandonRun(info = {}) {
 	if (runRelease) { const release = runRelease; runRelease = null; release(); } // #3294 F4: nor its request as pending
 	let rb = null;
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-	try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
 	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
 	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
 	ocReqForget(oc, () => ENV);

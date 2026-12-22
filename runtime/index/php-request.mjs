@@ -549,7 +549,6 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// is the platform's, so the frame is rolled back now, as the next isolate's recover() would (undo-log.mjs).
 				let rb = null;
 				try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-				try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 				if (rb) console.log(JSON.stringify({ m: 'frame-rolled-back', at: 'reset-failure', req: rb.req, undone: rb.undone, points: rb.points, path: url.pathname, ...(await memIdOf(req, env)) }));
 				const json = wantsJson(url.pathname, url.search, req.headers.get('accept'));
 				// "Nothing was saved" only on the proof, the frame's own row as /_frame reads it (#352).
@@ -602,7 +601,6 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					let rb = null;
 					if (readFailed(d.failures)) {
 						try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-						try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 					}
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true; // #1039
@@ -633,7 +631,6 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					let rb = null;
 					try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-					try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
 					const saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote;
@@ -811,7 +808,6 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
-			try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (err) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			if (rt.bootPromise) workerState.runtimeDrops++;
 			dropRuntime(); // a failed runtime is not reused
 			// The stack names internal paths. It goes to the tail log for every caller, never to the body,

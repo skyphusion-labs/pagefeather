@@ -601,7 +601,7 @@ test('#3876 operator paths refuse an unrecovered writer inside the PHP lock', as
 				WP_CLI_DEV_KEYS_B64: btoa(JSON.stringify([keys.pub])), SNAPSHOT_TOKEN: TOKEN, MEDIA: { put: effect } }),
 				ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
 			const log = { recover() { if (locked) recoveries++; throw new Error('marker unavailable'); },
-				stranded: () => true, finishCacheDrops() {} };
+				stranded: () => true };
 			const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, phpLock: { configure() {} }, undo: () => log,
 				siteOrigin: () => 'https://shop.example.com', wpCliRuntime: { boot: effect, dropRuntimeIdle: effect },
 				async withPhp(fn) { locked = true; try { return await fn(); } finally { locked = false; } } };

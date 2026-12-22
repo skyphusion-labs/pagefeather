@@ -151,6 +151,11 @@ mutant "the alarm does not wait for the store" index/alarm-driver.mjs tests/entr
   "await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);" ""
 mutant "a cron leg keeps the last request's state" index/cron.mjs tests/cron-area.test.mjs 'the leg starts its own object-cache request state' \
   "ocReqBegin(x.oc);" ""
+# pagefeather#4056: in a Worker the request does not stay open for a write that waitUntil never got.
+mutant "a store write is not given to waitUntil" index/object-cache.mjs $NS 'a store write is given to the request waitUntil' \
+  "try { oc.ocCtx?.waitUntil(write); } catch { /* that request is over; the write has started and is held here */ }" ""
+mutant "a waitUntil that throws breaks the write" index/object-cache.mjs $NS 'a waitUntil that throws leaves the store write held' \
+  "try { oc.ocCtx?.waitUntil(write); } catch { /* that request is over; the write has started and is held here */ }" "oc.ocCtx?.waitUntil(write);"
 # pagefeather#4027: under x-oc-off a write drops the stored entry. These tests are PHP: the file is run, not node.
 mutant "a set under x-oc-off keeps the old entry" php/object-cache-js.php $PHP 'a set under x-oc-off drops the stored entry' \
   "		\$this->drop_stored( \$key, \$group );

@@ -132,7 +132,7 @@ The in-isolate object cache (L1) has an optional persistent tier (L2). It is on 
 | Var | Meaning |
 | --- | --- |
 | `OBJECT_CACHE_BACKEND` | Unset or `kv`: the `OC_KV` binding. `redis`: Upstash Redis REST (`UPSTASH_REDIS_REST_URL`, secret `UPSTASH_REDIS_REST_TOKEN`). Any other value turns L2 off and logs `oc-l2-off` with code `backend`. No deploy path renders this var or the Upstash names; set them by hand. |
-| `SITE_NAME`, `SITE_ORIGIN` | The site namespace. Every L2 key is `oc:<SITE_NAME>@<host of SITE_ORIGIN>:<encoded key>`. Both come from deploy-time vars only, never from a header or PHP, and both are full-match validated. Missing or invalid: L2 is off for reads, writes, deletes and the options drop, with one `oc-l2-off` line (code `namespace`) per isolate. |
+| `SITE_NAME`, `SITE_ORIGIN` | The site namespace. Every L2 key is `oc:<SITE_NAME>@<host of SITE_ORIGIN>:<encoded key>`. Both come from deploy-time vars only, never from a header or PHP, and both are full-match validated. Missing or invalid: L2 is off for reads, writes and deletes, with one `oc-l2-off` line (code `namespace`) per isolate. |
 
 Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key, a TTL per field (HSETEX). There is no SCAN.
 
@@ -147,4 +147,4 @@ The `options` group goes to L2 only under a versioned key (approach A with `OBJE
 **Limits.**
 - One Redis database may serve several sites, but the token is not per site: a holder of the token can read and write every site's cache. A cache write is code-execution grade in WordPress (a cached value can be a serialised object). Give each trust domain its own database.
 - A site name that is reused (a deleted site, then a new site with the same name and origin host) can read the old site's entries until the TTL ceiling passes.
-- After one Redis failure in a request, no more Redis calls are made in that request. The options drop is the one exception: it is one bounded call, and skipping it would serve stale options.
+- After one Redis failure in a request, no more Redis reads are made in that request. Sets and deletes are still sent.
