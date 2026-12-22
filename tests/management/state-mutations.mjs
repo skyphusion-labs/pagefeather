@@ -97,6 +97,9 @@ const storeMutants = [
   ['S47', store, 'AND g.site = ${site} AND', 'AND (g.site = ${site} OR g.site IS NULL) AND', 'approvals: an approval needs'],
   ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],
   ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
+  ['S50', store, "AND state = 'suspended' AND admin_origin = ${adminOrigin})", ')', 'operator: a resume needs'],
+  ['S51', store, "AND state = 'suspended' AND admin_origin", 'AND admin_origin', 'operator: a resume needs'],
+  ['S52', store, 'tokens WHERE tenant = t.id AND revoked_at IS NULL AND', 'tokens WHERE tenant = t.id AND', 'operator: the tenant list counts'],
 ];
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
@@ -193,6 +196,8 @@ const operatorMutants = [
   ['O15', commands, "(target === 'local' ? userInfo().username : 'operator')", 'userInfo().username', 'the audit chain of a hosted store'],
   ['O16', operator, 'const rows = await store.tenants.list();', 'const rows = [];', 'tenant list and status show'],
   ['O17', 'install/engine.mjs', 'of await store.tenants(access, record))', 'of [])', 'tenant list and status show'],
+  ['O18', commands, 'actor.search(HIDDEN) >= 0', 'false', 'the audit chain of a hosted store'],
+  ['O19', 'install/engine.mjs', "out(tenantLine(row).replace(HIDDEN, '?'));", 'out(tenantLine(row));', 'a value from the store cannot'],
 ];
 
 // The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.

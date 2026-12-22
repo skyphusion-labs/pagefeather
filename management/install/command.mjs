@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { readTokenFile } from '../../deploy/provision/site-command.mjs';
 import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
+import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
 import { installLocal, sqliteAt, upgradeLocal } from './local.mjs';
 import { operate } from './operator.mjs';
@@ -182,7 +183,9 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
   const { verb, provider: target } = options;
   // A hosted store is shared, so the name of the OS user does not go in it.
   actor = options.actor ?? actor ?? (target === 'local' ? userInfo().username : 'operator');
-  if (!/^[^\p{Cc}]{1,64}$/u.test(actor)) refuse('--actor is 1 to 64 characters with no control character.');
+  if (!actor || actor.length > 64 || actor.search(HIDDEN) >= 0) {
+    refuse('--actor is 1 to 64 characters with no control or direction character.');
+  }
   options.keep = keptPair(options);
   store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
   const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);

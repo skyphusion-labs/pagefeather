@@ -3,7 +3,7 @@
 // It never prints an account id, a token or a key. Exit codes: 0 done, 2 refused, 3 not confirmed.
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
-import { auditLines, tenantLine } from './audit-lines.mjs';
+import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, saveRecord, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
@@ -363,7 +363,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         if (state.version === store.version) {
           const access = provider.storeAccess(record);
           // A value from the store stays on its own line.
-          for (const row of await store.tenants(access, record)) out(tenantLine(row).replace(/[\x00-\x1f\x7f-\x9f]/g, '?'));
+          for (const row of await store.tenants(access, record)) out(tenantLine(row).replace(HIDDEN, '?'));
           for (const line of auditLines(await store.audit(access, record),
             keep && await store.audit(access, record, keep), keep)) (line.good ? out : bad)(line.text);
         }

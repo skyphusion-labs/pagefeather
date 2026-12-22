@@ -156,6 +156,11 @@ test('a value from the store cannot add a line or move the cursor', () => withSi
   const text = ok(await w.run(['list', ...where]));
   assert.match(text, /grant x\?enrollment: active\?\[2J packages\.write/);
   assert.doesNotMatch(text, /\u001b|\nenrollment: active/);
+  db.prepare('INSERT INTO tenants (id) VALUES (?)').run('z\u202ez\u2028z');
+  for (const tenants of [await w.run(['tenant', 'list']), await w.run(['status'])]) {
+    assert.match(ok(tenants), /tenant z\?z\?z: sites 0/);
+    assert.doesNotMatch(tenants.text, /[\u202e\u2028]/);
+  }
 }));
 
 const lastActor = w => database(w).prepare('SELECT actor FROM audit ORDER BY seq DESC LIMIT 1').get().actor;
@@ -164,7 +169,9 @@ test('the audit chain of a hosted store gets a label, not the name of the OS use
   assert.match(lastActor(w), /(^|:)operator$/);
   ok(await w.run(['tenant', 'add', '--tenant', 'u', '--actor', 'night shift']));
   assert.match(lastActor(w), /(^|:)night shift$/);
-  refused(await w.run(['tenant', 'add', '--tenant', 'v', '--actor', 'a\nb']), /--actor is 1 to 64 characters/);
+  for (const actor of ['a\nb', 'a\u202eb', 'a\u2028b', 'x'.repeat(65)]) {
+    refused(await w.run(['tenant', 'add', '--tenant', 'v', '--actor', actor]), /--actor is 1 to 64 characters/);
+  }
 }));
 
 test('an operator command that only reads gets a read-only token', () => withSite('bunny', async w => {
