@@ -160,6 +160,53 @@ const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, 
   });
 }
 
+// #4087. The first case fails, and the cases after it write much more than the end that was shown before.
+const early = `import test from 'node:test';
+const secret = 'Zx9'.repeat(12);
+test('fails early', () => { throw new Error('the seeded reason in /home/person/work/case.mjs with ' + secret); });
+test('fails too', () => { throw new Error('the second reason ' + 'word '.repeat(2000)); });
+for (let i = 0; i < 100; i++) test('a case that passes, with a long name, number ' + i, () => {});
+`;
+const many = `import test from 'node:test';
+for (let i = 0; i < 25; i++) test('case ' + i, () => { throw new Error('reason'); });
+`;
+const baselines = {
+  State: content => run('state-mutations.mjs', 'const root = resolve(', ['move', 'race', ...Object.keys(unused)]
+    .map(list => `const ${list}Mutants = [];`).join('\n') + `\nconst storeMutants = ${JSON.stringify(red)};`, {
+    ...Object.fromEntries(Object.values(unused).map(name => [name + '_test.mjs', ''])), 'store.mjs': store, 'schema.sql': '',
+    'store-contract.mjs': '', 'store_test.mjs': content, 'race_test.mjs': '', 'state-move_test.mjs': '', 'state-move-contract.mjs': '' }),
+  ...Object.fromEntries(Object.entries(scripts).map(([label, [script, start, form, files]]) => [label, content =>
+    run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
+const read = file => readFileSync(join(source, file), 'utf8');
+const mutants = ${JSON.stringify([form('X1', change('a'), 'sees a')])};`,
+    { 'store.mjs': store, ...files, [Object.keys(files)[0]]: content })])),
+};
+for (const [label, baseline] of Object.entries(baselines)) {
+  test(label + ' mutants: each failed case of the unmodified tests is named with its message', () => {
+    // The check of the list reads the name of the test in the file.
+    const names = "// 'sees a' 'sees c'\n";
+    const result = baseline(names + early);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /Error: Unmodified tests failed: \S+ \(exit 1\), failed cases: 2\nnot ok: fails early\n/);
+    assert.match(result.stderr, /the seeded reason in case\.mjs with \[id\]/);
+    assert.match(result.stderr, /\nnot ok: fails too\n[^]*the second reason [^]* \[cut\]\n/);
+    assert.doesNotMatch(result.stderr, /Zx9|person|a case that passes/);
+    assert.ok(result.stderr.length < 4000, String(result.stderr.length));
+    assert.doesNotMatch(result.stdout, /as expected/);
+
+    const long = baseline(names + many);
+    assert.equal(long.status, 1);
+    assert.equal(long.stderr.match(/^not ok: /gm).length, 20);
+    assert.match(long.stderr, /failed cases: 25\n[^]*\nand 5 more failed cases\n/);
+
+    // The file does not load, so there is no case to name. With TAP output, Deno does not write the reason.
+    const stopped = baseline(names + "throw new Error('stopped at the start');");
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stderr, label === 'State' ? /Error: stopped at the start/ : /\(exit 1\), failed cases: 0\nerror: Test failed\n/);
+    assert.doesNotMatch(stopped.stderr, /^#.*pf-survivors/m);
+  });
+}
+
 test('a mutant that timed out is a survivor, and its line says so', () => {
   const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
 import { spawnSync } from 'node:child_process';

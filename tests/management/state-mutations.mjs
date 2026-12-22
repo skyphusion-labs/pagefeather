@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -604,7 +604,7 @@ if (process.argv.includes('--check')) {
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
     if (only && !chosen(list).length) continue;
     const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
-    if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
+    refuseFailedBaseline(testFile, storeBaseline);
     for (const [number, file, from, to, name] of chosen(list)) {
       if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(storeBaseline.stdout)) {
         throw new Error('The store test for ' + number + ' did not run');
