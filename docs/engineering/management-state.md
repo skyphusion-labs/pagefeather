@@ -184,8 +184,9 @@ the two. The digest covers the schema, not the rows.
 - The local driver is tested on a disposable database file. The D1 and Bunny DB
   drivers passed this contract only on offline copies. Each one also passed the
   live [race test](management-race.md), which has one case of this contract.
-- Bunny DB can lose a confirmed write if its primary fails. The time limit is
-  10 seconds or 4096 frames.
+- Bunny DB can lose a confirmed write if its primary fails, for example a token
+  revocation. The limit is 10 seconds or 4096 frames. See
+  [which writes, and what an owner must do](management-race.md#writes-that-bunny-database-can-lose).
 - Snapshot, restore and transfer do not support version 2. They refuse it. The
   text below is about version 1 stores only. A backup of a version 2 store is a
   copy of the database file with the service stopped.

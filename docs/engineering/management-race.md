@@ -9,17 +9,22 @@ services. `management/race/cli.mjs` is the command.
 
 | Driver | Constant | Writes | Live result |
 | --- | --- | --- | --- |
-| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139) |
-| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139) |
+| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804) |
+| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500) |
 
-The run used commit `314acaf907c49ccc2eb995f2684d25be22e11914`. Its limits:
+Both runs used commit `5bbf25e0f947c61e128c94f061eca2f189b584f6`. Their limits:
 
-- It is one run for each provider at that commit. A rare fault can stay hidden;
-  see the numbers below.
-- The Bunny database had a primary region only. The run does not show what the
-  store does with a replica.
+- It is one run for each provider at that commit, from one place. A rare fault can
+  stay hidden; see the numbers below.
+- The Bunny run asked for a primary in NY and a replica in DE. No plain read was
+  stale, so the run does not show what the store does when a replica is behind.
+- On Bunny Database each call of `operations.claim` ran with the limit on the work
+  lifted; see [below](#only-the-test-change-on-bunny-database). The refusal of
+  other work was tested offline only.
 - No run tested a failover of a provider, or the clock of the database after one.
-- Each provider also passed once on 2026-12-21, from an earlier version of the test
+- Each provider also passed before, with earlier code:
+  [both on 2026-12-22](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139),
+  and on 2026-12-21
   ([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
   [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
   Two D1 runs before that stopped on a lost reply, and the cause is not known.
@@ -34,10 +39,13 @@ has no constant, or if its constant is on with no link to a result.
 
 ### Only the test change on Bunny Database
 
-Bunny Database can lose a write that it confirmed, if its primary fails. The time
-limit is 10 seconds or 4096 frames. A revocation or a used challenge can then come
-back. That does no harm for the test change, because it has no effect on the site.
-It is not safe for other work.
+Bunny Database can lose a write that it confirmed, if its primary fails. A used
+challenge, or a token that was revoked, can then be good again and start work. The
+test change has no effect on the site, so it does no harm there. Other work can
+change the site, so it is not safe.
+
+The limit covers only work that starts. It does not protect the other writes. See
+[Writes that Bunny Database can lose](#writes-that-bunny-database-can-lose).
 
 So the driver declares a limit, `work`, and the store enforces it. `WORK` in
 `management/store-driver.mjs` has the values:
@@ -77,8 +85,42 @@ schema module.
 
 The race test claims work that has an approval, which is never the test change. So
 for that one method it lifts the limit, on its own copy of the driver, to test the
-transactions of the database. It confirms the test change under the limit. A
-test refuses each import of the race files outside the race test.
+transactions of the database. These cases call that method: many claimers, a
+revocation that races a claim or commits first, a lost reply, half of the rounds
+of both cases with two copies, the control, and a new generation. The other calls
+run under the limit, and so does each confirmation of the test change. A test
+refuses each import of the race files outside the race test.
+
+The claim races on Bunny Database are evidence about the transactions of the
+database. They are not evidence about a path that a Bunny host runs. In the store
+as shipped, `operations.claim` on Bunny Database always refuses: a claim needs an
+approval, and the test change never has one. The path that ships there is the
+confirmation of the test change. It ran under the limit.
+
+## Writes that Bunny Database can lose
+
+If the primary of Bunny Database fails, the database can lose the newest writes,
+also those that it confirmed. The limit is 10 seconds or 4096 frames. The limit on
+the work does not protect these writes. After a loss, the old state is back:
+
+| Confirmed write that is lost | What is true again |
+| --- | --- |
+| A token revocation | The token works. It can read again, and it can submit the test change |
+| The removal of a grant | The principal has the permission |
+| The disable of a passkey | The passkey can confirm the test change |
+| The suspension of an enrollment | The site is enrolled |
+| A change of a policy | The old policy applies |
+
+The store cannot show this loss, because the audit row of the write is lost with
+it. So keep your own record of these changes outside the database.
+
+After a known failure of the primary:
+
+1. Compare the tokens, grants, passkeys, enrollments and policies in the store
+   with your own record.
+2. Do each lost change again. Start with the token revocations.
+
+No run tested a failure of the primary.
 
 ## What the test does
 
@@ -256,7 +298,8 @@ the lost replies of the provider API. If a run stopped, `cause` says why.
 ## What the test does not show
 
 - The clock of the database after a failover, or on another primary.
-- A confirmed write that Bunny Database loses when its primary fails.
+- A confirmed write that Bunny Database loses when its primary fails. See
+  [what an owner must do](#writes-that-bunny-database-can-lose).
 - The D1 REST path. The run uses the binding, as the service does.
 - That a replica was running. The provider shows the regions where a replica can
   run, not where one runs.
