@@ -109,10 +109,13 @@ export async function main(args = process.argv.slice(2)) {
     const first = await target();
     const report = await local(first, { log: print }, test.race);
     if (report.verdict !== 'pass') showLog(first);
-    const second = await target();
-    // A server that fails between two cases must not hide the result and the log.
-    const contract = test.contract && await test.contract(second, print).catch(error => { print('the contract stopped: ' + reason(error)); return { failed: 1 }; });
-    if (contract?.failed) { report.verdict = 'fail'; showLog(second); }
+    // The contract closes the second server. Without a contract nothing would, so do not start one.
+    if (test.contract) {
+      const second = await target();
+      // A server that fails between two cases must not hide the result and the log.
+      const contract = await test.contract(second, print).catch(error => { print('the contract stopped: ' + reason(error)); return { failed: 1 }; });
+      if (contract.failed) { report.verdict = 'fail'; showLog(second); }
+    }
     print('offline ' + report.verdict + ' ' + JSON.stringify(report.usage) + '. This is not a live result.' + (first.setting ? ' ' + first.setting : ''));
     return report.verdict === 'pass';
   }

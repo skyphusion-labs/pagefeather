@@ -1,6 +1,7 @@
 // The install record (#3866). It is the only inventory of what an install made (B1, B4).
-// It holds names and ids. It holds no token, key or password (N10). The record also holds keyMark: 16
-// hex characters of a digest of the Bunny key (bunny.mjs), or the Cloudflare account.
+// It holds names and ids. It holds no token, key or password (N10). The record also holds keyMark. On Bunny
+// this is 16 hex characters of a digest of the API key (bunny.mjs). On Cloudflare it is the account id as
+// given, not a digest (cloudflare.mjs).
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
