@@ -1148,6 +1148,29 @@ export const contractCases = {
     assert.deepEqual([entry.actor, entry.principal], ['service:test-change', null]);
   },
 
+  async 'challenges: only the challenge and the passkey that started an operation match it'(host, create) {
+    const f = await setup(host, create);
+    const input = await confirmable(f), other = await confirmable(f, 'c2');
+    const started = (change = {}) => f.store.challenges.startedWith({ ...site, operationId: input.operationId,
+      challengeDigest: input.challengeDigest, credentialId: input.credentialId, ...change });
+    const unused = digestOf();
+    await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm', digest: unused,
+      operationId: input.operationId, ttl: TTL }), 'won');
+    assert.equal(await started(), false, 'not confirmed yet');
+    await kind(f.store.challenges.confirm({ ...input, claimId: id() }), 'won');
+    assert.equal(await started(), true);
+    await raw(f, 'UPDATE challenges SET expires_at = ' + PAST);
+    assert.equal(await started(), true, 'an expired challenge');
+    for (const [name, change] of Object.entries({
+      'a challenge that was never issued': { challengeDigest: digestOf() },
+      'a challenge that was not used': { challengeDigest: unused },
+      'another passkey': { credentialId: other.credentialId },
+      'another operation': { operationId: other.operationId },
+      'another site': { site: 's2' },
+      'another tenant': { tenant: 'u' },
+    })) assert.equal(await started(change), false, name);
+  },
+
   async 'test change: one that was left running ends with the next submission, and nothing else does'(host, create) {
     const f = await setup(host, create);
     const audits = async () => (await rows(f, 'SELECT count(*) AS n FROM audit'))[0].n;
