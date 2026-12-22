@@ -184,6 +184,18 @@ test('a read of another value just after an own write is not taken as stored (#4
 	assert.equal(log.puts, 3);
 });
 
+test('a second late read just after an own write is not taken as stored either (#4075)', async () => {
+	const { w, log, clock } = rig();
+	await w.set('k', 'v1', 60);
+	clock.advance(5000);
+	await w.set('k', 'v2', 60);
+	clock.advance(5000);
+	w.noteRead('k', 'v1');
+	w.noteRead('k', 'v1');
+	await w.set('k', 'v1', 60);
+	assert.equal(log.puts, 3);
+});
+
 test('a read of another value long after an own write is taken as stored (#4075)', async () => {
 	const { w, clock } = rig();
 	await w.set('k', 'v1', 60);

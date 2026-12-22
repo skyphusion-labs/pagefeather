@@ -123,7 +123,7 @@ export function createL2Writer({ put, del, now = () => Date.now(), minGapMs = 10
 			missed.delete(k);
 			const seen = last.get(k);
 			if (seen && seen.v === v) touch(k);
-			else if (seen && now() - (lastPut.get(k) || -Infinity) < 60_000) forget(k);
+			else if (now() - (lastPut.get(k) || -Infinity) < 60_000) forget(k);
 			else remember(k, v);
 		},
 		/** A persistent set of k to v (KV ttl seconds). Returns the promise to waitUntil, or null. */

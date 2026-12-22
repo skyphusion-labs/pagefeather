@@ -166,6 +166,8 @@ mutant "a read keeps the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.m
   'if (seen && seen.v === v) touch(k);' 'if (seen) touch(k);'
 mutant "a late read after an own write is taken as stored" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'just after an own write is not taken as stored' \
   '< 60_000) forget(k);' '< 0) forget(k);'
+mutant "a second late read after an own write is taken as stored" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a second late read just after an own write' \
+  'else if (now() - (lastPut.get(k)' 'else if (seen && now() - (lastPut.get(k)'
 mutant "a read does not end a miss" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a value read after a miss ends the miss' \
   'missed.delete(k);
 			const seen' 'const seen'
