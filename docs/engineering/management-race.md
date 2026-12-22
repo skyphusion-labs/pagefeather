@@ -52,8 +52,9 @@ The two copies are two store calls with the same claim ID. They send the same
 statements, so the database sees one request that arrived twice. Half of the
 rounds claim an operation and half add a grant. If the second copy fails before
 the first one is stored, it can find no row and get `unavailable`. So that is
-not a fault in the first of these two cases. `secondCopy` in the result counts
-the answers.
+not a fault in the first of these two cases. But if a change is stored, one of
+the two copies must get `won` or `unknown`. In the second case this must be the
+first copy. `secondCopy` in the result counts the answers.
 
 With no fault in 60 rounds, a fault that shows in more than 5 percent of the
 rounds is excluded with 95 percent confidence. For 40 rounds the value is 7
