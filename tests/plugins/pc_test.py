@@ -353,6 +353,20 @@ try:
         os.remove(mp)
     check("pc-fixture: all set installs it", fx(OKENV), 0)
     check("  the plugin is there", os.path.isfile(os.path.join(plugdir, "pc-known-bad", "pc-known-bad.php")), True)
+    # The trusted deployment must check the staged bundle against its actual destination.
+    staged = os.path.join(T, "build")
+    os.makedirs(staged)
+    with open(os.path.join(staged, "build-id.js"), "w") as build:
+        build.write('export default "ab96cafab127";\n')
+    def ready(site, tier, bid):
+        return fx({**OKENV, "SITE": site}, d=staged, args=("--check-build", tier, bid))
+    check("staged fixture matches the recorded build and throwaway", ready("pc1202a", "a", BID), 0)
+    check("a staged fixture cannot switch tiers", ready("pc1202b", "a", BID), 1)
+    check("a staged fixture cannot switch build ids", ready("pc1202a", "a", "aaaaaaaaaaaa"), 1)
+    marker = os.path.join(froot, "deploy/wfp/live-sites/pc1202a")
+    open(marker, "w").close()
+    check("a site marked live after the build is refused", ready("pc1202a", "a", BID), 1)
+    os.remove(marker)
     emptyd = os.path.join(T, "empty"); os.makedirs(emptyd)
     check("pc-fixture --check: a tree with no fixture passes with no variables", fx({}, d=emptyd, args=("--check",)), 0)
     check("pc-fixture --check: a tree with the fixture and no variables is refused", fx({}, args=("--check",)), 1)

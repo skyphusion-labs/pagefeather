@@ -273,10 +273,11 @@ deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; th
     tier_env
     plain_guard "$SITE" "$BUILD" || exit 43
     BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID   # #1670 M1: BUILD=0 names the build it deploys, and `site update` refuses a name that is not the staged id
+    PC_ROOT="$PFD" PC_FIXTURE=1 SITE="$SITE" tests/plugins/pc-fixture.sh --check-build "$TIER" "$BUILD_ID" "$APP/build" || exit 43
     pg_guard_wfp || exit 23   # #2067: in this subshell, in its environment, before the write
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
   [ "$rc" != 23 ] || { log "CHECK: the harness guard refused the account or the site map ($slug, $SITE): STOP"; exit 23; }
-  [ "$rc" != 43 ] || { log "CHECK: the ALLOW_PLAIN_BUILD guard refused ($slug, $SITE): STOP"; exit 43; }
+  [ "$rc" != 43 ] || { log "CHECK: the plain build or fixture guard refused ($slug, $SITE): STOP"; exit 43; }
   fetch_absent_ok "$O/deploy-$slug.log" || { log "CHECK: a fetch.sh line after the creds arrived, or no real deploy log ($slug)"; exit 41; }
   return $rc
 }
