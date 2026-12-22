@@ -2,6 +2,11 @@
 
 The planning code of the conformance START workflow (#2761, epic #2758 item 4). Python 3 standard library only, run with `python3 -I`. No network, no credential, no cloud call.
 
+Run `python3 -I tests/conformance/round/start_test.py` in a full checkout
+(#3861). An export of only `tests/conformance` and `tests/ci` omits
+`tools/box/box.py` and the deploy scripts the offline preflight checks.
+A failed preflight can leave the fake KV registry empty.
+
 | File | What it does |
 | --- | --- |
 | `kinds.py` | The 9 kinds as a fixed list, their permission names, the five Azure hosts, token life rules (MUST 22) and the box caps (MUST 26). `Refused` carries a fixed code. |
