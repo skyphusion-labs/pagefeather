@@ -144,7 +144,7 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
-export function managementStore(driver, { storeId, generation }) {
+function parts(driver, { storeId, generation }) {
   check({ storeId, generation }, { storeId: 'id', generation: 'positive' });
   const writer = sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
     AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')`;
@@ -674,9 +674,11 @@ export function managementStore(driver, { storeId, generation }) {
           AND ${notParked} AND (${Number(!idle)} = 1 OR ${nothingRuns})`,
         won => [nextGeneration(phase, won)], sql`1 = 1`);
     },
-    // The four steps of a state move. Only state-move.mjs calls them. last is
-    // the digest of the newest audit row that the caller checked, so a change
-    // after that check makes the step refused.
+  };
+
+  // The four steps of a state move. last is the digest of the newest audit row
+  // that the caller checked, so a change after that check makes the step refused.
+  const steps = {
     // Give up the authority of a paused store. No token works here after it.
     retire({ claimId, actor, destination, snapshot, last }) {
       check({ actor, last }, { actor: 'id', last: 'digest' });
@@ -754,10 +756,16 @@ export function managementStore(driver, { storeId, generation }) {
     },
   };
 
-  return {
+  return { steps, store: {
     // The database clock decides expiry here too, before the host sees the row.
     auth: authStore((text, params) => read({ sql: text, params }), ' AND expires_at > ' + NOW.sql),
     tenants, principals, sites, tokens, grants, enrollments, policies, operations, approvals, challenges, passkeys,
     writers, audit, resolve,
-  };
+  } };
 }
+
+export const managementStore = (driver, identity) => parts(driver, identity).store;
+// retire, open, abandon and reclaim. Only state-move.mjs may use them. Each one
+// reads only its own database. So open on a second copy of the same store makes
+// a second active writer. activateMove first proves that the source names this copy.
+export const moveSteps = (driver, identity) => parts(driver, identity).steps;

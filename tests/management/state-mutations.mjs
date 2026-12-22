@@ -119,6 +119,9 @@ const storeMutants = [
   ['S47', store, 'AND g.site = ${site} AND', 'AND (g.site = ${site} OR g.site IS NULL) AND', 'approvals: an approval needs'],
   ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],
   ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
+  ['S69', 'store.mjs', 'writers, audit, resolve,', 'writers: { ...writers, ...steps }, audit, resolve,', 'only state-move.mjs can use the steps'],
+  ['S70', 'operations.mjs', 'return get.get(', "'moveSteps'; return get.get(", 'only state-move.mjs can use the steps'],
+  ['S71', 'state-snapshot.mjs', "nextLink } from './store.mjs';", "nextLink } from './store.mjs';\nexport * as all from './store.mjs';", 'only state-move.mjs can use the steps'],
 ];
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.

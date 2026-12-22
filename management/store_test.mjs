@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -213,6 +213,24 @@ test('the service takes its generation from its configuration, never from the st
     }
     assert.ok(managementStore(driver, { storeId: 'store-1', generation: 1 }), 'control');
   } finally { db.close(); }
+});
+
+test('only state-move.mjs can use the steps that move the authority to another store', () => {
+  const { db, driver } = memory(schemaText);
+  try {
+    assert.deepEqual(Object.keys(managementStore(driver, { storeId: 'store-1', generation: 1 }).writers), ['get', 'initialize', 'advance']);
+  } finally { db.close(); }
+  // Also the files outside this directory that the npm package holds. A copy of
+  // this directory alone, as in the mutation suite, has no package.json.
+  const root = new URL('../', import.meta.url), list = new URL('package.json', root);
+  const files = existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')).files.filter(name => /\.m?js$/.test(name)) : [];
+  const shipped = [...product, ...files.map(name => ({ name, text: readFileSync(new URL(name, root), 'utf8') }))];
+  const using = pattern => shipped.filter(({ text }) => pattern.test(text)).map(({ name }) => name.replace(/^management\//, ''));
+  assert.deepEqual([...new Set(using(/\bmoveSteps\b/))].sort(), ['state-move.mjs', 'store.mjs']);
+  // An import of the whole module would hide the name.
+  const whole = /(?:\*(?:\s+as\s+\w+)?\s+from\s*|\bimport\s*\(\s*)['"`][^'"`]*\/store\.mjs/;
+  for (const text of ["import * as s from './store.mjs'", "export * from '../store.mjs'", "await import('./store.mjs')"]) assert.match(text, whole, 'control');
+  assert.deepEqual(using(whole), []);
 });
 
 test('caller text is always a parameter, never SQL', () => {
