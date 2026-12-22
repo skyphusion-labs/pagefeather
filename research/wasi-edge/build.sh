@@ -6,7 +6,7 @@ out=${1:?usage: build.sh OUTPUT_DIRECTORY [--embed WORDPRESS_FIXTURE]}
 shift
 fixture=
 if [ "$#" -ne 0 ]; then
-    if [ "$#" -ne 2 ] || [ "$1" != --embed ] || [ ! -f "$2/boot.php" ]; then
+    if [ "$#" -ne 2 ] || [ "$1" != --embed ] || { [ ! -f "$2/boot.php" ] && [ ! -f "$2/wp-assets-only" ]; }; then
         echo "usage: build.sh OUTPUT_DIRECTORY [--embed WORDPRESS_FIXTURE]" >&2
         exit 2
     fi
@@ -26,7 +26,7 @@ fi
 mkdir -p "$out"
 http_wit=$WASI_HTTP_WIT
 host_options=()
-if [ -n "$fixture" ] && [ -f "$fixture/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php" ]; then
+if [ -n "$fixture" ] && { [ -f "$fixture/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php" ] || [ -f "$fixture/wp-assets-only" ]; }; then
     if [ "${CONFORMANCE:-}" != on ] || [ "${THROWAWAY:-}" != 1 ]; then
         echo "Refusing a throwaway marker outside a conformance build" >&2
         exit 2

@@ -72,7 +72,26 @@ with patch.dict(os.environ, {'CONFORMANCE': 'on', 'THROWAWAY': '1'}):
     api = Mock()
     rejected(lambda: deploy.add(None, api, None, Namespace(wp_rehearsal=True)), 'public rehearsal')
     assert not api.mock_calls
-print("Conformance gate and generated origins passed")
+rejected(lambda: deploy.add(None, api, None, Namespace(assets_artifact=Path("unexpected.wasm"))),
+         "Split assets require")
+with tempfile.TemporaryDirectory(prefix="pf-asset-pair-") as directory:
+    work = Path(directory)
+    state = {"kind": "assets", "secret_ids": {}, "name": "pagefeather-wasi-012345abcdef"}
+    deploy.write_json(work / "site.json", state)
+    origin = "https://" + state["name"] + ".fastedge.app"
+    deployment = {"app_id": 8, "binary_id": 9}
+    build = "a" * 12
+    root_response = ({"status": 200, "build": build}, b"")
+    with patch.object(deploy, "deployed", return_value=(origin, deployment, {"build": build})), \
+            patch.object(deploy.check, "request") as request:
+        rejected(lambda: deploy.asset_origin(work, api, "b" * 12), "builds must match")
+        assert not request.called
+        request.side_effect = [root_response, ({"status": 200}, b"public")]
+        rejected(lambda: deploy.asset_origin(work, api, build), "private FastEdge asset build")
+        request.side_effect = [root_response, ({"status": 404}, b"")]
+        assert deploy.asset_origin(work, api, build) == origin
+        assert json.loads((work / "site.json").read_text())["deployment"] == deployment
+print("Conformance gate, matching private assets and generated origins passed")
 
 with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directory:
     work = Path(directory)
