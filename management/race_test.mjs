@@ -1,11 +1,13 @@
 // Offline tests of the hosted drivers and of the race test (N8, N27, N29).
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
 import { withoutWriterRow } from './race/call.mjs';
@@ -407,6 +409,31 @@ test('move test: a case with a lost reply runs again, and a case with no reply s
   lost = Infinity;
   const never = await movePart(adapt);
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
+});
+
+test('the local libSQL server does no automatic checkpoint, and a run that does not pass shows the end of its log', async () => {
+  // This server refuses each request, so the run and the contract do not pass.
+  const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')), sqld = join(dir, 'sqld');
+  const flags = globalThis.Deno ? ['run', '-A', '--quiet'] : [];
+  writeFileSync(join(dir, 'server.mjs'), `import { createServer } from 'node:http';
+import process from 'node:process';
+const port = process.argv[process.argv.indexOf('--http-listen-addr') + 1].split(':')[1];
+console.log('too old '.repeat(2000) + 'interval ' + process.env.SQLD_CHECKPOINT_INTERVAL_S);
+createServer((q, r) => { r.statusCode = q.url === '/health' ? 200 : 401; r.end(); }).listen(port, '127.0.0.1');
+`);
+  writeFileSync(sqld, `#!/bin/sh\nexec "${process.execPath}" ${flags.join(' ')} "${join(dir, 'server.mjs')}" "$@"\n`, { mode: 0o700 });
+  try {
+    const { status, stdout } = spawnSync(process.execPath, [...flags, fileURLToPath(new URL('./race/cli.mjs', import.meta.url)), 'rehearse', 'bunny', '--sqld', sqld],
+      { encoding: 'utf8', timeout: 30000 });
+    assert.equal(status, 1, stdout);
+    const ends = stdout.split('the end of the server log:\n').slice(1);
+    assert.equal(ends.length, 2, 'the race and the contract each show their server log');
+    for (const end of ends) {
+      assert.match(end, /^[^\n]*interval 3600\n/);
+      assert.ok(end.split('\n')[0].length < 8001, 'the log has a limit');
+    }
+    assert.match(stdout, /not a live result\. The local libSQL server ran with SQLD_CHECKPOINT_INTERVAL_S=3600, so it did no automatic checkpoint/);
+  } finally { rmSync(dir, { recursive: true }); }
 });
 
 test('move test: the judge reads the stored rows', () => {

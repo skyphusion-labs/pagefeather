@@ -77,6 +77,17 @@ node management/race/cli.mjs rehearse bunny --sqld /path/to/sqld
 server, and also runs the whole store contract. An offline pass is not a live
 result. One local server has no replica, no network and no failover.
 
+`rehearse bunny` starts the local libSQL server with
+`SQLD_CHECKPOINT_INTERVAL_S=3600`, so the server does no automatic checkpoint
+during a run. Without that setting, version 0.24.32 can give its write lock to a
+connection that is already closed, and then no write gets a reply
+([#3952](https://github.com/skyphusion-labs/pagefeather/issues/3952),
+[tursodatabase/libsql#2286](https://github.com/tursodatabase/libsql/issues/2286)).
+So an offline pass says nothing about the checkpoints of Bunny Database. It is
+not known if the hosted Bunny Database has this fault. If it has, writes hang and
+the driver answers `unknown`. If a run does not pass, the command prints the end
+of the server log.
+
 On a busy computer `check` can say `not valid`, because SQLite is so fast that
 requests do not overlap. A live run goes on in that case, but only if no case
 failed and the control was red.

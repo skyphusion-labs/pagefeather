@@ -14,7 +14,7 @@ import process from 'node:process';
 import { MAX_ROWS, PLAN, runRace } from './race.mjs';
 import { MOVE_PLAN, runMove, runMoveContract } from './move.mjs';
 import { bunny, cloudflare } from './providers.mjs';
-import { clean, errorType } from './noreply.mjs';
+import { clean, errorType, reason } from './noreply.mjs';
 import { loadRecord, newRecord, outside, Stop, teardown } from './record.mjs';
 import { localBunny, localD1, localSqlite, runContract } from './rehearse.mjs';
 
@@ -98,10 +98,16 @@ export async function main(args = process.argv.slice(2)) {
   if (command === 'rehearse') {
     if (name === 'd1' ? !values.wrangler : name !== 'bunny' || !values.sqld) throw new Stop('Give rehearse d1 --wrangler or rehearse bunny --sqld');
     const target = () => name === 'd1' ? localD1(values.wrangler) : localBunny(values.sqld);
-    const report = await local(await target(), { log: print }, test.race);
-    const contract = await test.contract(await target(), print);
-    if (contract.failed) report.verdict = 'fail';
-    print('offline ' + report.verdict + ' ' + JSON.stringify(report.usage) + '. This is not a live result.');
+    // The server log helps only if the run did not pass.
+    const showLog = ({ logEnd }) => { if (logEnd) print('the end of the server log:\n' + logEnd()); };
+    const first = await target();
+    const report = await local(first, { log: print }, test.race);
+    if (report.verdict !== 'pass') showLog(first);
+    const second = await target();
+    // A server that fails between two cases must not hide the result and the log.
+    const contract = await test.contract(second, print).catch(error => { print('the contract stopped: ' + reason(error)); return { failed: 1 }; });
+    if (contract.failed) { report.verdict = 'fail'; showLog(second); }
+    print('offline ' + report.verdict + ' ' + JSON.stringify(report.usage) + '. This is not a live result.' + (first.setting ? ' ' + first.setting : ''));
     return report.verdict === 'pass';
   }
   if (command === 'down') {
