@@ -38,6 +38,7 @@ const moveMutants = [
   ['M40', store, 'r.at > k.created - ${HOST_CHANGE_MARGIN}', 'r.at > k.created', 'a passkey stays off after a move from another'],
   ['M41', store, "AND NOT EXISTS (SELECT 1 FROM audit d WHERE d.event = 'passkey.disable' AND d.tenant = k.tenant\n            AND d.site = k.site AND d.subject = k.credential_id)", '', 'a passkey of the source is refused'],
   ['M42', store, 'SET enabled = 1 WHERE ${match} AND', 'SET enabled = 1 WHERE k.tenant = ${tenant} AND', 'a passkey of the source is refused'],
+  ['M43', 'install/passkey-enable.mjs', 'if (created !== time) {', 'if (false) {', 'passkey enable: the operator sees'],
   ['M37', snapshot, 'WHERE ${count(name)} = ${offset + first} AND EXISTS', 'WHERE EXISTS', 'a staging request that arrives'],
   ['M24', snapshot, 'WHERE ${sql([empty])}', 'WHERE 1 = 1', 'staging that stops'],
   ['M25', snapshot, 'COUNTED_TABLES.some(name => read[name] !== 0)', 'false', 'staging that stops'],
@@ -186,7 +187,7 @@ const raceMutants = [
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
-const moveTests = read('state-move-contract.mjs');
+const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
 for (const [number, file, from, , name] of moveMutants) {
   if (read(file).split(from).length !== 2 || !moveTests.includes("'" + name)) {
     throw new Error('Invalid mutation anchor or test: ' + number);

@@ -243,6 +243,10 @@ one of them. There is no call that enables all.
    a passkey was disabled after the snapshot, the copy does not know it.
 2. Call `enable` with the host name from the configuration of the new service.
 
+`management/install/passkey-enable.mjs` has these two steps for an operator
+command. It first prints the time, and changes nothing until it gets that time
+back.
+
 The store refuses the call in these cases. Then the person registers a new
 passkey.
 
