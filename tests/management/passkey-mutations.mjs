@@ -52,9 +52,9 @@ const mutants = [
   ['P38', flow, 'JSON.stringify(input) !== text || ', '', 'N18 N23: each route'],
   ['P39', flow, 'Object.keys(input).sort().join() !== [...fields].sort().join() ||', '', 'N18 N23: each route'],
   ['P40', flow, 'reader.cancel().catch(() => {});', '', 'an endless body'],
-  ['P41', flow, "if (result.kind !== 'ok') return failure(result.kind);", "if (result.kind !== 'ok') return reply(statuses[result.kind], result);", 'a reply has a fixed code'],
+  ['P41', flow, "if (result.kind !== 'ok') return failure(result.kind, result.retryAfter);", "if (result.kind !== 'ok') return reply(statuses[result.kind], result);", 'a reply has a fixed code'],
   ['P42', flow, "['register', 'confirm', 'refuse']", "['register', 'confirm', 'refuse', 'login']", 'N25: the purposes'],
-  ['P43', 'bunny.mjs', "import { edgeHandler } from './edge.mjs';", "import { edgeHandler } from './edge.mjs';\nimport './passkeys.mjs';", 'the routes are off'],
+  ['P43', 'hosts/bunny.mjs', "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../passkeys.mjs';", 'the routes are off'],
   ['P44', flow, 'nonce, purpose, ...record]', 'nonce, ...record]', 'N23: each part'],
   ['P45', flow, 'row.digest, row.enrollment_revision, row.policy_revision);', 'row.enrollment_revision, row.policy_revision);', 'N23: a confirmation is for one record'],
   ['P46', flow, "need(decisions.includes(purpose), 'purpose');", '', 'N23: a confirmation is for one record'],
@@ -70,9 +70,16 @@ const mutants = [
   ['P56', store, 'conditions.push(onePersonConfirms, passkeyGranted, ', 'conditions.push(onePersonConfirms, ', 'a passkey, grant or policy'],
   ['P57', flow, 'async ({ tenant, site, link }) =>', 'async ({ tenant, site, link, ttl }, MAX_TTL = { challenge: ttl ?? 300000 }) =>', 'the challenge lifetime'],
   ['P58', flow, 'async ({ tenant, site, operationId, purpose }) =>', 'async ({ tenant, site, operationId, purpose, ttl }, MAX_TTL = { challenge: ttl ?? 300000 }) =>', 'the challenge lifetime'],
+  ['P59', flow, 'adminOrigin: enrolled.admin_origin, options: {', 'adminOrigin: origin, options: {', 'the admin address of a registration'],
+  ['P60', flow, "need(retryAfter !== null, 'store');", '', 'registration: a link and its challenge'],
+  ['P61', flow, '{ error: { kind, retryAfter } }', '{ error: { kind } }', 'a full limit of challenges'],
+  ['P62', flow, 'signCount: repeat ? 0 : passkey.sign_count', 'signCount: passkey.sign_count', 'a test change ends'],
+  ['P63', flow, 'final: state !== \'running\'', 'final: true', 'a test change ends'],
+  ['P64', flow, 'const end = await completeTestChange(store, { tenant, site, operationId });', "const end = { kind: 'completed' };", 'a test change ends'],
+  ['P65', flow, "const repeat = purpose === 'confirm' && ", 'const repeat = ', 'a test change ends'],
 ];
 
-const tests = read('webauthn_test.mjs') + read('passkeys_test.mjs') + read('passkeys-contract.mjs');
+const tests = read('webauthn_test.mjs') + read('passkeys_test.mjs') + read('fixtures/passkeys-contract.mjs');
 const written = name => tests.includes("'" + name) || tests.includes("name + '" + name.replace(/^[ER]S256/, ''));
 for (const [id, file, from, , name] of mutants) {
   if (read(file).split(from).length !== 2 || !written(name)) throw new Error('Invalid mutation anchor or test: ' + id);

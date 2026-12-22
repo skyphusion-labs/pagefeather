@@ -4,14 +4,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { serveBunny } from './bunny.mjs';
+import { bunnyHost } from './hosts/bunny.mjs';
+import { cloudflareHost } from './hosts/cloudflare.mjs';
+import { WRITES_ON, WRITES_VAR } from './hosts/guard.mjs';
 import { managementHandler, openapi } from './http.mjs';
-import { origin, passkeyCases, post, rpId } from './passkeys-contract.mjs';
+import { origin, passkeyCases, post, rpId } from './fixtures/passkeys-contract.mjs';
 import { adminHostAllowed, deriveChallenge, passkeyFlow, passkeyPurposes, passkeyRoutes } from './passkeys.mjs';
 import { migrateStore } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { schemaText } from './store-contract.mjs';
-import worker from './worker.mjs';
 
 async function local(run) {
   const dir = mkdtempSync(join(tmpdir(), 'pf-passkeys-'));
@@ -126,13 +127,17 @@ test('N25: the purposes are a closed set, and no code sets a cookie', () => {
   assert.doesNotMatch(source, /cookie|access-control/i);
 });
 
-// The switch is that nothing imports the routes. The first host that does must
-// change this test, after the limit on live challenges exists.
+// The switch of the write routes does not turn these on. The first host that
+// imports them must change this test.
 test('the routes are off: every host answers 404 and no other file imports them', async () => {
   const hosts = {
     shared: managementHandler({}),
-    worker: request => worker.fetch(request, { CONTROLLER: {} }),
-    bunny: serveBunny({ net: { http: { serve: handler => handler } } }, {}),
+    'shared, writes on': managementHandler({ writeStore: {} }),
+    worker: request => cloudflareHost().fetch(request, { CONTROLLER: {}, PF_MANAGEMENT_ORIGIN: origin }),
+    'worker, writes on': request => cloudflareHost().fetch(request,
+      { CONTROLLER: {}, PF_MANAGEMENT_ORIGIN: origin, [WRITES_VAR]: WRITES_ON }),
+    bunny: bunnyHost({ origin }),
+    'bunny, writes on': bunnyHost({ origin, writes: WRITES_ON }),
   };
   const headers = { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
   for (const [name, handle] of Object.entries(hosts)) {
@@ -145,9 +150,9 @@ test('the routes are off: every host answers 404 and no other file imports them'
       }
     }
   }
-  assert.ok(!Object.keys(openapi().paths).some(path => path.includes('passkeys')));
+  for (const writes of [false, true]) assert.ok(!Object.keys(openapi({ writes }).paths).some(path => path.includes('passkeys')));
   const directory = new URL('./', import.meta.url);
   const files = readdirSync(directory, { recursive: true }).filter(file => /\.(mjs|js|ts)$/.test(file));
   const users = files.filter(file => /['"/]passkeys\.mjs['"]/.test(readFileSync(new URL(file, directory), 'utf8')));
-  assert.deepEqual(users.sort(), ['passkeys-contract.mjs', 'passkeys_test.mjs']);
+  assert.deepEqual(users.sort(), ['fixtures/passkeys-contract.mjs', 'passkeys_test.mjs']);
 });
