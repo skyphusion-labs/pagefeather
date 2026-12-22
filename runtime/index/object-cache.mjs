@@ -150,8 +150,20 @@ export function ocCount(k, field, stats) { const g = ocGroupOf(k) + "." + field;
 // bounded-TTL class of staleness; KV's min 60 s expiry is the cross-isolate bound.
 // #500: one KV writer per isolate: skip an unchanged PUT, at most one PUT per key per second (the
 // latest value), a cap per request, and 429s counted (oc-l2-writer.mjs). Made on first use.
+const KV_DROPS_PER_REQUEST = 200;
+const REDIS_DROPS_PER_REQUEST = 8;
 export function ocL2Writer(oc, getEnv) {
-	if (!oc.ocL2W) oc.ocL2W = createL2Writer({ put: (k, v, ttl) => l2Put(oc, getEnv(), k, v, ttl), del: (k) => l2Del(oc, getEnv(), k) });
+	if (!oc.ocL2W) oc.ocL2W = createL2Writer({
+		put: (k, v, ttl) => l2Put(oc, getEnv(), k, v, ttl), del: (k) => l2Del(oc, getEnv(), k),
+		// #4048. A KV invocation has 1,000 operations for reads, writes and deletes. Each Redis delete is an external
+		// subrequest, and Workers Free allows 50.
+		maxDrops: () => ocL2Backend(getEnv()) === 'redis' ? REDIS_DROPS_PER_REQUEST : KV_DROPS_PER_REQUEST,
+		overflow: () => {
+			if (!oc.token) return null; // no token on this kind of site: every key is deleted
+			console.log(JSON.stringify({ m: 'oc-l2-capped-token' }));
+			return oc.token.change();
+		},
+	});
 	return oc.ocL2W;
 }
 // pagefeather#3357: which persistent store a request uses, and whether it may use one at all. A store is on only when
@@ -209,7 +221,7 @@ async function l2Get(oc, env, key) {
 	const b = ocL2Backend(env);
 	if (b === null || !ocOwnKey(env, key)) return null;
 	const r = b === 'redis' ? await redisCall(oc, () => redisGet(env, ocL2HashOf(key), ocL2FieldOf(key)), true) : await env.OC_KV.get(key);
-	return typeof r === 'string' ? r : null;
+	return r === undefined ? undefined : typeof r === 'string' ? r : null;
 }
 async function l2Put(oc, env, key, v, ttl) {
 	const b = ocL2Backend(env);
@@ -265,7 +277,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 				let kv = null;
 				const l2key = await ocL2KeyNow(oc, env0, k);
 				const tl2 = Date.now();
-				try { if (l2key !== null) kv = await l2Get(oc, getEnv(), l2key); } catch { kv = null; }
+				try { if (l2key !== null) kv = await l2Get(oc, getEnv(), l2key); } catch { kv = undefined; }
 				stats.l2N++;
 				stats.l2Ms += Date.now() - tl2;
 				if (kv != null) {
@@ -273,6 +285,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 					ocL2Writer(oc, getEnv).noteRead(l2key, kv); // #500: a set of the same value needs no PUT
 					stats.ocHits++; stats.l2Hits++; ocCount(k, "l2hit", stats); out.push(kv); continue;
 				}
+				if (kv === null && l2key !== null) ocL2Writer(oc, getEnv).noteMiss(l2key); // #4048
 				ocCount(k, "l2miss", stats);
 			}
 			out.push(null);

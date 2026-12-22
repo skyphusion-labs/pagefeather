@@ -98,6 +98,92 @@ test('the per-request cap holds, and a new request starts it again', async () =>
 	assert.equal(log.puts, 4);
 });
 
+// pagefeather#4048: a set past the cap is not written, so the older value must leave the store.
+const capped = async (opts = {}) => {
+	const r = rig({ capPerRequest: 1, ...opts });
+	await r.w.set('spent', 'v', 60);
+	return r;
+};
+
+test('a set past the cap deletes the older value from the store (#4048)', async () => {
+	const { w, store, log, clock } = await capped();
+	store.set('k', 'OLD');
+	await w.set('k', 'NEW', 60);
+	assert.equal(store.has('k'), false);
+	assert.equal(w.counts.capped, 1);
+	assert.equal(w.counts.dropped, 1);
+	clock.advance(5000);
+	w.beginRequest();
+	await w.set('k', 'NEW', 60);
+	assert.equal(store.get('k'), 'NEW', 'a dropped key is written again, even with the same value');
+	assert.equal(log.r429, 0);
+});
+
+test('a capped set deletes nothing when the store holds the same value or did not hold the key (#4048)', async () => {
+	const { w, log } = await capped();
+	w.noteRead('same', 'v');
+	w.noteMiss('absent');
+	await w.set('same', 'v', 60);
+	await w.set('absent', 'v', 60);
+	assert.equal(log.dels, 0);
+});
+
+test('a miss does not count after this writer wrote the key, or in the next request (#4048)', async () => {
+	const { w, store, log, clock } = rig({ capPerRequest: 1 });
+	w.noteMiss('k');
+	await w.set('k', 'OLD', 60);
+	clock.advance(5000);
+	await w.set('k', 'NEW', 60);
+	assert.equal(store.has('k'), false, 'written after the miss, so the store held it');
+	w.noteMiss('later');
+	w.beginRequest();
+	await w.set('spent', 'v', 60);
+	const before = log.dels;
+	await w.set('later', 'v', 60);
+	assert.equal(log.dels, before + 1, 'a miss of an earlier request proves nothing now');
+});
+
+test('a capped set after a write within the gap deletes when the gap ends, never before (#4048)', async () => {
+	const { w, store, log, clock } = rig({ capPerRequest: 1 });
+	await w.set('k', 'OLD', 60);
+	const t0 = clock.now();
+	await w.set('k', 'NEW', 60);
+	assert.equal(store.has('k'), false);
+	assert.ok(clock.now() - t0 >= 1000, 'KV takes one write per second for a key, a delete too');
+	assert.equal(log.r429, 0);
+});
+
+test('a capped set replaces a value that waits for the gap: the waiting value is never written (#4048)', async () => {
+	const open = [];
+	const { w, store, log } = rig({ capPerRequest: 2, sleep: () => new Promise((ok) => open.push(ok)) });
+	await w.set('k', 'FIRST', 60);
+	const waiting = w.set('k', 'WAITING', 60);
+	await w.set('spent', 'v', 60);
+	assert.equal(w.set('k', 'NEWEST', 60), null, 'the scheduled run takes the delete');
+	for (const ok of open.splice(0)) ok();
+	await waiting;
+	assert.equal(store.has('k'), false);
+	assert.equal(log.puts, 2);
+});
+
+test('past the drop limit the writer asks once for the whole store to be left, then deletes no more (#4048)', async () => {
+	let asked = 0;
+	const { w, log } = await capped({ maxDrops: () => 3, overflow: () => { asked++; return Promise.resolve(true); } });
+	for (let i = 0; i < 10; i++) await w.set('k' + i, 'v', 60);
+	assert.equal(log.dels, 3);
+	assert.equal(asked, 1);
+	w.beginRequest();
+	await w.set('spent2', 'v', 60);
+	await w.set('k0', 'w', 60);
+	assert.equal(log.dels, 4, 'the next request has its own limit');
+});
+
+test('past the drop limit with no way to leave the store, every key is still deleted (#4048)', async () => {
+	const { w, log } = await capped({ maxDrops: () => 3, overflow: () => null });
+	for (let i = 0; i < 10; i++) await w.set('k' + i, 'v', 60);
+	assert.equal(log.dels, 10);
+});
+
 test('a delete always goes through, and cancels a pending write of the same key', async () => {
 	const { w, store, log } = rig();
 	await w.set('k', 'v1', 60);

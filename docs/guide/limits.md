@@ -549,6 +549,14 @@ A POST or other write request that reached PHP gets no retry delay. The response
 
 This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
 
+## A set past the write cap can leave an older object cache entry (#4048)
+
+One request starts at most 32 writes to the persistent object cache. For a set past that, the site deletes the key. Some cases stay, with KV or Redis. We read them in the code. We did not test them on the platform.
+
+- A request reads a key, finds nothing, and then sets it past the cap. No delete is sent. If another instance wrote the key in between, or KV still answered an earlier "not found", that value stays until it expires.
+- A site without the built-in database has no key token, so it deletes every such key. A request that does this for very many keys can pass the platform limit for one invocation (1,000 KV operations; with Redis on Workers Free, 50 external subrequests). The deletes past the limit fail, and those values stay until they expire.
+- A delete that the store refuses (for example the daily KV delete limit on Workers Free) leaves the value.
+
 ## A failed token change can bring old object cache entries back (#3851, #4016)
 
 This is about the built-in database. The site puts a random token in each key of the persistent object cache (KV or Redis), and drops the token when old entries must not be read again. A storage failure can stop that. The log line is `oc-token-failed`, with `op: delete` or `op: read`. That instance does not use the old token again, but it keeps this only in memory. If the instance ends before the next good storage access, the next one reads the old token, and entries made before are readable until they expire. On the built-in database, an entry with no expiry of its own lives 60 seconds in KV or Redis. An entry with its own expiry lives for that time, at most 24 hours. It can happen:
