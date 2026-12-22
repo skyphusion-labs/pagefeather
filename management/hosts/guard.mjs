@@ -2,8 +2,10 @@
 // It holds no provider code. A host file gives it the configured origin and the shared handler.
 import { gated } from '../store-driver.mjs';
 
+// The header that each reply has for the visitor. The install command gives it to a pull zone too.
+export const NO_CACHE = 'private, no-store, no-cache, max-age=0';
 const noCache = {
-  'cache-control': 'private, no-store, no-cache, max-age=0',
+  'cache-control': NO_CACHE,
   'cdn-cache-control': 'no-store',
   'surrogate-control': 'no-store',
 };

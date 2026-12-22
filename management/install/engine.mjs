@@ -446,6 +446,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         if (unproven !== NOT_SENT) await newCredential(record);
       }
       await deploy(record, bundle);
+      // A host with settings in front of the service. An earlier install can have none of them.
+      await provider.keepHeaders?.(record);
       const problems = await provider.check(record);
       const off = await notOn(record);
       if (off) problems.push(off);

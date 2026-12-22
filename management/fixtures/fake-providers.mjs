@@ -1,6 +1,7 @@
 // Test support, not shipped: fake Cloudflare and Bunny APIs behind one fetch function. Each database
 // is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
 // assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
+import { NO_CACHE } from '../hosts/guard.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { ungatedD1Driver } from '../d1-driver.mjs';
@@ -220,7 +221,7 @@ export function fakeCloud({ app = false } = {}) {
         // A live account adds 5 characters to the name of the linked pull zone (#3870).
         const made = id(), zone = id(), zoneName = `${json.Name}-${'c6' + zone}`;
         state.pullzones.set(zone, { Name: zoneName, Hostnames: [{ Value: zoneName + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
-          CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
+          CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0, EnableSmartCache: true, EdgeRules: [] });
         state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: zoneName }], variables: new Map(), secrets: new Map(), live: new Map(),
           liveVariables: new Map(), release: null, code: '', published: '' });
         return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: zoneName }] });
@@ -250,6 +251,15 @@ export function fakeCloud({ app = false } = {}) {
         EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
     }
     if (path.startsWith('/pullzone/loadFreeCertificate')) return reply(200, {});
+    if ((match = /^\/pullzone\/(\d+)\/edgerules\/(addOrUpdate|[a-z0-9-]+)$/.exec(path))) {
+      const zone = state.pullzones.get(match[1]);
+      if (!zone) return reply(404);
+      if (method === 'DELETE') { zone.EdgeRules = zone.EdgeRules.filter(rule => rule.Guid !== match[2]); return reply(204); }
+      // A send with no Guid makes a new rule. That a live account does so is not proven.
+      const guid = json.Guid ?? 'rule-' + id();
+      zone.EdgeRules = [...zone.EdgeRules.filter(rule => rule.Guid !== guid), { ...json, Guid: guid }];
+      return reply(201, { Guid: guid });
+    }
     if ((match = /^\/pullzone(?:\/(\d+))?(\/[A-Za-z]+)?(\?.*)?$/.exec(path))) {
       const [, key, action] = match;
       if (!key) return reply(200, { Items: list('pullzone', [...state.pullzones].map(([item, zone]) => ({ Id: Number(item), Name: zone.Name }))) });
@@ -300,12 +310,20 @@ export function fakeCloud({ app = false } = {}) {
         environmentNames: Object.keys(vars), driver: reads ? serviceDriver(found.db) : undefined,
         createStore: serviceStore({ storeId: vars.PF_MANAGEMENT_STORE_ID, generation: vars.PF_MANAGEMENT_GENERATION }) }));
     }
-    const response = await hosts.get(key)(request());
-    // The pull zone writes its own header for the visitor over that of the service.
-    const age = zone.CacheControlPublicMaxAgeOverride;
-    if (!(age >= 0)) return response;
+    return visitor(zone, await hosts.get(key)(request()));
+  }
+
+  // The header that the visitor gets through a pull zone, as measured on a live zone (#3994).
+  function visitor(zone, response) {
+    const rule = zone.EdgeRules.find(item => item.Enabled && item.ActionType === 5 &&
+      item.ActionParameter1?.toLowerCase() === 'cache-control' && item.Triggers?.[0]?.PatternMatches?.includes('*'));
+    const age = zone.CacheControlPublicMaxAgeOverride >= 0
+      ? zone.CacheControlPublicMaxAgeOverride : zone.CacheControlMaxAgeOverride;
+    const value = !state.ignoreRules && rule ? rule.ActionParameter2
+      : age >= 0 ? `public, max-age=${age}` : zone.EnableSmartCache ? 'no-cache' : null;
+    if (value === null) return response;
     const headers = new Headers(response.headers);
-    headers.set('cache-control', `public, max-age=${age}`);
+    headers.set('cache-control', value);
     return new Response(response.body, { status: response.status, headers });
   }
 
@@ -345,9 +363,16 @@ export function fakeCloud({ app = false } = {}) {
       if (matches(state.lose, method, path)) throw new TypeError('connection reset');
       return response;
     }
-    if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
+    const front = [...state.pullzones.values()].find(item => item.Hostnames.some(name => name.Value === hostname));
+    // Once a pull zone has the name, the zone answers for it.
+    if (state.answering === hostname && !front) return reply(200, { version: '1', status: 'ok' });
     const real = app ? await served(url, init) : null;
     if (real) return real;
+    if (front && pathname === '/api/v1/health') {
+      state.calls.push(`service ${pathname}`);
+      return visitor(front, new Response('{"version":"1","status":"ok"}',
+        { headers: { 'content-type': 'application/json', 'cache-control': NO_CACHE } }));
+    }
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
     const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname))?.[0];
     const script = zone && [...state.scripts.values()].find(item => item.linked.some(link => String(link.Id) === zone));

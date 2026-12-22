@@ -190,6 +190,18 @@ const installMutants = [
   ['I01', 'install/api.mjs', 'read && newKey && waits', 'newKey && waits', 'a write that gets 401 is sent once'],
   ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();', '', 'install waits for a new API token'],
 ];
+// The pull zone of the Bunny install. The named case of pull-zone_test.mjs must fail.
+const zoneMutants = [
+  ['Z01', 'install/bunny.mjs', 'if (!ruleProblem(found)) return;', '', 'simulated bunny: install gives the zone one header rule'],
+  ['Z02', 'install/bunny.mjs', '...(mine && { Guid: mine.Guid }), ', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z03', 'install/bunny.mjs', 'rule.Enabled === true && ', '', 'simulated bunny: status names a zone'],
+  ['Z04', 'install/bunny.mjs', 'rule.ActionParameter2 === NO_CACHE && ', '', 'simulated bunny: status names a zone'],
+  ['Z05', 'install/bunny.mjs', "rule.Triggers[0].PatternMatches?.join() === '*'", 'true', 'simulated bunny: status names a zone'],
+  ['Z06', 'install/bunny.mjs', 'if (rule) problems.push', 'if (false) problems.push', 'simulated bunny: status names a zone'],
+  ['Z07', 'install/bunny.mjs', 'if (!await visitorHeader(record)) problems.push', 'if (false) problems.push', 'simulated bunny: install is not done while'],
+  ['Z08', 'install/engine.mjs', 'await provider.keepHeaders?.(record);', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z09', 'install/bunny.mjs', "zone, { json: { CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0 } });", "zone, { json: {} });", 'simulated bunny: install sets both overrides'],
+];
 const revokeMutants = [
   ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
   ['B02', 'install/bunny.mjs', "storageRegion = 'us-east-1'", "storageRegion = 'eu-central-1'", 'install makes the database in the default regions'],
@@ -359,6 +371,12 @@ for (const [number, file, from, , name] of installMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const zoneTests = read('pull-zone_test.mjs');
+for (const [number, file, from, , name] of zoneMutants) {
+  if (read(file).split(from).length !== 2 || !zoneTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 const revokeTests = read('revoke_test.mjs');
 for (const [number, file, from, , name] of revokeMutants) {
   if (read(file).split(from).length !== 2 || !(revokeTests.includes("'" + name) || revokeTests.includes('`' + name))) {
@@ -386,7 +404,7 @@ for (const [number, file, from, , name] of engineMutants) {
   }
 }
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -406,7 +424,7 @@ if (process.argv.includes('--check')) {
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
-    ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
+    ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
