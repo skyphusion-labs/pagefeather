@@ -26,6 +26,11 @@ an unknown result, call `resolve(claimId)`. If the row exists, the write won.
 If it does not exist, the result stays unknown, because the request can still
 arrive. Never send the change again with a new claim ID.
 
+The network can deliver one request two times. The second copy changes nothing.
+If the caller gets the reply of the second copy, the result is `unknown`, and
+`resolve` finds the stored change. `submit` finds the operation itself and gives
+`existing`. A claim ID of other work changes nothing and gives `unavailable`.
+
 The database clock decides each expiry. The clock of the host does not.
 
 Only `management/store.mjs` and `management/schema.mjs` write to a version 2

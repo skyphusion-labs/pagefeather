@@ -8,7 +8,8 @@
 //   { kind: 'won', claimId }      the change is stored
 //   { kind: 'refused' }           a condition was not true; nothing changed
 //   { kind: 'unavailable' }       this request stored nothing
-//   { kind: 'unknown', claimId }  the reply was lost. Call resolve(claimId).
+//   { kind: 'unknown', claimId }  the reply was lost, or this same change is
+//                                 already stored. Call resolve(claimId).
 //                                 Never send the change again with a new claim.
 import { actions, approvalActions, packageActions, requiredAction } from './actions.mjs';
 import { historyQuery } from './history.mjs';
@@ -124,7 +125,9 @@ export function managementStore(driver, { storeId, generation }) {
   // effects is a function of the condition that the claim row exists. actor is
   // the name of an operator, or { kind, name }. The host must know all of it,
   // because the digest of the audit row covers it.
-  async function write({ claimId, event, tenant = null, site = null, subject, actor }, where, effects, fence = writer) {
+  // Resolves as write does, or to { kind: 'stored' } if this same change was
+  // stored before.
+  async function attempt({ claimId, event, tenant = null, site = null, subject, actor }, where, effects, fence) {
     check({ claimId }, { claimId: 'uuid' });
     if (typeof actor === 'string') {
       check({ actor }, { actor: 'id' });
@@ -135,7 +138,9 @@ export function managementStore(driver, { storeId, generation }) {
     const statements = [sql`INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest, previous)
       SELECT ${claimId}, ${tenant}, ${site}, ${event}, ${subject}, ${actor}, ${NOW}, ${digest},
         (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)
-      WHERE ${fence} AND ${where}`];
+      WHERE ${fence} AND ${where}`,
+    // A claim row of an earlier write must not start the effects of this one.
+    sql`INSERT INTO write_guard (ok) SELECT 0 WHERE changes() <> 1 AND ${won}`];
     for (const effect of effects(won, claimId)) {
       // Removal of old rows can find nothing to remove.
       if (effect.optional) { statements.push(effect.optional); continue; }
@@ -146,12 +151,24 @@ export function managementStore(driver, { storeId, generation }) {
     let results;
     try { results = await driver.atomic(statements); }
     catch (error) {
-      if (error instanceof StoreError && error.kind === 'unavailable') return { kind: 'unavailable' };
-      return { kind: 'unknown', claimId };
+      if (!(error instanceof StoreError) || error.kind !== 'unavailable') return { kind: 'unknown', claimId };
+      // This copy stored nothing. The network can deliver one request two times,
+      // so an earlier copy can have stored the change. The digest covers who
+      // acted on what. If the read fails, nobody knows.
+      try {
+        const row = await one(sql`SELECT digest FROM audit WHERE claim_id = ${claimId}`);
+        return { kind: row?.digest === digest ? 'stored' : 'unavailable' };
+      } catch { return { kind: 'unknown', claimId }; }
     }
     const changes = Array.isArray(results) && results.length === statements.length ? results[0]?.changes : null;
     if (changes === 1) return { kind: 'won', claimId };
     return changes === 0 ? { kind: 'refused' } : { kind: 'unknown', claimId };
+  }
+
+  // 'stored' is not 'won': only one caller can start the work of a claim.
+  async function write(row, where, effects, fence = writer) {
+    const result = await attempt(row, where, effects, fence);
+    return result.kind === 'stored' ? { kind: 'unknown', claimId: row.claimId } : result;
   }
 
   const scope = { tenant: 'id', site: 'id' };
@@ -307,22 +324,23 @@ export function managementStore(driver, { storeId, generation }) {
             AND state = 'active' AND revision = ${enrollmentRevision})`,
           sql`EXISTS (SELECT 1 FROM policies WHERE tenant = ${tenant} AND site = ${site} AND revision = ${policyRevision})`);
       }
-      const result = await write({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
+      const result = await attempt({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
         actor: { kind: 'token', name: requesterDigest } }, all(...conditions),
       won => [sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
           request, required_action, requester_token, expires_at, change_id, enrollment_revision, policy_revision)
         SELECT ${claimId}, ${tenant}, ${principal}, ${site}, ${key}, ${digest}, 'queued', ${NOW}, ${NOW},
           ${request}, ${action}, ${requesterDigest}, ${expires}, ${changeId}, ${enrollmentRevision}, ${policyRevision}
-        WHERE ${won}`]);
-      if (result.kind !== 'refused') return result;
+        WHERE ${won}`], writer);
+      if (!['refused', 'stored'].includes(result.kind)) return result;
+      const none = result.kind === 'stored' ? { kind: 'unknown', claimId } : result;
       try {
         const row = await one(sql`SELECT * FROM operations WHERE tenant = ${tenant} AND principal = ${principal}
           AND key = ${key} AND ${requester}`);
-        if (!row) return result;
+        if (!row) return none;
         const same = row.digest === digest && row.required_action === action &&
           row.requester_token === requesterDigest && row.change_id === changeId;
         return same ? { kind: 'existing', operation: row } : { kind: 'conflict' };
-      } catch { return { kind: 'unavailable' }; }
+      } catch { return none === result ? { kind: 'unavailable' } : none; }
     },
     // The requester stops its own queued work.
     cancel({ claimId, tenant, site, operationId, requesterDigest }) {

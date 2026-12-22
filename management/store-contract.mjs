@@ -370,6 +370,67 @@ export const contractCases = {
       .operations.claim({ ...input, claimId: id() }), 'unknown', 'an error of no known kind');
   },
 
+  async 'N3: a second copy of one request changes nothing, and the caller can find the stored change'(host, create) {
+    const f = await setup(host, create);
+    let double = false, copies = 0;
+    // The network delivers each request two times. The caller gets the second reply.
+    const twice = f.using({ read: s => f.driver.read(s), async atomic(statements) {
+      if (!double) return f.driver.atomic(statements);
+      await f.driver.atomic(statements);
+      copies++;
+      const before = await everything(f);
+      try { return await f.driver.atomic(statements); } finally {
+        assert.equal(await everything(f), before, 'the second copy changed something');
+      }
+    } });
+    let sent = 0;
+    await everyWrite({ ...f, store: twice }, async (name, send) => {
+      sent++;
+      double = true;
+      const claimId = id(), result = await send({ claimId });
+      double = false;
+      // The store finds the operation of a submission itself.
+      if (name === 'operation.submit') assert.deepEqual([result.kind, result.operation?.id], ['existing', claimId]);
+      else assert.deepEqual(result, { kind: 'unknown', claimId }, name);
+      const stored = await f.store.resolve(claimId);
+      assert.deepEqual([stored.kind, stored.event], ['won', name]);
+      assert.equal((await rows(f, 'SELECT count(*) AS n FROM audit WHERE claim_id = ?', claimId))[0].n, 1, name);
+    });
+    assert.equal(copies, sent);
+  },
+
+  async 'N3: if the store cannot say that a change is stored, the result is unknown'(host, create) {
+    const f = await setup(host, create);
+    const submission = testChange(f, 'a'), claimId = submission.claimId;
+    await kind(f.store.operations.submit(submission), 'won');
+    const blind = f.using({ atomic: s => f.driver.atomic(s), async read() { throw new StoreError('unavailable'); } });
+    await kind(blind.operations.submit(submission), 'unknown');
+    // The first read answers, and the read of the operation does not.
+    let reads = 0;
+    const half = f.using({ atomic: s => f.driver.atomic(s), async read(s) {
+      if (reads++) throw new StoreError('unavailable');
+      return f.driver.read(s);
+    } });
+    assert.deepEqual(await half.operations.submit(submission), { kind: 'unknown', claimId });
+    // The requester lost its authority, so the operation is not shown.
+    await raw(f, 'UPDATE tokens SET revoked_at = 1 WHERE digest = ?', f.dev.digest);
+    assert.deepEqual(await f.store.operations.submit(submission), { kind: 'unknown', claimId });
+  },
+
+  async 'N3: a used claim ID cannot do other work'(host, create) {
+    const f = await setup(host, create);
+    const mine = testChange(f, 'mine'), other = { ...testChange(f, 'other'), requesterDigest: f.lead.digest };
+    await kind(f.store.grants.add(f.grant('lead', actions.testChange)), 'won');
+    for (const submission of [mine, other]) await kind(f.store.operations.submit(submission), 'won');
+    const claimId = id();
+    const cancel = operationId => f.store.operations.cancel({ claimId, ...site, operationId, requesterDigest: f.dev.digest });
+    await kind(cancel(mine.claimId), 'won');
+    const before = await everything(f);
+    await kind(cancel(other.claimId), 'unavailable', 'the operation of another person');
+    await kind(cancel(mine.claimId), 'unknown', 'the same work again');
+    assert.equal(await everything(f), before);
+  },
+
   async 'N4: after the generation moves, each kind of write from the old writer changes nothing'(host, create) {
     const f = await setup(host, create);
     const raise = generation => raw(f, 'UPDATE writer_authority SET generation = ?', generation);
