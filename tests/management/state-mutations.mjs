@@ -197,9 +197,11 @@ const revokeMutants = [
   ['B07', 'install/engine.mjs', 'return response.status === 401;', 'return true;', 'a rotation is not confirmed when the service'],
 ];
 
-// The write switch of the install command. The named case of install_test.mjs must fail.
+// The write switch of the install command. The named case of write-switch_test.mjs must fail.
 const switchMutants = [
   ['W01', 'install/local.mjs', "record.writes = options.writes === 'on';", 'record.writes = false;', 'local: the write switch adds'],
+  ['W02', 'install/cloudflare.mjs', ' !== (record.writes === true)) {', ' && false) {', 'cloudflare: the deployed service gets the write switch'],
+  ['W03', 'install/cloudflare.mjs', 'writes: record.writes === true }', 'writes: false }', 'cloudflare: the deployed service gets the write switch'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.
@@ -286,9 +288,10 @@ for (const [number, file, from, , name] of revokeMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
-const switchTests = read('install_test.mjs');
+const switchTests = read('write-switch_test.mjs');
 for (const [number, file, from, , name] of switchMutants) {
-  if (read(file).split(from).length !== 2 || !switchTests.includes("'" + name)) {
+  if (read(file).split(from).length !== 2 || !(switchTests.includes("'" + name) ||
+    switchTests.includes('`${host}: ' + name.replace(/^\w+: /, '')))) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
@@ -327,7 +330,7 @@ if (process.argv.includes('--check')) {
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
     ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
-    ['operator-commands_test.mjs', operatorMutants], ['install_test.mjs', switchMutants]]) {
+    ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {

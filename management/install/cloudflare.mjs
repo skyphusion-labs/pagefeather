@@ -1,6 +1,7 @@
 // The Cloudflare part of install, status, upgrade and remove (#3866): one D1 database, one Worker,
 // and a custom domain if the owner gives one. The API shapes here are not yet checked on a live account.
 import { ORIGIN_VAR, checkWorkerBindings, workerBindings } from '../hosts/cloudflare-config.mjs';
+import { WRITES_VAR } from '../hosts/guard.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 import { apiClient, required } from './api.mjs';
 
@@ -112,6 +113,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
       if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong');
       const settings = (await call('GET', `${script(record.name)}/settings`)).result?.bindings ?? [];
       const origin = settings.find(binding => binding.name === ORIGIN_VAR);
+      if (settings.some(binding => binding.name === WRITES_VAR) !== (record.writes === true)) {
+        problems.push('the Worker has another write switch');
+      }
       try {
         checkWorkerBindings(settings);
         if (origin.text !== record.origin) problems.push('the Worker has another origin');
