@@ -545,6 +545,10 @@ A POST or other write request that reached PHP gets no retry delay. The response
 
 This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
 
+## A failed token delete can bring old object cache entries back (#3851)
+
+With the built-in database, the site drops its object cache token when it starts with `OBJECT_CACHE_L2` off. If that delete fails (the log line `oc-token-failed` with `op: delete`) and the instance ends, a later start with L2 on reads the old token again, and entries made before are readable until they expire.
+
 ## Database move checks row counts (#2374)
 
 The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
