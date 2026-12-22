@@ -30,6 +30,7 @@ const mutants = [
   ['G14', server, '<div id="change" hidden>',
     '<button type="button" id="confirm" hidden disabled>Confirm with passkey</button>\n<div id="change" hidden>', confirmTest],
   ['G15', server, '<p id="status" role="status"></p>', '<p id="status"></p>', 'screen reader'],
+  ['G16', server, '<p id="status" role="status"></p>', '<p id="status" role="status"></p><SCRIPT>alert(1)</SCRIPT >', 'pages: the markup escapes text'],
   ['C01', client, 'return codePoint(char);', 'return char;', shown],
   ['C02', client, 'all.length > limit;', 'false;', 'not exact: a cut value'],
   ['C03', client, 'detail.textContent = shown.text;', 'detail.innerHTML = shown.text;', shown],

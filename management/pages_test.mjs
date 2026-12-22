@@ -134,11 +134,15 @@ Deno.test('pages: the markup escapes text, has no inline script and names the co
   const hostile = passkeyPages({ flow: flowFor('https://manage.example') });
   for (const path of pagePaths) {
     const body = await (await hostile(new Request(edge + path))).text();
-    for (const [, attributes, inner] of body.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
-      assert.match(attributes, /src="\/assets\/pages\/(register|confirm)\.js"/);
-      assert.equal(inner, '');
-    }
-    assert.doesNotMatch(body, /<style|\sstyle=|\son[a-z]+=|<form/i, path);
+    // A browser reads a tag in any letter case, and an end tag with white space or attributes.
+    const scripts = [...body.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)];
+    assert.equal(scripts.length, 1, path);
+    // A script with no end tag is in this count too.
+    assert.equal(body.match(/<script/gi).length, 1, path);
+    const [[, attributes, inner]] = scripts;
+    assert.match(attributes, /^ type="module" src="\/assets\/pages\/(register|confirm)\.js"$/);
+    assert.equal(inner, '');
+    assert.doesNotMatch(body, /<(style|form)\b|[\s"'\/](style|on[a-z]+)\s*=/i, path);
   }
   assert.match(await get(pagePaths[0]), /<strong id="host">manage\.example<\/strong>/);
 });
