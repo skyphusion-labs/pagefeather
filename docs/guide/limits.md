@@ -547,7 +547,7 @@ This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`.
 
 ## A failed token change can bring old object cache entries back (#3851, #4016)
 
-This is about the built-in database. The site puts a random token in each key of the persistent object cache (KV or Redis), and drops the token when old entries must not be read again. A storage failure can stop that. The log line is `oc-token-failed`, with `op: delete` or `op: read`. That instance does not use the old token again, but it keeps this only in memory. If the instance ends before the next good storage access, the next one reads the old token, and entries made before are readable until they expire (at most 24 hours). It can happen:
+This is about the built-in database. The site puts a random token in each key of the persistent object cache (KV or Redis), and drops the token when old entries must not be read again. A storage failure can stop that. The log line is `oc-token-failed`, with `op: delete` or `op: read`. That instance does not use the old token again, but it keeps this only in memory. If the instance ends before the next good storage access, the next one reads the old token, and entries made before are readable until they expire. On the built-in database, an entry with no expiry of its own lives 60 seconds in KV or Redis. An entry with its own expiry lives for that time, at most 24 hours. It can happen:
 
 - at a start without the persistent cache (`OBJECT_CACHE=off`, `OBJECT_CACHE_L2` off, or no usable store), and at a start with the other store;
 - at `wp cache flush`, `wp_cache_flush_group`, a WP-CLI run, the install and a database import. These say that they failed, or did not run;
