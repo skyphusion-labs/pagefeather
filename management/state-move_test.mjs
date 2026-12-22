@@ -5,7 +5,7 @@ import { enablePasskey } from './install/passkey-enable.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { migrateStore } from './schema.mjs';
 import { schemaText } from './store-contract.mjs';
-import { moveCases, oldWriterChangesNothing, sideOf, usedStore, stagedMove, activation, freshNames } from './state-move-contract.mjs';
+import { WRITE_KINDS, moveCases, oldWriterChangesNothing, oldWriterWins, sideOf, usedStore, stagedMove, activation, freshNames } from './state-move-contract.mjs';
 import { CHUNK_ROWS, readSnapshot, stageSnapshot } from './state-snapshot.mjs';
 import { LOSS_WINDOW, activateMove } from './state-move.mjs';
 import { managementStore, newClaimId } from './store.mjs';
@@ -38,6 +38,11 @@ test('the check of the old writer is red for a store that does not look at the w
   };
   await freshNames(f);
   await assert.rejects(oldWriterChangesNothing(f, 'store-1', 1, broken), /tenant\.add of the old writer changed the store/);
+  // The control needs a store in which the old writer wins, and not the old writer row.
+  const { red, notRed } = await oldWriterWins(await freshNames(f), 'store-1', 1, managementStore);
+  assert.deepEqual([red.length, notRed.length], [0, WRITE_KINDS]);
+  await f.driver.atomic([{ sql: "UPDATE writer_authority SET generation = 1, phase = 'active'", params: [] }]);
+  await assert.rejects(oldWriterWins(f, 'store-1', 1, managementStore), /this is the current writer/);
 }));
 
 test('passkey enable: the operator sees the time first, and one passkey is turned on', () => local(async open => {

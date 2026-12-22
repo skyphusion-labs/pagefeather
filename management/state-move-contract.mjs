@@ -73,18 +73,27 @@ const begin = async open => {
 const settle = ({ store }, f) => kind(store.operations.settle({ ...op(), ...site, operationId: f.open.unknown, state: 'failed' }), 'won');
 const storeAt = (host, storeId, generation) => managementStore(host.driver, { storeId, generation });
 
+// The service that has the settings of the old writer, with its tokens back.
+async function oldWriter(f, storeId, generation, create) {
+  assert.notDeepEqual(await writerOf(f), { store_id: storeId, generation, phase: 'active' }, 'this is the current writer');
+  await raw(f, "UPDATE tokens SET revoked_at = NULL WHERE digest IN (?, ?)", f.dev.digest, f.lead.digest);
+  return { ...f, store: create(f.driver, { storeId, generation }) };
+}
+const refusesOldWriter = (name, send) => kind(send({ claimId: id() }), 'refused', name);
+// The number of names that everyWrite gives.
+export const WRITE_KINDS = 28;
+
 // Each kind of write from a service that has the settings of the old writer. The
 // store must not change. Then the control: the same write wins if this database
 // has the old writer row again. So each refusal came from the writer row.
 export async function oldWriterChangesNothing(f, storeId, generation, create = managementStore) {
   const now = await writerOf(f);
   const set = row => raw(f, 'UPDATE writer_authority SET generation = ?, phase = ?', row.generation, row.phase);
-  await raw(f, "UPDATE tokens SET revoked_at = NULL WHERE digest IN (?, ?)", f.dev.digest, f.lead.digest);
-  const old = { ...f, store: create(f.driver, { storeId, generation }) };
+  const old = await oldWriter(f, storeId, generation, create);
   const kinds = new Set();
   await everyWrite(old, async (name, send) => {
     const before = await everything(f);
-    await kind(send({ claimId: id() }), 'refused', name);
+    await refusesOldWriter(name, send);
     assert.equal(await everything(f), before, name + ' of the old writer changed the store');
     await set({ generation, phase: 'active' });
     await kind(send({ claimId: id() }), 'won', name + ' control');
@@ -92,6 +101,18 @@ export async function oldWriterChangesNothing(f, storeId, generation, create = m
     kinds.add(name);
   });
   return kinds.size;
+}
+// The control of this check, for a store that does not look at the writer row.
+// It runs each kind, and gives the names for which the check is red because the
+// old writer won. Kinds that do not need each other run at the same time.
+export async function oldWriterWins(f, storeId, generation, create) {
+  const red = new Set(), notRed = new Set();
+  await everyWrite(await oldWriter(f, storeId, generation, create), async (name, send) => {
+    const error = await refusesOldWriter(name, send).then(() => null, e => e);
+    if (error && error.code !== 'ERR_ASSERTION') throw error;
+    (error?.actual === 'won' ? red : notRed).add(name);
+  }, { together: true });
+  return { red: [...red].filter(name => !notRed.has(name)), notRed: [...notRed] };
 }
 
 // A driver that loses one request. With arrived, the store has it, and only the
@@ -182,7 +203,7 @@ export const moveCases = {
     await refusedWith(readSnapshot(source), 'authority', /was moved/);
     const mine = await everything({ driver: copy.driver });
     // everyWrite adds the tenant v and other rows, so remove the ones of usedStore.
-    assert.equal(await oldWriterChangesNothing(await freshNames(f), 'store-1', 1), 28);
+    assert.equal(await oldWriterChangesNothing(await freshNames(f), 'store-1', 1), WRITE_KINDS);
     assert.equal(await everything({ driver: copy.driver }), mine);
     await kind(storeAt(copy, 'store-2', 4).tenants.add({ ...op(), tenant: 'x' }), 'won', 'control');
   },
@@ -598,7 +619,7 @@ export async function freshNames(f) {
   await raw(f, "UPDATE writer_authority SET phase = 'active'");
   const statements = ['DELETE FROM challenges', 'DELETE FROM pending_registrations', 'DELETE FROM registration_links', 'DELETE FROM passkeys',
     'DELETE FROM approvals', 'DELETE FROM operations', "DELETE FROM policies WHERE site = 's2'", "DELETE FROM enrollments WHERE site = 's2'",
-    "DELETE FROM sites WHERE tenant = 'v'", "DELETE FROM principals WHERE tenant = 'v'", "DELETE FROM tenants WHERE id = 'v'",
+    "DELETE FROM grants WHERE principal = 'lead' AND action = 'sites.read'", "DELETE FROM sites WHERE tenant = 'v'", "DELETE FROM principals WHERE tenant = 'v'", "DELETE FROM tenants WHERE id = 'v'",
     "UPDATE writer_authority SET phase = 'paused'"];
   await f.driver.atomic(statements.map(sql => ({ sql, params: [] })));
   return f;

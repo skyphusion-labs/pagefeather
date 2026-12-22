@@ -345,6 +345,7 @@ test('move test: local SQLite passes and the store without the writer row is red
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.writesAfterThePause > 0 && report.usage.written < 20000);
+  assert.deepEqual([report.control.redKinds, report.control.notRed], [28, []]);
 });
 
 test('move test: a provider on which the old writer can write fails, and a control that is not red fails', async () => {
@@ -353,13 +354,15 @@ test('move test: a provider on which the old writer can write fails, and a contr
   assert.deepEqual([verdict, faults.length], ['fail', 1]);
   assert.match(faults[0], /tenant\.add 'won' !== 'refused'/);
   assert.equal(bad.verdict, 'fail');
-  // This driver repairs the control, so the control finds nothing.
+  // This driver repairs one kind of write of the control. So only 27 kinds are red.
   const green = await movePart(driver => ({ read: s => driver.read(s), atomic: list => driver.atomic(list.map(({ sql, params }) =>
-    ({ sql: sql.replaceAll(' OR 1 = 1)', ')'), params }))) }));
+    ({ sql: list[0].params.includes('passkey.disable') ? sql.replaceAll(' OR 1 = 1)', ')') : sql, params }))) }));
+  assert.ok(green.control.writesAfterThePause > 0);
+  assert.deepEqual([green.control.redKinds, green.control.notRed], [27, ['passkey.disable']]);
   assert.deepEqual([green.control.verdict, green.verdict], ['NOT RED', 'fail']);
   assert.ok(Object.values(green.cases).every(c => c.verdict === 'pass'));
   const none = await movePart(undefined, { controlPauses: 0 });
-  assert.deepEqual([none.control.verdict, none.verdict], ['NOT RED', 'fail']);
+  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 28]);
 });
 
 test('move test: a pause that no write meets is not valid, and the row limit stops the run', async () => {
@@ -380,6 +383,17 @@ test('move test: a case with a lost reply runs again, and a case with no reply s
   } });
   const once = await movePart(adapt);
   assert.deepEqual([once.verdict, once.cases[LIVE_CASES[0][1]].triedAgain, once.noReplies.count], ['pass', 1, 1]);
+  // The same for the control. The lost write is stored.
+  let drop = true;
+  const control = await movePart(driver => ({ ...driver, async atomic(list) {
+    const value = await driver.atomic(list);
+    if (drop && list[0].sql.includes(' OR 1 = 1)') && list[0].params.includes('grant.add') && list[0].params.includes('operator:op')) {
+      drop = false;
+      throw new StoreError('unknown', { cause: new NoReply('HTTP 503') });
+    }
+    return value;
+  } }));
+  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 28]);
   lost = Infinity;
   const never = await movePart(adapt);
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
