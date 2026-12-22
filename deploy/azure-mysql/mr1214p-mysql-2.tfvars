@@ -2,13 +2,17 @@
 # One server per MySQL box that can run at the same time, so no database is shared between boxes.
 # A server apart from the live one and from rc1212-mysql: its own resource group, name, state key
 # (azure-mysql/mr1214p-mysql-2.tfstate) and admin password. Never use the test state key or test.tfvars (README.md,
-# "A second, separate server"). Lifetime ends at sprint cleanup: destroy and read back by 2026-12-27 (CR #2403 is the precedent).
+# "A second, separate server"). Lifetime ends at sprint cleanup: destroy and read back by 2027-01-22 (CR #2403 is the precedent).
 environment = "sprint"
 
 resource_group_name = "rg-mr1214p-mysql-2"
 # A public DNS label (mr1214p-mysql-2.mysql.database.azure.com): unique across Azure, known only at apply time.
 # If Azure refuses the name, change it here and plan again.
 server_name = "mr1214p-mysql-2"
+
+# eastus2, not the module default: the conformance subscription may not create MySQL servers in eastus
+# (ProvisionNotSupportedForRegion, measured 2026-12-22, #4039). box-job.sh AZ_PLACEMENT names the same region.
+location = "eastus2"
 
 # General Purpose, not Burstable (Conrad 2026-12-15): 2 vCores, 8 GiB, no CPU credits to run out in a 3 to 5 hour
 # suite run. rc1212-mysql is B1ms, so numbers from these servers are not comparable with its numbers.
