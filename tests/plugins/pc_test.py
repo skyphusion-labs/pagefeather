@@ -1327,7 +1327,7 @@ MUTANTS = (
     ("main-no-marker-refusal", "PC-CLOCK N2: main does not refuse --live without find_marker", "tests/plugins/pc_run.py", "if bound > 0 and not hasattr(events, \"find_marker\"):", "if False and not hasattr(events, \"find_marker\"):"),
     ("clock-line-gone", "PC-CLOCK: no CLOCK line per window", "tests/plugins/pc_run.py", "        if clock_line(slug, priv):\n            print(clock_line(slug, priv), file=sys.stderr)\n", "        pass\n"),
     ("live-no-find-marker", "PC-CLOCK T1: the live reader has no find_marker (so the window is the box clock again)", "tests/plugins/pc_events.py", "    fn.find_marker = lambda token, t0, t1: _marker(api, service, token, t0, t1, say)\n", ""),
-    ("marker-any-path", "PC-CLOCK T1: find_marker takes the newest row with ANY path, not the marker's", "tests/plugins/pc_events.py", 'if isinstance(x.get("path"), str) and token in x["path"]]', 'if isinstance(x.get("path"), str)]'),
+    ("marker-any-path", "PC-CLOCK T1: find_marker takes the newest row with ANY path, not the marker's", "tests/plugins/pc_events.py", 'if x.get("path") == "/" + token + "/"]', 'if isinstance(x.get("path"), str)]'),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
 if not os.environ.get("PC_NO_MUTANTS"):

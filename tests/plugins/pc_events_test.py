@@ -229,6 +229,10 @@ check("  no row has the token yet: None (the poll waits, it never guesses)", E.f
 raises_class("  a failed read is a ReaderError, not None", lambda: E.find_marker(Api(None, cnt(1)), SVC, "pc-start-abc123", T0, T1), "query-failed")
 check("  the live reader has find_marker (RULING PC-CLOCK)", hasattr(E.live_events_fn(Api(MK, cnt(4)), SVC), "find_marker"), True)
 check("  and it finds the marker through the same read_window the window uses", E.live_events_fn(Api(MK, cnt(4)), SVC).find_marker("pc-start-abc123", T0, T1), T0 + 12)
+for path in ("/pc-end-zzz-more/", "/prefix/pc-end-zzz/", "/?next=/pc-end-zzz/"):
+    other = {"events": {"events": [{"timestamp": T0 + 12, "source": {"m": "req", "path": path}}]}}
+    check("a different path cannot close the window: " + path,
+          E.find_marker(Api(other, cnt(1)), SVC, "pc-end-zzz", T0, T1), None)
 # the newest row of the request is the marker time: a find_marker that takes the OLDEST (min) must read RED here (a mutant, loaded from the real source)
 src = open(os.path.join(HERE, "pc_events.py")).read()
 assert src.count("return max(ts) if ts else None") == 1
