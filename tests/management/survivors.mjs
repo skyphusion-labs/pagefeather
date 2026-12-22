@@ -3,8 +3,8 @@
 const found = [];
 
 // Print the output of the test now. The list at the end has only the names.
-export function survived(mutant, test, { status, signal, stdout, stderr }) {
-  const line = mutant + ' did not fail its named test: ' + test;
+export function survived(mutant, test, { status, signal, stdout, stderr, error }) {
+  const line = mutant + (error?.code === 'ETIMEDOUT' ? ' timed out in its named test: ' : ' did not fail its named test: ') + test;
   found.push(line);
   console.error(line + ' (exit ' + (status ?? signal) + ')\n' + stderr + stdout.slice(-1000));
 }

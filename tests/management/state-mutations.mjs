@@ -170,7 +170,7 @@ const raceMutants = [
   ['R02', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (!enabled) throw', 'hosted writes: a gate that is not'],
   ['R50', 'store-driver.mjs', 'gated(driver, enabled)', 'gated(driver, enabled = true)', 'hosted writes: a gate that is not'],
   ['R51', 'd1-driver.mjs', ', D1_WRITES_ENABLED);', ', true);', 'hosted writes: a driver with no live result'],
-  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514\n', '', 'hosted writes: a driver with no live result'],
+  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715\n', '', 'hosted writes: a driver with no live result'],
   ['R53', 'sql-store.mjs', 'export function authStore(', "import { gated } from './store-driver.mjs';\nexport const third = driver => gated(driver, true);\nexport function authStore(", 'hosted writes: a driver with no live result'],
   ['R54', 'bunny-driver.mjs', 'work: WORK.testChange,', 'work: WORK.any,', 'hosted writes: Bunny Database permits only the test change'],
   ['R55', 'store-driver.mjs', 'return Object.freeze({\n    work: driver.work,', 'return ({\n    work: driver.work,', 'hosted writes: Bunny Database permits only the test change'],

@@ -87,3 +87,13 @@ test('passkey mutants: each survivor is named, and the mutants after it run', ()
   deno('passkey-mutations.mjs', 'const tests = ', 'Passkey',
     four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), title]), { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' });
 });
+
+test('a mutant that timed out is a survivor, and its line says so', () => {
+  const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
+import { spawnSync } from 'node:child_process';
+survived('Route rule X1', 'slow', spawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { encoding: 'utf8', timeout: 300 }));
+refuseSurvivors();`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Error: Survivors: 1\nRoute rule X1 timed out in its named test: slow\n/);
+});

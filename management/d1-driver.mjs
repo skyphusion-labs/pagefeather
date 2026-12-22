@@ -4,7 +4,7 @@
 import { StoreError, WORK, checkStatement, failureKind, gated } from './store-driver.mjs';
 
 // On, because the live race test passed on D1 (N8):
-// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514
+// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715
 // If that result no longer holds for this driver, set it to false.
 export const D1_WRITES_ENABLED = true;
 

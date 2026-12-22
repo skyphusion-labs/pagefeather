@@ -15,10 +15,11 @@ const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-c
 const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
+const limit = 'N9: a store with a limit';
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
   ['R01', routes, 'return accepted.includes(text) ?', 'return accepted.includes(text.trim()) ?', own, one],
-  ['R02', routes, `['{"command":"test-change"}']`, `['{"command":"test-change"}', '{"command":"write"}']`, own, one],
+  ['R02', routes, '[testChangeRequest]', `[testChangeRequest, '{"command":"write"}']`, own, one],
   ['R03', routes, 'fatal: true, ignoreBOM: true', 'fatal: true', own, one],
   ['R04', routes, "import { newClaimId } from './store.mjs';", "import { newClaimId } from './store.mjs';\nimport './execution.mjs';", own, 'N20: no executor is reachable'],
   ['R05', routes, "if (request.headers.get('content-type') !== 'application/json') return refuse(415, 'unsupported_media_type');", '', own, refusals],
@@ -62,6 +63,8 @@ const mutants = [
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
   ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],
+  ['R46', routes, '    request: acceptedCommands[0],', `    request: '{"command": "test-change"}',`, own, limit],
+  ['R47', routes, ', unsupported: 409 }', ' }', own, limit],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

@@ -27,7 +27,7 @@ const writeRoutes = [
     description: 'The exact text, with no space: ' + acceptedCommands.join(' or '),
     enum: acceptedCommands.map(text => JSON.parse(text)) } } } },
   responses: { ...writeResponses, '200': accepted('The operation of an earlier request with this key'),
-    '201': accepted('Queued. A passkey must confirm it'), '409': { description: 'Refused, or another request has this key' },
+    '201': accepted('Queued. A passkey must confirm it'), '409': { description: 'Refused, not supported by this store, or another request has this key' },
     '415': { description: 'Content type is not application/json' }, '429': { description: 'The person or the tenant is at a limit',
       headers: { 'Retry-After': { description: 'Seconds until a place is free', schema: { type: 'integer' } } } } } },
   { path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}/cancel', parameters: [],

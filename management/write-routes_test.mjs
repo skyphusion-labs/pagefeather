@@ -14,7 +14,7 @@ import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { managementHandler, openapi } from './http.mjs';
 import { operationStore } from './operations.mjs';
 import { sqliteDriver, sqliteStore } from './sqlite.mjs';
-import { StoreError } from './store-driver.mjs';
+import { StoreError, WORK } from './store-driver.mjs';
 import { MAX_QUEUED_PER_PERSON, managementStore, newClaimId } from './store.mjs';
 import { completeTestChange } from './test-change.mjs';
 import { MAX_COMMAND_BYTES, TEST_CHANGE_TTL, acceptedCommands } from './write-routes.mjs';
@@ -214,6 +214,17 @@ test('N22: a submission has one reply for each refusal, and stores nothing', () 
   f.db.prepare('UPDATE tokens SET revoked_at = 1 WHERE digest = ?').run(f.tokens.lead.digest);
   assert.deepEqual(await refusal(await send(handle, f.tokens.lead)), [401, 'unauthenticated']);
   await submitted(f);
+}));
+
+test('N9: a store with a limit takes the test change, and an unsupported one is not a 503', () => setup(async f => {
+  const limited = work => f.using({ ...f.driver, work });
+  const before = f.count(), other = { claimId: newClaimId(), ...scope, key: 'other', request: '{"command":"write"}',
+    action: actions.write, requesterDigest: f.tokens.dev.digest, ttl: TEST_CHANGE_TTL };
+  // The controls: this limit refuses other work, and with no declared limit the store takes nothing.
+  assert.equal((await limited(WORK.testChange).operations.submit(other)).kind, 'unsupported');
+  assert.deepEqual(await refusal(await send(f.handler(limited(undefined)), f.tokens.dev)), [409, 'unsupported']);
+  assert.equal(f.count(), before);
+  await submitted(f, f.tokens.dev, f.handler(limited(WORK.testChange)));
 }));
 
 test('N22: a body without an end is stopped at the limit', () => setup(async f => {
