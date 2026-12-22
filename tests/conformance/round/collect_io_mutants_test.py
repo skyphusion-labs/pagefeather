@@ -36,6 +36,10 @@ DIRECT_HELD = ["test_read_members_refuses_a_held_member_on_its_own"]
 DIRECT_DUP = ["test_read_members_refuses_a_repeated_member_name_on_its_own"]
 
 MUTANTS = [   # (name, [edits], tests that must go red)
+    ("latency cap removed", [('if n == "latency.txt" and m.size > LAT.MAX_FILE:', 'if False:')], ["test_latency_member_release_and_size"]),
+    ("latency release bypassed", [('if n not in MEMBERS or ("results/" + n) not in released or not m.isfile():',
+                                    'if n not in MEMBERS or (n != "latency.txt" and ("results/" + n) not in released) or not m.isfile():')],
+     ["test_latency_member_release_and_size"]),
     ("held check off in _held_reads (both fetch_scan and _read_members)", [HELD_OFF], STUBS + DIRECT_HELD),
     ("repeated-name refusal off", [DUP_OFF], DIRECT_DUP),
     ("held check off AND repeated-name refusal off: a clean alias releases the held name", [HELD_OFF, DUP_OFF], FETCH_HOLDS + STUBS + DIRECT_HELD + DIRECT_DUP),
