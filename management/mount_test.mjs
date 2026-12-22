@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { parseOrigin } from './hosts/guard.mjs';
+import { guarded, parseOrigin } from './hosts/guard.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { ON, identity, mountCases, mountWorld, pagePaths } from './fixtures/mount.mjs';
 
@@ -40,7 +40,8 @@ const status = async ({ origin, handle }, path = pagePaths[0]) =>
 
 // The replies that a host makes itself, and one for an unknown path. The shared cases check every other reply.
 const refusals = {
-  local: w => [[local(w), '/no-such-path', 404], [{ ...local(w), host: 'evil.example' }, pagePaths[0], 421]],
+  local: w => [[local(w), '/no-such-path', 404], [{ ...local(w), host: 'evil.example' }, pagePaths[0], 421],
+    [{ origin: loopback, handle: guarded({ origin: parseOrigin(loopback, { localPort: 8787 }), handler() { throw Error('private'); } }) }, pagePaths[0], 503]],
   cloudflare(w) {
     const worker = (env, host = cloudflareHost()) => ({ origin: hosted, handle: request => host.fetch(request, env) });
     const env = { PF_MANAGEMENT_ORIGIN: hosted };

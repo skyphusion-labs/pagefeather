@@ -113,6 +113,17 @@ const get = async path => {
   return response && await response.text();
 };
 
+// The host gate sets some of these headers too, so a test of a host cannot see that a page lost one.
+Deno.test('pages: the page function itself sets each security header', async () => {
+  for (const path of [...pagePaths, ...assetPaths]) {
+    const { headers } = await pages(new Request(edge + path));
+    for (const [name, value] of [['x-content-type-options', 'nosniff'], ['referrer-policy', 'no-referrer'],
+      ['cache-control', 'no-store'], ['x-frame-options', 'DENY'], ['cross-origin-opener-policy', 'same-origin'],
+      ['cross-origin-resource-policy', 'same-origin']]) assert.equal(headers.get(name), value, path + ' ' + name);
+    assert.match(headers.get('content-security-policy'), /^default-src 'none'; .*frame-ancestors 'none'/, path);
+  }
+});
+
 Deno.test('pages: a query is not read, a wrong path is not a page and only GET serves one', async () => {
   for (const path of pagePaths) {
     const plain = await get(path);
