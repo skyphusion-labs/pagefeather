@@ -44,11 +44,16 @@ const mutants = [
   ['C12', client, 'if (JSON.stringify(begun.change) !== shown) {', 'if (false) {', 'a change that differs'],
   ['C13', client, 'say(messages.stopped);\n    return enable(true);', 'return;', 'a cancelled passkey request'],
   ['C14', client, 'remove();\n    say(gone);', 'say(gone);', 'expired'],
-  ['C15', client, `byId('done-title').focus();\n}\n\nasync`, '}\n\nasync', confirmTest],
+  ['C15', client, `byId('done-title').focus();\n}\n\n// Not final`, '}\n\n// Not final', confirmTest],
   ['C17', client, `if (begun.kind === 'limited') return stop(`, `if (false) return stop(`, 'limit at the registration page'],
   ['C18', client, `if (begun.kind === 'limited') {`, 'if (false) {', 'limit at the load of a change'],
   ['C19', client, 'if (begun.adminOrigin !== shown) {', 'if (false) {', 'limit at the registration page'],
   ['C20', client, 'retryAfter: value.error.retryAfter, ', '', 'limit at a second try'],
+  ['C21', client, 'done.final ? done : await settle(body, done)', 'done', 'not final: the page sends'],
+  ['C22', client, 'for (const wait of RETRY_WAITS) {', 'for (let at = 0; ; at++) {\n    const wait = RETRY_WAITS[at] ?? 1000;',
+    'not final: after a limit of tries'],
+  ['C23', client, `if (again.kind === 'ok') done = again;`, 'done = again;', 'not final: with no reply to any repeat'],
+  ['C24', client, `text = done.state === 'completed'`, 'text = true', 'not final: after a limit of tries'],
   ['C16', client, `if (done.kind !== 'ok') return stop(`, `if (false) return stop(`, 'a lost reply to a registration'],
 ];
 
