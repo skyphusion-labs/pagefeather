@@ -19,6 +19,22 @@ It does not qualify the replica or establish capacity. The four earlier writes r
 - Use [load.py](https://github.com/skyphusion-labs/pagefeather/blob/c87b461b/research/replica/load.py) with 96 Store API readers and four writers. Each series starts at the UTC time in the table. The first plan on each path was `woo 100 45`, `woo 100 45`, `wide 100 120`. The second used two `wide 100 120` windows on the same store. Reset all eight slots to Version6 before **each** wide window, including the first window of the second plan. Wait for the prior window to drain. Do not retry a failed operation.
 - Run `python3 research/replica/check_history.py RESULT.json` at `2448cd24` on each window separately. The checker starts at Version6, follows unique writes per product, checks aborts, and rejects impossible time order. A two-event commit and read passed locally. Both an omitted event and a stale read after a completed commit failed. The client also rejected a mismatched title and content pair.
 
+### Client inputs
+
+The table gives the workload arguments. The runner supplied a Python preamble before the client source. It sent the combined file to each disposable client and ran `python3 -I load.py`. The file held the load credential and temporary result URLs, so it stayed private. The equivalent inputs below use the fixture's hostname without a scheme, its nine product IDs in slot order and its load key. Use separate, short-lived PUT URLs for each series. Never give the client the operator token.
+
+```python
+hosts = {"woo": hostname, "wide": hostname}
+product_ids = ids
+product_id = ids[0]
+reader_count = 16
+key = load_key
+urls = {name: put_urls[name] for name in ("start", "progress", "result", "error")}
+plan = [["woo", 100, 45], ["woo", 100, 45], ["wide", 100, 120]]
+```
+
+For the second series, set `plan = [["wide", 100, 120], ["wide", 100, 120]]`. In that copy of the client only, change `if results['runs'] and mode in ('wide','woo'):` to `if mode in ('wide','woo'):`. This calls `reset_store(mode)` before **both** windows. It sends `POST /commit/6/0` through `POST /commit/6/7` in order and checks for HTTP 200 and `Version6` after each. The original guard skips the first reset when the results list is empty.
+
 ### Results
 
 | Path | Series UTC | Window | Seconds | Valid / admitted | Valid writes / attempted | Peak CPU % | Drain s | Full history |
@@ -40,6 +56,8 @@ All four single-product windows and two of the six wide windows passed the full 
 
 ### Induced failure after the load
 
+These controls ran the recovery code at `2448cd24`. Recovery on main changed in #3830 and #3874. These measurements do not establish a defect on current main.
+
 On the standalone store I deployed a separate control version, `cf7e2089-b0e1-464a-b5ba-96b7ce11f151`. Only the operator could select the existing frame-close failure in `runtime/fault-inject.mjs`. The load key could still perform a normal commit with the same control header. The first two attempts at version 7101 returned 200. They do not establish that the fault fired.
 
 On a later 7101 attempt and fresh savepoints 7201 and 7301, the object and client returned 500. Each had an unknown write outcome and a matching open frame with zero points and zero undone. The next commit saw the failed request's version as its prior value. For 7301 I also restarted the primary **after** the frame lookup and checked that its object identity changed before the next commit. A new object can share an isolate. This check does not establish what a cold isolate would recover. See [#3990](https://github.com/skyphusion-labs/pagefeather/issues/3990).
@@ -51,6 +69,8 @@ On WfP user version `f7f16c47-0079-4bea-81af-ef1fa5d4d9eb` the same three induce
 All four client and firewall deletions returned 204. Inventory checks found none of their IDs. After removing the two Workers, dispatch script and namespace, KV namespace and empty temporary bucket, I checked for the exact resources and both Durable Object namespace IDs. None remained. I revoked the run token and checked that the provider no longer returned it.
 
 ### Capture the next failure
+
+The December replay accepted only `kept`, `open` and `rolled-back`. It would have reported `ended-at-reset` as `unavailable`. For the next run the helper below also records `ended-at-reset` (#3992). At `2448cd24`, `relabelEnded` in `runtime/undo-log.mjs` can mark an open frame this way during recovery. The state alone does not establish rollback.
 
 On the private research fixture only, in the harness subclass of `PhpRuntime.fetch`, copy the synthetic write's `x-pf-req` from the object request to the response when present. Add `x-trial-status` from the object response status alongside `x-trial-timing`. After `site.fetch`, call the following helper only for commit, abort and savepoint. Keep the normal response unchanged for other operations.
 
@@ -67,7 +87,7 @@ export async function explain(response,env) {
   if(check.ok) {
    const {frame}=await check.json();
    if(frame===null) marker='absent';
-   else if(frame.req===id && ['kept','open','rolled-back'].includes(frame.state) && Number.isInteger(frame.points) && Number.isInteger(frame.undone)) {
+   else if(frame.req===id && ['kept','open','rolled-back','ended-at-reset'].includes(frame.state) && Number.isInteger(frame.points) && Number.isInteger(frame.undone)) {
     marker=[frame.state,frame.points,frame.undone].join('/');
    }
   }
@@ -80,5 +100,21 @@ export async function explain(response,env) {
 For a failed operation, retain the operation, slot, version, start and end, validation stage, object status, frame result, SQL, write-loss and reset headers. Keep request IDs and edge trace IDs private. The client also stopped on quota responses. The probe ran only after an error response with a request ID. A frame lookup can run recovery. It reports the state at lookup time. A null result does not prove that the request never ran. A kept frame can include an intentional abort.
 
 Local controls checked matching kept and rolled-back records, a null record, a different request ID and a missing frame field. They preserved the status, body and write-loss marker. A 200 and a 500 without an ID made no probe call.
+
+Before using the revised helper, save it as `probe.mjs` and run this local check beside it with `node check.mjs`. The matching reset row must retain its counts. A row for a different request must still fail the check for identity.
+
+```js
+import assert from 'node:assert/strict';
+import { explain } from './probe.mjs';
+
+for (const [req, expected] of [['q', 'ended-at-reset/2/1'], ['other', 'unavailable']]) {
+  const frame = { req, state: 'ended-at-reset', points: 2, undone: 1 };
+  const stub = { fetch: async () => Response.json({ frame }) };
+  const env = { PHP_RUNTIME: { idFromName: name => name, get: () => stub } };
+  const failed = new Response(null, { status: 500, headers: { 'x-pf-req': 'q' } });
+  const result = await explain(failed, env);
+  assert.equal(result.headers.get('x-trial-frame'), expected);
+}
+```
 
 For the next load run, use the [durable receipts experiment](https://github.com/skyphusion-labs/pagefeather/pull/3833) to join the intent to object entry, PHP result, frame close and client receipt even when no response arrives. Keep those stages separate. The old experiment cannot recover missing receipts after teardown.

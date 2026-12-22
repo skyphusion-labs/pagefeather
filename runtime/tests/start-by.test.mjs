@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { startByMs, objectShedPlan, startByResponse, START_BY_HEADER, CALL_HEADER, tagCallId, startByExempt, shedAnswer, recheckStartBy, CLOCK_LAG_MAX_MS, disconnectAnswer, disconnectSignal, tickFetch, tickResponse, TICK_PATH } from '../start-by.mjs';
 
+/** A request with only what object-error.mjs mayWrite reads (#4037). */
+const rq = (method) => ({ method, headers: new Headers(), url: 'https://site.test/' });
+
 test('startByMs: the default is the deadline minus a run allowance (30 s, or a third of a short deadline)', () => {
 	assert.equal(startByMs({}, 90000), 60000);
 	assert.equal(startByMs({}, 30000), 20000);
@@ -213,11 +216,11 @@ test('#721 wiring: the object hands its request.signal to the lock, refuses a re
 });
 
 test('#721 audit: a caller gone mid-call gets a quiet 499 that is never stored and says what may have been written', { timeout: 3000 }, async () => {
-	const post = disconnectAnswer('POST');
+	const post = disconnectAnswer(rq('POST'));
 	assert.equal(post.status, 499);
 	assert.equal(post.headers.get('x-write-loss'), 'unknown', 'a POST that started may have saved (the object run is never cancelled)');
 	assert.equal(post.headers.get('cloudflare-cdn-cache-control'), 'no-store');
-	assert.equal(disconnectAnswer('GET').headers.get('x-write-loss'), 'none');
+	assert.equal(disconnectAnswer(rq('GET')).headers.get('x-write-loss'), 'none');
 });
 test('#721 audit wiring: an unclassified error on a disconnected caller is answered, not thrown', () => {
 	const src = engineSrc();

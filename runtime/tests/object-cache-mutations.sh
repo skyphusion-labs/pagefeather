@@ -23,10 +23,16 @@ copy() {
   cp -R "$ROOT/deploy" "$T/repo/deploy"
 }
 # TAP on purpose: the default reporter is not TAP on every Node, and a mutant is judged by its `not ok <n> - <title>` line.
-run() { (cd "$T/repo/runtime" && node --test --test-reporter=tap "$1") > "$T/out" 2>&1; }
+# A .php test file is run with php; its `FAIL <label>` lines are written as TAP `not ok` lines, so one match serves both.
+run() {
+  case "$1" in
+    *.php) (cd "$T/repo/runtime" && php "$1") 2>&1 | sed 's/^FAIL /not ok 0 - /' > "$T/out"; return "${PIPESTATUS[0]}" ;;
+    *) (cd "$T/repo/runtime" && node --test --test-reporter=tap "$1") > "$T/out" 2>&1 ;;
+  esac
+}
 
 copy
-for f in tests/object-cache-namespace.test.mjs tests/object-cache.test.mjs tests/oc-l2-writer.test.mjs tests/perf-line.test.mjs tests/pure.test.mjs; do
+for f in tests/object-cache-namespace.test.mjs tests/object-cache.test.mjs tests/oc-l2-writer.test.mjs tests/perf-line.test.mjs tests/pure.test.mjs tests/entrypoints.test.mjs tests/cron-area.test.mjs tests/object-cache-isolated-test.php tests/object-cache-options-versions-test.php; do
   if run "$f" && ! grep -q '^ *not ok' "$T/out"; then echo "PASS base $f: green"; else echo "FAIL base $f: red before any mutant"; grep -E '^ *not ok|Error' "$T/out" | head -5; fails=$((fails + 1)); fi
 done
 
@@ -48,10 +54,11 @@ PY
   fi
 }
 NS=tests/object-cache-namespace.test.mjs
+PHP=tests/object-cache-isolated-test.php
 
 # #3357: the namespace is dropped from the key (the defect itself).
 mutant "the key has no namespace" index/pure.mjs $NS 'two sites on one store see none of each other' \
-  "'oc:' + ns + ':' + encodeURIComponent(k); }" "'oc:' + encodeURIComponent(k); }"
+  "'oc:' + ns + ':' + (token" "'oc:' + (token"
 # N4: the origin host is left out of the namespace.
 mutant "the namespace is the name alone" index/pure.mjs $NS 'the same SITE_NAME on a different SITE_ORIGIN host shares nothing' \
   "ns = n + '@' + host;" "ns = n;"
@@ -93,10 +100,67 @@ mutant "L2 off is silent" index/object-cache.mjs $NS 'a bad or absent SITE_NAME 
   "if (ocNamespace(env) === null) { l2OffLog('namespace'); return none; }" "if (ocNamespace(env) === null) { return none; }"
 # N3: a literal oc: key built outside the key function.
 mutant "a key is built by hand" index/object-cache.mjs $NS 'no oc: key literal' \
-  "kvKey = ocL2Key(env0, key)" "kvKey = 'oc:' + encodeURIComponent(key)"
+  "return t === null ? null : ocL2Key(env, k, t);" "return t === null ? null : 'oc:' + t + encodeURIComponent(k);"
+# #3851: the site token in the L2 key.
+mutant "the token is not in the key" index/pure.mjs $NS 'an entry is read by the next instance until a bulk change' \
+  "(token ? token + ':' : '') + " ""
+mutant "a bulk change keeps the token" index/object-cache.mjs $NS 'an entry is read by the next instance until a bulk change' \
+  "return oc.token ? oc.token.change() : true;" "return true;"
+mutant "an L2-off start keeps the token" index/object-cache.mjs $NS 'on, write, off, change, on, read gives nothing' \
+  "if (store === null) await oc.token.change();" "if (store === null) { /* kept */ }"
+mutant "an unreadable token still reaches the store" index/object-cache.mjs $NS 'an unreadable token makes no store call' \
+  "return t === null ? null : ocL2Key(env, k, t);" "return ocL2Key(env, k, t);"
+mutant "a failed change trusts the stored token" index/object-cache.mjs $NS 'a failed token change reports false' \
+  "const kept = mustMint ? undefined : await storage.get(OC_TOKEN_STORAGE_KEY);" "const kept = await storage.get(OC_TOKEN_STORAGE_KEY);"
+mutant "wp-cli keeps the token after the run" index/runtime-life.mjs $NS 'wp-cli moves the token before and after' \
+  "moved = await objectCacheBulkChange(oc);" "moved = true;"
+# #4015: the token outlives a start without the persistent cache, or serves the other store.
+mutant "OBJECT_CACHE=off keeps the token" index/object-cache.mjs $NS 'then OBJECT_CACHE=off, then on again' \
+  "return ocDropInOn(env) ? ocL2Backend(env) : null;" "return ocL2Backend(env);"
+mutant "a token serves the other store" index/object-cache.mjs $NS 'kv, then redis, then kv again' \
+  "kept.startsWith(store + ':') ? kept.slice(store.length + 1) : ''" "kept.slice(kept.indexOf(':') + 1)"
+mutant "the start does not read the token" index/object-cache.mjs $NS 'kv, then redis, then kv again' \
+  "else await oc.token.get();" ""
+# #4016: a failed token change is not reported.
+mutant "flush answers ok for a kept token" index/object-cache.mjs $NS 'flush answers not ok' \
+  "return { ok: await objectCacheBulkChange(oc) };" "await objectCacheBulkChange(oc); return { ok: true };"
+mutant "flush_group answers ok for a kept token" index/object-cache.mjs $NS 'flush_group answers not ok' \
+  "return { ok: oc.token ? await oc.token.change() : true };" "if (oc.token) await oc.token.change(); return { ok: true };"
+mutant "PHP flush ignores the reply" php/object-cache-js.php $NS 'return false when the bridge says not ok' \
+  "false === \$reply['ok'] ); // pagefeather#4016 (flush)" "false ); // pagefeather#4016 (flush)"
+mutant "PHP flush_group ignores the reply" php/object-cache-js.php $NS 'return false when the bridge says not ok' \
+  "false === \$reply['ok'] ); // pagefeather#4016 (flush_group)" "false ); // pagefeather#4016 (flush_group)"
+mutant "the install runs with a kept token" index/php-request.mjs $NS 'does not run the installer when the first token change fails' \
+  "if (!(await objectCacheBulkChange(oc))) return" "if (!(await objectCacheBulkChange(oc)) && !oc) return"
+mutant "the install hides a kept token" index/php-request.mjs $NS 'says so when the token does not change after the install' \
+  "status: moved ? 200 : 503" "status: 200"
 # #3369: options reach the store without a version in the key (the defect itself).
 mutant "unversioned options reach L2" index/pure.mjs $NS 'a late options set after an options drop' \
   "return g !== 'options' || isVersionedKey(k);" "return true;"
+
+# pagefeather#4026: a write with no request context (an object that woke for its alarm) must reach the store.
+mutant "a delete needs a request context" index/object-cache.mjs $NS 'a delete with no request context reaches the store' \
+  "if (l2all) { const l2key" "if (l2all && oc.ocCtx) { const l2key"
+mutant "a set needs a request context" index/object-cache.mjs $NS 'a set with no request context replaces the stored value' \
+  "ocL2Allowed(op.k) ? await" "ocL2Allowed(op.k) && oc.ocCtx ? await"
+mutant "an oversize set needs a request context" index/object-cache.mjs $NS 'a refused oversize set with no request context' \
+  "			if (l2all) {" "			if (l2all && oc.ocCtx) {"
+mutant "a failed leg's keys need a request context" index/object-cache.mjs $NS 'what a failed cron leg cached is dropped' \
+  "if (l2 && t !== null)" "if (l2 && oc.ocCtx && t !== null)"
+mutant "the alarm does not wait for the store" index/alarm-driver.mjs tests/entrypoints.test.mjs 'the alarm does not end while a write' \
+  "await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);" ""
+mutant "a cron leg keeps the last request's state" index/cron.mjs tests/cron-area.test.mjs 'the leg starts its own object-cache request state' \
+  "ocReqBegin(x.oc);" ""
+# pagefeather#4027: under x-oc-off a write drops the stored entry. These tests are PHP: the file is run, not node.
+mutant "a set under x-oc-off keeps the old entry" php/object-cache-js.php $PHP 'a set under x-oc-off drops the stored entry' \
+  "		\$this->drop_stored( \$key, \$group );
+		return \$this->put(" "		return \$this->put("
+mutant "a delete under x-oc-off keeps the old entry" php/object-cache-js.php $PHP 'a delete under x-oc-off reaches the store' \
+  "if ( \$this->stores( \$group ) ) { // #4027" "if ( \$this->persistent( \$group ) ) { // #4027"
+mutant "a delete under x-oc-off misses the versioned key" php/object-cache-js.php tests/object-cache-options-versions-test.php 'a delete of a versioned group under x-oc-off' \
+  "\$this->version_gate( \$group, true );
+		\$had" "\$this->version_gate( \$group );
+		\$had"
 
 # SM-22: the number of Redis reads in one request is not bounded (PHP sets the key count).
 mutant "Redis reads have no call bound" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \

@@ -339,6 +339,21 @@ await ok('add a site: deploy/provision makes it locked, on workers.dev, with its
   assert(!JSON.stringify(r).includes('test-key'), 'the key is in the response');
 });
 
+// pagefeather#4024: /_install answers 503 installed when the object cache entries could not be dropped. The password is still
+// returned, and the reply carries the one warning line.
+await ok('an install that stays 503 returns the password and the object cache warning', async () => {
+  const d = dispatcherStub();
+  const inner = d.get;
+  let n = 0;
+  d.get = (script) => ({ fetch: async (req) => (new URL(req.url).pathname === '/_install'
+    ? new Response(JSON.stringify({ out: n++ === 0 ? '{"installed":true,"user_id":1}' : '{"installed":"already"}' }), { status: 503 })
+    : inner(script).fetch(req)) });
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv({ DISPATCHER: d }), access(), fakeCloudflare())).json();
+  assert(r.ok && r.installed === true && typeof r.password === 'string' && r.password.length >= 12, JSON.stringify(r));
+  assert(r.cacheWarning === 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.', JSON.stringify(r));
+  assert(JS.includes('note.push(r.cacheWarning)'), 'the page does not show the warning');
+});
+
 await ok('a store: WooCommerce is turned on through the site itself', async () => {
   const cf = fakeCloudflare();
   const env = makeEnv();

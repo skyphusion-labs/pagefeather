@@ -142,3 +142,21 @@ test('a stale PHP message can report progress but cannot reach the transaction h
 	assert.equal(reply, RUN_ENDED_REPLY);
 	assert.equal(progress, 1);
 });
+
+test('the alarm does not end while a write to the persistent cache is not settled (#4026)', async () => {
+	const write = Promise.withResolvers();
+	const values = new Map([[CRON_LAST_KEY, Date.now()]]);
+	const object = {
+		env: { SITE_ORIGIN: 'https://site.example' },
+		ctx: { storage: { get: async (key) => values.get(key), put: async (key, value) => values.set(key, value), getAlarm: async () => Date.now() + 30_000 } },
+		async sendDuePurge() {},
+	};
+	const state = { phpPending: 0, lastSpikeEndAt: 0, packs: { storage: null }, oc: { held: new Set([write.promise]) } };
+	let ended = false;
+	const alarm = runRuntimeAlarm.call(object, state).then(() => { ended = true; });
+	await new Promise((ok) => setTimeout(ok, 20));
+	assert.equal(ended, false);
+	write.resolve();
+	await alarm;
+	assert.equal(ended, true);
+});

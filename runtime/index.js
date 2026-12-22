@@ -29,7 +29,7 @@ import { resetFailures, writeLossResponse, wantsJson, sqlShape, failedStatements
 import { holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
 import { createLedger, createSqlMeter } from './mem-ledger.mjs';
 import { createCronState, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY } from './index/cron.mjs';
-import { OBJECT_CACHE_BYTES, ocReqForget } from './index/object-cache.mjs';
+import { OBJECT_CACHE_BYTES, attachOcToken, ocReqForget } from './index/object-cache.mjs';
 import { createDbState, createFaultState, shapeTableNames, d1ping, undoFor, txnRecover } from './index/db-bridge.mjs'; // #1999: the database bridge
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
 import { MAIL_RETRY_PATH, SEND_TIMEOUT_MS, mailRetryDrain, consumeEmailQueue } from './index/email.mjs';
@@ -426,7 +426,7 @@ const bootContext = {
 	get runEpoch() { return runEpoch; },
 };
 const boot = (origin) => bootRuntime(origin, bootContext);
-const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle };
+const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc };
 
 // Upload state belongs to the Worker. Read the live bindings when an R2 operation uses them.
 const r2State = {
@@ -805,7 +805,7 @@ const objectRequestContext = {
 };
 
 const runtimeAlarmContext = {
-	dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot,
+	dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot, oc,
 	evictDrain, // #3294 (REVIEW-3312-ERNST F7): no cron leg starts while the object drains for /_evict
 	mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo,
 	get ENV() { return ENV; },
@@ -859,6 +859,7 @@ async function handle(req, env, url, spikeOk, maxBody, ctx) {
 return {
 	site, siteOrigin, purge, stats, mailState, evictDrain, retireForReset, undo, deleteFrameR2,
 	objectRequestContext, runtimeAlarmContext,
+	attachStorage: (storage, env) => attachOcToken(oc, storage, env),
 	get phpPending() { return phpPending; },
 	get ENV() { return ENV; },
 	set ENV(value) { ENV = value; },
@@ -878,6 +879,7 @@ export class PhpRuntime extends DurableObject {
 		super(ctx, env);
 		this.#engine = env.DB_IN_DO === 'on' ? createEngine() : worker;
 		this.#engine.ENV = env;
+		if (env.DB_IN_DO === 'on') this.#engine.attachStorage(ctx.storage, env); // #3851: the object-cache site token
 		const { undo, deleteFrameR2 } = this.#engine;
 		// A new object can reuse the module after ctx.abort(). Its predecessor's
 		// recovered flag and in-memory frame belong to the previous instance.

@@ -16,7 +16,7 @@
 //
 // Install, import, sqlimport and cron are exempt (OBJECT_CALL_EXEMPT_PATHS):
 // the caller passes deadlineMs 0 and this module does not abort them.
-import { mayHaveWritten } from './object-error.mjs';
+import { mayWrite } from './object-error.mjs';
 import { writeLossResponse } from './write-loss.mjs';
 
 export const DEFAULT_OBJECT_CALL_DEADLINE_S = 90;
@@ -80,15 +80,15 @@ export function isObjectCallDeadline(e) {
 	return !!(e && e.deadline === true && e.response);
 }
 
-// The client answer. A method that may have written (object-error.mjs
-// mayHaveWritten: anything but GET, HEAD or OPTIONS) gets the write-loss
+// The client answer. A request that may have written (object-error.mjs
+// mayWrite: not a plain GET, HEAD or OPTIONS) gets the write-loss
 // 500: the call was dispatched and aborted before any response headers, so
 // the handler may already have written. No frame is probed here, so this
 // never says nothing was saved and never sets x-isolate-reset. A safe
 // method gets 503, Retry-After and x-object-deadline, the same shape as an
 // isolate reset the client can retry.
-export function objectDeadlineAnswer({ method, objectName, json }) {
-	if (mayHaveWritten(method)) {
+export function objectDeadlineAnswer({ request, objectName, json }) {
+	if (mayWrite(request)) {
 		const wl = writeLossResponse('unknown', !!json);
 		const headers = { ...wl.headers, [OBJECT_DEADLINE_HEADER]: OBJECT_DEADLINE_VALUE };
 		if (objectName) headers['x-php-object'] = objectName;
@@ -124,7 +124,7 @@ export async function callPhpObject(stub, request, opts = {}) {
 	} catch (e) {
 		if (!(e && e.deadline === true)) throw e;
 		const ans = objectDeadlineAnswer({
-			method: opts.method || request.method,
+			request: opts.request || request,
 			objectName: opts.objectName || '',
 			json: !!opts.json,
 		});

@@ -8,6 +8,7 @@ if (mode === 'tracked-timeout' || mode === 'tracked-volume') {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });
   child.once('message', () => {
+    writeFileSync(process.argv[3] + '.ready', 'ready');
     if (mode === 'tracked-volume') {
       writeFileSync(process.argv[3] + '.volume', 'ready');
       process.stderr.write('x'.repeat(100000));

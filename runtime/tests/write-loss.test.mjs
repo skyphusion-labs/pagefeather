@@ -76,12 +76,12 @@ test('the request-killed path reports the failed count as unknown', () => {
 test('mayHaveWritten: every method but GET and HEAD; those keep the #349 retry', () => {
 	for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'post']) assert.equal(mayHaveWritten(m), true, m);
 	for (const m of ['GET', 'HEAD', 'get']) assert.equal(mayHaveWritten(m), false, m);
-	assert.equal(shouldRetryObjectError('memory', 'GET', 0), true);
-	assert.equal(shouldRetryObjectError('memory', 'POST', 0), false);
+	assert.equal(shouldRetryObjectError('memory', rq('GET'), 0), true);
+	assert.equal(shouldRetryObjectError('memory', rq('POST'), 0), false);
 });
 test('index.js toPhpObject: a writing method killed by a reset gets the 500 before the 503 is built', () => {
 	const src = engineSrc();
-	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {");
+	const branch = src.indexOf("if (objectErrorOutcome(kind, req, res.unsafe === true) === 'write-loss') {");
 	const wl = src.indexOf("writeLossResponse('unknown'", branch);
 	const h503 = src.indexOf('const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);', branch);
 	assert.ok(branch > 0 && wl > branch && h503 > wl, 'the write-loss answer comes before the 503 headers');
@@ -297,6 +297,32 @@ test('#795 statementFailureResponse: never a plausible wrong answer; retryable o
 	assert.equal(j.data.status, 500);
 });
 
+test('#3969 only read methods get a retry delay after PHP ran and the site database kept nothing', () => {
+	for (const json of [false, true]) {
+		for (const method of ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'CUSTOM']) {
+			const retry = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+			const req = new Request('https://example.test/', { method });
+			const sf = statementFailureResponse(2, json, false, req);
+			assert.equal(sf.status, 503);
+			assert.equal(sf.headers['retry-after'], retry ? '5' : undefined, method);
+			assert.equal(sf.headers['x-write-loss'], 'none');
+			assert.equal(sf.headers['cache-control'], 'no-store');
+			const message = json ? JSON.parse(sf.body).message : sf.body;
+			assert.match(message, /Nothing was saved in the site database/);
+			if (retry) {
+				assert.doesNotMatch(message, /external services/i);
+				assert.match(message, /try again in a few seconds/i);
+			} else {
+				assert.match(message, /Check external services before you try again/);
+			}
+			const unknown = statementFailureResponse(2, json, true, req);
+			assert.equal(unknown.status, 500);
+			assert.equal(unknown.headers['retry-after'], undefined);
+		}
+	}
+	assert.match(engineSrc(), /statementFailureResponse\(d\.failures\.length, [^;]+, saved, req\)/);
+});
+
 test('#795 the failure class: platform failures (retryable) against deterministic statement errors (WordPress handles them)', () => {
 	const platform = [
 		"Durable Object's isolate exceeded its memory limit and was reset.",
@@ -478,6 +504,9 @@ test('#1578 (ernst R1582 finding 4): a SAVEPOINT that does not exist (MySQL 1305
 
 // #1619: the write-loss event names the statements that failed: verb and table and the error CLASS, never a value.
 import { failedStatements } from '../write-loss.mjs';
+
+/** A request with only what object-error.mjs mayWrite reads (#4037). */
+const rq = (method) => ({ method, headers: new Headers(), url: 'https://site.test/' });
 test('#1619 failedStatements: verb, table and class; never the SQL values or the error text', () => {
 	const f = [
 		{ sql: "INSERT INTO wp_posts (post_title) VALUES ('jane@example.com')", error: "Durable Object's isolate exceeded its memory limit and was reset. secret-token-123" },
@@ -596,4 +625,20 @@ test('the normal PHP response filters Worker labels before appending headers', (
 
 test('the purge-reset response filters Worker labels before appending PHP headers', () => {
 	assert.match(engineSrc(), /for \(const \[k, v\] of Object\.entries\(r\.headers \|\| \{\}\)\) \{\s+if \(!phpCanSetLossHeader\(k\)\) continue;\s+for \(const one of \[\]\.concat\(v\)\) \{\s+try \{ out\.append\(String\(k\), String\(one\)\);/);
+});
+
+test('#4019 a REST method override can make a read run a write route', () => {
+	for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+		for (const req of [
+			new Request('https://example.test/wp-json/posts?_method=DELETE', { method }),
+			new Request('https://example.test/?rest_route=/posts', { method, headers: { 'X-HTTP-Method-Override': 'POST' } }),
+		]) {
+			const answer = statementFailureResponse(1, true, false, req);
+			assert.equal(answer.status, 503);
+			assert.equal(answer.headers['retry-after'], undefined);
+			assert.match(JSON.parse(answer.body).message, /Check external services/);
+		}
+		const read = new Request('https://example.test/?rest_route=/posts', { method });
+		assert.equal(statementFailureResponse(1, false, false, read).headers['retry-after'], '5');
+	}
 });
