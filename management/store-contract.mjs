@@ -206,6 +206,7 @@ async function everyWrite(f, run) {
   const other = { tenant: 't', site: 's2' };
   await write('enrollment.active', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'active', expectedRevision: 0 }));
   await write('enrollment.suspended', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'suspended', expectedRevision: 1 }));
+  await write('enrollment.resumed', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'active', expectedRevision: 2, resume: true }));
   await write('policy.set', c => s.policies.set({ ...c, actor: op, ...other, selfConfirm: false, expectedRevision: 0 }));
 
   const submit = async key => {
@@ -489,7 +490,7 @@ export const contractCases = {
       await raise(1);
       await kind(send({ claimId: id() }), 'won', name + ' control');
     });
-    assert.equal(seen.size, 28, [...seen].join(' '));
+    assert.equal(seen.size, 29, [...seen].join(' '));
     await kind(f.store.writers.advance({ claimId: id(), actor: 'op', phase: 'paused' }), 'won');
     const next = f.using(f.driver, 2);
     const grant = f.grant('lead', actions.siteRead);
@@ -586,11 +587,34 @@ export const contractCases = {
       assert.ok(row.actor, name);
       events.add(name);
     });
-    assert.equal(events.size, 28);
+    assert.equal(events.size, 29);
     const chain = await rows(f, 'SELECT digest, previous FROM audit ORDER BY seq');
     chain.forEach((row, i) => assert.equal(row.previous, i ? chain[i - 1].digest : null));
     const { full, ...checked } = await f.store.audit.verify();
     assert.deepEqual(checked, { ok: true, count: chain.length, last: chain.at(-1).digest });
+  },
+
+  async 'operator: a resume needs a suspended site and its admin origin'(host, create) {
+    const f = await setup(host, create);
+    const set = change => f.store.enrollments.set({ claimId: id(), actor: 'op', ...site, adminOrigin: 'https://wp.example',
+      state: 'active', expectedRevision: 1, resume: true, ...change });
+    await kind(set(), 'refused', 'the site is active');
+    await kind(set({ state: 'suspended', resume: false }), 'won');
+    await kind(set({ expectedRevision: 2, adminOrigin: 'https://other.example' }), 'refused', 'another origin');
+    await kind(set({ expectedRevision: 2, site: 's2' }), 'refused', 'a site with no enrollment');
+    await kind(set({ expectedRevision: 2 }), 'won', 'control');
+    assert.equal((await f.store.enrollments.get('t', 's')).state, 'active');
+  },
+
+  async 'operator: the tenant list counts what each tenant has'(host, create) {
+    const f = await setup(host, create);
+    const counts = async () => (await f.store.tenants.list()).map(row =>
+      [row.id, row.sites, row.enrolled, row.principals, row.passkeys, row.tokens].join());
+    assert.deepEqual(await counts(), ['t,2,1,2,0,2', 'u,1,0,2,0,1']);
+    await enabledPasskey(f, 'lead', 'listed');
+    await raw(f, 'UPDATE tokens SET expires_at = ' + PAST + " WHERE tenant = 'u'");
+    await raw(f, 'UPDATE tokens SET revoked_at = 1 WHERE digest = ?', f.dev.digest);
+    assert.deepEqual(await counts(), ['t,2,1,2,1,1', 'u,1,0,2,0,0']);
   },
 
   async 'operations: retry, cancel, expiry and scope'(host, create) {

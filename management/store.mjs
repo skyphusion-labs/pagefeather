@@ -289,8 +289,11 @@ export function managementStore(driver, { storeId, generation }) {
         { actor: 'id', ...scope, adminOrigin: 'origin', expectedRevision: 'count' });
       if (!['active', 'suspended'].includes(state) || resume && state !== 'active') throw new Error('Invalid store input: state');
       return write({ claimId, event: 'enrollment.' + (resume ? 'resumed' : state), tenant, site, subject: adminOrigin, actor },
-        sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
+        all(sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
           AND COALESCE((SELECT revision FROM enrollments WHERE tenant = ${tenant} AND site = ${site}), 0) = ${expectedRevision}`,
+          // A resume is only of a suspended row, with the origin that it has.
+          ...(resume ? [sql`EXISTS (SELECT 1 FROM enrollments WHERE tenant = ${tenant} AND site = ${site}
+            AND state = 'suspended' AND admin_origin = ${adminOrigin})`] : [])),
         won => [sql`INSERT INTO enrollments (tenant, site, admin_origin, revision, state)
           SELECT ${tenant}, ${site}, ${adminOrigin}, 1, ${state} WHERE ${won}
           ON CONFLICT (tenant, site) DO UPDATE SET admin_origin = excluded.admin_origin,

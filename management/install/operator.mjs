@@ -5,7 +5,7 @@ import { issueToken } from '../auth.mjs';
 import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, managementStore, newClaimId } from '../store.mjs';
-import { auditLines, tenantLine } from './audit-lines.mjs';
+import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { refuse, requireAcceptedHost } from './record.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
@@ -33,7 +33,7 @@ const time = value => value === null || value === undefined ? 'unknown' : new Da
 export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
   sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   // Each line is one line, whatever a value from the store holds.
-  const out = line => print(line.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, '?'));
+  const out = line => print(line.replace(HIDDEN, '?'));
   await checkStore(driver, record.provider);
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { readTokenFile } from '../../deploy/provision/site-command.mjs';
 import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
+import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
 import { installLocal, sqliteAt, upgradeLocal } from './local.mjs';
 import { operate } from './operator.mjs';
@@ -66,6 +67,8 @@ upgrade:
                                   service is down until the new code is published
 remove:
   --delete-store                  delete the database too (default: keep it)
+  --accept-unproven-delete KIND   the delete of KIND was sent with another key and cannot be proven:
+                                  record it as removed. Exits 3
 
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 
@@ -81,7 +84,8 @@ const only = {
     '--abandon-step': 'abandon' },
   status: { ...cloud, '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
   upgrade: { ...cloud, '--rotate-store-credential': true },
-  remove: { ...cloud, '--delete-store': true, '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
+  remove: { ...cloud, '--delete-store': true, '--accept-unproven-delete': 'acceptUnproven',
+    '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
   'tenant add': { ...cloud, '--tenant': 'tenant' },
   'principal add': { ...cloud, '--tenant': 'tenant', '--principal': 'principal' },
   'site add': { ...cloud, ...site },
@@ -115,7 +119,7 @@ export function parseManage(argv) {
   if (verb === 'grant' && ['add', 'remove'].includes(rest[0])) verb = 'grant ' + rest.shift();
   if (['tenant', 'principal', 'site'].includes(verb) && ['add', 'list'].includes(rest[0])) verb += ' ' + rest.shift();
   if (!Object.hasOwn(only, verb)) refuse(manageUsage);
-  const options = { verb, resolve: {}, abandon: [] };
+  const options = { verb, resolve: {}, abandon: [], acceptUnproven: [] };
   for (let index = 0; index < rest.length; index++) {
     const flag = rest[index];
     if (Object.hasOwn(switches, flag) && only[verb][flag] === true) { options[switches[flag]] = true; continue; }
@@ -128,7 +132,7 @@ export function parseManage(argv) {
       const [kind, ...id] = value.split('=');
       if (!kind || !id.join('=')) refuse('--resolve-step needs KIND=ID.');
       options.resolve[kind] = id.join('=');
-    } else if (name === 'abandon') options.abandon.push(value);
+    } else if (name === 'abandon' || name === 'acceptUnproven') options[name].push(value);
     else options[name] = value;
   }
   if (!['cloudflare', 'bunny', 'local'].includes(options.provider)) refuse('--provider must be cloudflare, bunny or local.');
@@ -182,7 +186,9 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
   const { verb, provider: target } = options;
   // A hosted store is shared, so the name of the OS user does not go in it.
   actor = options.actor ?? actor ?? (target === 'local' ? userInfo().username : 'operator');
-  if (!/^[^\p{Cc}]{1,64}$/u.test(actor)) refuse('--actor is 1 to 64 characters with no control character.');
+  if (!actor || actor.length > 64 || actor.search(HIDDEN) >= 0) {
+    refuse('--actor is 1 to 64 characters with no control or direction character.');
+  }
   options.keep = keptPair(options);
   store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
   const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);

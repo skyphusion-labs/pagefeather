@@ -150,7 +150,8 @@ for (const [effect, what] of [['ignored', 'still takes'], ['gone', 'answers 404 
     const removed = await run('remove', '--delete-store');
     assert.equal(removed.code, 3, removed.text);
     assert.match(removed.text, /not confirmed: the database did not refuse the service store token within 60 seconds/);
-    assert.equal(sleeps.filter(ms => ms === 1000).length, 59);
+    // 59 between the reads of the token, and 2 between the reads that prove each of the two deletes before.
+    assert.equal(sleeps.filter(ms => ms === 1000).length, 59 + 2 * 2);
     assert.equal(sent('/auth/revoke'), 1);
     assert.equal(state.databases.size, 1);
   }));
