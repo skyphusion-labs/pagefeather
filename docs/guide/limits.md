@@ -501,12 +501,18 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 ## A lost write on the built-in database is a whole request (#3177)
 
-On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. A lost write is therefore a whole request lost, and the client is told (an HTTP 500 with `x-write-loss`), not a half-saved request.
+On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
 
-It is not whole-or-nothing in three cases:
-- After a commit point. A DDL statement, a non-GET outbound HTTP call, or an R2 copy or delete closes the frame, and what ran before it is kept.
+These limits apply to recovery:
+- After a commit point. A DDL statement, an outbound HTTP call with a method other than GET, HEAD or OPTIONS, or an R2 copy or delete closes the frame, and what ran before it is kept.
 - When recovery fails. The frame is then stranded and PHP is refused until a recovery works.
 - For R2 files. They are outside the Durable Object's transaction.
+
+### A rollback cannot undo a remote action (#3852)
+
+An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin that uses GET to reserve stock can leave a reservation at another service even if the order disappears from the site database. The checkout POST can return HTTP 500 with `x-write-loss: rolled-back` and `rolledBack: true`. These describe the site database only. The gateway can also retry an incoming GET after a reset and send the outbound call again.
+
+Use a read-only operation for GET. If an integration changes remote state, use a method such as POST and a unique key that the remote service uses to reject duplicates. Check the remote result before you retry a failed checkout. A commit point cannot guarantee that the remote call succeeded.
 
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
 
