@@ -104,7 +104,8 @@ async function storeIn(path) {
     db.exec('COMMIT');
     return rows.length === 1 ? rows[0].store_id : null;
   } catch (error) {
-    refuse(error.errcode === 5 ? 'Another program uses the store. Stop the local service first. Nothing was deleted.'
+    // Deno gives no errcode, so the text is read.
+    refuse(/database is (locked|busy)/.test(error.message) ? 'Another program uses the store. Stop the local service first. Nothing was deleted.'
       : `The store ${path} was not read. Nothing was deleted.`);
   } finally { db?.close(); }
 }
