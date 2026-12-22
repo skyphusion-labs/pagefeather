@@ -404,6 +404,37 @@ pages('a value that ends in the cut words, and text that reads as data, do not l
   assert.deepEqual([words.marks, data.marks], [[], ['Data, not text.']]);
 });
 
+pages('not exact: a request that is not a plain object has no confirm button', async api => {
+  for (const request of [[1, 2], 'text', 7, null]) {
+    const view = await shownRequest(api, request);
+    assert.ok(!view.confirm && view.refuse, JSON.stringify(request));
+    assert.match(view.blocked, /cannot show this change exactly/);
+  }
+  assert.ok((await shownRequest(api, { value: [1, 2] })).confirm);
+});
+
+pages('not exact: an end space, a double space or a blank character has no confirm button', async api => {
+  for (const request of [{ label: ' a' }, { label: 'a ' }, { label: 'a  b' }, { ' a': 'v' }, { nested: { a: 'a  b' } }]) {
+    noConfirm(await shownRequest(api, request), /two spaces together/);
+  }
+  for (const label of ['a\u2800b', 'a\uFFFCb']) noConfirm(await shownRequest(api, { label }), /shown as codes/);
+});
+
+pages('not exact: only the usual form of an accent can be confirmed', async api => {
+  noConfirm(await shownRequest(api, { label: 'cafe\u0301' }), /unusual form/);
+  noConfirm(await shownRequest(api, { ['cafe\u0301']: 'v' }), /unusual form/);
+});
+
+pages('other languages: a usual text stays confirmable, and a long name wraps', async api => {
+  for (const label of ['caf\u00E9 cr\u00E8me', '\u65E5\u672C\u8A9E', '\u0645\u0631\u062D\u0628\u0627 \u0628\u0643']) {
+    const view = await shownRequest(api, { label });
+    assert.deepEqual([view.values, view.marks, view.confirm], [[label], [], true]);
+  }
+  await api.page.call('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  assert.ok((await shownRequest(api, { ['n'.repeat(64)]: 'v' })).confirm);
+  assert.ok(await api.page.value('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
+});
+
 // Change one member of the reply of one route.
 const rewrite = (step, change) => handler => async request => {
   const response = await handler(request);

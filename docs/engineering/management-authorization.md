@@ -295,8 +295,10 @@ import `pages.mjs`.
   are shown as their code point, for example `\u200B`. A value is cut at 200
   characters and a name at 64. A mark outside the value says so, and a value that
   is not text has a mark too. Letters that only look alike are not marked.
-- A change with a cut or a code point has no confirm button. Refuse stays
-  possible.
+- A name or value with a space at an end, two spaces together, or accents that
+  are not in the NFC form has a mark too.
+- A change with one of these, a cut or a code point has no confirm button. The
+  same is true for a request that is not a plain object. Refuse stays possible.
 - The register page shows the stored WordPress admin address before it makes a
   passkey. It asks for a challenge when it loads.
 - The site and each item stand above the buttons. A change that the page cannot
