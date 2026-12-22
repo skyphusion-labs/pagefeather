@@ -754,6 +754,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('#2648 update with L2=on makes the namespace and binds it', on.code === 0 && late.kvs.size === 1 && !!bound?.namespace_id, `${on.code} ${on.err} ${JSON.stringify(bound)}`);
   const del = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], late);
   ok('#2648 remove deletes the namespace that update made', del.code === 0 && late.kvs.size === 0, `${del.code} ${del.err} kvs=${late.kvs.size}`);
+  const taken = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], taken);
+  taken.kvs.set('OTHER', 'pf-sa-blog-oc');
+  const no = await go(['update', 'blog'], taken, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  ok('#2648 update does not adopt a namespace of that title, and says what to do',
+    no.code !== 0 && /not adopted\. Delete it if it is yours, then run the update again/.test(no.err) && !taken.scripts.get('blog').meta.bindings.some((b) => b.name === 'OC_KV'), `${no.code} ${no.err}`);
   const u = await go(['update', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
   ok('#2648 update uploads the new choice and records it', u.code === 0 && rec() === 'off' && st.scripts.get('blog').meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off', `${u.code} ${u.err}`);
   const st2 = makeCf({ plan: 'paid' });

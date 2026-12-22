@@ -1067,9 +1067,11 @@ async function updateCmd(ctx, a, env, io) {
   };
   if (placement) metadata.placement = placement;
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
-  if (needsKv) { // #2648: the title is the one `worker remove` expects. A namespace left by a failed upload is used again.
-    const title = retryName(ocKvTitleFor(a.name), retryNonceOf(own1.tags));
+  if (needsKv) { // #2648: the title `worker remove` expects, and the adoption rule of add: only a retry-file title is reused.
+    const nonce = retryNonceOf(own1.tags);
+    const title = retryName(ocKvTitleFor(a.name), nonce);
     const kv = await ensureKVNamespace(ctx, title);
+    if (kv.created !== true && !nonce) refuse(`worker update: a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, then run the update again. Nothing was uploaded.`);
     bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
     io.err(`worker update: KV namespace ${title} (${kv.id}) for the object cache.`);
   }

@@ -25,3 +25,5 @@ Limits of this run:
 - The patch raised the lifetime floor of KV entries from 60 to 3600 s. This favours the store.
 - One data center path.
 - Redis was not measured.
+
+Account: the pagefeather#2648 ruling named the testmackaye account. The lead moved the run to test2.
