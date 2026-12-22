@@ -5,7 +5,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { refuseSurvivors, survived } from './survivors.mjs';
+import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -122,6 +122,7 @@ const mutants = [
   ['R60', guard, 'if (!plain) headers', 'headers', mount, 'local: off or a wrong value'],
 ];
 
+refuseRepeatedIds(mutants);
 for (const [id, file, from, , tests, name] of mutants) {
   if (read(file).split(from).length !== 2 || !(read(tests) + read('fixtures/mount.mjs')).includes(name.replace(/^(cloudflare|bunny|local)( with private adapters)?: /, ''))) {
     throw new Error('Invalid mutation anchor or test: ' + id);

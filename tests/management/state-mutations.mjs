@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { refuseSurvivors, survived } from './survivors.mjs';
+import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -19,8 +19,8 @@ const verbMutants = [
   ['V05', 'install/local.mjs', "which === 'new' && !", 'false && !', 'simulated \\w+: remove after a cancel deletes the new store'],
   ['V06', 'install/local.mjs', '(other.open || other.copy)', 'other.open', 'simulated \\w+: remove after a cancel deletes the new store'],
   ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
-  ['V05', 'install/engine.mjs', 'const seen = await lasting(', 'const seen = await until(', 'simulated \\w+: a late reply of an old copy'],
-  ['V06', 'install/engine.mjs', 'headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });', 'headers: { authorization: `Bearer ${token}` } });', 'simulated \\w+: a late reply of an old copy'],
+  ['V26', 'install/engine.mjs', 'const seen = await lasting(', 'const seen = await until(', 'simulated \\w+: a late reply of an old copy'],
+  ['V27', 'install/engine.mjs', 'headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });', 'headers: { authorization: `Bearer ${token}` } });', 'simulated \\w+: a late reply of an old copy'],
   ['V07', verb, 'if (move.pointed) {', 'if (false) {', 'simulated \\w+: a move is not confirmed while an old copy answers'],
   ['V08', verb, 'if (record.move.cancelling) refuse(', 'if (false) refuse(', 'simulated \\w+: a cancel does not say that a new store that is open'],
   ['V09', verb, 'move.digest = read.digest;\n        save();', 'move.digest = read.digest;', 'simulated \\w+: a snapshot file that is not the one of the move'],
@@ -483,6 +483,8 @@ const engineMutants = [
 
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
+refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,
+  ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants]);
 const read = file => readFileSync(join(source, file), 'utf8');
 const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
 const verbTests = read('move-store_test.mjs');

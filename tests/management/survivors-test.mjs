@@ -1,7 +1,7 @@
 // Run the runner part of each mutation script on a small store with seeded
 // survivors. The list of real mutants is replaced, the rest is the real script.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -105,3 +105,32 @@ refuseSurvivors();`;
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /Error: Survivors: 1\nRoute rule X1 timed out in its named test: slow\n/);
 });
+
+// The real lists, read with --check. In the changed copy the last mutant takes the id of the first one. In the
+// state script these two are in different lists.
+for (const script of ['state', 'route', 'passkey', 'page'].map(name => name + '-mutations.mjs')) {
+  test(`${script}: --check refuses a repeated id`, () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'pf-ids-'));
+    try {
+      const scripts = join(scratch, 'tests/management');
+      // The route list also reads the harness files beside it.
+      cpSync(here, scripts, { recursive: true });
+      symlinkSync(join(here, '../../management'), join(scratch, 'management'));
+      const text = readFileSync(join(here, script), 'utf8');
+      const check = source => {
+        writeFileSync(join(scripts, script), source);
+        return spawnSync(process.execPath, [join(scripts, script), '--check'], { encoding: 'utf8' });
+      };
+      // The control: the list as it is.
+      const whole = check(text);
+      assert.equal(whole.status, 0, whole.stderr);
+      const rows = [...text.matchAll(/^  \['([A-Z]+\d+)', /gm)];
+      const first = rows[0][1], last = rows.at(-1);
+      assert.notEqual(last[1], first);
+      const changed = check(text.slice(0, last.index) + `  ['${first}', ` + text.slice(last.index + last[0].length));
+      assert.equal(changed.status, 1, changed.stdout);
+      assert.match(changed.stderr, new RegExp(`Error: Repeated mutant id: ${first}\n`));
+      assert.equal(changed.stdout, '');
+    } finally { rmSync(scratch, { recursive: true }); }
+  });
+}
