@@ -12,7 +12,7 @@ import { isConnectionFault, isWriteSql } from './mysql-fault.mjs'; // #1178
 // written first survived, the one written after did not). So the state may be partly saved, and a
 // blind retry can repeat what was saved (a second order). The answer is therefore a 500 that says
 // so, with no Retry-After and no Set-Cookie: never a 503 "try again", never PHP's own answer.
-import { MEMORY_RESET, classifyObjectError } from './object-error.mjs';
+import { MEMORY_RESET, classifyObjectError, mayHaveWritten } from './object-error.mjs';
 
 /** How many of a run's statement failures are the isolate memory reset. */
 export function resetFailures(failures) {
@@ -115,20 +115,24 @@ export function isPlatformFailure(f) {
  * #795: the answer to a request in which a SQL statement failed by the PLATFORM's hand, other than the isolate memory reset
  * (resetFailures counts those). Never a plausible wrong answer: PHP saw a failed read as an empty result, so its own
  * 200 or 404 would look like the truth. saved says whether the request may have kept a write:
- *   false (it wrote nothing, or its frame is proven rolled back): 503 with Retry-After. The message scopes the result to the
- *         database because a remote service may have acted on a GET (#3852).
+ *   false (no database write kept): 503. Omit the method only for the stranded-frame refusal before PHP runs.
+ *         After PHP runs, an outbound call may already have taken effect (#3852). Only GET, HEAD and OPTIONS
+ *         receive retry advice, consistent with the gateway's read retry policy (#3969).
  *   true  (a write may have been kept): 500 with no Retry-After, as writeLossResponse: "check before you try again".
  * Both are no-store, carry x-sql-failure (the count), and claim no isolate reset (there was none).
  */
-export function statementFailureResponse(n, json = false, saved = false) {
+export function statementFailureResponse(n, json = false, saved = false, method = null) {
 	const headers = {
 		'content-type': json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
 		'cache-control': 'no-store',
 		'x-sql-failure': String(n),
 		'x-write-loss': saved ? 'unknown' : 'none',
 	};
-	if (!saved) headers['retry-after'] = '5';
-	const message = saved ? WRITE_LOSS_MESSAGE : ROLLED_BACK_MESSAGE;
+	const retry = !saved && (method === null || !mayHaveWritten(method));
+	if (retry) headers['retry-after'] = '5';
+	const message = saved ? WRITE_LOSS_MESSAGE : retry
+		? 'The request did not complete. Nothing was saved in the site database. Please try again in a few seconds.'
+		: ROLLED_BACK_MESSAGE;
 	const status = saved ? 500 : 503;
 	const body = json ? JSON.stringify({ code: WRITE_LOSS_CODE, message, data: { status, statementFailure: true } }) : message + '\n';
 	return { status, headers, body };

@@ -584,7 +584,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// #795, by FAILURE CLASS (write-loss.mjs PLATFORM_FAILURE). A PLATFORM failure other than the reset (busy, out of
 			// memory, disk full, a timeout...) is never answered as a success: PHP saw an empty or unapplied result that was
 			// not the truth. What the request cached is not kept (#766); a failed READ rolls the frame back (#794's
-			// boundary); the answer is the visible failure, retryable when nothing was saved. A DETERMINISTIC error (the
+			// boundary). Only read methods get retry advice when no database write survived (#3969). A DETERMINISTIC error (the
 			// statement itself is wrong: no such table, syntax, the LIKE cap) goes back to WordPress through wpdb's error
 			// path, as MySQL's does: no 5xx (a retry would fail forever), its cache writes from a failed read dropped, and
 			// the answer never edge-cached (pageCacheHeaders below). Every failed statement is logged, its shape only.
@@ -603,7 +603,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true; // #1039
 					const saved = (rb ? !(filesGone && frameProvesRollback(fr)) : wrote) || writeOutcomeUnknown(d.failures); // #1178
-					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved);
+					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req.method);
 					console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'platform', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					if (purgeRetry && saved) purgeRetry(); // #1007: a saved write changed pages, so their purge is asked again
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });
