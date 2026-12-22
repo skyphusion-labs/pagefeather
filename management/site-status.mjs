@@ -9,7 +9,7 @@ import { execute } from './execution.mjs';
 // installed CLI's own grammar and edge definition before enabling it.
 // One instance is shared by the service. Authorization is performed by the
 // HTTP handler before this function is called.
-export { STATUS_EXECUTION_LIMIT } from './status-limit.mjs';
+export { STATUS_EXECUTION_LIMIT, STATUS_TENANT_LIMIT } from './status-limit.mjs';
 
 export async function siteStatusService({ packageRoot, version, node, sites, environment = process.env }) {
   if (![packageRoot, node].every(path => typeof path === 'string' && isAbsolute(path))) {
