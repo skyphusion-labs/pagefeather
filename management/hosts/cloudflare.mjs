@@ -3,7 +3,7 @@ import { edgeHandler } from '../edge.mjs';
 import { WRITES_VAR, guarded, hostedDriver, parseOrigin, refusal, storeFrom, writesEnabled } from './guard.mjs';
 import { D1_BINDING, ORIGIN_VAR, holdsApiToken } from './cloudflare-config.mjs';
 import { serviceStore } from './store.mjs';
-import { GENERATION_VAR, MARK_HEADER, STORE_ID_VAR, settingsMark } from './store-vars.mjs';
+import { GENERATION_VAR, STORE_ID_VAR } from './store-vars.mjs';
 import { d1Driver } from '../d1-driver.mjs';
 
 // createDriver(binding) and createStore(driver) are the portable store (#3864). A test gives its own.
@@ -29,14 +29,10 @@ export function cloudflareHost({ createDriver = d1Driver, createStore } = {}) {
     return handlers.get(setting);
   };
   return {
-    async fetch(request, env = {}) {
-      if (holdsApiToken(Object.keys(env))) return refusal(503, 'forbidden_credential');
+    fetch(request, env = {}) {
+      if (holdsApiToken(Object.keys(env))) return Promise.resolve(refusal(503, 'forbidden_credential'));
       const origin = parseOrigin(env[ORIGIN_VAR]);
-      const reply = await guarded({ origin, handler: value => inner(env, origin)(value) })(request);
-      const mark = await settingsMark({ storeId: env[STORE_ID_VAR], generation: env[GENERATION_VAR],
-        writes: writesEnabled(env[WRITES_VAR]) });
-      if (mark) reply.headers.set(MARK_HEADER, mark);
-      return reply;
+      return guarded({ origin, handler: value => inner(env, origin)(value) })(request);
     },
   };
 }

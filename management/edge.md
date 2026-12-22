@@ -154,9 +154,16 @@ binding. The Bunny host file opens the Bunny driver from two secrets. Before a
 protected route, the service checks the schema version, the schema digest and
 the writer row of the store: it must name the store ID and the generation of the
 configuration. Without a store identity, with a changed store or with another
-store, it answers 503. So while a store is paused at a new generation, a service
-that starts then also refuses reads. The local service makes the same check when
-it is given the two variables, and does not start on another store.
+store, it answers 503. A running copy keeps a passed check of the version and the
+schema. It reads the writer row again for each protected request, which is one
+more read of the store. So from the pause of a state move, each copy of the old
+service refuses all protected requests with 503, reads too, and never with 401 or
+403. If a move is cancelled, the service refuses until it is published again. The
+local service does the same, and does not start on another store.
+
+A move can land after this check and before the end of the same request. A read
+can then give the old rows, or 401 or 403, one time. A write stores nothing: each
+write asks for the same writer row in its own transaction.
 
 ## Provider account keys
 

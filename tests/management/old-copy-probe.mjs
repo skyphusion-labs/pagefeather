@@ -1,7 +1,8 @@
 // Which copy of the Worker answers after a store move, and for how long (#4076). It is a measurement, not a gate.
 // It installs the service with the shipped installer, moves the store, waits until the command says that the move is
-// done, and then reads on new connections. Each reply names its settings in a header, and the probe compares that
-// mark with the marks of the settings that this run published.
+// done, and then reads on new connections. A copy with the settings from before the move refuses each protected request
+// with 503, because the writer row of the old store names another generation. The new version gives 200 and 403. The
+// probe cannot tell an old copy from a store that does not answer: that is a 503 too.
 //
 //   deno run -A tests/management/old-copy-probe.mjs --work DIR
 //     [--minutes 12] [--rounds 1] [--readers 4]   a round is one move and one watch
@@ -10,13 +11,12 @@
 //     [--teardown]              only remove what the record in DIR names, then stop
 //
 // It needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN. A live run is started by hand (N28).
-// Exit: 0 each reply came from the new settings, 1 at least one reply was not expected (the times are printed),
+// Exit: 0 each reply was one of the new version, 1 at least one reply was not expected (the times are printed),
 // 2 it did not start and touched nothing, 3 the measurement does not count, or the teardown is not complete.
 import { lstatSync, readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MARK_HEADER, settingsMark } from '../../management/hosts/store-vars.mjs';
 import { fromService } from '../../management/install/api.mjs';
 import { providerFor, runManage } from '../../management/install/command.mjs';
 import { NEW_CONNECTION } from '../../management/install/quiet.mjs';
@@ -51,18 +51,6 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
       found?.name, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(step => step.id)];
   };
 
-  // The settings of each version that this run published, by mark. A store is named by its number in the run.
-  const settings = new Map(), stores = [];
-  let current = null;
-  async function remember() {
-    const found = record();
-    if (!found?.storeId) return;
-    if (!stores.includes(found.storeId)) stores.push(found.storeId);
-    current = await settingsMark({ storeId: found.storeId, generation: found.generation, writes: found.writes === true });
-    settings.set(current, `store ${stores.indexOf(found.storeId) + 1}, generation ${found.generation}, ` +
-      `switch ${found.writes === true ? 'on' : 'off'}`);
-  }
-
   // The time at which the provider took the last upload of the Worker.
   let publishedAt = null;
   const observed = async (url, init = {}) => {
@@ -76,7 +64,6 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
       { out: text => lines.push(text) }, { ...extra, fetchImpl: through ? (url, init) => through(url, init, observed) : observed,
         ...change, terminal: false, actor: 'probe' });
     must(allow.includes(code), `manage ${line[0]} exit ${code}`);
-    await remember();
     return lines.join('\n');
   }
 
@@ -95,18 +82,18 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
       // The end of this header is the place of the edge. It is printed as a number only.
       const colo = /-([A-Z]{3})$/.exec(reply.headers.get('cf-ray') ?? '')?.[1];
       if (colo && !places.includes(colo)) places.push(colo);
-      const ours = fromService(reply, json), mark = ours ? reply.headers.get(MARK_HEADER) : null;
-      return { started, ended: clock(), method, status: reply.status, json, mark, good: mark === current && reply.status === status,
+      const ours = fromService(reply, json);
+      return { started, ended: clock(), method, status: reply.status, json, good: ours && reply.status === status,
         kind: /^[a-z_]{1,40}$/.exec(json?.error?.kind ?? '')?.[0] ?? '',
         place: colo ? `place ${places.indexOf(colo) + 1}` : 'place not known',
-        by: !ours ? 'not from the service' : settings.get(mark) ?? 'settings that this run did not publish' };
+        by: ours ? 'the service' : 'not from the service' };
     } catch (error) {
-      return { started, ended: clock(), method, status: 0, mark: null, good: false, kind: error.name, place: 'place not known', by: 'no reply' };
+      return { started, ended: clock(), method, status: 0, good: false, kind: error.name, place: 'place not known', by: 'no reply' };
     }
   }
   const read = () => ask(`${base}/operations/${operationId}`, { status: 200, headers: { authorization: 'Bearer ' + token } });
-  // The first request of a passkey decision. The change is cancelled by the move, so each store refuses it. The mark
-  // tells the two apart.
+  // The first request of a passkey decision. The change is cancelled by the move, so the new
+  // version refuses it with 403.
   const decision = () => ask(`${base}/passkeys/decision/begin`, { status: 403, method: 'POST',
     headers: { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ operationId, purpose: 'confirm' }) });
@@ -165,7 +152,7 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
   // The seeded failure: the store is moved and the publish does not arrive, so the service names the old store. The
   // same reads must report that. Each copy reads the writer row for each request, so each reply is a 503.
   async function seeded() {
-    const old = settings.get(current), publish = heldPublish(provider), replies = [];
+    const publish = heldPublish(provider), replies = [];
     let time = 0;
     await manage(['move-store'], { allow: [3], through: publish.send, clock: () => time, sleep: async () => { time += 3000; } });
     must(publish.count(), 'no publish was held back');
@@ -173,7 +160,7 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
     await watch(reads(SEED_READS), [read, decision], reply => replies.push(reply));
     out('seeded failure, a service that still names the old store:');
     table(replies);
-    must(!replies.some(reply => reply.good) && replies.some(reply => reply.by === old),
+    must(!replies.some(reply => reply.good) && replies.some(reply => reply.by === 'the service' && reply.status === 503),
       'the seeded failure was not reported');
     out('  it was reported');
   }
@@ -211,9 +198,9 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
     if (shown > SHOWN) out(`  and ${shown - SHOWN} more lines`);
     out(`round ${number}, all replies:`);
     table(replies);
-    must(replies.some(reply => reply.good), 'no reply came from the new settings');
-    const old = replies.filter(reply => reply.mark && reply.mark !== current);
-    if (old.length) out(`  the last reply of old settings ended ${seconds(Math.max(...old.map(reply => reply.ended)) - published)} after the publish`);
+    must(replies.some(reply => reply.good), 'no reply came from the new version');
+    const old = replies.filter(reply => !reply.good);
+    if (old.length) out(`  the last reply that was not expected ended ${seconds(Math.max(...old.map(reply => reply.ended)) - published)} after the publish`);
     unexpected += shown;
   }
 

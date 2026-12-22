@@ -7,10 +7,10 @@
       "node-runner.mjs": "93707090808997d42376719d48d1df67cd9806f2ce41d5d9459cdb7fc9ae3199"
     },
     "cloudflare": {
-      "service.mjs": "e184bfac18e08ce99619e2319c61cf0e8726010e60c81fc0d284a0e192e5e706"
+      "service.mjs": "e930d00c91aaa27082850f5989a9b4636f4273f030f14c8d847885039d635d25"
     },
     "bunny": {
-      "service.mjs": "9965e17397057472ae781884d67ce5ac78a9175b9623c53e35302e1b6ab11a19"
+      "service.mjs": "20f2f36a3798858b3058ea4cb6b8a448b468a5f5b5632860064174acc3b42018"
     }
   }
 }

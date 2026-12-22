@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { MARK_HEADER, settingsMark } from './hosts/store-vars.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { WORK } from './store-driver.mjs';
 import { runProbe } from '../tests/management/old-copy-probe.mjs';
@@ -14,22 +13,6 @@ await build(dist);
 globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
 
 const env = { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' };
-const origin = 'https://management.example', storeId = '3f0c5a52-6f0e-4d07-9d1c-0a4b8c1d2e3f';
-
-Deno.test('the mark names the settings and shows no store ID', async () => {
-  const mark = change => settingsMark({ storeId, generation: '3', writes: true, ...change });
-  const first = await mark();
-  assert.match(first, /^[0-9a-f]{12}$/);
-  assert.equal(await mark({ generation: 3 }), first);
-  for (const change of [{ generation: '4' }, { writes: false }, { storeId: storeId.replace('3f', '4f') }]) {
-    assert.notEqual(await mark(change), first);
-  }
-  assert.equal(await mark({ storeId: 'store' }), null);
-  const reply = await cloudflareHost().fetch(new Request(origin + '/api/v1/health', { headers: { host: 'management.example' } }),
-    { PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_STORE_ID: storeId, PF_MANAGEMENT_GENERATION: '3', PF_MANAGEMENT_WRITES: 'test-change' });
-  assert.equal(reply.status, 200);
-  assert.equal(reply.headers.get(MARK_HEADER), first);
-});
 
 // old: 'warm' or 'cold' gives some requests of the watch to a copy with the settings from before the move.
 async function probe({ old = null, wrong, rounds = 1, cancelFirst } = {}) {
@@ -73,9 +56,9 @@ const clean = ({ report, cloud }) => {
 
 Deno.test('with no old copy: the seeded failure is reported and no reply of the watch is unexpected, in two rounds', async () => {
   const result = await probe({ rounds: 2 });
-  assert.match(result.report, /round 2, all replies:\n  \d+ x GET 200, store 3, generation 7, switch on/);
+  assert.match(result.report, /round 2, all replies:\n  \d+ x GET 200, the service/);
   assert.equal(result.code, 0, result.report);
-  assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, store 1, generation 1, switch on[^]*it was reported/);
+  assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, the service[^]*it was reported/);
   assert.match(result.report, /^0 replies were not expected$/m);
   clean(result);
 });
@@ -83,18 +66,18 @@ Deno.test('with no old copy: the seeded failure is reported and no reply of the 
 Deno.test('with one cancelled move first, the real move is measured the same way', async () => {
   const result = await probe({ cancelFirst: true });
   assert.equal(result.code, 0, result.report);
-  assert.match(result.report, /one move was stopped and cancelled\nbefore the move:\n  40 x GET 200, store 1, generation 3, switch on/);
-  assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, store 1, generation 3, switch on[^]*it was reported/);
-  assert.match(result.report, /round 1, all replies:\n  \d+ x GET 200, store \d, generation 6, switch on/);
+  assert.match(result.report, /one move was stopped and cancelled\nbefore the move:\n  40 x GET 200, the service/);
+  assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, the service[^]*it was reported/);
+  assert.match(result.report, /round 1, all replies:\n  \d+ x GET 200, the service/);
   clean(result);
 });
 
 Deno.test('an old copy that had read its store before the move answers 503, not 401 or 403', async () => {
   const result = await probe({ old: 'warm' });
   assert.equal(result.code, 1, result.report);
-  assert.match(result.report, /after the publish: GET 503 store_unavailable, store 1, generation 1, switch on/);
-  assert.match(result.report, /after the publish: POST 503 unavailable, store 1, generation 1, switch on/);
-  assert.match(result.report, /the last reply of old settings ended [0-9.]+ s after the publish/);
+  assert.match(result.report, /after the publish: GET 503 store_unavailable, the service/);
+  assert.match(result.report, /after the publish: POST 503 unavailable, the service/);
+  assert.match(result.report, /the last reply that was not expected ended [0-9.]+ s after the publish/);
   assert.match(result.report, /^4 replies were not expected$/m);
   clean(result);
 });
@@ -102,7 +85,7 @@ Deno.test('an old copy that had read its store before the move answers 503, not 
 Deno.test('an old copy that had not read its store answers 503', async () => {
   const result = await probe({ old: 'cold' });
   assert.equal(result.code, 1, result.report);
-  assert.match(result.report, /after the publish: GET 503 store_unavailable, store 1, generation 1, switch on/);
+  assert.match(result.report, /after the publish: GET 503 store_unavailable, the service/);
   assert.doesNotMatch(result.report, /after the publish: GET 401/);
   clean(result);
 });
