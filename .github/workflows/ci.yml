@@ -1145,6 +1145,12 @@ jobs:
         run: |
           node --test runtime/tests/object-error.test.mjs
           node --test runtime/tests/opcache-size.test.mjs
+      - name: a read with a method override is not sent twice and gets no retry advice (pagefeather#4037)
+        # object-error.mjs mayWrite: `_method` (as PHP reads the name) or X-HTTP-Method-Override. Compares with the host PHP.
+        # Then 16 mutants, each must make its NAMED test not ok.
+        run: |
+          node --test runtime/tests/method-override.test.mjs
+          bash runtime/tests/method-override-mutations.sh
       - name: a memory-reset retry re-sends the request body (issue #1352)
         # retry-body.mjs: new Request(req) disturbs the body, so the second attempt
         # threw before fetch. The bytes are read once and sent on every attempt.

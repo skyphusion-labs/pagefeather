@@ -12,7 +12,7 @@ import { isConnectionFault, isWriteSql } from './mysql-fault.mjs'; // #1178
 // written first survived, the one written after did not). So the state may be partly saved, and a
 // blind retry can repeat what was saved (a second order). The answer is therefore a 500 that says
 // so, with no Retry-After and no Set-Cookie: never a 503 "try again", never PHP's own answer.
-import { MEMORY_RESET, classifyObjectError, mayHaveWritten } from './object-error.mjs';
+import { MEMORY_RESET, classifyObjectError, mayWrite } from './object-error.mjs';
 
 /** How many of a run's statement failures are the isolate memory reset. */
 export function resetFailures(failures) {
@@ -128,12 +128,7 @@ export function statementFailureResponse(n, json = false, saved = false, request
 		'x-sql-failure': String(n),
 		'x-write-loss': saved ? 'unknown' : 'none',
 	};
-	// WordPress can dispatch a REST write despite the transport method. Treat either
-	// override as uncertain, without trying to duplicate WordPress routing here.
-	const retry = !saved && (request === null || (
-		!mayHaveWritten(request.method) && !request.headers.has('x-http-method-override') &&
-		!new URL(request.url).searchParams.has('_method')
-	));
+	const retry = !saved && (request === null || !mayWrite(request)); // #4037: the same test as the gateway retry
 	if (retry) headers['retry-after'] = '5';
 	const message = saved ? WRITE_LOSS_MESSAGE : retry
 		? 'The request did not complete. Nothing was saved in the site database. Please try again in a few seconds.'
