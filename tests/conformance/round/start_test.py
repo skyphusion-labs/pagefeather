@@ -904,5 +904,20 @@ b.configure_boxlog(None, None, None)
 src = "".join(open(os.path.join(HERE, f)).read() for f in ("start.py", "logsafe.py", "fw.py", "store.py"))
 check("no set -x, no curl -v, no response dump in START", not re.search(r"set -x|curl -v|--verbose", src))
 shutil.rmtree(TMP, ignore_errors=True)
+# pagefeather#3843: a record read that fails at teardown names its HTTP status in the fixed detail field
+class _Unread:
+    def list_keys(self, prefix):
+        return [R.history_key("run0123456789ab", 1)]
+
+    def get(self, key):
+        return 503, b""
+
+
+try:
+    T.load_record(_Unread(), b"k" * 32, "run0123456789ab")
+    check("an unreadable record stops the teardown", False)
+except T.Stop as e:
+    check("an unreadable record stops with its code and status", (e.step, e.code, e.detail) == ("record-read", "RECORD_UNREADABLE", "http-status-503"))
+
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)

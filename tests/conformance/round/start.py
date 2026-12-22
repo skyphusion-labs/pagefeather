@@ -172,7 +172,8 @@ def load_record(store, key, run_id):
         if rec is not None:
             P.plan_matches_record(rec)
     except Refused as e:
-        raise Stop("record-read", e.code)
+        status = getattr(e, "status", None)
+        raise Stop("record-read", e.code, "http-status-%d" % status if type(status) is int else None)
     return rec
 
 

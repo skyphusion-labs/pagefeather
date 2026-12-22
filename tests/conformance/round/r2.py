@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import html
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,6 +19,38 @@ PREFIX = "run/"
 UA = "conformance-collect/1"
 MAX_LIST_PAGES = 100   # 1000 keys a page: 100000 keys at most, then a refusal (a bounded read that fails closed)
 _KEY_OK = re.compile(r"^run/[A-Za-z0-9/_.-]{1,200}$")
+
+
+# The retry of a record GET (pagefeather#3843). Only a GET, and only on an answer that says nothing about the object: 0 (no answer), 429 and 5xx. A 404, a 403 or any other status is
+# final at once, and a 200 is judged by the caller (MAC, chain). PUT, DELETE and LIST are sent once.
+GET_WAITS = (1.0, 3.0)   # seconds before the second and the third attempt: at most 3 attempts for one object
+GET_BUDGET_S = 120.0     # seconds one pass (one store object) may ADD: waits plus repeat attempts. No repeat starts at or past it
+
+
+def transient(status):
+    return status in (0, 429) or 500 <= status <= 599
+
+
+class GetRetry:
+    """call(get) -> the (status, bytes) of `get`, repeated while the status is transient. One instance per store, so the budget is per pass. After the first object that stays unread, no
+    later GET of the pass is repeated. `sleep` and `clock` are TEST SEAMS."""
+
+    def __init__(self, sleep=time.sleep, clock=time.monotonic):
+        self.sleep, self.clock = sleep, clock
+        self.added, self.gave_up = 0.0, False
+
+    def __call__(self, get):
+        res = get()
+        for wait in GET_WAITS:
+            if not transient(res[0]) or self.gave_up or self.added + wait >= GET_BUDGET_S:
+                break
+            t = self.clock()
+            self.sleep(wait)
+            res = get()
+            self.added += self.clock() - t
+        if transient(res[0]):
+            self.gave_up = True
+        return res
 
 
 class R2Refused(Exception):
@@ -57,10 +90,11 @@ def presign(method, endpoint, bucket, key, query, kid, secret, now=None, expires
 class R2:
     """get/put/delete/list on `run/`. `opener` is a TEST SEAM: opener(request) -> (status, bytes)."""
 
-    def __init__(self, endpoint, bucket, kid, secret, opener=None):
+    def __init__(self, endpoint, bucket, kid, secret, opener=None, retry=None):
         if urllib.parse.urlsplit(endpoint).scheme != "https":
             raise R2Refused("ENDPOINT_NOT_HTTPS")
         self.endpoint, self.bucket, self.kid, self.secret, self.opener = endpoint, bucket, kid, secret, opener or self._open
+        self.retry = retry or GetRetry()
 
     @staticmethod
     def _open(req):
@@ -77,7 +111,7 @@ class R2:
         return self.opener(urllib.request.Request(url, data=body, method=method, headers={"User-Agent": UA}))
 
     def get(self, key):
-        return self._call("GET", key)
+        return self.retry(lambda: self._call("GET", key))   # each attempt is signed anew
 
     def put(self, key, data):
         c, _ = self._call("PUT", key, body=data)

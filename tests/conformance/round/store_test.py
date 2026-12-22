@@ -103,5 +103,26 @@ refuses("a bucket with a slash", "STORE_BUCKET_BAD", S.RecordStore, EP, "a/b", "
 refuses("a bucket with upper case", "STORE_BUCKET_BAD", S.RecordStore, EP, "Results", "k", "s")
 refuses("an absent key pair", "STORE_KEY_ABSENT", S.RecordStore, EP, "pf-results", "", "s")
 check("the request url never holds the secret", all("sec" not in c[1] for c in f.calls) and all(c[2]["authorization"].count("sec") == 0 for c in f.calls))
+# pagefeather#3843: the record GET of START is repeated on 0, 429 and 5xx only; a write is sent once
+import r2 as R2  # noqa: E402
+waits = []
+f2 = Fake()
+st2 = S.RecordStore(EP, "pf-results", "kid", "sec", f2, lambda: now, retry=R2.GetRetry(sleep=waits.append, clock=lambda: 0.0))
+for code in (0, 429, 503):
+    n = len(f2.calls)
+    f2.script = code
+    check("a GET that answers %d once is repeated and reads" % code, st2.get(k)[0] == 404 and len(f2.calls) == n + 2)
+for code in (403, 404):
+    n = len(f2.calls)
+    f2.script = code
+    check("a GET that answers %d is sent once" % code, st2.get(k)[0] == code and len(f2.calls) == n + 1)
+n = len(f2.calls)
+f2.script = 503
+refuses("a PUT that answers 503 is refused, not repeated", "STORE_PUT_FAILED", st2.put, k, b"x")
+f2.script = 503
+refuses("a DELETE that answers 503 is refused, not repeated", "STORE_DELETE_FAILED", st2.delete, k)
+check("each write was sent once", len(f2.calls) == n + 2)
+check("the waits were injected", waits == [1.0, 1.0, 1.0])
+
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)

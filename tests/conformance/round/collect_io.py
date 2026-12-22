@@ -58,7 +58,7 @@ class RoundStore:
             return b
         if c == 404:
             return None
-        raise CO.RecordBad("CSTATE_UNREADABLE")
+        raise CO.RecordBad("CSTATE_UNREADABLE", c)
 
     def load(self):
         """Load the verified open round, or the verified closed round that still owns the lock.
@@ -70,7 +70,7 @@ class RoundStore:
             try:
                 rec = REC.read_record(self, self.key, rid)
             except Refused as e:
-                raise CO.RecordBad(e.code)
+                raise CO.RecordBad(e.code, getattr(e, "status", None))
             if rec is not None:
                 if rec["state"] == "open":
                     opened.append(rec)
@@ -87,7 +87,7 @@ class RoundStore:
                 if status == 200 and owner in closed:
                     return closed[owner], None
                 if status not in (200, 404):
-                    raise CO.RecordBad("LOCK_UNREADABLE")
+                    raise CO.RecordBad("LOCK_UNREADABLE", status)
             return None
         rec = opened[0]
         try:
@@ -124,7 +124,7 @@ class RoundStore:
             cbody = CS.seal(cs, self.key)
             REC.check_advance(prev, rec)
         except Refused as e:
-            raise CO.RecordBad(e.code)
+            raise CO.RecordBad(e.code, getattr(e, "status", None))
         if self.r2.put(CS.key_for(rec["run_id"]), cbody) not in (200, 201, 204):
             raise CO.RecordBad("WRITE_FAILED")
         try:

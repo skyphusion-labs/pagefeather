@@ -68,10 +68,11 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
         sub = getattr(e, "subject", None)
         sub = sub if isinstance(sub, str) and K.STEM_RE.fullmatch(sub) else ""   # the box stem a refusal names (#3256): only a string of the stem shape, never box data
+        status = CO.http_status(getattr(e, "status", None))   # pagefeather#3843: the number of the read that failed, nothing else
         write_out(out_dir, {"status": "stopped", "tag": "?", "codes": [code], "rows": [], "closed": False,
                             "issues": [{"title": "conformance COLLECT stopped: " + code, "code": code,
-                                        "body": "COLLECT stopped with code %s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "")}]})
-        print("COLLECT STOPPED %s%s" % (code, (" box " + sub) if sub else ""))
+                                        "body": "COLLECT stopped with code %s%s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "", "" if status is None else ", HTTP status %d" % status)}]})
+        print("COLLECT STOPPED %s%s%s" % (code, (" box " + sub) if sub else "", "" if status is None else " http_status=%d" % status))
         return 1
     write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
@@ -118,7 +119,7 @@ def _plan_inputs(store, rec):
         raise CO.RecordBad("BASELINE_READER_MISSING")
     raw = store.r2.get(rundoc.baseline_key(rec["run_id"]))
     if raw[0] != 200:
-        raise CO.RecordBad("BASELINE_MISSING")
+        raise CO.RecordBad("BASELINE_MISSING", raw[0])
     try:
         base = rundoc.open_baseline(rec["run_id"], raw[1], store.key)
     except Exception:
