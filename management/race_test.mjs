@@ -1,0 +1,825 @@
+// Offline tests of the hosted drivers and of the race test (N8, N27, N29).
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
+import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
+import { live, localCheck } from './race/cli.mjs';
+import { WORKER_LIFE, workerModules } from './race/modules.mjs';
+import { connect } from './race/connect.mjs';
+import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
+import { bunny, cloudflare } from './race/providers.mjs';
+import { assumptions } from './race/assumptions.mjs';
+import { controlVerdict, judge, judgeCopies, runRace } from './race/race.mjs';
+import { create, loadRecord, newRecord, outside, remove, teardown } from './race/record.mjs';
+import { localSqlite } from './race/rehearse.mjs';
+import testWorker from './race/worker.mjs';
+import { sqliteDriver } from './sqlite.mjs';
+import { managementStore } from './store.mjs';
+import { contractCases, schemaText } from './store-contract.mjs';
+import { checkRead, failureKind, gated, StoreError } from './store-driver.mjs';
+
+const test = globalThis.Deno ? Deno.test : (await import('node:test')).test;
+const s = (sql, ...params) => ({ sql, params });
+const kindOf = async promise => (await promise.then(() => null, error => { assert.ok(error instanceof StoreError, error); return error; }))?.kind;
+const now = () => Promise.resolve();
+
+// A D1 binding on SQLite. It has no withSession, so a driver that calls it fails.
+function fakeD1(db, calls = []) {
+  const statement = (sql, params = []) => ({ sql, params, bind: (...params) => statement(sql, params), all: async () => { calls.push('all'); return run(sql, params); } });
+  const total = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const run = (sql, params) => {
+    const prepared = db.prepare(sql), before = total();
+    const results = prepared.columns().length ? prepared.all(...params) : [], changes = results.length ? 0 : Number(prepared.columns().length ? 0 : prepared.run(...params).changes);
+    return { success: true, results, meta: { changes, changed_db: total() !== before, rows_written: total() - before } };
+  };
+  return { prepare: sql => statement(sql), async batch(list) {
+    calls.push(['batch', list.map(({ sql, params }) => ({ sql, params }))]);
+    db.exec('BEGIN');
+    try { const replies = list.map(({ sql, params }) => run(sql, params)); db.exec('COMMIT'); return replies; }
+    catch (error) { db.exec('ROLLBACK'); throw new Error('D1_ERROR: ' + error.message + ((error.errcode & 255) === 19 ? ': SQLITE_CONSTRAINT' : '')); }
+  } };
+}
+// A database that runs the batch of the libSQL protocol, with its conditions.
+function fakePipeline(db, calls = []) {
+  const holds = (condition, state) => !condition ? true : condition.type === 'ok' ? state.results[condition.step] !== null
+    : condition.type === 'not' ? !holds(condition.cond, state) : condition.conds.every(c => holds(c, state));
+  const value = arg => arg.type === 'null' ? null : arg.type === 'integer' ? BigInt(arg.value) : arg.value;
+  const cell = v => v === null ? { type: 'null' } : typeof v === 'string' ? { type: 'text', value: v } : { type: 'integer', value: String(v) };
+  return async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url: String(url), init, body });
+    const state = { results: [], errors: [] };
+    for (const { condition, stmt } of body.requests[0].batch.steps) {
+      let result = null, error = null;
+      if (holds(condition, state)) {
+        try {
+          const prepared = db.prepare(stmt.sql), args = (stmt.args ?? []).map(value), cols = prepared.columns();
+          result = cols.length ? { cols: cols.map(({ name }) => ({ name })), affected_row_count: 0,
+            rows: prepared.all(...args).map(row => cols.map(({ name }) => cell(row[name]))) }
+            : { cols: [], rows: [], affected_row_count: Number(prepared.run(...args).changes) };
+        } catch (e) { error = { message: e.message }; }
+      }
+      state.results.push(result); state.errors.push(error);
+    }
+    return Response.json({ baton: null, results: [{ type: 'ok', response: { type: 'batch', result: { step_results: state.results, step_errors: state.errors } } },
+      { type: 'ok', response: { type: 'close' } }] });
+  };
+}
+const config = { endpoint: 'https://test.lite.bunnydb.net/v2/pipeline', token: 'database-token' };
+const adapters = {
+  D1: (db, calls) => ungatedD1Driver(fakeD1(db, calls)),
+  Bunny: (db, calls) => ungatedBunnyDriver({ ...config, fetcher: fakePipeline(db, calls) }),
+};
+
+for (const [name, make] of Object.entries(adapters)) {
+  test(name + ' driver: one whole transaction with counts and real types', async () => {
+    const db = new DatabaseSync(':memory:'), calls = [];
+    db.exec('CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT UNIQUE, n)');
+    const driver = make(db, calls);
+    const results = await driver.atomic([s('INSERT INTO a SELECT ?, ?, ? WHERE 1 = ?', 1, 'x', null, 1),
+      s('UPDATE a SET n = 1 WHERE id = 9'), s('SELECT v, n, ? AS big FROM a', 1780000000123)]);
+    assert.deepEqual(results, [{ rows: [], changes: 1 }, { rows: [], changes: 0 }, { rows: [{ v: 'x', n: null, big: 1780000000123 }], changes: 0 }]);
+    assert.equal(calls.length, 1, 'one request');
+    // The second statement fails and the third one is valid.
+    assert.equal(await kindOf(driver.atomic([s('INSERT INTO a (id, v) VALUES (2, ?)', 'y'), s('INSERT INTO a (id, v) VALUES (3, ?)', 'x'),
+      s('INSERT INTO a (id, v) VALUES (4, ?)', 'z')])), 'unavailable');
+    assert.deepEqual((await driver.read(s('SELECT count(*) AS n FROM a'))).rows, [{ n: 1 }], 'nothing of a failed transaction is stored');
+    for (const bad of [1.5, true, undefined, {}]) assert.equal(await kindOf(driver.atomic([s('SELECT ?', bad)])), 'unavailable');
+    assert.equal(await kindOf(driver.atomic([])), 'unavailable');
+    assert.equal(await kindOf(driver.read(s('SELECT * FROM missing'))), 'unavailable');
+    db.close();
+  });
+}
+
+test('hosted writes are off, and one constant turns them on', async () => {
+  assert.equal(D1_WRITES_ENABLED, false);
+  assert.equal(BUNNY_WRITES_ENABLED, false);
+  for (const [name, shipped] of [['D1', (db, calls) => d1Driver(fakeD1(db, calls))],
+    ['Bunny', (db, calls) => bunnyDriver({ ...config, fetcher: fakePipeline(db, calls) })]]) {
+    const db = new DatabaseSync(':memory:'), calls = [];
+    db.exec('CREATE TABLE a (id INTEGER)');
+    assert.equal(await kindOf(shipped(db, calls).atomic([s('INSERT INTO a VALUES (1)')])), 'unavailable', name);
+    assert.equal(calls.length, 0, name + ' sent a write');
+    assert.deepEqual((await shipped(db, calls).read(s('SELECT count(*) AS n FROM a'))).rows, [{ n: 0 }]);
+    const on = gated(adapters[name](db, calls), true);
+    assert.equal((await on.atomic([s('INSERT INTO a VALUES (1)')]))[0].changes, 1);
+    db.close();
+  }
+});
+
+// The whole contract through each hosted driver and its gate, so checkRead sees
+// each read that the store sends.
+for (const [name, make] of Object.entries(adapters)) {
+  for (const [title, run] of Object.entries(contractCases)) {
+    test('contract on ' + name + ': ' + title, async () => {
+      const db = new DatabaseSync(':memory:');
+      db.exec('PRAGMA foreign_keys = ON');
+      db.exec(schemaText);
+      const driver = gated(make(db), true);
+      try { await run({ driver, reopen: () => driver, close() {} }, managementStore); } finally { db.close(); }
+    });
+  }
+}
+
+const WRITES = ['INSERT INTO a VALUES (1)', 'INSERT INTO a VALUES (1) RETURNING id', 'WITH x AS (SELECT 1) INSERT INTO a SELECT * FROM x', 'SELECT 1; DELETE FROM a',
+  '/* SELECT */ INSERT INTO a VALUES (1)', "SELECT 1 /* ' */; DELETE FROM a; -- '", "SELECT 1 -- '\n; DELETE FROM a; -- '", 'SELECT [\']; DELETE FROM a; --\']',
+  'UPDATE a SET id = 2', 'DELETE FROM a', 'REPLACE INTO a VALUES (1)', 'WITH x AS (SELECT 1) REPLACE  INTO a SELECT * FROM x', 'DROP TABLE a', 'PRAGMA user_version = 7', 'PRAGMA table_info = 1', 'VACUUM', ''];
+test('a hosted read refuses each statement that is not a read, before any request', async () => {
+  for (const [name, shipped] of [['D1', (db, calls) => d1Driver(fakeD1(db, calls))],
+    ['Bunny', (db, calls) => bunnyDriver({ ...config, fetcher: fakePipeline(db, calls) })]]) {
+    const db = new DatabaseSync(':memory:'), calls = [];
+    db.exec('CREATE TABLE a (id INTEGER); INSERT INTO a VALUES (5)');
+    const driver = shipped(db, calls);
+    for (const sql of WRITES) assert.equal(await kindOf(driver.read(s(sql))), 'unavailable', name + ': ' + sql);
+    assert.equal(calls.length, 0, name + ' sent a request');
+    // The controls: reads that hold one of these words in a text or in a name.
+    for (const sql of ["SELECT replace('DELETE; --', 'x', 'y') AS updated, id FROM a", '  with x AS (SELECT id FROM a) SELECT id FROM x', 'PRAGMA table_info(a)']) {
+      assert.equal((await driver.read(s(sql))).rows.length, 1, name + ': ' + sql);
+    }
+    assert.deepEqual(db.prepare('SELECT id FROM a').all().map(row => row.id), [5]);
+    db.close();
+  }
+  assert.throws(() => checkRead(s('DELETE FROM a')), StoreError);
+});
+
+test('D1 driver: a read whose reply shows a write is an error', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE a (id INTEGER)');
+  const driver = adapters.D1(db);
+  for (const sql of ['INSERT INTO a VALUES (1)', 'INSERT INTO a VALUES (1) RETURNING id']) assert.equal(await kindOf(driver.read(s(sql))), 'unknown', sql);
+  // D1 has no read-only call, so this check comes after the change.
+  assert.deepEqual((await driver.read(s('SELECT count(*) AS n FROM a'))).rows, [{ n: 2 }]);
+  db.close();
+  const replies = meta => ungatedD1Driver({ prepare: () => ({ bind: () => ({ all: async () => ({ success: true, results: [], meta }) }) }) });
+  for (const [meta, kind] of [[{ changed_db: false, rows_written: 0, changes: 0 }, undefined], [{ changed_db: true, rows_written: 0, changes: 0 }, 'unknown'],
+    [{ changed_db: false, rows_written: 1, changes: 0 }, 'unknown'], [{ changes: 0 }, 'unknown']]) assert.equal(await kindOf(replies(meta).read(s('SELECT 1'))), kind);
+});
+
+test('Bunny driver: a read that writes is rolled back', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE a (id INTEGER)');
+  await adapters.Bunny(db).read(s('INSERT INTO a VALUES (1) RETURNING id'));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM a').get().n, 0);
+  db.close();
+});
+
+test('Bunny driver: the token goes only to a database address of the exact form', () => {
+  const good = 'https://test.lite.bunnydb.net/v2/pipeline';
+  assert.ok(ungatedBunnyDriver({ endpoint: good, token: 't' }));
+  for (const endpoint of ['https://test.lite.bunnydb.net:8443/v2/pipeline', 'https://user@test.lite.bunnydb.net/v2/pipeline', 'https://:word@test.lite.bunnydb.net/v2/pipeline',
+    'https://test.lite.bunnydb.net/v2/other', 'https://test.lite.bunnydb.net/', good + '#x', 'https://test.lite.bunnydb.net./v2/pipeline',
+    'https://a.b.lite.bunnydb.net/v2/pipeline', 'https://test.lite.bunnydb.net.example.com/v2/pipeline']) {
+    assert.throws(() => ungatedBunnyDriver({ endpoint, token: 't' }), /Invalid Bunny/, endpoint);
+  }
+  for (const token of ['', undefined]) assert.throws(() => ungatedBunnyDriver({ endpoint: good, token }), /Invalid Bunny/);
+});
+
+test('the test Worker answers only with its key and before its end time', async () => {
+  const calls = [], db = new DatabaseSync(':memory:');
+  const ask = async (env, header) => (await testWorker.fetch(new Request('https://w.example/', { method: 'POST', body: '{"op":"info"}',
+    headers: header ? { authorization: header } : {} }), { DB: fakeD1(db, calls), ...env })).status;
+  const later = String(Date.now() + 60000);
+  for (const [env, header] of [[{ RACE_KEY: 'k', RACE_END: later }], [{ RACE_KEY: 'k', RACE_END: later }, 'Bearer wrong'], [{ RACE_END: later }, 'Bearer undefined'],
+    [{ RACE_KEY: '', RACE_END: later }, 'Bearer '], [{ RACE_KEY: 'k', RACE_END: String(Date.now() - 1) }, 'Bearer k'], [{ RACE_KEY: 'k' }, 'Bearer k'],
+    [{ RACE_KEY: 'k', RACE_END: 'soon' }, 'Bearer k']]) assert.equal(await ask(env, header), 403, JSON.stringify([env, header]));
+  assert.equal(calls.length, 0, 'a refused request reached the database');
+  assert.equal(await ask({ RACE_KEY: 'k', RACE_END: later }, 'Bearer k'), 200);
+  assert.equal(calls.length, 1);
+  assert.ok(WORKER_LIFE <= 7200000);
+  db.close();
+});
+
+// The ungated drivers and the race files are for this test only, and no
+// workflow holds a hosted credential (N28).
+const mayUse = path => /^management\/(race\/[^/]+|race_test|d1-driver|bunny-driver)(\.mjs)?$/.test(path);
+const wrongUses = files => Object.entries(files).filter(([path, text]) =>
+  !mayUse(path) && (/\bungated(D1|Bunny)Driver\b/.test(text) || /(\bfrom|\bimport)\s*\(?\s*['"`][^'"`\n]*\brace\/[^'"`\n]*\.mjs['"`]/.test(text)) ||
+  path.startsWith('.github/workflows/') && /\bRACE_[A-Z]/.test(text)).map(([path]) => path);
+test('only the race test uses the ungated drivers, and no workflow holds a race key', () => {
+  const root = new URL('../', import.meta.url), management = new URL('./', import.meta.url);
+  // The mutation test copies only this directory. In the repository, read all files.
+  const whole = existsSync(new URL('.github/workflows/', root));
+  const paths = whole ? execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 }).split('\0')
+    : readdirSync(management, { recursive: true }).map(path => 'management/' + path);
+  const files = Object.fromEntries(paths.filter(path => (/\.([cm]?[jt]sx?|sh|html)$/.test(path) || path.startsWith('.github/workflows/')))
+    .map(path => [path, path.startsWith('management/') ? new URL(path.slice(11), management) : new URL(path, root)]).filter(([, url]) => existsSync(url))
+    .map(([path, url]) => [path, readFileSync(url, 'utf8')]));
+  assert.ok(files['management/store.mjs'] && files['management/race/race.mjs']);
+  if (whole) assert.ok(files['.github/workflows/ci.yml']);
+  assert.deepEqual(wrongUses(files), []);
+  // The controls: each of these must be found.
+  const bad = { 'management/worker.mjs': "import { ungatedD1Driver as d } from './d1-driver.mjs'", 'management/a.mjs': "import x from './race/call.mjs'",
+    'management/b.mjs': 'await import("../management/race/cli.mjs")', '.github/workflows/x.yml': 'env:\n  RACE_BUNNY_API_KEY: ${{ secrets.X }}' };
+  assert.deepEqual(wrongUses({ ...bad, 'management/ok.mjs': "import { d1Driver } from './d1-driver.mjs'", '.github/workflows/ok.yml': 'PF_TRACE_PHP_RUNS: 1' }), Object.keys(bad));
+});
+
+test('the judge of two copies allows one effect and one winner', () => {
+  const pair = (first, second, stored = 1) => ({ stored, replies: [first, second].map((kind, i) => ({ value: { kind }, start: i, end: 5 })) });
+  const faults = (after, ...rounds) => judgeCopies(rounds, after).faults.map(text => text.replace(/^round \d+: /, ''));
+  assert.deepEqual(judgeCopies([pair('won', 'unknown'), pair('unavailable', 'won'), pair('unknown', 'won')], false),
+    { rounds: 3, contested: 3, secondCopy: { unknown: 2, unavailable: 1 }, faults: [] });
+  assert.deepEqual(judgeCopies([pair('won', 'unknown')], true), { rounds: 1, contested: 1, secondCopy: { unknown: 1, unavailable: 0 }, faults: [] });
+  assert.deepEqual(faults(false, pair('won', 'won')), ['both copies were told that they won']);
+  assert.deepEqual(faults(false, pair('won', 'unknown', 2), pair('won', 'unknown', 0)), ['the change is stored 2 times', 'the change is stored 0 times']);
+  assert.deepEqual(faults(false, pair('won', 'refused')), ['a copy got refused']);
+  assert.deepEqual(faults(true, pair('won', 'unavailable')), ['the second copy got unavailable']);
+});
+
+test('two store calls with one claim ID send the same statements', async () => {
+  const sent = [];
+  const store = managementStore({ read: async () => ({ rows: [], changes: 0 }), async atomic(list) {
+    sent.push(JSON.stringify(list)); return list.map(() => ({ rows: [], changes: 1 }));
+  } }, { storeId: 'race', generation: 1 });
+  const claimId = crypto.randomUUID(), site = { tenant: 't', site: 's' };
+  for (const send of [id => store.operations.claim({ claimId: id, ...site, operationId: claimId, approvalId: claimId, configRevision: 'c1' }),
+    id => store.grants.add({ claimId: id, actor: 'race', ...site, principal: 'dev', action: 'sites.read' })]) {
+    sent.length = 0;
+    await send(claimId); await send(claimId); await send(crypto.randomUUID());
+    assert.equal(sent[0], sent[1]);
+    assert.notEqual(sent[1], sent[2], 'control');
+  }
+});
+
+test('each hosted call has a time limit, also a read', async () => {
+  const never = () => new Promise(() => {});
+  // Without a limit in the driver, this test must fail and not wait for ever.
+  const limited = async call => {
+    let timer;
+    const end = new Promise(done => { timer = setTimeout(done, 3000, 'no time limit'); });
+    try { return await Promise.race([kindOf(call), end]); } finally { clearTimeout(timer); }
+  };
+  const d1 = ungatedD1Driver({ prepare: () => ({ bind: () => ({ all: never }) }), batch: never }, 20);
+  assert.equal(await limited(d1.atomic([s('SELECT 1')])), 'unknown');
+  assert.equal(await limited(d1.read(s('SELECT 1'))), 'unavailable');
+  // The server sends the start of a reply and never the end.
+  const server = createServer((request, response) => { response.writeHead(200); response.write('{'); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const local = 'http://127.0.0.1:' + server.address().port;
+  try {
+    const pipeline = ungatedBunnyDriver({ ...config, timeout: 50, fetcher: (url, options) => fetch(local, options) });
+    assert.equal(await limited(pipeline.atomic([s('SELECT 1')])), 'unknown');
+    assert.equal(await limited(pipeline.read(s('SELECT 1'))), 'unavailable');
+  } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
+});
+
+test('the control is red only for the two faults of the broken store', () => {
+  const two = 'claim 1: 2 claims are stored', late = 'revocation 1: a claim is stored after the revocation';
+  assert.equal(controlVerdict([two], [late]), 'red, as expected');
+  for (const [claims, revoked] of [[['claim 1: no claim is stored'], [late]], [[], [late]], [[two], []], [[two], ['revocation 1: no claim is stored']]]) {
+    assert.equal(controlVerdict(claims, revoked), 'NOT RED');
+  }
+});
+
+test('Bunny driver: a read is in a transaction, and integers are strings in the request', async () => {
+  const db = new DatabaseSync(':memory:'), calls = [];
+  await adapters.Bunny(db, calls).read(s('SELECT ?, ?, ?', 7, 'x', null));
+  const [{ body, init }] = calls;
+  assert.deepEqual(body.requests[0].batch.steps.map(step => step.stmt.sql), ['BEGIN', 'SELECT ?, ?, ?', 'ROLLBACK']);
+  assert.deepEqual(body.requests[0].batch.steps[1].stmt.args, [{ type: 'integer', value: '7' }, { type: 'text', value: 'x' }, { type: 'null' }]);
+  assert.equal(init.headers.authorization, 'Bearer database-token');
+  assert.equal(init.redirect, 'error');
+  db.close();
+  for (const endpoint of ['http://test.lite.bunnydb.net/v2/pipeline', 'https://example.com/v2/pipeline', 'https://test.lite.bunnydb.net/v2/pipeline?x=1']) {
+    assert.throws(() => ungatedBunnyDriver({ ...config, endpoint }), /Invalid Bunny/);
+  }
+});
+
+test('a driver says unavailable only if nothing can be stored', async () => {
+  assert.equal(failureKind('D1_ERROR: UNIQUE constraint failed: operations.id'), 'unavailable');
+  assert.equal(failureKind('D1_ERROR: UNIQUE constraint failed: audit.claim_id'), 'unavailable');
+  assert.equal(failureKind('Network connection lost'), 'unknown');
+  const one = [s('SELECT 1')];
+  const d1 = error => ungatedD1Driver({ prepare: () => ({ bind: () => ({}) }), batch: error });
+  assert.equal(await kindOf(d1(async () => { throw new Error('Network connection lost'); }).atomic(one)), 'unknown');
+  assert.equal(await kindOf(d1(async () => []).atomic(one)), 'unknown');
+  assert.equal(await kindOf(d1(async () => [{ success: true, results: [], meta: {} }]).atomic(one)), 'unknown');
+  const pipeline = reply => ungatedBunnyDriver({ ...config, fetcher: async () => reply() });
+  const steps = (results, errors) => () => Response.json({ results: [{ type: 'ok', response: { type: 'batch', result: { step_results: results, step_errors: errors } } }] });
+  const done = { cols: [], rows: [], affected_row_count: 0 };
+  for (const [reply, kind] of [
+    [() => { throw new Error('lost'); }, 'unknown'], [() => new Response('', { status: 502 }), 'unknown'],
+    [() => new Response('', { status: 401 }), 'unavailable'], [() => new Response('{}'), 'unknown'],
+    [steps([null, null, null, null], [{ message: 'database is locked' }, null, null, null]), 'unavailable'],
+    [steps([done, done, null, done], [null, null, { message: 'disk' }, null]), 'unknown'],
+    [steps([done, null, null, done], [null, { message: 'UNIQUE constraint failed: audit.claim_id' }, null, null]), 'unavailable'],
+  ]) assert.equal(await kindOf(pipeline(reply).atomic(one)), kind);
+});
+
+test('the test Worker needs no bundler, no host module and no API token', () => {
+  const modules = workerModules();
+  assert.ok(modules['store.mjs'] && modules['d1-driver.mjs'] && !modules['store-contract.mjs']);
+  for (const [name, source] of Object.entries(modules)) assert.doesNotMatch(source, /withSession\(|from 'node:|api\.cloudflare/, name);
+});
+
+test('race: local SQLite passes and the broken store is red with the same judge', async () => {
+  const lines = [];
+  const report = await localCheck(line => lines.push(line));
+  assert.ok(['pass', 'not valid'].includes(report.verdict), lines.join('\n'));
+  assert.equal(report.assumptions.length, 16);
+  assert.ok(Object.values(report.cases).every(c => c.verdict !== 'fail'), lines.join('\n'));
+  assert.equal(Object.keys(report.cases).length, 12);
+  assert.equal(report.processes, 8);
+  assert.equal(report.control.verdict, 'red, as expected');
+  assert.ok(report.control.claims.storedClaims > report.control.claims.rounds);
+  assert.ok(report.usage.written > 0 && report.usage.written < 20000);
+});
+
+// One fault for each of the checks 11 to 16. The checks before it get a good driver.
+const faulty = {
+  'no other write commits between the statements of one transaction': d => ({ ...d, async atomic(list) {
+    const results = [];
+    for (const statement of list) { results.push(...await d.atomic([statement])); await new Promise(setImmediate); }
+    return results;
+  } }),
+  'an error reply has the right meaning': d => ({ ...d, atomic: list => d.atomic(list).catch(cause => { throw new StoreError('unknown', { cause }); }) }),
+  'counts and integers in a reply are numbers': d => ({ ...d, atomic: async list => (await d.atomic(list)).map(r => ({ ...r, changes: String(r.changes) })) }),
+  'a transaction can be larger than any that the store sends': d => ({ ...d, async atomic(list) {
+    if (list.some(({ params }) => params.some(value => String(value).length > 1000))) throw new StoreError('unavailable');
+    return d.atomic(list);
+  } }),
+  'a read and a write see the same database clock': d => ({ ...d, async read(statement) {
+    const { rows } = await d.read(statement);
+    return { rows: rows.map(row => row.at ? { ...row, at: row.at - 5000 } : row), changes: 0 };
+  } }),
+  'a changed version 1 store is refused and stays version 1': d => ({ ...d,
+    atomic: list => d.atomic(list.filter(({ sql }) => !/json_each/.test(sql))) }),
+};
+test('race: each added provider rule is red for a driver that breaks it', async () => {
+  for (const [name, fault] of Object.entries(faulty)) {
+    const db = new DatabaseSync(':memory:'), good = sqliteDriver(db), checks = assumptions(schemaText);
+    const at = checks.findIndex(([n]) => n === name);
+    assert.ok(at >= 10, name);
+    for (const [, run] of checks.slice(0, at)) await run(good);
+    await assert.rejects(checks[at][1](fault(good)),
+      error => ['AssertionError', 'StoreError'].includes(error.name), name);
+    db.close();
+  }
+});
+
+test('race: a transaction that is not whole stops the run before any race', async () => {
+  const target = localSqlite(), lines = [];
+  // Only the write that confirms is split, so the checks before it pass.
+  const adapt = d => ({ ...d, async atomic(list) {
+    if (!list.some(({ sql }) => /UPDATE challenges/.test(sql))) return d.atomic(list);
+    const results = [];
+    for (const statement of list) results.push(...await d.atomic([statement]));
+    return results;
+  } });
+  try {
+    const report = await runRace(target.target, { adapt, log: line => lines.push(line) });
+    assert.equal(report.assumptions.filter(a => a.verdict === 'pass').length, 16, lines.join('\n'));
+    assert.equal(report.stopped, 'A transaction is not whole');
+    assert.equal(report.verdict, 'stopped');
+    assert.deepEqual(Object.values(report.cases).map(c => c.verdict), ['fail']);
+    assert.equal(report.processes, undefined);
+  } finally { await target.close(); }
+});
+
+// Drop a reply after the database stored the write, if the text of the request matches.
+const dropping = (match, times, kind = 'unknown') => {
+  const seen = { dropped: 0, sent: 0 };
+  const adapt = d => ({ ...d, async atomic(list) {
+    const reply = await d.atomic(list);
+    if (list.some(({ sql }) => match.test(sql))) {
+      seen.sent++;
+      if (seen.dropped < times) { seen.dropped++; throw new StoreError(kind, { cause: new NoReply('HTTP 502', 5) }); }
+    }
+    return reply;
+  } });
+  return { seen, adapt };
+};
+const TINY = { clients: 2, claimRounds: 1, challengeRounds: 1, revokeRounds: 1, staleRounds: 1, firstRounds: 1, copyRounds: 1, controlRounds: 1 };
+async function raceWith(adapt) {
+  const target = localSqlite(), lines = [];
+  try { return { report: await runRace(target.target, { adapt, plan: TINY, againWait: 1, log: line => lines.push(line) }), lines }; } finally { await target.close(); }
+}
+
+test('a lost reply in a check, then a pass, is a pass that shows the count', async () => {
+  // Rule 6 uses the tables of rules 1 and 4. The other one is in the N2 case.
+  const rule = dropping(/CREATE TABLE probe_log/, 1), n2 = dropping(/CREATE TRIGGER fail_run/, 2);
+  const { report, lines } = await raceWith(d => rule.adapt(n2.adapt(d)));
+  assert.equal(report.stopped, null, lines.join('\n'));
+  assert.deepEqual(report.assumptions.map(a => [a.verdict, a.triedAgain]), Array.from({ length: 16 }, (_, i) => ['pass', i === 5 ? 1 : 0]));
+  const whole = report.cases['a later statement that fails leaves nothing behind'];
+  assert.deepEqual([whole.verdict, whole.triedAgain], ['pass', 2]);
+  assert.equal(report.triedAgain, 3);
+  assert.equal(report.noReplies.count, 3);
+  assert.deepEqual(report.noReplies.list.map(row => [row.in, row.cause, row.requestTime]), [['rule 6', 'HTTP 502', 5], ['rule N2', 'HTTP 502', 5], ['rule N2', 'HTTP 502', 5]]);
+  assert.ok(report.noReplies.list.every(row => row.sinceStart >= 0));
+  assert.ok(lines.some(line => line.startsWith('no reply: ') && line.includes('HTTP 502')));
+});
+
+test('a check with no reply stops the run after its last try', async () => {
+  const one = dropping(/CREATE TABLE probe_p /, 9);
+  const { report } = await raceWith(one.adapt);
+  assert.equal(one.seen.sent, 3);
+  assert.deepEqual([report.assumptions.at(-1).verdict, report.assumptions.length, report.verdict], ['no reply', 4, 'stopped']);
+  assert.deepEqual([report.cause.in, report.cause.what], ['rule 4', 'HTTP 502']);
+  // Three rules with one lost reply each, then a fourth one: the limit of the run.
+  let last = 0, dropped = 0;
+  const many = await raceWith(d => ({ ...d, async atomic(list) {
+    const reply = await d.atomic(list), found = [/CREATE TRIGGER probe_stop/, /CREATE UNIQUE INDEX probe_active/, /CREATE TABLE probe_log/, /CREATE TABLE probe_iso/]
+      .findIndex(match => list.some(({ sql }) => match.test(sql))) + 1;
+    if (found > last) { last = found; dropped++; throw new StoreError('unknown', { cause: new NoReply('TimeoutError', 1) }); }
+    return reply;
+  } }));
+  assert.equal(dropped, 4);
+  assert.deepEqual([many.report.triedAgain, many.report.assumptions.at(-1).verdict, many.report.cause.in], [3, 'no reply', 'rule 11']);
+});
+
+test('a wrong answer or unavailable is never tried again', async () => {
+  let sent = 0;
+  // Rule 1 sends this statement one time. The counts are wrong.
+  const wrong = await raceWith(d => ({ ...d, async atomic(list) {
+    const reply = await d.atomic(list);
+    if (!list.some(({ sql }) => /n = n \+ 10/.test(sql))) return reply;
+    sent++;
+    return reply.map(r => ({ ...r, rows: r.rows.map(() => ({ n: 7 })) }));
+  } }));
+  assert.equal(sent, 1);
+  assert.deepEqual([wrong.report.assumptions[0].verdict, wrong.report.triedAgain, wrong.report.noReplies.count, wrong.report.verdict], ['fail', 0, 0, 'stopped']);
+  assert.match(wrong.report.cause.what, /7/);
+  const refused = await raceWith(d => ({ ...d, atomic: async () => { throw new StoreError('unavailable', { cause: new Error('no quota') }); } }));
+  assert.deepEqual([refused.report.assumptions[0].verdict, refused.report.triedAgain], ['fail', 0]);
+  assert.match(refused.report.cause.what, /no quota/);
+  const one = dropping(/CREATE TABLE probe_a/, 9, 'unavailable');
+  const { report } = await raceWith(one.adapt);
+  assert.deepEqual([one.seen.sent, report.assumptions[0].verdict, report.triedAgain], [1, 'no reply', 0]);
+});
+
+test('the cause of a failure: a broken connection is no reply, and an answer is an answer', async () => {
+  const answers = [response => response.writeHead(502).end(), 
+    // A reply that is cut. Some fetch code sends a request again if no byte of a reply arrived.
+    response => { response.writeHead(200, { 'content-length': 100 }); response.write('{', () => response.destroy()); },
+    ...['D1_ERROR: Network connection lost.', 'D1_ERROR: no such table: x'].map(message => response => response.end(JSON.stringify({ ok: false, kind: 'unknown', message, written: 0 }))),
+    response => response.writeHead(403).end(), response => response.end('not json'),
+    response => response.end(JSON.stringify({ ok: true, value: { kind: 'unknown' }, written: 0, causes: ['D1_ERROR: storage caused object to be reset'] }))];
+  const server = createServer((request, response) => { request.resume().on('end', () => answers.shift()(response)); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  try {
+    const main = connect({ kind: 'worker', url: 'http://127.0.0.1:' + server.address().port + '/', key: 'k' }), found = [];
+    for (let i = 0; i < 6; i++) {
+      const error = await main.driver.atomic([s('SELECT 1')]).then(() => null, e => e);
+      assert.equal(error.kind, 'unknown');
+      found.push([!!lostBy(error), reason(error)]);
+    }
+    assert.deepEqual(found.map(([lost]) => lost), [true, true, true, false, false, false]);
+    assert.equal(found[0][1], 'HTTP 502');
+    assert.match(found[1][1], /Error/);
+    assert.equal(found[2][1], 'D1: Network connection lost');
+    assert.match(found[3][1], /no such table/);
+    assert.match(found[4][1], /403/);
+    assert.ok(found.every(([, text]) => !text.includes('127.0.0.1')));
+    assert.deepEqual(await main.call({ method: 'auth.check' }), { kind: 'unknown' });
+    assert.deepEqual(main.take().map(f => [f.lost, f.why]), [[true, 'D1: storage caused object to be reset']]);
+  } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
+  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ms1221-race-ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
+    'at <address> and <host>, <host>, <name>, <name>, <id>, audit.claim_id');
+});
+
+test('the judge reads the stored rows, not the replies', () => {
+  const reply = (client, kind, claimId) => ({ client, start: client, end: 10, value: { kind, claimId } });
+  const round = (replies, expected = 1) => ({ operationId: 'o', replies, expected, revoked: 'd', revoker: reply(7, 'won', 'r') });
+  const running = { id: 'o', state: 'running', run_claim: 'a', used_claim: 'a' };
+  const queued = { id: 'o', state: 'queued', run_claim: null, used_claim: null };
+  const row = (claim_id, seq = 1) => ({ claim_id, seq, subject: 'o' });
+  const good = [reply(0, 'won', 'a'), reply(1, 'refused'), reply(2, 'refused')];
+  const faults = (rounds, stored) => judge(rounds, stored).faults.join();
+  assert.equal(faults([round(good)], { claims: [row('a')], operations: [running] }), '');
+  assert.equal(judge([round(good)], { claims: [row('a')], operations: [running] }).contested, 1);
+  assert.match(faults([round(good)], { claims: [row('a'), row('b')], operations: [running] }), /2 claims are stored/);
+  assert.match(faults([round(good)], { claims: [], operations: [queued] }), /no claim is stored.*no stored claim/);
+  assert.match(faults([round(good)], { claims: [row('a')], operations: [queued] }), /does not agree/);
+  assert.match(faults([round([reply(0, 'refused')], 0)], { claims: [row('a')], operations: [running] }), /after the change that must stop it/);
+  const before = seq => faults([round(good, 'before')], { claims: [row('a', seq)], operations: [running], revocations: [{ seq: 5, subject: 'd' }] });
+  assert.equal(before(4), '');
+  assert.match(before(6), /after the revocation/);
+  const alone = [reply(0, 'won', 'a'), { ...reply(1, 'refused'), start: 11, end: 12 }];
+  assert.equal(judge([round(alone)], { claims: [row('a')], operations: [running] }).contested, 0);
+});
+
+// Fake providers for the rules of the run record (addendum 1, A1 to A7, N29).
+function workspace(fn) {
+  return async () => { const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')); try { await fn(dir); } finally { rmSync(dir, { recursive: true }); } };
+}
+const KEY = 'account-key-secret', DB_TOKEN = 'database-token-secret', ACCOUNT = 'a'.repeat(32);
+// Each reply here was measured on the live service, or is in the API description
+// of the provider (the token call). A call that was not measured is refused.
+function fakeBunny({ path, lose = false, lists = false, deletes = true, rename = false, keyDies = false, tokenLives = false, replicas, control = 200, wrongForm = false, afterDelete = 404, address = 'libsql://01ABCDEFGH-made.lite.bunnydb.net/' } = {}) {
+  const live = new Map([['db_other', { name: 'not-ours' }]]), log = [];
+  const exact = (data, keys) => assert.deepEqual(Object.keys(data).sort(), keys);
+  let deleted = false;
+  const fetcher = async (input, { method = 'GET', body, headers }) => {
+    const url = new URL(input), data = body ? JSON.parse(body) : null;
+    log.push([method, url.pathname, path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null, data]);
+    const reply = (value, status = 200) => Response.json(value, { status });
+    if (url.hostname.endsWith('.lite.bunnydb.net')) {
+      assert.equal(String(input), 'https://01abcdefgh-made.lite.bunnydb.net/v2/pipeline');
+      assert.equal(headers.authorization, 'Bearer ' + DB_TOKEN);
+      return live.size > 1 || tokenLives ? reply({ results: [{ type: 'ok' }] }) : reply({}, afterDelete);
+    }
+    assert.equal(headers.AccessKey, KEY);
+    const [, , version, what, id, action, verb] = url.pathname.split('/');
+    if (what === 'config') return reply({}, version === 'v2' ? 404 : 403);
+    assert.deepEqual([version, what], ['v2', 'databases']);
+    if (keyDies && deleted) return reply({}, id ? 404 : 401);
+    if (!id && method === 'GET') {
+      if (!url.searchParams.has('page')) return reply({ error: 'missing field page' }, 400);
+      return control === 200 ? reply({ databases: lists ? [...live].map(([id, row]) => ({ id, ...row })) : [] }) : reply({}, control);
+    }
+    if (!id) {
+      assert.equal(method, 'POST');
+      exact(data, ['name', 'primary_regions', 'replicas_regions', 'storage_region']);
+      live.set('db_1', { ...data, ...(replicas ? { replicas_regions: replicas } : {}), ...(rename ? { name: 'another-name' } : {}) });
+      if (lose) throw new Error('lost');
+      return reply({ db_id: 'db_1' });
+    }
+    if (!/^db_[A-Za-z0-9]+$/.test(id)) return reply({}, 403);
+    if (!live.has(id)) return reply({}, wrongForm ? 403 : 404);
+    if (action) {
+      assert.deepEqual([method, action, verb], ['PUT', 'auth', 'generate']);
+      exact(data, ['authorization', 'expires_at']);
+      return reply({ token: DB_TOKEN, expires_at: data.expires_at });
+    }
+    if (method === 'DELETE') { deleted = true; if (deletes) live.delete(id); return reply({ db_id: id }); }
+    assert.equal(method, 'GET');
+    return reply({ db: { id, ...live.get(id), url: address } });
+  };
+  return { fetcher, log, live };
+}
+const passed = { verdict: 'pass', control: { verdict: 'red, as expected' } };
+async function run(dir, fake, options = {}) {
+  const recordPath = join(dir, 'record.json'), lines = [];
+  const provider = (options.provider ?? (fetcher => bunny({ key: KEY, fetcher, wait: now })))(fake.fetcher);
+  const result = await live(options.name ?? 'bunny', provider, { recordPath, revision: 'rev', date: 'today', wait: now,
+    race: async () => passed, check: async () => passed, log: line => lines.push(line), ...options.live });
+  return { result, recordPath, lines, record: loadRecord(recordPath).data };
+}
+
+test('live run: names and ids are on disk first, and each delete has three readings', workspace(async dir => {
+  const fake = fakeBunny({ path: join(dir, 'record.json') });
+  const { result, record, recordPath, lines } = await run(dir, fake);
+  assert.equal(result.verdict, 'pass', lines.join('\n'));
+  const post = fake.log.find(([method, path]) => method === 'POST' && path.endsWith('/databases'));
+  assert.equal(post[2].resources[0].state, 'sent');
+  assert.match(post[2].resources[0].name, /^ms1221-race-[a-f0-9]{4}$/);
+  const after = fake.log[fake.log.indexOf(post) + 1];
+  assert.equal(after[2].resources[0].id, 'db_1', 'the id was not saved before the next call');
+  assert.deepEqual(record.resources[0].proof, { owned: true, before: 200, after: 404, control: 200 });
+  assert.deepEqual([result.teardown.testSecret, result.teardown.testSecretStatus], ['address gone', 404]);
+  assert.equal(result.teardown.resources[0].list, 'unproven, not used');
+  assert.deepEqual([...fake.live.keys()], ['db_other'], 'a resource of another owner was touched');
+  assert.equal(statSync(recordPath).mode & 0o777, 0o600);
+  for (const text of [JSON.stringify(result), lines.join('\n')]) {
+    for (const secret of [KEY, DB_TOKEN, 'db_1', 'bunnydb.net']) assert.ok(!text.includes(secret), secret);
+  }
+  assert.ok(!JSON.stringify(result).includes('ms1221-race-'));
+  assert.doesNotMatch(lines.join('\n'), /account is clean|nothing is left/i);
+}));
+
+test('N29: a list counts only if it showed the recorded id', workspace(async dir => {
+  const { result } = await run(dir, fakeBunny({ lists: true }));
+  assert.match(result.teardown.resources[0].list, /^proven/);
+}));
+
+test('a lost create reply stops the run, is never sent again and stays unknown', workspace(async dir => {
+  const fake = fakeBunny({ lose: true });
+  const { result, record, recordPath, lines } = await run(dir, fake);
+  assert.equal(result.verdict, 'fail');
+  assert.equal(result.stopped, 'possible leftover, not confirmed');
+  assert.match(result.cause.what, /create of <name> was lost/);
+  assert.deepEqual([result.providerNoReplies.count, result.providerNoReplies.list[0].cause], [1, 'Error']);
+  assert.equal(record.resources[0].state, 'unknown');
+  assert.ok(lines.some(line => line.startsWith('Possible leftover') && line.includes(record.resources[0].name)));
+  const again = loadRecord(recordPath);
+  await assert.rejects(create(again, again.data.resources[0], () => assert.fail('sent again')), /never sent again/);
+  const provider = bunny({ key: KEY, fetcher: fake.fetcher, wait: now });
+  provider.use(again);
+  assert.equal((await teardown(again, provider, now)).gone, false);
+  assert.equal(fake.log.filter(([method]) => method === 'POST').length, 1);
+  assert.equal(fake.log.filter(([method]) => method === 'DELETE').length, 0);
+}));
+
+test('a delete without its proof is not reported as gone', async () => {
+  for (const [name, options] of [['the resource stays', { deletes: false }], ['the key dies', { keyDies: true }], ['the read says 403, not 404', { wrongForm: true }], ['the database token lives', { tokenLives: true }],
+    ['the last reply is 429', { afterDelete: 429 }], ['the last reply is 408', { afterDelete: 408 }], ['the last reply is 503', { afterDelete: 503 }]]) {
+    await workspace(async dir => {
+      const { result, lines } = await run(dir, fakeBunny(options));
+      assert.equal(result.verdict, 'fail', name);
+      assert.equal(result.teardown.everythingInTheRecordIsGone, false, name);
+      assert.ok(lines.some(line => line.startsWith('NOT everything')), name);
+    })();
+  }
+});
+
+test('a resource with another name is never deleted', workspace(async dir => {
+  const fake = fakeBunny({ rename: true });
+  const { result } = await run(dir, fake);
+  assert.equal(result.teardown.everythingInTheRecordIsGone, false);
+  assert.equal(fake.log.filter(([method]) => method === 'DELETE').length, 0);
+}));
+
+test('down finishes a run that stopped, and an id that was never seen is no proof', workspace(async dir => {
+  const fake = fakeBunny();
+  const provider = bunny({ key: KEY, fetcher: fake.fetcher, wait: now });
+  const record = newRecord(join(dir, 'r.json'), { provider: 'bunny', resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
+  provider.use(record);
+  await provider.up();
+  const later = loadRecord(join(dir, 'r.json'));
+  provider.use(later);
+  assert.equal((await teardown(later, provider, now)).gone, true);
+  for (const id of ['db_never', 'never']) {
+    const missing = newRecord(join(dir, id + '.json'), { provider: 'bunny', resources: [{ type: 'database', name: 'n', id, state: 'created' }] });
+    provider.use(missing);
+    assert.equal((await teardown(missing, provider, now)).gone, false);
+  }
+  assert.throws(() => newRecord(join(dir, 'r.json'), {}), /exists/);
+  for (const path of ['./record.json', '../..record.json']) assert.throws(() => outside(new URL(path, import.meta.url).pathname), /outside the repository/, path);
+}));
+
+test('the test secret: refused is 401 or 403, and a 404 counts only as address gone', async () => {
+  for (const status of [401, 403]) {
+    await workspace(async dir => {
+      const { result, lines } = await run(dir, fakeBunny({ afterDelete: status }));
+      assert.deepEqual([result.teardown.testSecret, result.teardown.testSecretStatus, result.verdict], ['refused', status, 'pass']);
+      assert.ok(lines.includes('The test secret after the teardown: refused, status ' + status));
+    })();
+  }
+  // A 404 with one of its two conditions missing shows nothing.
+  await workspace(async dir => {
+    const fake = fakeBunny(), provider = bunny({ key: KEY, fetcher: fake.fetcher, wait: now });
+    const record = newRecord(join(dir, 'r.json'), { provider: 'bunny', resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
+    provider.use(record);
+    await provider.up();
+    assert.equal((await teardown(record, provider, now)).witness.outcome, 'address gone');
+    const { secrets, resources: [database] } = record.data, { worked } = secrets;
+    // A later down of the same record gives the same answer.
+    assert.equal((await teardown(record, provider, now)).gone, true);
+    for (const change of [() => { delete secrets.worked; }, () => { secrets.worked = worked; secrets.token = DB_TOKEN; database.provenInOneProcess = false; },
+      () => { database.provenInOneProcess = true; secrets.worked = 'another'; }]) {
+      change();
+      const down = await teardown(record, provider, now);
+      assert.deepEqual([down.witness, down.gone], [{ confirmed: false, outcome: 'NOT confirmed', status: 404 }, false]);
+    }
+  })();
+});
+
+test('down trusts a 404 only with the same key, and only if the key works now', workspace(async dir => {
+  let number = 0;
+  // An earlier process read the resource with 'key one', sent the delete and stopped.
+  const down = async (credential, control, reads = [404, 404]) => {
+    const record = newRecord(join(dir, ++number + '.json'), { resources: [{ type: 'database', name: 'n', id: 'db_1', state: 'deleting', readWith: 'one', proof: { owned: true, before: 200 } }] });
+    const calls = [], [resource] = record.data.resources;
+    const row = await remove(record, resource, { credential, read: async () => { calls.push('read'); return { status: reads.shift() ?? 404 }; },
+      remove: () => assert.fail('deleted again'), control: async () => { calls.push('control'); return control.shift() ?? 200; } }, now);
+    return [row.state, calls.join(' '), resource.provenInOneProcess];
+  };
+  assert.deepEqual(await down('one', []), ['deleted', 'read control read control', undefined]);
+  assert.deepEqual(await down('two', []), ['deleting', 'read', undefined], 'another key');
+  assert.deepEqual(await down(undefined, []), ['deleting', 'read', undefined], 'no digest');
+  assert.deepEqual(await down('one', [401]), ['deleting', 'read control', undefined], 'the key does not work before the read');
+  assert.deepEqual(await down('one', [200, 401]), ['deleting', 'read control read control', undefined], 'the key does not work after the read');
+  assert.notEqual(bunny({ key: 'a' }).credential, bunny({ key: 'b' }).credential);
+  const one = cloudflare({ account: ACCOUNT, token: 'a' }).credential;
+  for (const other of [{ account: 'b'.repeat(32), token: 'a' }, { account: ACCOUNT, token: 'b' }]) assert.notEqual(cloudflare(other).credential, one);
+}));
+
+test('the control call of the teardown must work before the first create', async () => {
+  const noPage = fetcher => bunny({ key: KEY, wait: now, fetcher: (url, options) => fetcher(String(url).split('?')[0], options) });
+  for (const [fake, message, provider] of [[fakeBunny(), /control call .* status 400/, noPage], [fakeBunny({ control: 401 }), /control call .* status 401/],
+    [fakeCloudflare({ verify: 403 }), /control call .* status 403/, onCloudflare.provider]]) {
+    await workspace(async dir => {
+      await assert.rejects(run(dir, fake, { provider }), message);
+      assert.equal(fake.log.length, 1);
+      assert.equal(fake.log[0][0], 'GET');
+      assert.equal(existsSync(join(dir, 'record.json')), false);
+    })();
+  }
+});
+
+test('a database address of another form gets no token, and the database is deleted', async () => {
+  for (const address of ['libsql://01ABC-made.example.com/', 'libsql://01ABC-made.lite.bunnydb.net.example.com/', 'libsql://01ABC-made.lite.bunnydb.network/',
+    'libsql://user:word@01ABC-made.lite.bunnydb.net/', 'libsql://user@01ABC-made.lite.bunnydb.net/']) {
+    await workspace(async dir => {
+      const fake = fakeBunny({ address });
+      const { result, lines } = await run(dir, fake);
+      assert.match(result.cause.what, /address of the new database has another form/, address);
+      assert.ok(!fake.log.some(([method, path]) => method === 'PUT' || path === '/v2/pipeline'), address);
+      assert.equal(result.verdict, 'fail');
+      assert.deepEqual([...fake.live.keys()], ['db_other']);
+      assert.equal(result.teardown.everythingInTheRecordIsGone, true);
+      assert.equal(result.teardown.testSecret, 'no secret was recorded');
+      assert.ok(lines.includes('The test secret after the teardown: no secret was recorded'), lines.join('\n'));
+    })();
+  }
+});
+
+test('the result shows only the regions that the provider shows', async () => {
+  for (const [options, replicas] of [[{}, ['DE']], [{ replicas: [] }, []], [{ replicas: 'none' }, null]]) {
+    await workspace(async dir => {
+      const { result } = await run(dir, fakeBunny(options));
+      assert.deepEqual(result.regions, { requested: { storage: 'us-east-1', primary: ['NY'], replicas: ['DE'] }, shown: { storage: 'us-east-1', primary: ['NY'], replicas } });
+      assert.equal(result.tokenEndShown, true);
+    })();
+  }
+});
+
+function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404 } = {}) {
+  const d1 = new Map(), scripts = new Map(workers.map(name => [name, []])), log = [];
+  const fetcher = async (input, { method, body, headers }) => {
+    const url = new URL(input), path = url.pathname.replace('/client/v4/accounts/' + ACCOUNT, '');
+    log.push([method, path, body]);
+    const reply = (result, status = 200) => Response.json({ success: status === 200, result }, { status });
+    if (url.hostname.endsWith('.workers.dev')) return scripts.has(url.hostname.split('.')[0]) ? Response.json({ ok: true, value: { colo: 'EWR', database: 'WEUR' } }) : new Response('', { status: 404 });
+    assert.equal(headers.authorization, 'Bearer ' + KEY);
+    if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
+    if (path === '/workers/subdomain') return reply({ subdomain: 'test-name' });
+    if (path === '/workers/scripts') return reply([...scripts.keys()].map(id => ({ id })));
+    if (path.startsWith('/workers/scripts/')) {
+      const script = decodeURIComponent(path.split('/')[3]);
+      if (method === 'PUT') { scripts.set(script, JSON.parse(await body.get('metadata').text()).bindings); if (loseWorker) throw new Error('lost'); return reply({ id: script }); }
+      if (!scripts.has(script)) return reply(null, scripts.size || d1.size || log.some(([method]) => method === 'PUT') ? 404 : nameStatus);
+      if (method === 'DELETE') { scripts.delete(script); return reply(null); }
+      return reply({ bindings: scripts.get(script) });
+    }
+    if (path === '/d1/database') {
+      if (method === 'GET') return reply([...d1].map(([uuid, name]) => ({ uuid, name })));
+      d1.set('uuid-1', JSON.parse(body).name);
+      return reply({ uuid: 'uuid-1' });
+    }
+    const id = path.split('/')[3];
+    if (!d1.has(id)) return reply(null, 404);
+    if (method === 'DELETE') { const had = d1.get(id); d1.delete(id); return reply(had); }
+    return reply({ uuid: id, name: d1.get(id) });
+  };
+  return { fetcher, log, d1, scripts };
+}
+const onCloudflare = { name: 'd1', provider: fetcher => cloudflare({ account: ACCOUNT, token: KEY, fetcher, wait: now }) };
+
+test('live D1 run: one database and one Worker, both with their own proof', workspace(async dir => {
+  const fake = fakeCloudflare();
+  const { result, record, lines } = await run(dir, fake, onCloudflare);
+  assert.equal(result.verdict, 'pass', lines.join('\n'));
+  assert.equal(fake.d1.size + fake.scripts.size, 0);
+  for (const resource of record.resources) assert.deepEqual(resource.proof, { owned: true, before: 200, after: 404, control: 200 });
+  assert.ok(result.teardown.resources.every(r => r.list.startsWith('proven')));
+  const upload = fake.log.find(([method]) => method === 'PUT')[2];
+  const { bindings } = JSON.parse(await upload.get('metadata').text());
+  assert.deepEqual(bindings.map(b => b.type), ['d1', 'secret_text', 'plain_text']);
+  assert.notEqual(bindings[1].text, KEY);
+  assert.equal(bindings[2].name, 'RACE_END');
+  const left = Number(bindings[2].text) - Date.now();
+  assert.ok(left > 0 && left <= 7200000, 'the Worker has no near end');
+  for (const text of [JSON.stringify(result), lines.join('\n')]) for (const secret of [KEY, ACCOUNT, 'uuid-1', 'workers.dev', record.secrets.key]) assert.ok(!text.includes(secret));
+}));
+
+test('no Worker is uploaded if its name is not shown to be free', async () => {
+  for (const nameStatus of [200, 403, 500]) {
+    await workspace(async dir => {
+      const fake = fakeCloudflare({ nameStatus });
+      const { result } = await run(dir, fake, onCloudflare);
+      assert.match(result.cause.what, /not shown to be free/);
+      assert.ok(fake.log.every(([method]) => method === 'GET' || method === undefined), JSON.stringify(fake.log.map(([m]) => m)));
+      assert.equal(result.verdict, 'fail');
+      assert.equal(result.teardown.everythingInTheRecordIsGone, true);
+    })();
+  }
+});
+
+test('a run that made no secret says that none was recorded', async () => {
+  for (const [secrets, outcome] of [[{}, 'no secret was recorded'], [{ key: 'k' }, 'the secret had no address']]) {
+    const provider = onCloudflare.provider(() => assert.fail('a request was sent'));
+    provider.use({ data: { secrets, resources: [{}, {}] } });
+    assert.deepEqual(await provider.witness(), { confirmed: true, outcome });
+  }
+});
+
+test('a lost reply to the Worker upload: the Worker is removed, and the result stays not confirmed', workspace(async dir => {
+  const fake = fakeCloudflare({ loseWorker: true });
+  const { result, record } = await run(dir, fake, onCloudflare);
+  assert.equal(result.verdict, 'fail');
+  assert.equal(fake.d1.size + fake.scripts.size, 0);
+  assert.equal(result.stopped, 'possible leftover, not confirmed');
+  assert.equal(result.teardown.notConfirmed, 1);
+  assert.equal(result.teardown.everythingInTheRecordIsGone, false);
+  assert.deepEqual(record.resources.map(r => r.state), ['deleted', 'unknown']);
+}));
+
+test('nothing is created if the local check, the account or the token is wrong', async () => {
+  for (const [options, message, more = {}] of [
+    [{ workers: ['another'] }, /0 D1 databases and 1 Workers/], [{ end: Date.now() + 3 * 86400000 }, /within 24 hours/], [{ end: null }, /within 24 hours/],
+    [{}, /local check did not pass/, { check: async () => ({ verdict: 'fail', control: { verdict: 'NOT RED' } }) }],
+  ]) {
+    await workspace(async dir => {
+      const fake = fakeCloudflare(options);
+      await assert.rejects(run(dir, fake, { ...onCloudflare, live: more }), message);
+      assert.ok(fake.log.every(([method]) => method === 'GET'));
+      assert.equal(existsSync(join(dir, 'record.json')), false);
+    })();
+  }
+});

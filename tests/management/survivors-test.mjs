@@ -35,9 +35,11 @@ function run(script, start, mutants, files) {
 }
 
 const change = name => [`${name} = 1`, `${name} = 2`];
-const state = (storeMutants, mutants) => run('state-mutations.mjs', "const root = resolve(",
-  `const mutants = ${JSON.stringify(mutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};`, {
+const state = (storeMutants, mutants, raceMutants = []) => run('state-mutations.mjs', "const root = resolve(",
+  `const mutants = ${JSON.stringify(mutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
+const raceMutants = ${JSON.stringify(raceMutants)};`, {
     'store.mjs': store, 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
+    'race_test.mjs': checks([['b', 'race sees b']]),
     'state-guards_test.mjs': `import test from 'node:test';
 import assert from 'node:assert/strict';
 import { b } from './store.mjs';
@@ -49,10 +51,11 @@ const red = [['S1', 'store.mjs', ...change('a'), 'sees a'], ['S3', 'store.mjs', 
 const guard = [15, 'store.mjs', ...change('b')];
 
 test('state mutants: each survivor is named, and the mutants after it run', () => {
-  const result = state([red[0], ['S2', 'store.mjs', ...change('b'), 'blind'], red[1]], [[16, 'store.mjs', ...change('b')], guard]);
+  const result = state([red[0], ['S2', 'store.mjs', ...change('b'), 'blind'], red[1]], [[16, 'store.mjs', ...change('b')], guard],
+    [['R1', 'store.mjs', ...change('a'), 'blind'], ['R2', 'store.mjs', ...change('b'), 'race sees b']]);
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Error: Survivors: 2\nStore rule S2 did not fail its named test: blind\nGuard 16 did not fail its named test: guard 16\n/);
-  assert.deepEqual(result.stdout.trim().split('\n'), ['S1', 'S3'].map(id => `Store rule ${id} failed as expected`)
+  assert.match(result.stderr, /Error: Survivors: 3\nStore rule S2 did not fail its named test: blind\nStore rule R1 did not fail its named test: blind\nGuard 16 did not fail its named test: guard 16\n/);
+  assert.deepEqual(result.stdout.trim().split('\n'), ['S1', 'S3', 'R2'].map(id => `Store rule ${id} failed as expected`)
     .concat('Guard 15 failed as expected'));
 });
 
