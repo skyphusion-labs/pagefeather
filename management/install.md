@@ -50,8 +50,10 @@ provider does not replace it: a list can show nothing while resources exist.
 The commands do not take the record as proof. The record must be a regular file of this user with
 mode 600, and its name must have the form that `install` makes (`pf-mgmt-` and 8 characters). A
 resource is used or deleted only if it has the name that `install` gives to that kind for this
-record. A custom domain must also lead to that Worker, and a Bunny pull zone must be linked to the
-recorded script. **The limit that stays:** a record that someone changed can name the resources of
+record. A custom domain must also lead to that Worker. A Bunny pull zone is different, because
+Bunny adds a hyphen and some characters to its name: it must have such a name and be linked to the
+recorded script. `remove` reads that link and keeps it in the record before it deletes the script.
+If it cannot read the link, it keeps the script and exits 3. **The limit that stays:** a record that someone changed can name the resources of
 another `pf-mgmt` install in the same account, and the commands then act on that install.
 
 ## A new API token
@@ -65,6 +67,8 @@ If a create call gets no reply, the command stops and does not send it again. `s
 `remove` name that step and exit 3. Then do one of these:
 
 - Find the resource in the provider dashboard. Run `install` with `--resolve-step KIND=ID`.
+  A lost Edge Script create leaves two steps, `script` and `pullzone`: give both ids. While the
+  pull zone step is unknown, `remove` keeps the script.
 - Give the step up with `--abandon-step KIND`. The record never makes that resource again.
   To install, start a new record with `--record`, and delete the old resource by hand.
 

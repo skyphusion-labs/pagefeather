@@ -34,9 +34,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return record;
   }
 
-  // A record can be changed. A resource is this install's only if the name that the record gives, the
-  // name that the install name makes and the name at the provider are one, and its links agree.
-  const owned = async (record, kind, step, found) => step.name === provider.names(record)[kind] &&
+  // A record can be changed. A resource is this install's only if the name that the record gives is one
+  // that the install name makes, the provider has that name, and its links agree.
+  const owned = async (record, kind, step, found) =>
+    (provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]) &&
     found.name === step.name && await provider.belongs(record, kind, step.id, found);
 
   const unknownLine = ({ kind, name }) =>
@@ -45,14 +46,18 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // The two ways out of an unknown step (B2). Both are recorded.
   async function settle(record, { resolve, abandon }) {
-    for (const [kind, id] of Object.entries(resolve ?? {})) {
+    // In the order of creation: a link is read from a resource that is resolved first.
+    const given = Object.entries(resolve ?? {}).sort(([a], [b]) => provider.order.indexOf(a) - provider.order.indexOf(b));
+    for (const [kind, id] of given) {
       const step = record.steps[kind];
       if (step?.state !== 'sent') refuse(`No unknown step is named ${kind}. Nothing was changed.`);
       const found = await provider.kinds[kind].read(id);
-      if (!found || !await owned(record, kind, { ...step, id }, found)) {
-        refuse(`The resource with this id is not named ${step.name}. Nothing was changed.`);
+      // The provider can add characters to a name, so the name that it gives is the one that is kept.
+      if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {
+        const rule = kind === 'pullzone' ? '-CHARACTERS, or it is not linked to the recorded script' : '';
+        refuse(`The resource with this id is not named ${step.name}${rule}. Nothing was changed.`);
       }
-      record.steps[kind] = { ...step, state: 'created', id, resolvedByOperator: now() };
+      record.steps[kind] = { ...step, name: found.name, state: 'created', id, resolvedByOperator: now() };
       save(record);
     }
     for (const kind of abandon ?? []) {
@@ -433,6 +438,21 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return null;
   }
 
+  // The script holds the only proof that a pull zone is linked to it. Before the script is deleted, the
+  // link is read and kept in the record. Gives the reason to keep the script, or null.
+  async function unlinked(record, created) {
+    const zone = record.steps.pullzone;
+    if (zone?.state === 'sent') return 'so that the unknown pull zone can still be resolved: give its id or abandon it';
+    if (!provider.linkMark || !created('pullzone')) return null;
+    try {
+      if (await provider.belongs(record, 'pullzone', zone.id)) {
+        zone.link = provider.linkMark(record);
+        save(record);
+      }
+      return null;
+    } catch { return 'because its link to the pull zone was not read. Run "remove" again.'; }
+  }
+
   // Remove needs no store write, so it works while hosted writes are off.
   async function remove(options = {}) {
     return locked(recordPath, async () => {
@@ -468,7 +488,16 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         confirmed = result.confirmed && confirmed;
         out(result.text);
       };
-      for (const kind of provider.removeOrder) if (created(kind)) await drop(kind);
+      for (const kind of provider.removeOrder) {
+        if (!created(kind)) continue;
+        const why = kind === 'script' && await unlinked(record, created);
+        if (why) {
+          confirmed = false;
+          out(`kept: ${kind} ${record.steps[kind].name}, ${why}`);
+          continue;
+        }
+        await drop(kind);
+      }
       // The order is: revoke, read the refusal while the database is alive, then delete the database.
       let ended = true;
       // A database that is gone after an earlier delete takes no token. There is nothing to revoke.

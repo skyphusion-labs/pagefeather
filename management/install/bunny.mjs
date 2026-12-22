@@ -9,9 +9,11 @@
 // auth/revoke answered 200 and ended the tokens of that one database only, some seconds later: the
 // old token was taken 0.3 seconds after the call and refused 3.6 seconds after it.
 //
-// Not checked: LinkedPullZones in the reply of a script read, expires_at of a full-access token, a
-// read with a read-only token, addHostname,
-// loadFreeCertificate and the three lists of this file.
+// Checked the same way: a script read gives LinkedPullZones; a full-access token with expires_at works;
+// a read-only token reads the store and its write gets 403. Bunny does not give the linked pull zone
+// the name of the script: it adds a hyphen and 5 characters.
+//
+// Not checked: addHostname, loadFreeCertificate and the three lists of this file.
 import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
@@ -59,12 +61,19 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     serviceCredential: true,
     // Bunny has no account in the record, so a digest of the key shows that a later run uses the same one.
     keyMark: createHash('sha256').update('pf-key-mark ' + key).digest('hex').slice(0, 16),
-    // A pull zone also has to be the one that is linked to the script of this install.
+    // Only the pull zone has characters after the name. loadRecord limits the form of record.name.
+    fits: (record, kind, name) => kind === 'pullzone'
+      ? new RegExp(`^${record.name}-[a-z0-9]{1,16}$`).test(name) : name === record.name,
+    // A pull zone also has to be the one that is linked to the script of this install. After the script
+    // is gone, only the link that was read and kept before its delete counts.
+    linkMark: record => `${record.steps.script?.id}/${record.steps.pullzone?.id}`,
     async belongs(record, kind, value) {
+      if (kind !== 'pullzone') return true;
       const script = record.steps.script;
-      if (kind !== 'pullzone' || script?.state !== 'created') return true;
-      const found = await readScript(script.id);
-      return !found || (found.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
+      if (!script?.id) return false;
+      const found = script.state === 'created' ? await readScript(script.id) : null;
+      if (found) return (found.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
+      return record.steps.pullzone?.link === `${script.id}/${value}`;
     },
     kinds,
     order: ['database', 'script', 'pullzone'],

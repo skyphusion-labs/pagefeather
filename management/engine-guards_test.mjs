@@ -109,8 +109,97 @@ test('bunny: a pull zone that is not linked to the recorded script is not delete
   [...world.state.scripts.values()][0].linked = [{ Id: 1, PullZoneName: 'another' }];
   const removed = await world.run('remove');
   assert.equal(removed.code, 3, removed.text);
-  assert.match(removed.text, /pullzone pf-mgmt-\w{8} has another name at its id/);
+  assert.match(removed.text, /pullzone pf-mgmt-\w{8}-\w+ has another name at its id/);
   assert.ok(world.state.pullzones.has(zone));
+}));
+
+// A zone of someone else whose name fits the rule of this install, but which no script of it has.
+const otherZone = world => {
+  const [[, mine]] = [...world.state.pullzones];
+  world.state.pullzones.set('9001', { ...structuredClone(mine), Name: mine.Name + 'x' });
+  return '9001';
+};
+
+test('bunny: a changed pull zone id is refused while the script is there', () => fixture('bunny', async world => {
+  await installed(world);
+  const id = otherZone(world);
+  await world.edit(record => { Object.assign(record.steps.pullzone, { id, name: world.state.pullzones.get(id).Name }); });
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /pullzone pf-mgmt-\w{8}-\w+ has another name at its id/);
+  assert.ok(world.state.pullzones.has(id));
+  assert.equal(world.state.scripts.size, 0);
+}));
+
+test('bunny: after the script is gone, only the link that was kept before its delete counts', () => fixture('bunny', async world => {
+  await installed(world);
+  world.state.refuseWrite.add('DELETE /pullzone/' + [...world.state.pullzones.keys()][0]);
+  assert.equal((await world.run('remove')).code, 3);
+  world.state.refuseWrite.clear();
+  assert.equal(world.state.scripts.size, 0);
+  const kept = await world.read();
+  const id = otherZone(world);
+  await world.edit(record => { Object.assign(record.steps.pullzone, { id, name: world.state.pullzones.get(id).Name }); });
+  const changed = await world.run('remove');
+  assert.equal(changed.code, 3, changed.text);
+  assert.match(changed.text, /has another name at its id\. It was not deleted/);
+  assert.ok(world.state.pullzones.has(id));
+  await world.edit(record => { record.steps.pullzone = { ...kept.steps.pullzone, link: undefined }; });
+  assert.equal((await world.run('remove')).code, 3, 'no kept link');
+  assert.equal(world.state.pullzones.size, 2);
+  await world.edit(record => { record.steps.pullzone = kept.steps.pullzone; });
+  const done = await world.run('remove');
+  assert.equal(done.code, 0, done.text);
+  assert.deepEqual([...world.state.pullzones.keys()], [id]);
+}));
+
+test('bunny: the script stays while its link to the pull zone cannot be read', () => fixture('bunny', async world => {
+  await installed(world);
+  world.fail = (url, method) => {
+    if (method === 'GET' && /\/compute\/script\/\d+$/.test(url.pathname)) throw new TypeError('connection reset');
+  };
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.ok(!world.state.calls.some(call => call.startsWith('DELETE ')), removed.text);
+  world.fail = null;
+  assert.equal((await world.run('remove')).code, 0);
+}));
+
+test('bunny: a lost create reply takes only the linked pull zone with a name of the rule', () => fixture('bunny', async world => {
+  world.state.lose.add('POST /compute/script');
+  assert.notEqual((await world.run('install')).code, 0);
+  world.state.lose.clear();
+  const [[script, made]] = [...world.state.scripts];
+  const [[zone, mine]] = [...world.state.pullzones];
+  const step = 'pullzone=' + zone;
+  const kept = await world.run('remove');
+  assert.equal(kept.code, 3, kept.text);
+  const other = otherZone(world);
+  const unlinked = await world.run('install', '--resolve-step', 'script=' + script, '--resolve-step', 'pullzone=' + other);
+  assert.match(unlinked.text, /is not linked to the recorded script/);
+  const held = await world.run('remove');
+  assert.match(held.text, /kept: script pf-mgmt-\w{8}, so that the unknown pull zone can still be resolved/);
+  assert.equal(world.state.scripts.size, 1);
+  const name = mine.Name;
+  for (const wrong of [made.Name, made.Name + '-', made.Name + '-ABC', made.Name + '-' + 'a'.repeat(17), 'x' + name]) {
+    mine.Name = wrong;
+    assert.equal((await world.run('install', '--resolve-step', step)).code, 2, wrong);
+  }
+  mine.Name = name;
+  const resolved = await world.run('install', '--resolve-step', step);
+  assert.equal(resolved.code, 0, resolved.text);
+  assert.equal((await world.read()).steps.pullzone.name, name);
+}));
+
+test('bunny: the looser name rule is for the pull zone only', () => fixture('bunny', async world => {
+  await installed(world);
+  const [[id, database]] = [...world.state.databases];
+  database.name += '-c6w52';
+  await world.edit(record => { record.steps.database.name = database.name; });
+  const removed = await world.run('remove', '--delete-store');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /database \S+-c6w52 has another name at its id/);
+  assert.ok(world.state.databases.has(id));
 }));
 
 test('an unknown step stops install and upgrade, and nothing is sent again', () => fixture('cloudflare', async world => {
