@@ -97,7 +97,7 @@ test('N20: no executor is reachable from the write routes', () => setup(async f 
     seen.add(file);
     const text = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(text, /import\(|Deno\.|process\.|fetch\(/, file);
-    for (const [, next] of text.matchAll(/^(?:import|export) [^;]*from '([^']+)'/gm)) reach(next, seen);
+    for (const [, next] of text.matchAll(/\b(?:from|import)\s*['"]([^'"]+)['"]/g)) reach(next, seen);
     return seen;
   };
   // Add a file here only after you make sure that it starts no work.
