@@ -163,7 +163,7 @@ const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, 
 // #4087. The first case fails, and the cases after it write much more than the end that was shown before.
 const early = `import test from 'node:test';
 const secret = 'Zx9'.repeat(12);
-test('fails early', () => { throw new Error('the seeded reason in /home/person/work/case.mjs with ' + secret); });
+test('fails early', () => { throw new Error('the seeded reason in /home/person/work/case.mjs with ' + secret + ' and ....//person/../up.mjs in /srv/person/ and https://person.example/a'); });
 test('fails too', () => { throw new Error('the second reason ' + 'word '.repeat(2000)); });
 for (let i = 0; i < 100; i++) test('a case that passes, with a long name, number ' + i, () => {});
 `;
@@ -188,7 +188,7 @@ for (const [label, baseline] of Object.entries(baselines)) {
     const result = baseline(names + early);
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /Error: Unmodified tests failed: \S+ \(exit 1\), failed cases: 2\nnot ok: fails early\n/);
-    assert.match(result.stderr, /the seeded reason in case\.mjs with \[id\]/);
+    assert.match(result.stderr, /the seeded reason in case\.mjs with \[id\] and up\.mjs in  and a'?\n/);
     assert.match(result.stderr, /\nnot ok: fails too\n[^]*the second reason [^]* \[cut\]\n/);
     assert.doesNotMatch(result.stderr, /Zx9|person|a case that passes/);
     assert.ok(result.stderr.length < 4000, String(result.stderr.length));

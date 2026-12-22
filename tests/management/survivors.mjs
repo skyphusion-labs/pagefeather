@@ -39,9 +39,9 @@ export function refuseSurvivors() {
 // (#4087). The end of the output alone does not show a case that failed early.
 const MOST_CASES = 20;
 const cut = (text, most) => text.length > most ? text.slice(0, most) + ' [cut]' : text;
-// The log is public: no folder of this computer, and no long random text (an id, a digest, a token).
+// The log is public: no folder or address before a last slash, and no long random text (an id, a digest, a token).
 const clean = text => text.replace(/\x1b\[[0-9;]*m/g, '')
-  .replace(/file:\/\/[^\s'"()]*\/|(?:\.\.\/)+(?:[^\s'"()/]+\/)*|(?<![\w.:/-])\/(?:Users|home|root|private|tmp|var|opt)\/(?:[^\s'"()/]+\/)*/g, '')
+  .split(/([\s'"()])/).map(word => word.slice(word.lastIndexOf('/') + 1)).join('')
   .replace(/[\w-]{32,}|(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}/g, '[id]');
 
 // Deno writes the message as one line of JSON. Node writes YAML: take the value of "error".
