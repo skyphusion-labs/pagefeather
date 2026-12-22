@@ -147,8 +147,9 @@ with it. So keep your own record outside the database:
 - Record each of these changes, except the sign counters.
 - After each change, also record `seq` and `digest` of the last audit row.
 
-No command, page or API route of the service gives these two values yet. You need
-SQL access to the database:
+No command, page or API route of the service gives these two values yet; see
+[#3976](https://github.com/skyphusion-labs/pagefeather/issues/3976). You need SQL
+access to the database:
 
 ```sql
 SELECT seq, digest FROM audit ORDER BY seq DESC LIMIT 1;
