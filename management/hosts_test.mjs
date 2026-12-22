@@ -29,6 +29,7 @@ function fakeDriver(db) {
   };
 }
 const createStore = driver => ({
+  async ready() {},
   auth: authStore(async (sql, params) => (await driver.read({ sql, params })).rows),
   operations: {
     async get() { return null; },
@@ -551,7 +552,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const sent = [], origin = 'https://management.example';
       const driver = { work: 'any', read: async () => ({ rows: [] }), atomic: async list => { sent.push(list); return 'sent'; } };
       let given;
-      const createStore = value => { given = value; return { auth: {} }; };
+      const createStore = value => { given = value; return { auth: {}, async ready() {} }; };
       if (host === 'bunny') bunnyHost({ origin, driver, createStore, writes, environmentNames: [] });
       else {
         await cloudflareHost({ createDriver: () => driver, createStore }).fetch(new Request(origin + '/nothing'),

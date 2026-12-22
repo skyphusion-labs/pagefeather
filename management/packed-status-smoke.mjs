@@ -49,7 +49,7 @@ const siteStatus = await siteStatusService(config);
 const operations = operationStore(auth.db);
 const revision = 'a'.repeat(40); // Offline binding fixture only.
 const executor = statusExecutor({ auth, revision, siteStatus });
-const controller = { auth, operations, executor, revision };
+const controller = { auth, operations, executor, revision, ready: 'self-checked' };
 const runtime = Deno.args[2] ?? 'local';
 assert.ok(['local', 'worker', 'bunny'].includes(runtime));
 // The hosted adapters accept one https origin. The loopback listener presents each request under it.

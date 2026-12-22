@@ -6,31 +6,37 @@ import { d1Driver } from './d1-driver.mjs';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { bunnyStore } from './hosts/bunny-store.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { parseOrigin } from './hosts/guard.mjs';
+import { SELF_CHECKED, parseOrigin } from './hosts/guard.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { serviceStore, verifyWriter } from './hosts/store.mjs';
 import { fakeD1, fakePipeline } from './fixtures/hosted-databases.mjs';
-import { ON, identity, mountWorld, pagePaths } from './fixtures/mount.mjs';
-import { sqliteDriver } from './sqlite.mjs';
+import { ON, identity, mountWorld, pagePaths, registered } from './fixtures/mount.mjs';
+import { migrateStore } from './schema.mjs';
+import { sqliteDriver, sqliteStore } from './sqlite.mjs';
+import { activateMove, cancelMove, pauseSource, resumeSource } from './state-move.mjs';
+import { readSnapshot, stageSnapshot } from './state-snapshot.mjs';
+import { schemaText } from './store-contract.mjs';
 import { managementStore, newClaimId } from './store.mjs';
 
 const hosted = 'https://manage.example', loopback = 'http://localhost:8787', base = '/api/v1/tenants/t/sites/s/';
 const names = { PF_MANAGEMENT_STORE_ID: identity.storeId, PF_MANAGEMENT_GENERATION: '1', PF_MANAGEMENT_WRITES: ON,
   PF_MANAGEMENT_ORIGIN: hosted };
 
-// One running copy: what it keeps, it keeps for all requests of the test.
+// One running copy: what it keeps, it keeps for all requests of the test. generation is the one it was published with.
+const named = generation => ({ ...names, PF_MANAGEMENT_GENERATION: String(generation) });
 const copies = {
-  local(w) {
+  local(w, generation = 1) {
+    const values = named(generation);
     return { origin: loopback, handle: localHandler({ origin: parseOrigin(loopback, { localPort: 8787 }), auth: w.auth,
-      operations: w.store.operations, writeStore: localWriteStore(w.db, name => names[name]),
-      ready: () => verifyWriter(sqliteDriver(w.db), identity) }) };
+      operations: w.store.operations, writeStore: localWriteStore(w.db, name => values[name]),
+      ready: () => verifyWriter(sqliteDriver(w.db), { ...identity, generation }) }) };
   },
-  cloudflare(w) {
-    const host = cloudflareHost({ createDriver: d1Driver }), env = { ...names, DB: fakeD1(w.db) };
+  cloudflare(w, generation = 1) {
+    const host = cloudflareHost({ createDriver: d1Driver }), env = { ...named(generation), DB: fakeD1(w.db) };
     return { origin: hosted, handle: request => host.fetch(request, env) };
   },
-  bunny(w) {
-    const values = { ...names, PF_MANAGEMENT_DB_URL: 'libsql://test.lite.bunnydb.net', PF_MANAGEMENT_DB_TOKEN: 'database-token' };
+  bunny(w, generation = 1) {
+    const values = { ...named(generation), PF_MANAGEMENT_DB_URL: 'libsql://test.lite.bunnydb.net', PF_MANAGEMENT_DB_TOKEN: 'database-token' };
     return { origin: hosted, handle: bunnyHost({ origin: hosted, writes: ON, environmentNames: [],
       ...bunnyStore(name => values[name], { fetcher: fakePipeline(w.db) }) }) };
   },
@@ -122,6 +128,58 @@ for (const [kind, make] of Object.entries(copies)) {
   });
 }
 
+// A second store, and the real steps of a move of the state to it. No provider that loses a write is here.
+async function realMove(w) {
+  const other = sqliteStore(':memory:'), driver = sqliteDriver(other.db);
+  await migrateStore(driver, schemaText);
+  const side = (sideDriver, storeId) => ({ driver: sideDriver, storeId, host: 'manage.example', lossWindow: 0 });
+  const source = side(w.driver, identity.storeId), destination = side(driver, 'store-2');
+  const claimIds = Object.fromEntries(['retire', 'open', 'abandon', 'reclaim'].map(name => [name, newClaimId()]));
+  const by = () => ({ claimId: newClaimId(), actor: 'test' });
+  let snapshot;
+  const all = () => ({ source, destination, snapshot, claimIds, actor: 'test', bindings: [{ tenant: 't', site: 's', ready: true }] });
+  return {
+    pause: () => pauseSource({ source, generation: 1, ...by() }),
+    resume: () => resumeSource({ source, generation: 2, ...by() }),
+    async end() {
+      snapshot = await readSnapshot(source);
+      await stageSnapshot(destination, snapshot, { expectedStoreId: 'store-2' });
+      return activateMove(all());
+    },
+    cancel: () => cancelMove(all()),
+    // Each row of each table of the two stores.
+    rows: () => JSON.stringify([w.db, other.db].map(db => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
+      .map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]))),
+    close: () => other.close(),
+  };
+}
+
+for (const [kind, make] of Object.entries(copies)) {
+  Deno.test(kind + ': after a cancelled move the service answers 503 until it is published again', async () => {
+    // Before the new store is open, and after it.
+    for (const late of [false, true]) {
+      const w = await mountWorld(), steps = await realMove(w), when = late ? 'cancelled at its end' : 'cancelled at the pause';
+      try {
+        const warm = make(w), { operationId } = (await submit(w, warm)).body;
+        await steps.pause();
+        if (late) await steps.end();
+        const { generation } = await (late ? steps.cancel() : steps.resume());
+        assert.equal(w.db.prepare('SELECT phase FROM writer_authority').get().phase, 'active', when);
+        const before = steps.rows();
+        await refuses(w, warm, operationId, 'a warm copy, ' + when);
+        await refuses(w, make(w), operationId, 'a cold copy, ' + when);
+        assert.equal(steps.rows(), before, when);
+        // Published again, with the generation that the store has now.
+        const again = make(w, generation), routes = protectedRoutes(operationId);
+        assert.equal((await routes['a read with no token'][0](w, again)).status, 401, when);
+        // The end of a move ends each token, so there the person needs a new one.
+        assert.equal((await routes['a read of one change'][0](w, again)).status, late ? 401 : 200, when);
+        assert.equal((await submit(w, again, 'after')).status, late ? 401 : 201, when);
+      } finally { steps.close(); w.close(); }
+    }
+  });
+}
+
 // A hosted copy on a driver that notes each statement. after runs once, right after the next read of the writer row.
 function watched(w) {
   const seen = { reads: [], after: null }, isWriter = sql => sql.startsWith('SELECT store_id, generation, phase FROM writer_authority');
@@ -180,6 +238,126 @@ Deno.test('a move that lands after the check stores nothing, and the next reques
       assert.equal((await submit(w, copy, 'third')).status, 503, step);
     } finally { w.close(); }
   }
+});
+
+Deno.test('two requests at one time in one copy, across a move: a check from before the move does not count for the later one', async () => {
+  const history = (w, copy) => send(copy, base + 'operations', { headers: bearer(w) });
+  const decide = (w, copy, operationId) => passkey(copy, 'decision/begin', { operationId, purpose: 'confirm' });
+  const asks = { history, submit: (w, copy) => submit(w, copy, 'second'), decide };
+  const turns = () => new Promise(done => setTimeout(done, 20));
+  for (const [first, early] of Object.entries(asks)) for (const [second, late] of Object.entries(asks)) {
+    // The answer to the check of the later request comes before the one of the early request, or after it.
+    for (const lastAnswer of ['early', 'late']) {
+      const w = await mountWorld(), when = `${first} then ${second}, the ${lastAnswer} check answers last`;
+      try {
+        const { seen, copy } = watched(w), { operationId } = (await submit(w, copy, 'first')).body;
+        // Hold the answer to the next read of the writer row. The read itself is done.
+        const hold = () => {
+          const held = {};
+          held.done = new Promise(done => { held.reached = done; });
+          held.open = new Promise(done => { held.release = done; });
+          seen.after = () => { held.reached(); return held.open; };
+          return held;
+        };
+        const a = hold(), one = early(w, copy, operationId);
+        await a.done;
+        await move(w);
+        const before = w.count(), b = lastAnswer === 'late' ? hold() : null, two = late(w, copy, operationId);
+        let answered = false;
+        two.then(() => { answered = true; });
+        await turns();
+        assert.equal(answered, !b, when + ': the later request has a check of its own');
+        a.release();
+        await turns();
+        b?.release();
+        assert.deepEqual([(await one).status, (await two).status], [503, 503], when);
+        assert.equal(w.count(), before, when);
+      } finally { w.close(); }
+    }
+  }
+});
+
+Deno.test('a move that lands during decision/finish changes no row of the two stores, and the next request gets 503', async () => {
+  // The pause, or the whole move, lands before each request to the store in turn, from the first one to the one
+  // after the last. After the whole move, other rules of the store refuse too. At the pause, only the writer rule does.
+  for (const part of ['the pause', 'the whole move']) {
+    const ends = [];
+    for (let at = 0, reached = true; reached; at++) {
+      const w = await mountWorld(), steps = await realMove(w);
+      try {
+        let calls = -1, moved = null;
+        const step = async () => {
+          if (calls < 0 || calls++ !== at) return;
+          // A test change that runs stops the pause, so there the move does not land.
+          try { await steps.pause(); } catch (error) { moved = error.code; return; }
+          if (part === 'the whole move') await steps.end();
+          moved = steps.rows();
+        };
+        const driver = { work: w.driver.work, read: async statement => { await step(); return w.driver.read(statement); },
+          atomic: async statements => { await step(); return w.driver.atomic(statements); } };
+        const createStore = serviceStore({ storeId: identity.storeId, generation: '1' });
+        const copy = { origin: hosted, handle: bunnyHost({ origin: hosted, writes: ON, environmentNames: [], driver, createStore }) };
+        const device = await registered(w, copy), { operationId } = (await submit(w, copy)).body, purpose = 'confirm';
+        const begun = (await passkey(copy, 'decision/begin', { operationId, purpose })).body;
+        const signed = { operationId, purpose, nonce: begun.nonce, ...await device.get(begun.options) };
+        calls = 0;
+        const reply = await passkey(copy, 'decision/finish', signed);
+        reached = calls > at;
+        calls = -1;
+        const state = () => w.db.prepare('SELECT state FROM operations WHERE id = ?').get(operationId).state;
+        if (!reached || moved === 'busy') {
+          assert.deepEqual([reply.status, reply.body.state, state()], [200, 'completed', 'completed'], 'no move at ' + at);
+        } else {
+          const done = reply.status === 200;
+          assert.ok(done || [403, 503].includes(reply.status), at + ': ' + reply.status);
+          assert.equal(steps.rows(), moved, part + ' at ' + at);
+          // The copy has it as cancelled. The old store keeps it as it was at the pause.
+          assert.equal(state(), done ? 'completed' : 'queued', part + ' at ' + at);
+          const next = await passkey(copy, 'decision/finish', signed);
+          assert.deepEqual([next.status, next.body], [503, { error: { kind: 'unavailable' } }], part + ' at ' + at);
+          assert.equal(steps.rows(), moved, 'the request after ' + part + ' at ' + at);
+        }
+        ends.push(!reached ? 'none' : moved === 'busy' ? 'busy' : reply.status);
+      } finally { steps.close(); w.close(); }
+    }
+    // Each part of the request was reached: the check, the reads, the decision and the end of the test change.
+    assert.equal(ends[0], 503, part + ': ' + ends.join());
+    for (const end of [403, 'busy', 'none']) assert.ok(ends.includes(end), part + ': ' + ends.join());
+  }
+});
+
+Deno.test('a hosted service with a store and no check of it is not built', async () => {
+  const w = await mountWorld();
+  try {
+    const health = '/api/v1/health', env = { PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: ON };
+    const { ready: _, ...bare } = serviceStore({ storeId: identity.storeId, generation: '1' })(w.driver);
+    const workerOf = (adapters, own) => ({ origin: hosted, handle: request => own
+      ? cloudflareHost().fetch(request, { ...env, CONTROLLER: adapters })
+      : cloudflareHost({ createDriver: () => w.driver, createStore: () => adapters }).fetch(request, { ...env, DB: {} }) });
+    const bunnyOf = (adapters, own) => ({ origin: hosted, handle: bunnyHost({ origin: hosted, writes: ON, environmentNames: [],
+      ...own ? adapters : { driver: w.driver, createStore: () => adapters } }) });
+    const good = async copy => {
+      assert.equal((await send(copy, health)).status, 200);
+      assert.equal((await send(copy, base + 'operations', { headers: bearer(w) })).status, 200);
+    };
+    for (const own of [true, false]) {
+      for (const ready of [undefined, null, true, 'none', '', ...own ? [] : [SELF_CHECKED]]) {
+        const adapters = { ...bare, ready }, message = `${own ? 'private adapters' : 'createStore'}, ready: ${ready}`;
+        for (const path of [health, base + 'operations']) {
+          assert.deepEqual(await send(workerOf(adapters, own), path), { status: 503, body: { error: { kind: 'unavailable' } } }, message);
+        }
+        assert.throws(() => bunnyOf(adapters, own), /store_check_missing/, message);
+      }
+      for (const of of [workerOf, bunnyOf]) {
+        await good(of({ ...bare, async ready() {} }, own));
+        // The check that the adapters bring is the one that runs.
+        const refused = of({ ...bare, async ready() { throw new Error('moved'); } }, own);
+        assert.equal((await send(refused, base + 'operations', { headers: bearer(w) })).status, 503);
+      }
+    }
+    // Private adapters say in one word that they check their store themselves.
+    for (const of of [workerOf, bunnyOf]) await good(of({ ...bare, ready: SELF_CHECKED }, true));
+  } finally { w.close(); }
 });
 
 Deno.test('a check that failed once is done again for the next request', async () => {

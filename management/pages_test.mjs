@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { WRITES_ON, WRITES_VAR } from './hosts/guard.mjs';
+import { SELF_CHECKED, WRITES_ON, WRITES_VAR } from './hosts/guard.mjs';
 import { localHandler, localOrigin } from './hosts/local.mjs';
 import { escapeHtml, pageHeaders, passkeyPages } from './pages.mjs';
 import { passkeyRoutes } from './passkeys.mjs';
@@ -34,8 +34,8 @@ const hosts = {
     return { origin, handle: request => (request.headers.set('host', new URL(origin).host), handle(request)) };
   },
   'hosts/cloudflare.mjs': writes => ({ origin: edge, handle: request => cloudflareHost().fetch(request,
-    { PF_MANAGEMENT_ORIGIN: edge, [WRITES_VAR]: writes, CONTROLLER: { auth: {} } }) }),
-  'hosts/bunny.mjs': writes => ({ origin: edge, handle: bunnyHost({ origin: edge, environmentNames: [], auth: {}, writes }) }),
+    { PF_MANAGEMENT_ORIGIN: edge, [WRITES_VAR]: writes, CONTROLLER: { auth: {}, ready: SELF_CHECKED } }) }),
+  'hosts/bunny.mjs': writes => ({ origin: edge, handle: bunnyHost({ origin: edge, environmentNames: [], auth: {}, ready: SELF_CHECKED, writes }) }),
 };
 const post = (origin, path, change = {}) => new Request(origin + path, { method: 'POST', body: '{"link":"x"}',
   headers: { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...change } });

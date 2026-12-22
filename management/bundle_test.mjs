@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
 import { mountCases, mountWorld, pagePaths } from './fixtures/mount.mjs';
+import { SELF_CHECKED } from './hosts/guard.mjs';
 import { bundleFiles, readManifest, sha256, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
 
 const manifest = await readManifest();
@@ -104,7 +105,7 @@ for (const [title, run] of Object.entries(mountCases)) {
     const worker = (await import(await source('cloudflare'))).default, w = await mountWorld();
     try {
       await run(w, (value, driver = w.driver) => {
-        const env = { CONTROLLER: w.using(driver), PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value };
+        const env = { CONTROLLER: { ...w.using(driver), ready: SELF_CHECKED }, PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value };
         return { origin, handle: request => worker.fetch(request, env) };
       });
     } finally { w.close(); }
