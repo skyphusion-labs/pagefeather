@@ -216,10 +216,28 @@ const driverFaults = files => {
     if (path === 'sqlite.mjs') continue;
     // The gate is made in this file. Its one use there can only close it.
     if (path === 'store-driver.mjs') {
-      const named = text.replace(/^\s*\/\/.*$/gm, '').split('\n').filter(line => /(?<![\w.])gated\b/.test(line));
-      if (named.join('\n') !== 'export function gated(driver, enabled) {\nexport const closed = driver => gated(driver, false);') {
+      const code = text.replace(/^\s*\/\/.*$/gm, '');
+      const named = code.split('\n').filter(line => /(?<![\w.])gated\b/.test(line));
+      // A helper that opens writes needs no "gated". So the exports and each use of "atomic" are fixed.
+      const exported = [...code.matchAll(/^export\b\s*(?:async\s+)?(?:const|function|class)?\s*(\w*)/gm)].map(match => match[1]);
+      if (named.join('\n') !== 'export function gated(driver, enabled) {\nexport const closed = driver => gated(driver, false);' ||
+          exported.join() !== 'WORK,StoreError,checkStatement,sql,NOW,checkRead,gated,closed,failureKind' ||
+          code.match(/\batomic\b/g).length !== 2) {
         faults.push(path + ': the gate is used in another way');
       }
+      continue;
+    }
+    // Under another name, a call of the gate is not counted below.
+    const rest = text.replace(/^\s*\/\/.*$/gm, '')
+      .replace(/^import\s*\{[^}]*\}\s*from\s*'[^']*';/gm, line => /\bgated\s+as\b/.test(line) ? line : '');
+    if (/\bgated\b/.test(rest.replace(/(?<![\w.])gated\(/g, ''))) {
+      faults.push(path + ': the gate is used under another name');
+      continue;
+    }
+    // Only a driver file names its ungated driver, in its definition and in its gate.
+    const open = text.replace(/^\s*\/\/.*$/gm, '').match(/\bungated(D1|Bunny)Driver\b/g)?.length ?? 0;
+    if (open > (path === 'd1-driver.mjs' || path === 'bunny-driver.mjs' ? 2 : 0)) {
+      faults.push(path + ': the driver without the gate is used');
       continue;
     }
     const gates = [...text.matchAll(/(?<![\w.])gated\(/g)].length;
@@ -251,13 +269,22 @@ test('hosted writes: a driver with no live result cannot be on', () => {
   const d1 = files['d1-driver.mjs'], third = d1.replaceAll('D1', 'Third');
   const gate = files['store-driver.mjs'];
   for (const text of [gate + 'export const opened = driver => gated(driver, true);\n', gate + 'export const other = gated;\n',
-    gate.replace('gated(driver, false)', 'gated(driver, true)')]) {
+    gate.replace('gated(driver, false)', 'gated(driver, true)'),
+    gate + 'export const opened = driver => ({ ...driver });\n',
+    gate + 'export function opened(driver) { return { write: list => driver.atomic(list) }; }\n',
+    gate + 'const opened = driver => driver;\nexport { opened };\n']) {
     assert.deepEqual(driverFaults({ 'store-driver.mjs': text }), ['store-driver.mjs: the gate is used in another way']);
   }
   for (const [path, text, fault] of [
     ['third-driver.mjs', third, 'no live result'],
     ['hosts/third.mjs', 'export const third = db => ({ read: db.read, atomic: list => db.batch(list) });', 'no live result'],
     ['hosts/third.mjs', "export const third = db => gated(db, true);", 'no live result'],
+    ['hosts/third.mjs', "import { gated as g } from '../store-driver.mjs';\nexport const third = db => g(db, true);", 'the gate is used under another name'],
+    ['hosts/third.mjs', "import * as seam from '../store-driver.mjs';\nexport const third = db => seam.gated(db, true);", 'the gate is used under another name'],
+    ['hosts/third.mjs', "export { gated as g } from '../store-driver.mjs';", 'the gate is used under another name'],
+    ['hosts/third.mjs', "import { ungatedD1Driver } from '../d1-driver.mjs';\nexport const third = ungatedD1Driver;", 'the driver without the gate is used'],
+    ['hosts/third.mjs', "import { ungatedBunnyDriver as u } from '../bunny-driver.mjs';\nexport const third = u;", 'the driver without the gate is used'],
+    ['d1-driver.mjs', d1 + 'export const opened = ungatedD1Driver;\n', 'the driver without the gate is used'],
     ['hosts/third.mjs', "export const wide = driver => ({ ...driver, work: 'any' });", 'a limit outside its driver'],
     ['d1-driver.mjs', d1.replace(/^\/\/ https:.*\n/m, ''), 'writes are on with no live result'],
     ['d1-driver.mjs', d1.replace(', D1_WRITES_ENABLED)', ', true)'), 'the gate does not use its constant'],
