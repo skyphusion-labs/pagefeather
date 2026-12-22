@@ -35,6 +35,7 @@ import { probeTrace } from '../probe-trace.mjs';
 import { phpRequestBody } from '../request-body.mjs';
 import { INSTALL } from '../install-wordpress.mjs';
 import { schedulePurge, pageCacheHeaders } from './page-cache.mjs';
+import { probeStored } from '../force-error.mjs'; // PROBE #1373
 import { bootPhases } from '../boot-phases.mjs';
 import { memfsHeld, fsSampleWhy } from '../memfs-held.mjs';
 
@@ -663,6 +664,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			const ocTables = diffCounts(stats.dbTables, start.dbTables);
 			const ocGroupStats = diffCounts(stats.ocGroups, start.ocGroups);
 			pageCacheHeaders(req, url, r, out, env, d.failures.length);
+			probeStored(env, out); // PROBE #1373
 			trimStats();
 			const r2now = JSON.stringify(stats.r2);
 			if (r2now !== r2before) out.set('x-r2-ops', Object.entries(stats.r2).map(([k, v]) => `${k}:${v.n - (r2start[k]?.n || 0)}/${v.ms - (r2start[k]?.ms || 0)}ms`).filter((s) => !s.includes(':0/')).join(' '));

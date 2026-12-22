@@ -49,6 +49,7 @@ import { withDbRun } from './db-lifecycle.mjs';
 import { createDbClock } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
 import { tokensEqual } from './token-equal.mjs';
+import { forceErrorMode, forcedAnswer } from './force-error.mjs'; // PROBE #1373
 import { templateQueuePriority, templateLookupYield, templateLookupForwardYield } from './template-boot.mjs';
 import * as cacheVersions from './cache-versions.mjs';
 import { withBootPrefetch } from './boot-prefetch.mjs';
@@ -531,6 +532,13 @@ const site = {
 			return toPhpObject(req, env, url, ctx);
 		}
 		const spikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
+		// PROBE for #1373, never merged (force-error.mjs). Before every route, so it stands for an error of the gateway.
+		const forced = await forceErrorMode(env, req);
+		if (forced) {
+			console.log(JSON.stringify({ m: 'force-error', path: url.pathname, mode: forced, id: req.headers.get('x-pf-probe') || undefined }));
+			if (forced === 'throw') throw new Error('pf-1373 forced throw');
+			return forcedAnswer();
+		}
 		if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
 		// #1152: the Worker's build and the cron object's (its /_build answers from the object's own code), so a deploy can
 		// tell whether the cron object moved to the new version. Spike token (the gate above).

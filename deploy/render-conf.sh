@@ -173,6 +173,11 @@ render_conf() {
     on) echo 'DEMO_LOCK = "on"' ;;
     *) echo "DEMO_LOCK must be on or unset, not ${DEMO_LOCK}" >&2; return 1 ;;
   esac
+  # PROBE for #1373, never merged (runtime/force-error.mjs). b-dosql only; only the exact value on writes a line.
+  if [ "$VARIANT" = b-dosql ]; then
+    [ "${FORCE_ERROR:-}" != on ] || echo 'FORCE_ERROR = "on"'
+    [ "${PROBE_SIE0:-}" != on ] || echo 'PROBE_SIE0 = "on"'
+  fi
   # FAULT_INJECT (#730): checked before any step (deploy/fault-inject.sh, fault_check). Unset writes nothing.
   fault_line
   # DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the DB wait timing mode, a throwaway measurement (deploy/db-clock-tick.sh). deploy.sh
