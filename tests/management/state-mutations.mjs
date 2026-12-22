@@ -39,6 +39,8 @@ const moveMutants = [
   ['M41', store, "AND NOT EXISTS (SELECT 1 FROM audit d WHERE d.event = 'passkey.disable' AND d.tenant = k.tenant\n            AND d.site = k.site AND d.subject = k.credential_id)", '', 'a passkey of the source is refused'],
   ['M42', store, 'SET enabled = 1 WHERE ${match} AND', 'SET enabled = 1 WHERE k.tenant = ${tenant} AND', 'a passkey of the source is refused'],
   ['M43', 'install/passkey-enable.mjs', 'if (created !== time) {', 'if (false) {', 'passkey enable: the operator sees'],
+  ['M44', move, "    if (!given) transferError('reconcile', notConfirmed);\n", '', 'each lost request, one at a time: cancelMove'],
+  ['M45', move, "  await confirm(source, generation, 'paused');\n  if (!await lastStep(source, 'writer.moved', destination.storeId, snapshot.digest)) transferError('reconcile', notConfirmed);\n", '', 'each lost request, one at a time: activateMove'],
   ['M37', snapshot, 'WHERE ${count(name)} = ${offset + first} AND EXISTS', 'WHERE EXISTS', 'a staging request that arrives'],
   ['M24', snapshot, 'WHERE ${sql([empty])}', 'WHERE 1 = 1', 'staging that stops'],
   ['M25', snapshot, 'COUNTED_TABLES.some(name => read[name] !== 0)', 'false', 'staging that stops'],
