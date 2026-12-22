@@ -15,6 +15,12 @@ export class ProviderError extends Error {
   }
 }
 
+// Whether the service sent this reply, and not an edge that answers in place of it (#3958). Each reply of the
+// service leaves its host gate with "nosniff", and each of its refusals names a kind in JSON. body is the
+// parsed JSON body, or null.
+export const fromService = (response, body) => response.headers.get('x-content-type-options') === 'nosniff' &&
+  (response.status < 400 || typeof body?.error?.kind === 'string');
+
 // The text of a refusal, made safe to print: no credential of the request, printable ASCII, 300 characters.
 function plain(text, headers) {
   for (const value of Object.values(headers)) text = text.split(value.replace(/^Bearer /, '')).join('[redacted]');

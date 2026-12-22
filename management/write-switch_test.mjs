@@ -351,8 +351,9 @@ test('bunny: "on" is not sent when the code that is read back is not the code th
 }));
 
 // The answer of a running service to a write with no token.
-const takes = () => new Response('{"error":{"kind":"unauthorized"}}', { status: 401 });
-const takesNone = () => new Response('{"error":{"kind":"not_found"}}', { status: 404 });
+const gate = { 'x-content-type-options': 'nosniff' };
+const takes = (headers = gate) => new Response('{"error":{"kind":"unauthorized"}}', { status: 401, headers });
+const takesNone = (headers = gate) => new Response('{"error":{"kind":"not_found"}}', { status: 404, headers });
 const isProbe = (url, init) => url.endsWith('/operations') && init?.method === 'POST' && !init.headers?.authorization;
 
 for (const host of ['cloudflare', 'bunny']) {
@@ -375,6 +376,21 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.match(unknown.text, /^write switch: not confirmed\. The running service did not show it in one read, from one place\.$/m);
     hooks.answer = undefined;
     assert.equal((await run('status')).code, 0, 'the control');
+  }));
+
+  // An edge of the provider can answer for some seconds in place of the service (#3958).
+  test(`${host}: a reply that the service did not send shows no switch state`, () => fixture(host, async ({ run, hooks }) => {
+    const unshown = /^write switch: not confirmed\. The running service did not show it in one read, from one place\.$/m;
+    for (const [writes, edge] of [['off', takesNone], ['on', takes]]) {
+      hooks.answer = undefined;
+      assert.equal((await run('install', '--writes', writes)).code, 0);
+      hooks.answer = (url, init) => isProbe(url, init) ? edge({}) : undefined;
+      const status = await run('status');
+      assert.equal(status.code, 3, status.text);
+      assert.match(status.text, unshown);
+      hooks.answer = (url, init) => isProbe(url, init) ? edge() : undefined;
+      assert.equal((await run('status')).code, 0, 'the control: the same reply from the service');
+    }
   }));
 
   test(`${host}: the switch is off only after five reads in a row show it`, () => fixture(host, async ({ run, hooks }) => {

@@ -13,12 +13,16 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
+import { fromService } from '../../management/install/api.mjs';
 import { runManage } from '../../management/install/command.mjs';
 import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
 
 const COMMAND = '{"command":"test-change"}';
 const CHALLENGE_LIFE = 300000;
+// The wait after an install or a publish: this many service replies in a row, this far apart, is about 20
+// seconds or more. It reads at most SETTLE_LIMIT times.
+const SETTLE_RUN = 40, SETTLE_STEP = 500, SETTLE_LIMIT = 240;
 const root = new URL('../../', import.meta.url);
 
 // The steps in the order of the report. A step with no result is "not run", never a pass.
@@ -235,6 +239,13 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   async function needed(name, body) { if (!await step(name, body)) throw new Error('stopped'); }
 
   let origin = null, stopServer = null;
+  // Replies that the service did not send: a count of those that came during a wait.
+  let waitingFor = 0, foreign = 0;
+  // A reply as a failed check prints it, on one line, with no host, id or token.
+  const said = (response, text, ours) => `status ${response.status}, ${response.headers.get('content-type') ?? 'no content type'}, ` +
+    `${ours ? 'from the service' : 'not from the service'}, body: ${redact(text.replace(/\s+/g, ' ')
+      .replaceAll(new URL(origin).hostname, '<host>').replace(/"shortCode":"[^"]*"/g, '"shortCode":"<code>"')
+      .replace(/[A-Za-z0-9_-]{16,}/g, '<id>').replace(/(\d{1,3}\.){3}\d{1,3}/g, '<address>').slice(0, 200), known())}`;
   const send = async (path, { method = 'GET', token, headers = {}, body } = {}) => {
     const response = await fetchImpl(origin + path, { method, redirect: 'manual', body,
       headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
@@ -242,7 +253,16 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     const text = await response.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* a page */ }
-    return { status: response.status, headers: response.headers, json };
+    // Each status that a check expects, 404 above all, counts only from the service (#3958).
+    const ours = fromService(response, json), line = said(response, text, ours);
+    if (!ours) {
+      if (waitingFor) foreign++;
+      throw new Error(`${method} ${path.split('/').slice(0, 4).join('/')}: a reply that the service did not send: ${line}`);
+    }
+    return { status: response.status, headers: response.headers, json, said: line };
+  };
+  const want = (reply, status, label) => {
+    if (reply.status !== status) throw new Error(`${label}: expected ${status}, got ${reply.status}; ${reply.said}`);
   };
   const base = site => `/api/v1/tenants/e2e/sites/${site}`;
   const post = (site, step, input, change = {}) => send(`${base(site)}/passkeys/${step}`, { method: 'POST',
@@ -252,13 +272,13 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     headers: { 'content-type': 'application/json', 'idempotency-key': key }, body });
   async function queued(site, token, key) {
     const reply = await submit(site, token, key);
-    expect(reply.status, 201, 'submit');
+    want(reply, 201, 'submit');
     expect(reply.json.state, 'queued', 'state');
     return reply.json.operationId;
   }
   const stateOf = async (site, token, id) => {
     const reply = await send(`${base(site)}/operations/${id}`, { token });
-    expect(reply.status, 200, 'read');
+    want(reply, 200, 'read');
     return reply.json.state;
   };
 
@@ -274,13 +294,13 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       '--print-secret'])).split('\n').at(-1);
     const url = new URL(link), secret = url.hash.slice(1);
     expect(url.origin, origin, 'origin of the link');
-    expect((await send(url.pathname)).status, 200, 'the page of the printed link');
+    want(await send(url.pathname), 200, 'the page of the printed link');
     const begun = await post(site, 'registration/begin', { link: secret });
-    expect(begun.status, 200, 'registration begin');
+    want(begun, 200, 'registration begin');
     const device = await authenticator({ rpId: new URL(origin).hostname, origin });
     const made = await post(site, 'registration/finish', { link: secret, nonce: begun.json.nonce,
       ...await device.create(begun.json.options) });
-    expect(made.status, 200, 'registration finish');
+    want(made, 200, 'registration finish');
     device.pending = made.json;
     return device;
   }
@@ -289,7 +309,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
 
   async function begin(site, operationId, purpose = 'confirm') {
     const reply = await post(site, 'decision/begin', { operationId, purpose });
-    expect(reply.status, 200, 'decision begin');
+    want(reply, 200, 'decision begin');
     return { site, operationId, purpose, ...reply.json };
   }
   const assertion = async (device, begun, spoil) => ({ operationId: begun.operationId, purpose: begun.purpose,
@@ -300,7 +320,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     return finish(begun, await assertion(device, begun));
   }
   async function refusedFinish(begun, input, label, headers, status = 403) {
-    expect((await finish(begun, input, headers)).status, status, label);
+    want(await finish(begun, input, headers), status, label);
   }
 
   function secured(reply, label) {
@@ -316,15 +336,15 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   const anOperation = '01234567-89ab-cdef-0123-456789abcdef';
 
   async function writeRoutesOff() {
-    expect((await submit('main', null, 'off')).status, 404, 'submit');
-    expect((await send(`${base('main')}/operations/${anOperation}/cancel`, { method: 'POST' })).status, 404, 'cancel');
+    want(await submit('main', null, 'off'), 404, 'submit');
+    want(await send(`${base('main')}/operations/${anOperation}/cancel`, { method: 'POST' }), 404, 'cancel');
     const paths = (await send('/api/v1/openapi.json')).json.paths;
     must(!Object.values(paths).some(route => route.post), 'the API description names a POST');
   }
   async function pagesOff() {
-    for (const path of probes().slice(1)) expect((await send(path, { method: 'POST', body: '{}' })).status, 404, path);
+    for (const path of probes().slice(1)) want(await send(path, { method: 'POST', body: '{}' }), 404, path);
     for (const path of ['/passkeys/register/e2e/main', `/changes/e2e/main/${anOperation}`, '/assets/pages/confirm.js']) {
-      expect((await send(path)).status, 404, path);
+      want(await send(path), 404, path);
     }
   }
   const holds = () => workerHolds({ fetchImpl, account: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
@@ -341,13 +361,35 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     if (!hosted) {
       await stopServer?.();
       stopServer = await serve(/^start: (.*)$/m.exec(printed)?.[1], origin);
-    }
+    } else await settle();
+  }
+  // After an install or a publish an edge can answer in place of the service. Measured live: for about 10
+  // seconds, mixed with replies of the service. So the wait ends only after service replies without a break
+  // over a longer time. A read that fails in any other way also starts the run again.
+  async function settle() {
+    let row = 0, last = 'no reply';
+    waitingFor++;
+    try {
+      for (let read = 0; read < SETTLE_LIMIT; read++) {
+        try {
+          if (read % 2) want(await send('/no-such-path', { method: 'POST', body: '{}' }), 404, 'an unknown path');
+          else want(await send('/api/v1/health'), 200, 'health');
+          row++;
+        } catch (error) { row = 0; last = error.message; }
+        if (row === SETTLE_RUN) return;
+        await waits(SETTLE_STEP);
+      }
+    } finally { waitingFor--; }
+    throw new Error('the service did not answer without a break: ' + last);
   }
   async function until(ask, label) {
-    for (let left = 60; left; left--) {
-      try { if (await ask()) return; } catch { /* not yet */ }
-      await waits(2000);
-    }
+    waitingFor++;
+    try {
+      for (let left = 60; left; left--) {
+        try { if (await ask()) return; } catch { /* not yet */ }
+        await waits(2000);
+      }
+    } finally { waitingFor--; }
     throw new Error(label);
   }
 
@@ -359,11 +401,12 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       printed = await manage(['install', '--accept-host-name', new URL(origin).hostname,
         ...(provider === 'local' ? ['--port', String(port)] : [])]);
       await up(printed);
-      await until(async () => (await send('/api/v1/health')).status === 200, 'the service does not answer');
+      if (!hosted) await until(async () => (await send('/api/v1/health')).status === 200, 'the service does not answer');
     });
     await step('a repeat install does not change the service token', async () => {
       const before = credential.sent;
       await install();
+      if (hosted) await settle();
       expect(credential.sent, before, 'service tokens sent');
     });
     // Independent reads of the live service with the switch off.
@@ -423,9 +466,9 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     });
     await step('refused: another command than the test change', async () => {
       for (const body of ['{"command":"write"}', '{"command":"test-change","extra":1}']) {
-        expect((await submit('main', dev.token, 'other-command', body)).status, 400, 'submit');
+        want(await submit('main', dev.token, 'other-command', body), 400, 'submit');
       }
-      expect((await submit('main', dev.token, 'first')).status, 200, 'the control: the same request again');
+      want(await submit('main', dev.token, 'first'), 200, 'the control: the same request again');
     });
 
     // The expired challenge is made now and used after the other steps.
@@ -445,7 +488,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await refusedFinish(target, await assertion(owner, target), 'passkey route with a bearer token',
         { authorization: 'Bearer ' + dev.token }, 400);
       for (const verb of ['confirm', 'approve']) {
-        expect((await send(`${base('main')}/operations/${first}/${verb}`, { method: 'POST', token: dev.token })).status,
+        want(await send(`${base('main')}/operations/${first}/${verb}`, { method: 'POST', token: dev.token }),
           404, verb);
       }
       expect(await stateOf('main', dev.token, first), 'queued', 'state');
@@ -472,7 +515,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     await needed('confirm with the passkey and read the result', async () => {
       confirmed = await assertion(owner, target);
       const reply = await finish(target, confirmed);
-      expect(reply.status, 200, 'confirm');
+      want(reply, 200, 'confirm');
       expect(reply.json.state, 'completed', 'state');
       expect(await stateOf('main', dev.token, first), 'completed', 'result');
     });
@@ -480,7 +523,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       otherChange ??= await queued('main', dev.token, 'digest');
       const no = await begin('main', otherChange, 'refuse');
       const input = await assertion(owner, no);
-      expect((await finish(no, input)).status, 200, 'the control: refuse the change');
+      want(await finish(no, input), 200, 'the control: refuse the change');
       await refusedFinish(no, input, 'the same reply again');
       await refusedFinish(target, { ...confirmed, operationId: otherChange }, 'a used reply for another change');
     });
@@ -489,8 +532,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await accept('main', spare);
       const id = await queued('main', dev.token, 'revoked');
       await manage(['passkey', 'revoke', '--tenant', 'e2e', '--site', 'main', '--credential', spare.credentialId]);
-      expect((await decide(spare, 'main', id)).status, 403, 'revoked passkey');
-      expect((await decide(owner, 'main', id)).status, 200, 'the control: the other passkey');
+      want(await decide(spare, 'main', id), 403, 'revoked passkey');
+      want(await decide(owner, 'main', id), 200, 'the control: the other passkey');
     });
 
     // The second site, at the same time as the wait for the expiry on the first one.
@@ -498,17 +541,17 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await step('refused: one person, when the policy asks for a second approver', async () => {
         await manage(['policy', '--tenant', 'e2e', '--site', 'other', '--self-confirm', 'no']);
         const id = await queued('other', dev.token, 'alone');
-        expect((await decide(second, 'other', id)).status, 403, 'confirm alone');
+        want(await decide(second, 'other', id), 403, 'confirm alone');
         await manage(['policy', '--tenant', 'e2e', '--site', 'other', '--self-confirm', 'yes']);
         const after = await queued('other', dev.token, 'allowed');
-        expect((await decide(second, 'other', after)).status, 200, 'the control: the policy allows it');
+        want(await decide(second, 'other', after), 200, 'the control: the policy allows it');
       });
       await step('suspend the site', async () => {
         const id = await queued('other', dev.token, 'suspended');
         const begun = await begin('other', id);
         await manage(['suspend', '--tenant', 'e2e', '--site', 'other']);
         await refusedFinish(begun, await assertion(second, begun), 'confirm after suspend');
-        expect((await submit('other', dev.token, 'after-suspend')).status, 409, 'submit after suspend');
+        want(await submit('other', dev.token, 'after-suspend'), 409, 'submit after suspend');
         expect(await stateOf('other', dev.token, id), 'queued', 'state');
       });
     };
@@ -518,7 +561,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await waits(Math.max(0, expiring.at + expiryWait - Date.now()));
       await step('refused: an expired challenge', async () => {
         await refusedFinish(expiring.begun, expiring.input, 'expired challenge');
-        expect((await decide(owner, 'main', late)).status, 200, 'the control: a new challenge');
+        want(await decide(owner, 'main', late), 200, 'the control: a new challenge');
       });
     };
     await Promise.all([policyAndSuspend(), expiry()]);
@@ -544,7 +587,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await writeRoutesOff();
       await pagesOff();
       expect(await stateOf('main', dev.token, first), 'completed', 'a read with the switch off');
-      expect((await send(`${base('main')}/operations/${anOperation}`, { token: 'A'.repeat(43) })).status, 401,
+      want(await send(`${base('main')}/operations/${anOperation}`, { token: 'A'.repeat(43) }), 401,
         'an unknown token on a read route');
     };
     const turnOff = async () => {
@@ -584,10 +627,10 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     await step('rotate and revoke the bearer token', async () => {
       const next = await rotate('dev', dev.id);
       const read = token => send(`${base('main')}/operations/${first}`, { token });
-      expect((await read(next.token)).status, 200, 'the new token');
-      expect((await read(dev.token)).status, 401, 'the rotated token');
+      want(await read(next.token), 200, 'the new token');
+      want(await read(dev.token), 401, 'the rotated token');
       await manage(['revoke', '--tenant', 'e2e', '--token-id', next.id]);
-      expect((await read(next.token)).status, 401, 'the revoked token');
+      want(await read(next.token), 401, 'the revoked token');
     });
   }
 
@@ -672,6 +715,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     if (result.status === 'FAIL') failed++;
     out(`${result.status.padEnd(7)}  ${name}${result.why ? ' (' + result.why + ')' : ''}`);
   }
+  if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);
   out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
   out('commands:\n  ' + [...new Set(commands)].join('\n  '));
   if (!clean) {

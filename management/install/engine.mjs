@@ -3,6 +3,7 @@
 // It never prints an account id, a token or a key. Exit codes: 0 done, 2 refused, 3 not confirmed.
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
+import { fromService } from './api.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, reopen, saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 
@@ -213,8 +214,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     try {
       const response = await fetchImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
         signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
-      if (response.status === 404) return (await response.json())?.error?.kind === 'not_found' ? 'off' : 'unknown';
-      await response.body?.cancel();
+      const body = await response.json().catch(() => null);
+      if (!fromService(response, body)) return 'unknown';
+      if (response.status === 404) return body.error.kind === 'not_found' ? 'off' : 'unknown';
       return response.status === 401 ? 'on' : 'unknown';
     } catch { return 'unknown'; }
   }
@@ -476,8 +478,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   const serviceReads = record => until(async () => {
     const response = await fetchImpl(record.origin + '/api/v1/tenants/pf-check/sites/pf-check/operations',
       { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${'A'.repeat(43)}` } });
-    await response.body?.cancel();
-    return response.status === 401;
+    const body = await response.json().catch(() => null);
+    return response.status === 401 && fromService(response, body);
   });
 
   // A list counts only when the same call returned the recorded id (N29). Even then it is a hint.
@@ -547,7 +549,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           : `write switch: RED. One read, from one place: the running service has it ${seen}, ` +
             `the record says ${record.writes === true ? 'on' : 'off'}.`);
       } else out(`running service: write switch ${seen} (one read, from one place)`);
-      try { for (const problem of await provider.check(record)) bad(`not confirmed: ${problem}`); }
+      try { for (const problem of await provider.check(record, { status: true })) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
     } else bad('code: nothing is deployed');
     // A store read makes a token. After a revoke none is made, so that the revoke stays complete.

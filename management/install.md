@@ -55,6 +55,10 @@ place, use `manage suspend --tenant T --site S` for each site**, because the sto
 one. A suspended site takes no new change, passkey registration or decision. A requester can
 still cancel its own queued change.
 
+On Bunny, `status` reads the visitor header one time and does not wait. It also names each enabled
+rule of the pull zone that the install did not make, and exits 3. Such a rule can change what a
+visitor gets on a path that `status` does not read.
+
 If `--writes off` stops with an error, or exits 3, writes can still be on. Use `suspend`, then
 run the command again.
 

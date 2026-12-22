@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, WRITES_OFF, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { NO_CACHE, WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
-import { ProviderError, apiClient, required } from './api.mjs';
+import { ProviderError, apiClient, fromService, required } from './api.mjs';
 import { switchDiffers } from './record.mjs';
 
 // The one edge rule of the pull zone: each reply leaves with the header that the service gives it.
@@ -35,7 +35,9 @@ const RULE_NAME = 'Pagefeather: replies are not cached';
 const headerRule = () => ({ ActionType: 5, ActionParameter1: 'Cache-Control', ActionParameter2: NO_CACHE,
   Triggers: [{ Type: 0, PatternMatches: ['*'], PatternMatchingType: 0 }], TriggerMatchingType: 0,
   Description: RULE_NAME, Enabled: true });
+// A rule with one more action or one more condition is not this rule.
 const sameRule = rule => rule.Enabled === true && rule.ActionType === 5 && rule.TriggerMatchingType === 0 &&
+  !rule.ExtraActions?.length && !rule.ActionParameter3 && !rule.Triggers?.[0]?.Parameter1 &&
   rule.ActionParameter1 === 'Cache-Control' && rule.ActionParameter2 === NO_CACHE && rule.Triggers?.length === 1 &&
   rule.Triggers[0].Type === 0 && rule.Triggers[0].PatternMatchingType === 0 &&
   rule.Triggers[0].PatternMatches?.join() === '*';
@@ -46,6 +48,10 @@ function ruleProblem(zone) {
   const mine = rules.find(rule => rule.Description === RULE_NAME);
   return !mine ? 'absent' : mine.Enabled === false ? 'disabled' : 'different';
 }
+// Each enabled rule that the install did not make. A rule on a narrower path can change a reply that the
+// visitor read of "status" does not get.
+const otherRules = zone => (zone?.EdgeRules ?? []).filter(rule => rule.Enabled !== false && !sameRule(rule))
+  .map(rule => String(rule.Description || 'with no name').replace(/[^\x20-\x7e]+/g, ' ').slice(0, 80));
 // A new rule was seen by the first read, 5 seconds after the send.
 const HEADER_READS = 30;
 
@@ -96,14 +102,16 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
     .some(item => item.Name === WRITES_VAR && writesEnabled(item.DefaultValue));
 
   // What a visitor gets. Only this read shows what the pull zone does to the header of the service.
-  async function visitorHeader(record) {
-    for (let attempt = 1; attempt <= HEADER_READS; attempt++) {
+  async function visitorHeader(record, reads) {
+    for (let attempt = 1; attempt <= reads; attempt++) {
       if (attempt > 1) await sleep(1000);
       try {
         const response = await (fetchImpl ?? fetch)(record.origin + '/api/v1/health',
           { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
         await response.body?.cancel();
-        if (/(^|[ ,])no-store($|[ ,;])/i.test(response.headers.get('cache-control') ?? '')) return true;
+        // Only the health reply of the service counts. An edge can send "no-store" with a reply of its own.
+        if (response.status === 200 && fromService(response, null) &&
+          /(^|[ ,])no-store($|[ ,;])/i.test(response.headers.get('cache-control') ?? '')) return true;
       } catch { /* not shown */ }
     }
     return false;
@@ -227,7 +235,8 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
       const mine = found?.EdgeRules?.find(rule => rule.Description === RULE_NAME);
       await call('POST', `${zone}/edgerules/addOrUpdate`, { json: { ...(mine && { Guid: mine.Guid }), ...headerRule() } });
     },
-    async check(record) {
+    // status: one read of the visitor header, with no wait, and the name of each rule that is not ours.
+    async check(record, { status = false } = {}) {
       const problems = [];
       const zone = await readZone(record.steps.pullzone.id);
       const name = zone?.Hostnames?.find(item => item.Value === hostname(record));
@@ -237,7 +246,10 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
       }
       const rule = ruleProblem(zone);
       if (rule) problems.push(`the pull zone rule that keeps replies out of caches is ${rule}`);
-      if (!await visitorHeader(record)) problems.push('a reply of the service, as a visitor gets it, did not show no-store');
+      for (const name of status ? otherRules(zone) : []) {
+        problems.push(`the pull zone has an enabled rule that the install did not make: ${name}`);
+      }
+      if (!await visitorHeader(record, status ? 1 : HEADER_READS)) problems.push('a reply of the service, as a visitor gets it, did not show no-store');
       const script = await readScript(record.steps.script.id);
       if (switchOn(script) !== (record.writes === true)) problems.push(switchDiffers(switchOn(script), record));
       for (const { name, value } of bunnyEnvironment(record)) {
