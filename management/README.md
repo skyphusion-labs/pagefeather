@@ -41,6 +41,11 @@ operations before replacing the store.
 
 Grant Deno read and write access to the database directory for SQLite
 journal files. Bind network access to 127.0.0.1 and the selected port.
+The service accepts only one origin and one Host header. The default is
+`http://127.0.0.1` with the listening port. Set PF_MANAGEMENT_ORIGIN to
+`http://localhost` with that port to use the name instead. Any other value
+stops the start. A request with another host or port gets `wrong_origin`.
+See [hosting](edge.md).
 The current routes expose health, OpenAPI and authorized operation reads.
 Submission remains disabled pending the CLI metadata and approval contracts.
 
@@ -63,7 +68,7 @@ export PF_MANAGEMENT_SQLITE="$PWD/var/management/auth.db"
 export PF_MANAGEMENT_PORT=8080
 unset PF_MANAGEMENT_STATUS_CONFIG
 deno run --no-prompt \
-  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN \
   --allow-read="$PWD/var/management" --allow-write="$PWD/var/management" \
   --allow-net=127.0.0.1:8080 management/serve.mjs
 ```
@@ -92,7 +97,7 @@ Supply that variable from the operator secret store before launch.
 ```sh
 export PF_MANAGEMENT_STATUS_CONFIG="$PWD/status.json"
 deno run --no-prompt \
-  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_STATUS_TOKEN \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,PF_STATUS_TOKEN \
   --allow-read="$PWD/var/management,$PF_MANAGEMENT_STATUS_CONFIG,/opt/pagefeather" \
   --allow-write="$PWD/var/management" --allow-run=/usr/local/bin/node \
   --allow-net=127.0.0.1:8080 management/serve.mjs

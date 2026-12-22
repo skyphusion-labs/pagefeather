@@ -1,23 +1,77 @@
-# Read-only management controllers
+# Management hosts
 
-The local console and persistent container use serve.mjs with local SQLite.
-The two edge entry points use the same five GET routes and OpenAPI document.
-They require Web Crypto, Fetch, AbortSignal.any and AbortSignal.timeout.
-Keep caches off for these paths, including the Bunny Pull Zone. Every
-protected request needs a fresh grant decision.
+One shared handler serves three hosts. The files in [hosts/](hosts/) hold
+configuration and wiring only. All three serve the same five GET routes and
+OpenAPI document.
+
+| Host | File | Configuration |
+| --- | --- | --- |
+| Local Deno and persistent container | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG` |
+| Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB` |
+| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN` |
+
+The hosted hosts require Web Crypto, Fetch, AbortSignal.any and
+AbortSignal.timeout.
+
+## One origin
+
+Each host accepts one exact origin: scheme, host and port, with no path and no
+final slash. The check runs before routing.
+
+- A hosted origin is `https` with a public DNS name.
+- A local origin is `http://127.0.0.1` or `http://localhost` with the listening
+  port. The local host also requires the exact Host header.
+- A missing or invalid value gives 503 `origin_not_configured` for every
+  request, health included. The local host does not start on an invalid value.
+- Any other origin gives 421 `wrong_origin`. This includes a second provider
+  name for the same deployment, such as a Workers version URL.
+
+The passkey RP ID is the full host name. An IP address cannot be an RP ID, so
+local passkeys need the `localhost` origin. A passkey on `localhost` gives no
+protection against another program of the same user.
+
+## No caching
+
+Every response from the three hosts has `Cache-Control: private, no-store,
+no-cache, max-age=0`, `CDN-Cache-Control: no-store` and
+`Surrogate-Control: no-store`. Also keep caches off for these paths in the
+provider, including the Bunny Pull Zone. The provider caches are not measured.
+Every protected request needs a fresh grant decision.
+
+## Store
+
+The portable store ([#3864](https://github.com/skyphusion-labs/pagefeather/issues/3864))
+reaches a hosted host through a driver with `atomic(statements)` and
+`read({sql, params})`. The host file passes the driver to the store. No driver
+is wired yet. A hosted bundle of this revision answers the two public routes
+and refuses the others with 503.
+
+## Worker configuration
+
+The Worker has one D1 binding and one plain variable. It has no secret. It
+holds no Cloudflare API token. If the Worker environment has a variable with a
+Cloudflare API token name, every request gets 503 `forbidden_credential`.
+
+## Bundles
+
+`deno run -A management/bundle/build.mjs` builds one bundle for each host in
+`management/bundle/dist/` and writes their digests to
+`management/bundle/manifest.json`. Use Deno 2.9.9. The bundler is part of that
+version. Only the manifest is committed. Run the command after you change a
+file that a bundle holds. A test rebuilds the bundles and compares the digests.
+`verifyBundle` in `management/bundle/verify.mjs` checks the files before an
+upload. `verifyDeployed` compares what a provider returns. No install command
+uses them yet, and the npm package does not hold the bundles yet.
 
 ## Runtime wiring
 
-Worker hosts import the default export from worker.mjs and call
-`worker.fetch(request, { CONTROLLER: config })`. Create config once per
-environment. It is a private object of adapters. A JSON binding alone
-cannot supply functions. Without adapters only public reads work.
+A wrapping Worker module can give private adapters in `env.CONTROLLER` and call
+`worker.fetch(request, env)` from `hosts/cloudflare.mjs`. Create the object
+once per environment. A JSON binding alone cannot supply functions.
 
-For a Bunny standalone script, initialize the same config once and call
-`serveBunny(BunnySDK, config)` from bunny.mjs. Supply BunnySDK from
-`@bunny.net/edgescript-sdk`. The adapter registers the handler through
-`BunnySDK.net.http.serve`. No SDK or provider credentials ship in the
-controller bundle.
+A Bunny wrapper calls `serveBunny(BunnySDK, config)` from `hosts/bunny.mjs`.
+`config` holds `origin` and the adapters. The bundle pins
+`@bunny.net/edgescript-sdk` 0.13.0 and includes it.
 
 - `auth.lookup(digest)` reads the current record and grants by SHA-256 hex.
   Reject inactive stores and stale generations. Return null for no record.

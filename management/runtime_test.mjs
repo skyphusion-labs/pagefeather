@@ -72,7 +72,7 @@ Deno.test('startup refuses each store that is not version 2 and never migrates i
   const start = async () => {
     const before = objects();
     const { code, stderr } = await new Deno.Command(Deno.execPath(), {
-      args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG',
+      args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN',
         '--allow-read=' + dir, '--allow-write=' + dir, 'management/serve.mjs'],
       clearEnv: true, env: { PF_MANAGEMENT_SQLITE: path },
     }).output();

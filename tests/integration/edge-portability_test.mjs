@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { managementHandler } from '../../management/http.mjs';
 import { edgeHandler, statusExecutor } from '../../management/edge.mjs';
-import worker from '../../management/worker.mjs';
-import { serveBunny } from '../../management/bunny.mjs';
+import worker from '../../management/hosts/cloudflare.mjs';
+import { serveBunny } from '../../management/hosts/bunny.mjs';
 import { issueToken } from '../../management/auth.mjs';
 import { routes } from './fixtures/controller-portability-v1.mjs';
 
 const revision = 'a'.repeat(40);
+const origin = 'https://management.example';
 const result = { kind: 'status', siteId: 's', outcome: 'completed',
   cli: { schema: 1, command: 'site status', code: 0, ok: true, error: null, state: 'present' } };
 
@@ -32,10 +33,10 @@ Deno.test('portable read routes agree across four simulated controller hosts', a
   const hosts = [
     managementHandler({ auth, operations, siteStatus }),
     managementHandler({ auth, operations, siteStatus }),
-    req => worker.fetch(req, { CONTROLLER: config }),
-    serveBunny({ net: { http: { serve: handler => handler } } }, config),
+    req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
+    serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin }),
   ];
-  const request = (path, bearer = token, method = 'GET') => new Request('https://fixture.invalid' + path, {
+  const request = (path, bearer = token, method = 'GET') => new Request(origin + path, {
     method, headers: bearer ? { authorization: 'Bearer ' + bearer } : {},
   });
   const compare = async (path, bearer, method, status) => {
@@ -65,11 +66,11 @@ Deno.test('edge adapters refuse missing executor and unavailable stores without 
   const { token } = issueToken();
   const auth = { async lookup() { return { tenant: 't', principal: 'p', expiresAt: Date.now() + 60000,
     revokedAt: null, grants: [{ site: 's', action: 'sites.read' }] }; } };
-  const request = () => new Request('https://fixture.invalid/api/v1/tenants/t/sites/s/status', {
+  const request = () => new Request(origin + '/api/v1/tenants/t/sites/s/status', {
     headers: { authorization: 'Bearer ' + token },
   });
-  for (const make of [config => edgeHandler(config), config => req => worker.fetch(req, { CONTROLLER: config }),
-    config => serveBunny({ net: { http: { serve: handler => handler } } }, config)]) {
+  for (const make of [config => edgeHandler(config), config => req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
+    config => serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin })]) {
     const missing = await make({ auth })(request());
     assert.equal(missing.status, 503);
     assert.deepEqual(await missing.json(), { error: { kind: 'unavailable' } });
@@ -95,7 +96,7 @@ Deno.test('each edge caller is reauthorized after the private executor handoff',
     return trusted.status(input, options);
   } };
   const handler = edgeHandler({ auth, revision, executor });
-  const request = token => new Request('https://fixture.invalid/api/v1/tenants/t/sites/s/status', {
+  const request = token => new Request(origin + '/api/v1/tenants/t/sites/s/status', {
     headers: { authorization: 'Bearer ' + token },
   });
   const pending = handler(request(first.token));
