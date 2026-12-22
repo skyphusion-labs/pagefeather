@@ -5,7 +5,12 @@ operation, and no winner after a change of authority. This test checks that on
 local SQLite, on offline copies of D1 and Bunny Database, and on the live
 services. `management/race/cli.mjs` is the command.
 
-No live run has a result yet. Hosted writes are off: `D1_WRITES_ENABLED` in
+Each provider passed the live race once, on 2026-12-21, from a harness version
+before the reviewed one
+([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
+[Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
+Two D1 runs before that stopped on a lost reply, and the cause is not known.
+These results do not turn on writes. Hosted writes are off: `D1_WRITES_ENABLED` in
 `management/d1-driver.mjs` and `BUNNY_WRITES_ENABLED` in
 `management/bunny-driver.mjs` are false. Set one to true only in a change that
 links a live result with the verdict `pass` for that provider.
