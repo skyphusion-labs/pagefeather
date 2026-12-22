@@ -29,16 +29,18 @@ test('shared controller awaits operation reads and sanitizes delayed errors', as
   assert.deepEqual(await (await broken(request('operations/one'))).json(), { error: { kind: 'store_unavailable' } });
 });
 
-import worker from './worker.mjs';
-import { serveBunny } from './bunny.mjs';
+import worker from './hosts/cloudflare.mjs';
+import { serveBunny } from './hosts/bunny.mjs';
 import { edgeHandler, statusExecutor } from './edge.mjs';
 
 const revision = 'a'.repeat(40);
 const status = { kind: 'status', siteId: 's', outcome: 'completed',
   cli: { schema: 1, command: 'site status', code: 0, ok: true, error: null, state: 'present' } };
+const origin = 'https://example.org';
+const sdk = { net: { http: { serve: handler => handler } } };
 const adapters = {
-  worker: config => req => worker.fetch(req, { CONTROLLER: config }),
-  bunny: config => serveBunny({ net: { http: { serve: handler => handler } } }, config),
+  worker: config => req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
+  bunny: config => serveBunny(sdk, { ...config, origin }),
 };
 
 for (const [name, adapter] of Object.entries(adapters)) {
@@ -121,7 +123,7 @@ test('edge shares status work and limits distinct sites while a caller disconnec
 
 test('both browser bundles are self-contained and serve the shared OpenAPI document', async () => {
   for (const name of ['worker', 'bunny']) {
-    const path = new URL('./' + name + '.mjs', import.meta.url);
+    const path = new URL('./hosts/' + (name === 'worker' ? 'cloudflare' : name) + '.mjs', import.meta.url);
     const build = await new Deno.Command(Deno.execPath(), {
       args: ['bundle', '--platform=browser', path.pathname],
     }).output();
@@ -129,8 +131,8 @@ test('both browser bundles are self-contained and serve the shared OpenAPI docum
     const source = new TextDecoder().decode(build.stdout);
     assert.doesNotMatch(source, /node:|Deno\.|process\.|sqlite|child_process|import\s*\(/);
     const module = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
-    const handle = name === 'worker' ? module.default.fetch :
-      module.serveBunny({ net: { http: { serve: handler => handler } } }, {});
+    const handle = name === 'worker' ? request => module.default.fetch(request, { PF_MANAGEMENT_ORIGIN: origin }) :
+      module.serveBunny(sdk, { origin });
     const response = await handle(new Request('https://example.org/api/v1/openapi.json'));
     assert.deepEqual(await response.json(), openapi());
   }
