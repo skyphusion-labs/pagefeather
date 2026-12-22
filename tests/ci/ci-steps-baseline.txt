@@ -316,4 +316,5 @@ The cibox-run mutants, every box path decision proven by a planted defect (#2692
 Management API tests (Deno)
 Controller state transfer guards, named mutants (#3592)
 Management write routes, named mutants (#3234)
+Management passkeys, named mutants (#3865)
 Independent integration checks on merged components

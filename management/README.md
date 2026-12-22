@@ -15,6 +15,11 @@ Revoke by setting revoked_at. Rotate by issuing a second token for
 the same principal, verifying the replacement, then revoking the old
 token. Keep provider credentials in a separate secret store.
 
+A removed grant stops a person from confirming work with a passkey. It does not
+stop that person from refusing work: a refusal needs only an enabled passkey of the
+site. This is on purpose, because a refusal can only stop work. To take this right
+from a person, disable each passkey of that person with `passkeys.disable`.
+
 The authorization helper must run on each request. The caller must
 derive the target site and action from the route and validated request.
 A store error denies access. Do not log bearer tokens or database
