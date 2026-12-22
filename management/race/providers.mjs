@@ -1,0 +1,192 @@
+// The provider calls of the live race run. Each provider has a fetcher argument,
+// so the tests use a fake one. No key is ever printed.
+import { randomBytes } from 'node:crypto';
+import { create, PREFIX, Stop } from './record.mjs';
+import { COMPATIBILITY_DATE, MAIN_MODULE, workerModules } from './modules.mjs';
+
+const TIMEOUT = 30000;
+const READY_TRIES = 30;
+const READY_WAIT = 2000;
+const DAY = 86400000;
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const suffix = () => randomBytes(2).toString('hex');
+
+// Resolves to { status, body }. status 0 means that no reply arrived.
+async function call(fetcher, url, headers, method = 'GET', body) {
+  const form = body instanceof FormData;
+  try {
+    const response = await fetcher(url, { method, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT),
+      headers: { ...headers, ...(body && !form ? { 'content-type': 'application/json' } : {}) },
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body) });
+    const text = await response.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { /* The status is enough. */ }
+    return { status: response.status, body: data };
+  } catch { return { status: 0, body: null }; }
+}
+// A reply with a 4xx status is a refusal. No reply or a 5xx reply proves nothing.
+const refusal = async (count, wait, attempt) => {
+  let status = 0;
+  for (let i = 0; i < count; i++) {
+    status = await attempt();
+    if (status >= 400 && status < 500) return { refused: true, status };
+    await wait(READY_WAIT);
+  }
+  return { refused: false, status };
+};
+
+export function cloudflare({ account, token, fetcher = fetch, wait = pause, expected = { d1: 0, worker: 0 } }) {
+  if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token) throw new Stop('Set RACE_CF_ACCOUNT_ID and RACE_CF_API_TOKEN');
+  const base = 'https://api.cloudflare.com/client/v4/accounts/' + account;
+  const api = (path, method, body) => call(fetcher, base + path, { authorization: 'Bearer ' + token }, method, body);
+  const listed = async path => {
+    const { status, body } = await api(path);
+    if (status !== 200 || !Array.isArray(body?.result)) throw new Stop('A Cloudflare list could not be read, status ' + status);
+    return body.result;
+  };
+  const d1List = () => listed('/d1/database?per_page=1000');
+  const workerList = () => listed('/workers/scripts');
+  const workerPath = name => '/workers/scripts/' + encodeURIComponent(name);
+  let record;
+  const query = () => call(fetcher, record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key }, 'POST', { op: 'info' });
+  return {
+    name: 'cloudflare-d1',
+    plan: () => { const end = suffix(); // The name of a Worker is its id, so a lost create reply can be looked up.
+      const worker = PREFIX + 'w-' + end;
+      return [{ type: 'd1', name: PREFIX + end }, { type: 'worker', name: worker, id: worker }]; },
+    use(value) { record = value; },
+    async preflight() {
+      const { status, body } = await api('/tokens/verify');
+      if (status !== 200 || body?.result?.status !== 'active') throw new Stop('The Cloudflare token is not an active token of this account, status ' + status);
+      const end = Date.parse(body.result.expires_on ?? '');
+      if (!(end - Date.now() <= DAY)) throw new Stop('The Cloudflare token must end within 24 hours');
+      const [databases, workers] = [await d1List(), await workerList()];
+      if (databases.length !== expected.d1 || workers.length !== expected.worker) {
+        throw new Stop(`The account has ${databases.length} D1 databases and ${workers.length} Workers. The run expected ${expected.d1} and ${expected.worker}`);
+      }
+      const sub = await api('/workers/subdomain');
+      if (!/^[a-z0-9-]+$/.test(sub.body?.result?.subdomain ?? '')) throw new Stop('This account has no workers.dev name. Make one in the dashboard first');
+    },
+    async up() {
+      const [d1, worker] = record.data.resources;
+      await create(record, d1, async () => {
+        const { status, body } = await api('/d1/database', 'POST', { name: d1.name, primary_location_hint: 'weur' });
+        return { status, id: body?.result?.uuid };
+      });
+      record.data.secrets.key = randomBytes(32).toString('hex');
+      record.save();
+      const form = new FormData();
+      form.append('metadata', new Blob([JSON.stringify({ main_module: MAIN_MODULE, compatibility_date: COMPATIBILITY_DATE,
+        bindings: [{ type: 'd1', name: 'DB', id: d1.id }, { type: 'secret_text', name: 'RACE_KEY', text: record.data.secrets.key }] })], { type: 'application/json' }));
+      for (const [name, source] of Object.entries(workerModules())) {
+        form.append(name, new Blob([source], { type: 'application/javascript+module' }), name);
+      }
+      await create(record, worker, async () => {
+        const { status } = await api(workerPath(worker.name), 'PUT', form);
+        return { status, id: worker.name };
+      });
+      const { body } = await api('/workers/subdomain');
+      if (!body?.result?.subdomain) throw new Stop('The workers.dev name could not be read');
+      record.data.secrets.url = `https://${worker.name}.${body.result.subdomain}.workers.dev/`;
+      record.save();
+      const on = await api(workerPath(worker.name) + '/subdomain', 'POST', { enabled: true, previews_enabled: false });
+      if (on.status !== 200) throw new Stop('The address of the test Worker could not be turned on, status ' + on.status);
+      const target = { kind: 'worker', url: record.data.secrets.url, key: record.data.secrets.key };
+      // A new address can answer late. Ask for several good replies in sequence.
+      let good = 0, info;
+      for (let i = 0; i < READY_TRIES && good < 3; i++) {
+        const reply = await query();
+        good = reply.status === 200 && reply.body?.ok ? good + 1 : 0;
+        if (good) info = reply.body.value; else await wait(READY_WAIT);
+      }
+      if (good < 3) throw new Stop('The test Worker gave no good reply');
+      return { target, regions: { worker: info.colo, database: info.database } };
+    },
+    async read(resource) {
+      if (resource.type === 'd1') {
+        const { status, body } = await api('/d1/database/' + encodeURIComponent(resource.id));
+        return { status, owned: body?.result?.name === resource.name && body.result.uuid === resource.id };
+      }
+      // The Worker is ours if it has the binding to the recorded database.
+      const { status, body } = await api(workerPath(resource.id) + '/settings');
+      const d1 = record.data.resources[0];
+      return { status, owned: resource.id === resource.name && !!d1.id &&
+        (body?.result?.bindings ?? []).some(b => b.type === 'd1' && (b.id ?? b.database_id) === d1.id) };
+    },
+    remove: async resource => (await api(resource.type === 'd1' ? '/d1/database/' + encodeURIComponent(resource.id) : workerPath(resource.id), 'DELETE')).status,
+    control: async () => (await api('/tokens/verify')).status,
+    async lists() {
+      try { return { d1: (await d1List()).map(row => row.uuid), worker: (await workerList()).map(row => row.id) }; }
+      catch { return {}; }
+    },
+    // The key of the test Worker must be of no use after the teardown.
+    witness: async () => record.data.secrets.url ? refusal(READY_TRIES, wait, async () => (await query()).status)
+      : { refused: true, note: 'no address was made' },
+  };
+}
+
+export function bunny({ key, fetcher = fetch, wait = pause }) {
+  if (!key) throw new Stop('Set RACE_BUNNY_API_KEY');
+  const base = 'https://api.bunny.net/database/v3';
+  const api = (path, method, body) => call(fetcher, base + path, { AccessKey: key }, method, body);
+  const primary = 'DE', replica = 'NY';
+  let record;
+  const query = () => call(fetcher, record.data.secrets.endpoint, { authorization: 'Bearer ' + record.data.secrets.token }, 'POST',
+    { baton: null, requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] });
+  return {
+    name: 'bunny-database',
+    // The provider takes at most 16 characters.
+    plan: () => [{ type: 'database', name: PREFIX + suffix() }],
+    use(value) { record = value; },
+    async preflight() {
+      const { status, body } = await api('/config');
+      const has = (list, id) => (list ?? []).some(region => region.Id === id);
+      const storage = (body?.StorageRegionAvailable ?? []).find(region => region.Group === 'EU');
+      if (status !== 200 || !has(body?.PrimaryRegions, primary) || !has(body?.ReplicaRegions, replica) || !storage) {
+        throw new Stop('The Bunny regions of the run are not available, status ' + status);
+      }
+      this.storage = storage.Id;
+    },
+    async up() {
+      const [database] = record.data.resources;
+      await create(record, database, async () => {
+        const { status, body } = await api('/databases', 'POST', { Name: database.name, StorageRegion: this.storage,
+          PrimaryRegions: [primary], ReplicasRegions: [replica] });
+        return { status, id: body?.DbId };
+      });
+      const { status, body } = await api('/databases/' + encodeURIComponent(database.id));
+      if (status !== 200 || body?.Db?.Name !== database.name) throw new Stop('The new database could not be read, status ' + status);
+      const url = new URL(body.Db.Url);
+      if (!/^[a-z0-9-]+\.lite\.bunnydb\.net$/.test(url.hostname)) throw new Stop('The address of the new database has another form');
+      record.data.secrets.endpoint = 'https://' + url.hostname + '/v2/pipeline';
+      const made = await api('/databases/' + encodeURIComponent(database.id) + '/auth/generate', 'PUT',
+        { Authorization: 'full-access', ExpiresAt: new Date(Date.now() + 3600000).toISOString() });
+      if (made.status !== 200 || !made.body?.Token) throw new Stop('No database token was made, status ' + made.status);
+      record.data.secrets.token = made.body.Token;
+      record.save();
+      for (let i = 0; i < READY_TRIES; i++) {
+        const reply = await query();
+        if (reply.status === 200 && reply.body?.results?.[0]?.type === 'ok') {
+          return { target: { kind: 'bunny', endpoint: record.data.secrets.endpoint, token: record.data.secrets.token },
+            regions: { primary, replica } };
+        }
+        await wait(READY_WAIT);
+      }
+      throw new Stop('The new database gave no good reply');
+    },
+    async read(resource) {
+      const { status, body } = await api('/databases/' + encodeURIComponent(resource.id));
+      return { status, owned: body?.Db?.Name === resource.name && body.Db.Id === resource.id };
+    },
+    remove: async resource => (await api('/databases/' + encodeURIComponent(resource.id), 'DELETE')).status,
+    // The status shows that the key still works. The items show nothing.
+    control: async () => (await api('/databases')).status,
+    async lists() {
+      const { body } = await api('/databases');
+      const rows = body?.Databases ?? body?.Items ?? [];
+      return { database: Array.isArray(rows) ? rows.map(row => row.Id) : [] };
+    },
+    witness: async () => record.data.secrets.token ? refusal(READY_TRIES, wait, async () => (await query()).status)
+      : { refused: true, note: 'no token was made' },
+  };
+}
