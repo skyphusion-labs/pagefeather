@@ -210,7 +210,7 @@ if ($ajax) {
         echo wp_create_nonce('wp_rest');
         return;
     }
-    $allowed = $is_post ? ['get-community-events', 'heartbeat'] : ['dashboard-widgets'];
+    $allowed = $is_post ? ['get-community-events', 'heartbeat', 'query-attachments'] : ['dashboard-widgets'];
     if (!in_array($action, $allowed, true) || ($is_post && isset($_GET['action']))) {
         http_response_code(400);
         echo 'Unsupported action';
