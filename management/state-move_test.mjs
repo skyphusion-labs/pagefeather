@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { enablePasskey } from './install/passkey-enable.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { migrateStore } from './schema.mjs';
 import { schemaText } from './store-contract.mjs';
 import { moveCases, oldWriterChangesNothing, sideOf, usedStore, stagedMove, activation, freshNames } from './state-move-contract.mjs';
 import { CHUNK_ROWS, readSnapshot, stageSnapshot } from './state-snapshot.mjs';
 import { LOSS_WINDOW, activateMove } from './state-move.mjs';
-import { managementStore } from './store.mjs';
+import { managementStore, newClaimId } from './store.mjs';
 import { gated } from './store-driver.mjs';
 
 async function local(run) {
@@ -37,6 +38,36 @@ test('the check of the old writer is red for a store that does not look at the w
   };
   await freshNames(f);
   await assert.rejects(oldWriterChangesNothing(f, 'store-1', 1, broken), /tenant\.add of the old writer changed the store/);
+}));
+
+test('passkey enable: the operator sees the time first, and one passkey is turned on', () => local(async open => {
+  const f = await usedStore(await open()), copy = await open();
+  const source = sideOf(f, 'store-1'), destination = sideOf(copy, 'store-2');
+  const { generation } = await activateMove(activation(source, destination, await stagedMove(source, destination)));
+  const store = managementStore(copy.driver, { storeId: 'store-2', generation });
+  const run = async (options, origin = 'https://manage.example') => {
+    const lines = [];
+    const refuse = text => { throw new Error(text); };
+    const write = async (send, why) => { if ((await send(newClaimId())).kind !== 'won') refuse(why); };
+    const confirmed = async (done, holds) => { lines.push(done); return await holds() ? 0 : 3; };
+    const code = await enablePasskey({ store, record: { origin }, actor: 'op', write, confirmed, refuse, out: line => lines.push(line),
+      options: { tenant: 't', site: 's', credential: 'cred_open', ...options } }).catch(error => error.message);
+    return { code, text: lines.join('\n') };
+  };
+  const on = async () => (await store.passkeys.list('t', 's')).filter(row => row.enabled).map(row => row.credential_id);
+  const created = new Date((await store.passkeys.get('t', 's', 'cred_open')).created).toISOString();
+  assert.match((await run({ credential: 'none' })).code, /no passkey with this id/);
+  for (const wrong of [undefined, '', '2026-01-01T00:00:00.000Z']) {
+    const shown = await run({ created: wrong });
+    assert.ok(shown.code.includes('--created ' + created) && shown.text.includes('dev, off, created ' + created), shown.code);
+  }
+  assert.match((await run({ created }, 'https://other.example')).code, /another host name/);
+  assert.deepEqual(await on(), []);
+  assert.deepEqual(await run({ created }), { code: 0, text: 'passkey enabled: cred_open' });
+  assert.deepEqual(await on(), ['cred_open']);
+  assert.match((await run({ created })).code, /is on/);
+  const rows = (await store.audit.list('t')).filter(row => row.event === 'passkey.enable');
+  assert.deepEqual(rows.map(row => [row.subject, row.actor]), [['cred_open', 'operator:op']]);
 }));
 
 test('a store with more rows than one page and one request is copied', () => local(async open => {
