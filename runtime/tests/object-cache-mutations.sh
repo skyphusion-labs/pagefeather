@@ -168,6 +168,9 @@ mutant "a failed PUT keeps its value as written" oc-l2-writer.mjs tests/oc-l2-wr
   'if (last.get(k)?.v === v) forget(k); });' '});'
 mutant "a failed PUT forgets a newer value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'does not forget a newer value' \
   'if (last.get(k)?.v === v) forget(k); });' 'forget(k); });'
+# pagefeather#4064: the cap must not silently discard a write that waits; the older value would stay.
+mutant "a waiting write past the cap is discarded" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'the cap does not include writes that wait' \
+  'if (!w.drop) return start(k, w.v, w.ttl);' 'if (!w.drop) return thisRequest < capPerRequest ? start(k, w.v, w.ttl) : undefined;'
 mutant "a read keeps the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a set of an older value after a read of another value is written' \
   'if (seen && seen.v === v) touch(k);' 'if (seen) touch(k);'
 mutant "a late read after an own write is taken as stored" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'just after an own write is not taken as stored' \
