@@ -2,7 +2,7 @@
 // is simulated: a pass says nothing about how long a live Worker keeps an old copy.
 import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
-import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { fakeCloud, freshOf } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { WORK } from './store-driver.mjs';
@@ -41,7 +41,7 @@ async function probe({ old = null, wrong, rounds = 1, cancelFirst } = {}) {
     return cloud.fetchImpl(url, init);
   };
   try {
-    const code = await runProbe({ work, env, minutes: 1, rounds, cancelFirst, readers: 2, fetchImpl, clock: () => time,
+    const code = await runProbe({ work, env, minutes: 1, rounds, cancelFirst, readers: 2, fetchImpl, freshImpl: freshOf(fetchImpl), clock: () => time,
       waits: async ms => { time += ms; }, out: line => lines.push(line),
       extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist } });
     return { code, report: lines.join('\n'), cloud };

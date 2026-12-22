@@ -13,6 +13,7 @@ import { localTarget } from './install/local.mjs';
 import { moveStore } from './install/move-store.mjs';
 import { StoreError } from './store-driver.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { freshOf } from './fixtures/fake-providers.mjs';
 
 const providers = {
   cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'account' },
@@ -60,7 +61,7 @@ async function fixture(host, body) {
           options: { cancel: args.includes('--cancel'), abandon: [], resolve: {} } });
       } else {
         code = await runManage([...args, '--provider', host, '--record', record], providers[host], { out },
-          { store, fetchImpl: (...of) => fetchImpl(...of), sleep: async () => {},
+          { store, fetchImpl: (...of) => fetchImpl(...of), freshImpl: freshOf((...of) => fetchImpl(...of)), sleep: async () => {},
             terminal: true, lossWindow });
       }
     } catch (error) { code = error.exitCode ?? 1; message = `${error.kind ?? ''} ${error.message}`; }
@@ -210,7 +211,6 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       let reads = 0;
       fetchWith(real => (url, init) => {
         if (!proof(url, init)) return real(url, init);
-        assert.equal(init.headers.connection, 'close');
         return ++reads === 6 ? Promise.resolve(old()) : real(url, init);
       });
       await ok('move-store');
@@ -225,7 +225,6 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
         let reads = 0;
         fetchWith(real => (url, init) => {
           if (!proof(url, init)) return real(url, init);
-          assert.equal(init.headers.connection, 'close');
           return ++reads === 6 ? Promise.resolve(old()) : real(url, init);
         });
         await ok('move-store', '--cancel');

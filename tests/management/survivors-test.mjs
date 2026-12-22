@@ -40,7 +40,7 @@ function run(script, start, mutants, files) {
 const change = name => [`${name} = 1`, `${name} = 2`];
 // The lists of the script that these cases give no mutant, and the test file that each one reads.
 const unused = { verb: 'move-store', host: 'bunny-names', install: 'new-key', zone: 'pull-zone', revoke: 'revoke',
-  quiet: 'quiet', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards' };
+  quiet: 'quiet', fresh: 'fresh-read', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards' };
 const state = (storeMutants, moveMutants, raceMutants = []) => run('state-mutations.mjs', "const root = resolve(",
   `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
 const raceMutants = ${JSON.stringify(raceMutants)};

@@ -38,11 +38,14 @@ const expect = (actual, wanted, label) => must(actual === wanted, `${label}: exp
 
 // After a publish an old copy of the service can still answer now and then (#4003). ask throws for each
 // answer that is not from the new version. This is the quiet wait of the installer.
-export async function oldCopiesGone(ask, { waits }) {
+// trail gets the connection of each reply, so a read of the wait names the ones that it used (#4045).
+export async function oldCopiesGone(ask, { waits, trail }) {
   let last = 'no answer';
-  if (await quiet(async () => {
-    try { await ask(); return true; } catch (error) { last = error.message; return false; }
-  }, { sleep: waits })) return;
+  const done = await quiet(async () => {
+    const from = trail.length;
+    try { await ask(); return trail.slice(from); } catch (error) { last = error.message; return false; }
+  }, { sleep: waits });
+  if (done) return done;
   throw new Error('not confirmed: an old copy of the service still answers: ' + last);
 }
 
@@ -94,7 +97,8 @@ export function databasesOf({ provider, record, env, fetchImpl, extra }) {
 
 // run: the helpers of e2e.mjs. on: what the steps before made. The write switch is on.
 export async function moveSteps({ provider, hosted, recordPath, record, env, extra, fetchImpl, waits, results, step, manage,
-  up, send, base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus, life },
+  up, send, base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus,
+  trail, count, life },
 { owner }) {
   const site = 'main';
   const hostedStores = hosted && (extra.store ?? hostedStore({ fetchImpl }));
@@ -135,7 +139,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
   const answers = (token, id, label) => async () => expect(await status(token, id), 200, label);
   // After a publish. A local service is started again, so it has no old copy.
   async function serves(printed, ask) {
-    if (hosted) return oldCopiesGone(ask, { waits });
+    if (hosted) return count(await oldCopiesGone(ask, { waits, trail }));
     await up(printed);
     await ask();
   }

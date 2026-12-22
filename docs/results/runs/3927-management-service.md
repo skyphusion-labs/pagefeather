@@ -30,6 +30,24 @@ The steps that did not run:
 
 During a wait, the Bunny run got 3 replies that the service did not send. Neither hosted run got a reply of the version from before a change. Deno does not show if a read used a new connection.
 
+Correction, 2026-12-22 (#4045). The measurements of this run do not change. The harness of this run gave its own reads, and the waits inside the commands, a client with HTTP/2 off and no idle connections. It did not count the connections. The installed command had a different reader: `fetch` with `connection: close`, which HTTP/2 does not obey. Measured on a local server on 2026-12-22: the header closed no connection with the `fetch` of Node 26.15.1 and of Deno 2.9.9, which speak HTTP/2 there. It did close each one with the `fetch` of Node 22.24.0 and 24.24.0, which speak HTTP/1.1. So this run did not test how the installed command read. Now the command and the harness use the same reader, which opens a new connection for each read.
+
+A later run of the harness with the new reader, on 2026-12-22 at commit `ab857892e92131495550d5f4af0f0ba74a449780` (tree `9f362c1217bf9e1ab49a29d9b904da5c0dd12459`, a local state that is not on GitHub under this id), had 0 failed on the three hosts. It printed 531 reads on 531 connections on Cloudflare and 478 on 478 on Bunny. The local host had no such wait. The two numbers of each pair are not proof of new connections: the reader opens a connection for each call, so they must be equal. They show only which reader ran. The proof is the test `management/fresh-read_test.mjs`, in which the server counts the connections. [Record of that run](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7959311160).
+
+A run at commit `11ec151b58f7464147351fadf9797af6d00e6b36` (tree `6a7f1cd52aca8e830241bf9d3be0b5ff444e22d1`), on 2026-12-22, passed on two hosts and failed on one:
+
+| Host | Result |
+| --- | --- |
+| Local SQLite | 39 passed, 0 failed, 3 not run |
+| Bunny | 41 passed, 0 failed, 1 not run |
+| Workers with D1 | Failed two checks after the store move |
+
+On Workers, after the quiet waits had ended as good, the passkey check after `passkey enable` got 403 and not 200, and the read of the completed change with the new token got 401 `unauthenticated` and not 200. Each unexpected reply was a refusal. The cause is not yet known: [#4076](https://github.com/skyphusion-labs/pagefeather/issues/4076). So Workers did not pass at this commit.
+
+A probe on Workers with D1, on 2026-12-22, read the service after three moves of the store, each read on a new connection, for 10 minutes after each `move-store` ended. From about 62 to 67 s after the publish, 10960 replies came from the new settings and none from old settings. A copy that still names the old store, made on purpose, answered 401 and 403 when it had read its store before the move, and 503 when it had not. Its limits: the probe did not bring the failure back, it did not do a cancelled move first as the end-to-end run does, and all reads came from one place. So it is not proven that an old copy sent the two replies of the failed run. [The probe result](https://github.com/skyphusion-labs/pagefeather/issues/4076#issuecomment-7963062416).
+
+Final live run on the three hosts: not yet recorded. It comes after the fix for #4076, with the pull request of that fix or later, and not with the pull request for #4045.
+
 ### Commands
 
 The harness runs the shipped `manage` commands:

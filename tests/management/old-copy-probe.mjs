@@ -19,9 +19,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromService } from '../../management/install/api.mjs';
 import { providerFor, runManage } from '../../management/install/command.mjs';
-import { NEW_CONNECTION } from '../../management/install/quiet.mjs';
+import { readerFor } from '../../management/install/quiet.mjs';
 import { hostedStore } from '../../management/install/store-ops.mjs';
-import { newConnections, redact, revision } from './e2e.mjs';
+import { redact, revision } from './e2e.mjs';
 import { databasesOf, heldPublish, stopBeforeRetire } from './e2e-move.mjs';
 
 const provider = 'cloudflare';
@@ -34,7 +34,9 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 
 export async function runProbe({ work, origin: wantedOrigin, minutes = 12, rounds = 1, readers = 4, cancelFirst = false,
   teardownOnly = false,
-  env = Deno.env.toObject(), fetchImpl = newConnections, extra = {}, waits = pause, clock = () => performance.now(),
+  env = Deno.env.toObject(), fetchImpl = fetch,
+  // The reads of the service, each on a new connection, as in the installer (#4045).
+  freshImpl = readerFor(fetchImpl), extra = {}, waits = pause, clock = () => performance.now(),
   out = line => console.log(line) }) {
   const recordPath = resolve(work, 'record.json');
   const record = () => { try { return JSON.parse(readFileSync(recordPath, 'utf8')); } catch { return null; } };
@@ -61,7 +63,7 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
   async function manage(line, { allow = [0], through, ...change } = {}) {
     const lines = [];
     const code = await runManage(line.concat('--provider', provider, '--record', recordPath), env,
-      { out: text => lines.push(text) }, { ...extra, fetchImpl: through ? (url, init) => through(url, init, observed) : observed,
+      { out: text => lines.push(text) }, { ...extra, fetchImpl: through ? (url, init) => through(url, init, observed) : observed, freshImpl,
         ...change, terminal: false, actor: 'probe' });
     must(allow.includes(code), `manage ${line[0]} exit ${code}`);
     return lines.join('\n');
@@ -74,8 +76,8 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
   async function ask(path, { status, method = 'GET', headers = {}, body }) {
     const started = clock();
     try {
-      const reply = await fetchImpl(origin + path, { method, body, redirect: 'manual', signal: AbortSignal.timeout(30000),
-        headers: { ...NEW_CONNECTION, ...headers } });
+      const reply = await freshImpl(origin + path, { method, body, redirect: 'manual', signal: AbortSignal.timeout(30000),
+        headers });
       const text = await reply.text();
       let json = null;
       try { json = JSON.parse(text); } catch { /* not from the service */ }

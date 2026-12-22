@@ -54,6 +54,11 @@ answer starts the time again. It reads for 2 minutes at most. If the quiet time 
 command says "not confirmed" and exits 3. `install --writes on` and `upgrade` with the switch on
 wait for the service in the same way. `status` makes one read, from one place, and says so.
 
+For each read of these waits, the command opens a new HTTPS connection and speaks HTTP/1.1. A wait
+does not end as good if it used fewer connections than reads. These reads do not use
+`HTTPS_PROXY`. So on a computer that can reach the service only through a proxy, a wait ends as
+"not confirmed".
+
 **An old copy of the service can answer for some seconds after a change.** Measured on Cloudflare
 on new Workers, from one location, on one day, in few runs: some requests went to the version from
 before, up to 14.1 seconds after the command had ended, and one time a copy with writes on answered

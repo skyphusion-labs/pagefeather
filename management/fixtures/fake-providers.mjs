@@ -1,6 +1,7 @@
 // Test support, not shipped: fake Cloudflare and Bunny APIs behind one fetch function. Each database
 // is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
 // assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
+import { Socket } from 'node:net';
 import { createHash } from 'node:crypto';
 import { NO_CACHE } from '../hosts/guard.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -440,3 +441,10 @@ export function fakeCloud({ app = false } = {}) {
   const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, drivers: drivers(writes) });
   return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
 }
+
+// The reader of the service for a simulated fetch: each reply is on a connection of its own, as freshFetch
+// gives it (#4045).
+// A real socket that is never connected, and a port number of its own: the wait counts only sockets.
+let fakePort = 0;
+export const freshOf = fetchImpl => async (url, init) =>
+  Object.assign(await fetchImpl(url, init), { connection: new Socket(), localPort: ++fakePort });
