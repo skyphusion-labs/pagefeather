@@ -2,7 +2,7 @@
 
 Status: one end-to-end run (#3927) passed on Cloudflare, Bunny and local SQLite on
 2026-12-22. It ran `install`, the operator commands, `move-store` and `remove`. It did
-not run `upgrade`. See [Limits](#limits).
+not run `upgrade`. See the [run record](../docs/results/runs/3927-management-service.md) and [Limits](#limits).
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
@@ -399,8 +399,8 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- One end-to-end run on real accounts is the only live test of the `manage` commands. It
-  did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
+- The end-to-end run on real accounts ([run record](../docs/results/runs/3927-management-service.md)) is the only live test of the
+  `manage` commands. It did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
@@ -408,8 +408,8 @@ region, the command shows the refusal text of the provider and nothing is made.
   run on a real account.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
-- `move-store` ran live once, in the end-to-end run. The failure cases were tested with
-  simulated providers only.
+- `move-store` ran live in the end-to-end run only ([run record](../docs/results/runs/3927-management-service.md)).
+  The failure cases were tested with simulated providers only.
 - No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

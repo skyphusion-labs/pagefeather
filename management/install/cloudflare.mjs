@@ -1,5 +1,6 @@
 // The Cloudflare part of install, status, upgrade and remove (#3866): one D1 database, one Worker,
-// and a custom domain if the owner gives one. The API shapes here are not yet checked on a live account.
+// and a custom domain if the owner gives one. The end-to-end run (#3927) used this on a live account, but not
+// `upgrade` and not a custom domain.
 import { ORIGIN_VAR, checkWorkerBindings, workerBindings } from '../hosts/cloudflare-config.mjs';
 import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
