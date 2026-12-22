@@ -155,9 +155,9 @@ mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOU
 mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRuntime class (R4, ernst F1)', SA, [[SF, "  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;", "  return a ? 'a' : wp ? 'wp' : null;"]]);
 mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
 mutant('worker add wp: the Free branch is dropped, the object cache stays on (pagefeather#3201)', SA, [[SF, "const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off');", "const cache = set('OBJECT_CACHE');"]]);
-mutant('worker add wp: L2 defaults on whatever the plan (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
+mutant('worker add wp: L2 defaults on whatever the plan (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? OC_L2_PAID_DEFAULT : 'off');", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
 mutant('worker add wp: an unknown plan defaults the object cache ON (pagefeather#3201)', SA, [[SF, "const paid = state === 'paid';", "const paid = state !== 'free';"]]);
-mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');", "const l2 = (paid ? 'on' : 'off');"]]);
+mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? OC_L2_PAID_DEFAULT : 'off');", "const l2 = (paid ? 'on' : 'off');"]]);
 mutant('worker update: a recorded L2 choice does not stop the default (pagefeather#2648)', SA, [[SF, "textOf(OC_L2_RECORD) === undefined && ", '']]);
 mutant('worker update: an off site takes the default (pagefeather#2648)', SA, [[SF, "&& textOf('OBJECT_CACHE_L2') === 'on' && paidDefault === 'off' ? 'off'", "? paidDefault"]]);
 mutant('worker update: OBJECT_CACHE_L2 in the environment is not recorded (pagefeather#2648)', SA, [[SF, "if (chosen) out.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });", '']]);
