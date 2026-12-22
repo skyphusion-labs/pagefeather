@@ -121,7 +121,7 @@ function frameDb() {
 }
 test('deleteFrameR2 skips a planted _build/ row and still deletes a normal key', async () => {
 	const db = frameDb();
-	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, dropOptionsCache: () => Promise.resolve(''), log() {}, frames: true });
+	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, log() {}, frames: true });
 	u.arm(db, 'r1');
 	assert.equal(u.r2Created(db, 'uploads/2026/12/a.jpg'), true);
 	// Rows a site statement planted straight into the table (the guard at insert time is bypassed).
@@ -137,7 +137,7 @@ test('deleteFrameR2 skips a planted _build/ row and still deletes a normal key',
 
 test('r2Created does not record a deploy-owned key, and records a normal one', () => {
 	const db = frameDb();
-	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, dropOptionsCache: () => Promise.resolve(''), log() {}, frames: true });
+	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, log() {}, frames: true });
 	u.arm(db, 'r2');
 	assert.equal(u.r2Created(db, '_build/settings.json'), false);
 	assert.equal(u.r2Created(db, 'uploads/b.jpg'), true);

@@ -151,6 +151,12 @@ mutant "the alarm does not wait for the store" index/alarm-driver.mjs tests/entr
   "await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);" ""
 mutant "a cron leg keeps the last request's state" index/cron.mjs tests/cron-area.test.mjs 'the leg starts its own object-cache request state' \
   "ocReqBegin(x.oc);" ""
+# pagefeather#4056: in a Worker the request does not stay open for a write that waitUntil never got.
+mutant "a store write is not given to waitUntil" index/object-cache.mjs $NS 'a store write is given to the request waitUntil' \
+  "try { oc.ocCtx?.waitUntil(write); } catch { /* that request is over; the write has started and is held here */ }" ""
+# Every caller has its own try, so a throw only shows when it comes before the write is held.
+mutant "a waitUntil that throws leaves the write unheld" index/object-cache.mjs $NS 'a waitUntil that throws leaves the store write held' \
+  "held.add(write);" "oc.ocCtx?.waitUntil(write); held.add(write);"
 # pagefeather#4048: a set past the write cap must not leave an older value in the store.
 mutant "a capped set leaves the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a set past the cap deletes the older value from the store' \
   'counts.capped++; return drop(k);' 'counts.capped++; return null;'

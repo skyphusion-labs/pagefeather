@@ -108,11 +108,9 @@ export function txnOp(db, storage, op, undo) {
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const r = undo().recover(db, storage);
-		await undo().finishCacheDrops();
 		if (r && r.r2 && r.r2.length) await deleteFrameR2(r.req, r.r2); // #1039: the dead request's files go with its rows
 		return r;
 	} catch (e) {
-		try { await undo().finishCacheDrops(); } catch { /* the row is already back; a cache miss reads it */ }
 		console.error(JSON.stringify({ m: 'txn', recoverFailed: String((e && e.message) || e).slice(0, 200) }));
 		return null;
 	}

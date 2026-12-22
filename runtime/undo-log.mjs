@@ -202,7 +202,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	const txnTouched = new Set();
 	let armedReq = null; // the request id a frame may open for
 	let pluginHeld = false; // #954: a plugin-status hold is open, so options-cache sets wait for the request end
-	const cacheDrops = []; // promises from dropOptionsCache, awaited by the caller before the next PHP read
 	// #809: a frame is STRANDED when its rollback failed and no recovery has succeeded since. It is still stored open
 	// (active 1, its undo rows), and no write may land under it: an unarmed write would be logged into it and erased at
 	// the recovery, and a later frame kept, a commit point or a PHP transaction would wipe its undo and keep the
@@ -452,8 +451,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	function noteOptionsDrop() {
 		try {
-			const p = dropOptionsCache();
-			if (p && typeof p.then === 'function') cacheDrops.push(p);
+			dropOptionsCache();
 		} catch (e) {
 			log({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) });
 		}
@@ -636,11 +634,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** #954: true after this request saved a plugin-status hold that end() has not dropped. */
 		pluginStatusHeld: () => pluginHeld,
-		/** Promises from dropOptionsCache. The caller awaits them before the next PHP read. */
-		finishCacheDrops() {
-			const p = cacheDrops.splice(0, cacheDrops.length);
-			return Promise.all(p);
-		},
 		/** The request ended (PHP finished, a fatal included): a PHP transaction still open is rolled back, the frame kept. */
 		/**
 		 * #794: roll the open frame back NOW, in the request that met a reset-class storage failure in an isolate that

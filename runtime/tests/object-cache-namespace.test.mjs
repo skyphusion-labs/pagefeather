@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { __private__dont__use } from '@php-wasm/universal';
 import { handleInner } from '../index/php-request.mjs';
 import { fileURLToPath } from 'node:url';
-import { OBJECT_CACHE_BYTES, OC_TOKEN_STORAGE_KEY, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
+import { ocSettle, OBJECT_CACHE_BYTES, OC_TOKEN_STORAGE_KEY, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
 import { dropOptionsGroup } from '../index/db-bridge.mjs';
 import { runSiteWpCli } from '../index/runtime-life.mjs';
 import { OC_L2_TTL_CEILING_S, ocL2Key, ocNamespace } from '../index/pure.mjs';
@@ -698,6 +698,51 @@ for (const backend of ['kv', 'redis']) {
 		}
 	});
 }
+
+// pagefeather#4056: an in-memory put finishes without waitUntil, so the store here settles only when the test says.
+const heldStore = () => {
+	const open = [];
+	const stay = () => new Promise((ok) => open.push(ok));
+	return { kv: { ...kvStore(), put: stay, delete: stay }, release: () => { for (const ok of open.splice(0)) ok(); } };
+};
+const WRITES = [
+	['a set', { op: 'set', k: G, v: 'NEW', ttl: 120 }, OBJECT_CACHE_BYTES],
+	['a refused oversize set', { op: 'set', k: G, v: 'B'.repeat(100), ttl: 120 }, 64],
+	['a delete', { op: 'del', k: [G] }, OBJECT_CACHE_BYTES],
+];
+
+test('a store write is given to the request waitUntil (#4056)', async () => {
+	for (const [what, op, cap] of WRITES) {
+		const store = heldStore(), given = [];
+		const A = isolate(envOn(KV, store, siteVars('alpha')));
+		A.oc.objectCacheCap = cap;
+		A.oc.ocCtx = { waitUntil: (p) => given.push(p) };
+		await A.op(op);
+		assert.equal(given.length, 1, what);
+		let done = false;
+		const settled = given[0].then(() => { done = true; });
+		await quietTick();
+		assert.equal(done, false, what + ': the promise given is the write that is still open');
+		store.release();
+		await settled;
+	}
+});
+
+test('a waitUntil that throws leaves the store write held (#4056)', async () => {
+	for (const [what, op, cap] of WRITES) {
+		const store = heldStore();
+		const A = isolate(envOn(KV, store, siteVars('alpha')));
+		A.oc.objectCacheCap = cap;
+		A.oc.ocCtx = { waitUntil: () => { throw new Error('the request is over'); } };
+		await A.op(op);
+		let done = false;
+		const settled = ocSettle(A.oc).then(() => { done = true; });
+		await quietTick();
+		assert.equal(done, false, what);
+		store.release();
+		await settled;
+	}
+});
 
 // pagefeather#4048: one request may start 32 store writes. A set past that must not leave the older value readable.
 const set = (k, v) => ({ op: 'set', k, v, ttl: 3600 });

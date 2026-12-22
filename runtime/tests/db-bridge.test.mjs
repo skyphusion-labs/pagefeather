@@ -142,7 +142,7 @@ test('sqlStatement and sqlRun: dbState.undoLog is read live, at each statement, 
 
 test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they are given', async () => {
 	const calls = [];
-	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), finishCacheDrops: async () => calls.push(['finish']), end: () => calls.push(['end']) };
+	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), end: () => calls.push(['end']) };
 	const undo = () => u;
 	assert.deepEqual(txnOp('db', 'st', { op: 'begin' }, undo), { ok: true });
 	const deleted = [];
@@ -156,14 +156,14 @@ test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they 
 });
 
 test('txnRecover: a failing recovery is logged and answers null; no files deleted without a request frame', async () => {
-	const boom = { recover: () => { throw new Error('recover blew'); }, finishCacheDrops: async () => {} };
+	const boom = { recover: () => { throw new Error('recover blew'); } };
 	const err = console.error; const lines = [];
 	console.error = (s) => lines.push(s);
 	try {
 		assert.equal(await txnRecover('db', 'st', () => boom, async () => assert.fail('no delete')), null);
 	} finally { console.error = err; }
 	assert.match(lines[0], /recoverFailed.*recover blew/);
-	const none = { recover: () => ({ req: 'r', r2: [] }), finishCacheDrops: async () => {} };
+	const none = { recover: () => ({ req: 'r', r2: [] }) };
 	assert.deepEqual(await txnRecover('db', 'st', () => none, async () => assert.fail('no delete')), { req: 'r', r2: [] });
 });
 

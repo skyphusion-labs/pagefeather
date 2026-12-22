@@ -69,7 +69,6 @@ export async function cronFrame(frame, fn, x) {
 		if (legLost > 0) {
 			let rb = null;
 			try { rb = x.undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-			try { await x.undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
 			ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
 			const fr = rb ? x.undo().status(frame.sql, rb.req) : null;
 			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
