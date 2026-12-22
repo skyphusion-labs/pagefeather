@@ -149,6 +149,10 @@ export async function handleWpCli(req, env, deps) {
 	const t0 = typeof d.now === 'function' ? d.now() : Date.now();
 	try {
 		const out = await d.runCli(argv, wpCliTestCtl(env));
+		if (out instanceof Response && out.status === 503) {
+			audit(d, { who, cmd: decision.command, allowed: true, exit: null, ms: 0, bytes: 0 });
+			return out;
+		}
 		const ms = Math.max(0, (typeof d.now === 'function' ? d.now() : Date.now()) - t0);
 		const stdout = out && typeof out.stdout === 'string' ? out.stdout : '';
 		const stderr = out && typeof out.stderr === 'string' ? out.stderr : '';

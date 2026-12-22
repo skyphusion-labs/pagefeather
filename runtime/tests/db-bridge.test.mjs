@@ -7,6 +7,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isPlatformFailure } from '../write-loss.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import {
 	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
@@ -341,8 +342,8 @@ test('dbping refuses the object probe without a database', async () => {
 const src = engineSrc();
 const count = (re) => (src.match(re) || []).length;
 test('#1999 index.js call sites pass the state and callbacks the moved functions now take', () => {
-	assert.equal(count(/(?<!function )\btxnRecover\(/g), 4, 'the constructor, the fetch recovery, the alarm, the /_frame route');
-	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 4);
+	assert.equal(count(/(?<!function )\btxnRecover\(/g), 5, 'constructor, request, alarm, frame probe and operator');
+	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 5);
 	assert.equal(count(/\btxnEndStrict\(sql, this\.ctx\.storage, undo, fault\)/g), 1);
 	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 1);
 	assert.equal(count(/txnOp\(dbState\.sqlDb, dbState\.sqlStorage, m\.txn, undo\)/g), 1);
@@ -351,7 +352,7 @@ test('#1999 index.js call sites pass the state and callbacks the moved functions
 	assert.equal(count(/(?<!function )dbConnStats\(workerState\.dbHandler\)/g), 2);
 	assert.equal(count(/(?<!function )shapeTableNames\(dbState\)/g), 2, 'the provider and the warm read');
 	assert.equal(count(/countTable\(String\(m\.mysql\), stats\)/g), 1);
-	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState\)/g), 2, 'the snapshot and the /_dump route');
+	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState, progress\)/g), 2, 'the snapshot and the /_dump route');
 	assert.equal(count(/\(\) => dbState\.undoLog,/g), 1, 'object-cache reads the undo log through an accessor, live');
 	assert.ok(src.includes('return undoFor(dbState, stats, oc, () => ENV, env);'), 'undo() keeps its env = ENV default');
 	assert.ok(src.includes('function undo(env = ENV) {'));
@@ -371,4 +372,61 @@ test('#1999 no bare old state name is left in the engine: every read and write i
 		const bare = (code.match(new RegExp('(?<![\\w$.])' + n + '\\b(?!:)', 'g')) || []).length;
 		assert.equal(bare, 0, 'a bare ' + n + ' is left');
 	}
+});
+
+test('#3876 SQLite literals and comments are data, reserved names are deterministic refusals', () => {
+	const { db } = fakeSql();
+	const failures = [];
+	const run = (sql) => sqlStatement(db, { sql }, createDbState(), createFaultState(), newStats(), (f) => failures.push(f));
+	db.exec('CREATE TABLE sample(v TEXT)');
+	db.exec('CREATE TABLE _wp_undo(v TEXT)');
+	for (const sql of [
+		"INSERT INTO sample VALUES ('How do I read _wp_frame in Pagefeather?')",
+		"UPDATE sample SET v = 'it''s _wp_undo'",
+		"SELECT * FROM sample WHERE v = '_wp_frame'",
+		"SELECT '_wp_undo', '_wp_frame' FROM sample /* _wp_undo */ -- _wp_frame",
+		"SELECT '/*', '--', 'a''_wp_undo' FROM sample",
+	]) assert.equal(run(sql).ok, true, sql);
+	assert.equal(failures.length, 0);
+	for (const sql of [
+		"SELECT 'ordinary' FROM /* test */ _wp_undo",
+		"SELECT v FROM '_wp_undo'",
+		 "UPDATE OR IGNORE '_wp_undo' SET v = 1",
+		"CREATE INDEX test_idx ON '_wp_undo'(v)",
+		"DROP TABLE IF EXISTS '_wp_undo'",
+		"DROP TABLE main.'_wp_undo'",
+		"DROP TABLE '_wp_undo'",
+	]) {
+		assert.equal(run(sql).error, 'reserved recovery table', sql);
+		assert.equal(isPlatformFailure(failures.at(-1)), false);
+	}
+	assert.equal(db.exec('SELECT count(*) AS n FROM _wp_undo').one().n, 0);
+});
+
+test('#3876: PHP cannot change or query the private recovery tables', () => {
+	const { db, storage } = fakeSql();
+	const state = { ...createDbState(), sqlStorage: storage };
+	const run = (sql, params) => sqlStatement(db, { sql, params }, state, createFaultState(), newStats(), () => {});
+	for (const name of ['_wp_undo', '_WP_UNDO_STATE', '_wp_frame', '_wp_frame_r2', '_wp_plugin_hold']) {
+		db.exec('CREATE TABLE "' + name + '" (id INTEGER)');
+		for (const sql of ['SELECT * FROM "' + name + '"', 'DROP TABLE main.[' + name + ']', 'DELETE FROM `' + name + '`']) {
+			assert.match(run(sql).error, /reserved recovery table/);
+		}
+		assert.equal(db.exec('SELECT * FROM "' + name + '"').toArray().length, 0);
+	}
+	assert.equal(run('SELECT ? AS v', ['_wp_undo']).ok, true);
+});
+
+test('#3876 losing the run while a client reads aborts the export before another line', async () => {
+	const { db } = fakeSql();
+	db.exec('CREATE TABLE sample(v TEXT)');
+	db.exec("INSERT INTO sample VALUES ('one'),('two')");
+	let owns = true, aborted = false, writes = 0;
+	await dumpTo({
+		async write() { writes++; owns = false; },
+		async abort() { aborted = true; },
+		async close() { assert.fail('stale export closed as successful'); },
+	}, {}, 'object', { sqlDb: db }, () => owns);
+	assert.equal(writes, 1);
+	assert.equal(aborted, true);
 });

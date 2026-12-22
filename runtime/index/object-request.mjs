@@ -202,12 +202,43 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// #1087: no connection reset here (outside the PHP lock); withPhp's withDbRun owns the connection's life.
 	// The Worker checked the spike token already. Checked again: the object
 	// trusts nothing it did not check itself.
+	// #3876: authorize first. Check recovery after acquiring the same lock as
+	// PHP, so a queued operator cannot inherit a newly stranded frame.
+	const operator = (work) => withPhp(async () => {
+		const epoch = workerState.runEpoch;
+		const storage = this.ctx.storage;
+		const sql = env.DB_IN_DO === 'on' ? storage.sql : null;
+		const guarded = sql && env.REAL_TRANSACTIONS !== 'off';
+		if (guarded) {
+			await txnRecover(sql, storage, undo, deleteFrameR2);
+			const log = undo(env);
+			if (epoch !== workerState.runEpoch || log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
+				return Response.json({ ok: false, error: 'recovery-pending' }, {
+					status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' },
+				});
+			}
+		}
+		dbState.sqlDb = sql;
+		dbState.sqlStorage = sql ? storage : null;
+		// Never signal progress on a successor's lock. A slow stream can
+		// lose its turn while waiting for the consumer to read.
+		const progress = () => {
+			if (epoch !== workerState.runEpoch) return false;
+			if (guarded) {
+				const log = undo(env);
+				if (log.stranded() || log.frameOpen() || log.phpTxnOpen()) return false;
+			}
+			phpLock.progress();
+			return true;
+		};
+		return work(!!guarded, progress);
+	});
 	// #1258: POST /_pf/wp-cli runs in this object (the one writer) when WP_CLI_ENDPOINT=on.
 	// Unset: the /_pf/ answer below, and the module is not loaded.
 	if (url.pathname === '/_pf/wp-cli' && env.WP_CLI_ENDPOINT === 'on') {
 		const { handleWpCli } = await import('../wp-cli-endpoint.mjs');
 		return handleWpCli(req, env, {
-			runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), wpCliRuntime),
+			runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), { ...wpCliRuntime, withPhp: operator }),
 		});
 	}
 	// #394 L1: the OPcache boot packs live under /_pf/ in the static assets. They hold compiled PHP of
@@ -224,10 +255,12 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (snapAlarm.state !== 'ok') console.log(JSON.stringify({ m: 'alarm', rearmedBy: 'snapshot', was: snapAlarm.state }));
 		const sql = env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 		if (!sql || !env.MEDIA) return Response.json({ ok: false, error: 'no-db-or-bucket' }, { status: 409 });
-		const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
-		const r = await takeSnapshot({ dump: (w) => withPhp(() => ((dbState.sqlDb = sql), dumpTo(w, env, 'object', dbState))), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm });
-		console.log('@event snapshot ' + JSON.stringify(r.body));
-		return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
+		return operator(async (verified, progress) => {
+			const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
+			const r = await takeSnapshot({ dump: (w) => dumpTo(w, env, 'object', dbState, progress), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm, verified, progress });
+			console.log('@event snapshot ' + JSON.stringify(r.body));
+			return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
+		});
 	}
 	const spikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
 	if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
@@ -304,9 +337,17 @@ export async function fetchRuntimeObject(workerState, raw) {
 	if (url.pathname === '/_dbexport' && req.method === 'GET') {
 		const from = url.searchParams.get('from') === 'd1' ? 'd1' : 'object';
 		if (from === 'object' && !sql) return new Response('DB_IN_DO is off', { status: 409 });
-		const { readable, writable } = new TransformStream();
-		this.ctx.waitUntil(withPhp(() => ((dbState.sqlDb = sql), dumpTo(writable.getWriter(), env, from, dbState))));
-		return new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } });
+		// Return headers only after the gate opens. Keep the lock until the
+		// consumer drains the stream, without waiting on backpressure here.
+		return new Promise((resolve, reject) => {
+			const job = operator((verified, progress) => {
+				const { readable, writable } = new TransformStream();
+				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
+				return dumpTo(writable.getWriter(), env, from, dbState, progress);
+			});
+			this.ctx.waitUntil(job);
+			job.then(resolve, reject);
+		});
 	}
 	if (url.pathname === '/_hold') return moveHoldRequest(this.ctx.storage, req.method, url);
 	if (url.pathname === '/_mysqlexport' && req.method === 'GET') {
@@ -329,13 +370,15 @@ export async function fetchRuntimeObject(workerState, raw) {
 	}
 	if (url.pathname === '/_dbimport' && req.method === 'POST') {
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
-		// Hold the cron off for the whole import (each part refreshes it; import-hold.mjs).
-		await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 		const text = await req.text();
-		return withPhp(async () => {
+		return operator(async () => {
+			// Even replace=1 must preserve an unresolved rollback.
+			await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 			objectCacheClear(oc); // the database changes outside WordPress's cache
 			try {
 				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
+				// Replacement removes the old undo schema and trigger generation.
+				if (url.searchParams.get('replace') === '1') dbState.undoLog = null;
 				// The pages in the page cache show the old database: the object purges them (issue #78).
 				return Response.json({ ...done, databaseBytes: sql.databaseSize }, { headers: { 'x-cache-purge': await this.requestPurge() } });
 			} catch (e) {

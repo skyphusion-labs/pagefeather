@@ -207,10 +207,71 @@ export async function dbping(env, url, sql) {
 // - Booleans are bound as 1 and 0.
 // BEGIN, COMMIT and SAVEPOINT never reach here: d1-pdo.php answers them in PHP,
 // as for D1 (sql.exec() refuses them).
+// The driver often inlines values. Only tokenize statements containing a
+// candidate name. SQLite also accepts single quotes in table-name slots.
+export function namesRecoveryTable(sql) {
+	if (!/_wp_(?:undo|frame|plugin_hold)/i.test(sql)) return false;
+	// The pinned driver's version upgrade reconstructs its information
+	// schema from exactly these read-only catalog requests.
+	if (/^PRAGMA (?:table_xinfo|index_list|index_info)\(`[a-z0-9_]+`\)$/i.test(sql)) return false;
+	const reserved = /^_wp_(?:undo|frame|plugin_hold$)/i;
+	const from = [];
+	let depth = 0, previous = '';
+	for (let i = 0; i < sql.length;) {
+		const c = sql[i++];
+		if (/\s/.test(c)) continue;
+		if (c === '-' && sql[i] === '-') {
+			const end = sql.indexOf('\n', i + 1);
+			if (end < 0) break;
+			i = end + 1;
+			continue;
+		}
+		if (c === '/' && sql[i] === '*') {
+			const end = sql.indexOf('*/', i + 1);
+			if (end < 0) break;
+			i = end + 2;
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`' || c === '[') {
+			const close = c === '[' ? ']' : c;
+			const start = i;
+			while (i < sql.length) {
+				if (sql[i] === close) {
+					if (close === ']' || sql[i + 1] !== close) break;
+					i++;
+				}
+				i++;
+			}
+			const identifier = c !== "'" || /^(?:TABLE|VIEW|TRIGGER|INDEX|EXISTS|FROM|JOIN|INTO|UPDATE|IGNORE|REPLACE|ROLLBACK|ABORT|FAIL|ON|REFERENCES|REINDEX|ANALYZE|TO|\.)$/.test(previous) ||
+				(previous === ',' && from[depth]);
+			if (identifier && reserved.test(sql.slice(start, i))) return true;
+			i++;
+			previous = 'quoted';
+			continue;
+		}
+		if (c === '(') from[++depth] = false;
+		if (c === ')' && depth) depth--;
+		if (c === ';') from[depth] = false;
+		if (!/[a-z0-9_$\u0080-\uffff]/i.test(c)) { previous = c; continue; }
+		const start = i - 1;
+		while (i < sql.length && /[a-z0-9_$\u0080-\uffff]/i.test(sql[i])) i++;
+		previous = sql.slice(start, i).toUpperCase();
+		if (reserved.test(previous)) return true;
+		if (previous === 'FROM') from[depth] = true;
+		if (/^(?:WHERE|GROUP|ORDER|LIMIT|UNION|EXCEPT|INTERSECT|RETURNING|SET)$/.test(previous)) from[depth] = false;
+	}
+	return false;
+}
+
 export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 	const t = Date.now();
 	stats.calls++;
 	try {
+		// Only the engine issues SQL against its recovery journal. Check the
+		// PHP statement before even a DDL commit point. Bound values are data.
+		if (namesRecoveryTable(m.sql)) {
+			throw new Error('reserved recovery table');
+		}
 		// #766: the injected statement failure (a measurement; fault-inject.mjs). It throws before the statement runs,
 		// so nothing of it reaches the storage, and the catch below records it as the platform's reset would be.
 		if (fault.sqlFailAt && String(m.sql).includes(fault.sqlFailAt)) {
@@ -300,11 +361,19 @@ export function dumpSource(env, from, dbState) {
 		return { columns: cur.columnNames, rows };
 	};
 }
-export async function dumpTo(writer, env, from, dbState) {
+export async function dumpTo(writer, env, from, dbState, progress = () => true) {
 	const enc = new TextEncoder();
-	const line = (o) => writer.write(enc.encode(JSON.stringify(o) + '\n'));
+	const line = async (o) => {
+		if (!progress()) throw new Error('dump interrupted');
+		await writer.write(enc.encode(JSON.stringify(o) + '\n'));
+		if (!progress()) throw new Error('dump interrupted');
+	};
 	try {
-		const q = dumpSource(env, from, dbState);
+		const source = dumpSource(env, from, dbState);
+		const q = (...args) => {
+			if (!progress()) throw new Error('dump interrupted');
+			return source(...args);
+		};
 		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
 		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
 		const master = await q("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
@@ -326,6 +395,7 @@ export async function dumpTo(writer, env, from, dbState) {
 		for (const [, , sql] of master.rows.filter((r) => r[0] !== 'table')) await line({ sql });
 		await line({ end: true, rows: total });
 	} catch (e) {
+		if (!progress()) return writer.abort(new Error('dump interrupted')).catch(() => {});
 		await line({ error: String((e && e.message) || e) }).catch(() => {});
 	}
 	await writer.close().catch(() => {});
