@@ -68,12 +68,13 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     // read whenever the record has its id, whatever the record says of it. Only when it is not there
     // does the link that was read and kept before its delete count.
     linkMark: record => `${record.steps.script?.id}/${record.steps.pullzone?.id}`,
-    async belongs(record, kind, value) {
+    async belongs(record, kind, value, found, seen = {}) {
       if (kind !== 'pullzone') return true;
       const script = record.steps.script;
       if (!script?.id) return false;
-      const found = await readScript(script.id);
-      if (found) return (found.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
+      const live = await readScript(script.id);
+      seen.script = Boolean(live);
+      if (live) return (live.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
       return record.steps.pullzone?.link === `${script.id}/${value}`;
     },
     kinds,

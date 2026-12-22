@@ -112,7 +112,7 @@ test('bunny: a pull zone that is not linked to the recorded script is not delete
   [...world.state.scripts.values()][0].linked = [{ Id: 1, PullZoneName: 'another' }];
   const removed = await world.run('remove');
   assert.equal(removed.code, 3, removed.text);
-  assert.match(removed.text, /pullzone pf-mgmt-\w{8}-\w+ has another name at its id/);
+  assert.match(removed.text, /pullzone pf-mgmt-\w{8}-\w+: the script of this install is there and is not linked to this zone/);
   assert.ok(world.state.pullzones.has(zone));
 }));
 
@@ -129,7 +129,7 @@ test('bunny: a changed pull zone id is refused while the script is there', () =>
   await world.edit(record => { Object.assign(record.steps.pullzone, { id, name: world.state.pullzones.get(id).Name }); });
   const removed = await world.run('remove');
   assert.equal(removed.code, 3, removed.text);
-  assert.match(removed.text, /pullzone pf-mgmt-\w{8}-\w+ has another name at its id/);
+  assert.match(removed.text, /pullzone pf-mgmt-\w{8}-\w+: the script of this install is there and is not linked to this zone/);
   assert.ok(world.state.pullzones.has(id));
   assert.equal(world.state.scripts.size, 0);
 }));
@@ -295,17 +295,85 @@ test('bunny: a hand-written link is not believed while the script is there', () 
   assert.equal(removed.code, 3, removed.text);
   assert.ok(world.state.pullzones.has(other), removed.text);
   assert.equal(world.state.scripts.size, 1);
-  assert.match(removed.text, /because the script is gone|has another name at its id/);
+  assert.match(removed.text, /: the script of this install is there and is not linked to this zone/);
+  assert.doesNotMatch(removed.text, /dashboard|delete the record/);
 }));
 
-test('bunny: a pull zone that cannot be shown to be ours tells the owner what to do', () => fixture('bunny', async world => {
+// The script is removed and proven, the zone stays, and no link was kept.
+async function zoneLeft(world) {
   await installed(world);
-  const [id] = world.state.scripts.keys();
-  world.state.scripts.delete(id);
+  const [zone] = world.state.pullzones.keys();
+  world.state.refuseWrite.add('DELETE /pullzone/' + zone);
+  assert.equal((await world.run('remove')).code, 3);
+  world.state.refuseWrite.clear();
+  await world.edit(record => { delete record.steps.pullzone.link; });
+  return zone;
+}
+const tokens = world => world.state.generated.length;
+
+test('bunny: a pull zone that cannot be shown to be ours is named, then accepted when it is gone', () => fixture('bunny', async world => {
+  const zone = await zoneLeft(world);
+  const { origin, steps } = await world.read();
+  const left = await world.run('remove');
+  assert.equal(left.code, 3, left.text);
+  assert.match(left.text, /because the script is not there\. It was not deleted/);
+  assert.ok(left.text.includes(`id ${zone} and name ${steps.pullzone.name} has the host name ${new URL(origin).hostname}`), left.text);
+  assert.doesNotMatch(left.text, /delete the record/);
+  const early = await world.run('remove', '--accept-unproven-delete', 'pullzone');
+  assert.equal(early.code, 2, early.text);
+  assert.match(early.text, /pullzone is neither/);
+  world.state.pullzones.delete(zone);
+  const unsaid = await world.run('remove');
+  assert.match(unsaid.text, /If you deleted it, see --accept-unproven-delete pullzone/);
+  const accepted = await world.run('remove', '--accept-unproven-delete', 'pullzone');
+  assert.equal(accepted.code, 3, accepted.text);
+  assert.match(accepted.text, /^recorded as removed, not proven: pullzone /m);
+  assert.match(accepted.text, /This command sent no delete/);
+  assert.match(accepted.text, /you can delete the record file/);
+  assert.ok((await world.read()).steps.pullzone.unproven);
+}));
+
+test('bunny: the record is not to be deleted while something else is open', () => fixture('bunny', async world => {
+  await zoneLeft(world);
+  world.state.refuseWrite.add('POST /auth/revoke');
+  await world.edit(record => { delete record.store.revoked; });
+  const open = await world.run('remove');
+  assert.equal(open.code, 3, open.text);
+  assert.match(open.text, /Do not delete the record yet: run "remove" again until this is the only line left/);
+  assert.doesNotMatch(open.text, /dashboard|delete the record file/);
+}));
+
+test('bunny: after a revoke, status and remove make no new store token', () => fixture('bunny', async world => {
+  await installed(world);
+  assert.equal((await world.run('remove')).code, 0);
+  const before = tokens(world);
+  const status = await world.run('status');
+  assert.match(status.text, /store: not read\. Its service tokens were ended/);
+  assert.equal(tokens(world), before);
+  assert.equal((await world.run('remove')).code, 0);
+  assert.equal(tokens(world), before);
+  assert.ok((await world.read()).store.revoked);
+}));
+
+test('bunny: a script that is there and that the record holds as removed is said', () => fixture('bunny', async world => {
+  await installed(world);
   await world.edit(record => { record.steps.script.state = 'deleted'; });
-  const removed = await world.run('remove');
-  assert.equal(removed.code, 3, removed.text);
-  assert.match(removed.text, /delete it in the Bunny dashboard\. Then delete the record file/);
+  for (const verb of ['status', 'remove']) {
+    const result = await world.run(verb);
+    assert.equal(result.code, 3, result.text);
+    assert.match(result.text, /script pf-mgmt-[a-z2-7]{8} is recorded as removed and is there at its id/);
+    assert.doesNotMatch(result.text, /Everything in the record/);
+  }
+  assert.equal(world.state.scripts.size, 1);
+}));
+
+test('bunny: status says which pull zone is not linked, and which has no script', () => fixture('bunny', async world => {
+  await installed(world);
+  const [script] = world.state.scripts.values();
+  script.linked = [];
+  assert.match((await world.run('status')).text, /pullzone pf-mgmt-\w{8}-\w+: the script of this install is there and is not linked to this zone/);
+  world.state.scripts.clear();
+  assert.match((await world.run('status')).text, /because the script is not there/);
 }));
 
 test('the simulated bunny refuses a token from its expires_at', () => fixture('bunny', async world => {
@@ -317,7 +385,9 @@ test('the simulated bunny refuses a token from its expires_at', () => fixture('b
     headers: { authorization: 'Bearer ' + made.token },
     body: JSON.stringify({ requests: [{ type: 'batch', batch: { steps: [{ stmt: { sql: 'SELECT 1 AS n' } }] } }] }) })).status;
   assert.equal(await read(), 200);
-  world.state.now = () => Date.now() + 120000;
+  world.state.now = () => Date.now() + 90000;
+  assert.equal(await read(), 200, 'the provider takes a token for some time after its end');
+  world.state.now = () => Date.now() + 180000;
   assert.equal(await read(), 401);
 }));
 
