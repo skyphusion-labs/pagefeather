@@ -175,12 +175,24 @@ const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
 const having = pattern => product.filter(({ text }) => pattern.test(text)).map(({ name }) => name);
 const writesRows = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b|(?:insert|replace)\s+into\s|(?:delete|update)\s+[\w\s]*(?:from|set)\s|\.atomic\(/;
 
+// The gate of the hosted drivers names the words that write, and passes a write
+// on. Only these two texts, each in its one place, are not a write of their own.
+const gateTexts = [String.raw`/\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO)\b/i.test(text)) {`,
+  "cause: new Error('Hosted writes are off') });\n      return driver.atomic(statements);"];
+const withoutGate = text => gateTexts.reduce((rest, part) => {
+  assert.equal(rest.split(part).length, 2, 'the gate of store-driver.mjs changed: ' + part);
+  return rest.replace(part, '');
+}, text);
+
 test('only the store contract and the schema module write to a version 2 store', () => {
   for (const text of ['db.exec("UPDATE tokens SET revoked_at = 1")', 'db.exec(`delete from tokens where 1`)',
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
   // state-sqlite.mjs writes version 1 only. state-guards_test.mjs proves that
   // it refuses version 2.
-  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-sqlite.mjs', 'store.mjs']);
+  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-sqlite.mjs', 'store-driver.mjs', 'store.mjs']);
+  const { text } = product.find(({ name }) => name === 'store-driver.mjs');
+  assert.doesNotMatch(withoutGate(text), writesRows);
+  assert.match(withoutGate(text + '\ndriver.atomic(statements);'), writesRows, 'control: a second write in that file');
   assert.deepEqual(having(/from '[^']*(?:fixtures\/|-fixture\.mjs|store-contract|packed-status-smoke)/), []);
 });
 
