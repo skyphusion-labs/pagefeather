@@ -32,6 +32,8 @@ During a wait, the Bunny run got 3 replies that the service did not send. Neithe
 
 Correction, 2026-12-22 (#4045). The measurements of this run do not change. The harness of this run gave its own reads, and the waits inside the commands, a client with HTTP/2 off and no idle connections. It did not count the connections. The installed command had a different reader: `fetch` with `connection: close`, which HTTP/2 does not obey. So this run did not test how the installed command read. Now the command and the harness use the same reader, which opens a new connection for each read, and the harness prints the count.
 
+A later run of the harness with the new reader, on 2026-12-22, had 0 failed on the three hosts. Its waits that ended as good made 531 reads on 531 connections on Cloudflare and 478 reads on 478 connections on Bunny. The local host had no such wait. [Record of that run](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7959311160).
+
 ### Commands
 
 The harness runs the shipped `manage` commands:
