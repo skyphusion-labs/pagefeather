@@ -372,6 +372,34 @@ test('the gateway statements of index.js: a refused request is answered 400 or 4
 	for (const [path, init] of [['/wp-admin/index.php', { jwt }], ['/wp-admin/admin-ajax.php', {}], ['/shop/', {}], ['/wp-login.php', { jwt }]]) assert.equal(await prelude(req(path, init), ENV, gate), 'PHP', path);
 });
 
+// #2828: all three configurations enter the same gateway before dispatch.
+for (const [variant, bindings] of [
+	['b-dosql', { PHP_IN_DO: 'on', DB_IN_DO: 'on' }],
+	['b-do', { PHP_IN_DO: 'on', DB: {} }],
+	['a', { HYPERDRIVE: {} }],
+]) {
+	test(variant + ': admin, REST and XML-RPC have distinct access rules', async () => {
+		const prelude = new AsyncFunction('req', 'env', 'adminGate',
+			between('// @admin-gate-begin', '// @admin-gate-end') + "\nreturn null;");
+		const run = (request, env) => prelude(request, env, (r, e) => adminGate(r, e, deps()));
+		const enabled = { ...bindings, ...ENV };
+		for (const path of ['/wp-admin/options.php', '/wp-login.php']) {
+			assert.equal((await run(req(path), enabled)).status, 403);
+			assert.equal(await run(req(path), bindings), null);
+		}
+		for (const env of [bindings, enabled]) {
+			assert.equal((await run(req('/wp-login.php/x'), env)).status, 400);
+			const rest = req('/wp-json/wp/v2/users/me');
+			rest.headers.set('Authorization', 'Basic ' + btoa('fixture:dummy'));
+			assert.equal(await run(rest, env), null, 'WordPress authenticates REST');
+			const rpc = req('/xmlrpc.php', { method: 'POST' });
+			assert.equal(await run(rpc, env), null);
+			assert.equal(xmlrpcOff(rpc.url, env), true);
+			assert.equal(xmlrpcOff(rpc.url, { ...env, XMLRPC: 'on' }), false);
+		}
+	});
+}
+
 test('the PHP choke point statements of index.js: a non-canonical admin path is answered 400 and never reaches PHP', async () => {
 	const block = new AsyncFunction('req', 'adminPathRefusal', between('// @php-gate-begin', '// @php-gate-end') + "\nreturn 'PHP';");
 	for (const spelled of REFUSED) {
