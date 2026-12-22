@@ -81,6 +81,7 @@ const mutants = [
   ['P67', flow, "if (purpose === 'confirm') await store", 'await store', 'a confirmation first ends'],
   ['P68', flow, 'const { signCount, backupState } = await verifyAssertion', 'await store.operations.completeLeftTest({ tenant, site });\n      const { signCount, backupState } = await verifyAssertion', 'a confirmation first ends'],
   ['P69', flow, 'const policy = await', 'await store.operations.completeLeftTest({ tenant, site });\n      const policy = await', 'a confirmation first ends'],
+  ['P70', flow, 'need(await store.challenges.startedWith(', 'void (await store.challenges.startedWith(', 'a repeat must be'],
 ];
 
 const tests = read('webauthn_test.mjs') + read('passkeys_test.mjs') + read('fixtures/passkeys-contract.mjs');

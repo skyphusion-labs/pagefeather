@@ -115,7 +115,10 @@ cannot record two confirmations yet ([#3892](https://github.com/skyphusion-labs/
 The principal of the passkey must also hold a grant for the exact action on the
 same tenant and site. The statement that starts the work reads the grant. Thus a
 removed grant stops the passkey at once, also after its challenge was made.
-An enabled passkey can always refuse the work, with or without a grant.
+
+A refusal needs an enabled passkey of the site, but no grant. This is on purpose: a
+refusal can only stop work. If you remove a grant, the person can still refuse. To
+take this right from a person, disable each passkey of that person on the site.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
@@ -196,6 +199,11 @@ change it. One operation, or one registration link, has five live challenges at
 most. At that limit the begin routes answer 429 with the kind `limited` and
 `retryAfter`, the milliseconds until the oldest one expires.
 
+The [limit on submissions](management-state.md#limits-on-submissions) is a different
+limit. When the tenant is at that limit, `retryAfter` tells each person with the grant
+when the next place becomes free. Thus that person learns a little about the work of
+other people of the tenant.
+
 ### The end of a test change
 
 A confirmed test change has no work to do, so `decision/finish` records its end at
@@ -203,6 +211,14 @@ once and answers `completed` with `final: true`. If the store does not take the 
 the confirmation still counts: the answer is `running` with `final: false`. Send the
 same reply again to store the end. The service verifies the signature again, but
 not the counter, and it starts nothing twice. No begin route records an end.
+
+A repeat must be the confirmation that the store has. The store must have a used
+challenge with the same digest, the claim that used it must be the claim that
+started the operation, and the audit row of that claim must name the same passkey.
+Thus a new nonce, a challenge that was not used and another passkey are refused. A
+true repeat still works after the challenge expired, and after the person lost the
+grant, because it can only store the end of a change that is already confirmed. The
+passkey must still be enabled.
 
 If the service stops between the two steps, that test change stays `running` and
 blocks its site. The next confirmation on the site ends it first. This occurs only

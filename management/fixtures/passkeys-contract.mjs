@@ -322,8 +322,8 @@ export const passkeyCases = {
     const f = await world(host);
     const device = await f.enabled(), stranger = await f.device();
     for (const [error, commit] of [['unavailable', false], ['unknown', false], ['unknown', true]]) {
-      const target = await f.change(), signed = await f.sign(device, target);
-      const refusal = await f.sign(device, target, 'refuse');
+      const target = await f.change(), refusal = await f.sign(device, target, 'refuse');
+      const signed = await f.sign(device, target);
       let writes = 0;
       const flow = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
         async atomic(statements) {
@@ -337,7 +337,9 @@ export const passkeyCases = {
       // A read does not write, and a wrong reply stores no end.
       await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'store');
       await refused(f.flow.finishDecision({ ...signed, signature: (await stranger.get({ challenge: 'x' })).signature }), 'signature');
-      await refused(f.flow.finishDecision(refusal), 'store', 'a refusal after the confirmation');
+      // Only a confirmation can skip the counter.
+      await refused(f.flow.finishDecision(refusal), 'counter', 'a refusal after the confirmation');
+      await refused(f.flow.finishDecision(await f.resign(device, refusal)), 'store', 'a refusal with a new counter');
       assert.equal(await f.state(target), commit ? 'completed' : 'running');
       for (let i = 0; i < 2; i++) {
         const again = await kind(f.flow.finishDecision(signed), 'ok', 'repeat');
@@ -346,6 +348,47 @@ export const passkeyCases = {
       assert.equal(await f.state(target), 'completed');
       assert.equal(await f.confirms(target), 1);
     }
+  },
+
+  async 'a repeat must be the confirmation that the store has'(host) {
+    const f = await world(host);
+    const device = await f.enabled(), second = await f.enabled();
+    const target = await f.change(), other = await f.change();
+    const signed = await f.sign(device, target), unused = await f.sign(device, target);
+    let writes = 0;
+    const stops = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+      async atomic(statements) {
+        if (++writes > 1) throw new StoreError('unavailable');
+        return f.driver.atomic(statements);
+      } }) });
+    assert.equal((await kind(stops.finishDecision(signed), 'ok')).final, false);
+
+    // A caller can make a nonce and sign the right challenge for it.
+    const own = async key => {
+      const nonce = issueToken().token, row = await f.store.operations.get('t', 's', target.operationId);
+      const challenge = await deriveChallenge(nonce, 'confirm', 't', 's', row.id, row.digest, row.enrollment_revision, row.policy_revision);
+      return { ...target, purpose: 'confirm', nonce, ...await key.get({ challenge }) };
+    };
+    const wrong = async when => {
+      await refused(f.flow.finishDecision(await own(device)), 'store', 'own nonce ' + when);
+      await refused(f.flow.finishDecision(await f.resign(device, unused)), 'store', 'unused challenge ' + when);
+      await refused(f.flow.finishDecision(await f.resign(second, signed)), 'store', 'another passkey ' + when);
+      await refused(f.flow.finishDecision(await own(second)), 'store', 'another passkey with its own nonce ' + when);
+    };
+    await wrong('while it runs');
+    assert.equal(await f.state(target), 'running');
+    // The challenge expires, and a new one removes the expired ones that were not used.
+    await raw(f, 'UPDATE challenges SET expires_at = ' + PAST);
+    await kind(f.flow.beginDecision({ ...other, purpose: 'confirm' }), 'ok');
+    await raw(f, "DELETE FROM grants WHERE principal = 'lead'");
+    await wrong('without a grant');
+    assert.equal(await f.state(target), 'running');
+    for (let i = 0; i < 2; i++) {
+      const again = await kind(f.flow.finishDecision(signed), 'ok', 'the true repeat');
+      assert.deepEqual([again.state, again.final], ['completed', true]);
+    }
+    await wrong('after the end');
+    assert.equal(await f.confirms(target), 1);
   },
 
   async 'a confirmation first ends a test change that was left running, and ends nothing else'(host) {

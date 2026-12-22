@@ -160,13 +160,17 @@ export function passkeyFlow({ store, origin, rpId }) {
       const passkey = await store.passkeys.get(tenant, site, credentialId);
       need(passkey?.enabled === 1, 'passkey');
       const challenge = await decisionChallenge(nonce, purpose, row);
-      // The counter has moved, so a repeat skips that check only. It starts nothing.
+      // The counter has moved, so a repeat skips that check. It starts nothing, and
+      // the store must have the same confirmation: this challenge, used by this passkey.
       const repeat = purpose === 'confirm' && row.required_action === actions.testChange &&
         ['running', 'completed'].includes(row.state);
       const { signCount, backupState } = await verifyAssertion({ credentialId, clientDataJSON, authenticatorData, signature,
         challenge, origin, rpId, passkey: { credentialId: passkey.credential_id, publicKey: passkey.public_key,
           signCount: repeat ? 0 : passkey.sign_count, backupEligible: passkey.backup_eligible === 1 } });
-      if (!repeat) {
+      if (repeat) {
+        need(await store.challenges.startedWith({ tenant, site, operationId, challengeDigest: await digestOf(challenge),
+          credentialId }), 'store');
+      } else {
         // A stopped service can leave a test change that blocks this site. The reply
         // is verified, so end that one now. If this fails, the store refuses below.
         if (purpose === 'confirm') await store.operations.completeLeftTest({ tenant, site });
