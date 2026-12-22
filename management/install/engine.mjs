@@ -7,6 +7,9 @@ import { auditLines } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, saveRecord, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
+// Said before a token revoke, and with each report that a token stands.
+export const REVOKE_SCOPE = 'The provider documents do not agree on what a token revoke ends: the tokens of this ' +
+  'database only, or the tokens of every database in the account. If the account holds other databases, their services can stop.';
 const PREFIX = 'pf-mgmt-';
 
 const released = 'A released provider host name can be taken by another party. Passkeys made for it stay on the devices.';
@@ -67,7 +70,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (error.kind === 'refused') {
         for (const kind of list) delete record.steps[kind];
         save(record);
-        refuse(`The provider refused to make ${list.join(' and ')} (HTTP ${error.status}). Nothing was made.`);
+        const said = error.said ? ` The provider said: ${error.said}` : '';
+        refuse(`The provider refused to make ${list.join(' and ')} (HTTP ${error.status}). Nothing was made.${said}`);
       }
       out(unknownSteps(record).map(unknownLine).join('\n'));
       throw error;
@@ -213,6 +217,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   async function newCredential(record) {
+    delete record.store.revoked;
+    save(record);
     await provider.setStoreSecrets(record, await provider.issueStoreToken(record));
     record.store.credential = { created: now() };
     save(record);
@@ -232,9 +238,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         store.ready(provider.name);
         await store.migrate(provider.storeAccess(record));
       }
+      let oldTokenStands = false;
       if (options.rotateCredential) {
         if (!provider.serviceCredential) refuse('This host has no service store credential: the Worker uses a binding.');
-        await provider.endStoreTokens(record);
+        if (options.revokeTokens) {
+          out(`warning: ${REVOKE_SCOPE}`);
+          await provider.endStoreTokens(record);
+        } else oldTokenStands = true;
         record.store.credential = null;
         save(record);
         await newCredential(record);
@@ -243,7 +253,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const problems = await provider.check(record);
       out(`upgraded: ${provider.name} ${record.name}, version ${record.release.version}`);
       for (const problem of problems) out(`not confirmed: ${problem}`);
-      return problems.length ? 3 : 0;
+      if (oldTokenStands) {
+        out(`not confirmed: the old service store token is still valid. This command did not end it. ${REVOKE_SCOPE} ` +
+          'To end each token, run "upgrade --rotate-store-credential --revoke-store-tokens".');
+      }
+      return problems.length || oldTokenStands ? 3 : 0;
     });
   }
 
@@ -303,7 +317,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     }
     if (record.store.credential) {
       out(`service store credential: made ${record.store.credential.created}, no end date. ` +
-        'Rotate it with "upgrade --rotate-store-credential".');
+        'Replace it with "upgrade --rotate-store-credential". The old one stays valid without --revoke-store-tokens.');
     }
     if (record.origin) hostText(record);
     out(blind);
@@ -344,6 +358,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       for (let attempt = 1; attempt <= DELETE_READS; attempt++) {
         if (await store.refuses(access, probe)) {
           record.store.credential = null;
+          record.store.revoked = now();
           save(record);
           return true;
         }
@@ -367,13 +382,26 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         out(result.text);
       };
       for (const kind of provider.removeOrder) if (created(kind)) await drop(kind);
-      if (provider.serviceCredential && created('database')) {
-        if (await endCredential(record)) out('service store credential: ended, and the database refused it');
-        else { confirmed = false; out('not confirmed: the service store credential was not proven dead'); }
+      // A database that is deleted needs no revoke. A kept one keeps its tokens until the operator ends them.
+      if (provider.serviceCredential && created('database') && !options.deleteStore) {
+        if (options.revokeTokens) {
+          out(`warning: ${REVOKE_SCOPE}`);
+          if (await endCredential(record)) out('service store credential: ended, and the database refused it');
+          else { confirmed = false; out('not confirmed: the service store credential was not proven dead'); }
+        } else if (!record.store.revoked) {
+          confirmed = false;
+          out(`not confirmed: the service store token is still valid. This command did not end it. ${REVOKE_SCOPE} ` +
+            'To end it, run "remove" with --revoke-store-tokens, or delete the database with --delete-store.');
+        }
       }
       if (created('database')) {
-        if (options.deleteStore) await drop('database');
-        else out(`kept: the store database ${record.steps.database.name}. To delete it, add --delete-store.`);
+        if (options.deleteStore) {
+          await drop('database');
+          if (provider.serviceCredential) {
+            out(created('database') ? 'not confirmed: the service store token is still valid, because its database is not deleted'
+              : 'service store token: its database is deleted, so it needs no revoke');
+          }
+        } else out(`kept: the store database ${record.steps.database.name}. To delete it, add --delete-store.`);
       }
       for (const [kind, step] of Object.entries(record.steps)) {
         if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);

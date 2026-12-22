@@ -2,7 +2,10 @@
 // is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
 // assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
 import { DatabaseSync } from 'node:sqlite';
-import { hostedStore } from './store-ops.mjs';
+import { ungatedBunnyDriver } from '../bunny-driver.mjs';
+import { ungatedD1Driver } from '../d1-driver.mjs';
+import { hostedStore } from '../install/store-ops.mjs';
+import { gated } from '../store-driver.mjs';
 
 // One statement, as both providers answer it: rows for a read, a count for a change.
 function run(db, sql, args) {
@@ -13,9 +16,13 @@ function run(db, sql, args) {
 }
 
 function d1Query(db, body) {
+  const written = () => Number(db.prepare('SELECT total_changes() AS n').get().n);
   const one = ({ sql, params = [] }) => {
+    const before = written();
     const { rows, changes } = run(db, sql, params);
-    return { success: true, results: rows.map(row => ({ ...row })), meta: { changes } };
+    const rows_written = written() - before;
+    return { success: true, results: rows.map(row => ({ ...row })),
+      meta: { changes, changed_db: rows_written > 0, rows_written } };
   };
   if (!body.batch) return [one(body)];
   db.exec('BEGIN');
@@ -44,6 +51,10 @@ function pipeline(db, body) {
   return { baton: null, results: [{ type: 'ok', response: { type: 'batch',
     result: { step_results: results, step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] };
 }
+
+// The regions that a live account accepted (#3870). Each other name is refused here.
+const DATABASE_REGIONS = ['NY', 'DE'];
+const STORAGE_REGIONS = ['us-east-1'];
 
 const reply = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
 
@@ -119,17 +130,32 @@ export function fakeCloud() {
       const [, key, action, query = ''] = match;
       // The provider refuses a list that names no page.
       if (!key && method === 'GET' && !/^\?page=\d+&per_page=\d+$/.test(query)) return reply(400);
-      if (!key && method === 'POST') { const made = 'db_' + id(); addDatabase(made, json.name); return reply(201, { db_id: made }); }
+      if (!key && method === 'POST') {
+        // As strict as the real provider: at most 16 characters and a known region.
+        if (json.name.length > 16) return reply(400, { detail: 'name: at most 16 characters' });
+        if (!STORAGE_REGIONS.includes(json.storage_region)) {
+          return reply(400, { detail: `storage region "${json.storage_region}" is not supported` });
+        }
+        if (![...json.primary_regions, ...json.replicas_regions].every(item => DATABASE_REGIONS.includes(item))) {
+          return reply(400, { detail: 'region is not supported' });
+        }
+        const made = 'db_' + id();
+        addDatabase(made, json.name);
+        return reply(201, { db_id: made });
+      }
       if (!key) return reply(200, { databases: list('database', [...state.databases].map(([db, item]) => ({ id: db, name: item.name }))) });
       const database = state.databases.get(key);
       if (!database) return reply(404);
       if (action === '/auth/generate') { const token = 'tok-' + id(); database.tokens.add(token); return reply(200, { token }); }
-      if (action === '/auth/invalidate') {
+      // The version 2 API has no auth/invalidate: it falls to the 404 below.
+      if (action === '/auth/revoke') {
+        if (init.body !== undefined) return reply(400);
         // 'ignored': the provider says yes and ends nothing. 'outage': the database stops answering.
         if (state.afterInvalidate !== 'ignored') database.tokens.clear();
         if (state.afterInvalidate === 'outage') database.down = true;
         return reply(204);
       }
+      if (action) return reply(404);
       if (method === 'DELETE') { state.databases.delete(key); return reply(204); }
       return reply(200, { db: { name: database.name, url: `libsql://${hostOf(key)}/` } });
     }
@@ -198,6 +224,11 @@ export function fakeCloud() {
   }
 
   // A store on these databases, with the writes of both providers on. The real constants are off.
-  const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, writes });
+  // The one place outside the race test that uses the ungated drivers: it turns the writes on for a test.
+  const drivers = writes => ({
+    cloudflare: { open: binding => gated(ungatedD1Driver(binding), writes.cloudflare), writes: writes.cloudflare },
+    bunny: { open: config => gated(ungatedBunnyDriver(config), writes.bunny), writes: writes.bunny },
+  });
+  const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, drivers: drivers(writes) });
   return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
 }

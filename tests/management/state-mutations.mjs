@@ -162,6 +162,15 @@ const installMutants = [
   ['I01', 'install/api.mjs', 'read && newKey && waits', 'newKey && waits', 'a write that gets 401 is sent once'],
   ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();', '', 'install waits for a new API token'],
 ];
+const revokeMutants = [
+  ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
+  ['B02', 'install/bunny.mjs', "storageRegion = 'us-east-1'", "storageRegion = 'eu-central-1'", 'install makes the database in the default regions'],
+  ['B03', 'install/api.mjs', ".split(value.replace(/^Bearer /, '')).join('[redacted]')", '', 'a refusal text is shown only when asked'],
+  ['B04', 'install/engine.mjs', '} else if (!record.store.revoked) {', '} else if (false) {', 'remove without the option sends no revoke'],
+  ['B05', 'install/engine.mjs', 'if (options.revokeTokens) {\n          out(`warning: ${REVOKE_SCOPE}`);\n          if', 'if (true) {\n          if', 'remove with the option warns'],
+  ['B06', 'install/engine.mjs', '} else oldTokenStands = true;', '}', 'a rotation revokes only with the option'],
+  ['B07', 'install/command.mjs', 'if (options.revokeTokens && options.deleteStore) {', 'if (false) {', 'the new options are refused'],
+];
 
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
@@ -197,8 +206,14 @@ for (const [number, file, from, , name] of installMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const revokeTests = read('revoke_test.mjs');
+for (const [number, file, from, , name] of revokeMutants) {
+  if (read(file).split(from).length !== 2 || !revokeTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length + installMutants.length + revokeMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -217,7 +232,8 @@ if (process.argv.includes('--check')) {
     return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
   }
   for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
-    ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants]]) {
+    ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
+    ['revoke_test.mjs', revokeMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {

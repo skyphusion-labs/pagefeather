@@ -328,7 +328,7 @@ function binding(db) {
     all: async () => run(statement(sql, params)) });
   const run = ({ sql, params }) => {
     const prepared = db.prepare(sql);
-    return { success: true, results: prepared.all(...params), meta: { changes: 0 } };
+    return { success: true, results: prepared.all(...params), meta: { changes: 0, changed_db: false, rows_written: 0 } };
   };
   return { prepare: sql => statement(sql), batch: async list => list.map(run) };
 }

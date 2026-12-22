@@ -1,9 +1,18 @@
 // The Bunny part of install, status, upgrade and remove (#3866): one database, one Edge Script and its
-// linked pull zone. The API shapes here are not yet checked on a live account.
+// linked pull zone.
+//
+// Checked on a live account on 2026-12-22 UTC (#3870): database create, read and delete; auth/generate
+// for a token with no end date; Edge Script create with its linked pull zone, read, variables,
+// secrets, code upload, publish, code read back and delete; pull zone force TLS, caches off, read and
+// delete. A database name can have at most 16 characters. The storage region "eu-central-1" was
+// refused, and "us-east-1" with the primary region "NY" was accepted. auth/invalidate gives 404.
+//
+// Not checked: auth/revoke (the public API description names it; it was not called), addHostname,
+// loadFreeCertificate and the three lists of this file.
 import { DB_TOKEN_SECRET, DB_URL_SECRET, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
 
-export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageRegion = 'eu-central-1' }) {
+export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageRegion = 'us-east-1' }) {
   const call = apiClient({ base: 'https://api.bunny.net', headers: { AccessKey: key }, fetchImpl, sleep });
   const id = value => encodeURIComponent(value);
   const databases = '/database/v2/databases';
@@ -15,7 +24,8 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageReg
 
   const kinds = {
     database: {
-      create: async name => required((await call('POST', databases, { json: { name,
+      // The body holds a name and regions only, so the refusal text of the provider can be shown.
+      create: async name => required((await call('POST', databases, { reason: true, json: { name,
         storage_region: storageRegion, primary_regions: [region], replicas_regions: [] } })).db_id),
       read: async value => {
         const found = await call('GET', `${databases}/${id(value)}`, { absent: true });
@@ -57,9 +67,10 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageReg
       return required((await call('PUT', `${databases}/${id(record.steps.database.id)}/auth/generate`,
         { json: { authorization: 'full-access' } })).token);
     },
-    // Ends each token that the database issued before this call.
+    // Revokes tokens. The scope is not proven: this database, or each database of the account. The
+    // caller makes this call only when the operator named it, after it said so (REVOKE_SCOPE).
     async endStoreTokens(record) {
-      await call('POST', `${databases}/${id(record.steps.database.id)}/auth/invalidate`, { json: {} });
+      await call('POST', `${databases}/${id(record.steps.database.id)}/auth/revoke`);
     },
     // The create of the script also makes the linked pull zone (A6).
     async createScript(record, ensure) {

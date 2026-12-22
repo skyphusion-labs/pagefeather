@@ -1,12 +1,12 @@
 // The store operations that install and the operator commands need on a hosted database (#3866). They run
 // on the operator machine, with the operator credential (N10). Cloudflare: the D1 HTTP API. Bunny: the
-// database pipeline with a database token. Both go through the drivers of #3864. The API shapes of the
-// D1 HTTP API and of a Bunny token end are not yet checked on a live account.
+// database pipeline with a database token. Both go through the drivers of #3864. A probe checked the D1
+// HTTP API and the Bunny token call on 2026-12-22 UTC (#3870). Not checked live: the Bunny revoke, and
+// the reply fields of a D1 read that the D1 driver now demands.
 import { readFileSync } from 'node:fs';
-import { BUNNY_WRITES_ENABLED, ungatedBunnyDriver } from '../bunny-driver.mjs';
-import { D1_WRITES_ENABLED, ungatedD1Driver } from '../d1-driver.mjs';
+import { BUNNY_WRITES_ENABLED, bunnyDriver } from '../bunny-driver.mjs';
+import { D1_WRITES_ENABLED, d1Driver } from '../d1-driver.mjs';
 import { SCHEMA_VERSION, migrateStore, storedVersion, verifySchema } from '../schema.mjs';
-import { gated } from '../store-driver.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { apiClient, required } from './api.mjs';
 import { refuse } from './record.mjs';
@@ -37,10 +37,14 @@ function d1Api({ account, databaseId, token, fetchImpl }) {
   return { prepare: sql => statement(sql), batch: list => send({ batch: list.map(({ sql, params }) => ({ sql, params })) }) };
 }
 
-// writes: which providers take writes. The default is the constants of the drivers. No command line
-// option and no variable changes it: only a test does.
-export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep,
-  writes = { cloudflare: D1_WRITES_ENABLED, bunny: BUNNY_WRITES_ENABLED } } = {}) {
+// The gated driver of each provider, and whether its write constant is true.
+const hostedDrivers = Object.freeze({
+  cloudflare: { open: d1Driver, writes: D1_WRITES_ENABLED },
+  bunny: { open: bunnyDriver, writes: BUNNY_WRITES_ENABLED },
+});
+
+// drivers: an argument of this function for the tests. No command option, variable or record file reaches it.
+export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, drivers = hostedDrivers } = {}) {
   const bunnyApi = key => apiClient({ base: 'https://api.bunny.net', headers: { AccessKey: key }, fetchImpl, sleep });
 
   async function bunnyEndpoint({ databaseId, key }) {
@@ -52,14 +56,14 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep,
   async function open(access) {
     let driver;
     if (access.provider === 'cloudflare') {
-      driver = ungatedD1Driver(d1Api({ ...access, fetchImpl }));
+      driver = drivers.cloudflare.open(d1Api({ ...access, fetchImpl }));
     } else {
       const made = await bunnyApi(access.key)('PUT',
         `/database/v2/databases/${encodeURIComponent(access.databaseId)}/auth/generate`,
         { json: { authorization: 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });
-      driver = ungatedBunnyDriver({ endpoint: await bunnyEndpoint(access), token: required(made.token), fetcher: fetchImpl });
+      driver = drivers.bunny.open({ endpoint: await bunnyEndpoint(access), token: required(made.token), fetcher: fetchImpl });
     }
-    return { driver: gated(driver, writes[access.provider]), writable: writes[access.provider] === true };
+    return { driver, writable: drivers[access.provider].writes === true };
   }
 
   async function stateOf(driver) {
@@ -75,7 +79,7 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep,
     return { version, writer: writer ? { storeId: writer.store_id, generation: writer.generation } : null, passkeys };
   }
 
-  const writable = access => writes[access.provider] === true || refuse(writesOff(access.provider));
+  const writable = access => drivers[access.provider].writes === true || refuse(writesOff(access.provider));
 
   // One read with a given token. true: the database took it. false: it refused it. A failure of
   // another kind is neither, so it throws.
@@ -93,7 +97,7 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep,
     version: SCHEMA_VERSION,
     open,
     // A command that needs a write stops here, before it changes anything at a provider.
-    ready(provider) { if (writes[provider] !== true) refuse(writesOff(provider)); },
+    ready(provider) { if (drivers[provider].writes !== true) refuse(writesOff(provider)); },
     async read(access) { return stateOf((await open(access)).driver); },
     async setup(access, { storeId, generation }) {
       writable(access);

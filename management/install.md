@@ -75,7 +75,8 @@ link until you run `install --accept-host-name HOST`. A new host name ends every
 | Service to its store | D1 binding, no credential | a token for the one database, in a script secret |
 
 The Bunny service token has no end date. `status` shows the date it was made. To replace it,
-run `pagefeather manage upgrade --provider bunny --rotate-store-credential`.
+run `pagefeather manage upgrade --provider bunny --rotate-store-credential`. The old token
+stays valid, and the command says so. To end it, add `--revoke-store-tokens` (see "Revoke").
 
 To read or set up a store, these commands use the operator credential: the D1 query API on
 Cloudflare, and on Bunny a database token that ends after 15 minutes.
@@ -87,14 +88,38 @@ name there. It keeps the database unless you add `--delete-store`. It cannot see
 that are not in the record. A released provider host name can be taken by another party,
 and the passkeys stay on the devices.
 
-On Bunny, `remove` also ends the service token. It makes a test token, proves that the
-database accepts it, ends all tokens of the database and asks until the database refuses it.
-An error that is not a refusal is not proof.
+On Bunny, a kept database keeps the service token valid. `remove` says so and exits 3. With
+`--revoke-store-tokens` it revokes: it makes a test token, proves that the database accepts it,
+sends the revoke and asks until the database refuses the test token. An error that is not a
+refusal is not proof. With `--delete-store` no revoke is needed, because the database is deleted.
+
+## Revoke
+
+The Bunny documents do not agree on what a revoke ends: the tokens of one database only, or the
+tokens of every database in the account. No live test has shown it. If your account holds other
+databases, a revoke can stop their services. Both commands print this warning before the call.
+The call is `POST /database/v2/databases/{id}/auth/revoke`.
+
+## Bunny database
+
+| Item | Value |
+| --- | --- |
+| Name | `pf-mgmt-` and 8 characters. The provider takes at most 16 characters. |
+| Primary region | `NY`. Change it with `--region`. |
+| Storage region | `us-east-1`. Change it with `--storage-region`. |
+| Replicas | none |
+
+The two options are used only when `install` makes the database. If the provider refuses a
+region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
 - No local host install: these commands cover Cloudflare and Bunny.
-- No real Cloudflare or Bunny account has run these commands. The request and reply shapes are
-  assumptions until that run.
+- No `manage` command has run on a real account. On 2026-12-22 UTC a probe ran the provider
+  client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
+  Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
+  secrets, code upload, publish, read back and delete passed.
+- Not checked live: the Bunny revoke, adding a host name and its certificate, the provider lists,
+  and each part that the probe did not call.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { ProviderError, apiClient } from './install/api.mjs';
 import { runManage } from './install/command.mjs';
-import { fakeCloud } from './install/fake-providers.mjs';
+import { fakeCloud } from './fixtures/fake-providers.mjs';
 
 async function install(refusals) {
   const directory = await mkdtemp(join(tmpdir(), 'pf-new-key-'));

@@ -7,18 +7,25 @@ const NEW_KEY_WAIT_MS = 2000;
 
 // refused: a definite answer that nothing was done. lost: no answer, or an answer that proves nothing.
 export class ProviderError extends Error {
-  constructor(kind, status = 0) {
+  constructor(kind, status = 0, said = '') {
     super(`provider_${kind}${status ? ' (HTTP ' + status + ')' : ''}`);
     this.kind = kind;
     this.status = status;
+    this.said = said;
   }
+}
+
+// The text of a refusal, made safe to print: no credential of the request, printable ASCII, 300 characters.
+function plain(text, headers) {
+  for (const value of Object.values(headers)) text = text.split(value.replace(/^Bearer /, '')).join('[redacted]');
+  return text.replace(/[^\x20-\x7e]+|\s+/g, ' ').trim().slice(0, 300);
 }
 
 const unclear = status => status >= 500 || status === 408 || status === 409 || status === 429;
 
 export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   // absent: a 404 gives null. Each other failure throws, so it is never read as "not there".
-  return async function call(method, path, { json, form, absent = false, raw = false, newKey = false } = {}) {
+  return async function call(method, path, { json, form, absent = false, raw = false, newKey = false, reason = false } = {}) {
     const read = method === 'GET';
     for (let attempt = 1, waits = 0; ; attempt++) {
       let response = null;
@@ -48,8 +55,12 @@ export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new 
         return null;
       }
       if (response.status < 200 || response.status >= 300) {
-        await response.body?.cancel();
-        throw new ProviderError(response.status < 400 || unclear(response.status) ? 'lost' : 'refused', response.status);
+        const kind = response.status < 400 || unclear(response.status) ? 'lost' : 'refused';
+        // Only a caller whose request holds no secret asks for the refusal text.
+        let said = '';
+        if (reason && kind === 'refused') said = plain(await response.text().catch(() => ''), headers);
+        else await response.body?.cancel();
+        throw new ProviderError(kind, response.status, said);
       }
       if (raw) return response;
       const text = await response.text();

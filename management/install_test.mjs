@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { build } from './bundle/build.mjs';
 import { bunnyProvider } from './install/bunny.mjs';
 import { manageUsage, parseManage, providerFor, runManage } from './install/command.mjs';
-import { fakeCloud } from './install/fake-providers.mjs';
+import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { requireAcceptedHost } from './install/record.mjs';
 
 // Build the pinned bundle from source, as a release does. dist/ is not in git.
@@ -71,7 +71,7 @@ for (const host of ['cloudflare', 'bunny']) {
     state.calls.length = 0;
     assert.equal((await run('install')).code, 0);
     assert.deepEqual({ secrets: secretsOf(state), databases: [...state.databases.keys()], scripts: [...state.scripts.keys()] }, before);
-    assert.ok(!state.calls.some(call => call.includes('/auth/invalidate')));
+    assert.ok(!state.calls.some(call => call.includes('/auth/revoke')));
     const again = await read();
     assert.deepEqual([again.name, again.origin, again.storeId], [made.name, made.origin, made.storeId]);
 
@@ -80,8 +80,8 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.match(status.text, /deployed code is the code of this package/);
     assert.equal((await run('upgrade')).code, 0);
 
-    // N16: remove keeps the store unless asked.
-    const kept = await run('remove');
+    // N16: remove keeps the store unless asked. On Bunny the revoke is named.
+    const kept = await run('remove', ...(host === 'bunny' ? ['--revoke-store-tokens'] : []));
     assert.equal(kept.code, 0, kept.text);
     assert.match(kept.text, /kept: the store database/);
     assert.match(kept.text, /taken by another party/);
@@ -246,7 +246,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const result = await run(verb);
       assert.equal(result.code, 0, verb + result.text);
     }
-    const removed = await run('remove');
+    const removed = await run('remove', ...(host === 'bunny' ? ['--revoke-store-tokens'] : []));
     assert.equal(removed.code, 0, removed.text);
   });
 
@@ -292,7 +292,7 @@ for (const host of ['cloudflare', 'bunny']) {
       test(`N16 ${label} is not proof that the service credential is dead`, async ({ state, run, read }) => {
         await run('install');
         state.afterInvalidate = fault;
-        const removed = await run('remove');
+        const removed = await run('remove', '--revoke-store-tokens');
         assert.equal(removed.code, 3, removed.text);
         assert.match(removed.text, /not confirmed: the service store credential was not proven dead/);
         assert.ok((await read()).store.credential, 'the record keeps the credential');
@@ -311,12 +311,12 @@ for (const host of ['cloudflare', 'bunny']) {
   });
 }
 
-Deno.test('simulated bunny: rotation happens only with the named flag', () => fixture('bunny', async ({ state, run }) => {
+Deno.test('simulated bunny: rotation happens only with the named flags', () => fixture('bunny', async ({ state, run }) => {
   await run('install');
   const before = secretsOf(state);
   assert.equal((await run('upgrade')).code, 0);
   assert.deepEqual(secretsOf(state), before);
-  assert.equal((await run('upgrade', '--rotate-store-credential')).code, 0);
+  assert.equal((await run('upgrade', '--rotate-store-credential', '--revoke-store-tokens')).code, 0);
   assert.notDeepEqual(secretsOf(state), before);
   assert.equal([...state.databases.values()][0].tokens.size, 1);
 }));
@@ -340,4 +340,38 @@ Deno.test('the Bunny database list names a page, which the provider demands (sim
   const bare = await cloud.fetchImpl('https://api.bunny.net/database/v2/databases',
     { method: 'GET', headers: { AccessKey: 'fake-operator-credential' } });
   assert.equal(bare.status, 400);
+});
+
+// The real drivers, with their constants: nothing is injected here.
+const planted = { drivers: 'x', writes: { cloudflare: true, bunny: true } };
+for (const host of ['cloudflare', 'bunny']) {
+  Deno.test(`simulated ${host}: a false write constant refuses install before each provider call, and no input changes that`,
+    () => fixture(host, async ({ cloud, state, record }) => {
+      const env = { ...providers[host].env, D1_WRITES_ENABLED: 'true', BUNNY_WRITES_ENABLED: 'true', PF_MANAGEMENT_WRITES: '1' };
+      const install = () => assert.rejects(runManage(['install', '--provider', host, '--record', record], env, { out() {} },
+        { fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist }), /hosted_writes_off/);
+      await install();
+      // A record file that names drivers or writes changes nothing.
+      await Deno.writeTextFile(record, JSON.stringify({ record: 1, provider: host, account: 'fake-account',
+        name: 'pf-mgmt-aaaaaaaa', origin: null, storeId: 's', generation: 1, steps: {}, store: {}, ...planted }), { mode: 0o600 });
+      await install();
+      assert.deepEqual(state.calls, []);
+      for (const flag of ['--drivers', '--writes', '--enable-writes']) {
+        assert.throws(() => parseManage(['install', '--provider', host, flag, 'x']), error => error.exitCode === 2);
+      }
+    }));
+}
+
+Deno.test('no shipped or bundled module imports the simulated providers', async () => {
+  const root = new URL('../', import.meta.url);
+  const { files } = JSON.parse(await Deno.readTextFile(new URL('package.json', root)));
+  const modules = files.filter(path => /\.[cm]?js$/.test(path) && !path.startsWith('!'));
+  assert.ok(modules.includes('management/install/store-ops.mjs') && modules.includes('management/bundle/dist/bunny/service.mjs'));
+  assert.ok(!files.some(path => path.includes('management/fixtures')));
+  for (const path of modules) {
+    const text = await Deno.readTextFile(new URL(path, root));
+    assert.ok(!/fake-providers|fakeCloud/.test(text), path);
+    // Only the store module itself names the drivers argument.
+    if (path !== 'management/install/store-ops.mjs') assert.ok(!/hostedStore\([^)]*drivers/.test(text), path);
+  }
 });
