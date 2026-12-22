@@ -42,14 +42,16 @@ async function fixture(provider, body) {
     hooks.after?.(String(url), init);
     return reply;
   };
-  const run = async (verb, ...args) => {
+  const command = async (ports, verb, ...args) => {
     let text = '';
     try {
       const code = await runManage([verb, '--provider', provider, '--record', path, ...args], environments[provider] ?? {},
-        { out: line => { text += line + '\n'; } }, { store, fetchImpl, sleep: async () => {} });
+        { out: line => { text += line + '\n'; } }, { store, fetchImpl, sleep: async () => {}, ...ports });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
+  const run = (...args) => command({}, ...args);
+  run.at = command;
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
   const hostedWrites = on => { store = cloud.storeWith({ cloudflare: on, bunny: on }); };
   const edit = async change => { const record = await read(); change(record); await writeFile(path, JSON.stringify(record), { mode: 0o600 }); };
@@ -366,11 +368,11 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.match(off.text, /"suspend --tenant T --site S"/);
     const status = await run('status');
     assert.equal(status.code, 3, status.text);
-    assert.match(status.text, /^write switch: RED\. The running service has it on, the record says off\.$/m);
+    assert.match(status.text, /^write switch: RED\. One read, from one place: the running service has it on, the record says off\.$/m);
     hooks.answer = (url, init) => isProbe(url, init) ? new Response('<p>no</p>', { status: 404 }) : undefined;
     const unknown = await run('status');
     assert.equal(unknown.code, 3, unknown.text);
-    assert.match(unknown.text, /^write switch: not confirmed\. The running service did not show it\.$/m);
+    assert.match(unknown.text, /^write switch: not confirmed\. The running service did not show it in one read, from one place\.$/m);
     hooks.answer = undefined;
     assert.equal((await run('status')).code, 0, 'the control');
   }));
@@ -430,16 +432,63 @@ test('bunny: a draft that changes between its read and the publish is named and 
     const off = await run('install', '--writes', 'off');
     assert.equal(script.published, 'another draft');
     assert.equal(off.code, 3, off.text);
-    assert.match(off.text, /^not confirmed: the published code is not the recorded code/m);
+    assert.match(off.text, /^not confirmed: the published code is not the recorded code.*Writes may be on.*not known/m);
+    assert.match(off.text, /"suspend --tenant T --site S"/);
+    assert.doesNotMatch(off.text, /^write switch: off/m);
+    assert.doesNotMatch(off.text, /Only the write switch was sent/);
+  }));
+
+test('bunny: --writes off says "only the write switch" only when it sent no publish', () =>
+  fixture('bunny', async ({ run }) => {
+    assert.equal((await run('install', '--writes', 'on')).code, 0);
+    const off = await run('install', '--writes', 'off');
+    assert.equal(off.code, 0, off.text);
+    assert.match(off.text, /^write switch: off$/m);
+    assert.doesNotMatch(off.text, /Only the write switch was sent/);
+  }));
+
+test('bunny: a draft that changes while "on" is sent is not published', () =>
+  fixture('bunny', async ({ state, run, hooks }) => {
+    assert.equal((await run('install')).code, 0);
+    const script = bunnyScript(state), published = script.published;
+    hooks.after = url => {
+      if (url.endsWith('/variables') && script.variables.get(NAME) === 'test-change') script.code = 'another draft';
+    };
+    const on = await run('install', '--writes', 'on');
+    assert.notEqual(on.code, 0, on.text);
+    assert.equal(script.published, published);
+    assert.equal(script.variables.get(NAME), 'off');
+    assert.match(on.text, /^not confirmed: writes may be on\..*"suspend.*"install --writes off"/m);
+  }));
+
+test('bunny: a last read of the published code that fails sends "off" again and says what is not known', () =>
+  fixture('bunny', async ({ state, run, hooks }) => {
+    assert.equal((await run('install')).code, 0);
+    const script = bunnyScript(state);
+    let lost = false;
+    hooks.after = url => { if (url.endsWith('/publish') && script.variables.get(NAME) === 'test-change') lost = true; };
+    hooks.answer = url => {
+      // Each try of the read, so that a second try does not get it.
+      return lost && url.endsWith('/releases/active') ? new Response(null, { status: 500 }) : undefined;
+    };
+    const on = await run('install', '--writes', 'on');
+    assert.notEqual(on.code, 0, on.text);
+    assert.equal(script.liveVariables.get(NAME), 'off', 'the running service has the switch off again');
+    assert.match(on.text, /^not confirmed: writes may be on\./m);
   }));
 
 test('bunny: "on" is not sent over a draft that changed after the publish', () =>
   fixture('bunny', async ({ state, run, hooks }) => {
     assert.equal((await run('install')).code, 0);
     const script = bunnyScript(state), published = script.published;
-    hooks.after = url => { if (url.endsWith('/releases/active')) script.code = 'another draft'; };
+    let sentOn = false;
+    hooks.after = url => {
+      if (url.endsWith('/releases/active')) script.code = 'another draft';
+      if (script.variables.get(NAME) === 'test-change') sentOn = true;
+    };
     const on = await run('install', '--writes', 'on');
     assert.notEqual(on.code, 0, on.text);
+    assert.equal(sentOn, false);
     assert.equal(script.variables.get(NAME), 'off');
     assert.equal(script.published, published);
   }));
@@ -471,6 +520,25 @@ test('bunny: a publish that takes nothing leaves other code live, and "on" is no
   }));
 
 // The start check of each hosted service (A5). A read route asks it through auth.lookup.
+test('bunny: the wait for the running service ends after 2 minutes', () =>
+  fixture('bunny', async ({ run, hooks }) => {
+    assert.equal((await run('install', '--writes', 'on')).code, 0);
+    // Each read of the running service takes 50 seconds of the clock of the installer.
+    let clock = Date.parse('2026-01-01T00:00:00Z'), reads = 0;
+    hooks.answer = url => {
+      if (!url.includes('/tenants/pf-check/')) return undefined;
+      reads++;
+      clock += 50_000;
+      return takes();
+    };
+    let sleeps = 0;
+    const ports = { now: () => new Date(clock).toISOString(), sleep: async () => { sleeps++; } };
+    const off = await run.at(ports, 'install', '--writes', 'off');
+    assert.equal(off.code, 3, off.text);
+    assert.equal(reads, 3);
+    assert.ok(sleeps < 10, `${sleeps} waits after the time was over`);
+  }));
+
 test('the service store refuses a read of another store, another generation and a store with no writer', async () => {
   const db = new DatabaseSync(':memory:');
   db.exec(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));

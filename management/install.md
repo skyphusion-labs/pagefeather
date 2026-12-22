@@ -42,10 +42,10 @@ A local service reads the switch when it starts, so restart it with the printed 
 ### What "off" and "on" mean on a hosted service
 
 `--writes off` says "off" only when the running service showed it. The command sends a write
-with no token five times in a row, each on a new connection, and each answer must be the answer
-of an unknown path. It tries for 60 reads. If the service does not show it, the command says
-"not confirmed" and exits 3. `install --writes on` and `upgrade` with the switch on read the
-service in the same way. `status` reads it one time.
+with no token five times in a row, a second apart, and each answer must be the answer of an
+unknown path. It tries for 60 reads and for 2 minutes at most. If the service does not show it,
+the command says "not confirmed" and exits 3. `install --writes on` and `upgrade` with the
+switch on read the service in the same way. `status` makes one read, from one place, and says so.
 
 The reads are from one place. Other places can be later. **To stop new writes at once in each
 place, use `manage suspend --tenant T --site S` for each site**, because the store decides that
@@ -64,10 +64,15 @@ A Bunny script has a draft and a published release, and a publish takes the draf
   another one, nothing is published, the draft stays, and the command exits 3. A repeat of
   `install` replaces the draft.
 - After the publish the command reads the published code, because the draft can change between
-  the read and the publish. A publish by another person in that time takes effect.
+  the read and the publish. A publish by another person in that time takes effect. If the
+  published code is not the recorded code, or it was not read, the command does not say "off":
+  writes may be on and the running code is not known. Use `suspend`.
 - `install` and `upgrade` send "off" before all other variables, also when the switch is on.
   They send "on" last, after the published code was read back. So each `upgrade` has a short
   time with writes off.
+- The draft is read again directly before the publish of "on". If that publish or the read of the
+  published code after it fails, the command sends "off", publishes only the recorded code, and
+  says that writes may be on.
 
 While an `upgrade` or a change of the service store token runs, a read on a hosted service can
 change between the answer 200 and the answer 503.

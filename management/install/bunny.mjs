@@ -84,12 +84,14 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
       await call('POST', `${scripts}/${id(record.steps.script.id)}/publish`, { json: {} });
     },
     // "on" is sent last: after the publish and after the published code was read back. The caller reads
-    // the draft before this call, and the published code after it.
-    async writesOn(record) {
+    // the draft before this call, again in checkDraft, and the published code after it.
+    async writesOn(record, checkDraft) {
       const gate = bunnyEnvironment(record).find(item => item.name === WRITES_VAR);
       if (!writesEnabled(gate.value)) return;
       await call('PUT', `${scripts}/${id(record.steps.script.id)}/variables`,
         { json: { Name: gate.name, DefaultValue: gate.value, Required: true } });
+      // The draft can change while the variable is sent, and the publish takes the draft.
+      await checkDraft();
       // So that the running release has the same value as the variable.
       await this.publish(record);
     },

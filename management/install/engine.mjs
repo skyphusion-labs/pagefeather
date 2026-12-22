@@ -15,8 +15,10 @@ export const TOKEN_READS = 60;
 // a refusal inside them comes from the revoke and not from this end.
 export const PROBE_TOKEN_MS = 30 * 60000;
 // The running service shows its switch in the answer to a write with no token. It is read this many
-// times in a row, each on a new connection.
+// times in a row, a second apart.
 export const SWITCH_READS = 5;
+// All the reads of one wait end inside this time.
+export const SWITCH_WAIT_MS = 120_000;
 const SWITCH_PATH = '/api/v1/tenants/pf-check/sites/pf-check/operations';
 const STOP_NOW = '"suspend --tenant T --site S" stops new writes of one site at once, because the store decides that.';
 const SWITCH_DELAY = `The running service was read from one place, and other places can be later. ${STOP_NOW}`;
@@ -162,12 +164,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         return Object.keys(files).join() === 'service.mjs' && sha256(files['service.mjs']) === recorded;
       } catch { return false; }
     };
-    let live, stopped = false;
+    let live, publish = false, published = false, stopped = false;
     const problems = [];
     try {
       await provider.writesOff(record);
       // Where a running service needs a publish, only the recorded code is published.
-      let publish = Boolean(provider.publish);
+      publish = Boolean(provider.publish);
       if (publish && !await isRecorded(provider.draft)) {
         publish = false;
         problems.push('the draft of the script is not the recorded code, or it was not read, so nothing was ' +
@@ -175,18 +177,22 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       if (publish) await provider.publish(record);
       // The draft can change between its read and the publish.
-      if (!await isRecorded(provider.deployed)) problems.push('the published code is not the recorded code, or it was not read');
+      published = await isRecorded(provider.deployed);
       live = await provider.liveWrites(record);
       // The variable or binding alone does not show what runs.
-      if (!live && (publish || !provider.publish)) stopped = await serves(record, 'off');
+      // And the answers of other code prove nothing about what that code writes.
+      if (published && !live && (publish || !provider.publish)) stopped = await serves(record, 'off');
     } catch (error) {
       out(`not confirmed: the service may still have the write switch on. ${STOP_NOW} Run "install --writes off" again.`);
       throw error;
     }
     if (stopped) out(switchText(record));
-    out('Only the write switch was sent.');
+    if (!publish) out('Only the write switch was sent.');
     if (stopped) out(SWITCH_DELAY);
-    else {
+    else if (!published) {
+      out('not confirmed: the published code is not the recorded code, or it was not read. Writes may be on, and ' +
+        `the running code is not known. ${STOP_NOW} Run "install" again to replace the code.`);
+    } else {
       out('not confirmed: the record says off, and the running service did not show it. Writes can still be on. ' +
         `${STOP_NOW} Run "install --writes off" again.`);
     }
@@ -203,21 +209,22 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // What the running service does with a write that has no token: 401 when it takes writes, and the
   // answer of an unknown path when it does not. Each other answer says nothing.
-  async function running(record) {
+  async function running(record, wait = 10_000) {
     try {
       const response = await fetchImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
-        headers: { connection: 'close' }, signal: AbortSignal.timeout(10_000) });
+        signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
       if (response.status === 404) return (await response.json())?.error?.kind === 'not_found' ? 'off' : 'unknown';
       await response.body?.cancel();
       return response.status === 401 ? 'on' : 'unknown';
     } catch { return 'unknown'; }
   }
   async function serves(record, wanted) {
+    const end = Date.parse(now()) + SWITCH_WAIT_MS;
     let row = 0;
     return until(async () => {
-      row = await running(record) === wanted ? row + 1 : 0;
+      row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : 0;
       return row >= SWITCH_READS;
-    });
+    }, () => Date.parse(now()) < end);
   }
   // Read after "on" was sent.
   const notOn = async record => record.writes === true && !await serves(record, 'on')
@@ -237,6 +244,15 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return state;
   }
 
+  // "on" was sent and the code that runs is not proven: send "off", and publish only the recorded code.
+  async function backToOff(record, draft) {
+    try {
+      await provider.writesOff(record);
+      await draft();
+      await provider.publish(record);
+    } catch { /* the line below says what is not known */ }
+    out(`not confirmed: writes may be on. ${STOP_NOW} Run "install --writes off" again.`);
+  }
   async function deploy(record, bundle) {
     await provider.provision(record, bundle, ensureIn(record));
     // Read the code back. A difference stops here, before a route changes (N14).
@@ -244,9 +260,15 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     // Only a host where the switch is sent apart from the code has this. Its publish takes the draft,
     // so the draft is read before it and the published code after it.
     if (provider.writesOn && record.writes === true) {
-      verifyDeployed(bundle, await provider.draft(record));
-      await provider.writesOn(record);
-      verifyDeployed(bundle, await provider.deployed(record));
+      const draft = async () => verifyDeployed(bundle, await provider.draft(record));
+      await draft();
+      try {
+        await provider.writesOn(record, draft);
+        verifyDeployed(bundle, await provider.deployed(record));
+      } catch (error) {
+        await backToOff(record, draft);
+        throw error;
+      }
     }
     record.release = { version: packageVersion, digest: sha256(bundle['service.mjs']) };
     save(record);
@@ -440,8 +462,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   // Ask once each second until the answer is true. An error is not an answer.
-  async function until(ask) {
-    for (let attempt = 1; attempt <= TOKEN_READS; attempt++) {
+  async function until(ask, inTime = () => true) {
+    for (let attempt = 1; attempt <= TOKEN_READS && inTime(); attempt++) {
       if (attempt > 1) await sleep(1000);
       try { if (await ask()) return true; } catch { /* not proven */ }
     }
@@ -519,9 +541,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       const seen = record.origin ? await running(record) : 'unknown';
       if (seen !== (record.writes === true ? 'on' : 'off')) {
-        bad(seen === 'unknown' ? 'write switch: not confirmed. The running service did not show it.'
-          : `write switch: RED. The running service has it ${seen}, the record says ${record.writes === true ? 'on' : 'off'}.`);
-      }
+        bad(seen === 'unknown' ? 'write switch: not confirmed. The running service did not show it in one read, from one place.'
+          : `write switch: RED. One read, from one place: the running service has it ${seen}, ` +
+            `the record says ${record.writes === true ? 'on' : 'off'}.`);
+      } else out(`running service: write switch ${seen} (one read, from one place)`);
       try { for (const problem of await provider.check(record)) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
     } else bad('code: nothing is deployed');
