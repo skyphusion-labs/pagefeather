@@ -341,8 +341,8 @@ test('dbping refuses the object probe without a database', async () => {
 const src = engineSrc();
 const count = (re) => (src.match(re) || []).length;
 test('#1999 index.js call sites pass the state and callbacks the moved functions now take', () => {
-	assert.equal(count(/(?<!function )\btxnRecover\(/g), 4, 'the constructor, the fetch recovery, the alarm, the /_frame route');
-	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 4);
+	assert.equal(count(/(?<!function )\btxnRecover\(/g), 5, 'constructor, request, alarm, frame probe and operator');
+	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 5);
 	assert.equal(count(/\btxnEndStrict\(sql, this\.ctx\.storage, undo, fault\)/g), 1);
 	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 1);
 	assert.equal(count(/txnOp\(dbState\.sqlDb, dbState\.sqlStorage, m\.txn, undo\)/g), 1);
@@ -371,4 +371,18 @@ test('#1999 no bare old state name is left in the engine: every read and write i
 		const bare = (code.match(new RegExp('(?<![\\w$.])' + n + '\\b(?!:)', 'g')) || []).length;
 		assert.equal(bare, 0, 'a bare ' + n + ' is left');
 	}
+});
+
+test('#3876: PHP cannot change or query the private recovery tables', () => {
+	const { db, storage } = fakeSql();
+	const state = { ...createDbState(), sqlStorage: storage };
+	const run = (sql, params) => sqlStatement(db, { sql, params }, state, createFaultState(), newStats(), () => {});
+	for (const name of ['_wp_undo', '_WP_UNDO_STATE', '_wp_frame', '_wp_frame_r2', '_wp_plugin_hold']) {
+		db.exec('CREATE TABLE "' + name + '" (id INTEGER)');
+		for (const sql of ['SELECT * FROM "' + name + '"', 'DROP TABLE main.[' + name + ']', 'DELETE FROM `' + name + '`']) {
+			assert.match(run(sql).error, /reserved recovery table/);
+		}
+		assert.equal(db.exec('SELECT * FROM "' + name + '"').toArray().length, 0);
+	}
+	assert.equal(run('SELECT ? AS v', ['_wp_undo']).ok, true);
 });

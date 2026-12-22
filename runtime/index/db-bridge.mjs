@@ -211,6 +211,11 @@ export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 	const t = Date.now();
 	stats.calls++;
 	try {
+		// Only the engine issues SQL against its recovery journal. Check the
+		// PHP statement before even a DDL commit point. Bound values are data.
+		if (/(?:^|[^a-z0-9_])_wp_(?:undo|frame|plugin_hold)/i.test(m.sql)) {
+			throw new Error('reserved recovery table');
+		}
 		// #766: the injected statement failure (a measurement; fault-inject.mjs). It throws before the statement runs,
 		// so nothing of it reaches the storage, and the catch below records it as the platform's reset would be.
 		if (fault.sqlFailAt && String(m.sql).includes(fault.sqlFailAt)) {
