@@ -8,7 +8,8 @@ import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
 import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
-import { installLocal, removeLocal, sqliteAt, upgradeLocal } from './local.mjs';
+import { installLocal, localTarget, removeLocal, sqliteAt, upgradeLocal } from './local.mjs';
+import { moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { checkArguments, operate } from './operator.mjs';
 import { loadRecord, locked, refuse, reopen } from './record.mjs';
 import { hostedStore } from './store-ops.mjs';
@@ -19,6 +20,7 @@ The management service. The record file is the only list of what install made. K
 
 service:
   install | status | upgrade | remove     (local: no remove)
+  move-store [--cancel]     move the state into a new store, with the same host name
 operator:
   tenant add      --tenant T
   tenant list
@@ -62,6 +64,10 @@ install:
 install and remove, after a lost reply:
   --resolve-step KIND=ID          this is the resource that was made
   --abandon-step KIND             give up this step
+move-store:
+  --cancel                        go back to the old store, until the new one is active
+  --region, --storage-region      Bunny: the regions of the new database, as for install
+  --resolve-step, --abandon-step  after a lost reply, as for install
 upgrade:
   --rotate-store-credential       Bunny: end every service store token and make a new one. The
                                   service is down until the new code is published
@@ -72,7 +78,7 @@ remove:
 
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 
-const service = ['install', 'status', 'upgrade', 'remove'];
+const service = ['install', 'status', 'upgrade', 'remove', 'move-store'];
 const passkeyVerbs = ['link', 'pending', 'accept', 'refuse', 'revoke'];
 const valued = { '--provider': 'provider', '--record': 'record' };
 const cloud = { '--token-file': 'tokenFile', '--account': 'account' };
@@ -84,6 +90,8 @@ const only = {
     '--abandon-step': 'abandon' },
   status: { ...cloud, '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
   upgrade: { ...cloud, '--rotate-store-credential': true },
+  'move-store': { ...cloud, '--cancel': true, '--region': 'region', '--storage-region': 'storageRegion',
+    '--resolve-step': 'resolve', '--abandon-step': 'abandon', '--actor': 'actor' },
   remove: { ...cloud, '--delete-store': true, '--accept-unproven-delete': 'acceptUnproven',
     '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
   'tenant add': { ...cloud, '--tenant': 'tenant' },
@@ -110,7 +118,7 @@ const only = {
 // Every operator command takes a label for its audit rows.
 for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
-  '--rotate-store-credential': 'rotateCredential', '--delete-store': 'deleteStore', '--print-secret': 'showSecret' };
+  '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret' };
 
 // No message here repeats a value that the person typed.
 export function parseManage(argv) {
@@ -195,6 +203,7 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
     refuse('--actor is 1 to 64 characters with no control or direction character.');
   }
   options.keep = keptPair(options);
+  options.actor = actor;
   store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
   const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);
   const out = line => io.out(line);
@@ -208,7 +217,12 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
     if (openDriver) opened = await openDriver(record);
     else if (target === 'local') opened = await sqliteAt(record.storePath);
     else opened = await openHosted({ options, recordPath, store, env, extra });
-    try { return await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep }); }
+    try {
+      const code = await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
+      if (verb !== 'status' || !snapshotLeft(recordPath)) return code;
+      out(snapshotLine(recordPath));
+      return 3;
+    }
     finally { opened.close?.(); }
   }
 
@@ -216,6 +230,7 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
     if (verb === 'install') return installLocal({ options, recordPath, out, actor });
     if (verb === 'upgrade') return upgradeLocal({ recordPath, out });
     if (verb === 'remove') return removeLocal({ options, recordPath, out });
+    if (verb === 'move-store') return moveStore(localTarget({ recordPath, out }), { recordPath, options, out, actor });
     refuse(`manage ${verb} is not built for the local target. The record names the store file.`);
   }
   if (options.port !== undefined || options.store !== undefined) refuse('--port and --store are for the local target.');

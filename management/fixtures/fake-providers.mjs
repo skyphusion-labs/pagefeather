@@ -1,6 +1,7 @@
 // Test support, not shipped: fake Cloudflare and Bunny APIs behind one fetch function. Each database
 // is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
 // assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { ungatedD1Driver } from '../d1-driver.mjs';
@@ -50,6 +51,18 @@ function pipeline(db, body) {
   }
   return { baton: null, results: [{ type: 'ok', response: { type: 'batch',
     result: { step_results: results, step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] };
+}
+
+// A protected read of the running service, simulated: as hosts/store.mjs, it serves only the database
+// whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
+// in that database: 200 for a token that it holds, else 401.
+function serviceAnswer(db, storeId, generation, authorization) {
+  const writer = db.prepare('SELECT store_id, generation FROM writer_authority').get();
+  if (!writer || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
+  const token = /^Bearer (.+)$/.exec(authorization ?? '')?.[1];
+  if (!token) return 401;
+  const digest = createHash('sha256').update(token).digest('hex');
+  return db.prepare('SELECT 1 FROM tokens WHERE digest = ? AND revoked_at IS NULL').get(digest) ? 200 : 401;
 }
 
 // The regions that a live account accepted (#3870). Each other name is refused here.
@@ -285,6 +298,7 @@ export function fakeCloud() {
     }
     if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
+    const authorization = init.headers?.authorization;
     const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname))?.[0];
     const script = zone && [...state.scripts.values()].find(item => item.linked.some(link => String(link.Id) === zone));
     // A write with no token: 401 with the switch on, and the answer of an unknown path without it.
@@ -297,6 +311,13 @@ export function fakeCloud() {
       state.calls.push(`service ${pathname}`);
       return answer(worker.bindings.some(binding => binding.name === 'PF_MANAGEMENT_WRITES' && binding.text === 'test-change'));
     }
+    if (worker && method === 'GET' && pathname.startsWith('/api/v1/tenants/')) {
+      state.calls.push(`service ${pathname}`);
+      const vars = Object.fromEntries(worker.bindings.map(binding => [binding.name, binding.text ?? binding.id]));
+      const found = state.databases.get(vars.DB);
+      return reply(!state.serviceDown && found
+        ? serviceAnswer(found.db, vars.PF_MANAGEMENT_STORE_ID, vars.PF_MANAGEMENT_GENERATION, authorization) : 503);
+    }
     if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
       state.calls.push(`service ${pathname}`);
       if (write) return answer(script.liveVariables.get('PF_MANAGEMENT_WRITES') === 'test-change');
@@ -304,7 +325,8 @@ export function fakeCloud() {
       const found = [...state.databases].find(([key]) => url === `libsql://${hostOf(key)}/`)?.[1];
       const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
       const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
-      return reply(reads ? 401 : 503);
+      return reply(reads ? serviceAnswer(found.db, script.liveVariables.get('PF_MANAGEMENT_STORE_ID'),
+        script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization) : 503);
     }
     throw new TypeError('name not found');
   }

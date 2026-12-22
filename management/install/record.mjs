@@ -76,6 +76,13 @@ export function reopen(path, record) {
   saveRecord(path, record);
 }
 
+// The kind of a recorded step. A store move records a further database under "databaseN" (#3943).
+export const kindOf = key => /^database[0-9]*$/.test(key) ? 'database' : key;
+// The name of a further database: short, and made from the install name.
+export const movedName = (record, number) => `pfm${number}-${record.name.slice('pf-mgmt-'.length)}`;
+export const isMovedName = (record, name) =>
+  new RegExp(`^pfm[0-9]{1,3}-${record.name.slice('pf-mgmt-'.length)}$`).test(name);
+
 // A step that was sent and has no id is unknown: the provider may or may not hold it.
 export const unknownSteps = record => Object.entries(record.steps)
   .filter(([, step]) => step.state === 'sent').map(([kind, step]) => ({ kind, name: step.name }));

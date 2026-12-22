@@ -1,0 +1,233 @@
+// "manage move-store" (#3943) on the three pairs. Each provider is simulated; each database is a real
+// SQLite database. A pass here says nothing about the real APIs.
+import assert from 'node:assert/strict';
+import { copyFile, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from './bundle/build.mjs';
+import { runManage } from './install/command.mjs';
+import { localTarget } from './install/local.mjs';
+import { moveStore } from './install/move-store.mjs';
+import { StoreError } from './store-driver.mjs';
+import { fakeCloud } from './fixtures/fake-providers.mjs';
+
+const dist = await mkdtemp(join(tmpdir(), 'pf-dist-'));
+await build(dist);
+globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
+
+const providers = {
+  cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'account' },
+  bunny: { BUNNYNET_API_KEY: 'fixture' },
+  local: {},
+};
+const where = ['--tenant', 't', '--site', 's'];
+
+async function fixture(host, body) {
+  const directory = await mkdtemp(join(tmpdir(), 'pf-move-'));
+  const cloud = fakeCloud();
+  const record = join(directory, 'record.json');
+  const lines = [];
+  const out = line => lines.push(line);
+  // A fault of a store write: its event, and whether the database stored it before the lost reply.
+  let fault = null;
+  const faulty = driver => !driver.atomic ? driver : { ...driver, work: driver.work,
+    read: statement => driver.read(statement),
+    atomic: async statements => {
+      if (!fault || !JSON.stringify(statements).includes(`"${fault.event}"`)) return driver.atomic(statements);
+      const { stored } = fault;
+      fault = null;
+      if (stored) await driver.atomic(statements);
+      throw new StoreError('unknown');
+    } };
+  const hosted = cloud.storeWith({ cloudflare: true, bunny: true });
+  const store = { ...hosted, open: async (...args) => {
+    const opened = await hosted.open(...args);
+    return { ...opened, driver: faulty(opened.driver) };
+  } };
+  let fetchImpl = cloud.fetchImpl;
+  const run = async (...args) => {
+    lines.length = 0;
+    let code, message = '';
+    try {
+      // The local target opens its files itself, so its faults are put around the target.
+      if (host === 'local' && args[0] === 'move-store') {
+        const target = localTarget({ recordPath: record, out });
+        code = await moveStore({ ...target, side: async (...of) => {
+          const opened = await target.side(...of);
+          return { ...opened, driver: faulty(opened.driver) };
+        } }, { recordPath: record, out, actor: 'tester',
+          options: { cancel: args.includes('--cancel'), abandon: [], resolve: {} } });
+      } else {
+        code = await runManage([...args, '--provider', host, '--record', record], providers[host], { out },
+          { store, fetchImpl: (...of) => fetchImpl(...of), sleep: async () => {}, bundleDirectory: dist,
+            terminal: true, lossWindow: 0 });
+      }
+    } catch (error) { code = error.exitCode ?? 1; message = `${error.kind ?? ''} ${error.message}`; }
+    return { code, text: [...lines, message].join('\n') };
+  };
+  const ok = async (...args) => { const result = await run(...args); assert.equal(result.code, 0, result.text); return result.text; };
+  const read = async () => JSON.parse(await readFile(record, 'utf8'));
+  try {
+    await ok('install');
+    await ok('tenant', 'add', '--tenant', 't');
+    await ok('principal', 'add', '--tenant', 't', '--principal', 'p');
+    await ok('site', 'add', ...where);
+    // The store of one database of this install, read past the service: by its store ID.
+    const stores = async () => {
+      if (host !== 'local') return [...cloud.state.databases.values()].map(item => item.db);
+      const names = (await readdir(directory)).filter(name => name.endsWith('.db'));
+      return names.map(name => new DatabaseSync(join(directory, name)));
+    };
+    const storeOf = async storeId => (await stores()).find(db =>
+      db.prepare('SELECT store_id FROM writer_authority').get()?.store_id === storeId);
+    const writer = async storeId => ({ ...(await storeOf(storeId)).prepare('SELECT phase, generation FROM writer_authority').get() });
+    await body({ cloud, state: cloud.state, run, ok, read, record, directory, storeOf, writer, stores,
+      snapshot: `${record}.move-snapshot`, failAt: (event, stored = false) => { fault = { event, stored }; },
+      pending: () => fault, fetchWith: wrap => { fetchImpl = wrap ? wrap(cloud.fetchImpl) : cloud.fetchImpl; } });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+for (const host of ['cloudflare', 'bunny', 'local']) {
+  const test = (name, body) => Deno.test(`simulated ${host}: ${name}`, () => fixture(host, body));
+
+  test('a move gives the same host name a new store', async ({ ok, run, read, record, storeOf, writer }) => {
+    const before = await read();
+    const text = await ok('move-store');
+    const after = await read();
+    assert.match(text, /moved: the service uses the new store/);
+    assert.equal(after.origin, before.origin);
+    assert.notEqual(after.storeId, before.storeId);
+    assert.equal(after.move, undefined);
+    await assert.rejects(stat(`${record}.move-snapshot`), { code: 'ENOENT' });
+    assert.equal((await run('status')).code, 0, (await run('status')).text);
+    assert.match(await ok('site', 'list', '--tenant', 't'), /^site s$/);
+    await ok('site', 'add', '--tenant', 't', '--site', 'later');
+    const has = async storeId => Boolean((await storeOf(storeId)).prepare("SELECT 1 FROM sites WHERE id = 'later'").get());
+    assert.equal(await has(after.storeId), true);
+    assert.equal(await has(before.storeId), false);
+    assert.equal((await writer(before.storeId)).phase, 'paused');
+    assert.equal((await writer(after.storeId)).phase, 'active');
+  });
+
+  for (const event of ['writer.pause', 'store.restore', 'writer.moved', 'writer.open']) {
+    for (const stored of [false, true]) {
+      test(`a repeat ends a move that stopped at ${event}, ${stored ? 'stored' : 'not stored'}`,
+        async ({ run, ok, read, failAt, pending, writer }) => {
+          const before = await read();
+          failAt(event, stored);
+          const first = await run('move-store');
+          assert.equal(pending(), null, 'the fault was not reached: ' + first.text);
+          if (first.code !== 0) {
+            const during = await read();
+            assert.equal(during.storeId, before.storeId);
+            await ok('move-store');
+          }
+          const after = await read();
+          assert.notEqual(after.storeId, before.storeId);
+          assert.equal((await writer(before.storeId)).phase, 'paused');
+          assert.equal((await writer(after.storeId)).phase, 'active');
+        });
+    }
+  }
+
+  test('a cancel after the old store is retired opens it again and closes the new one',
+    async ({ run, ok, read, failAt, writer, storeOf, snapshot }) => {
+      const before = await read();
+      failAt('writer.open');
+      assert.notEqual((await run('move-store')).code, 0);
+      const destination = (await read()).move.destination.storeId;
+      assert.match((await run('status')).text, /a snapshot file of a store move is left/);
+      const text = await ok('move-store', '--cancel');
+      assert.match(text, /cancelled: the service uses the old store/);
+      assert.equal((await read()).storeId, before.storeId);
+      assert.equal((await read()).move, undefined);
+      assert.equal((await writer(before.storeId)).phase, 'active');
+      assert.equal((await writer(destination)).phase, 'paused');
+      assert.equal((await storeOf(destination)).prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event,
+        'writer.abandoned');
+      await assert.rejects(stat(snapshot), { code: 'ENOENT' });
+      await ok('site', 'add', '--tenant', 't', '--site', 'back');
+      await ok('move-store');
+      assert.notEqual((await read()).storeId, destination);
+    });
+
+  test('a cancel whose new store does not record it keeps both stores closed',
+    async ({ run, ok, read, failAt, writer }) => {
+      const before = await read();
+      failAt('writer.open');
+      await run('move-store');
+      failAt('writer.abandoned');
+      const result = await run('move-store', '--cancel');
+      assert.equal(result.code, 3, result.text);
+      assert.match(result.text, /Both stores stay closed to writes/);
+      assert.equal((await writer(before.storeId)).phase, 'paused');
+      assert.match((await run('move-store')).text, /being cancelled/);
+      await ok('move-store', '--cancel');
+      assert.equal((await writer(before.storeId)).phase, 'active');
+    });
+
+  test('a snapshot file that is not the one of the move is not staged', async ({ run, ok, read, failAt, snapshot, storeOf }) => {
+    failAt('store.restore');
+    await run('move-store');
+    assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
+    const real = await readFile(snapshot, 'utf8');
+    const destination = (await read()).move.destination.storeId;
+    // The snapshot of another install: valid in itself, with another digest.
+    let other;
+    await fixture(host, async w => { w.failAt('store.restore'); await w.run('move-store'); other = await readFile(w.snapshot, 'utf8'); });
+    await writeFile(snapshot, other);
+    const refused = await run('move-store');
+    assert.match(refused.text, /is not the one of this move/);
+    assert.equal(await storeOf(destination), undefined);
+    // A link to the real content is not used too.
+    await writeFile(snapshot + '.real', real, { mode: 0o600 });
+    await unlink(snapshot);
+    await symlink(snapshot + '.real', snapshot);
+    assert.match((await run('move-store')).text, /is not the one of this move/);
+    await ok('move-store', '--cancel');
+    await assert.rejects(stat(snapshot), { code: 'ENOENT' });
+    assert.equal(await readFile(snapshot + '.real', 'utf8'), real);
+  });
+
+  test('a file that is there before the snapshot is written is not used', async ({ run, snapshot }) => {
+    await writeFile(snapshot + '.other', 'kept');
+    await symlink(snapshot + '.other', snapshot);
+    // A file left by no move is removed at the next run, and not the file that a link names.
+    const result = await run('move-store');
+    assert.equal(result.code, 0, result.text);
+    assert.equal(await readFile(snapshot + '.other', 'utf8'), 'kept');
+  });
+
+  test('remove deletes each database of the moves only with --delete-store', async ({ ok, run, stores }) => {
+    await ok('move-store');
+    await ok('move-store');
+    assert.equal((await stores()).length, 3);
+    if (host !== 'local') assert.match(await ok('remove'), /kept: the store database pfm2-/);
+    if (host !== 'local') await ok('install');
+    const gone = await run('remove', '--delete-store');
+    assert.equal(gone.code, 0, gone.text);
+    assert.equal((await stores()).length, 0);
+  });
+}
+
+for (const host of ['cloudflare', 'bunny']) {
+  const test = (name, body) => Deno.test(`simulated ${host}: ${name}`, () => fixture(host, body));
+
+  test('a service that still names the old store is found', async ({ run, ok, read, fetchWith }) => {
+    const before = await read();
+    // The upload or the publish says yes and does nothing.
+    const call = host === 'bunny' ? /\/publish(\/|$)/ : /\/workers\/scripts\/[^/]+$/;
+    fetchWith(real => (url, init = {}) => ['PUT', 'POST'].includes(init.method) && call.test(new URL(url).pathname)
+      ? Promise.resolve(new Response(host === 'bunny' ? null : '{}', { status: host === 'bunny' ? 204 : 200 })) : real(url, init));
+    const result = await run('move-store');
+    assert.equal(result.code, 3, result.text);
+    assert.match(result.text, /not confirmed: /);
+    assert.doesNotMatch(result.text, /^moved:/m);
+    assert.notEqual((await read()).move, undefined);
+    assert.notEqual((await read()).storeId, before.storeId);
+    assert.match((await run('move-store', '--cancel')).text, /cannot be cancelled/);
+    fetchWith(null);
+    await ok('move-store');
+  });
+}
