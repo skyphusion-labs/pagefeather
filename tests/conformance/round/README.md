@@ -2,6 +2,11 @@
 
 The planning code of the conformance START workflow (#2761, epic #2758 item 4). Python 3 standard library only, run with `python3 -I`. No network, no credential, no cloud call.
 
+Run `python3 -I tests/conformance/round/start_test.py` in a full checkout
+(#3861). An export of only `tests/conformance` and `tests/ci` omits
+`tools/box/box.py` and the deploy scripts the offline preflight checks.
+A failed preflight can leave the fake KV registry empty.
+
 | File | What it does |
 | --- | --- |
 | `kinds.py` | The 9 kinds as a fixed list, their permission names, the five Azure hosts, token life rules (MUST 22) and the box caps (MUST 26). `Refused` carries a fixed code. |
@@ -27,6 +32,15 @@ Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 
 Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
 
 Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `rotation_test.py`, `rotation_mutants_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.
+
+## Reading latency data (#3062)
+
+Run `python3 -I tests/conformance/round/main_test.py` for the archive
+reader. A released `latency.txt` can contain up to 4096 bytes. A larger
+released file gives only the `latency.big` marker. An unreleased file
+gives neither entry. The test blocks extraction in both refusal cases.
+Run `python3 -I tests/conformance/round/collect_io_mutants_test.py`
+to check that bypassing the release list or the size limit fails the test.
 
 ## The box log reader (`boxlog.py`, pf#3325)
 
