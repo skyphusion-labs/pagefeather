@@ -169,6 +169,27 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
   ok('update: the upload is the new bundle module', body && typeof body.get === 'function' && /new/.test(await body.get('index.js').text()));
 }
 
+// 4b. pagefeather#2648: update turns off an L2 `on` that nobody chose, keeps OC_KV, and says how to keep it on.
+// The Redis case is in tests/package/standalone-test.mjs: no file under deploy/ may name the backend (N9).
+for (const [label, extra, env, want, line] of [
+  ['an unrecorded on', [], {}, 'off', /turns the persistent object cache off.*OBJECT_CACHE_L2=on pagefeather site update acme --edge cloudflare-wfp/],
+  ['a recorded on', [{ type: 'plain_text', name: 'OBJECT_CACHE_L2_SET', text: 'on' }], {}, 'on', null],
+  ['OBJECT_CACHE_L2=on in the environment', [], { OBJECT_CACHE_L2: 'on' }, 'on', /OBJECT_CACHE_L2=on \(from your environment\)/],
+]) {
+  const dir = bundleDir();
+  const A = account({ bindings: [...LIVE, { type: 'plain_text', name: 'OBJECT_CACHE_L2', text: 'on' }, ...extra] });
+  const errs = [];
+  let meta = null;
+  try {
+    await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, ...env, BDOSQL_BUNDLE_DIR: dir }, { out: () => {}, err: (x) => errs.push(String(x)) });
+    meta = JSON.parse(await A.uploaded().get('metadata').text());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const l2 = meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text;
+  const said = errs.filter((x) => x.includes('OBJECT_CACHE_L2'));
+  ok(`#2648 update of ${label}: L2 ${want}, OC_KV kept`, l2 === want && meta.bindings.some((b) => b.name === 'OC_KV'));
+  ok(`#2648 update of ${label}: ${line ? 'one line says why' : 'no line'}`, line ? said.length === 1 && line.test(said[0]) : said.length === 0);
+}
+
 // 5. update refuses when the live script is missing, before any upload.
 {
   const dir = bundleDir();

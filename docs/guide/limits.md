@@ -547,6 +547,31 @@ For such a request, the gateway does not send it to the site again after an isol
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
+## The persistent object cache is off by default (#2648)
+
+This is about the built-in database. The persistent object cache is the second level of the object cache, in KV or Redis (`OBJECT_CACHE_L2`). It is off unless you turn it on.
+
+We measured it on 2026-12-22 on Workers Free. A cold page was slower with it on: the p50 was 436 ms higher for the front page, 362 ms for an admin page and 479 ms for a REST request. The store answered every read, but a request made 51 to 80 reads, and they took 388 to 644 ms (p50 for each arm). The full table is in [the run](../results/runs/2648-object-cache-l2.md). Limits: one site with 20 posts, one client, a KV lifetime floor raised to 3600 s. Workers Paid and Redis were not measured.
+
+An update turns it off for a site with no recorded choice, also where you chose `on` before the choice was recorded. See [start-here.md](start-here.md). The CLI cannot turn it on for a site that has no `OC_KV` namespace.
+
+## The KV deletes that one request can use (#4081)
+
+This applies when the persistent object cache is on, with pagefeather#4068.
+
+One request writes at most 32 object cache entries to the store. For each further key that it sets, it sends a delete, so that an old value cannot be read there. On a site with the built-in database, one request sends at most 200 such deletes (8 with Redis). A site without a key token (approach A) has no such bound. On an instance that is already warm, the deletes also cover keys whose value did not change and was last written or read more than 45 s ago.
+
+Measured in a test with a stand-in store, one writer, 100 unchanged values set in one request:
+
+| When | Deletes |
+| --- | --- |
+| A new instance | 68 |
+| The same page 10 s later | 36 |
+| The same page 60 s after that | 68 |
+| The values were read, then set unchanged 60 s later | 68 |
+
+Workers Free allows 1,000 KV deletes a day ([KV limits](https://developers.cloudflare.com/kv/platform/limits/)). So a few such requests can use a large part of the day limit. A request with 32 writes or fewer sends none of these deletes. We did not measure how many entries a real page sets.
+
 ## A rolled-back transaction can leave a value in the persistent object cache (#3966)
 
 This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.

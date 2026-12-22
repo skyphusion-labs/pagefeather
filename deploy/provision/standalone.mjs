@@ -40,7 +40,7 @@ import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
 import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, INSTALL_CACHE_WARNING, buildScriptForm } from './ops.mjs';
-import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
+import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
@@ -645,8 +645,8 @@ export function requireAbsent(own, a) {
 }
 
 // pagefeather#3201: the object cache default by plan. Workers Free caps KV at 1,000 PUTs and 1,000 DELETEs a day, and the L2 object cache
-// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF and no OC_KV namespace is made.
-// Paid is unchanged. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
+// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF. Since pagefeather#2648 the L2
+// is off by default on Paid too; only OBJECT_CACHE_L2=on makes an OC_KV namespace. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
 const CACHE_SWITCH = /^(on|off)$/;
 // pagefeather#3212: the PACK_STORE default by plan, the CLI copy of deploy/deploy.sh's rule (deploy/lib/pack-store.sh; the message below is
 // that file's, word for word). Free or an unknown plan: on (the store is what lets WooCommerce activate under the fetch cap of 50, #3196).
@@ -660,11 +660,6 @@ export function packStoreDefault(state, env = {}) {
     ? 'PACK_STORE defaults on (the pack store lets WooCommerce activate under the Free fetch cap of 50; PACK_STORE=off turns it off)'
     : 'PACK_STORE defaults on because the plan could not be read (the Free side, which can bill a Paid account for the stored packs; PACK_STORE=off turns it off)' };
 }
-// pagefeather#2648: the L2 default on Workers Paid. OC_L2_RECORD keeps what the operator set, so a later change of the default
-// leaves that site alone. A live OBJECT_CACHE_L2 alone proves nothing: add writes it for every b-dosql site.
-export const OC_L2_PAID_DEFAULT = 'on';
-export const OC_L2_RECORD = 'OBJECT_CACHE_L2_SET';
-
 export function objectCacheDefaults(state, env = {}) {
   for (const name of ['OBJECT_CACHE', 'OBJECT_CACHE_L2']) {
     const v = env[name];
@@ -673,10 +668,10 @@ export function objectCacheDefaults(state, env = {}) {
   const set = (name) => (env[name] === 'on' || env[name] === 'off' ? env[name] : undefined);
   const paid = state === 'paid';
   const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off'); // undefined: the var is not sent, as today
-  const l2 = set('OBJECT_CACHE_L2') ?? (paid ? OC_L2_PAID_DEFAULT : 'off');
+  const l2 = set('OBJECT_CACHE_L2') ?? 'off';
   const chose = (name, value, fromEnv) => (fromEnv ? `${name}=${value} (from your environment)` : `${name}=${value}`);
   const line = `worker add: object cache ${chose('OBJECT_CACHE', cache ?? 'on', set('OBJECT_CACHE') !== undefined)}, ${chose('OBJECT_CACHE_L2', l2, set('OBJECT_CACHE_L2') !== undefined)}. `
-    + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
+    + (state === 'paid' ? 'The plan read is Workers Paid: the persistent object cache (OBJECT_CACHE_L2) is off by default (docs/guide/start-here.md).'
       : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
         : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
   const ps = packStoreDefault(state, env);
@@ -694,23 +689,6 @@ export function applyObjectCache(bindings, { cache, l2, l2Set, packStore }) {
   const at = out.findIndex((b) => b.type !== 'plain_text');
   out.splice(at < 0 ? out.length : at, 0, ...vars);
   return out;
-}
-
-// pagefeather#2648: what `worker update` does with a b-dosql site's L2 switch. OBJECT_CACHE_L2 in the environment sets it and is
-// recorded. Else a recorded choice stays as it is live. Else a live `on` takes the default; a live `off` never turns on by itself.
-// The OC_KV binding is kept when L2 goes off: `worker remove` finds the namespace by it.
-export function objectCacheAtUpdate(bindings, env = {}, paidDefault = OC_L2_PAID_DEFAULT) {
-  const v = env.OBJECT_CACHE_L2;
-  if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`OBJECT_CACHE_L2 must be on or off, not ${v}. Nothing was uploaded.`);
-  const chosen = v === 'on' || v === 'off' ? v : undefined;
-  if (chosen === 'on' && !bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV')) refuse('worker update: OBJECT_CACHE_L2=on needs an OC_KV binding, and this site has none. Nothing was uploaded.');
-  const textOf = (name) => bindings.find((b) => b.type === 'plain_text' && b.name === name)?.text;
-  const to = chosen ?? (textOf(OC_L2_RECORD) === undefined && textOf('OBJECT_CACHE_L2') === 'on' && paidDefault === 'off' ? 'off' : undefined);
-  if (to === undefined) return { bindings };
-  const out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE_L2' || (chosen && b.name === OC_L2_RECORD))));
-  out.push({ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: to });
-  if (chosen) out.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });
-  return { bindings: out, line: `worker update: OBJECT_CACHE_L2=${to} (${chosen ? 'from your environment' : 'the default; no choice of yours is recorded'})` };
 }
 
 async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
@@ -788,7 +766,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     made.push(`R2 bucket ${bucket}`);
     let bindings; let placement; let limits;
     if (a.kind === 'wp') {
-      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
+      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam', enable: ocDefaults.l2 === 'on' ? ['object-cache-l2'] : [] });
       // pagefeather#2564: the default b-dosql set binds OC_KV (the object-cache L2) with no id, because an id exists only after the namespace is
       // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
       bindings = applyObjectCache(bindings, ocDefaults);
@@ -1063,12 +1041,11 @@ async function readUpdate(ctx, a, env, io) {
     if (!a.placement) refuse('worker update of an approach A site needs --placement <aws|gcp|azure>:<region> or none: an upload without it would drop the placement. Nothing was uploaded.');
     placement = placementOf(a.placement, 'update');
   } else if (a.placement) refuse('--placement is for an approach A site only.');
-  let { bindings } = splitLiveBindings(live);
-  if (kind === 'wp') { // pagefeather#2648
-    const oc = objectCacheAtUpdate(bindings, env);
-    bindings = oc.bindings;
-    if (oc.line) io.err(oc.line);
-  }
+  const oc = kind === 'wp' // pagefeather#2648
+    ? objectCacheAtUpdate(live, env, { command: `pagefeather worker update ${a.name}`, fail: (m) => refuse(`worker update: ${m}`) })
+    : { bindings: live };
+  if (oc.line) io.err(`worker update: ${oc.line}`);
+  const { bindings } = splitLiveBindings(oc.bindings);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
   return { kind, placement, bindings, bundle, remote };
@@ -1613,11 +1590,10 @@ async function previewAdd(ctx, a, env, io) {
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   checkNewPath(resolve(a.tokenFile), '--site-token-out');
-  // pagefeather#3211: a preview writes nothing, so it cannot run the plan probe. For kind wp the KV namespace (OC_KV, the L2 object cache) exists
-  // only on Workers Paid: add reads the plan first. OBJECT_CACHE_L2 in the environment, when set, decides it here as it does for add (a bad value is refused).
+  // pagefeather#3211: a preview writes nothing. For kind wp the KV namespace (OC_KV, the L2 object cache) is made only with
+  // OBJECT_CACHE_L2=on (pagefeather#2648), on every plan; a bad value is refused, as add refuses it.
   if (a.kind === 'wp') objectCacheDefaults('paid', env);
-  const l2Env = a.kind === 'wp' && (env.OBJECT_CACHE_L2 === 'on' || env.OBJECT_CACHE_L2 === 'off') ? env.OBJECT_CACHE_L2 : undefined;
-  const kvWanted = l2Env !== 'off';
+  const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';
   const { nonce, claimed } = await previewRetry(ctx, a);
   if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;
@@ -1639,10 +1615,6 @@ async function previewAdd(ctx, a, env, io) {
   refuseAdoption('r2', bucket, hasBucket, a.retryFile);
   if (kvWanted) refuseAdoption('kv', title, hasKv, a.retryFile);
   const kvRow = { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' };
-  if (a.kind === 'wp' && l2Env === undefined) {
-    kvRow.action = 'create on Workers Paid only';
-    kvRow.reason = 'the object cache L2 and this KV namespace apply only on Workers Paid; worker add reads the plan first and makes neither on Workers Free; set OBJECT_CACHE_L2 on or off to decide here';
-  }
   const resources = [
     { type: 'R2 media bucket', id: bucket + suffix, action: nonce && hasBucket ? 'reuse' : 'create' },
     ...(kvWanted ? [kvRow] : []),

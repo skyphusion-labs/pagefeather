@@ -119,6 +119,7 @@ mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [[
 // pagefeather#2230: each gate of `pagefeather worker` has a test, and the test goes RED when the gate is removed.
 const SA = 'standalone-test.mjs';
 const SF = 'deploy/provision/standalone.mjs';
+const WC = 'deploy/provision/wp-site-config.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
 mutant('worker preview skips the R2 ownership read', SA, [[SF, "call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`)", "Promise.resolve({ ok: false, status: 404, errors: [{ code: 10006 }] })"]]);
 mutant('worker preview writes while checking R2', SA, [[SF, "call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`)", "call(ctx, 'DELETE', `${accountPath}/r2/buckets/${bucket}`)"]]);
@@ -155,22 +156,24 @@ mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOU
 mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRuntime class (R4, ernst F1)', SA, [[SF, "  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;", "  return a ? 'a' : wp ? 'wp' : null;"]]);
 mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
 mutant('worker add wp: the Free branch is dropped, the object cache stays on (pagefeather#3201)', SA, [[SF, "const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off');", "const cache = set('OBJECT_CACHE');"]]);
-mutant('worker add wp: L2 defaults on whatever the plan (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? OC_L2_PAID_DEFAULT : 'off');", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
+mutant('worker add wp: L2 defaults on (pagefeather#2648)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? 'off';", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
 mutant('worker add wp: an unknown plan defaults the object cache ON (pagefeather#3201)', SA, [[SF, "const paid = state === 'paid';", "const paid = state !== 'free';"]]);
-mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? OC_L2_PAID_DEFAULT : 'off');", "const l2 = (paid ? 'on' : 'off');"]]);
-mutant('worker update: a recorded L2 choice does not stop the default (pagefeather#2648)', SA, [[SF, "textOf(OC_L2_RECORD) === undefined && ", '']]);
-mutant('worker update: an off site takes the default (pagefeather#2648)', SA, [[SF, "&& textOf('OBJECT_CACHE_L2') === 'on' && paidDefault === 'off' ? 'off'", "? paidDefault"]]);
-mutant('worker update: OBJECT_CACHE_L2 in the environment is not recorded (pagefeather#2648)', SA, [[SF, "if (chosen) out.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });", '']]);
-mutant('worker update: the L2 rule is not applied (pagefeather#2648)', SA, [[SF, 'bindings = oc.bindings;', '']]);
+mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? 'off';", "const l2 = 'off';"]]);
+mutant('worker update: a recorded L2 choice does not stop the default (pagefeather#2648)', SA, [[WC, "textOf(OC_L2_RECORD) === undefined && ", '']]);
+mutant('worker update: a Redis site is turned off (pagefeather#2648)', SA, [[WC, "const turnOff = chosen === undefined && !redis && ", 'const turnOff = chosen === undefined && ']]);
+mutant('worker update: OBJECT_CACHE_L2 in the environment is not recorded (pagefeather#2648)', SA, [[WC, "if (chosen) bindings.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });", '']]);
+mutant('worker update: the L2 rule is not applied (pagefeather#2648)', SA, [[SF, 'const { bindings } = splitLiveBindings(oc.bindings);', 'const { bindings } = splitLiveBindings(live);']]);
 mutant('worker add wp: the L2 choice is not recorded (pagefeather#2648)', SA, [[SF, "if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });", '']]);
 mutant('worker add wp: the OBJECT_CACHE environment value is ignored (pagefeather#3201)', SA, [[SF, "set('OBJECT_CACHE') ?? (paid ? undefined : 'off')", "(paid ? undefined : 'off')"]]);
 mutant('worker add wp: the OC_KV namespace is made when L2 is off (pagefeather#3201)', SA, [[SF, "if (ocDefaults.l2 === 'on') {", 'if (true) {']]);
 mutant('worker add wp: the OC_KV binding stays when L2 is off (pagefeather#3201)', SA, [[SF, "if (l2 === 'off') out = out.filter(", 'if (false) out = out.filter(']]);
 mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if (a.kind === 'wp') { // pagefeather#3201", "if (a.kind === 'wpx') { // pagefeather#3201"]]);
 mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)) refuse(`${name}', 'false) refuse(`${name}']]); // the OBJECT_CACHE guard, not the PACK_STORE one of packStoreDefault (the first match is mutated)
-mutant('worker preview wp: the KV namespace is not said to be Paid only (pagefeather#3211)', SA, [[SF, "kvRow.action = 'create on Workers Paid only';", "kvRow.action = 'create';"]]);
-mutant('worker preview wp: OBJECT_CACHE_L2=off still lists the KV namespace (pagefeather#3211)', SA, [[SF, "const kvWanted = l2Env !== 'off';", 'const kvWanted = true;']]);
-mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const l2Env", 'const l2Env']]);
+mutant('worker preview wp: a default add still lists the KV namespace (pagefeather#2648)', SA, [[SF, "const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';", 'const kvWanted = true;']]);
+mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const kvWanted", 'const kvWanted']]);
+mutant('worker update: a secret Redis backend setting is not seen (pagefeather#2648)', SA, [[WC, "b.type === 'secret_text' || ", '']]);
+mutant('worker update: an unrecorded on stays on (pagefeather#2648)', SA, [[WC, "const to = chosen ?? (turnOff ? 'off' : undefined);", 'const to = chosen;']]);
+mutant('worker update: the turn-off line does not say how to keep the cache on (pagefeather#2648)', SA, [[WC, 'To keep it on, run: OBJECT_CACHE_L2=on ${command}', '']]);
 mutant('worker remove: a dispatch list refused as entitlement is not read as no namespaces (pagefeather#3208)', SA, [[SF, "if (seen.size === 1 && !r.ok && noneWhen && noneWhen(r)) return [];", "if (false) return [];"]]);
 mutant('worker remove: any 403 of the dispatch list reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE)", "r.status === 403"]]);
 mutant('worker remove: any failure of the dispatch list reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE)", "true"]]);

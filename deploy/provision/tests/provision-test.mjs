@@ -363,9 +363,9 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
     r.steps.some((st) => st.resource === 'email-queue' && st.queue === 'b2-email' && st.created === true));
 }
 
-// #201 Phase 1 wave 2: the REAL default-on object-cache-L2 + async-email-queue
+// #201 Phase 1 wave 2: the REAL object-cache-L2 + async-email-queue
 // descriptors, end to end through provisionSite with the actual reducer output. A
-// default wp site now CREATES a per-site OC_KV namespace (id injected into the
+// wp site with both now CREATES a per-site OC_KV namespace (id injected into the
 // OC_KV binding) and a per-site durable-email queue PLUS its dead-letter queue
 // (queue_name injected into the EMAIL_QUEUE producer binding), all BEFORE the
 // script deploys. This guards the per-site (not shared) decision end to end.
@@ -373,9 +373,9 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   const rec = recorder();
   const name = 'wave2';
   const mediaBucket = mediaBucketName(name);
-  // object-cache-l2 is default-on; async-email-queue is OPT-IN, so enable it here to
+  // object-cache-l2 (pagefeather#2648) and async-email-queue are OPT-IN, so enable both to
   // exercise BOTH per-site resource ops (the KV create and the queue + dlq create).
-  const opts = { mediaBucket, siteOrigin: `https://${name}.skyphusionwp.dev`, location: 'enam', enable: ['async-email-queue'] };
+  const opts = { mediaBucket, siteOrigin: `https://${name}.skyphusionwp.dev`, location: 'enam', enable: ['object-cache-l2', 'async-email-queue'] };
   const r = await provisionSite({ acct: ACCT, token: 'T', fetchImpl: rec.fetchImpl }, {
     kind: 'wp', name, namespace: 'wp-wfp', kvId: 'KV', hostname: `${name}.skyphusionwp.dev`,
     compatibilityDate: '2026-07-01', mainModule: 'index.js',
@@ -390,7 +390,7 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   const meta = await metaOf(deploy);
   const byType = (t) => meta.bindings.filter((bd) => bd.type === t);
   const varOf = (n) => byType('plain_text').find((bd) => bd.name === n);
-  ok('wave2: OBJECT_CACHE_L2=on and ASYNC_EMAIL_QUEUE=on are default vars in the deploy',
+  ok('wave2: OBJECT_CACHE_L2=on and ASYNC_EMAIL_QUEUE=on are vars in the deploy',
     varOf('OBJECT_CACHE_L2') && varOf('OBJECT_CACHE_L2').text === 'on' &&
     varOf('ASYNC_EMAIL_QUEUE') && varOf('ASYNC_EMAIL_QUEUE').text === 'on');
   ok('wave2: OC_KV binds the CREATED per-site namespace id (injected, not a shared store)',

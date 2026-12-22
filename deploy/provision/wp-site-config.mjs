@@ -315,21 +315,18 @@ export const B_DOSQL_DESCRIPTORS = [
       return { PURGE_TOKEN: purgeToken };
     },
   },
-  // Object-cache L2 (#218), DEFAULT-ON: a per-site KV namespace behind the
-  // in-isolate object cache, so a cold b-dosql isolate reads KV instead of
-  // recomputing from SQLite. index.js ocL2On() turns L2 on from OBJECT_CACHE_L2=on
-  // plus the OC_KV binding (the base object cache is already on via PHP_IN_DO +
-  // DB_IN_DO). PER-SITE, not a shared platform namespace. The PHP pkey
-  // (object-cache-js.php) carries no tenant id, but since pagefeather#3357 the
-  // runtime key (ocL2Key) carries the site namespace SITE_NAME@host, so sharing
-  // one KV namespace no longer cross-serves alloptions; one namespace per site is
-  // still the default (a token that reads one site reads only that site). This mirrors
-  // approach A's proven per-site OC_KV (wp-wfp-<name>-oc). The resourceCreateOp
-  // creates the namespace (idempotent by title) and injects its assigned id into the
-  // OC_KV binding, exactly as approach A's kvNamespaces injection does.
+  // Object-cache L2 (#218), OPT-IN since pagefeather#2648: a per-site KV namespace behind the in-isolate object cache.
+  // It was default-on; a measurement on Workers Free made every page class slower with it (docs/results.md). index.js
+  // ocL2On() turns L2 on from OBJECT_CACHE_L2=on plus the OC_KV binding (the base object cache is already on via
+  // PHP_IN_DO + DB_IN_DO), so a default site has no var and no namespace. PER-SITE, not a shared platform namespace. The
+  // PHP pkey (object-cache-js.php) carries no tenant id, but since pagefeather#3357 the runtime key (ocL2Key) carries the
+  // site namespace SITE_NAME@host; one namespace per site is still the default (a token that reads one site reads only
+  // that site). This mirrors approach A's per-site OC_KV (wp-wfp-<name>-oc). The resourceCreateOp creates the namespace
+  // (idempotent by title) and injects its assigned id into the OC_KV binding, as approach A's kvNamespaces injection does.
+  // Enabling it is the operator's choice, so it is recorded (OC_L2_RECORD) and `site update` keeps it.
   {
-    name: 'object-cache-l2', default: true,
-    vars: () => ({ OBJECT_CACHE_L2: 'on' }),
+    name: 'object-cache-l2', default: false,
+    vars: () => ({ OBJECT_CACHE_L2: 'on', [OC_L2_RECORD]: 'on' }),
     bindings: () => [{ type: 'kv_namespace', name: 'OC_KV' }],
     resourceCreateOp: async (ctx, { cfg, bindings }) => {
       const title = ocKvNamespaceName(cfg.name);
@@ -761,6 +758,36 @@ export function aBindings({
     { type: 'send_email', name: 'EMAIL' },
     ...extra,
   ];
+}
+
+// pagefeather#2648: the persistent object cache (L2) is off by default on b-dosql. OC_L2_RECORD keeps what the operator
+// set. A live OBJECT_CACHE_L2 alone proves nothing: add wrote `on` for every b-dosql site.
+export const OC_L2_RECORD = 'OBJECT_CACHE_L2_SET';
+
+// What an update of a b-dosql site does with its L2 switch. `live` is the live binding list, secrets included.
+// OBJECT_CACHE_L2 in the environment sets the switch and is recorded. Else a recorded choice stays as it is live. Else a
+// site set up for Redis stays as it is (that is a choice too). Else a live `on` goes to off. A live `off` never turns on
+// by itself. The OC_KV binding is never removed here: `worker remove` finds the namespace by it, and the operator can turn
+// the cache on again. `command` is the update the operator ran, for the line that says how to keep the cache on.
+export function objectCacheAtUpdate(live, env = {}, { command, fail }) {
+  const v = env.OBJECT_CACHE_L2;
+  if (v !== undefined && v !== '' && v !== 'on' && v !== 'off') fail(`OBJECT_CACHE_L2 must be on or off, not ${v}. Nothing was uploaded.`);
+  const chosen = v === 'on' || v === 'off' ? v : undefined;
+  const textOf = (name) => live.find((b) => b.type === 'plain_text' && b.name === name)?.text;
+  // Read only: no deploy path writes this name (N9). A secret value cannot be read, so a secret counts as Redis.
+  const redis = live.some((b) => b.name === 'OBJECT_CACHE_BACKEND' && (b.type === 'secret_text' || (b.type === 'plain_text' && b.text === 'redis')));
+  if (chosen === 'on' && !redis && !live.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV')) {
+    fail('OBJECT_CACHE_L2=on needs an OC_KV binding, and this site has none. Nothing was uploaded.');
+  }
+  const turnOff = chosen === undefined && !redis && textOf(OC_L2_RECORD) === undefined && textOf('OBJECT_CACHE_L2') === 'on';
+  const to = chosen ?? (turnOff ? 'off' : undefined);
+  if (to === undefined) return { bindings: live };
+  const bindings = live.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE_L2' || (chosen && b.name === OC_L2_RECORD))));
+  bindings.push({ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: to });
+  if (chosen) bindings.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });
+  const line = chosen ? `OBJECT_CACHE_L2=${to} (from your environment).`
+    : `This update turns the persistent object cache off (the new default). To keep it on, run: OBJECT_CACHE_L2=on ${command}`;
+  return { bindings, line };
 }
 
 // The OC_KV object-cache L2 namespace title for a site, the one name both the
