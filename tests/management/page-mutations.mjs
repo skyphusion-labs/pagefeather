@@ -34,7 +34,7 @@ const mutants = [
   ['C02', client, 'all.length > limit ?', 'false ?', shown],
   ['C03', client, 'detail.textContent = value;', 'detail.innerHTML = value;', shown],
   ['C04', client, 'if (value) history.replaceState', 'if (!value) history.replaceState', 'register: the page names the host'],
-  ['C05', client, 'button.hidden = !link;', 'button.hidden = false;', 'register: with no link'],
+  ['C05', client, 'say(noLink);', 'say(noLink); button.hidden = false;', 'register: with no link'],
   ['C06', client, 'if (!test || all.length', 'if (all.length', blocked],
   ['C07', client, 'all.length > MEMBER_LIMIT) {', 'false) {', blocked],
   ['C08', client, '} else if (!change.onePersonConfirms) {', '} else if (false) {', blocked],
@@ -45,6 +45,10 @@ const mutants = [
   ['C13', client, 'say(messages.stopped);\n    return enable(true);', 'return;', 'a cancelled passkey request'],
   ['C14', client, 'remove();\n    say(gone);', 'say(gone);', 'expired'],
   ['C15', client, `byId('done-title').focus();\n}\n\nasync`, '}\n\nasync', confirmTest],
+  ['C17', client, `if (begun.kind === 'limited') return stop(`, `if (false) return stop(`, 'limit at the registration page'],
+  ['C18', client, `if (begun.kind === 'limited') {`, 'if (false) {', 'limit at the load of a change'],
+  ['C19', client, 'if (begun.adminOrigin !== shown) {', 'if (false) {', 'limit at the registration page'],
+  ['C20', client, 'retryAfter: value.error.retryAfter, ', '', 'limit at a second try'],
   ['C16', client, `if (done.kind !== 'ok') return stop(`, `if (false) return stop(`, 'a lost reply to a registration'],
 ];
 

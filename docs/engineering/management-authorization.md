@@ -289,18 +289,25 @@ import `pages.mjs`.
 - Each page has a policy with no inline script or style, no other origin and no
   frame, and `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 - The pages use no cookie, no browser storage and no login.
-- A stored value is shown as text only, in a marked box. Each control character and
-  direction character is replaced, and a value is cut at 200 characters.
+- A stored value is plain text in a list, so it does not look like an input. Each
+  control character and direction character is replaced, and a value is cut at
+  200 characters. The site address is the largest value.
+- The register page shows the stored WordPress admin address before it makes a
+  passkey. It asks for a challenge when it loads.
 - The site and each item stand above the buttons. A change that the page cannot
   show in full, and a site that needs a second person, have no confirm button.
 - The page compares the record again before it asks for the passkey. If the record
   differs, the page shows the new one and asks nothing.
 - The return link uses the stored admin origin and adds `pagefeather_change` with the
-  change ID. No value of the request can change it.
+  change ID. No value of the request can change it. This link is not final: the
+  WordPress screens (#3248) set it.
 - A refusal does not say why. An expired change and a change of another site look
   the same.
 - Only a test change has a confirm button. It has no package and starts no work.
-- Each load of the page of a change makes one challenge.
+- Each load of either page makes one challenge. When the limit of open challenges
+  is reached, the service answers 429 with `limited` and `retryAfter` in
+  milliseconds. The page says when to try again and does not retry by itself.
+  The routes do not send this answer yet (#3894), and the tests stub it.
 
 The tests run the pages in headless Google Chrome with a virtual authenticator
 (`management/pages_browser_test.mjs`). Set `PF_CHROME` if the browser is not in a

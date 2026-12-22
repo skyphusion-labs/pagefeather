@@ -3,19 +3,21 @@
 // and no build step. String.raw keeps the text as written. Do not use a backtick
 // or a dollar sign with a brace inside it. pages_test.mjs parses each script.
 
-export const style = String.raw`:root { color-scheme: light dark; --line: #767676; --accent: #0b57d0; }
-@media (prefers-color-scheme: dark) { :root { --accent: #a8c7fa; } }
+export const style = String.raw`:root { color-scheme: light dark; --accent: #0b57d0; --on-accent: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --accent: #a8c7fa; --on-accent: #062e6f; } }
 body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }
 main { max-width: 40rem; margin: 0 auto; padding: 1rem; }
 h1, h2 { line-height: 1.2; }
 dt { font-weight: 600; margin-top: .75rem; }
 dd { margin: 0; overflow-wrap: anywhere; }
-.stored { border: 1px solid var(--line); border-radius: .25rem; padding: .25rem .5rem;
-  font-family: ui-monospace, monospace; white-space: pre-wrap; direction: ltr; unicode-bidi: isolate; }
+/* A stored value is read only, so it has no box that looks like an input. */
+.stored { padding-left: .75rem; white-space: pre-wrap; direction: ltr; unicode-bidi: isolate; }
+.site { font-size: 1.75rem; font-weight: 700; line-height: 1.3; }
 .note { border-left: .25rem solid var(--accent); padding-left: .75rem; }
 .code { font: 700 1.5rem ui-monospace, monospace; }
 button { font: inherit; padding: .6rem 1rem; margin: .5rem .5rem 0 0; cursor: pointer; color: inherit; background: transparent;
   border: 2px solid var(--accent); border-radius: .25rem; }
+button.primary { background: var(--accent); color: var(--on-accent); }
 button:disabled { cursor: progress; opacity: .6; }
 a { color: var(--accent); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -54,7 +56,7 @@ export async function post(api, step, body) {
     const response = await fetch(api + step, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body), credentials: 'omit', cache: 'no-store', redirect: 'error' });
     const value = await response.json();
-    return response.ok ? { ...value, kind: 'ok' } : { kind: value.error.kind };
+    return response.ok ? { ...value, kind: 'ok' } : { retryAfter: value.error.retryAfter, kind: value.error.kind };
   } catch { return { kind: 'lost' }; }
 }
 
@@ -66,6 +68,14 @@ export const messages = Object.freeze({
   unknown: 'The result is not known. Do not send it again. Ask the operator to read the state.',
 });
 
+// The service allows a few open requests only. retryAfter is in milliseconds.
+// The page says when to try again and never tries by itself.
+export function limitedText(retryAfter, action) {
+  const wait = Number.isFinite(retryAfter) && retryAfter > 0 && retryAfter <= 300000 ? retryAfter : 300000;
+  const at = new Date(Date.now() + Math.ceil(wait / 1000) * 1000).toISOString().slice(11, 19);
+  return 'Too many passkey requests are open. Nothing changed. Wait until ' + at + ' UTC, then ' + action + '.';
+}
+
 // The text for a failed step that writes. A lost reply can hide a change.
 export function failureText(kind) {
   if (kind === 'lost' || kind === 'unknown') return messages.unknown;
@@ -73,24 +83,14 @@ export function failureText(kind) {
 }
 `;
 
-export const register = String.raw`import { byId, failureText, fromBase64, messages, post, say, toBase64 } from './ui.js';
+export const register = String.raw`import { byId, clean, failureText, fromBase64, limitedText, messages, post, say, toBase64 } from './ui.js';
 
 const api = document.querySelector('main').dataset.api, button = byId('register');
 const noLink = 'Open the one-time link that the operator gave you.';
-let link = '';
-
-// The secret is in the fragment, so the browser does not send it with the page
-// request. Remove it from the address bar and the history at once.
-function readLink() {
-  const value = location.hash.slice(1);
-  if (value) history.replaceState(null, '', location.pathname);
-  link = /^[A-Za-z0-9_-]{43}$/.test(value) ? value : '';
-  button.hidden = !link;
-  button.disabled = false;
-  say(link ? '' : noLink);
-}
-addEventListener('hashchange', readLink);
-readLink();
+const check = 'Check the WordPress admin address. Then press the button again.';
+// Make a new challenge before the old one ends. The server decides expiry.
+const FRESH = 240000;
+let link = '', kept = null, shown = '';
 
 function stop(text, again) {
   say(text);
@@ -98,12 +98,60 @@ function stop(text, again) {
   button.disabled = false;
 }
 
+async function begin() {
+  return { ...await post(api, 'registration/begin', { link }), at: performance.now() };
+}
+
+// The begin step adds no passkey, so a person can safely try it again.
+function closed(begun) {
+  if (begun.kind === 'limited') return stop(limitedText(begun.retryAfter, 'press the button again'), true);
+  if (begun.kind === 'refused') return stop(messages.refused, false);
+  return stop(messages.unavailable, true);
+}
+
+function show(begun) {
+  shown = begun.adminOrigin;
+  byId('site-address').textContent = clean(shown, 300);
+  byId('address').hidden = false;
+  kept = begun;
+}
+
+// The person sees the stored admin address before any passkey is made.
+async function load() {
+  say('');
+  const begun = await begin();
+  if (begun.kind !== 'ok') return closed(begun);
+  show(begun);
+  button.hidden = false;
+}
+
+// The secret is in the fragment, so the browser does not send it with the page
+// request. Remove it from the address bar and the history at once.
+function readLink() {
+  const value = location.hash.slice(1);
+  if (value) history.replaceState(null, '', location.pathname);
+  link = /^[A-Za-z0-9_-]{43}$/.test(value) ? value : '';
+  kept = null;
+  shown = '';
+  byId('address').hidden = true;
+  button.hidden = true;
+  button.disabled = false;
+  if (link) return load();
+  say(noLink);
+}
+addEventListener('hashchange', readLink);
+readLink();
+
 button.addEventListener('click', async () => {
   button.disabled = true;
   say(messages.waiting);
-  const begun = await post(api, 'registration/begin', { link });
-  // The begin step adds no passkey, so a lost reply is safe to repeat.
-  if (begun.kind !== 'ok') return stop(begun.kind === 'refused' ? messages.refused : messages.unavailable, true);
+  const begun = kept && performance.now() - kept.at < FRESH ? kept : await begin();
+  kept = null;
+  if (begun.kind !== 'ok') return closed(begun);
+  if (begun.adminOrigin !== shown) {
+    show(begun);
+    return stop(check, true);
+  }
   let made;
   try {
     const options = begun.options;
@@ -123,7 +171,7 @@ button.addEventListener('click', async () => {
 });
 `;
 
-export const confirm = String.raw`import { byId, clean, fact, failureText, fromBase64, messages, post, say, toBase64 } from './ui.js';
+export const confirm = String.raw`import { byId, clean, fact, failureText, fromBase64, limitedText, messages, post, say, toBase64 } from './ui.js';
 
 const { api, operation: operationId } = document.querySelector('main').dataset;
 const confirmButton = byId('confirm'), refuseButton = byId('refuse'), buttons = [confirmButton, refuseButton];
@@ -184,7 +232,10 @@ async function begin(purpose) {
 }
 
 function closed(begun) {
-  if (begun.kind === 'refused') {
+  if (begun.kind === 'limited') {
+    say(limitedText(begun.retryAfter, shown ? 'press the button again' : 'load this page again'));
+    enable(true);
+  } else if (begun.kind === 'refused') {
     remove();
     say(gone);
   } else {

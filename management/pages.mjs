@@ -63,10 +63,13 @@ const registerPage = (flow, tenant, site) => pageDocument({
   title: 'Register a passkey', module: 'register.js', data: { api: apiPath(tenant, site) },
   main: `<p class="note">This passkey is tied to the host
 <strong id="host">${escapeHtml(new URL(flow.origin).hostname)}</strong>. It works only on this host name.</p>
+<dl id="address" hidden>
+<dt>WordPress admin address</dt><dd class="stored site" id="site-address"></dd>
+</dl>
 <dl>
 ${siteFacts(tenant, site)}
 </dl>
-<button type="button" id="register" hidden>Register a passkey</button>
+<button type="button" class="primary" id="register" hidden>Register a passkey</button>
 <section id="done" hidden>
 <h2 id="done-title" tabindex="-1">The passkey waits for the operator</h2>
 <p>Read this code to the operator. The passkey works only after the operator accepts it.</p>
@@ -81,7 +84,7 @@ const confirmPage = (tenant, site, operationId) => pageDocument({
   main: `<div id="change" hidden>
 <h2>Site</h2>
 <dl>
-<dt>Site address</dt><dd class="stored" id="site-address"></dd>
+<dt>Site address</dt><dd class="stored site" id="site-address"></dd>
 ${siteFacts(tenant, site)}
 </dl>
 <h2>Items</h2>
@@ -93,7 +96,7 @@ ${siteFacts(tenant, site)}
 <dl id="details"></dl>
 <p class="note" id="blocked" hidden></p>
 </div>
-<button type="button" id="confirm" hidden disabled>Confirm with passkey</button>
+<button type="button" class="primary" id="confirm" hidden disabled>Confirm with passkey</button>
 <button type="button" id="refuse" hidden disabled>Refuse this change</button>
 <section id="done" hidden>
 <h2 id="done-title" tabindex="-1"></h2>
