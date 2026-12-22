@@ -68,6 +68,8 @@ const mutants = [
   ['P54', flow, "'cache-control': 'no-store'", "'cache-control': 'public'", 'routes: the four handlers'],
   ['P55', store, 'AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL', 'AND c.policy_revision = o.policy_revision', 'a challenge works once'],
   ['P56', store, 'conditions.push(onePersonConfirms, passkeyGranted, ', 'conditions.push(onePersonConfirms, ', 'a passkey, grant or policy'],
+  ['P57', flow, 'async ({ tenant, site, link }) =>', 'async ({ tenant, site, link, ttl }, MAX_TTL = { challenge: ttl ?? 300000 }) =>', 'the challenge lifetime'],
+  ['P58', flow, 'async ({ tenant, site, operationId, purpose }) =>', 'async ({ tenant, site, operationId, purpose, ttl }, MAX_TTL = { challenge: ttl ?? 300000 }) =>', 'the challenge lifetime'],
 ];
 
 const tests = read('webauthn_test.mjs') + read('passkeys_test.mjs') + read('passkeys-contract.mjs');

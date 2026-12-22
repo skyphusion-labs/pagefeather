@@ -221,6 +221,30 @@ export const passkeyCases = {
     await kind(f.flow.finishDecision(await f.sign(plain, second, 'refuse', { signCount: 0 })), 'ok');
   },
 
+  // The limit on live challenges bounds the request rate only if no caller can
+  // make the lifetime shorter.
+  async 'the challenge lifetime is fixed and no caller input changes it'(host) {
+    const f = await world(host), ttls = [];
+    const store = { ...f.store, challenges: { ...f.store.challenges,
+      issue: input => { ttls.push(input.ttl); return f.store.challenges.issue(input); } } };
+    const flow = passkeyFlow({ store, origin, rpId });
+    const link = await f.link(), { operationId } = await f.change();
+    const steps = [['beginRegistration', 'registration/begin', { link }],
+      ['beginDecision', 'decision/begin', { operationId, purpose: 'confirm' }],
+      ['beginDecision', 'decision/begin', { operationId, purpose: 'refuse' }]];
+    for (const [step, path, input] of steps) {
+      for (const extra of [{}, { ttl: 1, timeout: 1, lifetime: 1, expiresAt: 1 }]) {
+        const begun = await kind(flow[step]({ ...site, ...input, ...extra }), 'ok');
+        assert.equal(begun.options.timeout, 300000);
+      }
+      assert.equal((await post(flow, path, input)).status, 200);
+      assert.deepEqual(ttls.splice(0), [300000, 300000, 300000], step);
+      for (const ttl of [1, '1']) assert.equal((await post(flow, path, { ...input, ttl })).status, 400);
+      assert.equal((await post(flow, path, input, { search: '?ttl=1' })).status, 400);
+      assert.deepEqual(ttls, [], 'a refused request makes no challenge');
+    }
+  },
+
   async 'a passkey, grant or policy that ends before the last write stops the work'(host) {
     const f = await world(host);
     const cases = {
