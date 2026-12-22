@@ -739,6 +739,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   }
   if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);
   if (hosted) out(`replies of the version from before a change, during a wait: ${older}`);
+  // Deno takes the request for no idle connection, but it does not show which connection a read used.
+  if (hosted) out('reads on a new connection: not known (Deno does not show it)');
   out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
   out('commands:\n  ' + [...new Set(commands)].join('\n  '));
   if (!clean) {

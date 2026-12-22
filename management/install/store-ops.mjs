@@ -75,8 +75,10 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
         `/database/v2/databases/${encodeURIComponent(access.databaseId)}/auth/generate`,
         { json: { authorization: readOnly ? 'read-only' : 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });
       const token = required(made.token);
-      driver = drivers.bunny.open({ endpoint: await bunnyEndpoint(access), token,
-        fetcher: noted({ provider: 'bunny', secrets: [access.key, token], ids: [access.databaseId] }) });
+      const endpoint = await bunnyEndpoint(access);
+      driver = drivers.bunny.open({ endpoint, token,
+        fetcher: noted({ provider: 'bunny', secrets: [access.key, token],
+          ids: [access.databaseId, new URL(endpoint).hostname] }) });
     }
     return { driver, writable: drivers[access.provider].writes === true };
   }

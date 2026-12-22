@@ -2,7 +2,7 @@
 // hosted install (#3867). The providers are simulated; each has a real SQLite database behind it.
 import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { mkdirSync, rmdirSync, unlinkSync } from 'node:fs';
+import { mkdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
@@ -397,6 +397,41 @@ for (const host of ['cloudflare', 'bunny']) {
       noSecret(stopped.message);
       w.cloud.state.storeRefusal = null;
       ok(await w.run(['install']));
+    } finally { await w.done(); }
+  });
+}
+
+test('a host name of the store database is not printed (simulated bunny)', () => withSite('bunny', async w => {
+  const [id] = w.cloud.state.databases.keys();
+  const host = `${id.replace('_', '-')}-fake.lite.bunnydb.net`.toLowerCase();
+  w.cloud.state.storeRefusal = { status: 429, body: { message: `no answer from ${host} for this read` } };
+  const listed = await w.run(['site', 'list', '--tenant', 't']);
+  assert.match(listed.message, /HTTP 429: no answer from \[redacted\] for this read/);
+  assert.ok(!listed.message.toLowerCase().includes(host), listed.message);
+}));
+
+// No provider was seen to send a part or an encoded form of a secret. The words and the code stay.
+test('a long run that can be a part of a secret is not printed (simulated cloudflare)', () => withSite('cloudflare', async w => {
+  const part = 'Zml4dHVyZS1wYXJ0LW9mLWEtc2VjcmV0';
+  w.cloud.state.storeRefusal = { status: 400, body: { success: false, errors: [{ code: 7500,
+    message: `SQLITE_CONSTRAINT_FOREIGNKEY near ${part}%3D%3D and ${'a1'.repeat(12)} end` }] } };
+  const listed = await w.run(['site', 'list', '--tenant', 't']);
+  assert.match(listed.message, /HTTP 400, code 7500: SQLITE_CONSTRAINT_FOREIGNKEY near \[redacted\] and \[redacted\] end/);
+}));
+
+for (const host of ['cloudflare', 'bunny']) {
+  test(`a damaged record does not hide the store error (simulated ${host})`, async () => {
+    const w = await world(host);
+    try {
+      // The record is damaged while the run waits for the provider.
+      Object.defineProperty(w.cloud.state, 'storeRefusal', { get() {
+        writeFileSync(w.record, '{"cut');
+        return refusals[host];
+      } });
+      const stopped = await w.run(['install']);
+      assert.match(stopped.message, shown[host]);
+      assert.match(stopped.message, /The record was not read, so it is not known what was done/);
+      assert.equal(stopped.code, 3, stopped.message);
     } finally { await w.done(); }
   });
 }

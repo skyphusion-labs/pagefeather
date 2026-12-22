@@ -314,8 +314,9 @@ the record. They take `--token-file` and `--account` as `install` does.
 ## A store request that is refused
 
 When the provider refuses a store request, the command prints the status of the reply, the code and
-the text of the provider, and a plain reason if it knows one. The text holds no key and no account or
-database id. On Cloudflare, a daily limit of the D1 plan is one such reason: it starts again at
+the text of the provider, and a plain reason if it knows one. The text holds no key, no account or
+database id and no host name of the database. A run of 24 or more token characters is taken out too,
+because it can be a part of a key. On Cloudflare, a daily limit of the D1 plan is one such reason: it starts again at
 midnight UTC. `install`, `upgrade` and `move-store` also name the steps that are done; run the same
 command again. A refused read stores nothing. For a write with no clear answer, the command says that
 it is not known if the write was stored. The running service gives a visitor `store_unavailable`

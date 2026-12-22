@@ -1,15 +1,21 @@
 // Why a provider refused a store request (#4001), for the operator machine only. The running service never
 // imports this file: it answers "store_unavailable" and gives no text of a provider to a visitor.
 
+// A long run can be a part or an encoded form of a secret. A word of one case with no digit stays, so that
+// an error code such as SQLITE_CONSTRAINT_FOREIGNKEY is still shown.
+const long = run => /^(?:[A-Z_-]+|[a-z_-]+)$/.test(run) ? run : '[redacted]';
+
 // The text of a refusal, made safe to print: no credential and no id of the request, no long hex string or
-// UUID, printable ASCII, 300 characters.
+// UUID, no other run of 24 or more token characters, printable ASCII, 300 characters.
 export function safeText(text, { secrets = [], ids = [] } = {}) {
   let safe = String(text);
   // An id that is short can be a normal word of the text, so only a long one is taken out by its value.
   for (const value of [...secrets, ...ids.filter(id => String(id).length >= 12)]) {
-    if (value) safe = safe.split(String(value)).join('[redacted]');
+    // A host name can be written with capitals, so the case is not read.
+    if (value) safe = safe.replace(new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[redacted]');
   }
   return safe.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}/gi, '[redacted]')
+    .replace(/[A-Za-z0-9_+/=%-]{24,}/g, long)
     .replace(/[^\x20-\x7e]+|\s+/g, ' ').trim().slice(0, 300);
 }
 

@@ -206,19 +206,23 @@ function withReason(error, store, argv) {
   const failed = [error, error?.cause].find(item => item?.name === 'StoreError' || item?.message === 'store_unavailable');
   if (!why || !failed) return error;
   const { verb, provider, record: path = join(homedir(), '.pagefeather', `manage-${provider}.json`) } = parseManage(argv);
-  let done = [];
+  let done = [], unread = false;
   if (stepVerbs.includes(verb)) {
-    done = Object.entries(loadRecord(path)?.steps ?? {}).filter(([, step]) => step.state === 'created')
-      .map(([kind, step]) => `${kind} ${step.name}`);
+    // A damaged record must not hide the reason of the store error.
+    try {
+      done = Object.entries(loadRecord(path)?.steps ?? {}).filter(([, step]) => step.state === 'created')
+        .map(([kind, step]) => `${kind} ${step.name}`);
+    } catch { unread = true; }
   }
   const known = failed.kind === 'unavailable';
   // With a known cause, advice about the store would be wrong. Without one, keep it.
   const lead = failed === error ? `${error.message}: ` : why.plain ? `${failed.message}: ` : `${error.message} `;
   const after = !known ? ' It is not known if the last write was stored.' : ' The refused request stored nothing.';
-  const next = done.length ? ` Done before this stop, and in the record: ${done.join(', ')}. ` +
+  const next = unread ? ' The record was not read, so it is not known what was done before this stop. ' +
+    'Repair the record before you run a command again.' : done.length ? ` Done before this stop, and in the record: ${done.join(', ')}. ` +
     'Run the same command again: it continues from there.' : ' Run the same command again when the cause is gone.';
   return Object.assign(new Error(`${lead}${why.text}${after}${next}`),
-    { exitCode: known ? (done.length ? 3 : 2) : error.exitCode });
+    { exitCode: known ? (done.length || unread ? 3 : 2) : error.exitCode });
 }
 
 export async function runManage(argv, env, io, deps = {}) {
