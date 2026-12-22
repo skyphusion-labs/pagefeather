@@ -82,7 +82,8 @@ a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -
 # What is attested is what was built (#3855, #3860). The download step starts with one exact block: its name, env, run, the
 # download and the three comparisons, contiguous and in order, so nothing can sit before or between those lines. The step has no
 # other key (no if:, shell: or continue-on-error:, before or after run:). The first attest step is the next step, and the three
-# attest steps are adjacent. A missing line or step is red, never an empty pass.
+# attest steps are adjacent. An attest step has the keys name, uses and with, in that order, and no other. No step of the job has
+# an if:, so no attest or dispatch step can run after a failed step. A missing line or step is red, never an empty pass.
 # LIMIT: this reads the file. It does not run the shell, and it does not see what an earlier step leaves in the environment.
 # Lines of the download step AFTER the block are not pinned, so a later line that rewrites a compared file is not seen.
 IFS= read -r -d '' block <<'BLOCK'
@@ -112,6 +113,14 @@ attn=$(awk -F'\t' '$2 ~ /^(      - |        )uses: actions\/attest-build-provena
 [ -n "$vn" ] && [ "$attn" = "$((vn + 1))
 $((vn + 2))
 $((vn + 3))" ]; ok "the three attest steps are adjacent, by step position" $?
+# keys <step number>: the keys of one step, on its "- " line and at key indent
+keys() { awk -F'\t' -v s="$1" '$1==s { l=substr($0, index($0,"\t")+1); if (sub(/^      -[ \t]*/, "", l) || (l ~ /^        [^ #]/ && sub(/^        /, "", l))) { sub(/:.*/, "", l); print l } }' <<< "$rsteps"; }
+for i in 1 2 3; do
+  [ -n "$vn" ] && [ "$(keys "$((vn + i))")" = "name
+uses
+with" ]; ok "attest step $i has no key but name, uses and with" $?
+done
+[ -n "$rsteps" ] && ! grep -qE "$(printf '\t')(      -[ \t]+|        )[\"']?if[\"']?[ \t]*:" <<< "$rsteps"; ok "no step of release-bundle publish has an if:" $?
 ! has "$rpub" 'continue-on-error'; ok "no step of release-bundle publish has continue-on-error, so a failed comparison blocks the attestations" $?
 
 # ---- mutations: only at the top level
@@ -242,6 +251,16 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate step-between-attests release-bundle.yml "$attest_3" "$touch_step$attest_3"
   mutate cmp-step-shell-after-run release-bundle.yml "$attest_1" "        shell: bash {0}
 $attest_1"
+  n_first='      - name: Attest a.SHA256SUMS (the npm package pins its digest, #2006)
+'
+  n_last='      - name: Attest the WASIX operator for the npm package
+'
+  always='        if: always()
+'
+  mutate attest-first-always release-bundle.yml "$n_first" "$n_first$always"
+  mutate attest-last-always release-bundle.yml "$n_last" "$n_last$always"
+  mutate dispatch-always release-bundle.yml "$dispatch" "$dispatch
+        if: always()"
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
