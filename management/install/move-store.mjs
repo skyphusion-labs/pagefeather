@@ -199,19 +199,29 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       // The record says "cancelling" only when the cancel can go on: from then "move-store" does not go on.
       const going = () => { move.cancelling = true; save(); };
       await target.again(record, { ...options, newStoreMayBeGone: true });
-      const made = await target.exists(record);
+      let made = await target.exists(record);
       const source = await side('old', move.source.storeId);
       await settle();
       let row = await writerOf(source);
       if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {
-        if (!made) {
-          out(target.remakes && !move.cancelling ? NEW_STORE_REMADE : NEW_STORE_GONE);
+        // After a cancel started, "move-store" does not go on. So the cancel makes a lost local file again.
+        const remake = target.remakes && move.cancelling;
+        if (!made && !remake) {
+          out(target.remakes ? NEW_STORE_REMADE : NEW_STORE_GONE);
           return 3;
         }
         let destination;
         try {
-          destination = await side('new', move.destination.storeId);
           const snapshot = await fileSnapshot(recordPath, move.digest);
+          if (remake) { await target.create(record); made = true; }
+          destination = await side('new', move.destination.storeId);
+          // The new file can be empty or partly staged. A store that is given up is not staged again.
+          const staged = remake && await writerOf(destination);
+          if (remake && (!staged || staged.phase === 'paused' && staged.generation === stagedGeneration(snapshot) &&
+            (await newestEvent(destination.driver))?.event !== 'writer.abandoned')) {
+            await stageSnapshot(destination, snapshot,
+              { expectedStoreId: destination.storeId, claimId: move.claims.stage, actor });
+          }
           going();
           await cancelMove({ source, destination, snapshot, actor,
             claimIds: { abandon: move.claims.abandon, reclaim: move.claims.reclaim } });

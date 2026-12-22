@@ -40,7 +40,8 @@ export const lostRecord = 'The record is the only list of what was made. If you 
   'with their service credential, until you delete them by hand. Keep a copy.';
 
 export function manager({ provider, store, recordPath, out, packageVersion, bundleDirectory, fetchImpl = fetch, lossWindow,
-  sleep = ms => new Promise(done => setTimeout(done, ms)), now = () => new Date().toISOString() }) {
+  sleep = ms => new Promise(done => setTimeout(done, ms)), now = () => new Date().toISOString(),
+  clock = () => performance.now() }) {
   const save = record => saveRecord(recordPath, record);
   const bundleOf = () => verifyBundle(provider.name, bundleDirectory ? { directory: bundleDirectory } : {});
 
@@ -234,9 +235,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
   // The quiet wait, with a hard end. read gets the time that is left.
   function lasting(read) {
-    const end = Date.parse(now()) + SWITCH_WAIT_MS;
-    return quiet(() => read(end - Date.parse(now())),
-      { sleep, inTime: () => Date.parse(now()) < end, clock: () => Date.parse(now()) });
+    // The wall clock can jump, so the wait is counted by a clock that only goes on.
+    const end = clock() + SWITCH_WAIT_MS;
+    return quiet(() => read(end - clock()), { sleep, inTime: () => clock() < end, clock });
   }
   const serves = (record, wanted) => lasting(async wait => await running(record, wait) === wanted);
   // Read after "on" was sent.

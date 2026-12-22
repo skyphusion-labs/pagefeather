@@ -328,6 +328,29 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       } else assert.match(result.text, /no command opens it again/);
     });
 
+  // A cancel that started stops "move-store". So on local the cancel itself makes the lost file again.
+  if (host === 'local') for (const stops of [['writer.abandoned'], ['writer.reclaimed'], ['writer.reclaimed', 'store.restore']]) {
+    pair(`a cancel that stopped at ${stops[0]} and then lost the new file ends${stops[1] ? `, stopped again at ${stops[1]}` : ''}`,
+      async ({ run, ok, read, failAt, pending, writer, loseNew, snapshot }) => {
+        const before = await read();
+        failAt('writer.open');
+        await run('move-store');
+        failAt(stops[0]);
+        assert.equal((await run('move-store', '--cancel')).code, 3);
+        assert.equal((await read()).move.cancelling, true);
+        await loseNew();
+        if (stops[1]) {
+          failAt(stops[1]);
+          assert.equal((await run('move-store', '--cancel')).code, 3);
+          assert.equal(pending(), null, 'the fault was reached');
+        }
+        assert.match(await ok('move-store', '--cancel'), /cancelled: the service uses the old store/);
+        assert.equal((await read()).move, undefined);
+        assert.equal((await writer(before.storeId)).phase, 'active');
+        await assert.rejects(stat(snapshot), { code: 'ENOENT' });
+      });
+  }
+
   pair('a lost snapshot file after the retire is named, and so is the dead end',
     async ({ run, failAt, snapshot }) => {
       failAt('writer.open');

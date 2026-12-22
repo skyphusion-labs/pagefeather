@@ -30,14 +30,16 @@ const verbMutants = [
   ['V13', verb, 'stat.uid !== process.getuid()', 'false', 'simulated \\w+: a snapshot file that is not the one of the move'],
   ['V14', verb, 'await settle();\n      let row', 'let row', 'simulated \\w+: a cancel waits out the loss window'],
   ['V15', verb, 'newStoreMayBeGone: true', 'newStoreMayBeGone: false', 'simulated \\w+: a cancel goes on when the new database is gone'],
-  ['V16', verb, 'if (!made) {\n          out(target.remakes', 'if (false) {\n          out(target.remakes', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V16', verb, 'if (!made && !remake) {', 'if (false) {', 'simulated \\w+: a new database that is gone after the retire'],
   ['V17', verb, 'const line = target.stale?.(record);', 'const line = null;', 'simulated \\w+: a move with a store token that may be valid'],
   ['V18', 'install/engine.mjs', "|| !(await isGone('database', step));", ';', 'simulated \\w+: one read that does not show the new database'],
   ['V19', verb, "const left = await target.end(record, 'old');", 'const left = null;', 'simulated \\w+: a move ends the service token of the old database'],
   ['V20', verb, 'record.generation === move.source.generation ? [] : await target.publish(record)', '[]', 'simulated \\w+: a late reply of an old copy starts the proof after a cancel'],
   ['V21', verb, 'await target.again(record, { ...options, newStoreMayBeGone: true });', 'going();\n      await target.again(record, { ...options, newStoreMayBeGone: true });', 'simulated \\w+: a new database that is gone after the retire'],
   ['V22', verb, 'out(`Keep ${snapshotPath(recordPath)} and the new database until this move ends.`);', '', 'simulated \\w+: the command says what to keep'],
-  ['V23', verb, 'target.remakes && !move.cancelling ? NEW_STORE_REMADE : NEW_STORE_GONE', 'NEW_STORE_GONE', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V23', verb, 'target.remakes ? NEW_STORE_REMADE : NEW_STORE_GONE', 'NEW_STORE_GONE', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V24', verb, 'const remake = target.remakes && move.cancelling;', 'const remake = false;', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
+  ['V25', verb, 'if (remake && (!staged', 'if (false && (!staged', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
 ];
 const moveMutants = [
   ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
@@ -378,7 +380,8 @@ const switchMutants = [
   ['W31', 'install/engine.mjs', "if (!publish) out('Only", "out('Only", 'bunny: --writes off says'],
   ['W32', 'install/bunny.mjs', 'await checkDraft();', '', 'bunny: a draft that changes while'],
   ['W33', 'install/engine.mjs', 'await backToOff(record, draft);', '', 'bunny: a last read of the published code that fails'],
-  ['W34', 'install/engine.mjs', 'inTime: () => Date.parse(now()) < end, clock', 'clock', 'bunny: the wait for the running service ends'],
+  ['W34', 'install/engine.mjs', 'inTime: () => clock() < end, clock', 'clock', 'bunny: the wait for the running service ends'],
+  ['W35', 'install/engine.mjs', 'const end = clock() + SWITCH_WAIT_MS;', 'clock = () => Date.parse(now()); const end = clock() + SWITCH_WAIT_MS;', 'bunny: a wall clock that jumps forward'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.

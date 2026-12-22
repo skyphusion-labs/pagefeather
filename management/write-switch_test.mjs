@@ -559,12 +559,31 @@ test('bunny: the wait for the running service ends after 2 minutes', () =>
       return takes();
     };
     let sleeps = 0;
-    const ports = { now: () => new Date(clock).toISOString(), sleep: async () => { sleeps++; } };
+    const ports = { clock: () => clock, sleep: async () => { sleeps++; } };
     const off = await run.at(ports, 'install', '--writes', 'off');
     assert.equal(off.code, 3, off.text);
     assert.equal(reads, 3);
     assert.ok(sleeps < 10, `${sleeps} waits after the time was over`);
   }));
+
+// A time sync or a laptop that wakes moves the wall clock. The quiet time is not counted by it.
+for (const [way, jump] of [['forward', 60_000], ['back', -60_000]]) {
+  test(`bunny: a wall clock that jumps ${way} does not change the quiet time`, () =>
+    fixture('bunny', async ({ run, hooks }) => {
+      assert.equal((await run('install', '--writes', 'on')).code, 0);
+      let wall = Date.parse('2026-01-01T00:00:00Z'), passed = 0, reads = 0;
+      hooks.answer = (url, init) => {
+        if (!isProbe(url, init)) return undefined;
+        if (++reads === 10) wall += jump;
+        return takesNone();
+      };
+      const off = await run.at({ now: () => new Date(wall).toISOString(), clock: () => passed,
+        sleep: async ms => { passed += ms; } }, 'install', '--writes', 'off');
+      assert.equal(off.code, 0, off.text);
+      assert.equal(reads, QUIET_MS / QUIET_GAP_MS + 1);
+      assert.ok(passed >= QUIET_MS, String(passed));
+    }));
+}
 
 test('the service store refuses a read of another store, another generation and a store with no writer', async () => {
   const db = new DatabaseSync(':memory:');
