@@ -290,9 +290,9 @@ def cov_red(label, old, new, want):
     check("%s: the planted text is in the coverage job" % label, old in seg)
     red(label, ci[:cov_at] + seg.replace(old, new, 1), want=want)
 COV_RUN = "        run: python3 -I tests/ci/coverage_gate.py\n"
-cov_red("a job-level if on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    if: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `if:`")
-cov_red("a job-level continue-on-error on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    continue-on-error: true\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `continue-on-error:`")
-cov_red("a name on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    name: cov\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `name:`")
+cov_red("a job-level if on coverage", "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    if: false\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "the coverage job has `if:`")
+cov_red("a job-level continue-on-error on coverage", "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    continue-on-error: true\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "the coverage job has `continue-on-error:`")
+cov_red("a name on coverage", "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    name: cov\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "the coverage job has `name:`")
 cov_red("coverage without a timeout", "    timeout-minutes: 30\n", "", "the coverage job has no timeout-minutes")
 cov_red("a step-level if in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        if: false\n", "a coverage step has")
 cov_red("a step-level continue-on-error in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        continue-on-error: true\n", "a coverage step has")
@@ -305,7 +305,7 @@ cov_red("the gate step without BASE_SHA", "          BASE_SHA: ${{ github.event.
 cov_red("the old literal floor back on coverage.php", COV_RUN, COV_RUN + "      - name: old\n        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0\n", "passes a floor")
 cov_red("the gate step removed", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors, renamed\n", "gate steps, not 1")
 cov_red("the self-test step removed", "run: python3 -I tests/ci/coverage_gate_test.py", "run: true", "does not run tests/ci/coverage_gate_test.py")
-red("coverage with a needs", ci[:cov_at] + ci[cov_at:].replace("    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    needs: [ci-doctor]\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", 1), want="the coverage job has `needs:`")
+red("coverage with a needs", ci[:cov_at] + ci[cov_at:].replace("    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    needs: [ci-doctor]\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", 1), want="the coverage job has `needs:`")
 red("no coverage job", ci.replace("\n  coverage:\n", "\n  coverage-renamed:\n", 1), want="no job with id coverage")
 # ernst's plants against the key denylist (pr 2694 review, c01 to c10): each is one edit of the coverage job and must fail the exact pin
 PIN = "is not the pinned text"

@@ -26,7 +26,7 @@ jobs:
   # Decides whether the build and e2e jobs run. PR: the PR's own files (merge base to head). Merge queue:
   # base_sha to head_sha, which covers every PR in the group. Plain git, no third-party action.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [runtime, packs]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -382,7 +382,7 @@ jobs:
   opcache-build:
     needs: [changes, opcache-build-run]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Gate
