@@ -135,6 +135,11 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/provision/bunny-jobs.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/bunny-jobs.mjs')).main(argv, env, io),
   },
+  manage: {
+    about: 'install, check, upgrade and remove the hosted management service (Preview)',
+    usage: async () => (await import('../management/install/command.mjs')).manageUsage,
+    run: async (argv, env, io) => (await import('../management/install/command.mjs')).runManage(argv, env, io),
+  },
   onboard: {
     about: 'old spelling of "db create" and "db attach" (pagefeather onboard --help)',
     usage: async () => ONBOARD_USAGE,

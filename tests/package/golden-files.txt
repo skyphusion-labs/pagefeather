@@ -61,4 +61,16 @@ deploy/release/pack-archive.mjs
 deploy/wasmer/cli.mjs
 deploy/wfp/dispatcher/worker.js
 deploy/wfp/outbound/worker.js
+management/bundle/manifest.json
+management/bundle/verify.mjs
+management/hosts/bunny-config.mjs
+management/hosts/cloudflare-config.mjs
+management/hosts/guard.mjs
+management/install/api.mjs
+management/install/bunny.mjs
+management/install/cloudflare.mjs
+management/install/command.mjs
+management/install/engine.mjs
+management/install/record.mjs
+management/install/store-ops.mjs
 package.json

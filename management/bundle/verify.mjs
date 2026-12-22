@@ -11,7 +11,8 @@ export const bundleFiles = Object.freeze({
 });
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export const distDirectory = fileURLToPath(new URL('./dist', import.meta.url));
+// The build output. It is not in git and not in the npm package.
+export const distDirectory = join(fileURLToPath(new URL('.', import.meta.url)), 'dist');
 
 export const readManifest = async () =>
   JSON.parse(await readFile(new URL('./manifest.json', import.meta.url), 'utf8'));

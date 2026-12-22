@@ -1,0 +1,66 @@
+// The install record (#3866). It is the only inventory of what an install made (B1, B4).
+// It holds names and ids. It holds no token, key or password (N10).
+import { randomBytes, randomUUID } from 'node:crypto';
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export const refuse = message => { throw Object.assign(new Error(message), { exitCode: 2 }); };
+
+const letters = 'abcdefghijklmnopqrstuvwxyz234567';
+export const installName = () => 'pf-mgmt-' + Array.from(randomBytes(8), byte => letters[byte % 32]).join('');
+
+export const newRecord = ({ provider, account, origin = null }) => ({
+  record: 1, provider, account, name: installName(), origin, storeId: randomUUID(), generation: 1,
+  steps: {}, store: {}, hostAccepted: null, release: null,
+});
+
+export function loadRecord(path) {
+  let text;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0) refuse(`The record ${path} must be a regular file with mode 600. Nothing was run.`);
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  let record;
+  try { record = JSON.parse(text); } catch { refuse(`The record ${path} is damaged. Nothing was run.`); }
+  if (record?.record !== 1 || !record.steps || !record.name) refuse(`The record ${path} has an unknown format. Nothing was run.`);
+  return record;
+}
+
+// Write a new file, flush it, and rename it over the old one. Flush the directory too.
+export function saveRecord(path, record) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const next = `${path}.${process.pid}.tmp`;
+  const fd = openSync(next, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(record, null, 2) + '\n');
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+  renameSync(next, path);
+  const directory = openSync(dirname(path), constants.O_RDONLY);
+  try { fsyncSync(directory); } finally { closeSync(directory); }
+}
+
+// One command at a time changes a record.
+export async function locked(path, body) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = path + '.lock';
+  try { closeSync(openSync(lock, 'wx', 0o600)); }
+  catch { refuse(`Another command uses this record. If none runs, delete ${lock}. Nothing was run.`); }
+  try { return await body(); }
+  finally { unlinkSync(lock); }
+}
+
+// A step that was sent and has no id is unknown: the provider may or may not hold it.
+export const unknownSteps = record => Object.entries(record.steps)
+  .filter(([, step]) => step.state === 'sent').map(([kind, step]) => ({ kind, name: step.name }));
+
+// The CLI calls this before it prints a first registration link (N18).
+export function requireAcceptedHost(record) {
+  if (!record?.origin || record.hostAccepted !== new URL(record.origin).hostname) {
+    refuse('Accept the host name first: run "pagefeather manage install" with --accept-host-name <host>.');
+  }
+}

@@ -1,0 +1,115 @@
+// The Cloudflare part of install, status, upgrade and remove (#3866): one D1 database, one Worker,
+// and a custom domain if the owner gives one. The API shapes here are not yet checked on a live account.
+import { ORIGIN_VAR, checkWorkerBindings, workerBindings } from '../hosts/cloudflare-config.mjs';
+import { apiClient, required } from './api.mjs';
+
+const COMPATIBILITY_DATE = '2025-09-01';
+
+export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
+  const call = apiClient({ base: 'https://api.cloudflare.com/client/v4',
+    headers: { authorization: `Bearer ${token}` }, fetchImpl, sleep });
+  const root = `/accounts/${encodeURIComponent(account)}`;
+  const script = name => `${root}/workers/scripts/${encodeURIComponent(name)}`;
+  const id = value => encodeURIComponent(value);
+
+  // The one zone that holds the host: try each parent name.
+  async function zoneOf(host) {
+    const labels = host.split('.');
+    for (let start = 0; start < labels.length - 1; start++) {
+      const name = labels.slice(start).join('.');
+      const found = (await call('GET', `/zones?name=${id(name)}`)).result?.[0];
+      if (found?.name === name) return found.id;
+    }
+    throw new Error('zone_not_found');
+  }
+
+  const subdomain = async () => required((await call('GET', `${root}/workers/subdomain`)).result?.subdomain);
+  const usesDefaultName = record => new URL(record.origin).hostname.endsWith('.workers.dev');
+
+  const kinds = {
+    database: {
+      create: async name => required((await call('POST', `${root}/d1/database`, { json: { name } })).result?.uuid),
+      read: async value => {
+        const found = await call('GET', `${root}/d1/database/${id(value)}`, { absent: true });
+        return found && { name: found.result?.name };
+      },
+      destroy: value => call('DELETE', `${root}/d1/database/${id(value)}`, { absent: true }),
+      list: async () => ((await call('GET', `${root}/d1/database?per_page=100`)).result ?? [])
+        .map(item => ({ id: item.uuid, name: item.name })),
+    },
+    // The script name is its id. The upload creates it.
+    script: {
+      read: async value => (await call('GET', `${script(value)}/settings`, { absent: true })) && { name: value },
+      destroy: value => call('DELETE', script(value), { absent: true }),
+      list: async () => ((await call('GET', `${root}/workers/scripts`)).result ?? [])
+        .map(item => ({ id: item.id, name: item.id })),
+    },
+    domain: {
+      read: async value => {
+        const found = await call('GET', `${root}/workers/domains/${id(value)}`, { absent: true });
+        return found && { name: found.result?.hostname };
+      },
+      destroy: value => call('DELETE', `${root}/workers/domains/${id(value)}`, { absent: true }),
+      list: async () => ((await call('GET', `${root}/workers/domains`)).result ?? [])
+        .map(item => ({ id: item.id, name: item.hostname })),
+    },
+  };
+
+  async function upload(record, bundle) {
+    const bindings = checkWorkerBindings(workerBindings({ origin: record.origin, databaseId: record.steps.database.id }));
+    const form = new FormData();
+    form.append('metadata', new Blob([JSON.stringify({ main_module: 'service.mjs', bindings,
+      compatibility_date: COMPATIBILITY_DATE })], { type: 'application/json' }));
+    form.append('service.mjs', new Blob([bundle['service.mjs']], { type: 'application/javascript+module' }), 'service.mjs');
+    await call('PUT', script(record.name), { form });
+  }
+
+  return {
+    name: 'cloudflare',
+    serviceCredential: false,
+    kinds,
+    order: ['database', 'script', 'domain'],
+    removeOrder: ['domain', 'script'],
+    names: record => ({ database: record.name, script: record.name,
+      domain: record.origin ? new URL(record.origin).hostname : null }),
+    defaultOrigin: async record => `https://${record.name}.${await subdomain()}.workers.dev`,
+    storeAccess: record => ({ provider: 'cloudflare', account, databaseId: record.steps.database.id, token }),
+    // ensure(kind, create) records the step before the create call and the id after it.
+    async provision(record, bundle, ensure) {
+      const created = await ensure('script', async () => { await upload(record, bundle); return { script: record.name }; });
+      if (!created) await upload(record, bundle);
+    },
+    async deployed(record) {
+      const response = await call('GET', `${script(record.steps.script.id)}/content/v2`, { raw: true });
+      const files = {};
+      for (const [name, value] of await response.formData()) {
+        files[name] = typeof value === 'string' ? value : new Uint8Array(await value.arrayBuffer());
+      }
+      return files;
+    },
+    // One exact origin (N17): the chosen name is on, each other provider name is off.
+    async route(record, ensure) {
+      if (!usesDefaultName(record)) {
+        const host = new URL(record.origin).hostname;
+        await ensure('domain', async () => ({ domain: required((await call('PUT', `${root}/workers/domains`,
+          { json: { zone_id: await zoneOf(host), hostname: host, service: record.name, environment: 'production' } }))
+          .result?.id) }));
+      }
+      await call('POST', `${script(record.name)}/subdomain`,
+        { json: { enabled: usesDefaultName(record), previews_enabled: false } });
+    },
+    async check(record) {
+      const problems = [];
+      const state = (await call('GET', `${script(record.name)}/subdomain`)).result ?? {};
+      if (state.previews_enabled !== false) problems.push('version URLs are on');
+      if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong');
+      const settings = (await call('GET', `${script(record.name)}/settings`)).result?.bindings ?? [];
+      const origin = settings.find(binding => binding.name === ORIGIN_VAR);
+      try {
+        checkWorkerBindings(settings);
+        if (origin.text !== record.origin) problems.push('the Worker has another origin');
+      } catch { problems.push('the Worker has bindings that install did not send'); }
+      return problems;
+    },
+  };
+}

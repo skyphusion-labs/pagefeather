@@ -1,0 +1,57 @@
+// One HTTP call to a provider. Reads are tried a fixed number of times (SM-22).
+// A create or other write is sent once: a second send can make a second resource.
+export const READ_TRIES = 3;
+
+// refused: a definite answer that nothing was done. lost: no answer, or an answer that proves nothing.
+export class ProviderError extends Error {
+  constructor(kind, status = 0) {
+    super(`provider_${kind}${status ? ' (HTTP ' + status + ')' : ''}`);
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+const unclear = status => status >= 500 || status === 408 || status === 409 || status === 429;
+
+export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
+  // absent: a 404 gives null. Each other failure throws, so it is never read as "not there".
+  return async function call(method, path, { json, form, absent = false, raw = false } = {}) {
+    const read = method === 'GET';
+    for (let attempt = 1; ; attempt++) {
+      let response = null;
+      try {
+        response = await fetchImpl(base + path, {
+          method,
+          redirect: 'manual',
+          headers: { ...headers, ...(json === undefined ? {} : { 'content-type': 'application/json' }) },
+          body: json === undefined ? form : JSON.stringify(json),
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch { /* The message can hold the request headers. Do not keep it. */ }
+      if ((!response || response.status === 429 || response.status >= 500) && read && attempt < READ_TRIES) {
+        await response?.body?.cancel();
+        await sleep(attempt * 1000);
+        continue;
+      }
+      if (!response) throw new ProviderError('lost');
+      if (response.status === 404 && absent) {
+        await response.body?.cancel();
+        return null;
+      }
+      if (response.status < 200 || response.status >= 300) {
+        await response.body?.cancel();
+        throw new ProviderError(response.status < 400 || unclear(response.status) ? 'lost' : 'refused', response.status);
+      }
+      if (raw) return response;
+      const text = await response.text();
+      try { return text ? JSON.parse(text) : {}; }
+      catch { throw new ProviderError('lost', response.status); }
+    }
+  };
+}
+
+// A create reply without its id proves nothing.
+export const required = value => {
+  if (value === undefined || value === null || value === '') throw new ProviderError('lost');
+  return String(value);
+};
