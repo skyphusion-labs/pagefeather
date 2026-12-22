@@ -6,7 +6,7 @@
 // --secrets-file), so a site never runs a request without its secrets.
 import {
   createR2Bucket, deployNamespaceScript, uploadDispatchAssets, ensureProxiedHostname, scriptExists,
-  installWordPress, freshKVNamespace,
+  installWordPress, INSTALL_CACHE_WARNING, freshKVNamespace,
   ensureCacheVersions,
   deleteNamespaceScript, deleteR2Bucket, deleteProxiedHostname, deleteCustomHostname,
   deleteKVNamespaceByTitle, deleteQueueByName, deleteVectorizeIndex,
@@ -289,7 +289,9 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
     });
   } catch (e) { installError = (e && e.message) || String(e); }
   const installed = Boolean(install && install.installed);
-  steps.push(installed ? { installed: true, already: install.already, via: install.via } : { installed: false, error: installError });
+  const cacheWarning = install && install.cacheNotDropped ? INSTALL_CACHE_WARNING : null; // pagefeather#4024
+  const uncertain = Boolean(install && install.already && install.earlierReplyUncertain);
+  steps.push(installed ? { installed: true, already: install.already, via: install.via, ...(cacheWarning ? { cacheWarning } : {}) } : { installed: false, error: installError });
   // #734: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table now, checked. Best-effort like the
   // install (a provision never fails on it), but never hidden: a table that is not complete is surfaced in the result.
   let ocVersionsNote = null;
@@ -313,7 +315,10 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
     // A deferred install returns the url + user and a note.
     admin: installed && !(install && install.already)
       ? { url: adminUrl, user: 'admin', password: adminPassword } : { url: adminUrl, user: 'admin' },
-    ...(installed && install && install.already ? { installNote: 'already installed, password unchanged' } : {}),
+    // pagefeather#4024: an earlier try with no clear answer may have set this run's password, so "unchanged" is not claimed then.
+    ...(installed && install && install.already ? { installNote: uncertain ? 'already installed; an earlier try had no clear answer, so this run cannot say which password applies' : 'already installed, password unchanged' } : {}),
+    ...(uncertain ? { earlierReplyUncertain: true } : {}),
+    ...(cacheWarning ? { cacheWarning } : {}),
     ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}` } : {}),
     ...(ocVersionsNote ? { ocVersionsNote } : {}),
   };

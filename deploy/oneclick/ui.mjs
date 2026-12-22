@@ -289,6 +289,7 @@ export const JS = `(function () {
         document.getElementById('s-login').setAttribute('href', r.loginUrl);
         var note = [];
         if (r.note) note.push(r.note);
+        if (r.cacheWarning) note.push(r.cacheWarning);
         if (r.store && r.woo && !r.woo.activated) note.push('WooCommerce did not turn on. Turn it on in Plugins.');
         if (r.check) {
           var line = document.getElementById('s-check');

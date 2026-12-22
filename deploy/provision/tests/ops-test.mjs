@@ -518,5 +518,45 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
     methods.join(',') === 'GET,POST' && /op=install: HTTP 500/.test(failure.message));
 }
 
+// pagefeather#4024: a 5xx answer that says installed or already is not a clean success: /_install could not change the object cache
+// token. The install is asked again, on both paths; a password this call set is never reported as "already".
+{
+  const reply = (status, out) => new Response(JSON.stringify({ out, errors: [] }), { status, headers: { 'content-type': 'application/json' } });
+  const TRUE = (status = 200) => reply(status, '{"installed":true,"user_id":7}');
+  const ALREADY = (status = 200) => reply(status, '{"installed":"already"}');
+  const NONE = () => reply(503, '');
+  const mkClock = () => { const c = { t: 1_000_000 }; c.now = () => c.t; c.sleep = async (ms) => { c.t += ms; }; return c; };
+  for (const via of ['http', 'dispatch']) {
+    const run = async (answers) => {
+      let n = 0;
+      const next = async () => { const a = answers[Math.min(n, answers.length - 1)]; n++; return a(); };
+      const how = via === 'http' ? { hostname: 'x.dev', fetchImpl: next } : { scriptName: 'site-x', dispatcher: { get: () => ({ fetch: next }) } };
+      let r, error;
+      try { r = await installWordPress({ spikeToken: 'tok', adminPassword: 'abcdefghijkl', retries: 3, intervalMs: 2000, budgetMs: 20000, clock: mkClock(), ...how }); }
+      catch (e) { error = (e && e.message) || String(e); }
+      return { r: r || {}, error, n };
+    };
+    const a = await run([() => TRUE(503), () => ALREADY()]);
+    ok(`4024 ${via}: 503 installed, then 200 already: asked again, and this call set the password`, a.n === 2 && a.r.installed === true && a.r.already === false && a.r.userId === 7 && a.r.cacheNotDropped === undefined && a.r.earlierReplyUncertain === undefined);
+    const b = await run([() => TRUE(503), () => ALREADY(503)]);
+    ok(`4024 ${via}: 503 until the tries run out after an install: no throw, installed here, and flagged`, b.n > 1 && !b.error && b.r.installed === true && b.r.already === false && b.r.userId === 7 && b.r.cacheNotDropped === true);
+    const b2 = await run([() => TRUE(503), NONE]);
+    ok(`4024 ${via}: 503 installed, then only 503 with no install result: the install is still reported, flagged`, b2.n > 1 && !b2.error && b2.r.installed === true && b2.r.already === false && b2.r.cacheNotDropped === true);
+    const c = await run([() => ALREADY(503), () => ALREADY()]);
+    ok(`4024 ${via}: 503 already, then 200 already: asked again, stays already, no flag, nothing uncertain`, c.n === 2 && c.r.already === true && c.r.cacheNotDropped === undefined && c.r.earlierReplyUncertain === undefined);
+    const c2 = await run([() => ALREADY(503)]);
+    ok(`4024 ${via}: only 503 already until the tries run out: stays already, and flagged`, c2.n > 1 && c2.r.installed === true && c2.r.already === true && c2.r.cacheNotDropped === true && c2.r.earlierReplyUncertain === undefined);
+    const d = await run([NONE]);
+    ok(`4024 ${via}: 503 with no install result still fails after the tries`, d.n > 1 && /HTTP 503/.test(d.error || ''));
+  }
+  // a lost first answer, then 503 already: the lost answer may have set the password, so that stays uncertain
+  {
+    let n = 0;
+    const r = await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', intervalMs: 2000, budgetMs: 20000, clock: mkClock(),
+      fetchImpl: async () => { if (n++ === 0) throw new Error('lost'); return ALREADY(503); } });
+    ok('4024: a lost answer, then 503 already until the tries run out: already, uncertain and flagged', r.already === true && r.earlierReplyUncertain === true && r.cacheNotDropped === true);
+  }
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

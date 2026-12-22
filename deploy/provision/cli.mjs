@@ -1004,7 +1004,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   const admin = r.admin ? { ...r.admin } : { url: `https://${cfg.hostname}/wp-admin/`, user: 'admin' };
   if (adminPath) {
     if (admin.password) admin.passwordFile = adminPath;
-    else if (!installStarted || r.alreadyInstalled) removeAdmin();
+    else if (!installStarted || (r.alreadyInstalled && !r.earlierReplyUncertain)) removeAdmin();
     else err(`site add: keep ${adminPath}; WordPress may have received that password.`);
     delete admin.password;
   }
@@ -1013,6 +1013,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     installed: Boolean(r.installed),
     ...(r.existing ? { existing: true } : {}),
     ...(r.installNote ? { installNote: r.installNote } : {}),
+    ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}),
     admin,
     ...(admin.password ? { adminPasswordNote: 'Copy this password now. It is shown only once.' } : {}),
     ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
@@ -1020,6 +1021,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   // N7: a public Actions log must not print the password: mask it before the JSON that holds it.
   if (env.GITHUB_ACTIONS === 'true' && admin.password) out(`::add-mask::${admin.password}`);
   out(JSON.stringify(summary, null, 2));
+  if (r.cacheWarning) err(`site add ${r.name}: ${r.cacheWarning}`); // pagefeather#4024
   if (!r.installed && r.existing) {
     err(`site add ${r.name}: the site ALREADY EXISTS, so nothing was made and no install ran. Its WordPress install did not finish on the earlier run.`);
     err(`Finish it with the token file you saved on that run (the token cannot be read back from the Worker). The command below is a template: replace <the earlier token file> with the path of that file before you run it; do not run it as printed: ${installFinishCommand(cfg.hostname, '<the earlier token file>')} . `

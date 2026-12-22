@@ -6,9 +6,13 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { __private__dont__use } from '@php-wasm/universal';
+import { handleInner } from '../index/php-request.mjs';
 import { fileURLToPath } from 'node:url';
-import { OBJECT_CACHE_BYTES, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
+import { OBJECT_CACHE_BYTES, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
 import { dropOptionsGroup } from '../index/db-bridge.mjs';
+import { runSiteWpCli } from '../index/runtime-life.mjs';
 import { OC_L2_TTL_CEILING_S, ocL2Key, ocNamespace } from '../index/pure.mjs';
 import { REDIS_MAX_BODY_BYTES, REDIS_MAX_REPLY_CHARS, REDIS_READ_BUDGET_MS, REDIS_READ_WORST_CASE_MS, REDIS_READS_PER_REQUEST, REDIS_TIMEOUT_MS } from '../index/redis-object-cache.mjs';
 
@@ -454,3 +458,261 @@ for (const what of ['get', 'set', 'del']) {
 		});
 	}
 }
+
+// pagefeather#3851: a site token in the object's storage is part of every L2 key. A bulk change of the database moves it.
+const doStorage = () => {
+	const m = new Map();
+	const s = { m, fail: {} };
+	for (const n of ['get', 'put', 'delete']) s[n] = async (k, v) => {
+		if (s.fail[n]) throw new Error('storage ' + n + ' failed');
+		if (n === 'get') return m.get(k);
+		if (n === 'put') m.set(k, v); else m.delete(k);
+	};
+	return s;
+};
+// One object instance: the same storage, a new oc (empty memory).
+const instance = async (env, storage) => {
+	const i = isolate(env);
+	await attachOcToken(i.oc, storage, env);
+	return i;
+};
+const G = 'posts\0wp_1';
+const BUILT_IN_DB = { PHP_IN_DO: 'on', DB_IN_DO: 'on' }; // the drop-in loads here, so the object has a site token
+const readNew = async (env, storage, k = G) => (await (await instance(env, storage)).op({ op: 'get', k: [k] })).v[0];
+const write = async (i, v, k = G) => { await i.op({ op: 'set', k, v, ttl: 120 }); await i.settle(); };
+
+for (const backend of ['kv', 'redis']) {
+	const setup = () => ({ shared: { kv: kvStore() }, storage: doStorage() });
+	const on = (shared) => envOn(backend, shared, { ...siteVars('alpha'), ...BUILT_IN_DB });
+	const off = (shared) => envOn(backend, shared, { ...siteVars('alpha'), ...BUILT_IN_DB, OBJECT_CACHE_L2: 'off' });
+
+	test(`${backend}: an entry is read by the next instance until a bulk change, and not after it (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		await write(A, 'OLD');
+		assert.equal(await readNew(on(shared), storage), 'OLD', 'the token is kept in storage');
+		assert.equal(await objectCacheBulkChange(A.oc), true);
+		assert.deepEqual(await A.op({ op: 'get', k: [G] }), { v: [null] }, 'same instance, L1 cleared');
+		assert.equal(await readNew(on(shared), storage), null, 'new instance');
+	});
+
+	test(`${backend}: flush and flush_group move the token (#3851)`, async () => {
+		for (const op of [{ op: 'flush' }, { op: 'flush_group', g: 'posts\0' }]) {
+			const { shared, storage } = setup();
+			const A = await instance(on(shared), storage);
+			await write(A, 'OLD');
+			await A.op(op);
+			assert.equal(await readNew(on(shared), storage), null, op.op);
+		}
+	});
+
+	test(`${backend}: on, write, off, change, on, read gives nothing (#3851)`, async () => {
+		const { shared, storage } = setup();
+		await write(await instance(on(shared), storage), 'OLD');
+		const B = await instance(off(shared), storage);
+		assert.equal(storage.m.size, 0, 'a start with L2 off deletes the token');
+		await objectCacheBulkChange(B.oc);
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: a bulk change with L2 off deletes a stored token (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const B = await instance(off(shared), storage);
+		storage.m.set('oc-token', 'a'.repeat(16)); // any well-formed stored value
+		assert.equal(await objectCacheBulkChange(B.oc), true);
+		assert.equal(storage.m.size, 0);
+	});
+
+	test(`${backend}: a failed token delete at an L2-off start is logged and does not throw (#3851)`, async () => {
+		const { shared, storage } = setup();
+		storage.fail.delete = true;
+		const logs = await withLogs(async () => { await instance(off(shared), storage); });
+		assert.deepEqual(logs, ['{"m":"oc-token-failed","op":"delete"}']);
+	});
+
+	test(`${backend}: an unreadable token makes no store call, and the next good access mints a new one (#3851)`, async () => {
+		const { shared, storage } = setup();
+		await write(await instance(on(shared), storage), 'OLD');
+		const before = l2Calls(backend, shared);
+		storage.fail.get = storage.fail.put = true;
+		const B = await instance(on(shared), storage);
+		await withLogs(async () => {
+			assert.deepEqual(await B.op({ op: 'get', k: [G] }), { v: [null] });
+			await write(B, 'NEW', 'posts\0wp_2');
+			await B.op({ op: 'del', k: [G] }); await B.settle(); // this delete reaches no store, so OLD must never be read again
+		});
+		assert.equal(l2Calls(backend, shared), before);
+		storage.fail = {};
+		assert.deepEqual(await B.op({ op: 'get', k: ['posts\0wp_3'] }), { v: [null] });
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: a failed token change reports false and the old entry is not read (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		await write(A, 'OLD');
+		storage.fail.delete = true;
+		await withLogs(async () => { assert.equal(await objectCacheBulkChange(A.oc), false); });
+		storage.fail = {};
+		assert.deepEqual(await A.op({ op: 'get', k: [G] }), { v: [null] });
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: a set that is held over a bulk change stays under the old token (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		let held = null;
+		const undoLog = { touch() {}, pluginStatusHeld: () => false, cancelDeferred() {}, defer: (fn) => { held = fn; return true; } };
+		await objectCacheOp({ op: 'set', k: G, v: 'OLD', ttl: 120 }, A.getEnv, A.oc, newStats(), () => undoLog, 'iso');
+		await objectCacheBulkChange(A.oc);
+		await write(A, 'OTHER', 'posts\0wp_2'); // the new token is in use
+		held(); await A.settle();
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: wp-cli moves the token before and after the run and clears the memory cache (#3851, #3965)`, async () => {
+		const { shared, storage } = setup();
+		const env = on(shared);
+		const A = await instance(env, storage);
+		await write(A, 'OLD');
+		const seen = [];
+		const php = { run: async () => {} };
+		const deps = {
+			oc: A.oc, dropRuntime() {}, dropRuntimeIdle() {},
+			withPhp: (fn) => fn(),
+			boot: async () => {
+				seen.push((await A.op({ op: 'get', k: [G] })).v[0]); // the command's own PHP
+				await write(A, 'DURING');
+				return { php };
+			},
+		};
+		await runSiteWpCli(['option', 'get', 'x'], {}, 'https://alpha.example.com', deps).catch(() => {}); // the fake PHP cannot run it
+		assert.deepEqual(seen, [null], 'moved before the run');
+		assert.deepEqual(await A.op({ op: 'get', k: [G] }), { v: [null] }, 'memory cleared after the run');
+		assert.equal(await readNew(env, storage), null, 'moved after the run');
+	});
+
+	test(`${backend}: wp-cli does not run when the token cannot move (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		storage.fail.delete = true;
+		let booted = 0, out;
+		await withLogs(async () => { out = await runSiteWpCli(['option', 'get', 'x'], {}, 'https://alpha.example.com', { oc: A.oc, dropRuntime() {}, dropRuntimeIdle() {}, withPhp: (fn) => fn(), boot: async () => { booted++; return {}; } }); });
+		assert.equal(booted, 0);
+		assert.equal(out.exit, 1);
+	});
+}
+
+// pagefeather#4015: a start where the persistent cache is not in use drops the token, whatever the reason.
+for (const backend of ['kv', 'redis']) {
+	const on = (shared) => envOn(backend, shared, { ...siteVars('alpha'), ...BUILT_IN_DB });
+	const NOT_IN_USE = {
+		'OBJECT_CACHE=off': { OBJECT_CACHE: 'off' },
+		'an unknown backend': { OBJECT_CACHE_BACKEND: 'other' },
+		'no usable store': { OC_KV: undefined, UPSTASH_REDIS_REST_URL: undefined },
+	};
+	for (const [why, vars] of Object.entries(NOT_IN_USE)) {
+		test(`${backend}: on, then ${why}, then on again reads nothing from before (#4015)`, async () => {
+			const shared = { kv: kvStore() }, storage = doStorage();
+			await write(await instance(on(shared), storage), 'OLD');
+			assert.equal(await readNew(on(shared), storage), 'OLD', 'the entry is in the store');
+			await withLogs(async () => { await instance({ ...on(shared), ...vars }, storage); });
+			assert.equal(await readNew(on(shared), storage), null);
+		});
+	}
+}
+for (const [first, second] of [['kv', 'redis'], ['redis', 'kv']]) {
+	test(`${first}, then ${second}, then ${first} again reads nothing from before (#4015)`, async () => {
+		const shared = { kv: kvStore() }, storage = doStorage();
+		const env = (b) => envOn(b, shared, { ...siteVars('alpha'), ...BUILT_IN_DB });
+		await write(await instance(env(first), storage), 'OLD');
+		assert.equal(await readNew(env(first), storage), 'OLD', 'the entry is in the store');
+		await instance(env(second), storage); // no cache call at all: the start alone must do it
+		assert.equal(await readNew(env(first), storage), null);
+	});
+}
+
+// pagefeather#4016: a token change that fails is reported.
+for (const op of [{ op: 'flush' }, { op: 'flush_group', g: 'posts\0' }]) {
+	test(`${op.op} answers not ok when the token did not change (#4016)`, async () => {
+		const shared = { kv: kvStore() }, storage = doStorage();
+		const A = await instance(envOn('kv', shared, { ...siteVars('alpha'), ...BUILT_IN_DB }), storage);
+		await write(A, 'OLD');
+		assert.deepEqual(await A.op(op), { ok: true }, 'the control: a change that works');
+		storage.fail.delete = true;
+		let reply;
+		await withLogs(async () => { reply = await A.op(op); });
+		assert.deepEqual(reply, { ok: false });
+	});
+}
+test('wp_cache_flush and wp_cache_flush_group return false when the bridge says not ok (#4016)', () => {
+	const code = `function post_message_to_js($j) { return json_encode(array('ok' => (bool) $GLOBALS['ok'])); }
+		function is_multisite() { return false; } function get_current_blog_id() { return 1; } function wp_suspend_cache_addition() { return false; }
+		require $argv[1]; $c = new JS_Object_Cache(); $out = array();
+		foreach (array(1, 0) as $GLOBALS['ok']) { array_push($out, $c->flush(), $c->flush_group('posts')); }
+		echo json_encode($out);`;
+	const out = execFileSync('php', ['-r', code, '--', join(HERE, '..', 'php', 'object-cache-js.php')], { encoding: 'utf8' });
+	assert.deepEqual(JSON.parse(out), [true, true, false, false]);
+});
+// A runtime where the WP-CLI command succeeds.
+const fakeCli = () => ({ writeFile() {}, mkdir() {}, mkdirTree() {}, isDir: () => true, fileExists: () => true, cli: async () => ({ stdout: null, stderr: null, exitCode: Promise.resolve(0) }) });
+test('wp-cli says so when the token does not change after the command (#4016)', async () => {
+	const shared = { kv: kvStore() }, storage = doStorage();
+	const A = await instance(envOn('kv', shared, { ...siteVars('alpha'), ...BUILT_IN_DB }), storage);
+	const deps = {
+		oc: A.oc, dropRuntime() {}, dropRuntimeIdle() {}, withPhp: (fn) => fn(),
+		boot: async () => { storage.fail.delete = true; return { php: fakeCli() }; },
+	};
+	let out;
+	await withLogs(async () => { out = await runSiteWpCli(['option', 'get', 'x'], {}, 'https://alpha.example.com', deps); });
+	assert.notEqual(out.exit, 0, JSON.stringify(out));
+	assert.match(out.stderr, /object cache token/);
+});
+
+// /_install on the real request handler, with a fake runtime.
+const install = async (oc, storage, { failAfter = false } = {}) => {
+	let runs = 0;
+	const php = {
+		writeFile() {},
+		run: async () => { runs++; if (failAfter) storage.fail.delete = true; return { text: '{"installed":true}', errors: '' }; },
+		[__private__dont__use]: { HEAPU8: { length: 0 } },
+	};
+	const state = {
+		oc, rt: { bootOrigin: 'https://alpha.example.com', bootPromise: Promise.resolve({ php, handler: {}, bootMs: 0 }) },
+		siteOrigin: (_env, url) => url.origin, dropRuntime() {}, dropRuntimeIdle() {}, runtimeDrops: 0,
+		dbState: {}, sqlMeter: { reset() {} }, r2State: {}, packs: { storage: null }, lfs: {}, purge: {}, mailState: { pendingEmails: [] },
+		stats: { calls: 0, ms: 0, failures: [], log: [], dbTables: {}, ocGroups: {}, inflates: 0, inflateBytes: 0, reinflates: 0, r2: {}, rowsRead: 0, rowsWritten: 0 },
+	};
+	const req = new Request('https://alpha.example.com/_install', { method: 'POST' });
+	const res = await handleInner(state, req, {}, new URL(req.url), true, 0, { inObject: true, waitUntil() {} });
+	return { runs, status: res.status, body: await res.json() };
+};
+test('/_install does not run the installer when the first token change fails (#4016)', async () => {
+	const storage = doStorage();
+	const A = await instance(envOn('kv', { kv: kvStore() }, { ...siteVars('alpha'), ...BUILT_IN_DB }), storage);
+	const ok = await install(A.oc, storage);
+	assert.deepEqual([ok.runs, ok.status], [1, 200], 'the control');
+	storage.fail.delete = true;
+	let r;
+	await withLogs(async () => { r = await install(A.oc, storage); });
+	assert.equal(r.runs, 0);
+	assert.ok(r.status >= 500, String(r.status));
+	assert.match(r.body.errors, /object cache token/);
+});
+test('/_install says so when the token does not change after the install (#4016)', async () => {
+	const storage = doStorage();
+	const A = await instance(envOn('kv', { kv: kvStore() }, { ...siteVars('alpha'), ...BUILT_IN_DB }), storage);
+	let r;
+	await withLogs(async () => { r = await install(A.oc, storage, { failAfter: true }); });
+	assert.equal(r.runs, 1);
+	assert.ok(r.status >= 500, String(r.status));
+	assert.match(r.body.errors, /object cache token/);
+});
+
+test('the object attaches its storage, and import and install move the token (#3851)', () => {
+	const read = (f) => readFileSync(join(HERE, '..', f), 'utf8');
+	assert.match(read('index.js'), /if \(env\.DB_IN_DO === 'on'\) this\.#engine\.attachStorage\(ctx\.storage, env\);/);
+	assert.match(read('index.js'), /const wpCliRuntime = \{[^}]*\boc\b[^}]*\};/);
+	assert.match(read('index/object-request.mjs'), /if \(!\(await objectCacheBulkChange\(oc\)\)\) throw [^\n]*\n\s*const done = importInto\(/);
+	assert.equal(read('index/php-request.mjs').split('await objectCacheBulkChange(oc)').length - 1, 2, 'before and after INSTALL');
+});

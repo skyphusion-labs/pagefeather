@@ -543,6 +543,29 @@ A REST request with `_method` or `X-HTTP-Method-Override` can run a write route 
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
+## A rolled-back transaction can leave a value in the persistent object cache (#3966)
+
+This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
+
+## A failed token change can bring old object cache entries back (#3851, #4016)
+
+This is about the built-in database. The site puts a random token in each key of the persistent object cache (KV or Redis), and drops the token when old entries must not be read again. A storage failure can stop that. The log line is `oc-token-failed`, with `op: delete` or `op: read`. That instance does not use the old token again, but it keeps this only in memory. If the instance ends before the next good storage access, the next one reads the old token, and entries made before are readable until they expire. On the built-in database, an entry with no expiry of its own lives 60 seconds in KV or Redis. An entry with its own expiry lives for that time, at most 24 hours. It can happen:
+
+- at a start without the persistent cache (`OBJECT_CACHE=off`, `OBJECT_CACHE_L2` off, or no usable store), and at a start with the other store;
+- at `wp cache flush`, `wp_cache_flush_group`, a WP-CLI run, the install and a database import. These say that they failed, or did not run;
+- when the token could not be read: a delete made then does not reach KV or Redis.
+
+## Other ways an old object cache entry can come back (#4015)
+
+With the built-in database:
+
+- You go back to a release without the token, and then forward again within 24 hours. The old release does not drop the token.
+- You point the same backend at another store (another KV namespace, or another Redis database), change the site, and then point it back. The site cannot tell the two stores apart.
+- You change the site name (`SITE_NAME`) or the site address (`SITE_ORIGIN`), change the site, and then change it back. The KV and Redis keys hold the site name and the host, and the token does not change. Entries made under the first address, and changed under the second, are read again.
+- You go back to a release without the token, and do not go forward again. The old release reads keys without a token. These can hold entries from before the upgrade, so an old value can come back at the rollback itself. We read this in the code. We did not test it.
+
+On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the install and an SQL import do not clear KV or Redis there. The default groups are safe. A group that you add with `OBJECT_CACHE_GROUPS` can be read old until it expires.
+
 ## Database move checks row counts (#2374)
 
 The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.

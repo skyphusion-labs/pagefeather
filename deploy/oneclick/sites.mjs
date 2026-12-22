@@ -397,6 +397,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
       url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
       user: r.admin && r.admin.user, password: r.admin && r.admin.password,
       store, woo, tier: 'wp', ...(check ? { check } : {}),
+      ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}), // pagefeather#4024
       // The install note can carry an upstream message, so it is logged, not shown.
       ...(r.installNote ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` } : {}),
     };
@@ -436,6 +437,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
     url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
     user: r.admin && r.admin.user, password: r.admin && r.admin.password,
     store: true, woo, tier: 'a', tablePrefix: aOpts.tablePrefix, ...(check ? { check } : {}),
+    ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}), // pagefeather#4024
   };
 }
 

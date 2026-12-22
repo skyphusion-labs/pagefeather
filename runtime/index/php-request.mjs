@@ -17,7 +17,7 @@ import { failedAnswerCount } from '../mail-gate.mjs';
 import { ledgerOn } from '../mem-ledger.mjs';
 import { recycleLine, recycleDecision } from '../recycle-line.mjs';
 import { runCron } from './cron.mjs';
-import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget } from './object-cache.mjs';
+import { OBJECT_CACHE_BYTES, objectCacheBulkChange, ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { dbConnStats, shapeTableNames } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending, emailDueToCron } from './email.mjs';
 import { routeClass } from '../file-trace.mjs';
@@ -420,6 +420,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					host: hostFromOrigin(env.SITE_ORIGIN) || hostFromOrigin(url.origin),
 				}));
 				let out, errors;
+				// #3851: the installer must not read an older database's values. #4016: it does not run when the token stays.
+				if (!(await objectCacheBulkChange(oc))) return Response.json({ errors: 'The object cache token could not be changed, so the install did not run.', out: '', bootMs, ms: Date.now() - t0, d1: delta() }, { status: 503 });
 				try {
 					const r = await php.run({ code: INSTALL });
 					out = r.text;
@@ -435,9 +437,11 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// runtime ran the previous php.run's code) was
 				// internal/eval.php in OPcache, fixed by its blacklist (#294). A runtime over the recycle line
 				// is still recycled by the next request's run, as any other one is.
-				objectCacheClear(oc); // the database changed outside WordPress's cache
+				const moved = await objectCacheBulkChange(oc); // the database changed outside WordPress's cache
 				const tail = out.length > 6000 ? out.slice(-6000) : out;
-				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: String(errors).slice(0, 4000), d1: delta() });
+				// #4016: a 503 makes the caller ask again, and that request changes the token before it answers "already".
+				const notMoved = moved ? '' : 'The install ran, but the object cache token could not be changed afterwards. Run it again.\n';
+				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: (notMoved + String(errors)).slice(0, 4000), d1: delta() }, { status: moved ? 200 : 503 });
 			}
 			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
 			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
