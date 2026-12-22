@@ -167,7 +167,7 @@ const raceMutants = [
   ['R02', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (!enabled) throw', 'hosted writes: a gate that is not'],
   ['R50', 'store-driver.mjs', 'gated(driver, enabled)', 'gated(driver, enabled = true)', 'hosted writes: a gate that is not'],
   ['R51', 'd1-driver.mjs', ', D1_WRITES_ENABLED);', ', true);', 'hosted writes: a driver with no live result'],
-  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500\n', '', 'hosted writes: a driver with no live result'],
+  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514\n', '', 'hosted writes: a driver with no live result'],
   ['R53', 'sql-store.mjs', 'export function authStore(', "import { gated } from './store-driver.mjs';\nexport const third = driver => gated(driver, true);\nexport function authStore(", 'hosted writes: a driver with no live result'],
   ['R54', 'bunny-driver.mjs', 'work: WORK.testChange,', 'work: WORK.any,', 'hosted writes: Bunny Database permits only the test change'],
   ['R55', 'store-driver.mjs', 'return Object.freeze({\n    work: driver.work,', 'return ({\n    work: driver.work,', 'hosted writes: Bunny Database permits only the test change'],
@@ -239,6 +239,14 @@ const raceMutants = [
   ['R75', 'race/cli.mjs', "if (report.verdict !== 'pass') showLog(first);", '', 'the local libSQL server does no automatic checkpoint'],
   ['R76', 'race/cli.mjs', "report.verdict = 'fail'; showLog(second);", "report.verdict = 'fail';", 'the local libSQL server does no automatic checkpoint'],
   ['R77', 'race/cli.mjs', " + (first.setting ? ' ' + first.setting : '')", '', 'the local libSQL server does no automatic checkpoint'],
+  ['R87', 'race/flow.mjs', "notRed.length ? 'NOT RED'", "false ? 'NOT RED'", 'passkey test: a broken provider fails'],
+  ['R88', 'race/flow.mjs', "report.failed ? 'fail' :", "false ? 'fail' :", 'passkey test: a broken provider fails'],
+  ['R89', 'race/flow.mjs', 'main.usage().written + CASE_ROWS > maxRows', 'false', 'passkey test: a lost reply'],
+  ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
+  ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
+  ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],
+  ['R81', 'race/flow.mjs', '...(limited ? Object.entries(limitCases) : [])', '', 'passkey test: only the named cases'],
+  ['R82', 'fixtures/passkeys-contract.mjs', "name.startsWith('_cf_')", "name.includes('_cf')", 'passkey test: the dump leaves out'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

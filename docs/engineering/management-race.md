@@ -9,22 +9,26 @@ services. `management/race/cli.mjs` is the command.
 
 | Driver | Constant | Writes | Live result |
 | --- | --- | --- | --- |
-| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804) |
-| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500) |
+| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514) |
+| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514) |
 
-Both runs used commit `5bbf25e0f947c61e128c94f061eca2f189b584f6`. Their limits:
+Both runs used commit `4522f008429a7e461742520f2fdd753055fce78d`. Their limits:
 
 - It is one run for each provider at that commit, from one place. A rare fault can
   stay hidden; see the numbers below.
-- The Bunny run asked for a primary in NY and a replica in DE. No plain read was
-  stale, so the run does not show what the store does when a replica is behind.
+- The Bunny run asked for a primary in NY and a replica in DE. The published
+  result does not give the number of stale plain reads, so it does not show what the
+  store does when a replica is behind.
 - The D1 run did not measure stale plain reads.
 - On Bunny Database each call of `operations.claim` ran with the limit on the work
-  lifted; see [below](#only-the-test-change-on-bunny-database). The refusal of
-  other work was tested offline only.
+  lifted; see [below](#only-the-test-change-on-bunny-database). The
+  [test of the passkey flow](#the-test-of-the-passkey-flow) showed one refusal of
+  other work live.
 - No run tested a failover of a provider, or the clock of the database after one.
-- Each provider also passed before, with earlier code:
-  [both on 2026-12-22](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139),
+- Each provider also passed before, with earlier code: on 2026-12-22
+  ([D1](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804),
+  [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500) and
+  [both, older code](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139)),
   and on 2026-12-21
   ([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
   [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
@@ -95,8 +99,7 @@ transactions of the database. These cases call that method: many claimers, a
 revocation that races a claim or commits first, a lost reply, half of the rounds
 of both cases with two copies, the control, and a new generation. The other calls
 run under the limit, and so does each confirmation of the test change. `work` in
-the result shows the declared limit and the methods for which the test lifts it.
-The two live results above are from before that. A test
+the result shows the declared limit and the methods for which the test lifts it. A test
 refuses each import of the race files outside the race test.
 
 The claim races on Bunny Database are evidence about the transactions of the
@@ -280,6 +283,43 @@ Bunny Database, is not tested.
 A run writes about 4,500 rows and makes about 3,000 requests. It uses the same
 resources, limits, record and teardown as the race.
 
+## The test of the passkey flow
+
+Add `--test passkeys` to `check`, `rehearse` or `run`. It runs each case of
+`management/fixtures/passkeys-contract.mjs` with the store in the provider: the
+registration, the confirmation, the refusals, the lifetime of a challenge, a lost
+reply, and the search for secrets in all tables. It passed one time on each provider,
+at commit `32c97d31554c3ad2573cb8e58c54b913997a4672`: 18 cases on D1 and 19 on Bunny
+Database, with the control red for all five rules. See the
+[live result](https://github.com/skyphusion-labs/pagefeather/issues/3865#issuecomment-7939649616)
+and its limits. Only the store was hosted.
+
+- The flow and a software authenticator run in the process of the test, not in a
+  Worker. The clients do not run at the same time. The race test does that.
+- Each case starts with an empty store. If a reply is lost, the case starts again,
+  at most 2 times. A wrong answer is never tried again. The run stops before
+  20,000 rows.
+- An expired challenge is made with a write that sets its times in the past. No case
+  waits.
+- On Bunny Database the limit on the work stays on. The test lifts it only for the
+  cases in `liftedCases`, because their work is refused there. `work` in the
+  result names them, and `limitLifted` shows it for each case. A test proves that
+  the list has no case too many.
+- On Bunny Database one more case runs, with the limit on. It shows that a change
+  with a label is refused and stores no row, and that the exact test change can be
+  confirmed.
+- D1 does not permit a read of its own tables. The search for secrets leaves out
+  only tables whose name begins with `_cf_`. `tablesNotRead` in the result names
+  them.
+- The control is a store with one rule less, for five rules: a used challenge, an
+  expired challenge, a disabled passkey, the grant on this site, and the policy for
+  one person. Each must be red at the check of that rule. `red` and `notRed` in the
+  result name the rules. If one is not red, the run fails.
+
+The result has the number of requests and written rows for each case. Offline, a run
+makes about 1,900 requests and writes about 6,200 rows. It uses the same resources,
+limits, record and teardown as the race.
+
 ## Live
 
 A person runs this. No workflow holds a key for it. Commit all changes in
@@ -290,6 +330,8 @@ node management/race/cli.mjs run d1 --record /path/d1-record.json --result /path
 node management/race/cli.mjs run bunny --record /path/bunny-record.json --result /path/bunny-result.json
 node management/race/cli.mjs run d1 --test move --record /path/d1-move-record.json --result /path/d1-move-result.json
 node management/race/cli.mjs run bunny --test move --record /path/bunny-move-record.json --result /path/bunny-move-result.json
+node management/race/cli.mjs run d1 --test passkeys --record /path/d1-passkeys-record.json --result /path/d1-passkeys-result.json
+node management/race/cli.mjs run bunny --test passkeys --record /path/bunny-passkeys-record.json --result /path/bunny-passkeys-result.json
 ```
 
 The command reads keys only from the environment:

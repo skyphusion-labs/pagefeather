@@ -4,7 +4,7 @@
 import { StoreError, WORK, checkStatement, failureKind, gated } from './store-driver.mjs';
 
 // On, because the live race test passed on Bunny Database (N8):
-// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500
+// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514
 // If that result no longer holds for this driver, set it to false.
 export const BUNNY_WRITES_ENABLED = true;
 

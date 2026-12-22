@@ -83,7 +83,7 @@ const mutants = [
   ['P69', flow, 'const policy = await', 'await store.operations.completeLeftTest({ tenant, site });\n      const policy = await', 'a confirmation first ends'],
   ['P70', flow, 'need(await store.challenges.startedWith(', 'void (await store.challenges.startedWith(', 'a repeat must be'],
   ['P71', store, 'AND p.self_confirm = 1)', 'AND p.self_confirm = 1 AND p.revision = 1)', 'a policy for two people'],
-  ['P72', store, 'conditions.push(onePersonConfirms, passkeyGranted, ', 'conditions.push(onePersonConfirms, ', 'a passkey confirms only for a person'],
+  ['P72', store, 'conditions.push(startPermitted, onePersonConfirms, passkeyGranted, ', 'conditions.push(startPermitted, onePersonConfirms, ', 'a passkey confirms only for a person'],
   ['P73', store, ' AND g.site = k.site', '', 'a passkey confirms only for a person'],
 ];
 

@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
 import { withoutWriterRow } from './race/call.mjs';
-import { live, localCheck, localMoveCheck, main } from './race/cli.mjs';
+import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contract.mjs';
+import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
+import { DEFECTS, runFlow } from './race/flow.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
 import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
@@ -24,6 +26,7 @@ import { localSqlite } from './race/rehearse.mjs';
 import testWorker from './race/worker.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore } from './store.mjs';
+import { migrateStore } from './schema.mjs';
 import { contractCases, schemaText } from './store-contract.mjs';
 import { checkRead, failureKind, gated, StoreError, WORK } from './store-driver.mjs';
 
@@ -528,8 +531,87 @@ test('move test: the judge reads the stored rows', () => {
   assert.deepEqual(faults([row('grant.add', '1')], [{ claimId: '1', kind: 'refused' }]), ['a refused write is stored']);
 });
 
-test('move test: the command knows only its two tests', async () => {
-  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race or --test move/);
+test('move test: the command knows only its three tests', async () => {
+  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race, --test move or --test passkeys/);
+});
+
+const flowPart = async (adapt, options) => {
+  const { target, close } = localSqlite();
+  try { return await runFlow(target, { adapt, maxRows: Infinity, ...options }); } finally { await close(); }
+};
+const testChangeOnly = driver => ({ ...driver, work: WORK.testChange });
+
+test('passkey test: local SQLite passes, and a store without one rule is red', async () => {
+  const lines = [];
+  const report = await localFlowCheck(line => lines.push(line));
+  assert.equal(report.verdict, 'pass', lines.join('\n'));
+  assert.deepEqual(Object.keys(report.cases), Object.keys(passkeyCases));
+  assert.deepEqual([report.passed, report.failed], [Object.keys(passkeyCases).length, 0]);
+  assert.deepEqual([report.control.red, report.control.notRed], [DEFECTS.map(([rule]) => rule), []]);
+  assert.deepEqual([report.work, report.tablesNotRead], [{ declared: 'any', liftedFor: [] }, []]);
+  assert.ok(Object.values(report.cases).every(c => c.requests > 0 && c.written > 0 && !c.limitLifted));
+});
+
+test('passkey test: only the named cases run without the limit of the driver', async () => {
+  const report = await flowPart(testChangeOnly);
+  assert.equal(report.verdict, 'pass', JSON.stringify(report.cases));
+  assert.deepEqual(report.work, { declared: WORK.testChange, liftedFor: liftedCases });
+  assert.deepEqual(Object.keys(report.cases), [...Object.keys(passkeyCases), ...Object.keys(limitCases)]);
+  assert.deepEqual(Object.keys(report.cases).filter(name => report.cases[name].limitLifted).sort(), [...liftedCases].sort());
+  // The list is exact: with the limit, each case on it fails and each other case passes.
+  const failed = [];
+  for (const [name, run] of Object.entries(passkeyCases)) {
+    const db = new DatabaseSync(':memory:'), driver = testChangeOnly(sqliteDriver(db));
+    await migrateStore(driver, schemaText);
+    try { await run({ driver, reopen: async () => driver }); } catch { failed.push(name); }
+    db.close();
+  }
+  assert.deepEqual(failed.sort(), [...liftedCases].sort());
+  // Its control: without a limit, the case that needs the refusal fails.
+  const db = new DatabaseSync(':memory:'), driver = sqliteDriver(db);
+  await migrateStore(driver, schemaText);
+  for (const run of Object.values(limitCases)) await assert.rejects(run({ driver, reopen: async () => driver }), /unsupported/);
+  db.close();
+});
+
+test('passkey test: a broken provider fails, and a control that is not red fails', async () => {
+  const bad = await flowPart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
+    ({ sql: sql.replaceAll(' AND k.enabled = 1', ''), params }))) }));
+  assert.equal(bad.cases['a passkey, grant or policy that ends before the last write stops the work'].verdict, 'fail');
+  assert.deepEqual([bad.verdict, bad.control.verdict], ['fail', 'red, as expected']);
+  // This driver puts one rule back, so its defect does not show.
+  const green = await flowPart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
+    ({ sql: sql.replaceAll('p.site = o.site)', 'p.site = o.site AND p.self_confirm = 1)'), params }))) }));
+  assert.equal(green.failed, 0);
+  assert.deepEqual([green.control.verdict, green.control.notRed, green.verdict], ['NOT RED', ['the policy decides if one person confirms'], 'fail']);
+});
+
+test('passkey test: a lost reply starts the case again, and the row limit stops the run', async () => {
+  let lost = 1;
+  const adapt = driver => ({ ...driver, async atomic(list) {
+    if (lost > 0 && list.some(({ params }) => params.includes('passkey.accept'))) { lost--; throw new StoreError('unknown', { cause: new NoReply('HTTP 503') }); }
+    return driver.atomic(list);
+  } });
+  const once = await flowPart(adapt);
+  assert.deepEqual([once.verdict, once.cases[Object.keys(passkeyCases)[0]].triedAgain, once.noReplies.count], ['pass', 1, 1]);
+  lost = Infinity;
+  const never = await flowPart(adapt);
+  assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
+  const full = await flowPart(undefined, { maxRows: 100 });
+  assert.deepEqual([full.verdict, full.usage.written], ['stopped', 0]);
+});
+
+test('passkey test: the dump leaves out only the tables of the provider, and names them', async () => {
+  const db = new DatabaseSync(':memory:'), inner = sqliteDriver(db), read = [];
+  const driver = { ...inner, read: statement => { read.push(statement.sql); return inner.read(statement); } };
+  await migrateStore(driver, schemaText);
+  for (const name of ['_cf_KV', '_cfKV', 'a_cf_b', 'ours']) db.exec('CREATE TABLE "' + name + '" (a)');
+  let names;
+  await passkeyCases['N11: a dump of the store holds no link, challenge or signature']({ driver, reopen: async () => driver, leftOut: list => { names = list; } });
+  assert.deepEqual(names, ['_cf_KV']);
+  const wasRead = name => read.includes('SELECT * FROM "' + name + '"');
+  assert.deepEqual(['_cf_KV', '_cfKV', 'a_cf_b', 'ours'].map(wasRead), [false, true, true, true]);
+  db.close();
 });
 
 // One fault for each of the checks 11 to 16. The checks before it get a good driver.
