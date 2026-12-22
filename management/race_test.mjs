@@ -214,14 +214,14 @@ const driverFaults = files => {
   const faults = [];
   for (const [path, text] of Object.entries(files)) {
     if (path === 'sqlite.mjs') continue;
-    // The gate is made in this file. Its one use there can only close it.
+    // The gate is made in this file, and nothing there uses it.
     if (path === 'store-driver.mjs') {
       const code = text.replace(/^\s*\/\/.*$/gm, '');
       const named = code.split('\n').filter(line => /(?<![\w.])gated\b/.test(line));
       // A helper that opens writes needs no "gated". So the exports and each use of "atomic" are fixed.
       const exported = [...code.matchAll(/^export\b\s*(?:async\s+)?(?:const|function|class)?\s*(\w*)/gm)].map(match => match[1]);
-      if (named.join('\n') !== 'export function gated(driver, enabled) {\nexport const closed = driver => gated(driver, false);' ||
-          exported.join() !== 'WORK,StoreError,checkStatement,sql,NOW,checkRead,gated,closed,failureKind' ||
+      if (named.join('\n') !== 'export function gated(driver, enabled) {' ||
+          exported.join() !== 'WORK,StoreError,checkStatement,sql,NOW,checkRead,gated,failureKind' ||
           code.match(/\batomic\b/g).length !== 2) {
         faults.push(path + ': the gate is used in another way');
       }
@@ -271,7 +271,6 @@ test('hosted writes: a driver with no live result cannot be on', () => {
   const d1 = files['d1-driver.mjs'], third = d1.replaceAll('D1', 'Third');
   const gate = files['store-driver.mjs'];
   for (const text of [gate + 'export const opened = driver => gated(driver, true);\n', gate + 'export const other = gated;\n',
-    gate.replace('gated(driver, false)', 'gated(driver, true)'),
     gate + 'export const opened = driver => ({ ...driver });\n',
     gate + 'export function opened(driver) { return { write: list => driver.atomic(list) }; }\n',
     gate + 'const opened = driver => driver;\nexport { opened };\n']) {
