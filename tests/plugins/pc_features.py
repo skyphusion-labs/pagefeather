@@ -22,7 +22,7 @@ HONEST LIMITS (read before trusting a row):
   - Data is not restored: an executor leaves its settings, draft posts or a rule behind (the classic-editor-replace option,
     pc1202- drafts, a redirection rule). That is fine on a throwaway; the "site answers as before" check is about answers,
     not about data.
-  - Nothing here enables a redirect, connects an account, sends real mail, or writes outside the throwaway."""
+  - Nothing here enables a redirect, connects an account or writes outside the throwaway."""
 import json, re, urllib.parse
 
 BAD = (b"There has been a critical error", b"Fatal error", b"Parse error")
@@ -100,7 +100,7 @@ def feature_classic_editor(site):
 
 def feature_contact_form_7(site):
     """Open the default form, submit it, read the answer status (RV-1655 S4). What keeps real mail from going out is MUST 5
-    (the throwaway has no mail binding), NOT this file. `mail_sent` is ok. `mail_failed` is `ok-no-mail`: the form ran to the
+    (the throwaway must have delivery disabled). `mail_sent` is ok. `mail_failed` is `ok-no-mail`: the form ran to the
     mail step and the mail failed, which is what a throwaway with no mail does; it is a separate result, never `ok`, and it
     does not prove mail works. validation_failed, spam, aborted and anything else is False."""
     r = site.get("/wp-admin/admin.php?page=wpcf7")
@@ -115,7 +115,8 @@ def feature_contact_form_7(site):
         j = json.loads(s["body"])
     except ValueError:
         return False
-    if not (s["code"] == 200 and isinstance(j.get("message"), str) and j["message"] != ""):
+    if not (s["code"] == 200 and isinstance(j, dict) and isinstance(j.get("status"), str)
+            and isinstance(j.get("message"), str) and j["message"].strip()):
         return False
     return {"mail_sent": True, "mail_failed": "ok-no-mail"}.get(j.get("status"), False)
 
