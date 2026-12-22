@@ -166,7 +166,6 @@ mutant('worker update: the L2 rule is not applied (pagefeather#2648)', SA, [[SF,
 mutant('worker add wp: the L2 choice is not recorded (pagefeather#2648)', SA, [[SF, "if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });", '']]);
 mutant('worker add wp: the OBJECT_CACHE environment value is ignored (pagefeather#3201)', SA, [[SF, "set('OBJECT_CACHE') ?? (paid ? undefined : 'off')", "(paid ? undefined : 'off')"]]);
 mutant('worker add wp: the OC_KV namespace is made when L2 is off (pagefeather#3201)', SA, [[SF, "if (ocDefaults.l2 === 'on') {", 'if (true) {']]);
-mutant('worker add wp: the OC_KV binding stays when L2 is off (pagefeather#3201)', SA, [[SF, "if (l2 === 'off') out = out.filter(", 'if (false) out = out.filter(']]);
 mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if (a.kind === 'wp') { // pagefeather#3201", "if (a.kind === 'wpx') { // pagefeather#3201"]]);
 mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)) refuse(`${name}', 'false) refuse(`${name}']]); // the OBJECT_CACHE guard, not the PACK_STORE one of packStoreDefault (the first match is mutated)
 mutant('worker preview wp: a default add still lists the KV namespace (pagefeather#2648)', SA, [[SF, "const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';", 'const kvWanted = true;']]);

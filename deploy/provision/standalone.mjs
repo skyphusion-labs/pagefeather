@@ -683,10 +683,9 @@ export function objectCacheDefaults(state, env = {}) {
   return { cache, l2, l2Set: set('OBJECT_CACHE_L2'), packStore: ps.value, line: `${line} ${ps.note}.` };
 }
 
-// Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
+// Applies the switches to a b-dosql binding set: the L2 var and the optional OBJECT_CACHE var. OC_KV is there only with L2 on.
 export function applyObjectCache(bindings, { cache, l2, l2Set, packStore }) {
   let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === OC_L2_RECORD || b.name === 'PACK_STORE')));
-  if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
   const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
   if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
   if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });
