@@ -22,11 +22,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/package-preview-v1.j
 
 test('management HTTP: retry identity and site-scoped history beyond 50', async () => {
   const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(resolve(dir, 'schema.sql'), 'utf8'));
   const operations = operationStore(db);
   let claim;
   let requesterDigest = null;
   if (approvalStore) {
-    db.exec(readFileSync(resolve(dir, 'schema.sql'), 'utf8'));
     db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'),('t','approver'); INSERT INTO sites VALUES ('t','s'); INSERT INTO grants VALUES ('t','approver','s','operations.approve'),('t','p','s','sites.restore')");
     const requester = issueToken();
     requesterDigest = requester.digest;

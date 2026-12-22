@@ -1,4 +1,5 @@
 // Synthetic local data for snapshot and handoff tests. No provider access.
+// The transfer format supports schema version 1 only, so these stores use it.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { operationStore } from './operations.mjs';
@@ -13,7 +14,7 @@ export function createStateFixture() {
   function store(storeId) {
     const db = new DatabaseSync(':memory:');
     databases.push(db);
-    db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('./fixtures/schema-v1.sql', import.meta.url), 'utf8'));
     operationStore(db);
     approvalStore(db);
     initializeStoreIdentity(db, storeId);

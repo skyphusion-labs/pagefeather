@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
 import { operationStore } from './operations.mjs';
+
+function database() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  return db;
+}
 
 // Set up execution states without exposing an unapproved production claim.
 function claimForTest(db, id, now = Date.now()) {
@@ -10,7 +17,7 @@ function claimForTest(db, id, now = Date.now()) {
 }
 
 test('submission, claim, isolation and recovery', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database();
   try {
     const store = operationStore(db);
     const request = { tenant: 't', principal: 'p', site: 's', key: 'k', request: '{"command":"example"}' };
@@ -26,6 +33,8 @@ test('submission, claim, isolation and recovery', () => {
     assert.equal(claimForTest(db, first.id), false);
     assert.equal(store.history('t', 's').length, 1);
     const second = store.submit({ ...request, key: 'next' }).operation;
+    assert.throws(() => claimForTest(db, second.id), /UNIQUE/, 'an unknown operation must block its site');
+    db.prepare("UPDATE operations SET state = 'failed' WHERE id = ?").run(first.id);
     assert.equal(claimForTest(db, second.id), true);
     assert.equal(store.finish(second.id, 'partial', { code: 3 }), true);
     assert.equal(store.get('t', 's', second.id).state, 'partial');
@@ -33,7 +42,7 @@ test('submission, claim, isolation and recovery', () => {
 });
 
 test('retention preserves retry identity and unresolved effects', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database();
   try {
     const store = operationStore(db);
     const request = { tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' };
@@ -57,7 +66,7 @@ test('retention preserves retry identity and unresolved effects', () => {
 });
 
 test('history pages retain stable order across equal timestamps and scope', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database();
   try {
     const store = operationStore(db);
     for (const key of ['a', 'b', 'c']) {
@@ -75,7 +84,7 @@ test('history pages retain stable order across equal timestamps and scope', () =
 });
 
 test('stored results exclude provider messages and arbitrary fields', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database();
   try {
     const store = operationStore(db);
     const id = store.submit({ tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' }).operation.id;
@@ -86,7 +95,7 @@ test('stored results exclude provider messages and arbitrary fields', () => {
 });
 
 test('submission requires canonical JSON and binds retry credential', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database();
   try {
     const store = operationStore(db);
     const input = { tenant: 't', principal: 'p', site: 's', key: 'k',

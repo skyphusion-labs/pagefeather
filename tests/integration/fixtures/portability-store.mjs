@@ -8,7 +8,7 @@ import { approvalStore } from '../../../management/approvals.mjs';
 export function portabilityStore(path = ':memory:') {
   const store = sqliteStore(path);
   try {
-    store.db.exec(readFileSync(new URL('../../../management/schema.sql', import.meta.url), 'utf8'));
+    store.db.exec(readFileSync(new URL('../../../management/fixtures/schema-v1.sql', import.meta.url), 'utf8'));
     store.db.exec(`
       INSERT INTO tenants VALUES ('t'), ('other');
       INSERT INTO principals VALUES ('t','requester'), ('t','approver'), ('other','requester');

@@ -26,6 +26,39 @@ const mutants = [
   ['15', sqlite, "if (!['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())", "if (false && !['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())"],
 ];
 
+// The store contract (#3864). Each edit removes one rule from the store, and the
+// named case of store_test.mjs must fail.
+const store = 'store.mjs';
+const storeMutants = [
+  ['S01', store, 'WHERE ${fence} AND ${where}`', 'WHERE ${where}`', 'N4: after the generation moves'],
+  ['S02', store, 'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`',
+    'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision})`', 'N1: a withdrawal'],
+  ['S03', store, 'a.consumed_at IS NULL AND a.expires_at > ${NOW}', 'a.consumed_at IS NULL', 'N1: a withdrawal'],
+  ['S04', store, 'SELECT 0 WHERE changes() = 0 AND ${won}', 'SELECT 0 WHERE 1 = 0 AND ${won}', 'N2: if the second statement fails'],
+  ['S05', store, "return { kind: 'unknown', claimId };\n    }\n    const changes", "return { kind: 'refused' };\n    }\n    const changes", 'N3: a lost reply'],
+  ['S06', store, 'AND c.change_digest = o.digest AND', 'AND', 'N1 N23: a withdrawal'],
+  ['S07', store, 'e.revision = o.enrollment_revision AND p.revision = o.policy_revision', 'e.revision = o.enrollment_revision', 'N1 N23: a withdrawal'],
+  ['S08', store, 'AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL AND c.expires_at > ${NOW}',
+    'AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL AND c.expires_at > ${Date.now()}', 'N6: the database clock'],
+  ['S09', store, "' AND expires_at > ' + NOW.sql", "''", 'N6: the database clock'],
+  ['S10', 'schema.sql', 'CREATE UNIQUE INDEX IF NOT EXISTS operations_active', 'CREATE INDEX IF NOT EXISTS operations_active', 'N7: constraints refuse'],
+  ['S11', store, '(await sha256(publicKey))', "(await sha256('key'))", 'N11: a dump of the store'],
+  ['S12', store, '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)', 'NULL', 'N12: each kind of write'],
+  ['S13', store, 'conditions.push(onePersonConfirms, ', 'conditions.push(', 'N23: without a policy for one person'],
+  ['S14', store, '(${signCount} > k.sign_count OR', '(1 = 1 OR', 'passkeys: policy, counter and purpose'],
+  ['S15', store, 'sql`${approver} <> o.principal`', 'sql`1 = 1`', 'N1: an approval binds'],
+  ['S16', store, 'r.short_code = ${code} AND ', '', 'passkeys: a link and challenge work once'],
+  ['S17', store, 'if (requiredAction(request) !== (packaged ? null : action))', 'if (false)', 'operations: retry, cancel'],
+  ['S18', store, "sql`o.state = 'queued' AND ${requester}`", "sql`o.state = 'queued'`", 'operations: retry, cancel'],
+  ['S19', 'schema.mjs', 'versions.length !== 1 || versions[0] !== 1', 'false', 'migration refuses a store'],
+  ['S20', 'sqlite.mjs', "db.exec('BEGIN IMMEDIATE');", '', 'driver: a transaction is whole'],
+  ['S21', store, 'all(queued, tokenApproves, ', 'all(queued, ', 'N23: two bearer tokens'],
+  ['S22', store, 'all(tokenApproves, queued, ', 'all(queued, ', 'N23: two bearer tokens'],
+  ['S23', 'schema.mjs', "params: [] }, sameObjects(statements)]);", 'params: [] }]);', 'N7: a store without the rules'],
+  ['S24', 'schema.mjs', 'await schemaDigest(driver) !== SCHEMA_DIGEST', 'false', 'N7: a store without the rules'],
+  ['S25', store, 'passkeyGranted, requesterCurrent', 'requesterCurrent', 'N23: a passkey confirms only with a current grant'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -35,8 +68,14 @@ for (const [number, file, from] of mutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const storeTests = read('store-contract.mjs') + read('store_test.mjs');
+for (const [number, file, from, , name] of storeMutants) {
+  if (read(file).split(from).length !== 2 || !storeTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + mutants.length + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -47,6 +86,30 @@ if (process.argv.includes('--check')) {
   const baseline = run(source);
   if (baseline.status !== 0 || !/^ok \d+ - guard 15:/m.test(baseline.stdout)) {
     throw new Error('Unmodified guard tests failed: ' + baseline.stderr + baseline.stdout.slice(-1000));
+  }
+  function runStore(directory, name) {
+    const args = ['--test', '--test-reporter=tap'];
+    if (name) args.push('--test-name-pattern=^(local SQLite: )?' + name);
+    args.push(join(directory, 'store_test.mjs'));
+    return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
+  }
+  const storeBaseline = runStore(source);
+  if (storeBaseline.status !== 0) throw new Error('Unmodified store tests failed: ' + storeBaseline.stdout.slice(-1000));
+  for (const [number, file, from, to, name] of storeMutants) {
+    if (!new RegExp('^ok \\d+ - (local SQLite: )?' + name, 'm').test(storeBaseline.stdout)) {
+      throw new Error('The store test for ' + number + ' did not run');
+    }
+    const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
+    try {
+      const directory = join(scratch, 'management');
+      cpSync(source, directory, { recursive: true });
+      writeFileSync(join(directory, file), read(file).split(from).join(to));
+      const result = runStore(directory, name);
+      if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
+        throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+      }
+      console.log('Store rule ' + number + ' failed as expected');
+    } finally { rmSync(scratch, { recursive: true }); }
   }
   for (const [number, file, from, to] of mutants) {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-state-mutant-'));

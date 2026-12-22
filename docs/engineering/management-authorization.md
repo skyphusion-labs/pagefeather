@@ -12,8 +12,9 @@ action requires one matching site grant and the token's tenant must
 match the route tenant. A tenant-level grant cannot authorize a site
 action. Missing grants deny access.
 
-Applying schema.sql adds the action vocabulary and insert and update
-triggers to existing stores. Existing grant rows are preserved. Operators
+schema.sql creates the action vocabulary and its insert and update triggers.
+To change an existing store, use the
+[migration](management-state.md#schema-version-2). It keeps the grant rows. Operators
 should inspect legacy rows whose action is absent from grant_actions and
 reconcile them before relying on those grants. Unknown actions do not
 match the actions used by the service.
@@ -28,6 +29,12 @@ match the actions used by the service.
 | sites.remove | Site | Pending removal, #3234 |
 | sites.delete_data | Site | Pending deletion, #3234 |
 | operations.approve | Site | Internal approval store only. Pending route, #3234 |
+| packages.write | Site | Store only. No route and no executor |
+| packages.test_change | Site | Store only. No route and no executor |
+
+`packages.test_change` permits the harmless test change only. It is separate
+from `packages.write` and `sites.write`, so a grant for one gives nothing for
+the others.
 
 The read grant permits a principal to read operations of all principals
 on that site. An authenticated caller without a grant gets 403 whether
@@ -88,7 +95,25 @@ A confirmation string cannot grant approval.
 
 The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
 exceptions for #3231, under a site policy: a passkey assertion for one exact
-package change, or for a code-only return to a verified release. It is not implemented. A bearer token never approves its own request.
+package change, or for a code-only return to a verified release. The store has the
+tables and the atomic methods for the first one. WebAuthn verification, routes and execution are not implemented. A bearer token never approves its own request.
+
+A bearer token approves site work only: write, restore, remove and delete data.
+The list is `approvalActions` in `management/actions.mjs`, and both the approval
+and the claim check it. Package work is not on the list, and a new action is
+refused until someone adds it. Package work starts only with a passkey.
+
+The principal of a package operation is the credential that asked for it, such
+as the intake key of the site. It is not the person who confirms. The person is
+the principal of the passkey. A passkey confirms only if the site has a policy
+that lets one person confirm. If the policy needs a second approver, or if there
+is no policy, each confirmation is refused, whoever holds the passkey. The store
+cannot record two confirmations yet ([#3892](https://github.com/skyphusion-labs/pagefeather/issues/3892)).
+
+The principal of the passkey must also hold a grant for the exact action on the
+same tenant and site. The statement that starts the work reads the grant. Thus a
+removed grant stops the passkey at once, also after its challenge was made.
+An enabled passkey can always refuse the work, with or without a grant.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
@@ -115,8 +140,9 @@ remains required. Submission and execution integration remain disabled.
 
 Operation storage retains scoped IDs, principals, timestamps and
 outcomes. Public result projection excludes arbitrary messages.
-The read routes omit results from history. Full audit events and
-retention limits for audit records remain pending in #3233.
+The read routes omit results from history. Each write through the
+[store contract](management-state.md#store-contract) adds an audit row in the
+same transaction. Retention limits for audit records remain pending in #3233.
 Request size, rate and concurrency limits for submission remain pending
 in #3234. Cookie-based sessions and CSRF protection remain pending for
 browser integration. No cookie authentication is currently exposed.
