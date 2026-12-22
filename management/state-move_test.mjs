@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { enablePasskey } from './install/passkey-enable.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -7,7 +10,7 @@ import { migrateStore } from './schema.mjs';
 import { schemaText } from './store-contract.mjs';
 import { WRITE_KINDS, activeCount, claims, losing, moveCases, oldWriterChangesNothing, oldWriterWins, sideOf, usedStore, stagedMove, activation, freshNames } from './state-move-contract.mjs';
 import { CHUNK_ROWS, StateTransferError, readSnapshot, stageSnapshot } from './state-snapshot.mjs';
-import { LOSS_WINDOW, activateMove, cancelMove } from './state-move.mjs';
+import { LOSS_WINDOW, activateMove, cancelMove, pauseSource, resumeSource } from './state-move.mjs';
 import { MOVE_EVENTS, managementStore, newClaimId } from './store.mjs';
 import { gated } from './store-driver.mjs';
 
@@ -111,6 +114,109 @@ for (const [name, ...input] of [['each lost request, one at a time: activateMove
     assert.ok(stops > 5 && cases > stops, 'control: ' + stops + ' of ' + cases);
   });
 }
+
+// A provider that loses its newest write 10 seconds after it confirmed it, as
+// Bunny Database can. The clock moves only when the product waits, so the result
+// does not depend on the speed of the computer: a step that does not wait goes
+// on before the loss, and the loss comes after it.
+const LOST_AFTER = 10000;
+async function withLoss(run) {
+  const directory = mkdtempSync(join(tmpdir(), 'pf-move-loss-')), databases = [], stores = [];
+  let now = 0;
+  const pass = time => {
+    now += time;
+    for (const store of stores) if (store.loss && store.loss.at <= now) {
+      store.db = store.loss.before;
+      store.loss = null;
+      store.lost++;
+    }
+  };
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'setTimeout');
+  Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: (done, time) => { pass(time); queueMicrotask(done); } });
+  const keep = db => { databases.push(db); return db; };
+  const open = async storeId => {
+    const store = { db: keep(new DatabaseSync(':memory:')), loses: false, loss: null, lost: 0 };
+    stores.push(store);
+    const driver = { ...sqliteDriver(store.db), read: s => sqliteDriver(store.db).read(s), async atomic(statements) {
+      const copy = join(directory, databases.length + '.db');
+      if (store.loses) store.db.exec(`VACUUM INTO '${copy}'`);
+      const reply = await sqliteDriver(store.db).atomic(statements);
+      if (store.loses) store.loss = { at: now + LOST_AFTER, before: keep(new DatabaseSync(copy)) };
+      return reply;
+    } };
+    await migrateStore(driver, schemaText);
+    // No lossWindow: the step uses the default.
+    return { store, driver, side: { ...sideOf({ driver }, storeId), lossWindow: undefined } };
+  };
+  try {
+    const from = await open('store-1'), to = await open('store-2');
+    await usedStore(from);
+    const source = from.side, destination = to.side;
+    const step = (side, generation) => ({ source: side, generation, claimId: newClaimId(), actor: 'op' });
+    // The step does not confirm the lost write. After that no two stores can write.
+    const refuses = async (provider, call, writers) => {
+      provider.store.loses = true;
+      const error = await call().then(() => null, e => e);
+      provider.store.loses = false;
+      pass(LOST_AFTER);
+      assert.equal(provider.store.lost, 1, 'control: the provider lost one write');
+      const active = [await activeCount([source]), await activeCount([destination])].join();
+      assert.ok(error instanceof StateTransferError, `the step was confirmed: ${error}, active: ${active}`);
+      assert.equal(active, writers);
+    };
+    await run({ from, to, source, destination, step, refuses });
+  } finally {
+    Object.defineProperty(globalThis, 'setTimeout', real);
+    for (const db of databases) db.close();
+    rmSync(directory, { recursive: true });
+  }
+}
+const lossCases = {
+  async 'a write lost inside the window: the pause'({ from, source, step, refuses }) {
+    await refuses(from, () => pauseSource(step(source, 1)), '1,0');
+  },
+  async 'a write lost inside the window: the resume'({ from, source, step, refuses }) {
+    await pauseSource(step(source, 1));
+    await refuses(from, () => resumeSource(step(source, 2)), '0,0');
+    await resumeSource(step(source, 2));
+  },
+  async 'a write lost inside the window: the last part of the copy'({ to, source, destination, step, refuses }) {
+    await pauseSource(step(source, 1));
+    const snapshot = await readSnapshot(source);
+    await refuses(to, async () => {
+      await stageSnapshot(destination, snapshot, { expectedStoreId: 'store-2' });
+      await activateMove(activation(source, destination, snapshot));
+    }, '0,0');
+    // The source did not lose its authority.
+    await resumeSource(step(source, 2));
+    assert.equal(await activeCount([source]), 1);
+  },
+  async 'a write lost inside the window: the end of the source'({ from, source, destination, refuses }) {
+    const snapshot = await stagedMove(source, destination);
+    await refuses(from, () => activateMove(activation(source, destination, snapshot)), '0,0');
+  },
+  async 'a write lost inside the window: the start of the copy'({ to, source, destination, refuses }) {
+    const input = activation(source, destination, await stagedMove(source, destination));
+    await refuses(to, () => activateMove(input), '0,0');
+    await activateMove(input);
+    assert.equal(await activeCount([destination]), 1);
+  },
+  async 'a write lost inside the window: the end of the copy'({ to, source, destination, refuses }) {
+    const input = activation(source, destination, await stagedMove(source, destination));
+    await activateMove(input);
+    await refuses(to, () => cancelMove(input), '0,1');
+    await cancelMove(input);
+    assert.equal(await activeCount([source]), 1);
+  },
+  async 'a write lost inside the window: the return of the source'({ from, source, destination, refuses }) {
+    const input = activation(source, destination, await stagedMove(source, destination));
+    await activateMove(input);
+    await refuses(from, () => cancelMove(input), '0,0');
+    await cancelMove(input);
+    assert.equal(await activeCount([source]), 1);
+  },
+};
+for (const [name, run] of Object.entries(lossCases)) test(name, () => withLoss(run));
 
 test('passkey enable: the operator sees the time first, and one passkey is turned on', () => local(async open => {
   const f = await usedStore(await open()), copy = await open();
