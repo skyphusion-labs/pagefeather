@@ -60,7 +60,7 @@ test('management HTTP: retry identity and site-scoped history beyond 50', async 
       assert.equal((await submit()).operation.id, id);
       assert.equal(await claim(id, newClaimId()), false);
       assert.equal((await submit({ request: '{"command":"restore"}' })).kind, 'conflict');
-      // A tenant has a limit of new operations in one hour. Make this one older.
+      // A person has a limit of new operations in one hour. Make this one older.
       db.prepare('UPDATE operations SET created = created - 3600000 WHERE id = ?').run(id);
     }
     assert.equal(dispatches, fixture.workflow_cases.history_count);

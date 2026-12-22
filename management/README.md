@@ -152,7 +152,8 @@ service its reads only.
 
 One HTTP route submits the harmless test change, and one cancels it. No HTTP
 route approves or runs work. `completeTestChange` in `management/test-change.mjs`
-records the end of a confirmed test change. It has no executor.
+records the end of a confirmed test change. It has no executor. The next
+submission on the site ends a test change that a stopped service left running.
 
 ### The action of an operation
 

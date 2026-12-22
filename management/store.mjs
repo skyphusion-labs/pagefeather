@@ -28,6 +28,10 @@ export const MAX_LIVE_CHALLENGES = 5;
 // in one window of time. The store holds them, so all service instances share them.
 export const MAX_QUEUED_OPERATIONS = 20;
 export const MAX_SUBMISSIONS = 60;
+// The share of one person, over all their tokens, sites and actions. It is one
+// quarter, so one person can never use the full limit of the tenant.
+export const MAX_QUEUED_PER_PERSON = 5;
+export const MAX_SUBMISSIONS_PER_PERSON = 15;
 export const SUBMISSION_WINDOW = 3600000;
 // Expired challenges that one new challenge removes.
 export const EXPIRED_BATCH = 10;
@@ -309,7 +313,9 @@ export function managementStore(driver, { storeId, generation }) {
     },
     // The operation ID is the claim ID. A retry with the same key and content
     // resolves to { kind: 'existing' }, and with other content to 'conflict'. A
-    // new operation above a limit of its tenant resolves to { kind: 'limited' }.
+    // new operation above a limit of its tenant or its person resolves to
+    // { kind: 'limited', retryAfter }. retryAfter is the milliseconds until each
+    // limit that refused has a free place, if nobody submits before that.
     async submit({ claimId, tenant, site, key, request, action, requesterDigest, ttl,
       changeId = null, enrollmentRevision = null, policyRevision = null }) {
       check({ tenant, site, key, request, action, requesterDigest },
@@ -336,10 +342,19 @@ export function managementStore(driver, { storeId, generation }) {
             AND state = 'active' AND revision = ${enrollmentRevision})`,
           sql`EXISTS (SELECT 1 FROM policies WHERE tenant = ${tenant} AND site = ${site} AND revision = ${policyRevision})`);
       }
-      const belowLimits = sql`(SELECT count(*) FROM operations WHERE tenant = ${tenant} AND state = 'queued'
-          AND expires_at > ${NOW}) < ${MAX_QUEUED_OPERATIONS}
-        AND (SELECT count(*) FROM operations WHERE tenant = ${tenant}
-          AND created > ${NOW} - ${SUBMISSION_WINDOW}) < ${MAX_SUBMISSIONS}`;
+      const inQueue = sql`tenant = ${tenant} AND state = 'queued' AND expires_at > ${NOW}`;
+      const inWindow = sql`tenant = ${tenant} AND created > ${NOW} - ${SUBMISSION_WINDOW}`;
+      const own = sql`principal = ${principal}`;
+      const queueWait = sql`expires_at - ${NOW}`, windowWait = sql`created + ${SUBMISSION_WINDOW} - ${NOW}`;
+      const limits = [[inQueue, queueWait, MAX_QUEUED_OPERATIONS], [inWindow, windowWait, MAX_SUBMISSIONS],
+        [all(inQueue, own), queueWait, MAX_QUEUED_PER_PERSON], [all(inWindow, own), windowWait, MAX_SUBMISSIONS_PER_PERSON]];
+      const belowLimits = all(...limits.map(([match, , most]) =>
+        sql`(SELECT count(*) FROM operations WHERE ${match}) < ${most}`));
+      // At a limit of n, a place is free when the row with the n-th longest wait
+      // has left. Below the limit that row does not exist.
+      const [first, second, third, fourth] = limits.map(([match, wait, most]) =>
+        sql`coalesce((SELECT ${wait} FROM operations WHERE ${match} ORDER BY 1 DESC LIMIT 1 OFFSET ${most - 1}), 0)`);
+      await operations.completeLeftTest({ tenant, site });
       const result = await attempt({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
         actor: { kind: 'token', name: requesterDigest } }, all(...conditions, belowLimits),
       won => [sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
@@ -355,8 +370,8 @@ export function managementStore(driver, { storeId, generation }) {
         // Only a requester who could submit now learns that a limit is the cause.
         if (!row) {
           const limited = result.kind === 'refused' &&
-            await one(sql`SELECT 1 AS n WHERE ${all(...conditions)} AND NOT (${belowLimits})`);
-          return limited ? { kind: 'limited' } : none;
+            await one(sql`SELECT max(${first}, ${second}, ${third}, ${fourth}) AS wait WHERE ${all(...conditions)}`);
+          return limited?.wait > 0 ? { kind: 'limited', retryAfter: limited.wait } : none;
         }
         const same = row.digest === digest && row.required_action === action &&
           row.requester_token === requesterDigest && row.change_id === changeId;
@@ -409,15 +424,31 @@ export function managementStore(driver, { storeId, generation }) {
           WHERE id = ${operationId} AND state = 'running' AND ${won}`]);
     },
     // The service itself ends a confirmed test change. No executor runs. The
-    // action is a condition here, so this never ends real work.
+    // action is a condition here, so this never ends real work. The run claim
+    // must be the audit row of a confirmation of this operation by passkey.
     completeTest({ claimId, tenant, site, operationId, runClaimId }) {
       check({ tenant, site, operationId, runClaimId }, { ...scope, operationId: 'uuid', runClaimId: 'uuid' });
       return write({ claimId, event: 'operation.completed', tenant, site, subject: operationId,
         actor: { kind: 'service', name: 'test-change' } },
       operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId}
-        AND o.required_action = ${actions.testChange}`),
+        AND o.required_action = ${actions.testChange}
+        AND EXISTS (SELECT 1 FROM audit c WHERE c.claim_id = o.run_claim AND c.event = 'operation.confirm'
+          AND c.tenant = o.tenant AND c.site = o.site AND c.subject = o.id)`),
       won => [sql`UPDATE operations SET state = 'completed', result = ${JSON.stringify(publicResult({ code: 0, ok: true }))},
         updated = ${NOW} WHERE id = ${operationId} AND state = 'running' AND ${won}`]);
+    },
+    // End a test change that a stopped service left running, because it blocks
+    // its site. submit calls this, and a confirm must call it first. A read must
+    // not. It is safe to call it again, and it never throws. It resolves as
+    // completeTest does, or to { kind: 'none' } if no test change runs there.
+    async completeLeftTest({ tenant, site }) {
+      check({ tenant, site }, scope);
+      try {
+        const left = await one(sql`SELECT id, run_claim FROM operations WHERE tenant = ${tenant} AND site = ${site}
+          AND state = 'running' AND required_action = ${actions.testChange}`);
+        return left ? await operations.completeTest({ claimId: newClaimId(), tenant, site, operationId: left.id,
+          runClaimId: left.run_claim }) : { kind: 'none' };
+      } catch { return { kind: 'unavailable' }; }
     },
     // Mark interrupted work. Call only when its executor is known to be stopped.
     recover({ claimId, actor, tenant, site, operationId }) {
