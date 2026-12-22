@@ -236,14 +236,15 @@ Keep [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819) open. A
 
 ### Uncached requests can queue or fail on the built-in database (#3668, #3815)
 
-Each site sends uncached PHP work to one Durable Object. It runs one PHP request at a time. At 100 clients, the median uncached response took 32.2 s on Workers Paid and 32.9 s on Workers for Platforms (WfP) in [cq5a23](../results/latency/cq5a23.md). Neither tier returned a 5xx in that step. In [cq61u7](../results/latency/cq61u7.md), 99 of 375 Paid requests returned a 5xx. The median includes those errors. These runs do not separate time in the object inbox from time waiting for the PHP lock.
+Each site sends uncached PHP work to one Durable Object. It runs one PHP request at a time. At 100 clients, the median uncached response took 32.2 s on Workers Paid and 32.9 s on Workers for Platforms (WfP) in [cq5a23](../results/latency/cq5a23.md). Neither tier returned a 5xx in that step. In [cq61u7](../results/latency/cq61u7.md), the Paid median at 100 clients was 20.9 s. That figure includes 99 server errors (HTTP 5xx) in 375 uncached requests. These runs do not separate time in the object inbox from time waiting for the PHP lock.
 
-**Experimental readers ([#3793](https://github.com/skyphusion-labs/pagefeather/issues/3793)).** The [160-product trial](https://github.com/skyphusion-labs/pagefeather/pull/3797) used 16 readers, 96 Store API clients and four writers. Each reader needs a database copy and must check for committed changes with the primary. The primary also handles reads that a reader cannot serve. This experiment is outside the published 0.7.2 package.
+**Experimental read replicas ([#3793](https://github.com/skyphusion-labs/pagefeather/issues/3793)).** The [160-product trial](https://github.com/skyphusion-labs/pagefeather/pull/3797) used 16 read replicas, 96 Store API clients and four writers. Each replica needs a database copy and must check for committed changes with the primary. The primary also handles reads that a replica cannot serve. This experiment is outside the published 0.7.2 package.
 
-- At `2448cd24`, the second 45 s standalone run on one product returned [one HTTP 502 in 1,978 requests](https://github.com/skyphusion-labs/pagefeather/issues/3815). The client did not record the method or a request ID for that failure. Its source and the outcome of the operation are unknown. The [eight-product runs](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928264654) also had one standalone timeout and two WfP timeouts.
-- At `c87b461b`, [all 19,212 requests across six runs returned HTTP 200](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928855344). Only 19,186 passed validation. The primary served nine reads after a reader declined on standalone and 17 after an overload on WfP. All 26 passed the product checks but lacked the reader metrics. Both affected runs failed the full history check.
+- At `2448cd24`, the second 45 s standalone run on one product returned [one HTTP 502 in 1,978 requests](https://github.com/skyphusion-labs/pagefeather/issues/3815). The client did not record the method or a request ID for that failure. The cause and the outcome of that operation are unknown. The [eight-product runs](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928264654) had one standalone timeout and two WfP timeouts. On WfP, another 22 requests returned HTTP 200 but the client raised `KeyError` during validation.
+- The repeat used the same engine with client `53158838`. In the eight-product runs, [four writes returned HTTP 500](https://github.com/skyphusion-labs/pagefeather/issues/3819). Two were standalone savepoint requests. The other two were a commit and an abort on WfP. The records cannot tell us which changes, if any, the database kept. The client could not validate [43 other responses](https://github.com/skyphusion-labs/pagefeather/pull/3797) because the `calls` field was missing (`KeyError:calls`). The standalone runs had 2 and 9 such failures. The WfP runs had 13 and 19.
+- At `c87b461b`, [all 19,212 requests across six runs returned HTTP 200](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928855344). Only 19,186 passed validation. The primary served nine reads after a replica declined on standalone and 17 after an overload on WfP. All 26 passed the product checks but lacked the reader metrics. Both affected runs failed the full history check.
 
-Do not use the successful requests alone to claim that every operation ran in a consistent order. The [four HTTP 500 responses to writes](https://github.com/skyphusion-labs/pagefeather/issues/3819) remain a separate question. Use the [MySQL option](start-here-mysql.md) for a store.
+The 502 did not recur in the six runs with client `53158838` or the six runs at `c87b461b`. We have no fix for it. It can happen again. The successful requests alone cannot show that every operation ran in a consistent order. Use the [MySQL option](start-here-mysql.md) for a store.
 
 ## The sample store is a maintainer fixture (#2173)
 
@@ -533,6 +534,39 @@ An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin t
 Use a read-only operation for GET. If an integration changes remote state, use a method such as POST and a unique key that the remote service uses to reject duplicates. Check the remote result before you retry a failed checkout. A commit point cannot guarantee that the remote call succeeded.
 
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
+
+### When a database statement fails on the platform (#3969)
+
+An isolate memory reset follows the lost write rules above (#4020). The statement failure rules below cover other platform failures.
+
+If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
+
+A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine withholds retry advice when either override is present. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
+
+A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
+
+## A rolled-back transaction can leave a value in the persistent object cache (#3966)
+
+This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
+
+## A failed token change can bring old object cache entries back (#3851, #4016)
+
+This is about the built-in database. The site puts a random token in each key of the persistent object cache (KV or Redis), and drops the token when old entries must not be read again. A storage failure can stop that. The log line is `oc-token-failed`, with `op: delete` or `op: read`. That instance does not use the old token again, but it keeps this only in memory. If the instance ends before the next good storage access, the next one reads the old token, and entries made before are readable until they expire. On the built-in database, an entry with no expiry of its own lives 60 seconds in KV or Redis. An entry with its own expiry lives for that time, at most 24 hours. It can happen:
+
+- at a start without the persistent cache (`OBJECT_CACHE=off`, `OBJECT_CACHE_L2` off, or no usable store), and at a start with the other store;
+- at `wp cache flush`, `wp_cache_flush_group`, a WP-CLI run, the install and a database import. These say that they failed, or did not run;
+- when the token could not be read: a delete made then does not reach KV or Redis.
+
+## Other ways an old object cache entry can come back (#4015)
+
+With the built-in database:
+
+- You go back to a release without the token, and then forward again within 24 hours. The old release does not drop the token.
+- You point the same backend at another store (another KV namespace, or another Redis database), change the site, and then point it back. The site cannot tell the two stores apart.
+- You change the site name (`SITE_NAME`) or the site address (`SITE_ORIGIN`), change the site, and then change it back. The KV and Redis keys hold the site name and the host, and the token does not change. Entries made under the first address, and changed under the second, are read again.
+- You go back to a release without the token, and do not go forward again. The old release reads keys without a token. These can hold entries from before the upgrade, so an old value can come back at the rollback itself. We read this in the code. We did not test it.
+
+On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the install and an SQL import do not clear KV or Redis there. The default groups are safe. A group that you add with `OBJECT_CACHE_GROUPS` can be read old until it expires.
 
 ## Database move checks row counts (#2374)
 

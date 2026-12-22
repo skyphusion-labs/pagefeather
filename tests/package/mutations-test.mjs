@@ -241,6 +241,9 @@ mutant('worker add: the admin file is made only after the first request (not fir
 mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
 mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
 mutant('worker add: an uncertain install deletes its admin file', SA, [[SF, "    if (installStarted) io.err(", "    if (false) io.err("]]);
+// pagefeather#4024: the object cache warning is shown
+mutant('worker add: the object cache warning is not printed', SA, [[SF, "  if (installed?.cacheNotDropped) err(", "  if (false) err("]]);
+mutant('worker add: the report does not carry the object cache warning', SA, [[SF, "...(installed?.cacheNotDropped ? { cacheWarning: INSTALL_CACHE_WARNING } : {}),", ""]]);
 mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '          io.err(`worker add: the site is installed. Remove these retry files', "          throw new Error('cleanup failed');\n          io.err(`worker add: the site is installed. Remove these retry files"]]);
 mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
 

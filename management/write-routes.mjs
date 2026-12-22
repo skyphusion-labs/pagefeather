@@ -1,12 +1,12 @@
 // The write routes: submit and cancel one test change (#3234). http.mjs checks
 // the token and the grant first, and calls this file only when the switch is on.
 // No route here confirms or runs work, and this file must not import an executor.
-import { actions } from './actions.mjs';
+import { actions, testChangeRequest } from './actions.mjs';
 import { newClaimId } from './store.mjs';
 
 // Every request text that a write route accepts, compared as text. Thus a
 // duplicate key, another letter case, a space or an extra member is refused.
-export const acceptedCommands = Object.freeze(['{"command":"test-change"}']);
+export const acceptedCommands = Object.freeze([testChangeRequest]);
 export const MAX_COMMAND_BYTES = 1024;
 export const TEST_CHANGE_TTL = 3600000;
 
@@ -70,7 +70,8 @@ export async function submitTestChange(store, { tenant, site, caller, request })
   if (result.kind === 'limited') {
     return [...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }];
   }
-  const status = { conflict: 409, refused: 409 }[result.kind];
+  // unsupported: this store does not take the change at all, so a retry cannot help.
+  const status = { conflict: 409, refused: 409, unsupported: 409 }[result.kind];
   return status ? refuse(status, result.kind) : refuse(503, 'store_unavailable');
 }
 

@@ -33,7 +33,7 @@ export async function mountWorld(path = ':memory:') {
   return { auth, db, driver, store, person: tokens.dev, by, close: () => auth.close(),
     using: other => managementStore(other, identity),
     // A driver as one with a write constant that is false: it reads, and it takes no write.
-    readOnly: { read: statement => driver.read(statement), async atomic() { throw new StoreError('unavailable'); } },
+    readOnly: { work: driver.work, read: statement => driver.read(statement), async atomic() { throw new StoreError('unavailable'); } },
     count: () => ['operations', 'audit', 'challenges', 'passkeys'].map(name =>
       db.prepare('SELECT count(*) AS n FROM ' + name).get().n).join() };
 }

@@ -56,3 +56,22 @@ The operator appends the two lines of `$A_PREP_OUT.creds` (`PC_ADMIN_PASSWORD_A`
 `shellcheck-test.sh` (a CI step) runs `shellcheck -S warning` over every script in this directory and fails red on any finding; its control plants the s2f-b line (`local s=$SITE hdef B=...$s`, SC2318) in a copy of the job and demands a failure. `s2-behaviour-test.sh` also runs the real `check_bindings` under `set -euo pipefail` (suite_cb) with its three outside calls stubbed.
 
 **Window clock (RULING PC-CLOCK, #1649).** A live window (pc_run `--live`) takes BOTH bounds from the site's own log clock, not the box clock: the harness requests a unique start marker path (`/pc-start-<hex>/`) before the window and a unique end marker path (`/pc-end-<hex>/`) after it, finds their `perf`/`req` rows by path (`pc_events.find_marker`), and reads the rows AFTER the start marker row and BEFORE the end marker row. The box clock only says where to look (20 s either side). A marker row that never shows leaves the window `not classified`, never `works`. Why: on 2026-12-05 the box clock ran about 0.6 s ahead of the log clock and the first three requests of a control (its php-fatal and statement-failure) fell before the box `t0`. Each live window prints one `CLOCK` line (integers: box and log time of both bounds, and the marker row's log time minus the box time of its request); a negative start offset is the box ahead. The job logs `chronyc tracking` at start (the prep installs chrony). Offline replay (`--events`, tests without a live reader) keeps the box clock and says so in the code. Not proven offline: that PHP logs a `req` row for an unknown path (a 404 through WordPress); the first live run proves it, and a missing row is a STOP, not a wrong row. Limits, stated: (N5) the end marker request's own earlier rows (its frame-open row, written before its perf and req rows) sit inside the window as `other` events, and each CLOCK line carries both marker HTTP codes (an engine failure on a marker request is otherwise in no window); (N4) the bounds are read at first sight of both marker rows, before the export floor, so if an early row of a marker request that carries `path` is exported before its `req` and `perf` rows, the start can be a few ms early and the marker's own later rows fall in the window: that adds noise toward `breaks`, never toward `works`.
+
+## Before each add or update (#2823)
+
+The trusted job checks the staged build ID against the recorded ID and
+checks the destination again. Tier a uses pc1202a. Tier b uses pc1202b.
+The check applies even when the fixture is already inside a pack.
+A live or demo marker stops deployment.
+
+Keep the operator token out of plugin requests. Only an explicit operator
+read can send it to the tier's build route. A missing token stops the run.
+Use the generated site identity. The record holds its source, email and
+login state. The runner spends the identity before the login attempt.
+Record run and plugin activation names in the resource ledger. Never put
+credential values there. Separately record resources created outside the
+runner.
+
+For the bindings check, use a jq version that returns a failure for
+`jq -e . </dev/null`. Version 1.8.1 returns 4 here. Version 1.6 can
+return 0 for an empty reply. Do not use it for this job.

@@ -84,9 +84,3 @@ export async function redisDel(env, hash, field) {
 	if (!cfg) throw new RedisCacheError('endpoint');
 	await command(cfg, ['HDEL', hash, field]);
 }
-// The options drop: one DEL of one exact hash of this site.
-export async function redisDropHash(env, hash) {
-	const cfg = redisConfig(env);
-	if (!cfg) throw new RedisCacheError('endpoint');
-	await command(cfg, ['DEL', hash]);
-}

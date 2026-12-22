@@ -3,7 +3,8 @@
 //   rehearse d1 --wrangler <package.json>    offline, with the D1 of Miniflare: the race and the contract suite
 //   rehearse bunny --sqld <file>             the same, with a local libSQL server
 //   run d1|bunny --record <file> --result <file> [--expect-d1 n] [--expect-workers n]
-// Add --test move to check, rehearse or run for the test of a state move.
+// Add --test move to check, rehearse or run for the test of a state move, or
+// --test passkeys for the test of the passkey flow.
 //   down --record <file>
 // Keys come from the environment and are never printed.
 import { execFileSync } from 'node:child_process';
@@ -12,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import process from 'node:process';
 import { MAX_ROWS, PLAN, runRace } from './race.mjs';
+import { FLOW_PLAN, runFlow } from './flow.mjs';
 import { MOVE_PLAN, runMove, runMoveContract } from './move.mjs';
 import { bunny, cloudflare } from './providers.mjs';
 import { clean, errorType, reason } from './noreply.mjs';
@@ -28,9 +30,13 @@ async function local(target, options, race = runRace) {
 const SMALL = Object.freeze({ clients: 8, claimRounds: 10, challengeRounds: 10, revokeRounds: 20, staleRounds: 5, firstRounds: 2, copyRounds: 2, controlRounds: 10 });
 export const localCheck = (log = () => {}) => local(localSqlite(), { plan: SMALL, log });
 export const localMoveCheck = (log = () => {}) => local(localSqlite(), { log }, runMove);
+// Local rows cost nothing, and their count is an estimate that is too high.
+export const localFlowCheck = (log = () => {}) => local(localSqlite(), { log, maxRows: Infinity }, runFlow);
 const tests = {
   race: { race: runRace, check: localCheck, contract: runContract, plan: PLAN },
   move: { race: runMove, check: localMoveCheck, contract: runMoveContract, plan: MOVE_PLAN },
+  // The run has every case, so an offline run needs no second part.
+  passkeys: { race: runFlow, check: localFlowCheck, contract: null, plan: FLOW_PLAN },
 };
 
 export function providerFor(name, env, options = {}) {
@@ -93,7 +99,7 @@ export async function main(args = process.argv.slice(2)) {
   const { positionals: [command, name], values } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
     ['record', 'result', 'wrangler', 'sqld', 'expect-d1', 'expect-workers', 'test'].map(key => [key, { type: 'string' }])) });
   const test = Object.hasOwn(tests, values.test ?? 'race') ? tests[values.test ?? 'race'] : null;
-  if (!test) throw new Stop('Use --test race or --test move');
+  if (!test) throw new Stop('Use --test race, --test move or --test passkeys');
   if (command === 'check') { const { verdict } = await test.check(print); print('local ' + verdict); return verdict === 'pass'; }
   if (command === 'rehearse') {
     if (name === 'd1' ? !values.wrangler : name !== 'bunny' || !values.sqld) throw new Stop('Give rehearse d1 --wrangler or rehearse bunny --sqld');
@@ -105,8 +111,8 @@ export async function main(args = process.argv.slice(2)) {
     if (report.verdict !== 'pass') showLog(first);
     const second = await target();
     // A server that fails between two cases must not hide the result and the log.
-    const contract = await test.contract(second, print).catch(error => { print('the contract stopped: ' + reason(error)); return { failed: 1 }; });
-    if (contract.failed) { report.verdict = 'fail'; showLog(second); }
+    const contract = test.contract && await test.contract(second, print).catch(error => { print('the contract stopped: ' + reason(error)); return { failed: 1 }; });
+    if (contract?.failed) { report.verdict = 'fail'; showLog(second); }
     print('offline ' + report.verdict + ' ' + JSON.stringify(report.usage) + '. This is not a live result.' + (first.setting ? ' ' + first.setting : ''));
     return report.verdict === 'pass';
   }

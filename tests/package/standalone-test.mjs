@@ -761,6 +761,16 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     && existsSync(ff) && JSON.parse(readFileSync(ff, 'utf8')).password === sentPassword
     && r7.err.includes(ff) && ![r7.out, r7.err, r7.thrown.message].some((line) => line.includes(sentPassword)));
 }
+// pagefeather#4024: the object cache warning from the install step is shown, in the JSON and in the text
+{
+  const WARN = 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.';
+  const withInstall = (result) => ({ extra: { install: async () => result } });
+  const j = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false, cacheNotDropped: true }));
+  const t = await go(['add', '--kind', 'wp', 'blog'], makeCf(), { extra: { ...withInstall({ installed: true, already: false, cacheNotDropped: true }).extra, json: false } });
+  const clean = await go(['add', '--kind', 'wp', 'blog'], makeCf(), withInstall({ installed: true, already: false }));
+  ok('4024 worker add: the install warning is one stderr line and a field of the report', j.code === 0 && JSON.parse(j.out).cacheWarning === WARN && j.err.split(WARN).length === 2 && t.out.includes(`cacheWarning: ${WARN}`) && !`${clean.out}${clean.err}`.includes('old object cache'), `${j.code} ${t.out} ${j.err}`);
+}
+
 // the mark is repaired when the upload did not keep it, and a mark that cannot be set is an error that names the Worker
 {
   const st = makeCf({ dropTags: true }); const r = await go(['add', '--kind', 'wp', 'blog'], st);

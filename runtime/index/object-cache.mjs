@@ -1,7 +1,7 @@
 // The object cache of the engine (#2011, step of #1320; map: docs/engineering/engine-map.md, "Object cache").
 // MOVED from runtime/index.js, bodies unchanged except where module state became a parameter:
 //   oc          the state object, created once in index.js: { objectCache, objectCacheBytes, objectCacheCap, ocReq, ocCtx,
-//               ocL2W, ocvMissLogged }. The old module lets are its fields. Read as oc.field at the point of use.
+//               ocL2W, ocvMissLogged, token }. The old module lets are its fields. Read as oc.field at the point of use.
 //   getEnv      an accessor, () => ENV in index.js: the Worker env, READ LIVE where the old code read the ENV binding after
 //               an await or inside the L2 writer's closures (the writer is made once and outlives a request).
 //   env         a value, where the old code read ENV once at the call (ocL2On, ocTtlMs).
@@ -14,7 +14,7 @@
 import { createL2Writer } from '../oc-l2-writer.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from '../object-cache-cap.mjs';
 import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
-import { OC_L2_TTL_CEILING_S, OC_L2_TTL_FLOOR_S, ocGroupOf, ocL2Allowed, ocL2FieldOf, ocL2HashOf, ocL2Key, ocNamespace, ocOwnKey } from './pure.mjs';
+import { OC_L2_TTL_CEILING_S, OC_L2_TTL_FLOOR_S, ocDropInOn, ocGroupOf, ocL2Allowed, ocL2FieldOf, ocL2HashOf, ocL2Key, ocNamespace, ocOwnKey } from './pure.mjs';
 import { REDIS_READ_BUDGET_MS, REDIS_READS_PER_REQUEST, RedisCacheError, redisConfig, redisDel, redisGet, redisSet } from './redis-object-cache.mjs';
 
 // Object cache across requests (php/object-cache.php, docs/research/perf-dosql.md), in
@@ -25,6 +25,80 @@ export const OBJECT_CACHE_BYTES = OBJECT_CACHE_MAX_BYTES;
 export function objectCacheClear(oc) {
 	oc.objectCache.clear();
 	oc.objectCacheBytes = 0;
+}
+
+// pagefeather#3851: the database can change without WordPress (import, wp-cli, install), and L2 then holds values of the old
+// database. An object with its own database keeps a random token in its storage, puts it in every L2 key (ocL2Key), and moves
+// it on a bulk change. Never a counter: a value that was used before would make old entries readable again.
+export const OC_TOKEN_STORAGE_KEY = 'oc-token';
+const OC_TOKEN_RE = /^[0-9a-f]{16}$/;
+function ocTokenFailed(op) { console.log(JSON.stringify({ m: 'oc-token-failed', op })); }
+// The stored value is "<store>:<token>" (#4015): a token made for one store is never used with the other, because deletes
+// made on one store did not reach the other.
+// get(): the token, or null when storage fails (the caller then makes no L2 call). change(): drop the token; true when done.
+// After a failure the stored token is not trusted again: the next good access writes a new one.
+function createOcToken(storage, store) {
+	let value = null, pending = null, generation = 0, mustMint = false;
+	async function load(g) {
+		try {
+			const kept = mustMint ? undefined : await storage.get(OC_TOKEN_STORAGE_KEY);
+			if (g !== generation) return null;
+			let t = typeof kept === 'string' && kept.startsWith(store + ':') ? kept.slice(store.length + 1) : '';
+			if (!OC_TOKEN_RE.test(t)) {
+				t = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+				await storage.put(OC_TOKEN_STORAGE_KEY, store + ':' + t);
+			}
+			if (g !== generation) return null;
+			mustMint = false;
+			value = t;
+			return t;
+		} catch {
+			mustMint = true;
+			ocTokenFailed('read');
+			return null;
+		}
+	}
+	return {
+		now: () => value,
+		get() {
+			if (value !== null) return Promise.resolve(value);
+			if (!pending) { const p = load(generation).finally(() => { if (pending === p) pending = null; }); pending = p; }
+			return pending;
+		},
+		async change() {
+			generation++;
+			value = null;
+			pending = null;
+			try { await storage.delete(OC_TOKEN_STORAGE_KEY); return true; } catch {
+				mustMint = true;
+				ocTokenFailed('delete');
+				return false;
+			}
+		},
+	};
+}
+// The store the persistent cache uses on this object, or null when it is not in use, for any reason (#4015): the drop-in is
+// off, L2 is off, or no store is usable.
+function ocStoreInUse(env) { return ocDropInOn(env) ? ocL2Backend(env) : null; }
+// Called by the object's constructor. An instance that starts without the persistent cache drops the stored token, so that
+// using it again does not make entries from before readable. An instance that starts with it reads the token now, which
+// replaces one made for the other store. A failure is logged and the site is served.
+export async function attachOcToken(oc, storage, env) {
+	const store = ocStoreInUse(env);
+	oc.token = createOcToken(storage, store);
+	if (store === null) await oc.token.change();
+	else await oc.token.get();
+}
+// Before and after a change of the database outside WordPress: clear L1 and move the token. False when the token did not move.
+export async function objectCacheBulkChange(oc) {
+	objectCacheClear(oc);
+	return oc.token ? oc.token.change() : true;
+}
+// The L2 key of k now; null when the token cannot be read.
+async function ocL2KeyNow(oc, env, k) {
+	if (!oc.token) return ocL2Key(env, k);
+	const t = await oc.token.get();
+	return t === null ? null : ocL2Key(env, k, t);
 }
 // #766: the object-cache keys this request wrote (set or del), so a request that met a reset-class SQL failure can
 // take them back. Such a request saw failed statements as empty results (a product query that found nothing), and the
@@ -42,7 +116,8 @@ export function ocReqForget(oc, getEnv) {
 		objectCacheDrop(k, oc);
 		const g = ocGroupOf(k).slice(-40);
 		groups[g] = (groups[g] || 0) + 1;
-		if (l2 && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocL2Key(env, k))); } catch {} }
+		const t = oc.token ? oc.token.now() : undefined;
+		if (l2 && oc.ocCtx && t !== null) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocL2Key(env, k, t))); } catch {} }
 	}
 	return { n: r.writes.size, groups };
 }
@@ -79,9 +154,8 @@ function l2OffLog(code) {
 	l2OffLogged.add(code);
 	console.log(JSON.stringify({ m: 'oc-l2-off', code }));
 }
-// { kv, redis }: which stores this site may touch. Both false when L2 is off. The options drop uses it too, so a store that
-// is bound but not the active one is still dropped (a switch back never reads old options).
-export function ocL2Bound(env) {
+// { kv, redis }: which stores this site may touch. Both false when L2 is off.
+function ocL2Bound(env) {
 	const none = { kv: false, redis: false };
 	if (!env || env.OBJECT_CACHE_L2 !== 'on') return none;
 	const b = env.OBJECT_CACHE_BACKEND;
@@ -178,13 +252,14 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			ocCount(k, "miss", stats);
 			if (l2all && ocL2Allowed(k)) { // #2646: identity groups never read KV
 				let kv = null;
+				const l2key = await ocL2KeyNow(oc, env0, k);
 				const tl2 = Date.now();
-				try { kv = await l2Get(oc, getEnv(), ocL2Key(env0, k)); } catch { kv = null; }
+				try { if (l2key !== null) kv = await l2Get(oc, getEnv(), l2key); } catch { kv = null; }
 				stats.l2N++;
 				stats.l2Ms += Date.now() - tl2;
 				if (kv != null) {
 					ocStore(k, kv, l1ExpFor(k, now, ocTtlMs(getEnv())), oc); // warm in this isolate; a versioned key has no time bound (#1078)
-					ocL2Writer(oc, getEnv).noteRead(ocL2Key(env0, k), kv); // #500: a set of the same value needs no PUT
+					ocL2Writer(oc, getEnv).noteRead(l2key, kv); // #500: a set of the same value needs no PUT
 					stats.ocHits++; stats.l2Hits++; ocCount(k, "l2hit", stats); out.push(kv); continue;
 				}
 				ocCount(k, "l2miss", stats);
@@ -204,15 +279,18 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			cancelHeldCacheWrites(getUndoLog(), (key) => key === op.k);
 			objectCacheDrop(op.k, oc);
 			if (l2all && oc.ocCtx) {
-				try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocL2Key(env0, op.k))); } catch {}
+				const l2key = await ocL2KeyNow(oc, env0, op.k);
+				if (l2key !== null) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(l2key)); } catch {} }
 			}
 			return { ok: false };
 		}
 		const ttlS = op.ttl;
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : ttlS > 0 ? now + ttlS * 1000 : 0, oc); // #1078: a versioned key cannot go stale
-		if (l2all && ocL2Allowed(op.k) && oc.ocCtx) { // #2646
+		// The key is built now, so a set that the undo log holds past a bulk change stays under the old token (#3851).
+		const kvKey = l2all && ocL2Allowed(op.k) && oc.ocCtx ? await ocL2KeyNow(oc, env0, op.k) : null;
+		if (kvKey !== null) { // #2646
 			const ttl = Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0))); // N6: a ceiling on every persistent set
-			const key = op.k, kvKey = ocL2Key(env0, key), value = op.v, ctx = oc.ocCtx;
+			const key = op.k, value = op.v, ctx = oc.ocCtx;
 			const doSet = () => {
 				if (req0 && req0.poisoned) return;
 				try {
@@ -232,7 +310,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const keys = new Set(op.k);
 		cancelHeldCacheWrites(getUndoLog(), (key) => keys.has(key));
 		let n = 0;
-		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2all && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocL2Key(env0, k))); } catch {} } }
+		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2all && oc.ocCtx) { const l2key = await ocL2KeyNow(oc, env0, k); if (l2key !== null) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(l2key)); } catch {} } } }
 		return { n };
 	}
 	if (op.op === 'cap') {
@@ -242,14 +320,13 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 	}
 	if (op.op === 'flush') {
 		cancelHeldCacheWrites(getUndoLog(), () => true);
-		objectCacheClear(oc);
-		return { ok: true };
+		return { ok: await objectCacheBulkChange(oc) }; // #3851: L2 has no flush of its own. #4016: not ok when the token stayed
 	}
 	if (op.op === 'flush_group') {
 		const matches = (key) => key.startsWith(op.g);
 		cancelHeldCacheWrites(getUndoLog(), matches);
 		for (const k of [...oc.objectCache.keys()]) if (matches(k)) objectCacheDrop(k, oc);
-		return { ok: true };
+		return { ok: oc.token ? await oc.token.change() : true }; // #3851: the token is per site, so every group of L2 starts again
 	}
 	return { ok: false };
 }

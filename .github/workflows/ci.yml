@@ -2419,6 +2419,8 @@ jobs:
       - name: Controller state transfer guards, named mutants (#3592)
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node --test tests/management/survivors-test.mjs
           node tests/management/state-mutations.mjs --check
           node tests/management/state-mutations.mjs
       - name: Management write routes, named mutants (#3234)

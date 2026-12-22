@@ -9,6 +9,7 @@ import { sqliteDriver } from '../sqlite.mjs';
 import { LOSS_WINDOW, activateMove, pauseSource } from '../state-move.mjs';
 import { WRITE_KINDS, activation, freshNames, moveCases, oldWriterWins, sideOf, usedStore } from '../state-move-contract.mjs';
 import { readSnapshot, stageSnapshot } from '../state-snapshot.mjs';
+import { WORK } from '../store-driver.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { emptyStore } from './assumptions.mjs';
 import { withoutWriterRow } from './call.mjs';
@@ -32,7 +33,7 @@ const schemaText = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 // The cases use each kind of work. A driver can declare a limit on the work that
 // its store may start, so the test lifts it. A host cannot.
-const lifted = driver => ({ ...driver, work: 'any' });
+const lifted = driver => ({ ...driver, work: WORK.any });
 const newStore = async driver => { await emptyStore(driver); await migrateStore(driver, schemaText); return { driver }; };
 
 // Run one case with the target on one side.
