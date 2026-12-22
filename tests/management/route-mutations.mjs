@@ -58,6 +58,8 @@ const mutants = [
   ['R40', workerConfig, "if (writes && (writes.type !== 'plain_text' || !writesEnabled(writes.text))) refuse();", '', hostTests, 'N21 an install list'],
   ['R41', bunnyConfig, "if (writes && (writes.type !== 'variable' || !writesEnabled(writes.value))) refuse();", '', hostTests, 'N21 an install list'],
   ['R42', 'status-limit.mjs', ' || held >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
+  ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
+  ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

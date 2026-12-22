@@ -249,6 +249,25 @@ test('N3: a retry with the same key gives the first operation, also after a lost
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM operations').get().n, 2);
 }));
 
+test('N3: the service makes each claim ID, and never takes one from a request', () => setup(async f => {
+  const handle = f.handler(), sent = newClaimId();
+  const headers = { 'idempotency-key': sent, 'claim-id': sent, 'x-claim-id': sent, 'x-request-id': sent };
+  const claims = () => f.db.prepare('SELECT claim_id FROM audit').all().map(row => row.claim_id);
+  const before = claims();
+  const [status, { operationId }] = await result(await send(handle, f.tokens.dev, base, { headers }));
+  assert.equal(status, 201);
+  assert.equal((await send(handle, f.tokens.dev, base + '/' + operationId + '/cancel', { headers })).status, 200);
+  const made = claims().filter(claim => !before.includes(claim));
+  assert.equal(new Set(made).size, 2, 'one claim ID for each write');
+  assert.ok(made.includes(operationId) && !made.includes(sent));
+  // The two other places for input accept no extra member.
+  const count = f.count();
+  assert.deepEqual(await refusal(await send(handle, f.tokens.dev, base + '?claimId=' + sent)), [400, 'invalid_query']);
+  assert.deepEqual(await refusal(await send(handle, f.tokens.dev, base,
+    { body: JSON.stringify({ command: 'test-change', claimId: sent }) })), [400, 'invalid_request']);
+  assert.equal(f.count(), count);
+}));
+
 test('N22: a read gives a requester their own test change only', () => setup(async f => {
   const handle = f.handler(), id = await submitted(f);
   const read = (person, target = id, use = handle) => send(use, person, base + '/' + target, { method: 'GET' }).then(result);
