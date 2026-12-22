@@ -3,14 +3,14 @@
   "bundler": "deno 2.9.9",
   "hosts": {
     "local": {
-      "service.mjs": "1f4e091d26b924c072028fc0c5f9b2a15c6b80949342f14eaa3c6fc0e3fd1b55",
+      "service.mjs": "82aaa21fab7c75bd74c7e223b3af9a551525ace99991a45ce062d495e883ae38",
       "node-runner.mjs": "93707090808997d42376719d48d1df67cd9806f2ce41d5d9459cdb7fc9ae3199"
     },
     "cloudflare": {
-      "service.mjs": "ae1422d0529ed2e20ecf9af2b5c0cb839b2b7d916733feeb1d23a80057e1ec52"
+      "service.mjs": "e6bd5617f82d2a8380cda5f3f9499cbd815081fb611d73b4a14b7840fc08755e"
     },
     "bunny": {
-      "service.mjs": "9cd0c21d0ebb39ff85f433a0da1f1e097d4561db75c3f74cd62aef794b6e3dd8"
+      "service.mjs": "c767ef888633b0f93954a82a0eab58a1822c9d9747320503083db624588509b0"
     }
   }
 }
