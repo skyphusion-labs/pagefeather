@@ -3,6 +3,7 @@
 // It never prints an account id, a token or a key. Exit codes: 0 done, 2 refused, 3 not confirmed.
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
+import { auditLines } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, saveRecord, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
@@ -91,9 +92,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function storeState(record) {
     const state = await store.read(provider.storeAccess(record));
     if (state.version > store.version) refuse('The store has a newer schema than this package. Use the newer package. Nothing was changed.');
-    if (record.store.setUp) {
-      if (!state.version) refuse('The store is empty, and the record says that it was set up. It is not set up again.');
-      if (state.writer?.storeId !== record.storeId) refuse('The store belongs to another install. Nothing was changed.');
+    if (record.store.setUp && !state.version) refuse('The store is empty, and the record says that it was set up. It is not set up again.');
+    // An older schema has no writer to compare. A store that is set up must name this install.
+    if (state.version === store.version && (state.writer ? state.writer.storeId !== record.storeId : record.store.setUp)) {
+      refuse('The store belongs to another install. Nothing was changed.');
     }
     return state;
   }
@@ -108,9 +110,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   async function install(options = {}) {
     const bundle = await bundleOf();
-    store.ready();
     return locked(recordPath, async () => {
       let record = open();
+      // A new store needs a write. Stop before anything is made at the provider.
+      if (!record?.store.setUp) store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');
       if (!record) {
         // A list never decides that nothing exists (B3). A service that answers at the chosen name does.
@@ -134,8 +137,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
       const access = provider.storeAccess(record);
       let state = await storeState(record);
-      if (!state.version) state = await store.setup(access, { storeId: record.storeId, generation: record.generation });
-      else if (state.version < store.version) refuse('The store has an older schema. Run "upgrade".');
+      if (state.version && state.version < store.version) refuse('The store has an older schema. Run "upgrade".');
+      // A set-up that stopped after the schema left no writer. It is finished here.
+      if (!state.writer && !record.store.setUp) {
+        store.ready(provider.name);
+        state = await store.setup(access, { storeId: record.storeId, generation: record.generation });
+      }
       record.store.setUp = true;
       save(record);
 
@@ -212,7 +219,6 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   async function upgrade(options = {}) {
     const bundle = await bundleOf();
-    store.ready();
     return locked(recordPath, async () => {
       const record = open() ?? refuse('There is no record. Run "install".');
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
@@ -221,7 +227,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record);
       const state = await storeState(record);
       // Only this command, run by the operator, moves the schema. It never lowers it.
-      if (state.version < store.version) await store.migrate(provider.storeAccess(record));
+      if (state.version < store.version) {
+        store.ready(provider.name);
+        await store.migrate(provider.storeAccess(record));
+      }
       if (options.rotateCredential) {
         if (!provider.serviceCredential) refuse('This host has no service store credential: the Worker uses a binding.');
         await provider.endStoreTokens(record);
@@ -249,7 +258,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       .map(item => `hint: the list also shows ${kind} ${item.name}. Check it by hand.`);
   }
 
-  async function status() {
+  // keep: { count, full } of an earlier run, to see whether a row of then has changed.
+  async function status({ keep } = {}) {
     const bundle = await bundleOf();
     const record = open() ?? refuse('There is no record. This command cannot tell what exists.');
     let good = true;
@@ -283,6 +293,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         const writer = state.writer?.storeId === record.storeId ? 'this install' : 'NOT this install';
         (writer === 'this install' && state.version === store.version ? out : bad)(
           `store: schema ${state.version} (package ${store.version}), writer ${writer}, passkeys ${state.passkeys}`);
+        if (state.version === store.version) {
+          const access = provider.storeAccess(record);
+          for (const line of auditLines(await store.audit(access, record),
+            keep && await store.audit(access, record, keep), keep)) (line.good ? out : bad)(line.text);
+        }
       } catch { bad('store: not read'); }
     }
     if (record.store.credential) {
@@ -337,8 +352,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return false;
   }
 
+  // Remove needs no store write, so it works while hosted writes are off.
   async function remove(options = {}) {
-    store.ready();
     return locked(recordPath, async () => {
       const record = open() ?? refuse('There is no record. This command deletes only what a record names.');
       await settle(record, options);

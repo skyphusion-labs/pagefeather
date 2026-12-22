@@ -1,14 +1,42 @@
 # Install the hosted management service
 
 Status: tested with simulated providers only. No install has run on a real account.
-The store driver for a hosted database is not connected yet, so each command stops with
-`store_not_wired` before it calls a provider.
+Hosted writes are off, so `install` stops before it calls a provider. See
+[Hosted writes](#hosted-writes).
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
 ```
 
 Run `pagefeather manage --help` for the options.
+
+## Hosted writes
+
+This package does not write to a D1 or Bunny store yet. The switch is one constant in each
+driver, and no option or variable turns it on.
+
+- `install` stops with `hosted_writes_off` and makes nothing.
+- `upgrade` stops the same way only when the store needs a change of its schema.
+- `status` and `remove` work. `remove` writes nothing to the store.
+
+## Status and the audit chain
+
+`status` prints the `count` and `full` value of the audit chain in the store. Keep the pair
+outside the provider. Give it back with `--audit-count` and `--audit-full`, and `status`
+checks that the first rows are still the same. A difference is red (exit 3).
+
+## Service configuration
+
+`install` sets these on the service. `status` compares them.
+
+| Name | Value |
+| --- | --- |
+| `PF_MANAGEMENT_ORIGIN` | the one origin of the service |
+| `PF_MANAGEMENT_STORE_ID` | the store of this install |
+| `PF_MANAGEMENT_GENERATION` | the generation of its writer |
+
+Bunny also gets the database URL and the database token as script secrets. Cloudflare binds
+the database to the Worker.
 
 ## The record
 
@@ -44,6 +72,9 @@ link until you run `install --accept-host-name HOST`. A new host name ends every
 The Bunny service token has no end date. `status` shows the date it was made. To replace it,
 run `pagefeather manage upgrade --provider bunny --rotate-store-credential`.
 
+To read or set up a store, these commands use the operator credential: the D1 query API on
+Cloudflare, and on Bunny a database token that ends after 15 minutes.
+
 ## Remove
 
 `remove` deletes only what the record names, after it reads each id and finds the recorded
@@ -51,10 +82,14 @@ name there. It keeps the database unless you add `--delete-store`. It cannot see
 that are not in the record. A released provider host name can be taken by another party,
 and the passkeys stay on the devices.
 
+On Bunny, `remove` also ends the service token. It makes a test token, proves that the
+database accepts it, ends all tokens of the database and asks until the database refuses it.
+An error that is not a refusal is not proof.
+
 ## Limits
 
 - No local host install: these commands cover Cloudflare and Bunny.
-- The npm package does not hold the service bundle. In a source checkout, build it first:
-  `deno run -A management/bundle/build.mjs`.
+- No real Cloudflare or Bunny account has run these commands. The request and reply shapes are
+  assumptions until that run.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

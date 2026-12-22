@@ -46,20 +46,23 @@ Every protected request needs a fresh grant decision.
 
 The portable store ([#3864](https://github.com/skyphusion-labs/pagefeather/issues/3864))
 reaches a hosted host through a driver with `atomic(statements)` and
-`read({sql, params})`. The host file passes the driver to the store. No driver
-is wired yet. A hosted bundle of this revision answers the two public routes
-and refuses the others with 503.
+`read({sql, params})`. The Cloudflare host file opens the D1 driver on its
+binding. The Bunny host file opens the Bunny driver from two secrets. Before a
+protected route, the service checks the schema version and the digest of the
+store. Without a store identity, or with a changed store, it answers 503. Hosted
+writes are off (see [install.md](install.md)).
 
 ## Provider account keys
 
 A hosted service never holds a provider account key.
 
-The Worker has one D1 binding and one plain variable. It has no secret. If the
+The Worker has one D1 binding and three plain variables: the origin, the store
+id and the generation. It has no secret. If the
 Worker environment has a variable with a Cloudflare API token name, every
 request gets 503 `forbidden_credential`.
 
-The Bunny script has the origin variable only. A later store needs one database
-URL and one database token. If the script environment has a Cloudflare API
+The Bunny script has the same three variables and two secrets: the database URL
+and the database token. If the script environment has a Cloudflare API
 token name or a `BUNNY...KEY` name, every request gets 503
 `forbidden_credential`. If the script cannot list its environment, every
 request gets 503 `environment_unreadable`. The list call is not measured on
@@ -67,18 +70,29 @@ Bunny.
 
 The name check is a trip wire. It does not find a key under another name. The
 exact lists in `cloudflare-config.mjs` and `bunny-config.mjs` are the control.
-No install command uses them yet.
+The install command makes and checks these lists.
 
 ## Bundles
 
 `deno run -A management/bundle/build.mjs` builds one bundle for each host in
 `management/bundle/dist/` and writes their digests to
 `management/bundle/manifest.json`. Use Deno 2.9.9. The bundler is part of that
-version. Only the manifest is committed. Run the command after you change a
-file that a bundle holds. A test rebuilds the bundles and compares the digests.
-`verifyBundle` in `management/bundle/verify.mjs` checks the files before an
-upload. `verifyDeployed` compares what a provider returns. No install command
-uses them yet, and the npm package does not hold the bundles yet.
+version. `verifyBundle` in `management/bundle/verify.mjs` checks the files
+before an upload. `verifyDeployed` compares what a provider returns. The npm
+package holds the bundles and the manifest.
+
+### For contributors
+
+The manifest and `dist/` are committed. A change to any file that a bundle holds
+changes its digest. A pull request that lands after another one must rebuild on
+top of it. The command, from the repository root, is:
+
+```sh
+deno run -A management/bundle/build.mjs
+```
+
+Commit `manifest.json` and `dist/`. A test rebuilds the bundles, compares them
+with the committed files and prints this command when they differ.
 
 ## Runtime wiring
 

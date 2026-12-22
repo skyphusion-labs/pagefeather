@@ -12,6 +12,7 @@ import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { serveBunny } from './hosts/bunny.mjs';
 import { checkWorkerBindings, workerBindings } from './hosts/cloudflare-config.mjs';
 import { bunnyEnvironment, checkBunnyEnvironment } from './hosts/bunny-config.mjs';
+import { bunnyStore } from './hosts/bunny-store.mjs';
 
 const schema = await Deno.readTextFile(new URL('./schema.sql', import.meta.url));
 const hosted = 'https://management.example';
@@ -57,7 +58,7 @@ const adapters = {
   bunny(store, value) {
     const driver = fakeDriver(store.db);
     const handle = serveBunny({ net: { http: { serve: handler => handler } } },
-      { origin: value, driver, createStore });
+      { origin: value, driver, createStore, environmentNames: [] });
     return { handle, reads: () => driver.calls.read, driver };
   },
 };
@@ -186,7 +187,7 @@ Deno.test('simulated: hosted hosts without a store driver refuse protected route
   const { token } = issueToken();
   const headers = { authorization: 'Bearer ' + token };
   const cloudflare = cloudflareHost();
-  const bunny = serveBunny({ net: { http: { serve: handler => handler } } }, { origin: hosted });
+  const bunny = serveBunny({ net: { http: { serve: handler => handler } } }, { origin: hosted, environmentNames: [] });
   for (const handle of [value => cloudflare.fetch(value, { PF_MANAGEMENT_ORIGIN: hosted, DB: {} }), bunny]) {
     assert.deepEqual(await outcome(handle, request(hosted + '/api/v1/health')), [200, null]);
     assert.deepEqual(await outcome(handle, request(hosted + site + 'operations', { headers })),
@@ -250,14 +251,19 @@ Deno.test('N19 a real local listener binds loopback and checks the exact Host he
   }
 });
 
-Deno.test('N10 the Worker configuration is one D1 binding and one plain variable', () => {
-  const good = workerBindings({ origin: hosted, databaseId: 'database' });
+const named = { databaseId: 'database', storeId: 'store-1', generation: 1 };
+
+Deno.test('N10 the Worker configuration is one D1 binding and three plain variables', () => {
+  const good = workerBindings({ origin: hosted, ...named });
   assert.equal(checkWorkerBindings(good), good);
   for (const extra of [{ type: 'secret_text', name: 'CLOUDFLARE_API_TOKEN' }, { type: 'plain_text', name: 'CF_D1_TOKEN' },
     { type: 'secret_text', name: 'OTHER' }, { type: 'plain_text', name: 'MY_API_TOKEN' }]) {
     assert.throws(() => checkWorkerBindings([...good, extra]), /forbidden_worker_binding/, extra.name);
   }
-  assert.throws(() => checkWorkerBindings([good[0], { ...good[1], type: 'secret_text' }]), /forbidden_worker_binding/);
+  for (let index = 1; index < good.length; index++) {
+    const changed = good.map((binding, at) => at === index ? { ...binding, type: 'secret_text' } : binding);
+    assert.throws(() => checkWorkerBindings(changed), /forbidden_worker_binding/, good[index].name);
+  }
 });
 
 Deno.test('simulated cloudflare: N10 an environment with an API token name serves nothing', async () => {
@@ -271,30 +277,34 @@ Deno.test('simulated cloudflare: N10 an environment with an API token name serve
 });
 
 Deno.test('N10 the Worker binding check compares each name and value', () => {
-  const [database, origin] = workerBindings({ origin: hosted, databaseId: 'database' });
+  const [database, origin, store, generation] = workerBindings({ origin: hosted, ...named });
+  const rest = [origin, store, generation];
   const lists = {
-    'a comma in one name': [{ type: 'd1', name: 'DB,plain_text:PF_MANAGEMENT_ORIGIN', id: 'database' }],
-    'a duplicate database': [database, database],
-    'a duplicate origin': [origin, origin],
-    'a third binding': [database, origin, origin],
-    'a refused origin text': [database, { ...origin, text: 'not an origin' }],
-    'an empty database id': [{ ...database, id: '' }, origin],
-    'no database id': [{ type: 'd1', name: 'DB' }, origin],
+    'a comma in one name': [{ type: 'd1', name: 'DB,plain_text:PF_MANAGEMENT_ORIGIN', id: 'database' }, ...rest],
+    'a duplicate database': [database, database, store, generation],
+    'a duplicate origin': [database, origin, origin, generation],
+    'a fifth binding': [database, ...rest, origin],
+    'a refused origin text': [database, { ...origin, text: 'not an origin' }, store, generation],
+    'an empty database id': [{ ...database, id: '' }, ...rest],
+    'no database id': [{ type: 'd1', name: 'DB' }, ...rest],
+    'an empty store id': [database, origin, { ...store, text: '' }, generation],
     'not a list': {},
   };
   for (const [name, list] of Object.entries(lists)) {
     assert.throws(() => checkWorkerBindings(list), { message: 'forbidden_worker_binding' }, name);
   }
-  assert.ok(checkWorkerBindings([origin, database]));
+  assert.ok(checkWorkerBindings([generation, store, origin, database]));
 });
 
-Deno.test('N10 the Bunny environment is exactly the origin variable', () => {
-  const good = bunnyEnvironment({ origin: hosted });
+Deno.test('N10 the Bunny environment is exactly the three variables', () => {
+  const good = bunnyEnvironment({ origin: hosted, ...named });
   assert.equal(checkBunnyEnvironment(good), good);
-  const [origin] = good;
-  const lists = [[], [origin, origin], [origin, { type: 'secret', name: 'BUNNYNET_API_KEY', value: 'fixture' }],
-    [{ ...origin, name: 'BUNNY_API_KEY' }], [{ ...origin, name: 'PF_MANAGEMENT_ORIGIN,OTHER' }],
-    [{ ...origin, type: 'secret' }], [{ ...origin, value: 'not an origin' }], {}];
+  const [origin, store, generation] = good;
+  const lists = [[], [origin], [origin, origin, generation], [...good, origin],
+    [origin, store, { type: 'secret', name: 'BUNNYNET_API_KEY', value: 'fixture' }],
+    [{ ...origin, name: 'BUNNY_API_KEY' }, store, generation], [{ ...origin, name: 'PF_MANAGEMENT_ORIGIN,OTHER' }, store, generation],
+    [{ ...origin, type: 'secret' }, store, generation], [{ ...origin, value: 'not an origin' }, store, generation],
+    [origin, { ...store, value: '' }, generation], {}];
   for (const list of lists) {
     assert.throws(() => checkBunnyEnvironment(list), { message: 'forbidden_bunny_environment' }, JSON.stringify(list));
   }
@@ -310,4 +320,97 @@ Deno.test('simulated bunny: N10 an account key name serves nothing, a database t
     assert.deepEqual(await call(['PF_MANAGEMENT_ORIGIN', name]), [503, 'forbidden_credential'], name);
   }
   assert.deepEqual(await call(null), [503, 'environment_unreadable']);
+});
+
+// A real store on SQLite behind the D1 binding shape, or behind the Bunny pipeline.
+function binding(db) {
+  const statement = (sql, params = []) => ({ sql, params, bind: (...values) => statement(sql, values),
+    all: async () => run(statement(sql, params)) });
+  const run = ({ sql, params }) => {
+    const prepared = db.prepare(sql);
+    return { success: true, results: prepared.all(...params), meta: { changes: 0 } };
+  };
+  return { prepare: sql => statement(sql), batch: async list => list.map(run) };
+}
+const bunnyValues = { PF_MANAGEMENT_DB_URL: 'libsql://DB-1-Fake.lite.bunnydb.net/', PF_MANAGEMENT_DB_TOKEN: 'database-token' };
+function pipelineFetch(db, hosts) {
+  const cell = value => value === null ? { type: 'null' } : typeof value === 'string' ? { type: 'text', value }
+    : { type: 'integer', value: String(value) };
+  return async (url, init) => {
+    hosts.push(new URL(url).hostname);
+    const steps = JSON.parse(init.body).requests[0].batch.steps;
+    const results = steps.map(({ stmt }) => {
+      const prepared = db.prepare(stmt.sql);
+      const names = prepared.columns().map(column => column.name);
+      const rows = prepared.all(...(stmt.args ?? []).map(arg => arg.type === 'integer' ? Number(arg.value) : arg.value ?? null));
+      return { cols: names.map(name => ({ name })), rows: rows.map(row => names.map(name => cell(row[name]))), affected_row_count: 0 };
+    });
+    // The last step of a read is the ROLLBACK, and no step failed.
+    return Response.json({ results: [{ type: 'ok', response: { type: 'batch',
+      result: { step_results: results, step_errors: steps.map(() => null) } } }] });
+  };
+}
+
+const wired = {
+  cloudflare(db, values) {
+    const host = cloudflareHost();
+    const env = { DB: binding(db), PF_MANAGEMENT_ORIGIN: hosted, ...values };
+    return request => host.fetch(request, env);
+  },
+  bunny(db, values) {
+    const all = { ...bunnyValues, ...values };
+    return serveBunny({ net: { http: { serve: handler => handler } } },
+      { origin: hosted, environmentNames: [], ...bunnyStore(name => all[name], { fetcher: pipelineFetch(db, []) }) });
+  },
+};
+const identity = { PF_MANAGEMENT_STORE_ID: 'store-1', PF_MANAGEMENT_GENERATION: '1' };
+const history = token => request(hosted + '/api/v1/tenants/t/sites/s/operations', { headers: { authorization: 'Bearer ' + token } });
+
+// A store with one token that can read the history of one site.
+async function seeded() {
+  const store = emptyStore();
+  const { token, digest } = issueToken();
+  store.db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
+    INSERT INTO sites (tenant, id) VALUES ('t', 's'); INSERT INTO grants VALUES ('t', 'p', 's', 'operations.read')`);
+  store.db.prepare('INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES (?, ?, ?, ?)')
+    .run(digest, 't', 'p', Date.now() + 60000);
+  return { store, token };
+}
+
+for (const [name, make] of Object.entries(wired)) {
+  Deno.test(`simulated ${name}: the host opens its own driver and checks the store before a protected route`, async () => {
+    const { store, token } = await seeded();
+    const good = await make(store.db, identity)(history(token));
+    assert.equal(good.status, 200);
+    assert.deepEqual((await good.json()).operations, []);
+    const bad = {
+      'no store id': { PF_MANAGEMENT_GENERATION: '1', PF_MANAGEMENT_STORE_ID: undefined },
+      'no generation': { ...identity, PF_MANAGEMENT_GENERATION: undefined },
+      'a generation that is not a number': { ...identity, PF_MANAGEMENT_GENERATION: 'one' },
+    };
+    for (const [label, values] of Object.entries(bad)) {
+      assert.equal((await make(store.db, values)(history(token))).status, 503, label);
+    }
+    // One changed rule of the schema: every protected route refuses, and health still answers.
+    store.db.exec('CREATE TRIGGER changed BEFORE UPDATE ON tokens BEGIN SELECT 1; END');
+    const handle = make(store.db, identity);
+    assert.equal((await handle(history(token))).status, 503);
+    assert.equal((await handle(request(hosted + '/api/v1/health'))).status, 200);
+    store.db.exec('DROP TRIGGER changed');
+    assert.equal((await handle(history(token))).status, 200);
+    store.db.exec('UPDATE schema_version SET version = 3');
+    assert.equal((await make(store.db, identity)(history(token))).status, 503);
+    store.close();
+  });
+}
+
+Deno.test('simulated bunny: the driver gets the database host name in small letters', async () => {
+  const { store, token } = await seeded();
+  const hosts = [];
+  const all = { ...bunnyValues, ...identity };
+  const handle = serveBunny({ net: { http: { serve: handler => handler } } },
+    { origin: hosted, environmentNames: [], ...bunnyStore(name => all[name], { fetcher: pipelineFetch(store.db, hosts) }) });
+  assert.equal((await handle(history(token))).status, 200);
+  assert.equal(hosts[0], 'db-1-fake.lite.bunnydb.net');
+  store.close();
 });

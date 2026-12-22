@@ -1,8 +1,117 @@
-// The store operations that install needs, on a provider database: ready, version, setup, read, migrate,
-// accepts and refuses. They arrive with the store drivers of #3864. Until then each command that needs
-// the store stops here, before it calls a provider.
+// The store operations that install and the operator commands need on a hosted database (#3866). They run
+// on the operator machine, with the operator credential (N10). Cloudflare: the D1 HTTP API. Bunny: the
+// database pipeline with a database token. Both go through the drivers of #3864. The API shapes of the
+// D1 HTTP API and of a Bunny token end are not yet checked on a live account.
+import { readFileSync } from 'node:fs';
+import { BUNNY_WRITES_ENABLED, ungatedBunnyDriver } from '../bunny-driver.mjs';
+import { D1_WRITES_ENABLED, ungatedD1Driver } from '../d1-driver.mjs';
+import { SCHEMA_VERSION, migrateStore, storedVersion, verifySchema } from '../schema.mjs';
+import { gated } from '../store-driver.mjs';
+import { managementStore, newClaimId } from '../store.mjs';
+import { apiClient, required } from './api.mjs';
 import { refuse } from './record.mjs';
 
-export const unwiredStore = Object.freeze({
-  ready: () => refuse('store_not_wired: this package has no store driver for a hosted database yet. Nothing was run.'),
-});
+// A database token of an operator run ends by itself after this time.
+export const OPERATOR_TOKEN_MS = 15 * 60000;
+
+const schemaText = () => readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+
+export const writesOff = provider => `hosted_writes_off: this package does not write to a ${provider} store yet ` +
+  '(see "Hosted writes" in management/install.md). Nothing was stored.';
+
+// The D1 HTTP API in the shape of a binding, so the D1 driver is the same one that the Worker uses.
+function d1Api({ account, databaseId, token, fetchImpl }) {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}` +
+    `/d1/database/${encodeURIComponent(databaseId)}/query`;
+  async function send(body) {
+    const response = await fetchImpl(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok || data.success !== true) {
+      throw new Error('D1 query failed: ' + (data.errors ?? []).map(error => error.message).join('; '));
+    }
+    return data.result;
+  }
+  const statement = (sql, params = []) => ({ sql, params, bind: (...values) => statement(sql, values),
+    all: async () => (await send({ sql, params }))[0] });
+  return { prepare: sql => statement(sql), batch: list => send({ batch: list.map(({ sql, params }) => ({ sql, params })) }) };
+}
+
+// writes: which providers take writes. The default is the constants of the drivers. No command line
+// option and no variable changes it: only a test does.
+export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep,
+  writes = { cloudflare: D1_WRITES_ENABLED, bunny: BUNNY_WRITES_ENABLED } } = {}) {
+  const bunnyApi = key => apiClient({ base: 'https://api.bunny.net', headers: { AccessKey: key }, fetchImpl, sleep });
+
+  async function bunnyEndpoint({ databaseId, key }) {
+    const found = await bunnyApi(key)('GET', `/database/v2/databases/${encodeURIComponent(databaseId)}`);
+    // The provider writes capitals in the host name of the database address.
+    return 'https://' + new URL(required(found.db?.url)).hostname.toLowerCase() + '/v2/pipeline';
+  }
+
+  async function open(access) {
+    let driver;
+    if (access.provider === 'cloudflare') {
+      driver = ungatedD1Driver(d1Api({ ...access, fetchImpl }));
+    } else {
+      const made = await bunnyApi(access.key)('PUT',
+        `/database/v2/databases/${encodeURIComponent(access.databaseId)}/auth/generate`,
+        { json: { authorization: 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });
+      driver = ungatedBunnyDriver({ endpoint: await bunnyEndpoint(access), token: required(made.token), fetcher: fetchImpl });
+    }
+    return { driver: gated(driver, writes[access.provider]), writable: writes[access.provider] === true };
+  }
+
+  async function stateOf(driver) {
+    const { rows } = await driver.read({ sql: "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' " +
+      "AND name IN ('schema_version', 'tenants', 'tokens')", params: [] });
+    if (!rows[0].n) return { version: 0, writer: null, passkeys: 0 };
+    const version = await storedVersion(driver);
+    if (version !== SCHEMA_VERSION) return { version, writer: null, passkeys: 0 };
+    await verifySchema(driver);
+    const writer = (await driver.read({ sql: 'SELECT store_id, generation FROM writer_authority WHERE singleton = 1',
+      params: [] })).rows[0];
+    const passkeys = (await driver.read({ sql: 'SELECT count(*) AS n FROM passkeys WHERE enabled = 1', params: [] })).rows[0].n;
+    return { version, writer: writer ? { storeId: writer.store_id, generation: writer.generation } : null, passkeys };
+  }
+
+  const writable = access => writes[access.provider] === true || refuse(writesOff(access.provider));
+
+  // One read with a given token. true: the database took it. false: it refused it. A failure of
+  // another kind is neither, so it throws.
+  async function takes(access, token) {
+    const response = await fetchImpl(await bunnyEndpoint(access), { method: 'POST', redirect: 'error',
+      signal: AbortSignal.timeout(15000), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ baton: null, requests: [{ type: 'batch', batch: { steps: [{ stmt: { sql: 'SELECT 1' } }] } },
+        { type: 'close' }] }) });
+    if (response.status === 401 || response.status === 403) return false;
+    if (!response.ok || (await response.json()).results?.[0]?.type !== 'ok') throw new Error('store_unavailable');
+    return true;
+  }
+
+  return Object.freeze({
+    version: SCHEMA_VERSION,
+    open,
+    // A command that needs a write stops here, before it changes anything at a provider.
+    ready(provider) { if (writes[provider] !== true) refuse(writesOff(provider)); },
+    async read(access) { return stateOf((await open(access)).driver); },
+    async setup(access, { storeId, generation }) {
+      writable(access);
+      const { driver } = await open(access);
+      await migrateStore(driver, schemaText());
+      const store = managementStore(driver, { storeId, generation });
+      if (!await store.writers.get()) await store.writers.initialize({ claimId: newClaimId(), actor: 'install' });
+      return stateOf(driver);
+    },
+    async migrate(access) {
+      writable(access);
+      await migrateStore((await open(access)).driver, schemaText());
+    },
+    // count: the number of rows of a kept pair, to read the trail to the same row.
+    async audit(access, record, { count } = {}) {
+      return managementStore((await open(access)).driver, record).audit.verify({ count: count ?? null });
+    },
+    accepts: takes,
+    refuses: async (access, token) => !await takes(access, token),
+  });
+}

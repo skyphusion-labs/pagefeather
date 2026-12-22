@@ -1,6 +1,7 @@
 // The Cloudflare part of install, status, upgrade and remove (#3866): one D1 database, one Worker,
 // and a custom domain if the owner gives one. The API shapes here are not yet checked on a live account.
 import { ORIGIN_VAR, checkWorkerBindings, workerBindings } from '../hosts/cloudflare-config.mjs';
+import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 import { apiClient, required } from './api.mjs';
 
 const COMPATIBILITY_DATE = '2025-09-01';
@@ -56,7 +57,8 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
   };
 
   async function upload(record, bundle) {
-    const bindings = checkWorkerBindings(workerBindings({ origin: record.origin, databaseId: record.steps.database.id }));
+    const bindings = checkWorkerBindings(workerBindings({ origin: record.origin, databaseId: record.steps.database.id,
+      storeId: record.storeId, generation: record.generation }));
     const form = new FormData();
     form.append('metadata', new Blob([JSON.stringify({ main_module: 'service.mjs', bindings,
       compatibility_date: COMPATIBILITY_DATE })], { type: 'application/json' }));
@@ -108,6 +110,10 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
       try {
         checkWorkerBindings(settings);
         if (origin.text !== record.origin) problems.push('the Worker has another origin');
+        const value = name => settings.find(binding => binding.name === name).text;
+        if (value(STORE_ID_VAR) !== record.storeId || value(GENERATION_VAR) !== String(record.generation)) {
+          problems.push('the Worker names another store');
+        }
       } catch { problems.push('the Worker has bindings that install did not send'); }
       return problems;
     },

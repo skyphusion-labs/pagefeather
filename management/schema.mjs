@@ -98,6 +98,12 @@ export async function schemaDigest(driver) {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+// The version marker of a store, or null if it has none or more than one.
+export async function storedVersion(driver) {
+  const { rows } = await driver.read({ sql: 'SELECT version FROM schema_version LIMIT 2', params: [] });
+  return rows.length === 1 ? rows[0].version : null;
+}
+
 // Refuse a store that says version 2 but does not have its rules.
 export async function verifySchema(driver) {
   if (await schemaDigest(driver) !== SCHEMA_DIGEST) {

@@ -8,7 +8,7 @@ import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
 import { manager } from './engine.mjs';
 import { refuse } from './record.mjs';
-import { unwiredStore } from './store-ops.mjs';
+import { hostedStore } from './store-ops.mjs';
 
 export const manageUsage = `usage: pagefeather manage <install|status|upgrade|remove> --provider cloudflare|bunny [options]
 
@@ -18,6 +18,8 @@ The hosted management service. The record file is the only list of what install 
   --token-file FILE               the API token or key, in a mode 600 file
                                   (else CLOUDFLARE_API_TOKEN or BUNNYNET_API_KEY)
   --account ID                    Cloudflare account (else CLOUDFLARE_ACCOUNT_ID)
+status:
+  --audit-count N --audit-full H  the pair of an earlier status, to check that no row of then has changed
 install:
   --origin https://HOST           a host name that you control (else the provider name)
   --accept-host-name HOST         passkeys will belong to this host name
@@ -38,7 +40,7 @@ const valued = { '--provider': 'provider', '--record': 'record', '--token-file':
 const only = {
   install: { '--origin': 'origin', '--accept-host-name': 'acceptHost', '--change-host-name-ending-passkeys': true,
     '--ignore-existing-service': true, '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
-  status: {},
+  status: { '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
   upgrade: { '--rotate-store-credential': true },
   remove: { '--delete-store': true, '--resolve-step': 'resolve', '--abandon-step': 'abandon' },
 };
@@ -80,9 +82,19 @@ export function providerFor(options, env, extra = {}) {
   return cloudflareProvider({ token: secret, account, ...extra });
 }
 
-export async function runManage(argv, env, io, { store = unwiredStore, ...extra } = {}) {
+// The kept pair of "status". Both values or neither.
+export function keptPair({ auditCount, auditFull }) {
+  if (auditCount === undefined && auditFull === undefined) return undefined;
+  if (!/^[1-9][0-9]{0,8}$/.test(auditCount ?? '') || !/^[a-f0-9]{64}$/.test(auditFull ?? '')) {
+    refuse('--audit-count and --audit-full are a pair from an earlier "status". Give both, as they were printed.');
+  }
+  return { count: Number(auditCount), full: auditFull };
+}
+
+export async function runManage(argv, env, io, { store, ...extra } = {}) {
   const options = parseManage(argv);
-  store.ready();
+  options.keep = keptPair(options);
+  store ??= hostedStore({ fetchImpl: extra.fetchImpl, sleep: extra.sleep });
   const provider = providerFor(options, env, extra);
   const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${options.provider}.json`);
   const packageVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;

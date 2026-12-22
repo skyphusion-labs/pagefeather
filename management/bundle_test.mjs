@@ -11,7 +11,15 @@ globalThis.addEventListener('unload', () => Deno.removeSync(directory, { recursi
 
 Deno.test('N14 the committed digests match a rebuild', () => {
   assert.deepEqual(rebuilt, manifest,
-    'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json');
+    'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json and dist/');
+});
+
+Deno.test('N14 the committed bundles are the ones the manifest pins', async () => {
+  for (const host of Object.keys(bundleFiles)) {
+    await verifyBundle(host).catch(() => {
+      throw new Error('management/bundle/dist is stale. Run: deno run -A management/bundle/build.mjs and commit manifest.json and dist/');
+    });
+  }
 });
 
 Deno.test('N14 one changed byte, a missing file or an unknown host is refused', async () => {
@@ -73,7 +81,8 @@ Deno.test('N10 the hosted bundles name no provider account API and no account ke
   for (const host of ['cloudflare', 'bunny']) {
     const source = await Deno.readTextFile(directory + '/' + host + '/service.mjs');
     assert.doesNotMatch(source, accountAccess, host);
-    assert.doesNotMatch(source, /node:|sqlite|child_process/, host);
+    // The SQL text names sqlite_master. The Node SQLite module and its class must not be there.
+    assert.doesNotMatch(source, /node:|DatabaseSync|child_process/, host);
   }
 });
 

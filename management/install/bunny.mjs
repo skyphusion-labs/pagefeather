@@ -1,11 +1,7 @@
 // The Bunny part of install, status, upgrade and remove (#3866): one database, one Edge Script and its
 // linked pull zone. The API shapes here are not yet checked on a live account.
-import { bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
-import { ORIGIN_VAR } from '../hosts/cloudflare-config.mjs';
+import { DB_TOKEN_SECRET, DB_URL_SECRET, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
-
-export const DB_URL_SECRET = 'PF_MANAGEMENT_DB_URL';
-export const DB_TOKEN_SECRET = 'PF_MANAGEMENT_DB_TOKEN';
 
 export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageRegion = 'eu-central-1' }) {
   const call = apiClient({ base: 'https://api.bunny.net', headers: { AccessKey: key }, fetchImpl, sleep });
@@ -80,7 +76,7 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageReg
     },
     async provision(record, bundle) {
       const script = `${scripts}/${id(record.steps.script.id)}`;
-      for (const { name, value } of checkBunnyEnvironment(bunnyEnvironment({ origin: record.origin }))) {
+      for (const { name, value } of checkBunnyEnvironment(bunnyEnvironment(record))) {
         await call('PUT', `${script}/variables`, { json: { Name: name, DefaultValue: value, Required: true } });
       }
       await call('POST', `${script}/code`, { json: { Code: new TextDecoder().decode(bundle['service.mjs']) } });
@@ -113,8 +109,10 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageReg
         problems.push('the caches are not off');
       }
       const script = await readScript(record.steps.script.id);
-      const variables = (script?.EdgeScriptVariables ?? []).filter(item => item.Name === ORIGIN_VAR);
-      if (variables.length !== 1 || variables[0].DefaultValue !== record.origin) problems.push('the script has another origin');
+      for (const { name, value } of bunnyEnvironment(record)) {
+        const variables = (script?.EdgeScriptVariables ?? []).filter(item => item.Name === name);
+        if (variables.length !== 1 || variables[0].DefaultValue !== value) problems.push(`the script has another ${name}`);
+      }
       return problems;
     },
   };

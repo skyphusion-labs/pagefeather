@@ -1,17 +1,63 @@
-// Test support, not shipped: fake Cloudflare and Bunny APIs behind one fetch function, and a fake
-// store on their databases. The shapes are the assumptions of cloudflare.mjs and bunny.mjs. A pass
-// here says nothing about the real APIs.
+// Test support, not shipped: fake Cloudflare and Bunny APIs behind one fetch function. Each database
+// is a real SQLite database in memory, behind the D1 query API or the Bunny pipeline. The shapes are the
+// assumptions of cloudflare.mjs, bunny.mjs and store-ops.mjs. A pass here says nothing about the real APIs.
+import { DatabaseSync } from 'node:sqlite';
+import { hostedStore } from './store-ops.mjs';
+
+// One statement, as both providers answer it: rows for a read, a count for a change.
+function run(db, sql, args) {
+  const prepared = db.prepare(sql);
+  const names = prepared.columns().map(column => column.name);
+  if (names.length) return { names, rows: prepared.all(...args), changes: 0 };
+  return { names, rows: [], changes: Number(prepared.run(...args).changes) };
+}
+
+function d1Query(db, body) {
+  const one = ({ sql, params = [] }) => {
+    const { rows, changes } = run(db, sql, params);
+    return { success: true, results: rows.map(row => ({ ...row })), meta: { changes } };
+  };
+  if (!body.batch) return [one(body)];
+  db.exec('BEGIN');
+  try { const replies = body.batch.map(one); db.exec('COMMIT'); return replies; }
+  catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
+function pipeline(db, body) {
+  const results = [], errors = [];
+  const holds = condition => !condition ? true : condition.type === 'ok' ? results[condition.step] !== null
+    : condition.type === 'not' ? !holds(condition.cond) : condition.conds.every(holds);
+  const value = arg => arg.type === 'null' ? null : arg.type === 'integer' ? Number(arg.value) : arg.value;
+  const cell = v => v === null ? { type: 'null' } : typeof v === 'string' ? { type: 'text', value: v }
+    : { type: 'integer', value: String(v) };
+  for (const { condition, stmt } of body.requests[0].batch.steps) {
+    let result = null, failed = null;
+    if (holds(condition)) {
+      try {
+        const { names, rows, changes } = run(db, stmt.sql, (stmt.args ?? []).map(value));
+        result = { cols: names.map(name => ({ name })), rows: rows.map(row => names.map(name => cell(row[name]))),
+          affected_row_count: changes };
+      } catch (error) { failed = { message: error.message }; }
+    }
+    results.push(result); errors.push(failed);
+  }
+  return { baton: null, results: [{ type: 'ok', response: { type: 'batch',
+    result: { step_results: results, step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] };
+}
+
 const reply = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
 
 export function fakeCloud() {
   const state = {
     databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
-    calls: [], emptyLists: new Set(), tamper: null, lose: new Set(), refuseWrite: new Set(),
+    calls: [], emptyLists: new Set(), tamper: null, afterInvalidate: null, lose: new Set(), refuseWrite: new Set(),
   };
   let next = 100;
   const id = () => String(++next);
   const list = (kind, items) => state.emptyLists.has(kind) ? [] : items;
-  const addDatabase = (key, name) => state.databases.set(key, { name, version: 0, writer: null, passkeys: 0, tokens: new Set() });
+  const addDatabase = (key, name) => state.databases.set(key, { name, db: new DatabaseSync(':memory:'), tokens: new Set() });
+  // The host name of a Bunny database, as the provider writes it: with capitals.
+  const hostOf = key => `${key.replace('_', '-').toUpperCase()}-Fake.lite.bunnydb.net`;
   const code = value => state.tamper ?? value;
 
   async function cloudflare(method, path, init) {
@@ -22,6 +68,10 @@ export function fakeCloud() {
       if (!key && method === 'POST') { const made = 'd1-' + id(); addDatabase(made, json.name); return reply(200, { result: { uuid: made } }); }
       if (!key) return reply(200, { result: list('database', [...state.databases].map(([uuid, item]) => ({ uuid, name: item.name }))) });
       if (!state.databases.has(key)) return reply(404);
+      if (path.endsWith('/query')) {
+        try { return reply(200, { success: true, result: d1Query(state.databases.get(key).db, json) }); }
+        catch (error) { return reply(400, { success: false, errors: [{ message: error.message }] }); }
+      }
       if (method === 'DELETE') { state.databases.delete(key); return reply(200, {}); }
       return reply(200, { result: { uuid: key, name: state.databases.get(key).name } });
     }
@@ -74,9 +124,14 @@ export function fakeCloud() {
       const database = state.databases.get(key);
       if (!database) return reply(404);
       if (action === '/auth/generate') { const token = 'tok-' + id(); database.tokens.add(token); return reply(200, { token }); }
-      if (action === '/auth/invalidate') { database.tokens.clear(); return reply(204); }
+      if (action === '/auth/invalidate') {
+        // 'ignored': the provider says yes and ends nothing. 'outage': the database stops answering.
+        if (state.afterInvalidate !== 'ignored') database.tokens.clear();
+        if (state.afterInvalidate === 'outage') database.down = true;
+        return reply(204);
+      }
       if (method === 'DELETE') { state.databases.delete(key); return reply(204); }
-      return reply(200, { db: { name: database.name, url: `https://${key}.lite.example/` } });
+      return reply(200, { db: { name: database.name, url: `libsql://${hostOf(key)}/` } });
     }
     if ((match = /^\/compute\/script(?:\/(\d+))?(\/[a-z]+)?(\?.*)?$/.exec(path))) {
       const [, key, rest] = match;
@@ -122,6 +177,13 @@ export function fakeCloud() {
 
   async function fetchImpl(url, init = {}) {
     const { hostname, pathname, search } = new URL(url);
+    if (hostname.endsWith('.lite.bunnydb.net')) {
+      const database = [...state.databases].find(([key]) => hostOf(key).toLowerCase() === hostname)?.[1];
+      if (database?.down) return reply(503);
+      const token = /^Bearer (.+)$/.exec(init.headers.authorization)?.[1];
+      if (!database?.tokens.has(token)) return reply(401);
+      return reply(200, pipeline(database.db, JSON.parse(init.body)));
+    }
     const method = init.method ?? 'GET';
     const path = pathname.replace(/^\/client\/v4/, '') + search;
     state.calls.push(`${method} ${path}`);
@@ -135,20 +197,7 @@ export function fakeCloud() {
     throw new TypeError('name not found');
   }
 
-  const found = access => {
-    const database = state.databases.get(access.databaseId);
-    if (!database) throw new Error('store_unavailable');
-    return database;
-  };
-  const store = {
-    version: 2,
-    ready() {},
-    async read(access) { const { version, writer, passkeys } = found(access); return { version, writer, passkeys }; },
-    async setup(access, writer) { Object.assign(found(access), { version: 2, writer }); return this.read(access); },
-    async migrate(access) { found(access).version = 2; },
-    async accepts(access, token) { return found(access).tokens.has(token); },
-    async refuses(access, token) { return !found(access).tokens.has(token); },
-  };
-
-  return { state, fetchImpl, store };
+  // A store on these databases, with the writes of both providers on. The real constants are off.
+  const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, writes });
+  return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
 }

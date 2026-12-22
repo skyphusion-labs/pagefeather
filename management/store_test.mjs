@@ -167,11 +167,14 @@ test('the operator command migrates one existing store', () => {
 
 // The product modules of this directory. The rest are tests and test tools. No
 // product module may import one of those, because they can write.
-const testCode = /_test\.mjs$|^(fixtures|race)\/|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
+// The bundles are built from the files that are scanned here.
+const testCode = /_test\.mjs$|^(fixtures|race)\/|^bundle\/dist\/|^install\/fake-providers\.mjs$|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
 const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
   .filter(name => name.endsWith('.mjs') && !testCode.test(name)).sort()
   .map(name => ({ name, text: readFileSync(new URL(name, import.meta.url), 'utf8') }));
-const having = pattern => product.filter(({ text }) => pattern.test(text)).map(({ name }) => name);
+// An HTTP method in a call to a provider API is not SQL.
+const noMethods = text => text.replace(/call\('DELETE'/g, '');
+const having = pattern => product.filter(({ text }) => pattern.test(noMethods(text))).map(({ name }) => name);
 const writesRows = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b|(?:insert|replace)\s+into\s|(?:delete|update)\s+[\w\s]*(?:from|set)\s|\.atomic\(/;
 
 // The gate of the hosted drivers names the words that write, and passes a write

@@ -11,7 +11,7 @@ export const bundleFiles = Object.freeze({
 });
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-// The build output. It is not in git and not in the npm package.
+// The build output. It is in git and in the npm package.
 export const distDirectory = join(fileURLToPath(new URL('.', import.meta.url)), 'dist');
 
 export const readManifest = async () =>

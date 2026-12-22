@@ -2,9 +2,12 @@
 import { edgeHandler } from '../edge.mjs';
 import { guarded, parseOrigin, refusal, storeFrom } from './guard.mjs';
 import { D1_BINDING, ORIGIN_VAR, holdsApiToken } from './cloudflare-config.mjs';
+import { serviceStore } from './store.mjs';
+import { GENERATION_VAR, STORE_ID_VAR } from './store-vars.mjs';
+import { d1Driver } from '../d1-driver.mjs';
 
-// createDriver(binding) and createStore(driver) come from the portable store (#3864).
-export function cloudflareHost({ createDriver, createStore } = {}) {
+// createDriver(binding) and createStore(driver) are the portable store (#3864). A test gives its own.
+export function cloudflareHost({ createDriver = d1Driver, createStore } = {}) {
   const handlers = new WeakMap();
   const unconfigured = edgeHandler();
   // A wrapping host module can give private adapters in env.CONTROLLER. Build once for each set.
@@ -13,7 +16,8 @@ export function cloudflareHost({ createDriver, createStore } = {}) {
     if (!handlers.has(key)) {
       const binding = env[D1_BINDING];
       const adapters = key === env.CONTROLLER ? key
-        : storeFrom(binding && createDriver?.(binding), createStore);
+        : storeFrom(binding && createDriver(binding),
+          createStore ?? serviceStore({ storeId: env[STORE_ID_VAR], generation: env[GENERATION_VAR] }));
       handlers.set(key, adapters.auth || adapters.executor ? edgeHandler(adapters) : unconfigured);
     }
     return handlers.get(key);

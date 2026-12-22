@@ -14,30 +14,39 @@ const dist = await mkdtemp(join(tmpdir(), 'pf-dist-'));
 await build(dist);
 globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
 
+// One enabled passkey, written past the store: only its count matters here.
+const addPasskey = db => db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
+  INSERT INTO sites (tenant, id) VALUES ('t', 's');
+  INSERT INTO passkeys VALUES ('t', 's', 'c', 'p', 'k', 0, 0, 0, 1, 1)`);
+
 const providers = {
   cloudflare: { env: { CLOUDFLARE_API_TOKEN: 'fake-operator-credential', CLOUDFLARE_ACCOUNT_ID: 'fake-account' } },
   bunny: { env: { BUNNYNET_API_KEY: 'fake-operator-credential' } },
 };
-const writes = state => state.calls.filter(call => !call.startsWith('GET '));
+// The calls that change something at a provider. A read of the store is a query or a short-lived token.
+const writes = state => state.calls.filter(call => !call.startsWith('GET ') &&
+  !/\/query$|\/v2\/pipeline$|\/auth\/generate$/.test(call));
 
 async function fixture(host, body) {
   const directory = await mkdtemp(join(tmpdir(), 'pf-install-'));
   const cloud = fakeCloud();
   const record = join(directory, 'record.json');
   let text = '';
+  let store = cloud.store;
+  const hostedWrites = on => { store = cloud.storeWith({ cloudflare: on, bunny: on }); };
   const run = async (verb, ...args) => {
     text = '';
     try {
       const code = await runManage([verb, '--provider', host, '--record', record, ...args], providers[host].env,
         { out: line => { text += line + '\n'; } },
-        { store: cloud.store, fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist });
+        { store, fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist });
       return { code, text };
     } catch (error) {
       return { code: error.exitCode ?? 1, text: text + error.message };
     }
   };
   const read = async () => JSON.parse(await readFile(record, 'utf8'));
-  try { await body({ cloud, state: cloud.state, run, record, read, directory }); }
+  try { await body({ cloud, state: cloud.state, run, record, read, directory, hostedWrites }); }
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -62,7 +71,7 @@ for (const host of ['cloudflare', 'bunny']) {
     state.calls.length = 0;
     assert.equal((await run('install')).code, 0);
     assert.deepEqual({ secrets: secretsOf(state), databases: [...state.databases.keys()], scripts: [...state.scripts.keys()] }, before);
-    assert.ok(!state.calls.some(call => call.includes('/auth/')));
+    assert.ok(!state.calls.some(call => call.includes('/auth/invalidate')));
     const again = await read();
     assert.deepEqual([again.name, again.origin, again.storeId], [made.name, made.origin, made.storeId]);
 
@@ -211,7 +220,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const [script] = [...state.scripts.values()];
       assert.deepEqual(script.subdomain, { enabled: false, previews_enabled: false });
     }
-    [...state.databases.values()][0].passkeys = 1;
+    addPasskey([...state.databases.values()][0].db);
     state.calls.length = 0;
     const refused = await run('install', '--origin', 'https://new.example.com');
     assert.equal(refused.code, 2);
@@ -224,13 +233,81 @@ for (const host of ['cloudflare', 'bunny']) {
     if (host === 'cloudflare') assert.deepEqual([...state.domains.values()].map(domain => domain.hostname), ['new.example.com']);
   });
 
+  test('with hosted writes off, install makes nothing, and status, upgrade and remove still work', async ({ state, run, record, hostedWrites }) => {
+    hostedWrites(false);
+    const refused = await run('install');
+    assert.equal(refused.code, 2);
+    assert.match(refused.text, /hosted_writes_off/);
+    assert.deepEqual(state.calls, []);
+    hostedWrites(true);
+    assert.equal((await run('install')).code, 0);
+    hostedWrites(false);
+    for (const verb of ['install', 'status', 'upgrade']) {
+      const result = await run(verb);
+      assert.equal(result.code, 0, verb + result.text);
+    }
+    const removed = await run('remove');
+    assert.equal(removed.code, 0, removed.text);
+  });
+
+  test('status prints the audit count and full, and checks a kept pair', async ({ state, run }) => {
+    await run('install');
+    const first = (await run('status')).text;
+    const [, count, full] = /audit: count (\d+), full ([a-f0-9]{64})/.exec(first);
+    const kept = await run('status', '--audit-count', count, '--audit-full', full);
+    assert.equal(kept.code, 0, kept.text);
+    assert.match(kept.text, /are the rows of the kept pair/);
+    const wrong = await run('status', '--audit-count', count, '--audit-full', '0'.repeat(64));
+    assert.equal(wrong.code, 3);
+    assert.match(wrong.text, /audit: RED/);
+    assert.equal((await run('status', '--audit-count', count)).code, 2);
+    const [{ db }] = [...state.databases.values()];
+    db.exec('DROP TRIGGER IF EXISTS audit_no_update');
+    for (const trigger of db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit'").all()) {
+      db.exec(`DROP TRIGGER ${trigger.name}`);
+    }
+    db.exec("UPDATE audit SET actor = 'operator:someone' WHERE seq = 1");
+    const changed = await run('status');
+    assert.equal(changed.code, 3);
+    assert.match(changed.text, /store: not read|audit: RED/);
+  });
+
+  test('a set-up that stopped before the writer row is finished', async ({ state, run, record, read }) => {
+    await run('install');
+    const [{ db }] = [...state.databases.values()];
+    const saved = await read();
+    saved.store.setUp = false;
+    await Deno.writeTextFile(record, JSON.stringify(saved));
+    for (const trigger of db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'writer_authority'").all()) {
+      db.exec(`DROP TRIGGER ${trigger.name}; DELETE FROM writer_authority; ${trigger.sql}`);
+    }
+    db.exec('DELETE FROM writer_authority');
+    const again = await run('install');
+    assert.equal(again.code, 0, again.text);
+    assert.equal(db.prepare('SELECT store_id FROM writer_authority').get().store_id, saved.storeId);
+  });
+
+  if (host === 'bunny') {
+    for (const [fault, label] of [['ignored', 'a token that still works'], ['outage', 'a database that does not answer']]) {
+      test(`N16 ${label} is not proof that the service credential is dead`, async ({ state, run, read }) => {
+        await run('install');
+        state.afterInvalidate = fault;
+        const removed = await run('remove');
+        assert.equal(removed.code, 3, removed.text);
+        assert.match(removed.text, /not confirmed: the service store credential was not proven dead/);
+        assert.ok((await read()).store.credential, 'the record keeps the credential');
+      });
+    }
+  }
+
   test('a newer store schema is never lowered', async ({ state, run }) => {
     await run('install');
-    [...state.databases.values()][0].version = 3;
+    const [{ db }] = [...state.databases.values()];
+    db.exec('UPDATE schema_version SET version = 3');
     state.calls.length = 0;
     for (const verb of ['install', 'upgrade']) assert.equal((await run(verb)).code, 2);
     assert.deepEqual(writes(state), []);
-    assert.equal([...state.databases.values()][0].version, 3);
+    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 3);
   });
 }
 
@@ -252,13 +329,6 @@ Deno.test('a credential is never an argument, and no message repeats a value', (
   assert.throws(() => providerFor({ provider: 'bunny' }, {}), /No credential/);
   assert.throws(() => providerFor({ provider: 'bunny', tokenFile: '/nothing' }, { BUNNYNET_API_KEY: 'x' }), /Use one source/);
   assert.doesNotMatch(manageUsage, /--(key|token|secret|password)\s/);
-});
-
-Deno.test('without a store driver, install stops before each provider call', async () => {
-  const calls = [];
-  await assert.rejects(runManage(['install', '--provider', 'bunny'], providers.bunny.env, { out() {} },
-    { fetchImpl: async url => { calls.push(url); throw new Error('no'); } }), /store_not_wired/);
-  assert.deepEqual(calls, []);
 });
 
 Deno.test('the Bunny database list names a page, which the provider demands (simulated)', async () => {

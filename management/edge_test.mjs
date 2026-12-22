@@ -40,7 +40,7 @@ const origin = 'https://example.org';
 const sdk = { net: { http: { serve: handler => handler } } };
 const adapters = {
   worker: config => req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
-  bunny: config => serveBunny(sdk, { ...config, origin }),
+  bunny: config => serveBunny(sdk, { ...config, origin, environmentNames: [] }),
 };
 
 for (const [name, adapter] of Object.entries(adapters)) {
@@ -129,10 +129,10 @@ test('both browser bundles are self-contained and serve the shared OpenAPI docum
     }).output();
     assert.equal(build.code, 0, new TextDecoder().decode(build.stderr));
     const source = new TextDecoder().decode(build.stdout);
-    assert.doesNotMatch(source, /node:|Deno\.|process\.|sqlite|child_process|import\s*\(/);
+    assert.doesNotMatch(source, /node:|Deno\.|process\.|DatabaseSync|child_process|import\s*\(/);
     const module = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
     const handle = name === 'worker' ? request => module.default.fetch(request, { PF_MANAGEMENT_ORIGIN: origin }) :
-      module.serveBunny(sdk, { origin });
+      module.serveBunny(sdk, { origin, environmentNames: [] });
     const response = await handle(new Request('https://example.org/api/v1/openapi.json'));
     assert.deepEqual(await response.json(), openapi());
   }

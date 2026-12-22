@@ -152,6 +152,11 @@ const raceMutants = [
   ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
 ];
 
+// The hosts. The named case of bunny-names_test.mjs must fail.
+const hostMutants = [
+  ['H01', 'hosts/bunny.mjs', '!Array.isArray(environmentNames)', 'environmentNames === null', 'the Bunny host serves only'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -174,8 +179,14 @@ for (const [number, file, from, , name] of raceMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const hostTests = read('bunny-names_test.mjs');
+for (const [number, file, from, , name] of hostMutants) {
+  if (read(file).split(from).length !== 2 || !hostTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length + hostMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -193,7 +204,8 @@ if (process.argv.includes('--check')) {
     args.push(join(directory, file));
     return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
   }
-  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants]]) {
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants],
+    ['bunny-names_test.mjs', hostMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {
