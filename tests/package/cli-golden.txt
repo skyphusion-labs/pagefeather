@@ -20,7 +20,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  manage      install, check, upgrade and remove the hosted management service (Preview)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -60,7 +60,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  manage      install, check, upgrade and remove the hosted management service (Preview)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -100,7 +100,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  manage      install, check, upgrade and remove the hosted management service (Preview)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -140,7 +140,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
-  manage      install, check, upgrade and remove the hosted management service (Preview)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 

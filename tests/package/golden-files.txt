@@ -62,6 +62,7 @@ deploy/wasmer/cli.mjs
 deploy/wfp/dispatcher/worker.js
 deploy/wfp/outbound/worker.js
 management/actions.mjs
+management/auth.mjs
 management/authorize.mjs
 management/bundle/dist/bunny/service.mjs
 management/bundle/dist/cloudflare/service.mjs
@@ -85,6 +86,8 @@ management/install/bunny.mjs
 management/install/cloudflare.mjs
 management/install/command.mjs
 management/install/engine.mjs
+management/install/local.mjs
+management/install/operator.mjs
 management/install/record.mjs
 management/install/store-ops.mjs
 management/node-runner.mjs

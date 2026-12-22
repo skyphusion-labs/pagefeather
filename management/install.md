@@ -6,6 +6,7 @@ Hosted writes are off, so `install` stops before it calls a provider. See
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
+pagefeather manage install|status|upgrade --provider local
 ```
 
 Run `pagefeather manage --help` for the options.
@@ -18,6 +19,9 @@ driver, and no option or variable turns it on.
 - `install` stops with `hosted_writes_off` and makes nothing.
 - `upgrade` stops the same way only when the store needs a change of its schema.
 - `status` and `remove` work. `remove` writes nothing to the store.
+- The operator commands that only read work: `list`, `site list`, `passkey pending`, and
+  `policy` without `--self-confirm`. Every other operator command stops with
+  `hosted_writes_off` before it calls a provider.
 
 ## Status and the audit chain
 
@@ -66,6 +70,48 @@ If a create call gets no reply, the command stops and does not send it again. `s
 Passkeys belong to the host name of the service. Use a name on a domain that you control. A
 provider name (`workers.dev`, `b-cdn.net`) cannot move with you. Give no first registration
 link until you run `install --accept-host-name HOST`. A new host name ends every passkey.
+
+## Local target
+
+`install --provider local` makes a SQLite store file with mode 600 beside the record, applies
+the schema, and prints the command that starts the service on the loopback address. It never
+replaces a store. `--port` and `--store` set the port and the file. A new port is a new origin,
+and it is refused. To move a store to a new schema, stop the service, make a backup, and run
+`upgrade --provider local`.
+
+## Operator commands
+
+These commands change who can do what. No HTTP route does this work. Each one checks the schema
+version and digest of the store first, and writes its audit row in the same transaction.
+
+| Command | What it does |
+| --- | --- |
+| `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. |
+| `site list` | Show the sites of a tenant. An empty list does not prove that there are none. |
+| `enroll` | Enroll a site with its exact `https` admin origin. |
+| `policy` | Show or set `--self-confirm yes\|no`. |
+| `suspend` | Stop the site. A queued change cannot start. |
+| `list` | Show the enrollment, policy, grants, passkeys and tokens of a site. |
+| `grant add`, `grant remove` | Give or take one action for one person on one site. |
+| `rotate` | Make a token. With `--token-id`, revoke that one after the new one is stored. |
+| `revoke` | Revoke a token by its id. The id is not the secret. |
+| `passkey link` | Print a one-time registration link (10 minutes). |
+| `passkey pending` | Show the passkeys that wait, with their short code. |
+| `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
+| `passkey revoke` | Disable one passkey. |
+
+A token or a link is shown once. The command prints it only to a terminal, unless you add
+`--print-secret`. No command takes a secret as an argument.
+
+With `--self-confirm no`, a second approver is necessary. That is not built yet (#3892), so every
+package confirmation is refused.
+
+On Bunny Database a write that was reported can be lost. `suspend`, `revoke`, `grant remove`,
+`passkey accept` and `passkey revoke` wait 15 seconds, read the change back, and say
+`not confirmed` if it is not there.
+
+On a hosted install, the operator commands open the store with the operator credential from
+the record. They take `--token-file` and `--account` as `install` does.
 
 ## Credentials
 
@@ -121,7 +167,7 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- No local host install: these commands cover Cloudflare and Bunny.
+- No local `remove` command: delete the store file and the record by hand.
 - No `manage` command has run on a real account. On 2026-12-22 UTC a probe ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
@@ -130,5 +176,6 @@ region, the command shows the refusal text of the provider and nothing is made.
   run on a real account.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
+- No command enables a disabled passkey again.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

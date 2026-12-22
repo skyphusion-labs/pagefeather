@@ -136,7 +136,7 @@ export const SUBCOMMANDS = {
     run: async (argv, env, io) => (await import('../deploy/provision/bunny-jobs.mjs')).main(argv, env, io),
   },
   manage: {
-    about: 'install, check, upgrade and remove the hosted management service (Preview)',
+    about: 'install and run the management service: enroll sites, issue passkeys (Preview)',
     usage: async () => (await import('../management/install/command.mjs')).manageUsage,
     run: async (argv, env, io) => (await import('../management/install/command.mjs')).runManage(argv, env, io),
   },

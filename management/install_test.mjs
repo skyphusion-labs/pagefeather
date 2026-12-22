@@ -9,7 +9,7 @@ import { manageUsage, parseManage, providerFor, runManage } from './install/comm
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { requireAcceptedHost } from './install/record.mjs';
 
-// Build the pinned bundle from source, as a release does. dist/ is not in git.
+// Build the pinned bundle from source, so a stale committed dist/ cannot change these tests.
 const dist = await mkdtemp(join(tmpdir(), 'pf-dist-'));
 await build(dist);
 globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
