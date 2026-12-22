@@ -169,7 +169,8 @@ test('the audit chain of a hosted store gets a label, not the name of the OS use
   assert.match(lastActor(w), /(^|:)operator$/);
   ok(await w.run(['tenant', 'add', '--tenant', 'u', '--actor', 'night shift']));
   assert.match(lastActor(w), /(^|:)night shift$/);
-  for (const actor of ['a\nb', 'a\u202eb', 'a\u2028b', 'a\u200eb', 'a\u200fb', 'a\u061cb', 'a\u200bb', 'a\ufeffb',
+  for (const actor of ['a\u00a0b', 'a\u2003b', 'a\u3000b', 'a\u{e0000}b', 'a\u{1d173}b', 'a\ufff0b', 'a\ud800b', 'a\udfffb',
+    'a\nb', 'a\u202eb', 'a\u2028b', 'a\u200eb', 'a\u200fb', 'a\u061cb', 'a\u200bb', 'a\ufeffb',
     'a\u00adb', 'a\u{e0041}b', 'a\u034fb', 'a\u115fb', 'a\u1160b', 'a\u17b4b', 'a\u17b5b', 'a\u180eb', 'a\u2800b', 'a\u3164b',
     'a\ufe0fb', 'a\uffa0b', 'x'.repeat(65)]) {
     refused(await w.run(['tenant', 'add', '--tenant', 'v', '--actor', actor]), /--actor is 1 to 64 characters/);

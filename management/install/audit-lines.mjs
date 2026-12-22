@@ -1,6 +1,7 @@
-// Control characters, line separators, direction marks and zero-width characters. A printed value cannot hide or move text.
-// Characters that a terminal does not show, or that move the text around them.
-export const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\ufe0f\uffa0]/gu;
+// Characters that a terminal does not show, or that move the text around them: control and format
+// characters, line separators, each character that Unicode says to ignore, each space but the plain
+// one, the blank Braille cell and a lone surrogate. A printed value cannot hide or move text.
+export const HIDDEN = /(?! )[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 // The audit lines of "status". now: verify() of the whole trail. then: verify() to the kept count.
 export function auditLines(now, then, keep) {
