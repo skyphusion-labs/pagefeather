@@ -45,15 +45,26 @@ A local service reads the switch when it starts, so restart it with the printed 
 ### What "off" and "on" mean on a hosted service
 
 `--writes off` says "off" only when the running service showed it. The command sends a write
-with no token five times in a row, a second apart, and each answer must be the answer of an
-unknown path. It tries for 60 reads and for 2 minutes at most. If the service does not show it,
-the command says "not confirmed" and exits 3. `install --writes on` and `upgrade` with the
-switch on read the service in the same way. `status` makes one read, from one place, and says so.
+with no token every half second, each on a new connection. It says "off" only after 61 answers in
+a row that are the answer of an unknown path, which is a quiet time of about 30 seconds. Each other
+answer starts the time again. It reads for 2 minutes at most. If the quiet time does not come, the
+command says "not confirmed" and exits 3. `install --writes on` and `upgrade` with the switch on
+wait for the service in the same way. `status` makes one read, from one place, and says so.
+
+**An old copy of the service can answer for some seconds after a change.** Measured on Cloudflare
+on new Workers, from one location, on one day, in few runs: some requests went to the version from
+before, up to 14.1 seconds after the command had ended, and one time a copy with writes on answered
+after five good "off" answers. The wait is longer than what was seen. It is not proof for each
+location.
 
 The reads are from one place. Other places can be later. **To stop new writes at once in each
 place, use `manage suspend --tenant T --site S` for each site**, because the store decides that
 one. A suspended site takes no new change, passkey registration or decision. A requester can
 still cancel its own queued change.
+
+On Bunny, `status` reads the visitor header one time and does not wait. It also names each enabled
+rule of the pull zone that the install did not make, and exits 3. Such a rule can change what a
+visitor gets on a path that `status` does not read.
 
 If `--writes off` stops with an error, or exits 3, writes can still be on. Use `suspend`, then
 run the command again.

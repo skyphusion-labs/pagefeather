@@ -290,9 +290,16 @@ const zoneMutants = [
   ['Z04', 'install/bunny.mjs', 'rule.ActionParameter2 === NO_CACHE && ', '', 'simulated bunny: status names a zone'],
   ['Z05', 'install/bunny.mjs', "rule.Triggers[0].PatternMatches?.join() === '*'", 'true', 'simulated bunny: status names a zone'],
   ['Z06', 'install/bunny.mjs', 'if (rule) problems.push', 'if (false) problems.push', 'simulated bunny: status names a zone'],
-  ['Z07', 'install/bunny.mjs', 'if (!await visitorHeader(record)) problems.push', 'if (false) problems.push', 'simulated bunny: install is not done while'],
+  ['Z07', 'install/bunny.mjs', 'if (!await visitorHeader(record, status ? 1 : HEADER_READS)) problems.push', 'if (false) problems.push', 'simulated bunny: install is not done while'],
   ['Z08', 'install/engine.mjs', 'await provider.keepHeaders?.(record);', '', 'simulated bunny: upgrade adds the header rule'],
   ['Z09', 'install/bunny.mjs', "zone, { json: { CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0 } });", "zone, { json: {} });", 'simulated bunny: install sets both overrides'],
+  ['Z10', 'install/bunny.mjs', 'status ? otherRules(zone) : []', '[]', 'simulated bunny: status names each enabled rule'],
+  ['Z11', 'install/bunny.mjs', '!rule.ExtraActions?.length && ', '', 'simulated bunny: a header rule with one more action'],
+  ['Z12', 'install/bunny.mjs', '!rule.ActionParameter3 && ', '', 'simulated bunny: a header rule with one more action'],
+  ['Z13', 'install/bunny.mjs', '!rule.Triggers?.[0]?.Parameter1 &&', '', 'simulated bunny: a header rule with one more action'],
+  ['Z14', 'install/bunny.mjs', 'response.status === 200 && fromService', 'fromService', 'simulated bunny: only the 200 health reply'],
+  ['Z15', 'install/bunny.mjs', 'fromService(response, null) &&', '', 'simulated bunny: only the 200 health reply'],
+  ['Z16', 'install/bunny.mjs', 'status ? 1 : HEADER_READS', 'HEADER_READS', 'simulated bunny: a failing status reads'],
 ];
 const revokeMutants = [
   ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
@@ -301,11 +308,14 @@ const revokeMutants = [
   ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return unproven;', 'if (!await store.refuses(access, probe)) return unproven;', 'remove revokes and reads the refusal'],
   ['B05', 'install/engine.mjs', "if (attempt > 1) await sleep(1000);\n      try { if", "try { if", 'remove revokes and reads the refusal'],
   ['B06', 'install/engine.mjs', 'else if (ended) await drop', "else if (true) await drop", 'a database that '],
-  ['B07', 'install/engine.mjs', 'return response.status === 401;', 'return true;', 'a rotation is not confirmed when the service'],
+  ['B08', 'install/engine.mjs', ' && fromService(response, body);', ';', 'a rotation is not confirmed by a 401'],
+  ['B07', 'install/engine.mjs', 'return response.status === 401 && fromService(response, body);', 'return true;', 'a rotation is not confirmed when the service'],
 ];
 
 // The write switch of the install command. The named case of write-switch_test.mjs must fail.
 const switchMutants = [
+  ['W90', 'install/engine.mjs', "if (!fromService(response, body)) return 'unknown';", '', 'cloudflare: a reply that the service did not send'],
+  ['W91', 'install/api.mjs', "response.headers.get('x-content-type-options') === 'nosniff' &&", '', 'bunny: a reply that the service did not send'],
   ['W01', 'install/local.mjs', "record.writes = options.writes === 'on';", 'record.writes = false;', 'local: the write switch adds'],
   ['W02', 'install/cloudflare.mjs', 'if (switchOn(settings) !== (record.writes === true)) problems.push', 'if (false) problems.push', 'cloudflare: the deployed service gets the write switch'],
   ['W03', 'install/cloudflare.mjs', 'writes: record.writes === true }', 'writes: false }', 'cloudflare: the deployed service gets the write switch'],
@@ -329,8 +339,10 @@ const switchMutants = [
   ['W21', 'install/bunny.mjs', "deployed: record => codeAt(record, 'releases/active'),", "deployed: record => codeAt(record, 'code'),", 'bunny: a publish that takes nothing'],
   ['W22', 'install/engine.mjs', 'if (publish && !await isRecorded(provider.draft)) {', 'if (false) {', 'bunny: a changed draft is not published'],
   ['W23', 'install/engine.mjs', 'published = await isRecorded(provider.deployed);', 'published = true;', 'bunny: a draft that changes between'],
-  ['W24', 'install/engine.mjs', 'return row >= SWITCH_READS;', 'return row >= 1;', 'cloudflare: the switch is off only after five'],
-  ['W25', 'install/engine.mjs', 'row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : 0;', 'row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : row;', 'bunny: the switch is off only after five'],
+  ['W24', 'install/quiet.mjs', 'QUIET_READS = 61', 'QUIET_READS = 5', 'cloudflare: an old copy that answers late'],
+  ['W92', 'install/quiet.mjs', 'QUIET_GAP_MS = 500', 'QUIET_GAP_MS = 100', 'cloudflare: an old copy that answers late'],
+  ['W25', 'install/quiet.mjs', 'row = seen ? row + 1 : 0;', 'row = seen ? row + 1 : row;', 'bunny: an old copy that answers late'],
+  ['W93', 'install/engine.mjs', 'headers: NEW_CONNECTION, ', '', 'bunny: an old copy that answers late'],
   ['W26', 'install/engine.mjs', "if (published && !live && (publish || !provider.publish)) stopped = await serves(record, 'off');", 'stopped = !live;', 'cloudflare: a service that goes on taking writes'],
   ['W27', 'install/engine.mjs', "record.writes === true && !await serves(record, 'on')", 'false', 'bunny: a service that does not show'],
   ['W28', 'install/engine.mjs', 'await draft();\n      try {', 'try {', 'bunny: "on" is not sent over a draft'],
@@ -339,7 +351,7 @@ const switchMutants = [
   ['W31', 'install/engine.mjs', "if (!publish) out('Only", "out('Only", 'bunny: --writes off says'],
   ['W32', 'install/bunny.mjs', 'await checkDraft();', '', 'bunny: a draft that changes while'],
   ['W33', 'install/engine.mjs', 'await backToOff(record, draft);', '', 'bunny: a last read of the published code that fails'],
-  ['W34', 'install/engine.mjs', '}, () => Date.parse(now()) < end);', '});', 'bunny: the wait for the running service ends'],
+  ['W34', 'install/engine.mjs', '{ sleep, inTime: () => Date.parse(now()) < end });', '{ sleep });', 'bunny: the wait for the running service ends'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.

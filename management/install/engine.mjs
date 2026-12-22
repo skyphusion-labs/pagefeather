@@ -5,6 +5,8 @@ import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { issueToken } from '../auth.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
+import { fromService } from './api.mjs';
+import { NEW_CONNECTION, quiet } from './quiet.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { isMovedName, kindOf, loadRecord, locked, movedName, newRecord, refuse, reopen, saveRecord, switchDiffers,
@@ -18,14 +20,13 @@ export const TOKEN_READS = 60;
 // The token that a revoke is tested with ends by itself. It lives far longer than the reads take, so
 // a refusal inside them comes from the revoke and not from this end.
 export const PROBE_TOKEN_MS = 30 * 60000;
-// The running service shows its switch in the answer to a write with no token. It is read this many
-// times in a row, a second apart.
-export const SWITCH_READS = 5;
-// All the reads of one wait end inside this time.
+// The running service shows its switch in the answer to a write with no token. The wait for it is the
+// quiet wait, and all its reads end inside this time.
 export const SWITCH_WAIT_MS = 120_000;
 const SWITCH_PATH = '/api/v1/tenants/pf-check/sites/pf-check/operations';
 const STOP_NOW = '"suspend --tenant T --site S" stops new writes of one site at once, because the store decides that.';
-const SWITCH_DELAY = `The running service was read from one place, and other places can be later. ${STOP_NOW}`;
+const SWITCH_DELAY = 'An old copy of the service can still answer for some seconds after a change. ' +
+  `The running service was read from one place, and other places can be later. ${STOP_NOW}`;
 export const STALE_TOKEN = 'not confirmed: a service store token of this install may still be valid. ' +
   'Run "upgrade --rotate-store-credential" until this line is gone.';
 const PREFIX = 'pf-mgmt-';
@@ -222,19 +223,17 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function running(record, wait = 10_000) {
     try {
       const response = await fetchImpl(record.origin + SWITCH_PATH, { method: 'POST', redirect: 'manual',
-        signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
-      if (response.status === 404) return (await response.json())?.error?.kind === 'not_found' ? 'off' : 'unknown';
-      await response.body?.cancel();
+        headers: NEW_CONNECTION, signal: AbortSignal.timeout(Math.min(wait, 10_000)) });
+      const body = await response.json().catch(() => null);
+      if (!fromService(response, body)) return 'unknown';
+      if (response.status === 404) return body.error.kind === 'not_found' ? 'off' : 'unknown';
       return response.status === 401 ? 'on' : 'unknown';
     } catch { return 'unknown'; }
   }
   async function serves(record, wanted) {
     const end = Date.parse(now()) + SWITCH_WAIT_MS;
-    let row = 0;
-    return until(async () => {
-      row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : 0;
-      return row >= SWITCH_READS;
-    }, () => Date.parse(now()) < end);
+    return quiet(async () => await running(record, end - Date.parse(now())) === wanted,
+      { sleep, inTime: () => Date.parse(now()) < end });
   }
   // Read after "on" was sent.
   const notOn = async record => record.writes === true && !await serves(record, 'on')
@@ -488,8 +487,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   const serviceReads = record => until(async () => {
     const response = await fetchImpl(record.origin + '/api/v1/tenants/pf-check/sites/pf-check/operations',
       { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${'A'.repeat(43)}` } });
-    await response.body?.cancel();
-    return response.status === 401;
+    const body = await response.json().catch(() => null);
+    return response.status === 401 && fromService(response, body);
   });
 
   // A list counts only when the same call returned the recorded id (N29). Even then it is a hint.
@@ -562,7 +561,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           : `write switch: RED. One read, from one place: the running service has it ${seen}, ` +
             `the record says ${record.writes === true ? 'on' : 'off'}.`);
       } else out(`running service: write switch ${seen} (one read, from one place)`);
-      try { for (const problem of await provider.check(record)) bad(`not confirmed: ${problem}`); }
+      try { for (const problem of await provider.check(record, { status: true })) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
     } else bad('code: nothing is deployed');
     // A store read makes a token. After a revoke none is made, so that the revoke stays complete.

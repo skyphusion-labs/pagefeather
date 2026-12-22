@@ -384,7 +384,8 @@ export function fakeCloud({ app = false } = {}) {
     if (front && pathname === '/api/v1/health') {
       state.calls.push(`service ${pathname}`);
       return visitor(front, new Response('{"version":"1","status":"ok"}',
-        { headers: { 'content-type': 'application/json', 'cache-control': NO_CACHE } }));
+        { headers: { 'content-type': 'application/json', 'cache-control': NO_CACHE,
+          'x-content-type-options': 'nosniff' } }));
     }
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
     const authorization = init.headers?.authorization;
@@ -392,7 +393,13 @@ export function fakeCloud({ app = false } = {}) {
     const script = zone && [...state.scripts.values()].find(item => item.linked.some(link => String(link.Id) === zone));
     // A write with no token: 401 with the switch on, and the answer of an unknown path without it.
     const write = method === 'POST' && pathname.endsWith('/operations') && !init.headers?.authorization;
-    const answer = on => on ? reply(401, { error: { kind: 'unauthorized' } }) : reply(404, { error: { kind: 'not_found' } });
+    // A reply of the service leaves its host gate with "nosniff".
+    const sent = (status, kind) => new Response(JSON.stringify({ error: { kind } }),
+      { status, headers: { 'x-content-type-options': 'nosniff' } });
+    // The status of serviceAnswer as the reply of the service.
+    const service = status => status === 200 ? new Response('{}', { status, headers: { 'x-content-type-options': 'nosniff' } })
+      : status === 401 ? sent(401, 'unauthorized') : sent(503, 'unavailable');
+    const answer = on => on ? sent(401, 'unauthorized') : sent(404, 'not_found');
     const worker = [...state.scripts].find(([name, item]) => item.bindings && (
       item.subdomain.enabled && hostname === `${name}.fake-team.workers.dev` ||
       [...state.domains.values()].some(domain => domain.hostname === hostname && domain.service === name)))?.[1];
@@ -404,7 +411,7 @@ export function fakeCloud({ app = false } = {}) {
       state.calls.push(`service ${pathname}`);
       const vars = Object.fromEntries(worker.bindings.map(binding => [binding.name, binding.text ?? binding.id]));
       const found = state.databases.get(vars.DB);
-      return reply(!state.serviceDown && found
+      return service(!state.serviceDown && found
         ? serviceAnswer(found.db, vars.PF_MANAGEMENT_STORE_ID, vars.PF_MANAGEMENT_GENERATION, authorization) : 503);
     }
     if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
@@ -414,7 +421,7 @@ export function fakeCloud({ app = false } = {}) {
       const found = [...state.databases].find(([key]) => url === `libsql://${hostOf(key)}/`)?.[1];
       const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
       const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
-      return reply(reads ? serviceAnswer(found.db, script.liveVariables.get('PF_MANAGEMENT_STORE_ID'),
+      return service(reads ? serviceAnswer(found.db, script.liveVariables.get('PF_MANAGEMENT_STORE_ID'),
         script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization) : 503);
     }
     throw new TypeError('name not found');

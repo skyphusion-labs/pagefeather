@@ -14,6 +14,7 @@ import { serviceStore } from './hosts/store.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
 import { runManage } from './install/command.mjs';
 import { startCommand } from './install/local.mjs';
+import { QUIET_READS, WAIT_READS } from './install/quiet.mjs';
 import { switchText } from './install/record.mjs';
 import { managementStore } from './store.mjs';
 
@@ -351,8 +352,9 @@ test('bunny: "on" is not sent when the code that is read back is not the code th
 }));
 
 // The answer of a running service to a write with no token.
-const takes = () => new Response('{"error":{"kind":"unauthorized"}}', { status: 401 });
-const takesNone = () => new Response('{"error":{"kind":"not_found"}}', { status: 404 });
+const gate = { 'x-content-type-options': 'nosniff' };
+const takes = (headers = gate) => new Response('{"error":{"kind":"unauthorized"}}', { status: 401, headers });
+const takesNone = (headers = gate) => new Response('{"error":{"kind":"not_found"}}', { status: 404, headers });
 const isProbe = (url, init) => url.endsWith('/operations') && init?.method === 'POST' && !init.headers?.authorization;
 
 for (const host of ['cloudflare', 'bunny']) {
@@ -362,7 +364,7 @@ for (const host of ['cloudflare', 'bunny']) {
     hooks.answer = (url, init) => isProbe(url, init) ? (reads++, takes()) : undefined;
     const off = await run('install', '--writes', 'off');
     assert.equal(off.code, 3, off.text);
-    assert.equal(reads, 60);
+    assert.equal(reads, WAIT_READS);
     assert.doesNotMatch(off.text, /^write switch: off$/m);
     assert.match(off.text, /^not confirmed: the record says off, and the running service did not show it\. Writes can still be on/m);
     assert.match(off.text, /"suspend --tenant T --site S"/);
@@ -377,14 +379,38 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.equal((await run('status')).code, 0, 'the control');
   }));
 
-  test(`${host}: the switch is off only after five reads in a row show it`, () => fixture(host, async ({ run, hooks }) => {
+  // An edge of the provider can answer for some seconds in place of the service (#3958).
+  test(`${host}: a reply that the service did not send shows no switch state`, () => fixture(host, async ({ run, hooks }) => {
+    const unshown = /^write switch: not confirmed\. The running service did not show it in one read, from one place\.$/m;
+    for (const [writes, edge] of [['off', takesNone], ['on', takes]]) {
+      hooks.answer = undefined;
+      assert.equal((await run('install', '--writes', writes)).code, 0);
+      hooks.answer = (url, init) => isProbe(url, init) ? edge({}) : undefined;
+      const status = await run('status');
+      assert.equal(status.code, 3, status.text);
+      assert.match(status.text, unshown);
+      hooks.answer = (url, init) => isProbe(url, init) ? edge() : undefined;
+      assert.equal((await run('status')).code, 0, 'the control: the same reply from the service');
+    }
+  }));
+
+  // An old copy answered 4.3 seconds after "off" was reported, after five good replies (#4003).
+  test(`${host}: an old copy that answers late starts the quiet time again`, () => fixture(host, async ({ run, hooks }) => {
     assert.equal((await run('install', '--writes', 'on')).code, 0);
-    // Four reads show off, one place still shows on, and then each read shows off.
-    let reads = 0;
-    hooks.answer = (url, init) => isProbe(url, init) ? (++reads === 5 ? takes() : takesNone()) : undefined;
-    const off = await run('install', '--writes', 'off');
+    let reads = 0, quietTime = 0, connections = new Set();
+    hooks.answer = (url, init) => {
+      if (!isProbe(url, init)) return undefined;
+      connections.add(init.headers?.connection);
+      if (++reads !== 6) return takesNone();
+      quietTime = 0;
+      return takes();
+    };
+    const off = await run.at({ sleep: async ms => { quietTime += ms; } }, 'install', '--writes', 'off');
     assert.equal(off.code, 0, off.text);
-    assert.equal(reads, 10);
+    assert.equal(reads, 6 + QUIET_READS);
+    assert.ok(quietTime > 2 * 14_100, String(quietTime));
+    assert.deepEqual([...connections], ['close']);
+    assert.match(off.text, /An old copy of the service can still answer .*"suspend --tenant T --site S"/);
   }));
 
   test(`${host}: a service that does not show "on" is not confirmed`, () => fixture(host, async ({ run, hooks }) => {

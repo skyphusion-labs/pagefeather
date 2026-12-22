@@ -93,3 +93,69 @@ test('simulated bunny: upgrade adds the header rule to an earlier install and re
     assert.deepEqual(zoneOf(state).EdgeRules.map(rule => rule.Enabled), [true]);
   }
 }));
+
+test('simulated bunny: status names each enabled rule that the install did not make', () => fixture(async ({ state, run }) => {
+  await run('install');
+  const ours = zoneOf(state).EdgeRules[0];
+  const narrow = { ...structuredClone(ours), Guid: 'other', ActionParameter2: 'public, max-age=60', Description: 'hand\nmade',
+    Triggers: [{ Type: 0, PatternMatches: ['*/api/v1/tenants/*'], PatternMatchingType: 0 }] };
+  zoneOf(state).EdgeRules.push(narrow);
+  const found = await run('status');
+  assert.equal(found.code, 3, found.text);
+  assert.match(found.text, /^not confirmed: the pull zone has an enabled rule that the install did not make: hand made$/m);
+  narrow.Enabled = false;
+  assert.equal((await run('status')).code, 0, 'the control: the rule is off');
+}));
+
+test('simulated bunny: a header rule with one more action or condition is not our rule', () => fixture(async ({ state, run }) => {
+  await run('install');
+  const good = structuredClone(zoneOf(state).EdgeRules);
+  for (const change of [rule => { rule.ExtraActions = [{ ActionType: 5, ActionParameter1: 'Cache-Control', ActionParameter2: 'public' }]; },
+    rule => { rule.ActionParameter3 = 'more'; }, rule => { rule.Triggers[0].Parameter1 = 'more'; }]) {
+    change(zoneOf(state).EdgeRules[0]);
+    const found = await run('status');
+    assert.equal(found.code, 3, found.text);
+    assert.match(found.text, /keeps replies out of caches is different/);
+    zoneOf(state).EdgeRules = structuredClone(good);
+  }
+  Object.assign(zoneOf(state).EdgeRules[0], { ExtraActions: [], ActionParameter3: '' });
+  assert.equal((await run('status')).code, 0, 'the control: empty values are no more action');
+}));
+
+// What answers the health read of a visitor, in place of the service.
+function healthReads(cloud, reply) {
+  const real = cloud.fetchImpl;
+  const seen = { count: 0, answer: reply };
+  cloud.fetchImpl = async (url, init) => {
+    if (!String(url).endsWith('.b-cdn.net/api/v1/health') && !String(url).endsWith('.bunny.run/api/v1/health')) return real(url, init);
+    seen.count++;
+    return seen.answer ? seen.answer() : real(url, init);
+  };
+  return seen;
+}
+
+test('simulated bunny: only the 200 health reply of the service shows no-store', () => fixture(async ({ cloud, state, run }) => {
+  await run('install');
+  const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
+  const reads = healthReads(cloud);
+  for (const answer of [() => new Response('', { status: 302, headers }),
+    () => new Response('', { status: 200, headers: { 'cache-control': 'private, no-store' } })]) {
+    reads.answer = answer;
+    const found = await run('status');
+    assert.equal(found.code, 3, found.text);
+    assert.match(found.text, /as a visitor gets it, did not show no-store/);
+  }
+  reads.answer = () => new Response('', { status: 200, headers });
+  assert.equal((await run('status')).code, 0, 'the control');
+}));
+
+test('simulated bunny: a failing status reads the visitor header once, and an install waits', () => fixture(async ({ cloud, state, run }) => {
+  await run('install');
+  const reads = healthReads(cloud);
+  state.ignoreRules = true;
+  assert.equal((await run('status')).code, 3);
+  assert.equal(reads.count, 1);
+  reads.count = 0;
+  assert.equal((await run('install')).code, 3);
+  assert.equal(reads.count, 30);
+}));
