@@ -43,7 +43,8 @@ def get(key, cookie=False, force=None):
         c.close()
         return out
     except Exception as e:
-        return dict(t=t, id=pid, status=0, body=type(e).__name__ + ": " + str(e)[:150])
+        # Type only (#3987): the message of a bad header value holds the value, which can be the token.
+        return dict(t=t, id=pid, status=0, body=type(e).__name__)
 
 def own_error(r, mode):
     if mode == "500":

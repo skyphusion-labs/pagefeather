@@ -1,10 +1,10 @@
 ## Stale guest copy on a forced 500 or throw (#1373): not measured on `b-dosql`
 
-The question: does `stale-if-error=0` on the stored guest page stop the edge from giving that copy to a cart request when the Worker answers 500 or throws? The run first had to show the copy without the directive. It never did, so the run stopped. **The effect of `stale-if-error=0` is not measured, and this is not a "safe" result.** Full report: [the issue comment](https://github.com/skyphusion-labs/pagefeather/issues/1373#issuecomment-7943864023).
+The question: does `stale-if-error=0` on the stored guest page stop the edge from giving that copy to a cart request when the Worker answers 500 or throws? The run first had to show a forced cart request getting the copy without the directive. No forced cart request got it, so the run stopped. Guests did get the stale copy (control D). **The effect of `stale-if-error=0` is not measured, and this is not a "safe" result.** Full report: [the issue comment](https://github.com/skyphusion-labs/pagefeather/issues/1373#issuecomment-7943864023).
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
-| #1373 arm A, no directive | Workers Free (account teststrummer `a35944b9`, workers.dev) | 2026-12-22 | 4.107.0 | branch `strummer/1373-probe-sie` at `cfe0f8c8` (a probe, not for merge); `NAME=pf1373p VARIANT=b-dosql MEDIA=0 BENCH=0 PACK_STORE=on PAGE_CACHE_TTL=10 FORCE_ERROR=on ./deploy/deploy.sh`, then `docs/results-raw/1373-stale-on-error/run.py A quick` and `run.py A one650` | **NOT MEASURED**: no forced cart request got the stored copy (13 of 13 cases got our own 500 or error 1101), so there was no positive control |
+| #1373 arm A, no directive | Workers Free (account teststrummer `a35944b9`, workers.dev) | 2026-12-22 | 4.107.0 | branch `strummer/1373-probe-sie` at `cfe0f8c8` (a probe, not for merge); `NAME=pf1373p VARIANT=b-dosql MEDIA=0 BENCH=0 PACK_STORE=on PAGE_CACHE_TTL=10 FORCE_ERROR=on ./deploy/deploy.sh`, then `docs/results-raw/1373-stale-on-error/run.py A quick` and `run.py A one650` | **NOT MEASURED**: no forced cart request got the stored copy (13 of 13 cases got our own 500 or error 1101), so there was no positive control. Guests did get the stale copy (control D) |
 
 ### Cart-cookie cases
 
@@ -18,7 +18,17 @@ Each case had its own URL. A second guest GET repeated the stamp of the first. T
 | 60 s | throw | 3 | error 1101 | `UPDATING`, same stamp |
 | 650 s | 500 | 1 | our own 500 | `EXPIRED`, new stamp |
 
-No cart response had a `cf-cache-status` header, also the unforced one, where the plan expected `BYPASS`. A forced throw on a guest request gave a 500 with `BYPASS` and an empty body, not error 1101.
+No cart response had a `cf-cache-status` header, also the unforced one, where the plan expected `BYPASS`.
+
+### Controls
+
+| Control | Request | Result |
+| --- | --- | --- |
+| A | cart request, not forced, on a stored URL, 3 rounds | 200 with no render stamp (not the stored copy) and no `cf-cache-status`, 3 of 3 |
+| B | forced cart request on a URL never fetched, 500 and throw, 3 rounds | our own 500 or error 1101, 6 of 6 |
+| C | forced guest 500 on a URL never fetched, 3 rounds | our own 500 with `BYPASS`, 3 of 3 |
+| C | forced guest throw on a URL never fetched, 3 rounds | 500 with `BYPASS` and an empty body, not error 1101, 3 of 3 |
+| D | guest request, not forced, on a copy 60 s old, 3 rounds | `UPDATING` with the stored stamp, then `HIT` with a new stamp, 3 of 3 |
 
 ### 12 forced requests with no tail line
 
@@ -31,7 +41,7 @@ The first stage sent 24 forced requests (12 cases and 12 controls). 12 of them h
 | 3 | throw case under 5 s | 08:29:28 |
 | 3 | throw case at 60 s | 08:30:28 |
 
-11 of these are from the 18 forced requests sent from 08:29:21 to 08:29:28. A likely cause is that the tail was still attaching; that is not proven. The log does not prove those 12. The client saw our marker or error 1101. The forced request at 650 s is in the tail. The raw tails are not kept. The raw client answers are not committed. The request runner is `docs/results-raw/1373-stale-on-error/run.py`.
+11 of these are from the 18 forced requests sent from 08:29:21 to 08:29:28. A likely cause is that the tail was still attaching; that is not proven. The log does not prove those 12. The client saw our marker or error 1101. The forced request at 650 s is in the tail. The list of requests with no line was counted before the raw tails were removed, so it cannot be counted again. The raw client answers are not committed. The request runner is `docs/results-raw/1373-stale-on-error/run.py`. One change after the run (#3987): a failed request now records only the exception type.
 
 ### Not run, and not measured
 
