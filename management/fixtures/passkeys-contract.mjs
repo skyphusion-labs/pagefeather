@@ -348,6 +348,58 @@ export const passkeyCases = {
     }
   },
 
+  async 'a confirmation first ends a test change that was left running, and ends nothing else'(host) {
+    const f = await world(host);
+    const device = await f.enabled(), stranger = await f.device();
+    // Submit them all first, because a submission also ends a left test change.
+    const [first, next, third, last] = [await f.change(), await f.change(), await f.change(), await f.change()];
+    // The service stops after this many writes.
+    const stopping = most => {
+      let writes = 0;
+      return passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+        async atomic(statements) {
+          if (++writes > most) throw new StoreError('unavailable');
+          return f.driver.atomic(statements);
+        } }) });
+    };
+    const left = await kind(stopping(1).finishDecision(await f.sign(device, first)), 'ok');
+    assert.deepEqual([left.state, left.final], ['running', false]);
+
+    // Only a verified confirmation ends it.
+    const signed = await f.sign(device, next);
+    const bad = (await stranger.get({ challenge: 'x' })).signature;
+    await refused(f.flow.finishDecision({ ...signed, signature: bad }), 'signature');
+    await refused(f.flow.finishDecision({ ...signed, credentialId: stranger.credentialId }), 'passkey');
+    await kind(f.flow.finishDecision(await f.sign(device, third, 'refuse')), 'ok');
+    for (const step of ['begin', 'finish']) {
+      assert.equal((await post(f.flow, 'decision/' + step, null, { method: 'GET' })).status, 405);
+    }
+    assert.equal(await f.state(first), 'running');
+    // If the end is not stored, the site is not free and nothing starts.
+    const again = await f.resign(device, signed);
+    await kind(stopping(0).finishDecision(again), 'unavailable');
+    assert.deepEqual([await f.state(first), await f.state(next)], ['running', 'queued']);
+
+    const result = await kind(f.flow.finishDecision(again), 'ok', 'the second operation');
+    assert.deepEqual([result.state, result.final], ['completed', true]);
+    assert.deepEqual([await f.state(first), await f.state(next)], ['completed', 'completed']);
+    assert.deepEqual([await f.confirms(first), await f.confirms(next)], [1, 1]);
+
+    // Real work keeps its site, even with a row that says that a passkey confirmed it.
+    const operationId = id(), claim = id();
+    await kind(f.store.operations.submit({ claimId: operationId, ...site, key: 'w', action: actions.write,
+      request: JSON.stringify({ command: 'write', value: 1 }), requesterDigest: f.dev.digest, ttl: TTL }), 'won');
+    await raw(f, `INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest)
+      VALUES (?, 't', 's', 'operation.confirm', ?, 'passkey:x', 0, 'x')`, claim, operationId);
+    const move = state => raw(f, 'UPDATE operations SET state = ?, run_claim = ? WHERE id = ?', state, claim, operationId);
+    await move('running');
+    const blocked = await f.sign(device, last);
+    await refused(f.flow.finishDecision(blocked), 'store', 'the site is not free');
+    assert.deepEqual([await f.state({ operationId }), await f.state(last)], ['running', 'queued']);
+    await move('completed');
+    await kind(f.flow.finishDecision(await f.resign(device, blocked)), 'ok', 'control');
+  },
+
   async 'a passkey does not decide site work, and an admin host below the RP ID is refused'(host) {
     const f = await world(host);
     const operationId = id();
