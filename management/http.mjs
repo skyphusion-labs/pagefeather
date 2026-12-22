@@ -1,6 +1,8 @@
 import { actions } from './actions.mjs';
 import { publicResult } from './public-result.mjs';
 import { authorize } from './authorize.mjs';
+import { passkeyPages } from './pages.mjs';
+import { passkeyFlow } from './passkeys.mjs';
 import { MAX_COMMAND_BYTES, acceptedCommands, cancelTestChange, isOwnTestChange, submitTestChange } from './write-routes.mjs';
 
 const routes = [
@@ -94,9 +96,12 @@ function json(status, body, headers = {}) {
 }
 
 // writeStore is the store contract of store.mjs. A host gives it only when its
-// switch is on. Without it the write routes do not exist.
-// pages is passkeyPages() from pages.mjs. It is off: no host file makes one.
-export function managementHandler({ auth, operations, siteStatus, writeStore, pages }) {
+// switch is on (#3926). Without it the write routes, the passkey routes and the
+// pages do not exist. origin is the result of parseOrigin of the host. An origin
+// with an IP address has no RP ID, so it has no passkey routes and no pages.
+export function managementHandler({ auth, operations, siteStatus, writeStore, origin }) {
+  const pages = writeStore && origin?.rpId
+    ? passkeyPages({ flow: passkeyFlow({ store: writeStore, origin: origin.origin, rpId: origin.rpId }) }) : undefined;
   const authorized = async (request, tenant, site, action) => {
     const token = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
     return authorize(auth, token, { tenant, site, action });

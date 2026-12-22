@@ -104,6 +104,8 @@ test('N20: no executor is reachable from the write routes', () => setup(async f 
   const pure = ['./actions.mjs', './history.mjs', './public-result.mjs', './sql-store.mjs', './store-driver.mjs', './store.mjs'];
   assert.deepEqual([...reach('./write-routes.mjs')].sort(), [...pure, './write-routes.mjs'].sort());
   assert.deepEqual([...reach('./test-change.mjs')].sort(), [...pure, './test-change.mjs'].sort());
+  // The passkey routes too, which are behind the same switch.
+  assert.deepEqual([...reach('./passkeys.mjs')].sort(), [...pure, './passkeys.mjs', './test-change.mjs', './webauthn.mjs'].sort());
   let calls = 0;
   const executor = new Proxy({}, { get: () => () => { calls++; } });
   const handle = edgeHandler({ auth: f.auth, operations: operationStore(f.db), executor, revision: 'a'.repeat(40), writeStore: f.store });

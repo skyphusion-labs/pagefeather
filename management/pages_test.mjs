@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
+import { WRITES_ON, WRITES_VAR } from './hosts/guard.mjs';
 import { localHandler, localOrigin } from './hosts/local.mjs';
 import { escapeHtml, pageHeaders, passkeyPages } from './pages.mjs';
 import { passkeyRoutes } from './passkeys.mjs';
@@ -24,15 +25,17 @@ const flowFor = origin => ({ origin,
   finishDecision: async () => ({ kind: 'refused', reason: 'private' }),
 });
 
-// Each host entry file, with the pages on and with nothing that turns them on.
+// Each host entry file, with the switch on and with no value for it. The store is
+// empty: the pages do not need it, and each passkey route answers 503.
 const hosts = {
-  'hosts/local.mjs': (pages, origin = 'http://localhost:8787') => {
-    const handle = localHandler({ origin: localOrigin(origin, 8787), auth: {}, pages });
+  'hosts/local.mjs': writes => {
+    const origin = 'http://localhost:8787';
+    const handle = localHandler({ origin: localOrigin(origin, 8787), auth: {}, writeStore: writes && {} });
     return { origin, handle: request => (request.headers.set('host', new URL(origin).host), handle(request)) };
   },
-  'hosts/cloudflare.mjs': pages => ({ origin: edge, handle: request => cloudflareHost().fetch(request,
-    { PF_MANAGEMENT_ORIGIN: edge, CONTROLLER: { auth: {}, pages } }) }),
-  'hosts/bunny.mjs': pages => ({ origin: edge, handle: bunnyHost({ origin: edge, auth: {}, pages }) }),
+  'hosts/cloudflare.mjs': writes => ({ origin: edge, handle: request => cloudflareHost().fetch(request,
+    { PF_MANAGEMENT_ORIGIN: edge, [WRITES_VAR]: writes, CONTROLLER: { auth: {} } }) }),
+  'hosts/bunny.mjs': writes => ({ origin: edge, handle: bunnyHost({ origin: edge, environmentNames: [], auth: {}, writes }) }),
 };
 const post = (origin, path, change = {}) => new Request(origin + path, { method: 'POST', body: '{"link":"x"}',
   headers: { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...change } });
@@ -47,8 +50,7 @@ function secured(response, message) {
 
 for (const [name, make] of Object.entries(hosts)) {
   Deno.test('headers: ' + name + ' serves each page and asset with the security headers', async () => {
-    const origin = name === 'hosts/local.mjs' ? 'http://localhost:8787' : edge;
-    const { handle } = make(passkeyPages({ flow: flowFor(origin) }));
+    const { origin, handle } = make(WRITES_ON);
     for (const path of [...pagePaths, ...assetPaths]) {
       const response = await handle(new Request(origin + path));
       assert.equal(response.status, 200, path);
@@ -69,7 +71,8 @@ for (const [name, make] of Object.entries(hosts)) {
       assert.match(response.headers.get('content-type'), /^text\/(html|css|javascript); charset=utf-8$/);
     }
     const reply = await handle(post(origin, apiPaths[0]));
-    assert.equal(reply.status, 200);
+    // The link in this request is not a valid one.
+    assert.equal(reply.status, 403);
     secured(reply, 'reply');
     // Confirm routes take a same-origin POST only.
     for (const path of apiPaths) {
@@ -83,12 +86,11 @@ for (const [name, make] of Object.entries(hosts)) {
       secured(options, 'preflight');
     }
     // A request for another host name gets no page.
-    const other = await make(passkeyPages({ flow: flowFor(origin) })).handle(
-      new Request(origin.replace('//', '//evil.') + pagePaths[0]));
+    const other = await handle(new Request(origin.replace('//', '//evil.') + pagePaths[0]));
     assert.equal(other.status, 421);
   });
 
-  Deno.test('off: ' + name + ' answers 404 for each page, asset and route with no pages given', async () => {
+  Deno.test('off: ' + name + ' answers 404 for each page, asset and route with no switch', async () => {
     const { origin, handle } = make(undefined);
     assert.equal((await handle(new Request(origin + '/api/v1/health'))).status, 200);
     for (const path of [...pagePaths, ...assetPaths]) {
@@ -98,11 +100,11 @@ for (const [name, make] of Object.entries(hosts)) {
   });
 }
 
-Deno.test('off: only tests make the pages, so no host and no entry file can turn them on', () => {
+Deno.test('off: only the shared handler makes the pages, so no host file can turn them on', () => {
   const directory = new URL('./', import.meta.url);
   const users = readdirSync(directory, { recursive: true }).filter(file => /\.(mjs|js|ts)$/.test(file))
-    .filter(file => /^import [^;]*?from '[./]*\/pages\.mjs';/m.test(readFileSync(new URL(file, directory), 'utf8')));
-  assert.deepEqual(users.sort(), ['pages_browser_test.mjs', 'pages_test.mjs']);
+    .filter(file => /^import (?:[^;]*?from )?'[./]*\/pages\.mjs';/m.test(readFileSync(new URL(file, directory), 'utf8')));
+  assert.deepEqual(users.sort(), ['http.mjs', 'pages_browser_test.mjs', 'pages_test.mjs']);
 });
 
 const pages = passkeyPages({ flow: flowFor(edge) });

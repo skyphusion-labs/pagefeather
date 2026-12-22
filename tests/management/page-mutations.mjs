@@ -26,7 +26,7 @@ const mutants = [
   ['G11', server, `replace(/[&<>"']/g,`, 'replace(/[&]/g,', 'pages: the markup escapes text'],
   ['G12', 'http.mjs', 'if (page) return page;', '', headers],
   ['G13', 'hosts/local.mjs', `import { managementHandler } from '../http.mjs';`,
-    `import { managementHandler } from '../http.mjs';\nimport '../pages.mjs';`, 'off: only tests make the pages'],
+    `import { managementHandler } from '../http.mjs';\nimport '../pages.mjs';`, 'off: only the shared handler makes the pages'],
   ['G14', server, '<div id="change" hidden>',
     '<button type="button" id="confirm" hidden disabled>Confirm with passkey</button>\n<div id="change" hidden>', confirmTest],
   ['G15', server, '<p id="status" role="status"></p>', '<p id="status"></p>', 'screen reader'],
