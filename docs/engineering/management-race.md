@@ -84,8 +84,11 @@ failed and the control was red.
 
 Add `--test move` to `check`, `rehearse` or `run`. It tests the
 [move of a store](management-state.md#move-the-state-to-another-store) with the
-provider on one side and SQLite in memory on the other side. There is no live
-result for it yet.
+provider on one side and SQLite in memory on the other side. It passed live once
+on each provider, on 2026-12-22
+([result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041)),
+at commit `c501ec6b`. The store changed after that commit: it now has limits on
+submissions and an end for a test change. The live runs did not test those.
 
 | Case | The provider is | Must be true |
 | --- | --- | --- |
