@@ -4,6 +4,10 @@ import { authorize } from '../authorize.mjs';
 import { managementStore } from '../store.mjs';
 import { WORK } from '../store-driver.mjs';
 
+// The test Worker sets this header on each of its replies. So a client can tell
+// a reply of the Worker from a reply of the network before it.
+export const MARK = 'x-race-worker';
+
 // The race lifts the limit on the work for these methods only.
 export const LIFTED_FOR = Object.freeze(['operations.claim']);
 const methods = ['operations.claim', 'challenges.confirm', 'tokens.revoke', 'grants.add', 'auth.check'];
