@@ -603,7 +603,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true; // #1039
 					const saved = (rb ? !(filesGone && frameProvesRollback(fr)) : wrote) || writeOutcomeUnknown(d.failures); // #1178
-					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req.method);
+					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
 					console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'platform', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					if (purgeRetry && saved) purgeRetry(); // #1007: a saved write changed pages, so their purge is asked again
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });

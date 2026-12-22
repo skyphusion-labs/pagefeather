@@ -539,6 +539,8 @@ One transaction for a whole request cannot be built on this path: `BEGIN` is ref
 
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
 
+A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine withholds retry advice when either override is present. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
+
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
 ## Database move checks row counts (#2374)

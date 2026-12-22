@@ -115,20 +115,25 @@ export function isPlatformFailure(f) {
  * #795: the answer to a request in which a SQL statement failed by the PLATFORM's hand, other than the isolate memory reset
  * (resetFailures counts those). Never a plausible wrong answer: PHP saw a failed read as an empty result, so its own
  * 200 or 404 would look like the truth. saved says whether the request may have kept a write:
- *   false (no database write kept): 503. Omit the method only for the stranded-frame refusal before PHP runs.
+ *   false (no database write kept): 503. Omit the request only for the stranded-frame refusal before PHP runs.
  *         After PHP runs, an outbound call may already have taken effect (#3852). Only GET, HEAD and OPTIONS
- *         receive retry advice, consistent with the gateway's read retry policy (#3969).
+ *         without a method override receive retry advice (#3969, #4019).
  *   true  (a write may have been kept): 500 with no Retry-After, as writeLossResponse: "check before you try again".
  * Both are no-store, carry x-sql-failure (the count), and claim no isolate reset (there was none).
  */
-export function statementFailureResponse(n, json = false, saved = false, method = null) {
+export function statementFailureResponse(n, json = false, saved = false, request = null) {
 	const headers = {
 		'content-type': json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
 		'cache-control': 'no-store',
 		'x-sql-failure': String(n),
 		'x-write-loss': saved ? 'unknown' : 'none',
 	};
-	const retry = !saved && (method === null || !mayHaveWritten(method));
+	// WordPress can dispatch a REST write despite the transport method. Treat either
+	// override as uncertain, without trying to duplicate WordPress routing here.
+	const retry = !saved && (request === null || (
+		!mayHaveWritten(request.method) && !request.headers.has('x-http-method-override') &&
+		!new URL(request.url).searchParams.has('_method')
+	));
 	if (retry) headers['retry-after'] = '5';
 	const message = saved ? WRITE_LOSS_MESSAGE : retry
 		? 'The request did not complete. Nothing was saved in the site database. Please try again in a few seconds.'

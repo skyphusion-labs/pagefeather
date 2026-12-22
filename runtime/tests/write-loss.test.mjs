@@ -301,7 +301,8 @@ test('#3969 only read methods get a retry delay after PHP ran and the site datab
 	for (const json of [false, true]) {
 		for (const method of ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'CUSTOM']) {
 			const retry = ['GET', 'HEAD', 'OPTIONS'].includes(method);
-			const sf = statementFailureResponse(2, json, false, method);
+			const req = new Request('https://example.test/', { method });
+			const sf = statementFailureResponse(2, json, false, req);
 			assert.equal(sf.status, 503);
 			assert.equal(sf.headers['retry-after'], retry ? '5' : undefined, method);
 			assert.equal(sf.headers['x-write-loss'], 'none');
@@ -314,12 +315,12 @@ test('#3969 only read methods get a retry delay after PHP ran and the site datab
 			} else {
 				assert.match(message, /Check external services before you try again/);
 			}
-			const unknown = statementFailureResponse(2, json, true, method);
+			const unknown = statementFailureResponse(2, json, true, req);
 			assert.equal(unknown.status, 500);
 			assert.equal(unknown.headers['retry-after'], undefined);
 		}
 	}
-	assert.match(engineSrc(), /statementFailureResponse\(d\.failures\.length, [^;]+, saved, req\.method\)/);
+	assert.match(engineSrc(), /statementFailureResponse\(d\.failures\.length, [^;]+, saved, req\)/);
 });
 
 test('#795 the failure class: platform failures (retryable) against deterministic statement errors (WordPress handles them)', () => {
@@ -621,4 +622,20 @@ test('the normal PHP response filters Worker labels before appending headers', (
 
 test('the purge-reset response filters Worker labels before appending PHP headers', () => {
 	assert.match(engineSrc(), /for \(const \[k, v\] of Object\.entries\(r\.headers \|\| \{\}\)\) \{\s+if \(!phpCanSetLossHeader\(k\)\) continue;\s+for \(const one of \[\]\.concat\(v\)\) \{\s+try \{ out\.append\(String\(k\), String\(one\)\);/);
+});
+
+test('#4019 a REST method override can make a read run a write route', () => {
+	for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+		for (const req of [
+			new Request('https://example.test/wp-json/posts?_method=DELETE', { method }),
+			new Request('https://example.test/?rest_route=/posts', { method, headers: { 'X-HTTP-Method-Override': 'POST' } }),
+		]) {
+			const answer = statementFailureResponse(1, true, false, req);
+			assert.equal(answer.status, 503);
+			assert.equal(answer.headers['retry-after'], undefined);
+			assert.match(JSON.parse(answer.body).message, /Check external services/);
+		}
+		const read = new Request('https://example.test/?rest_route=/posts', { method });
+		assert.equal(statementFailureResponse(1, false, false, read).headers['retry-after'], '5');
+	}
 });

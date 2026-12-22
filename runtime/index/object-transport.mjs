@@ -243,7 +243,7 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 	out.headers.set('x-php-object', name);
 	// A Store API checkout refused because the verifier was unreachable: nothing was written, so
 	// the client may retry (#351).
-	const ra = retryAfterFor(pre && pre.route, pre && pre.res, out.status);
+	const ra = retryAfterFor(pre && pre.route, pre && pre.res, out.status, out.headers);
 	if (ra) out.headers.set('retry-after', ra);
 	// The answer came from the retry after a memory reset (#335): the instrument for the A/B.
 	if (retried) out.headers.set('x-isolate-retry', '1');
