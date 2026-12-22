@@ -285,6 +285,9 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     must(grown.operations === now.operations + 1 && grown.audit > now.audit, 'the control: the counts of the new store did not grow');
   });
 
+  // The one step that writes to a store without a shipped command (ruling on #3927). Exit item 3 of #3863 asks for
+  // an old writer, and no shipped command can act as one, because the service already reads the new store. It uses
+  // only the two stores that this run made, and the write in the new store is its control.
   await step(OLD_WRITER, async () => {
     const { digest } = issueToken();
     const writes = { 'tenant add': store => store.tenants.add({ claimId: newClaimId(), actor: 'e2e', tenant: 'old-writer' }),

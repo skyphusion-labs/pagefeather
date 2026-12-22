@@ -1,6 +1,8 @@
 // One end-to-end run of the management service, with the same steps on each pair:
 // local Deno with SQLite, Workers with D1, Bunny Edge Scripting with Bunny DB (#3927).
 // It uses the "manage" command and public HTTP only. A software authenticator is the passkey.
+// One step is the exception (e2e-move.mjs): the old writer of a moved store writes to the store directly, because no
+// shipped command can act as one. It uses only the stores that this run made, and it has a control write.
 //
 //   deno run -A tests/management/e2e.mjs --provider local|cloudflare|bunny --work DIR
 //     [--origin https://HOST]   a host name that you control (hosted only)
@@ -9,9 +11,10 @@
 // A live hosted run is started by hand (N28). No workflow runs it.
 // Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run,
 // 2 it did not start and touched nothing.
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { fromService } from '../../management/install/api.mjs';
 import { NEW_CONNECTION, quiet } from '../../management/install/quiet.mjs';
@@ -27,6 +30,23 @@ let oneEach = null;
 const newConnections = (url, init) => fetch(url, { ...init,
   client: oneEach ??= Deno.createHttpClient({ http2: false, poolMaxIdlePerHost: 0 }) });
 const root = new URL('../../', import.meta.url);
+
+// The commit that the run came from, or "not known". A folder inside the repository of another project is not
+// known too: the commit of that project is not the commit of these files.
+export function revision(folder) {
+  const git = (...args) => {
+    const env = Object.fromEntries(['PATH', 'HOME'].map(name => [name, Deno.env.get(name)]).filter(([, value]) => value));
+    const reply = new Deno.Command('git', { args: ['--no-optional-locks', ...args], cwd: folder, env, clearEnv: true,
+      stdout: 'piped', stderr: 'null' }).outputSync();
+    if (!reply.success) throw new Error('git failed');
+    return new TextDecoder().decode(reply.stdout).trim();
+  };
+  try {
+    if (realpathSync(git('rev-parse', '--show-toplevel')) !== realpathSync(folder)) return 'not known';
+    const commit = git('rev-parse', 'HEAD');
+    return git('status', '--porcelain', '--untracked-files=normal') ? commit + ' with uncommitted changes' : commit;
+  } catch { return 'not known'; }
+}
 
 // The steps in the order of the report. A step with no result is "not run", never a pass.
 export const STEPS = Object.freeze([
@@ -712,6 +732,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     return 2;
   }
 
+  // Read before the run, so that a change during the run does not change the report.
+  const from = revision(fileURLToPath(root));
   let clean = false;
   try {
     if (!teardownOnly) await run();
@@ -725,6 +747,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   // The report: no secret, account id or test host name.
   const version = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')).version;
   out(`provider ${provider}; package ${version}; deno ${Deno.version.deno}`);
+  out(`revision ${from}`);
   const allowed = notApplicable(provider);
   let failed = 0, missing = 0;
   for (const name of [...STEPS, ...(results.has('the run') ? ['the run'] : [])]) {

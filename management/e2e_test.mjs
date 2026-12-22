@@ -1,9 +1,10 @@
 // The parts of the end-to-end run (tests/management/e2e.mjs) that need no provider.
 import assert from 'node:assert/strict';
 import { homedir, userInfo } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
 import { runManage } from './install/command.mjs';
-import { STEPS, notApplicable, redact, runE2e, startShipped, freePort, workerChange, workerHolds } from '../tests/management/e2e.mjs';
+import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
@@ -11,6 +12,37 @@ import { workerBindings } from './hosts/cloudflare-config.mjs';
 const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
 await build(dist);
 globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
+
+Deno.test('e2e: the revision is the commit, says that there are changes, or is not known', async () => {
+  const folder = await Deno.makeTempDir();
+  const git = (...args) => {
+    const reply = new Deno.Command('git', { args: ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+      '-c', 'commit.gpgsign=false', ...args], cwd: folder, env: { GIT_CONFIG_GLOBAL: '/dev/null' },
+      stdout: 'piped', stderr: 'piped' }).outputSync();
+    assert.ok(reply.success, new TextDecoder().decode(reply.stderr));
+    return new TextDecoder().decode(reply.stdout).trim();
+  };
+  try {
+    assert.equal(revision(folder), 'not known');
+    git('init', '-q');
+    assert.equal(revision(folder), 'not known', 'no commit yet');
+    await Deno.writeTextFile(folder + '/a', '1');
+    git('add', 'a');
+    git('commit', '-qm', 'one');
+    const commit = git('rev-parse', 'HEAD');
+    assert.equal(revision(folder), commit);
+    await Deno.writeTextFile(folder + '/a', '2');
+    assert.equal(revision(folder), commit + ' with uncommitted changes');
+    await Deno.writeTextFile(folder + '/a', '1');
+    await Deno.writeTextFile(folder + '/new', '');
+    assert.equal(revision(folder), commit + ' with uncommitted changes', 'a new file');
+    await Deno.remove(folder + '/new');
+    // The control of the next line: the folder is clean again.
+    assert.equal(revision(folder), commit);
+    await Deno.mkdir(folder + '/inner');
+    assert.equal(revision(folder + '/inner'), 'not known', 'a folder inside another repository');
+  } finally { await Deno.remove(folder, { recursive: true }); }
+});
 
 const address = port => `http://127.0.0.1:${port}`;
 const serve = port => Deno.serve({ hostname: '127.0.0.1', port, onListen() {} }, () => new Response('ok'));
@@ -93,6 +125,7 @@ Deno.test('simulated local: e2e runs the whole order', async () => {
       const line = lines.find(text => text.slice(9) === step || text.slice(9).startsWith(step + ' ('));
       assert.equal(line?.slice(0, 7).trim(), step === expired || allowed[step] ? 'not run' : 'pass', step + '\n' + report);
     }
+    assert.ok(lines.includes('revision ' + revision(fileURLToPath(new URL('../', import.meta.url)))), report);
     assert.match(report, /^pass {5}seeded failure is reported red \(reported red: /m);
     assert.match(report, /^pass {5}turn the write switch off while the service is on \(off at most /m);
     assert.match(report, /^0 failed, 1 not run that had to run$/m);

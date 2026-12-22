@@ -3,6 +3,8 @@
 
 // A long run can be a part or an encoded form of a secret. A word of one case with no digit stays, so that
 // an error code such as SQLITE_CONSTRAINT_FOREIGNKEY is still shown.
+// Limit (#4005): an unknown secret or part of one that is one case with no digit stays too. The credentials and
+// ids of the request are removed by their value first.
 const long = run => /^(?:[A-Z_-]+|[a-z_-]+)$/.test(run) ? run : '[redacted]';
 
 // The text of a refusal, made safe to print: no credential and no id of the request, no long hex string or
