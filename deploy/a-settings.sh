@@ -197,8 +197,9 @@ a_vars() {
 # --proto allows https only; plain http only for localhost and 127.0.0.1 (a local wrangler dev), as deploy/doctor --check does.
 # The token reaches curl through -K (a process substitution), never argv, and no line here prints it.
 # Status 2 (pagefeather#4070): the answer can pass on its own, so the caller may try again: 403, 404 (not our "approach A only"),
-# 5xx, or no connection. While a new Worker spreads, Cloudflare's edge mixes 404 "error code: 1042" and empty 500 answers with
-# good ones. Status 3: no answer within the timeout, so the server may still be working. Status 1: final.
+# 5xx, or a failure before the request was sent. While a new Worker spreads, Cloudflare's edge mixes 404 "error code: 1042" and empty 500 answers with
+# good ones. Status 3: the request was (or may have been) sent and no whole answer came back (a timeout, a dropped connection),
+# so the server may still be working. Status 1: final.
 _ocv_call() {
   local url=$1 tok=$2 method=$3 op=$4 t=$5 proto r code body rc=0
   local https_re='^https://[A-Za-z0-9.-]+(:[0-9]+)?$' http_re='^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$'
@@ -209,8 +210,8 @@ _ocv_call() {
   r=$(curl -q -s --proto "$proto" -m "$t" -X "$method" -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -w '\n%{http_code}' "$url/_ocversions?op=$op") || rc=$?
   if [ "$rc" != 0 ]; then
     echo "versions table: $op: no answer within ${t}s (or a connection failure; exit status $rc)" >&2
-    [ "$rc" = 28 ] && return 3
-    return 2
+    case "$rc" in 5|6|7|35|60) return 2 ;; esac # DNS, connect or TLS: the request was never sent
+    return 3
   fi
   code=${r##*$'\n'}; body=${r%$'\n'*}
   if [ "$code" = 200 ]; then printf '%s' "$body"; return 0; fi
@@ -253,7 +254,7 @@ sys.exit(3 if not isinstance(d, dict) else 0 if d.get("complete") is True else 1
 # reads the status first, so a table that finished meanwhile is complete and gets no second POST.
 # #4070: an answer that can pass on its own is tried again for up to A_OCV_WAIT_S (default 120, at most 600; 0 is one try) every
 # A_OCV_INTERVAL_S (default 5), as install.sh does for /_install. The status is read before every second POST, so a complete table
-# is still never re-installed; after a client timeout there is NO second POST at all, only status reads until the wait ends.
+# is still never re-installed; after a POST with no whole answer (a timeout, a dropped connection) there is NO second POST at all, only status reads until the wait ends.
 # A_OCV_INSTALL_TIMEOUT_S (whole seconds, default 120) is the install's client timeout; the tests shorten it.
 a_ocv_install() {
   local url=$1 tok=$2 st out rc end="" posted=0 t=${A_OCV_INSTALL_TIMEOUT_S:-120} wait=${A_OCV_WAIT_S:-120} iv=${A_OCV_INTERVAL_S:-5}
@@ -272,7 +273,7 @@ a_ocv_install() {
       return 0
     fi
     if [ "$rc" = 3 ]; then echo "versions table: the status answer is not a JSON object (a proxy page or a cut-off body); the deploy stops (#2377)" >&2; return 1; fi
-    if [ "$posted" != 3 ]; then # 3: a POST timed out here and may still run on the server
+    if [ "$posted" != 3 ]; then # 3: a POST got no whole answer and may still run on the server
       posted=0; out=$(_ocv_call "$url" "$tok" POST install "$t") || posted=$?
       [ "$posted" != 0 ] || break
       [ -n "$end" ] && [ "$posted" != 3 ] || end=$((SECONDS + wait))

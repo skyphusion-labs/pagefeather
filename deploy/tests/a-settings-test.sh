@@ -83,8 +83,8 @@ cat > "$STUB" <<'PYSTUB'
 # A stand-in for /_ocversions. MODE: fresh (no table; install completes), done (complete), notrig (install says
 # versioned false), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s),
 # edge (#4070: a new Worker spreading: each call's first two answers are the edge's 404 "error code: 1042" and an empty 500), gone (always that 404),
-# notours (404 "approach A only"). It records each call in LOG, and needs the right x-spike-token.
-import http.server, json, sys, time
+# notours (404 "approach A only"), drop (the install's connection drops with no answer; it finishes 3 s later). It records each call in LOG, and needs the right x-spike-token.
+import http.server, json, sys, threading, time
 port, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 state = {'complete': mode == 'done'}
 bad = {}
@@ -110,15 +110,17 @@ class H(http.server.BaseHTTPRequestHandler):
         if mode == 'down': return self.answer(500, {'ok': False, 'error': 'db down'})
         if self.path.endswith('op=install') and method == 'POST':
             if mode == 'notrig': return self.answer(200, {'ok': True, 'versioned': False, 'reason': 'the trigger x: no triggers'})
-            state['complete'] = True
             if mode == 'slow': time.sleep(3)
+            if mode == 'drop': # the connection drops at once and the install goes on for 3 s
+                threading.Timer(3, state.update, [{'complete': True}]).start(); self.close_connection = True; return
+            state['complete'] = True
             return self.answer(200, {'ok': True, 'versioned': True, 'status': {'complete': True}})
         if self.path.endswith('op=status'):
             return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': [], 'complete': state['complete']})
         self.answer(404, {})
     def do_GET(self): self.handle_one('GET')
     def do_POST(self): self.handle_one('POST')
-http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
+http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
 PYSTUB
 ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
   local mode=$1 port=$2; : > "$T/ocv-$mode.log"
@@ -168,6 +170,8 @@ ocx_serve notours 18742; ocx_run notours 18742 http://127.0.0.1:18742 tok; kill 
 ok "#4070 final: our Worker's own 404 'approach A only' is rc 1 after ONE call" "$([ "$(cat "$T/ocx-notours.rc")" = 1 ] && [ "$(grep -c _ocversions "$T/ocv-notours.log")" = 1 ] && echo 1 || echo 0)"
 ocx_serve slow 18743; ocx_run slow3 18743 http://127.0.0.1:18743 tok A_OCV_INSTALL_TIMEOUT_S=1 A_OCV_WAIT_S=20 A_OCV_INTERVAL_S=1; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
 ok "#4070 timeout: the install outlives the client timeout: rc 0 from the status reads, with ONE POST in all" "$([ "$(cat "$T/ocx-slow3.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-slow.log")" = 1 ] && grep -q 'installed, complete' "$T/ocx-slow3.out" && echo 1 || echo 0)"
+ocx_serve drop 18744; ocx_run drop 18744 http://127.0.0.1:18744 tok A_OCV_WAIT_S=20 A_OCV_INTERVAL_S=1; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#4070 dropped: the install's connection drops after the request was sent: rc 0 from the status reads, with ONE POST in all" "$([ "$(cat "$T/ocx-drop.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-drop.log")" = 1 ] && [ "$(grep -c '^GET /_ocversions' "$T/ocv-drop.log")" -ge 3 ] && grep -q 'installed, complete' "$T/ocx-drop.out" && echo 1 || echo 0)"
 ok "#2377 the new cases never print the token (whole word)" "$(grep -qw tok "$T"/ocx-*.out && echo 0 || echo 1)"
 ok "deploy.sh runs it after the install, for variant a unless OBJECT_CACHE_VERSIONS=0" "$(grep -q 'if \[ "\$VARIANT" = a \] && \[ "\${OBJECT_CACHE_VERSIONS:-1}" != 0 \]; then a_ocv_install "\$URL" "\$SPIKE_TOKEN" || exit 1; fi' "$ROOT/deploy/deploy.sh" && [ "$(grep -n 'a_ocv_install "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" -gt "$(grep -n 'install_wordpress "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" ] && echo 1 || echo 0)"
 # skyphusion-labs/pagefeather#2307: deploy.sh's OWN install line, run after provider_apply (a_ocv_install stubbed to print): Azure takes the

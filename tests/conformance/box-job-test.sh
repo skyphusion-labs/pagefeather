@@ -2908,8 +2908,10 @@ ocv_cls() {  # ocv_cls <script>: the class of each a_ocv_install stop line, with
 }
 ok "ALC12 (pagefeather#4070): each stop line of the versions table step has its own class, also with site.sh's general line after it" "$([ "$(ocv_cls "$here/box-job.sh")" = 'ocv-status ocv-install ocv-readback' ] && echo 0 || echo 1)"
 ok "ALC13 (pagefeather#4070): a retried versions table call that then passed is NOT an ocv class" "$([ "$(alc "$here/box-job.sh" "versions table: status answered HTTP 404, not 200\nversions table: status: trying again in 5s\n  versions table: installed, complete\nterraform apply FAILED\n")" = other ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$BM/alc12.sh" "'^versions table: the install failed'" "'^no such line'"
-ok "MUTANT the install stop line is not read: ALC12 goes red" "$([ "$(ocv_cls "$BM/alc12.sh")" = 'ocv-status ocv-install ocv-readback' ] && echo 1 || echo 0)"
+for m in 'the status ' 'the install failed' 'installed, but the read-back'; do
+  mutate "$here/box-job.sh" "$BM/alc12.sh" "'^versions table: $m'" "'^no such line'"
+  ok "MUTANT the stop line '$m' is not read: ALC12 goes red" "$([ "$(ocv_cls "$BM/alc12.sh")" = 'ocv-status ocv-install ocv-readback' ] && echo 1 || echo 0)"
+done
 mutate "$here/box-job.sh" "$BM/alc1.sh" "    case \${BASH_REMATCH[1]} in 404) echo grants-404;;" "    case \${BASH_REMATCH[1]} in 404) echo grants-other;;"
 ok "MUTANT the 404 branch answers grants-other: ALC1 goes red" "$([ "$(alc "$BM/alc1.sh" "$GG 404 after 3 tries\n")" = grants-404 ] && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$BM/alc2.sh" "[ -n \"\$l\" ] || { echo empty; return 0; }" "[ -n \"\$l\" ] || { echo \"\$l\"; return 0; }"
