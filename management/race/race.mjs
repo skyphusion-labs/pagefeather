@@ -84,8 +84,10 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
     ...(rounds[0]?.expected === 'before' ? { claimFirst, revokeFirst } : {}), faults };
 }
 
-export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny' } = {}) {
+export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver } = {}) {
   const main = connect(target);
+  // Only a test of this file passes adapt, to put a fault in the driver.
+  main.driver = adapt(main.driver);
   const log = text => show(clean(text));
   const report = { assumptions: [], cases: {}, stopped: null };
   let pool;
