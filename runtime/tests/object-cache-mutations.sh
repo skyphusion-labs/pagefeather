@@ -120,7 +120,9 @@ mutant "flush answers ok for a kept token" index/object-cache.mjs $NS 'flush ans
 mutant "flush_group answers ok for a kept token" index/object-cache.mjs $NS 'flush_group answers not ok' \
   "return { ok: oc.token ? await oc.token.change() : true };" "if (oc.token) await oc.token.change(); return { ok: true };"
 mutant "PHP flush ignores the reply" php/object-cache-js.php $NS 'return false when the bridge says not ok' \
-  "return ! ( isset( \$reply['ok'] ) && false === \$reply['ok'] ); // pagefeather#4016" "return true;"
+  "false === \$reply['ok'] ); // pagefeather#4016 (flush)" "false ); // pagefeather#4016 (flush)"
+mutant "PHP flush_group ignores the reply" php/object-cache-js.php $NS 'return false when the bridge says not ok' \
+  "false === \$reply['ok'] ); // pagefeather#4016 (flush_group)" "false ); // pagefeather#4016 (flush_group)"
 mutant "the install runs with a kept token" index/php-request.mjs $NS 'does not run the installer when the first token change fails' \
   "if (!(await objectCacheBulkChange(oc))) return" "if (!(await objectCacheBulkChange(oc)) && !oc) return"
 mutant "the install hides a kept token" index/php-request.mjs $NS 'says so when the token does not change after the install' \
