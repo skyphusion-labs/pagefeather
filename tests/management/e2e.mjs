@@ -8,7 +8,7 @@
 //
 // A live hosted run is started by hand (N28). No workflow runs it.
 // Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run.
-import { readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { runManage } from '../../management/install/command.mjs';
@@ -40,7 +40,6 @@ export function notApplicable(provider) {
   const move = 'the state move commands are not in this branch yet (#3543)';
   const reasons = { 'move the state to another pair': move, 'a passkey is refused after the move until enabled again': move };
   if (provider === 'local') {
-    reasons.remove = 'the local target has no "remove"';
     reasons['the store refuses the old service credential'] = 'the local service has no store credential';
   }
   if (provider === 'cloudflare') {
@@ -60,6 +59,9 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 export function redact(text, known = []) {
   let out = String(text).split('\n')[0];
   for (const value of known) if (value) out = out.replaceAll(value, '<redacted>');
+  // A path can hold the name of a home folder, and that name can hold spaces: all up to a quote or ": " goes.
+  out = out.replace(/(?:file:\/\/)?(?<![\w.<>-])(?:~(?=[\/\\])|[A-Za-z]:\\|\/(?:Users|home|root|private|var|tmp|opt|Volumes|mnt|srv|usr|etc|workspaces?)(?=\/))(?:(?!: )[^'"\n])*/g,
+    '<path>');
   return out.replace(/\b[a-z]+:\/\/[^\s'"]+/gi, '<url>').replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>')
     .replace(/\b([a-z0-9-]+\.)+[a-z]{2,}\b/gi, '<host>').slice(0, 300);
 }
@@ -582,10 +584,16 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     if (!record()) return true;
     if (!hosted) {
       const store = record().storePath;
-      for (const path of [store, store + '-wal', store + '-shm', recordPath]) {
-        try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') return false; }
-      }
-      return true;
+      const there = () => [store, store + '-wal', store + '-shm', recordPath].filter(path => existsSync(path));
+      await step('remove', async () => {
+        const kept = await manage(['remove']);
+        must(kept.includes('kept: the store database ') && existsSync(store), 'the store was not kept');
+        await manage(['remove', '--delete-store']);
+        must(!there().length, 'a file of the install is still there');
+        const after = await manage(['status']).then(() => '', error => error.message);
+        must(after.includes('There is no record'), '"status" still shows an install');
+      });
+      return !there().length;
     }
     let before = null;
     if (credential.token) before = await storeStatus().catch(() => null);

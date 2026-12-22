@@ -73,6 +73,8 @@ A Bunny script has a draft and a published release, and a publish takes the draf
 - The draft is read again directly before the publish of "on". If that publish or the read of the
   published code after it fails, the command sends "off", publishes only the recorded code, and
   says that writes may be on.
+- After that stop the record still says "on", and the service was sent "off": they differ. Run
+  `install --writes off` to keep writes off, or `install --writes on` after you fix the cause.
 
 While an `upgrade` or a change of the service store token runs, a read on a hosted service can
 change between the answer 200 and the answer 503.

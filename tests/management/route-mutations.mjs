@@ -11,6 +11,7 @@ const read = file => readFileSync(join(source, file), 'utf8');
 const routes = 'write-routes.mjs', http = 'http.mjs', helper = 'test-change.mjs';
 const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/cloudflare.mjs', bunny = 'hosts/bunny.mjs';
 const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
+const harness = '../tests/management/e2e.mjs';
 const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs', mount = 'mount_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
 const offSent = 'N21 off is absent on a Worker';
@@ -78,6 +79,10 @@ const mutants = [
   ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R58', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
+  // The end-to-end run itself. These are outside the management folder.
+  ['R60', harness, "'--action', 'operations.read'", "'--action', 'sites.read'", 'e2e_test.mjs', 'simulated local: e2e runs the whole order'],
+  ['R61', harness, "after.served === JSON.stringify([[after.newest, 100]])", "after.served.includes(after.newest)", 'e2e_test.mjs', 'simulated cloudflare: e2e reads that only the switch changed'],
+  ['R62', harness, "'<path>');", "'$&');", 'e2e_test.mjs', 'e2e: the report keeps no file path'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {
@@ -110,7 +115,10 @@ if (process.argv.includes('--check')) {
       const directory = join(scratch, 'management');
       cpSync(source, directory, { recursive: true });
       // The operator tests also read these, outside the management folder.
-      if (tests === 'operator_test.mjs') {
+      if (tests === 'e2e_test.mjs') {
+        cpSync(resolve(source, '../tests/management'), join(scratch, 'tests/management'), { recursive: true });
+      }
+      if (tests === 'operator_test.mjs' || tests === 'e2e_test.mjs') {
         for (const name of ['deploy', 'package.json']) cpSync(resolve(source, '..', name), join(scratch, name), { recursive: true });
       }
       writeFileSync(join(directory, file), read(file).split(from).join(to));
