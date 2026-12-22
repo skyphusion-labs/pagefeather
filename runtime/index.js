@@ -464,7 +464,12 @@ export class PhpRuntime extends DurableObject {
 	constructor(ctx, env) {
 		super(ctx, env);
 		ENV = env;
-		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => { await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2); });
+		// A new object can reuse the module after ctx.abort(). Its predecessor's
+		// recovered flag and in-memory frame belong to the previous instance.
+		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => {
+			dbState.undoLog = null;
+			await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2);
+		});
 	}
 	requestPurge(opts) {
 		return requestObjectPurge(this.ctx, opts);

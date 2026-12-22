@@ -79,3 +79,9 @@ test('index.js: x-perf frame carries the running ownTotal, so the close side can
 	const src = engineSrc();
 	assert.match(src, /own: c\.own - frame0\.own, ownTotal: c\.own,/);
 });
+
+test('#3826: reconstructing PhpRuntime discards the previous recovery latch before the gated recovery', () => {
+	const src = engineSrc();
+	const ctor = src.slice(src.indexOf('export class PhpRuntime'), src.indexOf('export class PhpRuntime') + 1500);
+	assert.match(ctor, /ctx\.blockConcurrencyWhile\(async \(\) => \{\s*dbState\.undoLog = null;\s*await txnRecover\(ctx\.storage\.sql, ctx\.storage, undo,/);
+});
