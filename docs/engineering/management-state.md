@@ -9,6 +9,8 @@ defines it:
 - `driver.atomic([{ sql, params }])` runs the statements in order, as one
   transaction in one request. It gives one `{ rows, changes }` for each.
 - `driver.read({ sql, params })` reads from the primary.
+- `driver.work` is the work that the store can queue and start there. With no
+  value the store takes none.
 - `StoreError('unavailable')` means that this request stored nothing. If the
   network delivered it twice, the first copy can be stored.
   `StoreError('unknown')` means that nobody knows, for example because the reply
@@ -24,9 +26,10 @@ the driver gives an error, but the change is stored then.
 
 The service uses only the local driver, `sqliteDriver` in
 `management/sqlite.mjs`. `management/d1-driver.mjs` and
-`management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Their writes
-are off until the [race test](management-race.md) passes live at the reviewed
-commit.
+`management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Both can write,
+because both passed the live [race test](management-race.md). No host uses them
+yet. On Bunny DB the store takes only the test change
+([why](management-race.md#only-the-test-change-on-bunny-database)).
 
 The first statement of each write decides. It adds the audit row, and its
 WHERE clause holds every condition of authority: the writer, the token, the
@@ -227,9 +230,10 @@ the two. The digest covers the schema, not the rows.
 
 - The local driver is tested on a disposable database file. The D1 and Bunny DB
   drivers passed this contract only on offline copies. Each one also passed the
-  live [race test](management-race.md) once, at an earlier commit.
-- Bunny DB can lose a confirmed write if its primary fails. The time limit is
-  10 seconds or 4096 frames.
+  live [race test](management-race.md), which has one case of this contract.
+- Bunny DB can lose each confirmed write of the last seconds if its primary fails,
+  for example a token revocation or a new writer generation. See
+  [which writes, and what an owner must do](management-race.md#writes-that-bunny-database-can-lose).
 - A [move](#move-the-state-to-another-store) needs the source store.
 
 # Move the state to another store
@@ -242,7 +246,9 @@ D1 and two times on Bunny DB
 ([first result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041),
 [second result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940)).
 Neither run used this exact version of the code. The other side of each move was
-a local SQLite store. The writes of both hosted drivers are off.
+a local SQLite store. The writes of both hosted drivers are
+on. A store on Bunny DB starts
+[only the test change](management-race.md#only-the-test-change-on-bunny-database).
 
 No CLI command, HTTP route or service calls this code. An operator tool calls
 it, from a computer that can reach both stores.
@@ -419,8 +425,8 @@ archive, the [backup](management-backup.md) adds a key.
   as SQLite or D1, it can start all work that the grant permits. So before you
   move from Bunny DB, compare the tokens, grants, passkeys, enrollments and
   policies with your own record, and
-  [do each lost change again](#compare-the-source-with-your-own-record). See "Writes that
-  Bunny Database can lose" in the [race test page](management-race.md).
+  [do each lost change again](#compare-the-source-with-your-own-record). See
+  [Writes that Bunny Database can lose](management-race.md#writes-that-bunny-database-can-lose).
 - The writer row stops each write that goes through `management/store.mjs`. A
   party with the database key can write past it. After a move, revoke the
   database key of the old service.

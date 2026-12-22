@@ -68,7 +68,7 @@ async function submitted(f, person = f.tokens.dev, handle = f.handler()) {
   return body.operationId;
 }
 // The reply of the next write is lost. The write itself can be stored or not.
-const lost = (f, stored) => f.using({ read: s => f.driver.read(s), async atomic(statements) {
+const lost = (f, stored) => f.using({ ...f.driver, async atomic(statements) {
   if (stored) await f.driver.atomic(statements);
   throw new StoreError('unknown');
 } });
@@ -337,7 +337,7 @@ test('test change: a lost completion stays running until the helper runs again',
   f.confirm(id);
   const before = f.count();
   assert.equal(await complete(lost(f, false)), 'unknown');
-  assert.equal(await complete(f.using({ read: s => f.driver.read(s), async atomic() { throw new StoreError('unavailable'); } })), 'unavailable');
+  assert.equal(await complete(f.using({ ...f.driver, async atomic() { throw new StoreError('unavailable'); } })), 'unavailable');
   assert.equal(await complete(f.using({ async read() { throw new StoreError('unavailable'); } })), 'unavailable');
   assert.deepEqual(await read(), ['running', null]);
   assert.deepEqual(await read(), ['running', null]);
@@ -357,7 +357,7 @@ test('test change: the helper does not try to end other work', () => setup(async
     action: actions.write, requesterDigest: f.tokens.dev.digest, ttl: 60000 })).kind, 'won');
   f.confirm(id);
   let writes = 0;
-  const store = f.using({ read: s => f.driver.read(s), atomic: s => { writes++; return f.driver.atomic(s); } });
+  const store = f.using({ ...f.driver, atomic: s => { writes++; return f.driver.atomic(s); } });
   assert.deepEqual(await completeTestChange(store, { ...scope, operationId: id }), { kind: 'refused' });
   assert.equal(writes, 0);
 }));

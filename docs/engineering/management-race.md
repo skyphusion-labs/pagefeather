@@ -5,15 +5,145 @@ operation, and no winner after a change of authority. This test checks that on
 local SQLite, on offline copies of D1 and Bunny Database, and on the live
 services. `management/race/cli.mjs` is the command.
 
-Each provider passed the live race once, on 2026-12-21, from a harness version
-before the reviewed one
-([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
-[Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
-Two D1 runs before that stopped on a lost reply, and the cause is not known.
-These results do not turn on writes. Hosted writes are off: `D1_WRITES_ENABLED` in
-`management/d1-driver.mjs` and `BUNNY_WRITES_ENABLED` in
-`management/bunny-driver.mjs` are false. Set one to true only in a change that
-links a live result with the verdict `pass` for that provider.
+## Which hosted driver can write
+
+| Driver | Constant | Writes | Live result |
+| --- | --- | --- | --- |
+| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804) |
+| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500) |
+
+Both runs used commit `5bbf25e0f947c61e128c94f061eca2f189b584f6`. Their limits:
+
+- It is one run for each provider at that commit, from one place. A rare fault can
+  stay hidden; see the numbers below.
+- The Bunny run asked for a primary in NY and a replica in DE. No plain read was
+  stale, so the run does not show what the store does when a replica is behind.
+- The D1 run did not measure stale plain reads.
+- On Bunny Database each call of `operations.claim` ran with the limit on the work
+  lifted; see [below](#only-the-test-change-on-bunny-database). The refusal of
+  other work was tested offline only.
+- No run tested a failover of a provider, or the clock of the database after one.
+- Each provider also passed before, with earlier code:
+  [both on 2026-12-22](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139),
+  and on 2026-12-21
+  ([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
+  [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
+  Two D1 runs before that stopped on a lost reply, and the cause is not known.
+
+A constant that is on lets the driver write. It does not add a route, and it does
+not turn one on. No host uses a hosted driver yet.
+
+Set a constant to true only in a change that links a live result with the verdict
+`pass` for that provider. Set it to false if the result no longer holds. The gate
+refuses each write if its value is not exactly `true`. A test fails if a driver
+has no constant, or if its constant is on with no link to a result.
+
+### Only the test change on Bunny Database
+
+Bunny Database can lose a write that it confirmed, if its primary fails. A used
+challenge, or a token that was revoked, can then be good again and start work. The
+test change has no effect on the site, so it does no harm there. Other work can
+change the site, so it is not safe.
+
+The limit covers only work that starts. It does not protect the other writes. See
+[Writes that Bunny Database can lose](#writes-that-bunny-database-can-lose).
+
+So the driver declares a limit, `work`, and the store enforces it. `WORK` in
+`management/store-driver.mjs` has the values:
+
+| Driver | `work` | The store can queue and start |
+| --- | --- | --- |
+| Local SQLite, D1 | `WORK.any` | Each action that the store knows |
+| Bunny Database | `WORK.testChange` | Only the action `packages.test_change` with the exact request `{"command":"test-change"}` |
+| A driver that gives no value, or another one | | Nothing |
+
+- `operations.submit` gives `unsupported` for other work. It sends no request to
+  the database, so no row is stored.
+- Work can be in the store already, for example after a move from another
+  provider. The SQL that approves, claims or confirms work then gives `refused`.
+- A host cannot change the limit: the shipped driver is frozen, no input of the
+  store changes it, and the store reads it one time. A copy of the driver with
+  another limit would be possible in code, so a test refuses that in each file of
+  the service. To permit more on Bunny
+  Database, change its driver after a later threat model permits it.
+
+On Bunny Database the store still writes these rows, because the test change
+needs them, or because they start no work:
+
+- the audit row and the claim ID of each write;
+- tenants, principals, sites, tokens and grants. A grant can name each action,
+  but it starts nothing by itself;
+- enrollments and policies;
+- registration links, pending registrations, passkeys and challenges, and the
+  operator step `passkeys.enable`;
+- the operation of a test change: submit, confirm and finish;
+- the end of any operation in the store: cancel, expire, refuse, finish, recover
+  and settle. These record or stop work and start none;
+- the writer generation, and the schema;
+- the steps `retire`, `open`, `abandon` and `reclaim` of a
+  [move](management-state.md#move-the-state-to-another-store), and the staged copy
+  that a move makes. The copy holds the old work as history, or cancelled.
+
+The limit is a rule of the store contract. Code that sends its own SQL to a driver
+does not pass it. A test permits writes only in the store contract, in the schema
+module, and in `management/state-snapshot.mjs`, which fills an empty store with a
+copy.
+
+The race test claims work that has an approval, which is never the test change. So
+for that one method it lifts the limit, on its own copy of the driver, to test the
+transactions of the database. These cases call that method: many claimers, a
+revocation that races a claim or commits first, a lost reply, half of the rounds
+of both cases with two copies, the control, and a new generation. The other calls
+run under the limit, and so does each confirmation of the test change. `work` in
+the result shows the declared limit and the methods for which the test lifts it.
+The two live results above are from before that. A test
+refuses each import of the race files outside the race test.
+
+The claim races on Bunny Database are evidence about the transactions of the
+database. They are not evidence about a path that a Bunny host runs. In the store
+as shipped, `operations.claim` on Bunny Database always refuses: a claim needs an
+approval, and the test change never has one. The path that ships there is the
+confirmation of the test change. It ran under the limit.
+
+## Writes that Bunny Database can lose
+
+If the primary of Bunny Database fails, **every confirmed write of the last seconds
+can be lost**, of each type. Bunny says: "The maximum data loss window is 10 seconds
+or 4096 frames"
+([Durability and Consistency](https://bunny.net/docs/database/durability-and-consistency)).
+The limit on the work does not protect these writes.
+
+After a loss, the old state is back. This table does not name each write. It names
+the ones that matter for security:
+
+| Confirmed write that is lost | What is true again |
+| --- | --- |
+| A new writer generation, or a pause | The old service can write again |
+| A token revocation | The token works. It can read again, and it can submit the test change |
+| The removal of a grant | The principal has the permission |
+| The disable of a passkey | The passkey can confirm the test change |
+| The suspension of an enrollment | The site is enrolled |
+| A change of a policy | The old policy applies |
+| The use of a registration link or a challenge | It can be used again, until it expires |
+| The refusal, cancel or expiry of a queued test change | It is queued again. After its expiry time it cannot start |
+| The refusal of a pending registration | It is pending again, until it expires |
+
+The store cannot show this loss, because the audit row of the write is lost with
+it. So keep your own record of these changes outside the database.
+
+Do these steps after a failure that the provider reports, or if the store does not
+agree with your own record:
+
+1. Compare the writer generation and its phase, in the table `writer_authority`,
+   with your own record. If they are not the same, or if you are not sure, stop
+   each old service and make a new generation. Then set it in the configuration of
+   the service that you keep. There is no command that makes a new generation yet; see
+   [#3948](https://github.com/skyphusion-labs/pagefeather/issues/3948).
+2. Compare the tokens, grants, passkeys, enrollments, policies, pending
+   registrations and queued test changes in the store with your own record.
+3. Do each lost change again. Start with the token revocations.
+
+No run tested a failure of the primary.
 
 ## What the test does
 
@@ -55,6 +185,10 @@ the first one is stored, it can find no row and get `unavailable`. So that is
 not a fault in the first of these two cases. But if a change is stored, one of
 the two copies must get `won` or `unknown`. In the second case this must be the
 first copy. `secondCopy` in the result counts the answers.
+
+The judge of the first case has a limit. If one copy gets `unknown`, the other one
+gets a wrong `unavailable`, and one change is stored, it reports no fault. It
+cannot know which copy stored the row.
 
 With no fault in 60 rounds, a fault that shows in more than 5 percent of the
 rounds is excluded with 95 percent confidence. For 40 rounds the value is 7
@@ -103,11 +237,14 @@ times on each provider, on 2026-12-22:
   That store had no limits on submissions and no end for a test change.
 - [At `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940),
   a local merge of this code with later work. That store had both, and also the
-  limit on the work of Bunny Database, which the test lifted.
+  limit on the work of Bunny Database.
 
 Neither run used this exact version. The modules of the move,
 `management/state-move.mjs` and `management/state-snapshot.mjs`, are the same
 files as in both runs.
+
+The test lifts the limit on the work, on its own copy of the driver, because the
+cases use each kind of work. A host cannot.
 
 | Case | The provider is | Must be true |
 | --- | --- | --- |
@@ -251,7 +388,8 @@ the lost replies of the provider API. If a run stopped, `cause` says why.
 ## What the test does not show
 
 - The clock of the database after a failover, or on another primary.
-- A confirmed write that Bunny Database loses when its primary fails.
+- A confirmed write that Bunny Database loses when its primary fails. See
+  [what an owner must do](#writes-that-bunny-database-can-lose).
 - The D1 REST path. The run uses the binding, as the service does.
 - That a replica was running. The provider shows the regions where a replica can
   run, not where one runs.

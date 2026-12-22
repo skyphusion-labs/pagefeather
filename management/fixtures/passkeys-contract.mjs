@@ -345,7 +345,7 @@ export const passkeyCases = {
       const target = await f.change(), refusal = await f.sign(device, target, 'refuse');
       const signed = await f.sign(device, target);
       let writes = 0;
-      const flow = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+      const flow = passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
         async atomic(statements) {
           if (++writes === 1) return f.driver.atomic(statements);
           if (commit) await f.driver.atomic(statements);
@@ -376,7 +376,7 @@ export const passkeyCases = {
     const target = await f.change(), other = await f.change();
     const signed = await f.sign(device, target), unused = await f.sign(device, target);
     let writes = 0;
-    const stops = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+    const stops = passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
       async atomic(statements) {
         if (++writes > 1) throw new StoreError('unavailable');
         return f.driver.atomic(statements);
@@ -419,7 +419,7 @@ export const passkeyCases = {
     // The service stops after this many writes.
     const stopping = most => {
       let writes = 0;
-      return passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+      return passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
         async atomic(statements) {
           if (++writes > most) throw new StoreError('unavailable');
           return f.driver.atomic(statements);
@@ -481,7 +481,7 @@ export const passkeyCases = {
     const f = await world(host);
     const device = await f.enabled(), first = await f.change(), second = await f.change();
     let writes = 0;
-    const lossy = commit => passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+    const lossy = commit => passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
       async atomic(statements) {
         writes++;
         if (commit) await f.driver.atomic(statements);

@@ -2,13 +2,14 @@
 // SQLite, on the offline copies and on a live provider. A verdict comes from
 // the stored rows. A reply can only make a verdict worse.
 import { readFileSync } from 'node:fs';
-import { actions } from '../actions.mjs';
+import { actions, testChangeRequest } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { migrateStore } from '../schema.mjs';
 import { contractCases } from '../store-contract.mjs';
-import { NOW } from '../store-driver.mjs';
+import { NOW, WORK } from '../store-driver.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { assumptions, emptyStore } from './assumptions.mjs';
+import { LIFTED_FOR } from './call.mjs';
 import { connect } from './connect.mjs';
 import { clean, lostBy, oneTry, reason, watched } from './noreply.mjs';
 import { openPool } from './pool.mjs';
@@ -141,6 +142,9 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     log((lost ? 'no reply: ' : 'an error: ') + JSON.stringify(row));
   };
   main.driver = watched(adapt(main.driver), note);
+  // A reader of a result must see where the limit of the provider was not on (#3945).
+  report.work = { declared: main.driver.work ?? 'no limit is declared', used: WORK.any, liftedFor: LIFTED_FOR };
+  log('work limit: ' + JSON.stringify(report.work));
   let pool;
   const usage = () => {
     const a = main.usage(), b = pool?.usage() ?? { written: 0, requests: 0 };
@@ -200,7 +204,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     if (purpose !== 'token') {
       statements.push(`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, required_action,
         requester_token, expires_at, change_id, enrollment_revision, policy_revision) VALUES ` +
-        values(list.map(r => [r.operationId, 't', 'dev', r.site, r.site, DIGEST, 'queued', 1, 1, '{}', action, r.token.digest, hour,
+        values(list.map(r => [r.operationId, 't', 'dev', r.site, r.site, DIGEST, 'queued', 1, 1, packaged ? testChangeRequest : '{}', action, r.token.digest, hour,
           packaged ? 'change' : null, packaged ? 1 : null, packaged ? 1 : null])));
     }
     if (purpose === 'claim') {

@@ -62,10 +62,10 @@ export function failure(error) {
   return { lost: !!lost, why: reason(error), ms: lost?.ms ?? null, when: lost?.when ?? Date.now() };
 }
 // The same driver, but sink gets each failure. The store hides the cause of a failure.
-export const watched = (driver, sink) => Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
+export const watched = (driver, sink) => ({ work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
   try { return await driver[name](input); }
   catch (error) { const found = failure(error); if (found) sink(found); throw error; }
-}]));
+}])) });
 
 // A driver for one try. At the first lost reply the try is over: 'lost' rejects,
 // and no call of this try gets an answer after that. So a lost reply can never
@@ -78,7 +78,7 @@ export function oneTry(driver) {
   const never = () => new Promise(() => {});
   return {
     lost, settled: () => Promise.allSettled([...open]),
-    driver: Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
+    driver: { work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
       if (over) return never();
       const sent = driver[name](input);
       open.add(sent);
@@ -90,6 +90,6 @@ export function oneTry(driver) {
         if (!over) { over = true; end(error); }
         return never();
       } finally { open.delete(sent); }
-    }])),
+    }])) },
   };
 }

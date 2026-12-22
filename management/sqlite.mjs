@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { authStore } from './sql-store.mjs';
-import { StoreError, checkStatement } from './store-driver.mjs';
+import { StoreError, WORK, checkStatement } from './store-driver.mjs';
 
 export function sqliteStore(path) {
   const db = new DatabaseSync(path);
@@ -23,6 +23,7 @@ export function sqliteDriver(db) {
     return { rows: [], changes: Number(prepared.run(...params).changes) };
   }
   return {
+    work: WORK.any,
     async atomic(statements) {
       if (!Array.isArray(statements) || !statements.length || db.isTransaction) throw new StoreError('unavailable');
       let committing = false;
