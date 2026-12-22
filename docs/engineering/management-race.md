@@ -52,8 +52,9 @@ The two copies are two store calls with the same claim ID. They send the same
 statements, so the database sees one request that arrived twice. Half of the
 rounds claim an operation and half add a grant. If the second copy fails before
 the first one is stored, it can find no row and get `unavailable`. So that is
-not a fault in the first of these two cases. `secondCopy` in the result counts
-the answers.
+not a fault in the first of these two cases. But if a change is stored, one of
+the two copies must get `won` or `unknown`. In the second case this must be the
+first copy. `secondCopy` in the result counts the answers.
 
 With no fault in 60 rounds, a fault that shows in more than 5 percent of the
 rounds is excluded with 95 percent confidence. For 40 rounds the value is 7
@@ -76,9 +77,71 @@ node management/race/cli.mjs rehearse bunny --sqld /path/to/sqld
 server, and also runs the whole store contract. An offline pass is not a live
 result. One local server has no replica, no network and no failover.
 
+`rehearse bunny` starts the local libSQL server with
+`SQLD_CHECKPOINT_INTERVAL_S=3600`, so the server does no automatic checkpoint
+during a run. Without that setting, version 0.24.32 can give its write lock to a
+connection that is already closed, and then no write gets a reply
+([#3952](https://github.com/skyphusion-labs/pagefeather/issues/3952),
+[tursodatabase/libsql#2286](https://github.com/tursodatabase/libsql/issues/2286)).
+So an offline pass says nothing about the checkpoints of Bunny Database. It is
+not known if the hosted Bunny Database has this fault. If it has, writes hang and
+the driver answers `unknown`. If a run does not pass, the command prints the end
+of the server log.
+
 On a busy computer `check` can say `not valid`, because SQLite is so fast that
 requests do not overlap. A live run goes on in that case, but only if no case
 failed and the control was red.
+
+## The test of a state move
+
+Add `--test move` to `check`, `rehearse` or `run`. It tests the
+[move of a store](management-state.md#move-the-state-to-another-store) with the
+provider on one side and SQLite in memory on the other side. It passed live two
+times on each provider, on 2026-12-22:
+
+- [At `c501ec6b`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041).
+  That store had no limits on submissions and no end for a test change.
+- [At `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940),
+  a local merge of this code with later work. That store had both, and also the
+  limit on the work of Bunny Database, which the test lifted.
+
+Neither run used this exact version. The modules of the move,
+`management/state-move.mjs` and `management/state-snapshot.mjs`, are the same
+files as in both runs.
+
+| Case | The provider is | Must be true |
+| --- | --- | --- |
+| The copy keeps the history, and repeats nothing | the copy | The rows and the audit record are equal. No token, challenge, approval or queued work of the source works |
+| A passkey of the source is refused | the copy | It is off after the move. The operator can enable it only with the same host name. After that it works |
+| After a write of the copy | the copy | Only a move into a new store goes back |
+| No kind of write from the old writer changes a store | the source | 28 kinds of write are refused, and no row changes. Each kind wins with the current writer |
+| A pause while clients write | the source | In 12 rounds, eight client processes write while the operator pauses the store. No write is stored after the pause. One client keeps generation 1 and stores nothing |
+| A whole move while clients write | the source | The clients also write during the export and after it. Each write that won is in the copy, and no later one is stored |
+| The control | the source | Red |
+
+The control is a store whose writes do not look at the writer row. It must store
+a write after a pause. Then the old writer sends each of the 28 kinds of write to
+it. The check of the refusal must be red for each kind, because the write wins.
+The result file gives the number as `redKinds`, and the names of the other kinds
+as `notRed`. With 27 or fewer, the run fails. Kinds that do not need each other
+run at the same time, to keep the run short. The control does not test the second
+part of the check, which compares all rows. An offline test does that.
+
+The pauses are `not valid` if fewer than half of the rounds have a write that won
+and a write that was refused at the time of the pause. For Bunny Database the
+whole move uses the real wait of 15 seconds two times. The other cases use no
+wait, so they do not test a write that the provider loses. If a reply is lost in
+one of the first four cases, the case starts again on an empty store, at most 2
+times. The 28 kinds of the control also start again after a lost reply. In the
+whole move the operator sends a step again with the same claim ID. A wrong answer
+is never tried again.
+
+`rehearse` also runs every case of `management/state-move-contract.mjs` with the
+provider on each side. A live move between two hosted stores, or between D1 and
+Bunny Database, is not tested.
+
+A run writes about 4,500 rows and makes about 3,000 requests. It uses the same
+resources, limits, record and teardown as the race.
 
 ## Live
 
@@ -88,6 +151,8 @@ A person runs this. No workflow holds a key for it. Commit all changes in
 ```sh
 node management/race/cli.mjs run d1 --record /path/d1-record.json --result /path/d1-result.json
 node management/race/cli.mjs run bunny --record /path/bunny-record.json --result /path/bunny-result.json
+node management/race/cli.mjs run d1 --test move --record /path/d1-move-record.json --result /path/d1-move-result.json
+node management/race/cli.mjs run bunny --test move --record /path/bunny-move-record.json --result /path/bunny-move-result.json
 ```
 
 The command reads keys only from the environment:
@@ -119,7 +184,7 @@ The account must hold no other D1 database and no other Worker, or the run stops
 before it creates anything. If you expect some, give the numbers with
 `--expect-d1` and `--expect-workers`.
 
-A run writes about 7,000 rows. It counts its writes and stops before 20,000. All
+A race run writes about 7,000 rows. It counts its writes and stops before 20,000. All
 rows are synthetic.
 
 ## The run record

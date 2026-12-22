@@ -89,6 +89,8 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
     ...(rounds[0]?.expected === 'before' ? { claimFirst, revokeFirst } : {}), faults };
 }
 
+const toldOrUnsure = kind => kind === 'won' || kind === 'unknown';
+
 // Judge two copies of one request. Both send the same statements with the same
 // claim ID, so a provider cannot tell them from one request that arrived twice.
 // Each round: { replies, stored }. stored counts the rows that the change made.
@@ -100,8 +102,12 @@ export function judgeCopies(rounds, after) {
     const fault = text => faults.push('round ' + (n + 1) + ': ' + text);
     const kinds = replies.map(reply => reply.value.kind);
     if (stored !== 1) fault('the change is stored ' + stored + ' times');
+    // 'unavailable' says that this request stored nothing. If each copy says so, one answer is wrong.
+    if (stored > 0 && !kinds.some(toldOrUnsure)) fault('a change is stored, but no copy got won or unknown');
     if (count(kinds, kind => kind === 'won') > 1) fault('both copies were told that they won');
     for (const kind of kinds) if (!['won', 'unknown', 'unavailable'].includes(kind)) fault('a copy got ' + kind);
+    // In the after case the first copy made the change, so it knows this or is not sure.
+    if (after && !toldOrUnsure(kinds[0])) fault('the first copy got ' + kinds[0]);
     // If the second copy fails before the first one is stored, it finds no row.
     // Then 'unavailable' is allowed. After the first one is stored, it is not.
     if (after && kinds[1] !== 'unknown') fault('the second copy got ' + kinds[1]);
