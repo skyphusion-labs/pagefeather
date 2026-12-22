@@ -1180,7 +1180,7 @@ open(os.environ["ROOT"] + "/fixture.url", "w").write(u)
 PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
-add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | wrangler | mysql | timeout | empty | other (pagefeather#3026)
+add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | ocv-status | ocv-install | ocv-readback | wrangler | mysql | timeout | empty | other (pagefeather#3026)
   local f=$1 g l low re='answered HTTP ([0-9][0-9][0-9]) after'
   l=$(grep -a -v '^[[:space:]]*$' "$f" 2>/dev/null | tail -n 1 | tr -d '\r')
   [ -n "$l" ] || { echo empty; return 0; }
@@ -1190,6 +1190,10 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     case ${BASH_REMATCH[1]} in 404) echo grants-404;; 5*) echo grants-5xx;; *) echo grants-other;; esac; return 0
   fi
   if grep -aq '^grants guard: ' "$f" 2>/dev/null || grep -aqF 'the MySQL user is REFUSED (the grants guard' "$f" 2>/dev/null; then echo grants-other; return 0; fi
+  # a_ocv_install's own stop lines (pagefeather#4070): site.sh prints a general line after them, so they are read from the whole log
+  if grep -aq '^versions table: the status ' "$f" 2>/dev/null; then echo ocv-status; return 0; fi
+  if grep -aq '^versions table: the install failed' "$f" 2>/dev/null; then echo ocv-install; return 0; fi
+  if grep -aq '^versions table: installed, but the read-back' "$f" 2>/dev/null; then echo ocv-readback; return 0; fi
   low=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]')
   case $low in
     *wrangler*|*'[error]'*|*'cloudflare api'*) echo wrangler;;
@@ -1230,7 +1234,7 @@ addsite() {  # addsite <site> <suite>
   if [ $rc != 0 ]; then   # pagefeather#3026: the class word is the only channel for the add log's cause; pagefeather#3055: exit 42 is the job's own grants guard (the add log is the log of a deploy that PASSED), pagefeather#3054: class1 only from the fixed list
     local cls c1=""
     if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi
-    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
+    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
     jobfail "site add $s failed (exit $rc) class=$cls$c1"
   fi
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
