@@ -9,7 +9,7 @@ import { createSecureServer } from 'node:http2';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { freshFetch, quiet, REPLY_LIMIT } from './install/quiet.mjs';
+import { freshFetch, quiet, readerFor, REPLY_LIMIT } from './install/quiet.mjs';
 
 function certificate() {
   const folder = mkdtempSync(join(tmpdir(), 'pf-fresh-'));
@@ -105,6 +105,12 @@ test('local http: each read is on a connection of its own', async () => {
     assert.equal(used.size, 3);
     assert.equal(server.connections(), 3);
   } finally { await server.stop(); }
+});
+
+test('the real fetch is read through new connections, and another fetch is read as it is', () => {
+  assert.equal(readerFor(fetch), freshFetch);
+  const own = async () => {};
+  assert.equal(readerFor(own), own);
 });
 
 test('a read follows no redirect, and has a time limit and a size limit', async () => {

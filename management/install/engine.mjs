@@ -6,7 +6,7 @@ import { issueToken } from '../auth.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { fromService } from './api.mjs';
-import { freshFetch, quiet } from './quiet.mjs';
+import { quiet, readerFor } from './quiet.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { isMovedName, kindOf, loadRecord, locked, movedName, newRecord, refuse, reopen, saveRecord, switchDiffers,
@@ -44,7 +44,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   clock = () => performance.now(),
   // The reads of the running service, each on a new connection. A caller that gives its own fetch gives its
   // own reader too. Without one, no reply names a connection, so no wait ends as good.
-  freshImpl = fetchImpl === fetch ? freshFetch : fetchImpl }) {
+  freshImpl = readerFor(fetchImpl) }) {
   const save = record => saveRecord(recordPath, record);
   const bundleOf = () => verifyBundle(provider.name, bundleDirectory ? { directory: bundleDirectory } : {});
 

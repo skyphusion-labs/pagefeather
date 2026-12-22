@@ -17,7 +17,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { fromService } from '../../management/install/api.mjs';
-import { freshFetch, quiet } from '../../management/install/quiet.mjs';
+import { quiet, readerFor } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
 import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
@@ -195,7 +195,7 @@ export function workerChange(before, after, record, code) {
 
 export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = fetch,
   // The reads of the service, each on a new connection, as in the installer (#4045).
-  freshImpl = fetchImpl === fetch ? freshFetch : fetchImpl,
+  freshImpl = readerFor(fetchImpl),
   extra = {}, serve = startShipped, expiryWait = CHALLENGE_LIFE + 5000, waits = pause, teardownOnly = false,
   port, out = line => console.log(line) }) {
   const hosted = provider !== 'local';

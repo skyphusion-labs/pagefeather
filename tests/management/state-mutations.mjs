@@ -346,6 +346,7 @@ const quietMutants = [
 // The reader of the quiet wait. The named case of fresh-read_test.mjs must fail.
 const freshMutants = [
   ['F01', 'install/quiet.mjs', 'ca, agent: false }', 'ca, agent: undefined }', 'https: each read is on a connection of its own'],
+  ['F02', 'install/quiet.mjs', 'fetchImpl === fetch ? freshFetch : fetchImpl', 'fetchImpl', 'the real fetch is read through new connections'],
 ];
 
 // The write switch of the install command. The named case of write-switch_test.mjs must fail.

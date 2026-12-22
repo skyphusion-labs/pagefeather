@@ -52,6 +52,10 @@ export function freshFetch(url, { method = 'GET', headers = {}, body, signal, ca
   });
 }
 
+// The reader that goes with a fetch: the real fetch keeps connections, so its reads go through freshFetch.
+// A caller with its own fetch reads through it, and it names a connection only if it can.
+export const readerFor = fetchImpl => fetchImpl === fetch ? freshFetch : fetchImpl;
+
 // read gives the connection of a reply of the new version, or each of them when one round has more reads.
 // A falsy value, or a list with no item or a falsy item, is a reply that did not show it. Each read that
 // counts needs a connection of its own, so a reader that does not name a new one never ends the wait. The result is { reads, connections }, or false
