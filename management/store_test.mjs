@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatements } from './schema.mjs';
+import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatements, verifySchema } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore } from './store.mjs';
 import { brokenStore, contractCases, schemaText } from './store-contract.mjs';
@@ -60,6 +60,7 @@ test('N7: a new store, the SQL file and a migrated store have one schema digest'
     assert.equal(old.db.prepare('PRAGMA table_info(operations)').all().length, 11);
     assert.deepEqual(await migrateStore(created.driver, schemaText), { from: 0, to: SCHEMA_VERSION });
     const digest = await schemaDigest(created.driver);
+    assert.equal(SCHEMA_DIGEST, digest, 'set SCHEMA_DIGEST in schema.mjs to the digest of schema.sql');
     for (const store of [file, bare, full, old]) {
       if (store !== file) assert.notEqual(await schemaDigest(store.driver), digest);
       const { from } = await migrateStore(store.driver, schemaText);
@@ -101,6 +102,38 @@ test('migration keeps the rows, and a conflict leaves version 1 unchanged', asyn
   } finally { good.db.close(); conflict.db.close(); }
 });
 
+test('N7: a store without the rules of version 2 is refused, and a migration leaves it at version 1', async () => {
+  const start = version1.indexOf('CREATE TABLE IF NOT EXISTS grants (');
+  const loose = version1.slice(0, start) + 'CREATE TABLE grants (tenant TEXT, principal TEXT, site TEXT, action TEXT);' +
+    version1.slice(version1.indexOf(');', start) + 2);
+  const changed = {
+    'a table with no foreign keys': loose,
+    'a trigger that hides behind a provider name': version1 +
+      'CREATE TRIGGER _cf_x BEFORE INSERT ON grants BEGIN SELECT RAISE(IGNORE); END;',
+    'a lost trigger under the same name': version1.replace(/(grants_action_insert[^]*?WHEN) NOT EXISTS/, '$1 EXISTS'),
+    'an extra table': version1 + 'CREATE TABLE extra (x);',
+  };
+  for (const [name, text] of Object.entries(changed)) {
+    assert.notEqual(text, version1, name);
+    const { db, driver } = memory(text);
+    const dump = () => JSON.stringify(db.prepare('SELECT * FROM sqlite_master').all());
+    try {
+      const before = dump();
+      await assert.rejects(migrateStore(driver, schemaText), StoreError, name);
+      assert.equal(dump(), before, name);
+      assert.deepEqual(db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [1], name);
+    } finally { db.close(); }
+  }
+  const control = memory(version1);
+  try {
+    await migrateStore(control.driver, schemaText);
+    await verifySchema(control.driver);
+    control.db.exec('DROP TRIGGER grants_action_insert');
+    await assert.rejects(verifySchema(control.driver), /Unsupported management schema/);
+    await assert.rejects(migrateStore(control.driver, schemaText), /Unsupported management schema/);
+  } finally { control.db.close(); }
+});
+
 test('migration refuses a store that it does not know', async () => {
   for (const text of ['CREATE TABLE tokens (x)', version1 + 'INSERT INTO schema_version VALUES (3);',
     version1 + 'DELETE FROM schema_version;', version1 + 'ALTER TABLE operations ADD COLUMN extra TEXT;']) {
@@ -122,6 +155,13 @@ test('the operator command migrates one existing store', () => {
     db.close();
     assert.match(run(path).stdout, /from version 1 to 2/);
     assert.match(run(path).stdout, /already has version 2/);
+    const other = join(dir, 'other.db');
+    const db2 = new DatabaseSync(other);
+    db2.exec(version1 + 'CREATE TABLE extra (x);');
+    db2.close();
+    const refused = run(other);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /The store was not changed/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

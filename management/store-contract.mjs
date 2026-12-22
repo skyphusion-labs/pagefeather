@@ -540,9 +540,6 @@ export const contractCases = {
     await kind(confirm({ signCount: 0 }), 'refused', 'the counter went back');
     await kind(confirm({ credentialId: 'none', signCount: 6 }), 'refused');
     await kind(f.store.challenges.refuse({ ...input, claimId: id(), signCount: 6 }), 'refused', 'a confirm challenge refused work');
-    await raw(f, 'UPDATE policies SET self_confirm = 0');
-    await kind(confirm({ signCount: 6 }), 'refused', 'the policy needs a second person');
-    await kind(confirm({ credentialId: 'lead_key', signCount: 0 }), 'won', 'a second person');
     const challengeDigest = digestOf(), submission = testChange(f, 'c2');
     await kind(f.store.operations.submit(submission), 'won');
     await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'refuse', digest: challengeDigest,
@@ -552,6 +549,62 @@ export const contractCases = {
     await kind(f.store.challenges.refuse({ ...refusal, claimId: id() }), 'won');
     assert.equal(await stateOf(f, submission.claimId), 'refused');
     assert.equal((await f.store.passkeys.get('t', 's', 'cred_c1')).sign_count, 6);
+    await kind(confirm({ signCount: 7 }), 'won', 'control');
+  },
+
+  async 'N23: without a policy for one person, no passkey confirms'(host, create) {
+    const f = await setup(host, create);
+    const input = await confirmable(f);
+    await enabledPasskey(f, 'lead', 'lead_key');
+    const refused = async reason => {
+      // The first passkey belongs to the requester, the second to another person.
+      for (const credentialId of [input.credentialId, 'lead_key']) {
+        await kind(f.store.challenges.confirm({ ...input, credentialId, claimId: id() }), 'refused', reason + ': ' + credentialId);
+      }
+      assert.equal(await stateOf(f, input.operationId), 'queued');
+    };
+    await raw(f, 'UPDATE policies SET self_confirm = 0');
+    await refused('the policy needs a second person');
+    const challengeDigest = digestOf(), submission = testChange(f, 'c2');
+    await kind(f.store.operations.submit(submission), 'won');
+    await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'refuse', digest: challengeDigest,
+      operationId: submission.claimId, ttl: TTL }), 'won');
+    await kind(f.store.challenges.refuse({ ...input, claimId: id(), operationId: submission.claimId, challengeDigest }), 'won',
+      'one person can always refuse');
+    const [policy] = await rows(f, "SELECT * FROM policies WHERE site = 's'");
+    await raw(f, "DELETE FROM policies WHERE site = 's'");
+    await refused('no policy');
+    const names = Object.keys(policy);
+    await raw(f, `INSERT INTO policies (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`, ...Object.values(policy));
+    await refused('the policy needs a second person');
+    await raw(f, 'UPDATE policies SET self_confirm = 1');
+    await kind(f.store.challenges.confirm({ ...input, credentialId: 'lead_key', claimId: id() }), 'won', 'control');
+  },
+
+  async 'N23: two bearer tokens never start package work'(host, create) {
+    const f = await setup(host, create);
+    await kind(f.store.grants.add(f.grant('dev', actions.packagesWrite)), 'won');
+    const issue = operationId => f.store.approvals.issue({ claimId: id(), ...site, operationId,
+      approverDigest: f.lead.digest, configRevision: 'c1', ttl: TTL });
+    // An approval that no method can make. It is valid in every other way.
+    const forge = async operationId => {
+      const approvalId = id();
+      await raw(f, `INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at,
+          digest, config_revision, action, requester_token, approver_token)
+        SELECT ?, 'lead', principal, tenant, site, id, expires_at, digest, 'c1', required_action, requester_token, ?
+        FROM operations WHERE id = ?`, approvalId, f.lead.digest, operationId);
+      return f.store.operations.claim({ claimId: id(), ...site, operationId, approvalId, configRevision: 'c1' });
+    };
+    for (const action of [actions.testChange, actions.packagesWrite]) {
+      const submission = testChange(f, action, { action });
+      await kind(f.store.operations.submit(submission), 'won');
+      await kind(issue(submission.claimId), 'refused', 'approval of ' + action);
+      await kind(forge(submission.claimId), 'refused', 'claim of ' + action);
+      assert.equal(await stateOf(f, submission.claimId), 'queued');
+    }
+    const control = await submitWrite(f);
+    await kind(issue(control), 'won', 'control');
+    await kind(forge(control), 'won', 'control');
   },
 };
 

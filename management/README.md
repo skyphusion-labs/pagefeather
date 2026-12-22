@@ -49,7 +49,8 @@ Startup requires exactly one row in `schema_version` with version 2.
 The service never migrates a store. To move a version 1 store, stop the
 service, make a backup and run
 `node management/migrate.mjs /absolute/path/auth.db`.
-This checks the version marker only. It does not validate every table.
+Startup also compares each table, index and trigger with those of version 2,
+and refuses a store that differs.
 
 For a local service with status disabled, start with a new database.
 The first two lines create the directory and initialize the database.

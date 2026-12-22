@@ -322,7 +322,11 @@ within the five-minute limit. The build is its first stage, so a slow build
 does not outlive the confirmation.
 
 - With a second approver, claim only after both decisions. If either one
-  expires, ask again.
+  expires, ask again. The two decisions come from the passkeys of two different
+  people. The requester does not count, because it is a credential of the site.
+  The store cannot record two decisions yet ([#3892](https://github.com/skyphusion-labs/pagefeather/issues/3892)). Until it can, a policy
+  that needs a second approver refuses each confirmation, and so does a site
+  with no policy. One person can always refuse.
 - Start every build from the recorded originals, never from an earlier output.
 - For a change with only add actions, compare the output with the last verified
   release. Refuse a difference outside the paths of the added packages, except
@@ -434,7 +438,8 @@ refusal a valid control.
   site and another change. Refuse all of them.
 - Refuse a passkey from another principal, origin or RP ID, without user
   verification, for another digest, and a replayed or expired challenge.
-- Refuse self-confirmation when the policy requires a second approver.
+- Refuse each confirmation when the policy requires a second approver, or when
+  there is no policy, with the passkey of any person.
 - Swap a ZIP before the freeze and see the passkey button stay off. Draft an
   add for an installed slug, a lower version, too many items, a must-use
   plugin and a bad slug. Refuse each one.

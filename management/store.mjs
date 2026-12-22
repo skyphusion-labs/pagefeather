@@ -10,7 +10,7 @@
 //   { kind: 'unavailable' }       this request stored nothing
 //   { kind: 'unknown', claimId }  the reply was lost. Call resolve(claimId).
 //                                 Never send the change again with a new claim.
-import { actions, packageActions, requiredAction } from './actions.mjs';
+import { actions, approvalActions, packageActions, requiredAction } from './actions.mjs';
 import { historyQuery } from './history.mjs';
 import { publicResult } from './public-result.mjs';
 import { authStore } from './sql-store.mjs';
@@ -85,6 +85,14 @@ const requesterCurrent = authority({
   site: sql`o.site`, action: sql`o.required_action`,
 });
 const packageList = sql`(${packageActions[0]}, ${packageActions[1]})`;
+// A bearer token never starts package work. Only a passkey does.
+const tokenApproves = sql`o.required_action IN (${approvalActions[0]}, ${approvalActions[1]},
+  ${approvalActions[2]}, ${approvalActions[3]})`;
+// One person can start package work only if the policy says so. No policy row
+// means no. Two confirmations cannot be recorded yet, so a policy that needs a
+// second person refuses each confirmation (#3892).
+const onePersonConfirms = sql`EXISTS (SELECT 1 FROM policies p
+  WHERE p.tenant = o.tenant AND p.site = o.site AND p.self_confirm = 1)`;
 // Work of an old enrollment or policy revision is refused.
 const revisionsCurrent = sql`((o.enrollment_revision IS NULL AND o.required_action NOT IN ${packageList}) OR EXISTS (
   SELECT 1 FROM enrollments e JOIN policies p ON p.tenant = e.tenant AND p.site = e.site
@@ -293,7 +301,7 @@ export function managementStore(driver, { storeId, generation }) {
         principal: sql`a.approver`, site: sql`a.site`, action: actions.approve });
       return write({ claimId, event: 'operation.claim', tenant, site, subject: operationId,
         actor: sql`(SELECT 'principal:' || approver FROM approvals WHERE id = ${approvalId})` },
-      operationRow(tenant, site, operationId, all(queued, requesterCurrent, revisionsCurrent, siteFree,
+      operationRow(tenant, site, operationId, all(tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
         sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id
           AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}
           AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token
@@ -341,7 +349,7 @@ export function managementStore(driver, { storeId, generation }) {
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
       return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: byPrincipal(approverDigest) },
-        operationRow(tenant, site, operationId, all(queued, requesterCurrent, revisionsCurrent,
+        operationRow(tenant, site, operationId, all(queued, tokenApproves, requesterCurrent, revisionsCurrent,
           authority({ token: approverDigest, tenant, principal: approver, site, action: actions.approve }),
           sql`${approver} <> o.principal`)),
         won => [sql`INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at,
@@ -370,15 +378,13 @@ export function managementStore(driver, { storeId, generation }) {
     // that the authenticator has no counter.
     const passkey = sql`EXISTS (SELECT 1 FROM passkeys k WHERE k.tenant = o.tenant AND k.site = o.site
       AND k.credential_id = ${credentialId} AND k.enabled = 1
-      AND (${signCount} > k.sign_count OR (${signCount} = 0 AND k.sign_count = 0))
-      AND (k.principal <> o.principal OR ${confirm ? 0 : 1} = 1 OR EXISTS (SELECT 1 FROM policies p
-        WHERE p.tenant = o.tenant AND p.site = o.site AND p.self_confirm = 1)))`;
+      AND (${signCount} > k.sign_count OR (${signCount} = 0 AND k.sign_count = 0)))`;
     const challenge = sql`EXISTS (SELECT 1 FROM challenges c WHERE c.digest = ${challengeDigest}
       AND c.tenant = o.tenant AND c.site = o.site AND c.purpose = ${purpose} AND c.operation_id = o.id
       AND c.change_digest = o.digest AND c.enrollment_revision = o.enrollment_revision
       AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL AND c.expires_at > ${NOW})`;
     const conditions = [queued, revisionsCurrent, passkey, challenge];
-    if (confirm) conditions.push(requesterCurrent, siteFree);
+    if (confirm) conditions.push(onePersonConfirms, requesterCurrent, siteFree);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
       actor: sql`(SELECT 'passkey:' || principal FROM passkeys WHERE tenant = ${tenant} AND site = ${site}
         AND credential_id = ${credentialId})` },

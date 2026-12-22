@@ -45,7 +45,8 @@ person.
 ## Schema version 2
 
 `management/schema.sql` creates version 2. The service does not create or
-change tables. It refuses each other version at startup.
+change tables. At startup it refuses each other version, and a store whose
+tables, indexes or triggers are not those of version 2.
 
 To move a version 1 store:
 
@@ -57,11 +58,16 @@ To move a version 1 store:
 The migration is one transaction. A failure leaves the version 1 store as it
 was. Version 2 permits one running or unknown operation for each site. If a
 version 1 store has more, the migration fails. Decide the result of that work
-first. Queued work from version 1 has no expiry time, so it can be cancelled or
+first. The migration also fails if a table, index or trigger is not one that
+version 1 made. It compares them before it commits, so the store stays version 1.
+This includes the table `controller_store_identity`, which the transfer code
+below can add. Queued work from version 1 has no expiry time, so it can be cancelled or
 expired, but it cannot start.
 
 A store that the migration made has the same tables, indexes and triggers as a
-new store. `schemaDigest` in `management/schema.mjs` compares them.
+new store. `SCHEMA_DIGEST` in `management/schema.mjs` is the digest of all of
+them. A change of `schema.sql` must also change that value, and a test compares
+the two. The digest covers the schema, not the rows.
 
 ## Limits of the store
 

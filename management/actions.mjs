@@ -15,6 +15,10 @@ export const actions = Object.freeze({
 // change has its own action, so a grant for it gives no other write.
 export const packageActions = Object.freeze([actions.packagesWrite, actions.testChange]);
 
+// The work that a second bearer token can approve. This is a list of what is
+// allowed, so a new action stays refused until someone adds it here.
+export const approvalActions = Object.freeze([actions.write, actions.restore, actions.remove, actions.deleteData]);
+
 // The transport validates the full request before submission. Map its command
 // to authority here so approval cannot substitute a different action.
 const commandActions = new Map([

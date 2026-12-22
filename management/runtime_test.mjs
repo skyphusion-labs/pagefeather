@@ -87,6 +87,10 @@ Deno.test('startup refuses each store that is not version 2 and never migrates i
     await migrateStore(sqliteDriver(store.db), readFileSync('management/schema.sql', 'utf8'));
     // No network grant. Only a supported schema may reach the bind attempt.
     assert.match(await start(), /Requires net access/);
+    store.db.exec('DROP INDEX operations_active');
+    assert.match(await start(), /Unsupported management schema/);
+    store.db.exec(readFileSync('management/schema.sql', 'utf8'));
+    assert.match(await start(), /Requires net access/);
     store.db.exec('INSERT INTO schema_version VALUES (3)');
     assert.match(await start(), /Unsupported management schema/);
     store.db.exec('DELETE FROM schema_version');

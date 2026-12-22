@@ -44,7 +44,7 @@ const storeMutants = [
   ['S10', 'schema.sql', 'CREATE UNIQUE INDEX IF NOT EXISTS operations_active', 'CREATE INDEX IF NOT EXISTS operations_active', 'N7: constraints refuse'],
   ['S11', store, '(await sha256(publicKey))', "(await sha256('key'))", 'N11: a dump of the store'],
   ['S12', store, '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)', 'NULL', 'N12: each kind of write'],
-  ['S13', store, 'OR ${confirm ? 0 : 1} = 1 OR', 'OR 1 = 1 OR', 'passkeys: policy, counter and purpose'],
+  ['S13', store, 'conditions.push(onePersonConfirms, ', 'conditions.push(', 'N23: without a policy for one person'],
   ['S14', store, '(${signCount} > k.sign_count OR', '(1 = 1 OR', 'passkeys: policy, counter and purpose'],
   ['S15', store, 'sql`${approver} <> o.principal`', 'sql`1 = 1`', 'N1: an approval binds'],
   ['S16', store, 'r.short_code = ${code} AND ', '', 'passkeys: a link and challenge work once'],
@@ -52,6 +52,10 @@ const storeMutants = [
   ['S18', store, "sql`o.state = 'queued' AND ${requester}`", "sql`o.state = 'queued'`", 'operations: retry, cancel'],
   ['S19', 'schema.mjs', 'versions.length !== 1 || versions[0] !== 1', 'false', 'migration refuses a store'],
   ['S20', 'sqlite.mjs', "db.exec('BEGIN IMMEDIATE');", '', 'driver: a transaction is whole'],
+  ['S21', store, 'all(queued, tokenApproves, ', 'all(queued, ', 'N23: two bearer tokens'],
+  ['S22', store, 'all(tokenApproves, queued, ', 'all(queued, ', 'N23: two bearer tokens'],
+  ['S23', 'schema.mjs', "params: [] }, sameObjects(statements)]);", 'params: [] }]);', 'N7: a store without the rules'],
+  ['S24', 'schema.mjs', 'await schemaDigest(driver) !== SCHEMA_DIGEST', 'false', 'N7: a store without the rules'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

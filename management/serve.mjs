@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { siteStatusService } from './site-status.mjs';
-import { sqliteStore } from './sqlite.mjs';
+import { sqliteDriver, sqliteStore } from './sqlite.mjs';
 import { operationStore } from './operations.mjs';
 import { managementHandler } from './http.mjs';
-import { SCHEMA_VERSION } from './schema.mjs';
+import { SCHEMA_VERSION, verifySchema } from './schema.mjs';
 
 const path = Deno.env.get('PF_MANAGEMENT_SQLITE');
 if (!path) throw new Error('Set PF_MANAGEMENT_SQLITE to the initialized database path');
@@ -12,6 +12,7 @@ const auth = sqliteStore(path);
 try {
   const versions = auth.db.prepare('SELECT version FROM schema_version LIMIT 2').all();
   if (versions.length !== 1 || versions[0].version !== SCHEMA_VERSION) throw new Error('Unexpected version marker');
+  await verifySchema(sqliteDriver(auth.db));
 } catch (cause) {
   auth.close();
   throw new Error('Unsupported management schema. Expected version ' + SCHEMA_VERSION +

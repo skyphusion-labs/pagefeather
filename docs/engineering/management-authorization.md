@@ -98,6 +98,18 @@ exceptions for #3231, under a site policy: a passkey assertion for one exact
 package change, or for a code-only return to a verified release. The store has the
 tables and the atomic methods for the first one. WebAuthn verification, routes and execution are not implemented. A bearer token never approves its own request.
 
+A bearer token approves site work only: write, restore, remove and delete data.
+The list is `approvalActions` in `management/actions.mjs`, and both the approval
+and the claim check it. Package work is not on the list, and a new action is
+refused until someone adds it. Package work starts only with a passkey.
+
+The principal of a package operation is the credential that asked for it, such
+as the intake key of the site. It is not the person who confirms. The person is
+the principal of the passkey. A passkey confirms only if the site has a policy
+that lets one person confirm. If the policy needs a second approver, or if there
+is no policy, each confirmation is refused, whoever holds the passkey. The store
+cannot record two confirmations yet ([#3892](https://github.com/skyphusion-labs/pagefeather/issues/3892)). A passkey can always refuse the work.
+
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
 Approval expires within five minutes of issuance. Both the requester and

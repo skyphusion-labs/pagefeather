@@ -2,6 +2,15 @@ import { StoreError } from './store-driver.mjs';
 
 // The version that schema.sql creates and that the service accepts.
 export const SCHEMA_VERSION = 2;
+// schemaDigest of a store that schema.sql made. A test compares the two.
+export const SCHEMA_DIGEST = 'f9569afd9e38bcb9b6fea3f35be5f02fa3daf69e900b1c753d135bd4c537ea73';
+
+// Each table, index and trigger, with one space for each run of white space. The
+// filter looks at the table, so a trigger with any name on our tables is seen.
+const spaces = ['char(9)', 'char(10)', 'char(13)'].reduce((text, code) => `replace(${text}, ${code}, ' ')`, 'sql');
+const OBJECTS = `SELECT type, name, tbl_name, trim(replace(replace(replace(${spaces}, ' ', char(1, 2)), char(2, 1), ''), char(1, 2), ' ')) AS sql
+  FROM sqlite_master WHERE sql IS NOT NULL AND tbl_name NOT LIKE 'sqlite!_%' ESCAPE '!'
+    AND tbl_name NOT LIKE '!_%' ESCAPE '!' AND tbl_name NOT LIKE 'libsql!_%' ESCAPE '!'`;
 
 // Split schema.sql with the layout rules that its header gives. PRAGMA lines are
 // for the command line only: they have no effect in a transaction.
@@ -21,6 +30,20 @@ export function schemaStatements(text) {
   return statements;
 }
 
+// The last statement of a migration. It fails, and so cancels the transaction, if
+// the store does not have exactly the objects of the schema file.
+function sameObjects(statements) {
+  const expected = statements.filter(({ sql }) => sql.startsWith('CREATE ')).map(({ sql }) => {
+    const text = sql.replace(' IF NOT EXISTS', '').replace(/[ \t\r\n]+/g, ' ');
+    const [, type, name, table] = /^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)(?:.*? ON (\w+))?/.exec(text);
+    return [type.toLowerCase(), name, type === 'TABLE' ? name : table, text];
+  });
+  const wanted = "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?)";
+  const list = JSON.stringify(expected);
+  return { sql: `INSERT INTO write_guard (ok) SELECT 0 WHERE EXISTS (SELECT * FROM (${OBJECTS}) EXCEPT ${wanted})
+    OR EXISTS (${wanted} EXCEPT SELECT * FROM (${OBJECTS}))`, params: [list, list] };
+}
+
 // Version 1 made these tables at run time, in more than one shape.
 const rebuilt = {
   operations: ['id', 'tenant', 'principal', 'site', 'key', 'digest', 'state', 'created', 'updated',
@@ -36,12 +59,15 @@ export async function migrateStore(driver, schemaText) {
   const statements = schemaStatements(schemaText);
   const marked = (await read("SELECT 1 AS n FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'")).length;
   const versions = marked ? (await read('SELECT version FROM schema_version')).map(row => row.version) : [];
-  if (versions.length === 1 && versions[0] === SCHEMA_VERSION) return { from: SCHEMA_VERSION, to: SCHEMA_VERSION };
+  if (versions.length === 1 && versions[0] === SCHEMA_VERSION) {
+    await verifySchema(driver);
+    return { from: SCHEMA_VERSION, to: SCHEMA_VERSION };
+  }
   if (!marked) {
     if ((await read("SELECT 1 AS n FROM sqlite_master WHERE name IN ('tenants', 'tokens', 'operations')")).length) {
       throw new Error('Unsupported management schema');
     }
-    await driver.atomic(statements);
+    await driver.atomic([...statements, sameObjects(statements)]);
     return { from: 0, to: SCHEMA_VERSION };
   }
   if (versions.length !== 1 || versions[0] !== 1) throw new Error('Unsupported management schema');
@@ -58,16 +84,23 @@ export async function migrateStore(driver, schemaText) {
       ' FROM ' + table + '_v1', params: [] }, { sql: 'DROP TABLE ' + table + '_v1', params: [] });
   }
   await driver.atomic([...before, ...statements, ...after,
-    { sql: 'DELETE FROM schema_version WHERE version = 1', params: [] }]);
+    { sql: 'DELETE FROM schema_version WHERE version = 1', params: [] }, sameObjects(statements)]);
   return { from: 1, to: SCHEMA_VERSION };
 }
 
 // One digest for the tables, indexes and triggers. Equal digests mean that two
 // stores have the same rules. Provider tables are not part of it.
 export async function schemaDigest(driver) {
-  const { rows } = await driver.read({ sql: "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite!_%' ESCAPE '!' AND name NOT LIKE '!_%' ESCAPE '!' AND name NOT LIKE 'libsql!_%' ESCAPE '!' ORDER BY type, name", params: [] });
+  const { rows } = await driver.read({ sql: OBJECTS + ' ORDER BY type, name', params: [] });
   if (!rows.length) throw new StoreError('unavailable');
-  const objects = rows.map(row => [row.type, row.name, row.tbl_name, row.sql.replace(/\s+/g, ' ').trim()]);
+  const objects = rows.map(row => [row.type, row.name, row.tbl_name, row.sql]);
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(objects)));
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// Refuse a store that says version 2 but does not have its rules.
+export async function verifySchema(driver) {
+  if (await schemaDigest(driver) !== SCHEMA_DIGEST) {
+    throw new Error('Unsupported management schema. The tables, indexes or triggers are not those of version ' + SCHEMA_VERSION);
+  }
 }
