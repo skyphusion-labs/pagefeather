@@ -1,0 +1,2 @@
+# The committed service bundles. A rebuild writes them.
+management/bundle/dist/** linguist-generated

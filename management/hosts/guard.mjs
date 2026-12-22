@@ -1,8 +1,11 @@
 // The one gate in front of the shared handler on every host (#3866). It runs before routing.
 // It holds no provider code. A host file gives it the configured origin and the shared handler.
+import { closed } from '../store-driver.mjs';
 
+// The header that each reply has for the visitor. The install command gives it to a pull zone too.
+export const NO_CACHE = 'private, no-store, no-cache, max-age=0';
 const noCache = {
-  'cache-control': 'private, no-store, no-cache, max-age=0',
+  'cache-control': NO_CACHE,
   'cdn-cache-control': 'no-store',
   'surrogate-control': 'no-store',
 };
@@ -14,11 +17,18 @@ const pageDefaults = {
   'referrer-policy': 'no-referrer',
 };
 
-// The switch of the write routes (N21). Only this exact word turns them on, and
-// it names the one command that they take.
+// For this one host only: the other hosts of the owner below the same name are not ours.
+const HSTS = 'max-age=31536000';
+
+// The one switch of the owner (N21, #3926). It controls the write routes, the
+// passkey routes and the pages. Only this exact word turns them on, and it names
+// the one command that they take.
 export const WRITES_VAR = 'PF_MANAGEMENT_WRITES';
 export const WRITES_ON = 'test-change';
 export const writesEnabled = value => value === WRITES_ON;
+// The driver that a hosted service gives its store. With the switch off it refuses each write and sends
+// nothing, so a read path that also writes cannot change a store that its owner did not open (#3963).
+export const hostedDriver = (driver, writes) => !driver || writesEnabled(writes) ? driver : closed(driver);
 
 // A public DNS name: at least two labels, a last label that starts with a letter, no final dot.
 // This also refuses IP addresses and "localhost".
@@ -41,36 +51,57 @@ export function parseOrigin(value, { localPort } = {}) {
   return Object.freeze({ origin: value, host: url.host, rpId: url.hostname === '127.0.0.1' ? null : url.hostname });
 }
 
-function secured(response) {
+// plain is true only for the http origin of the local host.
+function secured(response, plain = false) {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(noCache)) headers.set(name, value);
   headers.set('x-content-type-options', 'nosniff');
+  if (!plain) headers.set('strict-transport-security', HSTS);
   for (const [name, value] of Object.entries(pageDefaults)) if (!headers.has(name)) headers.set(name, value);
   return new Response(response.body, { status: response.status, headers });
 }
 
-export function refusal(status, kind) {
-  return secured(Response.json({ error: { kind } }, { status }));
+export function refusal(status, kind, plain) {
+  return secured(Response.json({ error: { kind } }, { status }), plain);
 }
 
 // origin is the result of parseOrigin. accepts is an extra host rule that can only refuse.
 export function guarded({ origin, handler, accepts = () => true }) {
+  const plain = origin?.origin.startsWith('http:');
   return async request => {
     if (!origin) return refusal(503, 'origin_not_configured');
     let target = null;
     try { target = new URL(request.url).origin; } catch { /* refused below */ }
-    if (target !== origin.origin || !accepts(request)) return refusal(421, 'wrong_origin');
+    if (target !== origin.origin || !accepts(request)) return refusal(421, 'wrong_origin', plain);
     try {
-      return secured(await handler(request));
+      return secured(await handler(request), plain);
     } catch {
-      return refusal(503, 'unavailable');
+      return refusal(503, 'unavailable', plain);
     }
   };
 }
 
-// The store seam. A provider driver has atomic(statements) and read({sql, params}).
-// createStore(driver) returns { auth, operations }. Without both, every protected route refuses.
-// The write routes need the whole contract of store.mjs, and refuse without it.
+// A state move can end the authority of a store while copies of its service still run. So a store that can
+// authorize brings ready, the check for each protected request. Without it a host builds no handler (#4076).
+function checked(adapters) {
+  if (adapters.auth && typeof adapters.ready !== 'function') {
+    // The reply says "unavailable" only. This fixed text is for the log of the owner.
+    console.error('pagefeather management: store_check_missing');
+    throw new TypeError('store_check_missing');
+  }
+  return adapters;
+}
+
+// The store seam. A provider driver is described in store-driver.mjs.
+// createStore(driver) returns { auth, operations, ready }. Without auth and operations, every protected route
+// refuses. The write routes need the whole contract of store.mjs, and refuse without it.
 export function storeFrom(driver, createStore) {
-  return driver && createStore ? createStore(driver) : {};
+  return driver && createStore ? checked(createStore(driver)) : {};
+}
+
+// The adapters that a wrapping host module makes itself. This service does not know their store, so they can
+// say with this word that they check it themselves. No other value stands for a missing check.
+export const SELF_CHECKED = 'self-checked';
+export function privateAdapters({ ready, ...adapters }) {
+  return ready === SELF_CHECKED ? adapters : checked({ ...adapters, ready });
 }

@@ -21,7 +21,7 @@ export function historyQuery(tenant, site, { limit = 50, cursor = null } = {}) {
       const operations = rows.slice(0, limit);
       const last = operations.at(-1);
       return { operations, nextCursor: rows.length <= limit ? null :
-        btoa(JSON.stringify([last.created, last.id])).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') };
+        btoa(JSON.stringify([last.created, last.id])).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '') };
     },
   };
 }

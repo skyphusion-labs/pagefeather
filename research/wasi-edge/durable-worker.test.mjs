@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { runInNewContext } from 'node:vm';
 import worker from './durable-worker.mjs';
 
 if (!crypto.subtle.timingSafeEqual) {
@@ -110,3 +111,27 @@ try {
 } finally {
   Date.now = frozenNow;
 }
+
+// Exercise the actual inline editor middleware, including the failed-write path.
+const site = readFileSync(new URL('./wordpress/site.php', import.meta.url), 'utf8');
+const script = site.split("<<<'PF_EDITOR_WRITES'\n")[1].split('\nPF_EDITOR_WRITES')[0];
+let dispatch;
+runInNewContext(script, { wp: { apiFetch: { use(fn) { dispatch = fn; } } } });
+const writes = [];
+let conflict;
+const preferences = dispatch({ method: 'POST' }, () => {
+  writes.push('preferences');
+  return new Promise((resolve, reject) => { conflict = reject; });
+});
+const draft = dispatch({ method: 'post' }, () => {
+  writes.push('draft');
+  return { id: 3 };
+});
+assert.equal(await dispatch({}, () => 'read'), 'read');
+assert.deepEqual(writes, ['preferences']);
+const stale = new Error('409');
+conflict(stale);
+await assert.rejects(preferences, error => error === stale);
+assert.deepEqual(await draft, { id: 3 });
+assert.deepEqual(writes, ['preferences', 'draft']);
+console.log('Editor reads, write ordering, error propagation and recovery passed');

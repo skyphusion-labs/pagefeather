@@ -132,17 +132,21 @@ The in-isolate object cache (L1) has an optional persistent tier (L2). It is on 
 | Var | Meaning |
 | --- | --- |
 | `OBJECT_CACHE_BACKEND` | Unset or `kv`: the `OC_KV` binding. `redis`: Upstash Redis REST (`UPSTASH_REDIS_REST_URL`, secret `UPSTASH_REDIS_REST_TOKEN`). Any other value turns L2 off and logs `oc-l2-off` with code `backend`. No deploy path renders this var or the Upstash names; set them by hand. |
-| `SITE_NAME`, `SITE_ORIGIN` | The site namespace. Every L2 key is `oc:<SITE_NAME>@<host of SITE_ORIGIN>:<encoded key>`. Both come from deploy-time vars only, never from a header or PHP, and both are full-match validated. Missing or invalid: L2 is off for reads, writes, deletes and the options drop, with one `oc-l2-off` line (code `namespace`) per isolate. |
+| `SITE_NAME`, `SITE_ORIGIN` | The site namespace. Every L2 key is `oc:<SITE_NAME>@<host of SITE_ORIGIN>:<encoded key>`. Both come from deploy-time vars only, never from a header or PHP, and both are full-match validated. Missing or invalid: L2 is off for reads, writes and deletes, with one `oc-l2-off` line (code `namespace`) per isolate. |
 
-Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key, a TTL per field (HSETEX). Dropping the options group is one `DEL`, whatever the number of keys. There is no SCAN.
+Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key, a TTL per field (HSETEX). There is no SCAN.
 
 Every persistent write has a TTL of at most `OC_L2_TTL_CEILING_S` (86400 s, a constant in `index/pure.mjs`) and at least 60 s (the KV minimum).
 
-When a plugin or an option write changes options, `dropOptionsGroup` drops the options group on every bound store: KV (list and delete by this site's prefix) and Redis (`DEL`). One failing store is logged with a fixed code (no key, URL or token) and does not skip the other.
+With `DB_IN_DO=on` every L2 key also holds a random site token that the object keeps in its storage (#3851): `oc:<site>@<host>:<token>:<key>`. A database import, a WP-CLI run, the install, a flush and a group flush drop the token, so no older entry is read again. An instance that starts without the persistent cache (`OBJECT_CACHE=off`, L2 off, or no usable store) drops it too, and a token made for one backend is not used with the other (#4015). If the token cannot be read, the instance makes no L2 call. A token change that fails is reported: a flush answers false, and WP-CLI and the install say that they failed (#4016). `docs/guide/limits.md` lists the cases that stay.
 
-**Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. `worker add` on Workers Paid turns L2 on by default (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.
+The `options` group goes to L2 only under a versioned key (approach A with `OBJECT_CACHE_VERSIONS=on`), where an options write renames every options key. On b-dosql it stays in the in-memory cache and the database (#3369): the group holds the role table, and a set from an older instance that lands after a change would stay readable until its TTL.
+
+**Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. L2 is off by default (#2648); `OBJECT_CACHE_L2=on` at add time turns it on (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.
 
 **Limits.**
 - One Redis database may serve several sites, but the token is not per site: a holder of the token can read and write every site's cache. A cache write is code-execution grade in WordPress (a cached value can be a serialised object). Give each trust domain its own database.
 - A site name that is reused (a deleted site, then a new site with the same name and origin host) can read the old site's entries until the TTL ceiling passes.
-- After one Redis failure in a request, no more Redis calls are made in that request. The options drop is the one exception: it is one bounded call, and skipping it would serve stale options.
+- After 32 store writes in a request, a further set stays in memory only, and its key is deleted from the store, so no older value stays (#4048). No delete is sent when this request read the key and it was not there. Past 200 deletes in a request (8 with Redis), a site with a key token (`DB_IN_DO=on`) drops the token instead and logs `oc-l2-capped-token`: every entry of the site is then left behind.
+- The cap of 32 does not include a write that waits. A set of a key that was written less than 1 s before waits for the end of that second. If the set was made before 32 writes started, it is written then, also when 32 have started by that time. So one request can schedule more than 32 store writes, one for each such key (#4064). Once 32 writes have started, a new set does not wait to write: its key is deleted, also when an older value of it waits.
+- After one Redis failure in a request, no more Redis reads are made in that request. Sets and deletes are still sent.

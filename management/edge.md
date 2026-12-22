@@ -1,14 +1,15 @@
 # Management hosts
 
 One shared handler serves three hosts. The files in [hosts/](hosts/) hold
-configuration and wiring only. All three serve the same five GET routes, the
-same two write routes if you turn them on, and the same OpenAPI document.
+configuration and wiring only. All three serve the same five GET routes and the
+same OpenAPI document. If you turn [the switch](#the-switch) on, all three also
+serve the same write routes, passkey routes and pages.
 
 | Host | File | Configuration |
 | --- | --- | --- |
-| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG`; for the write routes `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION` |
-| Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
-| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, optional `PF_MANAGEMENT_WRITES` |
+| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION`, `PF_MANAGEMENT_STATUS_CONFIG`; for the switch `PF_MANAGEMENT_WRITES` |
+| Cloudflare Workers | `hosts/cloudflare.mjs` | variables `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID` and `PF_MANAGEMENT_GENERATION`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
+| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION`, the database URL and token, optional `PF_MANAGEMENT_WRITES` |
 
 The local host listens on loopback only. Do not publish it under a public
 name, through a proxy or a tunnel. A rewrite of the Host header would accept
@@ -34,12 +35,43 @@ The passkey RP ID is the full host name. An IP address cannot be an RP ID, so
 local passkeys need the `localhost` origin. A passkey on `localhost` gives no
 protection against another program of the same user.
 
+## The switch
+
+One variable, `PF_MANAGEMENT_WRITES`, turns on three parts together: the
+[write routes](#write-routes), the
+[passkey routes](../docs/engineering/management-authorization.md#passkeys) and
+the [pages](../docs/engineering/management-authorization.md#passkey-pages).
+
+| Value | Result |
+| --- | --- |
+| `test-change` | On |
+| `off` | Off. Bunny always gets this value for off |
+| No value, an empty value or any other value | Off |
+
+- The value must be exact. `Test-Change`, `true` and `1` mean off.
+- While the switch is off, each path of the three parts gets the same 404
+  `not_found` as an unknown path.
+- With the switch on, the test change is the only command that a person can ask
+  for, and the only one that a passkey can confirm or refuse.
+- The passkey routes and the pages need an RP ID. With the origin
+  `http://127.0.0.1` they stay off, and the write routes work.
+- The passkey routes are for the pages of this service only, so they are not in
+  the OpenAPI document.
+
+The local host also needs the ID and the generation of its store. It does not
+start with the switch on if one of them is missing or invalid.
+
+A hosted host also needs the ID and the generation of its store. If one of them
+is missing or invalid, or the store is not that one, a request that needs the
+store gets 503. With the switch off, a hosted service gives its store a driver
+that refuses each write. With the switch on, the shipped D1 and Bunny Database
+drivers can write: see [the race test](../docs/engineering/management-race.md).
+`manage install` leaves the switch off unless you give `--writes on`; see
+[the write switch](install.md#the-write-switch).
+
 ## Write routes
 
-The write routes are off by default. They exist only if `PF_MANAGEMENT_WRITES`
-is exactly `test-change`. Any other value, an empty value or no value means off.
-While they are off, each request that is not a GET gets 404 `not_found`, as if
-the routes did not exist.
+The write routes are off by default. See [the switch](#the-switch).
 
 | Route | Result |
 | --- | --- |
@@ -79,17 +111,11 @@ the routes did not exist.
   `operations.expire` ends it. `operations.settle` is for work in the state
   `unknown` only. An operator cannot cancel one operation directly
   ([#3915](https://github.com/skyphusion-labs/pagefeather/issues/3915)).
-- No route here confirms an operation. A bearer token cannot confirm. The
-  confirmation needs a passkey, and its page does not exist yet
-  ([#3865](https://github.com/skyphusion-labs/pagefeather/issues/3865)). A queued
-  test change expires after one hour.
+- No route here confirms an operation. A bearer token cannot confirm. A person
+  confirms with a passkey on the page `/changes/{tenant}/{site}/{operationId}`.
+  A queued test change expires after one hour.
 - There is no limit on the rate of reads or of refused requests
   ([#3914](https://github.com/skyphusion-labs/pagefeather/issues/3914)).
-
-The local host also needs the ID and the generation of its store. It does not
-start with the switch on if one of them is missing or invalid. The hosted hosts
-have no store driver yet, so with the switch on they reply 503
-`store_unavailable`.
 
 ## Security headers
 
@@ -97,33 +123,62 @@ Every response from the three hosts has `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none';
 frame-ancestors 'none'`. A page can set its own policy for the last two.
 
+Every response from Cloudflare and Bunny also has `Strict-Transport-Security:
+max-age=31536000`, on refusals and unknown paths too. A browser then uses only
+HTTPS for this host name for one year after its last visit. The header has no
+`includeSubDomains` and no `preload`, so it does not change your other hosts. The
+local host uses HTTP and does not send it.
+
 ## No caching
 
 Every response from the three hosts has `Cache-Control: private, no-store,
 no-cache, max-age=0`, `CDN-Cache-Control: no-store` and
 `Surrogate-Control: no-store`. Also keep caches off for these paths in the
-provider, including the Bunny Pull Zone. The provider caches are not measured.
+provider.
+
+A Bunny Pull Zone, as Bunny makes it, gives the visitor `public, max-age=0` in
+place of the header of the service (measured on one live zone on 2026-12-22 UTC).
+The install command thus adds one edge rule that sets the header for all paths,
+and keeps both cache time values at 0. `install` and `upgrade` then read one
+reply of the service and need `no-store` in it. `status` names a zone where the
+rule is absent, disabled or different, or where a cache time value is not 0.
+The other provider caches are not measured.
 Every protected request needs a fresh grant decision.
 
 ## Store
 
 The portable store ([#3864](https://github.com/skyphusion-labs/pagefeather/issues/3864))
 reaches a hosted host through a driver with `atomic(statements)` and
-`read({sql, params})`. The host file passes the driver to the store. No driver
-is wired yet. A hosted bundle of this revision answers the two public routes
-and refuses the others with 503.
+`read({sql, params})`. The Cloudflare host file opens the D1 driver on its
+binding. The Bunny host file opens the Bunny driver from two secrets. Before a
+protected route, the service checks the schema version, the schema digest and
+the writer row of the store: it must name the store ID and the generation of the
+configuration. Without a store identity, with a changed store or with another
+store, it answers 503. A running copy keeps a passed check of the version and the
+schema. It reads the writer row again for each protected request, which is one
+more read of the store. So from the pause of a state move, each copy of the old
+service refuses all protected requests with 503, reads too, and never with 401 or
+403. If a move is cancelled, the service refuses until it is published again,
+because the generation of the store is then a new one. The
+local service does the same, and does not start on another store.
+
+A move can land after this check and before the end of the same request. A read
+can then give the old rows, or 401 or 403, one time. A write stores nothing: each
+write asks for the same writer row in its own transaction.
 
 ## Provider account keys
 
 A hosted service never holds a provider account key.
 
-The Worker has one D1 binding, the origin variable and, if you turn the write
-routes on, the switch variable. It has no secret. If the
+The Worker has one D1 binding and three plain variables: the origin, the store
+id and the generation. If you turn the switch on, it also has that variable. It has no secret. If the
 Worker environment has a variable with a Cloudflare API token name, every
 request gets 503 `forbidden_credential`.
 
-The Bunny script has the origin variable and the optional switch only. A later store needs one database
-URL and one database token. If the script environment has a Cloudflare API
+The Bunny script has the same three variables, the switch and two secrets: the
+database URL and the database token. A Bunny variable stays until it is set
+again, so the switch is always sent, with the value `off` for off. If the script
+environment has a Cloudflare API
 token name or a `BUNNY...KEY` name, every request gets 503
 `forbidden_credential`. If the script cannot list its environment, every
 request gets 503 `environment_unreadable`. The list call is not measured on
@@ -131,18 +186,40 @@ Bunny.
 
 The name check is a trip wire. It does not find a key under another name. The
 exact lists in `cloudflare-config.mjs` and `bunny-config.mjs` are the control.
-No install command uses them yet.
+The install command makes and checks these lists.
 
 ## Bundles
 
 `deno run -A management/bundle/build.mjs` builds one bundle for each host in
 `management/bundle/dist/` and writes their digests to
 `management/bundle/manifest.json`. Use Deno 2.9.9. The bundler is part of that
-version. Only the manifest is committed. Run the command after you change a
-file that a bundle holds. A test rebuilds the bundles and compares the digests.
-`verifyBundle` in `management/bundle/verify.mjs` checks the files before an
-upload. `verifyDeployed` compares what a provider returns. No install command
-uses them yet, and the npm package does not hold the bundles yet.
+version. `verifyBundle` in `management/bundle/verify.mjs` checks the files
+before an upload. `verifyDeployed` compares what a provider returns. The npm
+package holds the bundles and the manifest.
+
+A bundle holds the pages, the passkey routes and the write routes also when the
+switch is off. A test makes sure that no bundle holds text of a test or a
+fixture. The size of `service.mjs` before and after
+[#3926](https://github.com/skyphusion-labs/pagefeather/issues/3926), in bytes:
+
+| Host | Before | Before, gzip | After | After, gzip |
+| --- | --- | --- | --- | --- |
+| Local | 53,738 | 16,380 | 87,529 | 27,813 |
+| Cloudflare | 50,162 | 15,164 | 84,021 | 26,594 |
+| Bunny | 56,996 | 17,628 | 90,819 | 29,015 |
+
+### For contributors
+
+The manifest and `dist/` are committed. A change to any file that a bundle holds
+changes its digest. A pull request that lands after another one must rebuild on
+top of it. The command, from the repository root, is:
+
+```sh
+deno run -A management/bundle/build.mjs
+```
+
+Commit `manifest.json` and `dist/`. A test rebuilds the bundles, compares them
+with the committed files and prints this command when they differ.
 
 ## Runtime wiring
 
@@ -151,11 +228,23 @@ A wrapping Worker module can give private adapters in `env.CONTROLLER` and call
 once per environment. A JSON binding alone cannot supply functions.
 
 A Bunny wrapper calls `serveBunny(BunnySDK, config)` from `hosts/bunny.mjs`.
-`config` holds `origin` and the adapters. The bundle pins
+`config` holds `origin`, `environmentNames` and the adapters. `environmentNames`
+is the list of the names of the script variables and secrets. Without a list, the
+script answers 503 `environment_unreadable`. The bundle pins
 `@bunny.net/edgescript-sdk` 0.13.0 and includes it.
 
 - `auth.lookup(digest)` reads the current record and grants by SHA-256 hex.
   Reject inactive stores and stale generations. Return null for no record.
+- `ready()` is the check of the store for each protected request. It throws when
+  the store is not, or is no longer, the store of this service, and the route
+  then answers 503. A host with `auth` and no `ready` is not built: a Worker
+  answers 503 on each path, and `serveBunny` throws. Each of them writes
+  `store_check_missing` to the log. `serveBunny` also throws, with `two_stores`,
+  for `auth` together with `driver` or `createStore`.
+  Adapters that check their store in `auth.lookup` say so with the exact value
+  `ready: 'self-checked'`. The service then makes no check of its own, so
+  `auth.lookup` must refuse a store that moved. A store from `createStore`
+  cannot say this.
 - `operations.get(tenant, site, id)` returns the scoped row or null.
   `operations.historyPage(tenant, site, {limit, cursor})` returns
   `{operations, nextCursor}`. Both methods may return promises. Scope all

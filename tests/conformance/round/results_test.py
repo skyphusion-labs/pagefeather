@@ -29,7 +29,7 @@ class Rows(unittest.TestCase):
         rows, issues = R.build_rows(INFO)
         self.assertEqual(issues, [])
         self.assertEqual(len(rows), 3)
-        self.assertTrue(rows[0].startswith("| #2548 approach A wp | Paid (approach A, Hyperdrive, Azure eastus) | 2026-12-17 | n/a | Main `aaaaaaaa`, box `cq7k2mp-b01`"))
+        self.assertTrue(rows[0].startswith("| #2548 approach A wp | Paid (approach A, Hyperdrive, Azure eastus2) | 2026-12-17 | n/a | Main `aaaaaaaa`, box `cq7k2mp-b01`"))
         self.assertIn("**19 expected, 3 unexpected of 22**, skipped 0.", rows[0])
         R.validate_out(out_of(rows))
         # the generator of the README accepts them (the one reader that must never exit 2)

@@ -1,0 +1,10 @@
+[
+  {
+    "file": "hello.test.js",
+    "title": "Hello World > Should load properly",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 6695,
+    "result": "passed"
+  }
+]

@@ -88,11 +88,12 @@ AUTOINCREMENT, so a ROLLED-BACK insert's id IS reused by the next insert.
 - Every channel out of the request is one of three kinds:
   - held until the request ends (mail);
   - deferred until the frame is kept (KV L2);
-  - a commit point (outbound non-GET HTTP, R2 delete and copy).
+  - a commit point (outbound HTTP except GET, HEAD and OPTIONS, R2 delete and copy).
 - An id taken before a commit point is KEPT and never reused; the test shows the next insert after a
   commit point gets a new id.
-- One residual: an outbound GET carries an id in its URL and is not a commit point. A GET must not change
-  remote state by HTTP's contract. If a plugin breaks that contract, its effect survives the rollback.
+- One residual: outbound GET, HEAD and OPTIONS requests do not create a commit point.
+  A plugin can send an id in the URL before the frame is kept. If the remote service changes state
+  on that request, the effect survives the rollback and a later insert can reuse the id.
 
 ## What the client sees (ruling (iii))
 
@@ -100,12 +101,15 @@ AUTOINCREMENT, so a ROLLED-BACK insert's id IS reused by the next insert.
   is one subrequest, on that path only. `/_frame` is refused to clients (404); a spike-token holder may
   read it. The object answers it before its public-origin guard: it needs no origin (pf352f at `ebb62f5`
   got 500 "missing x-wp-public-origin" on every probe, so a proven rollback still got today's message).
-- Only `rolled-back` with 0 commit points PROVES nothing was kept. The client then gets a 500 with
-  `x-write-loss: rolled-back`, `x-write-undone: <rows>`, and "The request did not complete. Nothing was
-  saved. You can try again." JSON for REST and Store API clients.
+- Only `rolled-back` with 0 commit points proves the site database kept none of the request's writes.
+  The client gets HTTP 500 with `x-write-loss: rolled-back` and `x-write-undone: <rows>`.
+  The original message was "The request did not complete. Nothing was saved. You can try again."
+  Since #3852 the message is "The request did not complete. Nothing was saved in the site database.
+  Check external services before you try again." REST and Store API clients get JSON.
+  A remote service can still have acted on a GET. See the [rollback limit](../guide/limits.md#a-rollback-cannot-undo-a-remote-action-3852).
 - Anything else (unknown, open, kept, ended-at-reset, or rolled back after a commit point) gets today's
   "some changes may have been saved; check before you try again".
-- **Double posts:**
+- **Double posts in the original tests** (these results do not cover remote effects):
   - WordPress nonces are not stored, so a retry is valid and applies once;
   - the block editor does not retry by itself, and autosave is an upsert;
   - a Woo checkout with no payment POST places one order on retry.

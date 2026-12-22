@@ -51,7 +51,7 @@ const siteStatus = await siteStatusService(config);
 const operations = operationStore(auth.db);
 const revision = 'a'.repeat(40); // Synthetic pinned revision for the offline executor.
 const executor = statusExecutor({ auth, revision, siteStatus });
-const controller = { auth, operations, executor, revision };
+const controller = { auth, operations, executor, revision, ready: 'self-checked' };
 const host = Deno.args[2] ?? 'local';
 // The hosted adapters accept one https origin. The loopback listener presents each request under it.
 const origin = 'https://management.example';
@@ -67,7 +67,7 @@ const handlers = {
   local,
   container: local,
   worker: () => hosted(request => worker.fetch(request, { CONTROLLER: controller, PF_MANAGEMENT_ORIGIN: origin })),
-  bunny: () => hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin })),
+  bunny: () => hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin, environmentNames: [] })),
 };
 if (!Object.hasOwn(handlers, host)) throw new Error('Unknown controller fixture host');
 handler = handlers[host]();

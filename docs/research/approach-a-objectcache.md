@@ -52,7 +52,7 @@ Off switch and knobs (written into wp-runtime.php as PHP constants):
 - `OBJECT_CACHE_GROUPS` is the persist allowlist, sanitized to `[A-Za-z0-9_,-]`. Default `theme_json` (#494 took `terms` out). `options` is dropped from it even when named (#491: a stale `alloptions` read in one isolate, then a form re-save, is a lost update; measured on wp-a-lean, 7 of 20 reads stale right after a write).
 - `OBJECT_CACHE_TTL` is the bounded TTL in seconds, clamped to 0 to 3600. Default 10.
 - `THEME_JSON_CACHE` (unless `off`) also enables the salted theme.json cache (php/theme-json-cache.php), the worked example of the salted path.
-- The request header `x-oc-off` forces the cache off for one request, and is honored only with a valid spike token (like `x-ast-cache-off`), so a visitor cannot disable it. It gives a clean same-binary off bracket.
+- The request header `x-oc-off` forces the cache off for one request, and is honored only with a valid spike token (like `x-ast-cache-off`), so a visitor cannot disable it. It gives a clean same-binary off bracket: nothing is read from the persistent store or kept in it. A `set`, `replace`, `incr` or `delete` still drops the stored entry (pagefeather#4027), so a later request does not read an old value. Thus a request that writes makes delete calls (and one version read for a versioned group), and the next request with the cache on reads those keys from the database.
 
 ## Instrumentation
 

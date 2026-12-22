@@ -120,17 +120,15 @@ ok('PDF descriptor adds the BROWSER (Browser Rendering) binding',
 ok('PDF descriptor adds an INVOICE_TOKEN generated secret',
   typeof bDosqlSecrets({ mediaBucket: 'm', siteOrigin: 'https://x', enable: ['pdf-invoices'] }).INVOICE_TOKEN === 'string');
 
-// ---- #201 Phase 1 wave 2: object-cache L2 KV + durable email queue (DEFAULT-ON) --
+// ---- #201 Phase 1 wave 2: object-cache L2 KV + durable email queue (L2 opt-in since pagefeather#2648) --
 // These are default-on, so the default set now carries them. Their binding TYPES
 // (kv_namespace, queue) MUST be in USER_OK: test 1 at the top of this file reads
 // USER_OK from bindings.py and fails if any emitted type is not allowed, so that
 // single check couples the USER_OK fix to this wave. Here we assert the var + the
 // binding are present by default; provision-test proves the per-site injection.
-// object-cache L2 (#218) is DEFAULT-ON and per-site: present in the default set.
-ok('object-cache L2 is ON by default (OBJECT_CACHE_L2 = on)',
-  varOf('OBJECT_CACHE_L2') && varOf('OBJECT_CACHE_L2').text === 'on');
-ok('the OC_KV object-cache L2 namespace binding is in the default set (kv_namespace)',
-  byType('kv_namespace').some((x) => x.name === 'OC_KV'));
+// object-cache L2 (#218) is OPT-IN since pagefeather#2648: absent from the default set.
+ok('object-cache L2 is OFF by default (no OBJECT_CACHE_L2 var, so the runtime reads it as off)', !varOf('OBJECT_CACHE_L2'));
+ok('no OC_KV object-cache L2 namespace binding in the default set', !byType('kv_namespace').some((x) => x.name === 'OC_KV'));
 // durable async email (#190) is OPT-IN (default:false): default-on would divert order
 // mail to a queue whose consumer subscription is a Phase-2 post-deploy step. So it is
 // ABSENT by default and appears only when the descriptor is enabled.

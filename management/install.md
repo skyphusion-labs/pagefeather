@@ -1,0 +1,420 @@
+# Install the hosted management service
+
+Status: one end-to-end run (#3927) passed on Cloudflare, Bunny and local SQLite on
+2026-12-22. It ran `install`, the operator commands, `move-store` and `remove`. It did
+not run `upgrade`. See the [run record](../docs/results/runs/3927-management-service.md) and [Limits](#limits).
+
+```
+pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
+pagefeather manage install|status|upgrade|remove --provider local
+```
+
+Run `pagefeather manage --help` for the options.
+
+## Hosted writes
+
+The store drivers for D1 and Bunny Database write. Each driver has one constant for this,
+and no option or variable changes it. If a release sets a constant to false:
+
+- `install` stops with `hosted_writes_off` and makes nothing.
+- `upgrade` stops the same way only when the store needs a change of its schema.
+- `status` and `remove` work. `remove` writes nothing to the store.
+- The operator commands that only read work: `list`, `site list`, `passkey pending`, and
+  `policy` without `--self-confirm`. Every other operator command stops with
+  `hosted_writes_off` before it calls a provider.
+
+This is not the [write switch](#the-write-switch). The switch of the service is off on a
+first install.
+
+## The write switch
+
+`manage install --writes on` turns on the write routes and the passkey pages of the service.
+The switch is off on a first install. A repeat install without `--writes` keeps the setting.
+`install`, `upgrade` and `status` print the setting of the record.
+
+- Off always works. On an installed service, `install --writes off` sends the switch first. It
+  does not call the store, so it also works while hosted writes are off or the store does not
+  answer. Give it with no other change.
+- On needs your word. If the service and the record do not agree, `install` without `--writes`
+  and `upgrade` stop and change nothing. `status` is red and names both sides.
+- While hosted writes are off, a hosted `install` other than `--writes off` is refused, and so
+  is `upgrade` of a record that has the switch on.
+
+With the switch off, a hosted service gives its store a driver that refuses each write and
+sends nothing to the database.
+
+A local service reads the switch when it starts, so restart it with the printed command.
+
+### What "off" and "on" mean on a hosted service
+
+`--writes off` says "off" only when the running service showed it. The command sends a write
+with no token every half second, each on a new connection. It says "off" only after 61 answers in
+a row that are the answer of an unknown path, which is a quiet time of about 30 seconds. Each other
+answer starts the time again. It reads for 2 minutes at most. If the quiet time does not come, the
+command says "not confirmed" and exits 3. `install --writes on` and `upgrade` with the switch on
+wait for the service in the same way. `status` makes one read, from one place, and says so.
+
+For each read of these waits, the command opens a new HTTPS connection and speaks HTTP/1.1. A wait
+does not end as good if it used fewer connections than reads. These reads do not use
+`HTTPS_PROXY`. So on a computer that can reach the service only through a proxy, a wait ends as
+"not confirmed".
+
+**An old copy of the service can answer for some seconds after a change.** Measured on Cloudflare
+on new Workers, from one location, on one day, in few runs: some requests went to the version from
+before, up to 14.1 seconds after the command had ended, and one time a copy with writes on answered
+after five good "off" answers. The wait is longer than what was seen. It is not proof for each
+location.
+
+The reads are from one place. Other places can be later. **To stop new writes at once in each
+place, use `manage suspend --tenant T --site S` for each site**, because the store decides that
+one. A suspended site takes no new change, passkey registration or decision. A requester can
+still cancel its own queued change.
+
+On Bunny, `status` reads the visitor header one time and does not wait. It also names each enabled
+rule of the pull zone that the install did not make, and exits 3. Such a rule can change what a
+visitor gets on a path that `status` does not read.
+
+If `--writes off` stops with an error, or exits 3, writes can still be on. Use `suspend`, then
+run the command again.
+
+### Bunny
+
+A Bunny script has a draft and a published release, and a publish takes the draft.
+
+- A variable is not reliably seen by the running service before a publish. So `--writes off`
+  publishes. It publishes only when the draft is the code that the record names. If the draft is
+  another one, nothing is published, the draft stays, and the command exits 3. A repeat of
+  `install` replaces the draft.
+- After the publish the command reads the published code, because the draft can change between
+  the read and the publish. A publish by another person in that time takes effect. If the
+  published code is not the recorded code, or it was not read, the command does not say "off":
+  writes may be on and the running code is not known. Use `suspend`.
+- `install` and `upgrade` send "off" before all other variables, also when the switch is on.
+  They send "on" last, after the published code was read back. So each `upgrade` has a short
+  time with writes off.
+- The draft is read again directly before the publish of "on". If that publish or the read of the
+  published code after it fails, the command sends "off", publishes only the recorded code, and
+  says that writes may be on.
+- After that stop the record still says "on", and the service was sent "off": they differ. Run
+  `install --writes off` to keep writes off, or `install --writes on` after you fix the cause.
+
+While an `upgrade` or a change of the service store token runs, a read on a hosted service can
+change between the answer 200 and the answer 503.
+
+## Status and the audit chain
+
+`status` prints the `count` and `full` value of the audit chain in the store. Keep the pair
+outside the provider. Give it back with `--audit-count` and `--audit-full`, and `status`
+checks that the first rows are still the same. A difference is red (exit 3).
+
+## Service configuration
+
+`install` sets these on the service. `status` compares them.
+
+| Name | Value |
+| --- | --- |
+| `PF_MANAGEMENT_ORIGIN` | the one origin of the service |
+| `PF_MANAGEMENT_STORE_ID` | the store of this install |
+| `PF_MANAGEMENT_GENERATION` | the generation of its writer |
+
+Bunny also gets the database URL and the database token as script secrets. Cloudflare binds
+the database to the Worker.
+
+## The record
+
+`install` writes a record file before it makes anything. The default is
+`~/.pagefeather/manage-<provider>.json`, mode 600. It holds names and ids, and no token or key.
+A Bunny record also holds 16 hex characters of a digest of the key, to show that a later run
+uses the same key.
+
+**The record is the only list of what was made. Keep a copy.** If you lose it, the resources
+stay live, with their service credential, until you delete them by hand. A list from the
+provider does not replace it: a list can show nothing while resources exist.
+
+The commands do not take the record as proof. The record must be a regular file of this user with
+mode 600, and its name must have the form that `install` makes (`pf-mgmt-` and 8 characters). A
+resource is used or deleted only if it has the name that `install` gives to that kind for this
+record. A custom domain must also lead to that Worker. A Bunny pull zone is different, because
+Bunny adds a hyphen and some characters to its name: it must have such a name and be linked to the
+recorded script. `remove` reads that link and keeps it in the record before it deletes the script.
+If it cannot read the link, it keeps the script and exits 3. **The limit that stays:** a record that someone changed can name the resources of
+another `pf-mgmt` install in the same account, and the commands then act on that install.
+
+## A new API token
+
+A new Cloudflare token can get 401 for some seconds. `install` waits at most 20 seconds on its
+first read. It never sends a create again.
+
+## A lost reply
+
+If a create call gets no reply, the command stops and does not send it again. `status` and
+`remove` name that step and exit 3. Then do one of these:
+
+- Find the resource in the provider dashboard. Run `install` with `--resolve-step KIND=ID`.
+  A lost Edge Script create leaves two steps, `script` and `pullzone`: give both ids. While the
+  pull zone step is unknown, `remove` keeps the script.
+- Give the step up with `--abandon-step KIND`. The record never makes that resource again.
+  To install, start a new record with `--record`, and delete the old resource by hand.
+
+## A delete that is not proven
+
+`remove` counts a resource as gone only after some reads in a row do not find it, and no list
+shows its id or name. An empty list proves nothing. `remove` cannot prove a delete, and it exits
+3 each time, when:
+
+- a delete was sent and you then changed the account key; or
+- you deleted the resource by hand.
+
+First look in the dashboard of the provider. If the resource is not there, add
+`--accept-unproven-delete KIND` to `remove` (`database`, `script` or `pullzone`; with
+`--delete-store` for the database). It records the resource as removed, says that this is not
+proven, and exits 3. Each later `remove` of this record also exits 3. When it accepts the
+database, no revoke of the service store token can be sent, and it says so.
+
+A Bunny key of another account also reads "absent". So the option is taken only when the key
+works (the provider answers a read) and one of these is true:
+
+- it is the key that the record holds. The record keeps 16 characters of a digest of the last
+  key that made or read a resource of the install. A Cloudflare record names its account; or
+- it reads a resource of the record.
+
+When the key was replaced and nothing of the record is left, the option is refused: this key
+cannot be shown to be of the same account. Look in the dashboard of the provider, and if nothing
+of the install is there, delete the record file by hand.
+
+A Bunny pull zone is deleted only when it is linked to the script of this install. If the
+script is not there and no link was kept, `remove` cannot show that the zone is yours. It does
+not delete it. When everything else in the record is removed, or the store is kept by your
+choice, it prints the id, the name and the host name by which you can tell. If the zone is
+yours, delete it in the Bunny dashboard, then run `remove --accept-unproven-delete pullzone`.
+This records the zone as removed by you, not proven, and `remove` exits 3. It takes a zone only
+when it reads absent, when the script of this install is not linked to it, and when the key is
+taken as above. Do not delete the record file while `remove` says so: the record is the
+only list of what can still be live.
+
+`status` does not read the store after `remove` ended its service tokens, because a read would
+make a new token.
+
+## The host name
+
+Passkeys belong to the host name of the service. Use a name on a domain that you control. A
+provider name (`workers.dev`, `b-cdn.net`) cannot move with you. Give no first registration
+link until you run `install --accept-host-name HOST`. A new host name ends every passkey.
+
+## Local target
+
+`install --provider local` makes a SQLite store file with mode 600 beside the record, applies
+the schema, and prints the command that starts the service on the loopback address. It never
+replaces a store. `--port` and `--store` set the port and the file. A new port is a new origin,
+and it is refused. To move a store to a new schema, stop the service, make a backup, and run
+`upgrade --provider local`.
+
+`remove --provider local` keeps the store file and the record, and prints the path of the store.
+With `--delete-store` it deletes the store file, then its `-wal` and `-shm` files and then the
+record. It deletes only a regular file that the record names and that holds the store id of the
+record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
+fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
+finishes a delete removes only the side files that were there at the store id check.
+
+It refuses while the local service runs. It checks two things: a program that answers on the
+port of the record, and a transaction on the store file. It does not see a service that was
+started on another port, or another program that has the file open and does nothing with it.
+Stop each of those yourself first.
+
+## Move the store
+
+`move-store` makes a new database, copies the management state into it, and gives it to the same
+service with the same host name. The old database is kept. Writes stop during the move.
+
+1. It makes a new database with the schema and no other row.
+2. It pauses the old store. Work that is still queued is cancelled by the move.
+3. It copies the state into a snapshot file beside the record (mode 600), and stages it in the new
+   store. The record holds the digest of the file. A file with another digest is not used.
+4. It retires the old store, then opens the new one. At each moment at most one of them takes writes.
+5. It writes the new database into the record.
+6. It gives the service the new store (Cloudflare: a new upload; Bunny: the variables and a publish;
+   local: start the service again with the command that is printed).
+7. It ends the service token of the old database (Bunny).
+
+Then:
+
+- Every bearer token is revoked. Run `rotate` for each principal that needs one.
+- Every passkey is off. Run `passkey enable` for each one.
+- The record holds both databases. `remove` keeps them. `remove --delete-store` deletes them.
+
+After step 6 (Cloudflare and Bunny), an old copy of the service can still answer, and it names the
+old store. So the command sends a short-lived token of the new store to the service until it was
+taken without a break for 30 seconds and at least 20 times, on new connections. Each other answer
+starts both again. If that does not happen in 2 minutes, the move is "not confirmed" and the command exits with 3.
+Run it again. A late write of an old copy does not change the old store: that store refuses each write
+that names its earlier writer.
+
+A run that stops can be repeated. It reads what is done from the two stores, and not only from the
+record. While a move is not finished, `install` with writes on and `upgrade` are refused.
+
+`move-store --cancel` goes back to the old store. It is possible until the new store is open and in
+the record. The new database then takes no write, and it cannot be used again. If the old store is
+retired and the new store does not answer, the old store stays closed to writes. The output says if
+the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
+the old store is not retired.
+
+Two cases have no way out. The old store then stays closed to writes, and no command opens it:
+
+- Bunny and Cloudflare: the old store is retired and the new database is gone (on local, run
+  `move-store` again: it makes the new file again from the snapshot file);
+- the old store is retired and the snapshot file is gone or changed. Keep this file until the move
+  ends.
+
+If a move ends while a store token of this install may still be valid, the command says so and exits
+with 3. Run "upgrade --rotate-store-credential" until that line is gone.
+
+The snapshot file holds token digests and passkeys. The command deletes it when the move ends or is
+cancelled. `status` says when one is left.
+
+On local, a lost store file can come back after a move or a cancel, for example from a backup. Delete
+it, and do not start a service on it. It can still hold tokens, passkeys and an open store.
+
+## Operator commands
+
+These commands change who can do what. No HTTP route does this work. Each one checks the schema
+version and digest of the store first, and writes its audit row in the same transaction.
+
+Each command checks all its arguments before it opens the store. On Bunny, to open the store makes
+a database token. After a `remove` that kept the store, a command makes a new token, so run `remove`
+again to end it. While another command holds the record, a command does not open a hosted store.
+
+| Command | What it does |
+| --- | --- |
+| `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. A tenant or site id has 1 to 256 of `A-Z a-z 0-9 _ -`, so that it fits in a link. |
+| `tenant list` | Show each tenant with its counts. `status` shows the same lines. |
+| `site list` | Show the sites of a tenant. An empty list does not prove that there are none. |
+| `enroll` | Enroll a site with its exact `https` admin origin. It is refused while the site is suspended. |
+| `policy` | Show or set `--self-confirm yes\|no`. |
+| `suspend` | Stop the site. A queued change cannot start. |
+| `resume` | Start a suspended site again, with the same admin origin. It has its own audit row. |
+| `list` | Show the enrollment, policy, grants, passkeys and tokens of a site. |
+| `grant add`, `grant remove` | Give or take one action for one person on one site. |
+| `rotate` | Make a token. With `--token-id`, revoke that one after the new one is stored. |
+| `revoke` | Revoke a token by its id. The id is not the secret. |
+| `passkey link` | Print a one-time registration link (10 minutes). |
+| `passkey pending` | Show the passkeys that wait. |
+| `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
+| `passkey revoke` | Disable one passkey. |
+| `passkey enable` | After a store move, turn on one passkey. The first run shows when it was made. Ask the person, then run it again with `--created`. |
+
+A token or a link is shown once. The command prints it only to a terminal, unless you add
+`--print-secret`. No command takes a secret as an argument.
+
+`passkey pending` does not show the short code, and no flag shows it. The person reads it out from
+their own screen and the operator types it. If the command printed it, an operator could accept a
+passkey without that check, also one that another party registered with a stolen link.
+
+The audit chain names each operator command with the label of `--actor`. Without it the label is
+`operator` for a hosted store, and the user of this machine for `local`.
+
+With `--self-confirm no`, a second approver is necessary. That is not built yet (#3892), so every
+package confirmation is refused.
+
+On Bunny Database a write that was reported can be lost. `suspend`, `revoke`, `grant remove`,
+`passkey accept` and `passkey revoke` wait 15 seconds, read the change back, and say
+`not confirmed` if it is not there.
+
+On a hosted install, the operator commands open the store with the operator credential from
+the record. They take `--token-file` and `--account` as `install` does.
+
+## A store request that is refused
+
+When the provider refuses a store request, the command prints the status of the reply, the code and
+the text of the provider, and a plain reason if it knows one. The text holds no key, no account or
+database id and no host name of the database. A run of 24 or more token characters is taken out too,
+because it can be a part of a key. On Cloudflare, a daily limit of the D1 plan is one such reason: it starts again at
+midnight UTC. `install`, `upgrade` and `move-store` also name the steps that are done; run the same
+command again. A refused read stores nothing. For a write with no clear answer, the command says that
+it is not known if the write was stored. The running service gives a visitor `store_unavailable`
+and no text of the provider. These reasons were tested with simulated providers only.
+
+## Credentials
+
+| Function | Cloudflare | Bunny |
+| --- | --- | --- |
+| Operator (these commands) | API token in `CLOUDFLARE_API_TOKEN` or `--token-file` | API key in `BUNNYNET_API_KEY` or `--token-file` |
+| Service to its store | D1 binding, no credential | a token for the one database, in a script secret |
+
+The Bunny service token has no end date. `status` shows the date it was made. To replace it,
+run `pagefeather manage upgrade --provider bunny --rotate-store-credential` (see "Revoke").
+
+On Cloudflare the operator commands need only D1 access: give them a token with D1 permission for
+the one account, not the token of `install`.
+
+To read or set up a store, these commands use the operator credential: the D1 query API on
+Cloudflare, and on Bunny a database token that ends after 15 minutes. That token is read-only when
+the command only reads. A token that ends only by its end time can work for about one minute
+more. This was measured on 2026-12-22 on one account; Bunny does not promise it.
+
+## Remove
+
+`remove` deletes only what the record names, after it reads each id and finds the recorded
+name there. It keeps the database unless you add `--delete-store`. It cannot see resources
+that are not in the record. A released provider host name can be taken by another party,
+and the passkeys stay on the devices.
+
+On Bunny, `remove` revokes the service token first, reads the refusal while the database is
+alive, and only then deletes the database with `--delete-store`. If it cannot read the refusal, it
+keeps the database, says "not confirmed" and exits 3. Run it again.
+
+If one recorded resource does not pass the checks in "The record", `remove` says so, does not
+delete it, deletes the others and exits 3.
+
+A delete can succeed while its last read is lost. The record keeps that the delete was sent. A
+later `remove` with the same key (Bunny) or account (Cloudflare) confirms it, if the resource
+answers 404 and the list of that kind shows other entries or is read in full.
+
+## Revoke
+
+On Bunny, a revoke ends every token of that one database. A live test on 2026-12-22 UTC showed
+that a second database was not touched, and that the old token was still taken 0.3 seconds after
+the call and refused 3.6 seconds after it (#3870; one run, region `NY`). So the command does not
+trust the answer of the call. It makes a test token that ends after 30 minutes (and about one minute more, as above), proves that the database accepts it, sends the
+revoke and then reads with the test token each second, at most 60 times, until the database
+answers 401 or 403. Each other answer, 404 too, is not a refusal.
+
+The call is `POST /database/v2/databases/{id}/auth/revoke`.
+
+`upgrade --rotate-store-credential` does these steps: revoke, make a new token, set the secret,
+publish, and then ask the service until it shows that it reads the store. **The service is down
+for a short time**, from the revoke until the new code is live. If the command stops in between,
+run it again.
+
+Before a token is made or revoked, the record gets a mark. Only a revoke with its refusal read
+takes the mark away. While the mark is there, a service store token of this install may still be
+valid: `install`, `status` and `upgrade` say so and exit 3. Run
+`upgrade --rotate-store-credential` until the line is gone.
+
+## Bunny database
+
+| Item | Value |
+| --- | --- |
+| Name | `pf-mgmt-` and 8 characters. The provider takes at most 16 characters. |
+| Primary region | `NY`. Change it with `--region`. |
+| Storage region | `us-east-1`. Change it with `--storage-region`. |
+| Replicas | none |
+
+The two options are used only when `install` makes the database. If the provider refuses a
+region, the command shows the refusal text of the provider and nothing is made.
+
+## Limits
+
+- The end-to-end run on real accounts ([run record](../docs/results/runs/3927-management-service.md)) is the only live test of the
+  `manage` commands. It did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
+  client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
+  Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
+  secrets, code upload, publish, read back and delete passed.
+- A second test checked the Bunny revoke call. The `remove` and rotation steps around it did not
+  run on a real account.
+- Not checked live: adding a host name and its certificate, the provider lists, and each part that
+  no test called.
+- `move-store` ran live in the end-to-end run only ([run record](../docs/results/runs/3927-management-service.md)).
+  The failure cases were tested with simulated providers only.
+- No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
+- The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
+  refuses each request that is not for its one origin.

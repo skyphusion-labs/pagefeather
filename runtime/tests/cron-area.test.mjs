@@ -26,7 +26,7 @@ function ctx(over = {}) {
 		fault: { endFailOn: false }, stats: { failures: [] }, lfs, packs, OPCACHE_BOOT: null, WRITE_LOSS_EVENT: 'write-loss', ENGINE_RECYCLE_MIB: 100, PRIVATE,
 		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
 		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
-		undo: () => ({ arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }), finishCacheDrops: async () => {} }),
+		undo: () => ({ arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
 		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
 		...over,
 	};
@@ -167,4 +167,13 @@ test('pagefeather#3221 (REVIEW-3255-ERNST F2): the cron leg binds the alarm obje
 	assert.equal(atLock, null, 'not set when the lock is taken');
 	assert.equal(atBoot, storage, 'set before the leg boots or reuses the runtime');
 	assert.equal(x.packs.storageOf, 'php-0');
+});
+
+test('runCron: the leg starts its own object-cache request state, not the one the last request left (#4026)', async () => {
+	let begun = 0;
+	const oc = { ocReq: { writes: new Set(['posts\0old']), poisoned: true }, ocL2W: { beginRequest: () => { begun++; } } };
+	await leg({ oc });
+	assert.equal(oc.ocReq.poisoned, false, 'a poisoned request would stop every store write of the leg');
+	assert.equal(oc.ocReq.writes.size, 0);
+	assert.equal(begun, 1, 'the PUT cap starts again');
 });

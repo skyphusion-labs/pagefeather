@@ -13,6 +13,14 @@ export class NoReply extends Error {
   }
 }
 
+// The cause of a 404 without the mark of the test Worker. It came in a live run, three times in less than a
+// second, so a new try at once gets it again. After this wait fetch also opens a new connection, because it
+// closes one with no request for about 4 s. The header 'connection: close' does not do that on HTTP/2.
+export const NOT_OURS = 'HTTP 404, not from the test Worker';
+export const NOT_OURS_WAIT = 10000;
+export const waitBefore = error => lostBy(error)?.why === NOT_OURS ? NOT_OURS_WAIT : 0;
+export const sleep = ms => new Promise(done => setTimeout(done, ms));
+
 // Text for the terminal and the result file: no address, key, id or name.
 export const clean = text => String(text)
   .replace(/\w+:\/\/\S+/g, '<address>')
@@ -52,7 +60,7 @@ export async function request(url, options) {
   try { response = await fetch(url, options); text = await response.text(); }
   catch (error) { throw new NoReply(errorType(error), ms()); }
   if (response.status >= 500) throw new NoReply('HTTP ' + response.status, ms());
-  return { status: response.status, ok: response.ok, text, ms: ms() };
+  return { status: response.status, ok: response.ok, text, headers: response.headers, ms: ms() };
 }
 
 // A failure as data. A failed constraint is a normal answer, so it gives null.
@@ -61,11 +69,25 @@ export function failure(error) {
   if (!lost && /constraint/i.test(String(error?.cause?.message ?? error?.message))) return null;
   return { lost: !!lost, why: reason(error), ms: lost?.ms ?? null, when: lost?.when ?? Date.now() };
 }
+// The failures under the part of a run that runs now. The store turns a failure into 'unknown'. One live case
+// failed with a single 'unknown' that has no known cause. This list is here so that the next one names itself.
+// It never changes a verdict.
+const MOST_FAILURES = 20;
+export function failureList(started) {
+  let count = 0, list = [];
+  return {
+    add({ lost, why, ms, when }) {
+      count++;
+      if (list.length < MOST_FAILURES) list.push({ lost, cause: clean(why), requestTime: ms, sinceStart: when - started });
+    },
+    take() { const found = { count, list }; count = 0; list = []; return found; },
+  };
+}
 // The same driver, but sink gets each failure. The store hides the cause of a failure.
-export const watched = (driver, sink) => Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
+export const watched = (driver, sink) => ({ work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
   try { return await driver[name](input); }
   catch (error) { const found = failure(error); if (found) sink(found); throw error; }
-}]));
+}])) });
 
 // A driver for one try. At the first lost reply the try is over: 'lost' rejects,
 // and no call of this try gets an answer after that. So a lost reply can never
@@ -78,7 +100,7 @@ export function oneTry(driver) {
   const never = () => new Promise(() => {});
   return {
     lost, settled: () => Promise.allSettled([...open]),
-    driver: Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
+    driver: { work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
       if (over) return never();
       const sent = driver[name](input);
       open.add(sent);
@@ -90,6 +112,6 @@ export function oneTry(driver) {
         if (!over) { over = true; end(error); }
         return never();
       } finally { open.delete(sent); }
-    }])),
+    }])) },
   };
 }

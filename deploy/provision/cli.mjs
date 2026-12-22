@@ -22,8 +22,8 @@ import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } 
 import { join, resolve } from 'node:path';
 import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
-import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
-import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
+import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, objectCacheAtUpdate, OC_L2_RECORD, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
+import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
 import { updateSite, readSite, listSites } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
@@ -297,8 +297,16 @@ export async function loadModules(dir) {
 // to the always-on default set. PDF order invoices (#227): WP_PDF_INVOICE set and
 // not 'off' provisions the Browser Rendering binding + the INVOICE_TOKEN secret,
 // and index.js pdfInvoiceEnabled() then enables the feature with no further gate.
+// pagefeather#2648: the persistent object cache of a b-dosql site is opt-in. OBJECT_CACHE_L2=on enables the descriptor (var,
+// binding, namespace, record). OBJECT_CACHE_L2=off is recorded too, so a later change of the default leaves the site alone.
+function objectCacheOffVars(env) {
+  const v = env.OBJECT_CACHE_L2;
+  if (v !== undefined && v !== '' && v !== 'on' && v !== 'off') throw refused(`OBJECT_CACHE_L2 must be on or off, not ${v}. Nothing was run.`);
+  return v === 'off' ? ['OBJECT_CACHE_L2', OC_L2_RECORD].map((name) => ({ type: 'plain_text', name, text: 'off' })) : [];
+}
 function bDosqlEnabledIntegrations(env) {
   const enable = [];
+  if (env.OBJECT_CACHE_L2 === 'on') enable.push('object-cache-l2');
   if (env.WP_PDF_INVOICE && env.WP_PDF_INVOICE !== 'off') enable.push('pdf-invoices');
   // Zone edge-cache purge-on-publish (#205/#256): default-OFF, turned ON only when
   // the site HAS a zone (WFP_SAAS_ZONE_ID, the zone it terminates on) AND the shared
@@ -420,7 +428,7 @@ async function buildCfg(parsed, env, fetched) {
       // The FULL b-dosql binding + var set from the ONE shared source (the same
       // the provisioning Worker uses), so the CLI and the Worker cannot drift on
       // what a b-dosql site needs.
-      resourceBindings: bDosqlBindings(bdosqlOpts),
+      resourceBindings: [...bDosqlBindings(bdosqlOpts), ...objectCacheOffVars(env)],
       // The b-dosql bundle defines the PhpRuntime SQLite DO; declaring it in a
       // migration is mandatory (API 10061 otherwise, #158).
       sqliteClasses: parseJsonEnv('WP_SQLITE_CLASSES', env.WP_SQLITE_CLASSES || '["PhpRuntime"]'),
@@ -808,10 +816,20 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   const dir = kind === 'wp' ? env.BDOSQL_BUNDLE_DIR : env.A_BUNDLE_DIR;
   const mainModule = useFetched ? fetched.mainModule : kind === 'wp' ? (env.WP_MAIN || 'index.js') : (env.A_MAIN || 'index-a-lean.js');
   const modules = useFetched ? fetched.modules : await loadModules(dir);
+  const oc = kind === 'wp' // pagefeather#2648
+    ? objectCacheAtUpdate(live, env, { command: `pagefeather site update ${parsed.name} --edge cloudflare-wfp`, fail: (m) => { throw refused(`site update: ${m}`); } })
+    : { bindings: live };
+  if (oc.line) err(`site update: ${oc.line}`);
+  if (oc.needsKv) { // #2648: the live script binds no namespace, so one under this title is a leftover, as at site add.
+    const title = ocKvNamespaceName(parsed.name);
+    const kv = await freshKVNamespace(ctx, title);
+    oc.bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
+    err(`site update: KV namespace ${title} (${kv.id}) for the object cache.`);
+  }
   const r = await updateNamespaceSite(ctx, {
     ns, name: parsed.name, mainModule, modules,
     compatibilityDate, compatibilityFlags,
-    liveBindings: live, placement,
+    liveBindings: oc.bindings, placement,
   });
   // #1480: keep the registry in step with the placement this upload applied (kind a only).
   let placementNote = '';
@@ -1004,22 +1022,26 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   const admin = r.admin ? { ...r.admin } : { url: `https://${cfg.hostname}/wp-admin/`, user: 'admin' };
   if (adminPath) {
     if (admin.password) admin.passwordFile = adminPath;
-    else if (!installStarted || r.alreadyInstalled) removeAdmin();
+    else if (!installStarted || (r.alreadyInstalled && !r.earlierReplyUncertain)) removeAdmin();
     else err(`site add: keep ${adminPath}; WordPress may have received that password.`);
     delete admin.password;
+    delete admin.unconfirmedPassword; // pagefeather#4031: the file holds it; it is never printed
   }
   const summary = {
     provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname,
     installed: Boolean(r.installed),
     ...(r.existing ? { existing: true } : {}),
     ...(r.installNote ? { installNote: r.installNote } : {}),
+    ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}),
     admin,
     ...(admin.password ? { adminPasswordNote: 'Copy this password now. It is shown only once.' } : {}),
     ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
   };
   // N7: a public Actions log must not print the password: mask it before the JSON that holds it.
-  if (env.GITHUB_ACTIONS === 'true' && admin.password) out(`::add-mask::${admin.password}`);
+  const printed = admin.password || admin.unconfirmedPassword;
+  if (env.GITHUB_ACTIONS === 'true' && printed) out(`::add-mask::${printed}`);
   out(JSON.stringify(summary, null, 2));
+  if (r.cacheWarning) err(`site add ${r.name}: ${r.cacheWarning}`); // pagefeather#4024
   if (!r.installed && r.existing) {
     err(`site add ${r.name}: the site ALREADY EXISTS, so nothing was made and no install ran. Its WordPress install did not finish on the earlier run.`);
     err(`Finish it with the token file you saved on that run (the token cannot be read back from the Worker). The command below is a template: replace <the earlier token file> with the path of that file before you run it; do not run it as printed: ${installFinishCommand(cfg.hostname, '<the earlier token file>')} . `

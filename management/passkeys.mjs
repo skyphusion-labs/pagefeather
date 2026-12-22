@@ -2,9 +2,10 @@
 // change with it (#3865). The rules are in
 // docs/engineering/management-authorization.md, section "Passkeys".
 //
-// No host serves these routes yet. This file reads no clock: the store decides
-// expiry. It holds no session. Each assertion is for one stored record.
-import { actions, packageActions } from './actions.mjs';
+// Off by default. The shared handler serves the routes only when the switch of the
+// host is on (#3926). This file reads no clock: the store decides expiry. It holds
+// no session. Each assertion is for one stored record.
+import { actions } from './actions.mjs';
 import { MAX_TTL, newClaimId, shortCode } from './store.mjs';
 import { completeTestChange } from './test-change.mjs';
 import { WebAuthnError, encodeBase64url, verifyAssertion, verifyRegistration } from './webauthn.mjs';
@@ -47,13 +48,15 @@ const outcome = run => async input => {
 };
 
 // origin and rpId are the configured values of the host, never request values.
+// accepts is the list of actions that a passkey can decide. It is the test change
+// only, as the switch of the hosts says. No host file gives another list.
 // Each function resolves to one of:
 //   { kind: 'ok', ... }        done
 //   { kind: 'refused', reason }  nothing changed
 //   { kind: 'limited', retryAfter }  too many live challenges. Milliseconds to wait
 //   { kind: 'unavailable', error }  the store did not answer; nothing changed
 //   { kind: 'unknown' }        the reply of the store was lost. Do not repeat it.
-export function passkeyFlow({ store, origin, rpId }) {
+export function passkeyFlow({ store, origin, rpId, accepts = [actions.testChange] }) {
   const url = new URL(origin);
   if (url.origin !== origin || url.hostname !== rpId || (url.protocol !== 'https:' && rpId !== 'localhost')) {
     throw new Error('The RP ID must be the full host of the management origin');
@@ -86,7 +89,7 @@ export function passkeyFlow({ store, origin, rpId }) {
     need(decisions.includes(purpose), 'purpose');
     need(uuid.test(operationId), 'input');
     const row = await store.operations.get(tenant, site, operationId);
-    need(row && packageActions.includes(row.required_action), 'operation');
+    need(row && accepts.includes(row.required_action), 'operation');
     return row;
   }
   const decisionChallenge = (nonce, purpose, row) => deriveChallenge(nonce, purpose, row.tenant, row.site, row.id,
@@ -196,6 +199,7 @@ const statuses = { invalid_request: 400, refused: 403, wrong_origin: 403, method
 const reply = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 // retryAfter is absent unless the kind is limited.
 const failure = (kind, retryAfter) => reply(statuses[kind], { error: { kind, retryAfter } });
+export const unavailable = () => failure('unavailable');
 
 const MAX_BODY = 16384;
 async function readBody(request) {
@@ -243,7 +247,7 @@ const route = (path, step, fields) => Object.freeze({
   },
 });
 
-// Off: no host has these in its routes, whatever its switch says.
+// pages.mjs matches these paths. It is the only file that serves them.
 export const passkeyRoutes = Object.freeze([
   route('registration/begin', 'beginRegistration', ['link']),
   route('registration/finish', 'finishRegistration', ['link', 'nonce', 'credentialId', 'clientDataJSON', 'attestationObject']),

@@ -1,6 +1,8 @@
 // The pinned service bundles of N14. The rebuild below is the CI check that the committed digests are current.
 import assert from 'node:assert/strict';
 import { build, buildHosts } from './bundle/build.mjs';
+import { mountCases, mountWorld, pagePaths, identity } from './fixtures/mount.mjs';
+import { serviceStore } from './hosts/store.mjs';
 import { bundleFiles, readManifest, sha256, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
 
 const manifest = await readManifest();
@@ -11,7 +13,15 @@ globalThis.addEventListener('unload', () => Deno.removeSync(directory, { recursi
 
 Deno.test('N14 the committed digests match a rebuild', () => {
   assert.deepEqual(rebuilt, manifest,
-    'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json');
+    'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json and dist/');
+});
+
+Deno.test('N14 the committed bundles are the ones the manifest pins', async () => {
+  for (const host of Object.keys(bundleFiles)) {
+    await verifyBundle(host).catch(() => {
+      throw new Error('management/bundle/dist is stale. Run: deno run -A management/bundle/build.mjs and commit manifest.json and dist/');
+    });
+  }
 });
 
 Deno.test('N14 one changed byte, a missing file or an unknown host is refused', async () => {
@@ -73,7 +83,8 @@ Deno.test('N10 the hosted bundles name no provider account API and no account ke
   for (const host of ['cloudflare', 'bunny']) {
     const source = await Deno.readTextFile(directory + '/' + host + '/service.mjs');
     assert.doesNotMatch(source, accountAccess, host);
-    assert.doesNotMatch(source, /node:|sqlite|child_process/, host);
+    // The SQL text names sqlite_master. The Node SQLite module and its class must not be there.
+    assert.doesNotMatch(source, /node:|DatabaseSync|child_process/, host);
   }
 });
 
@@ -86,6 +97,30 @@ Deno.test('simulated cloudflare: the built bundle serves health on its origin on
   const worker = (await import(await source('cloudflare'))).default;
   assert.equal((await worker.fetch(health(), { PF_MANAGEMENT_ORIGIN: origin })).status, 200);
   assert.equal((await worker.fetch(health(), {})).status, 503);
+});
+
+// The page, passkey and write code as it is after the build, on the adapters of a test.
+const createStore = serviceStore({ storeId: identity.storeId, generation: '1' });
+for (const [title, run] of Object.entries(mountCases)) {
+  Deno.test('simulated cloudflare, built bundle: ' + title, async () => {
+    const worker = (await import(await source('cloudflare'))).default, w = await mountWorld();
+    try {
+      await run(w, (value, driver = w.driver) => {
+        const env = { CONTROLLER: createStore(driver), PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value };
+        return { origin, handle: request => worker.fetch(request, env) };
+      });
+    } finally { w.close(); }
+  });
+}
+
+Deno.test('each bundle has the pages and the passkeys, and no text of a test', async () => {
+  for (const host of Object.keys(bundleFiles)) {
+    const text = await Deno.readTextFile(directory + '/' + host + '/service.mjs');
+    for (const part of [...pagePaths.filter(path => path.startsWith('/assets/')), 'webauthn.get', 'registration/begin']) {
+      assert.ok(text.includes(part), host + ' ' + part);
+    }
+    assert.doesNotMatch(text, /node:assert|AssertionError|authenticator\(|mountWorld|test-store|wp\.example|fake-|fixture|simulated/, host);
+  }
 });
 
 Deno.test('simulated bunny: the built bundle checks its environment and its origin', async () => {
@@ -103,6 +138,12 @@ Deno.test('simulated bunny: the built bundle checks its environment and its orig
     const control = await load({ PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_DB_TOKEN: 'fixture' }, 'control');
     assert.equal((await control(health())).status, 200);
     assert.equal((await control(new Request('https://other.example/api/v1/health'))).status, 421);
+    const page = () => new Request(origin + pagePaths[0]);
+    assert.equal((await control(page())).status, 404);
+    for (const [value, status] of [['test-change', 200], ['off', 404]]) {
+      const set = await load({ PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value }, value);
+      assert.equal((await set(page())).status, status, value);
+    }
     const keyed = await load({ PF_MANAGEMENT_ORIGIN: origin, BUNNYNET_API_KEY: 'fixture' }, 'keyed');
     const response = await keyed(health());
     assert.equal(response.status, 503);
@@ -121,11 +162,13 @@ Deno.test('the built local bundle starts and answers health', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(data + '/auth.db');
   db.exec(schema);
+  db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
   db.close();
   const child = new Deno.Command(Deno.execPath(), {
     args: ['run', '--no-prompt', '--no-config', '--allow-env', '--allow-read=' + data + ',' + directory,
       '--allow-write=' + data, '--allow-net=127.0.0.1:' + port, directory + '/local/service.mjs'],
-    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: data + '/auth.db', PF_MANAGEMENT_PORT: String(port) },
+    clearEnv: true, env: { PF_MANAGEMENT_SQLITE: data + '/auth.db', PF_MANAGEMENT_PORT: String(port),
+      PF_MANAGEMENT_STORE_ID: 'store-1', PF_MANAGEMENT_GENERATION: '1' },
     stdout: 'null', stderr: 'null',
   }).spawn();
   try {

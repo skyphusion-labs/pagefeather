@@ -63,7 +63,7 @@ test('#1078: the A line carries the object cache bridge calls and the KV L2 read
 });
 test('#1078: objectCacheOp counts and times every L2 get (KV or Redis, through l2Get), and the A line passes the deltas', () => {
 	const src = engineSrc();
-	assert.match(src, /const tl2 = Date\.now\(\);\n\t\t\t\ttry \{ kv = await l2Get\(oc, getEnv\(\), ocL2Key\(env0, k\)\); \} catch \{ kv = null; \}\n\t\t\t\tstats\.l2N\+\+;\n\t\t\t\tstats\.l2Ms \+= Date\.now\(\) - tl2;/);
+	assert.match(src, /const tl2 = Date\.now\(\);\n\t\t\t\ttry \{ if \(l2key !== null\) kv = await l2Get\(oc, getEnv\(\), l2key\); \} catch \{ kv = undefined; \}\n\t\t\t\tstats\.l2N\+\+;\n\t\t\t\tstats\.l2Ms \+= Date\.now\(\) - tl2;/);
 	assert.match(src, /aPerfLine\(\{[^\n]*ocCalls: stats\.ocCalls - start\.ocCalls[^\n]*l2N: stats\.l2N - start\.l2N[^\n]*l2Ms: stats\.l2Ms - start\.l2Ms/);
 });
 

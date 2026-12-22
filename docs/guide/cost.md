@@ -32,6 +32,8 @@ The per-plan Cloudflare limits that decide the matrix in the root [README](../..
 | Container instance types | Not available | lite (1/16 vCPU, 256 MiB) to standard-4 (4 vCPU, 12 GiB) | [Containers limits](https://developers.cloudflare.com/containers/platform/limits/) |
 | Container snapshots | Not available | 20 GB maximum, kept 30 days from creation or last restore | [Containers limits](https://developers.cloudflare.com/containers/platform/limits/), [snapshots](https://developers.cloudflare.com/containers/guides/snapshots/) |
 
+**KV deletes and the object cache.** The persistent object cache is off by default. When it is on, one request can use up to 200 KV deletes, against the 1,000 a day of Workers Free. See [limits.md](limits.md#the-kv-deletes-that-one-request-can-use-4081).
+
 ## The MySQL option: the database server
 
 The MySQL option runs on Workers Paid ($5 a month) and needs a MySQL server. Use your own MySQL, or a managed host. We measured Azure Database for MySQL and PlanetScale for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider); [onboarding](onboarding.md); [full reference](../../deploy/README.md#variant-a-php-in-the-worker-mysql-through-hyperdrive-workers-paid)).

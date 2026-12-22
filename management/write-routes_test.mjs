@@ -9,12 +9,13 @@ import { edgeHandler } from './edge.mjs';
 import { testStore } from './fixtures/store-v2.mjs';
 import { serveBunny } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { parseOrigin } from './hosts/guard.mjs';
+import { SELF_CHECKED, parseOrigin } from './hosts/guard.mjs';
+import { serviceStore } from './hosts/store.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { managementHandler, openapi } from './http.mjs';
 import { operationStore } from './operations.mjs';
 import { sqliteDriver, sqliteStore } from './sqlite.mjs';
-import { StoreError } from './store-driver.mjs';
+import { StoreError, WORK } from './store-driver.mjs';
 import { MAX_QUEUED_PER_PERSON, managementStore, newClaimId } from './store.mjs';
 import { completeTestChange } from './test-change.mjs';
 import { MAX_COMMAND_BYTES, TEST_CHANGE_TTL, acceptedCommands } from './write-routes.mjs';
@@ -68,7 +69,7 @@ async function submitted(f, person = f.tokens.dev, handle = f.handler()) {
   return body.operationId;
 }
 // The reply of the next write is lost. The write itself can be stored or not.
-const lost = (f, stored) => f.using({ read: s => f.driver.read(s), async atomic(statements) {
+const lost = (f, stored) => f.using({ ...f.driver, async atomic(statements) {
   if (stored) await f.driver.atomic(statements);
   throw new StoreError('unknown');
 } });
@@ -104,6 +105,8 @@ test('N20: no executor is reachable from the write routes', () => setup(async f 
   const pure = ['./actions.mjs', './history.mjs', './public-result.mjs', './sql-store.mjs', './store-driver.mjs', './store.mjs'];
   assert.deepEqual([...reach('./write-routes.mjs')].sort(), [...pure, './write-routes.mjs'].sort());
   assert.deepEqual([...reach('./test-change.mjs')].sort(), [...pure, './test-change.mjs'].sort());
+  // The passkey routes too, which are behind the same switch.
+  assert.deepEqual([...reach('./passkeys.mjs')].sort(), [...pure, './passkeys.mjs', './test-change.mjs', './webauthn.mjs'].sort());
   let calls = 0;
   const executor = new Proxy({}, { get: () => () => { calls++; } });
   const handle = edgeHandler({ auth: f.auth, operations: operationStore(f.db), executor, revision: 'a'.repeat(40), writeStore: f.store });
@@ -117,25 +120,26 @@ test('N20: no executor is reachable from the write routes', () => setup(async f 
 
 const sdk = { net: { http: { serve: handler => handler } } };
 const loopback = 'http://127.0.0.1:8080', hosted = 'https://management.example';
+const checkedStore = serviceStore({ storeId: identity.storeId, generation: '1' });
 const hosts = {
   local: (f, value) => [loopback, localHandler({ origin: parseOrigin(loopback, { localPort: 8080 }), auth: f.auth,
     operations: operationStore(f.db), writeStore: localWriteStore(f.db, name => ({ PF_MANAGEMENT_WRITES: value,
       PF_MANAGEMENT_STORE_ID: identity.storeId, PF_MANAGEMENT_GENERATION: '1' })[name]) })],
   cloudflare(f, value) {
-    const host = cloudflareHost({ createDriver: binding => binding, createStore: f.using });
+    const host = cloudflareHost({ createDriver: binding => binding, createStore: checkedStore });
     return [hosted, request => host.fetch(request, { DB: f.driver, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: value })];
   },
   'cloudflare with private adapters'(f, value) {
-    const host = cloudflareHost(), CONTROLLER = { ...f.store, writeStore: f.store };
+    const host = cloudflareHost(), CONTROLLER = { ...checkedStore(f.driver), writeStore: f.store };
     return [hosted, async request => {
       // The same adapters with the switch on must not leave the routes on.
       await host.fetch(new Request(hosted + '/api/v1/health'), { CONTROLLER, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: 'test-change' });
       return host.fetch(request, { CONTROLLER, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: value });
     }];
   },
-  bunny: (f, value) => [hosted, serveBunny(sdk, { origin: hosted, driver: f.driver, createStore: f.using, writes: value })],
+  bunny: (f, value) => [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], driver: f.driver, createStore: checkedStore, writes: value })],
   'bunny with private adapters': (f, value) =>
-    [hosted, serveBunny(sdk, { origin: hosted, ...f.store, writeStore: f.store, writes: value })],
+    [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], ...checkedStore(f.driver), writeStore: f.store, writes: value })],
 };
 for (const [name, make] of Object.entries(hosts)) {
   test('simulated ' + name + ': N21 only the exact word turns the write routes on', () => setup(async f => {
@@ -163,11 +167,11 @@ for (const [name, make] of Object.entries(hosts)) {
 }
 
 test('simulated: hosts without the whole store contract refuse a submission', () => setup(async f => {
-  const reads = { auth: f.auth, operations: operationStore(f.db) };
+  const reads = { auth: f.auth, operations: operationStore(f.db), ready: SELF_CHECKED };
   const cloudflare = cloudflareHost();
   const on = { PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: 'test-change' };
   for (const handle of [request => cloudflare.fetch(request, { ...on, DB: {} }), request => cloudflare.fetch(request, { ...on, CONTROLLER: reads }),
-    serveBunny(sdk, { origin: hosted, writes: 'test-change' }), serveBunny(sdk, { origin: hosted, writes: 'test-change', ...reads })]) {
+    serveBunny(sdk, { origin: hosted, environmentNames: [], writes: 'test-change' }), serveBunny(sdk, { origin: hosted, environmentNames: [], writes: 'test-change', ...reads })]) {
     assert.deepEqual(await refusal(await send(handle, f.tokens.dev)), [503, 'store_unavailable']);
   }
 }));
@@ -214,6 +218,17 @@ test('N22: a submission has one reply for each refusal, and stores nothing', () 
   f.db.prepare('UPDATE tokens SET revoked_at = 1 WHERE digest = ?').run(f.tokens.lead.digest);
   assert.deepEqual(await refusal(await send(handle, f.tokens.lead)), [401, 'unauthenticated']);
   await submitted(f);
+}));
+
+test('N9: a store with a limit takes the test change, and an unsupported one is not a 503', () => setup(async f => {
+  const limited = work => f.using({ ...f.driver, work });
+  const before = f.count(), other = { claimId: newClaimId(), ...scope, key: 'other', request: '{"command":"write"}',
+    action: actions.write, requesterDigest: f.tokens.dev.digest, ttl: TEST_CHANGE_TTL };
+  // The controls: this limit refuses other work, and with no declared limit the store takes nothing.
+  assert.equal((await limited(WORK.testChange).operations.submit(other)).kind, 'unsupported');
+  assert.deepEqual(await refusal(await send(f.handler(limited(undefined)), f.tokens.dev)), [409, 'unsupported']);
+  assert.equal(f.count(), before);
+  await submitted(f, f.tokens.dev, f.handler(limited(WORK.testChange)));
 }));
 
 test('N22: a body without an end is stopped at the limit', () => setup(async f => {
@@ -337,7 +352,7 @@ test('test change: a lost completion stays running until the helper runs again',
   f.confirm(id);
   const before = f.count();
   assert.equal(await complete(lost(f, false)), 'unknown');
-  assert.equal(await complete(f.using({ read: s => f.driver.read(s), async atomic() { throw new StoreError('unavailable'); } })), 'unavailable');
+  assert.equal(await complete(f.using({ ...f.driver, async atomic() { throw new StoreError('unavailable'); } })), 'unavailable');
   assert.equal(await complete(f.using({ async read() { throw new StoreError('unavailable'); } })), 'unavailable');
   assert.deepEqual(await read(), ['running', null]);
   assert.deepEqual(await read(), ['running', null]);
@@ -357,7 +372,7 @@ test('test change: the helper does not try to end other work', () => setup(async
     action: actions.write, requesterDigest: f.tokens.dev.digest, ttl: 60000 })).kind, 'won');
   f.confirm(id);
   let writes = 0;
-  const store = f.using({ read: s => f.driver.read(s), atomic: s => { writes++; return f.driver.atomic(s); } });
+  const store = f.using({ ...f.driver, atomic: s => { writes++; return f.driver.atomic(s); } });
   assert.deepEqual(await completeTestChange(store, { ...scope, operationId: id }), { kind: 'refused' });
   assert.equal(writes, 0);
 }));

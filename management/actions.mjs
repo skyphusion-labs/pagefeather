@@ -19,6 +19,9 @@ export const packageActions = Object.freeze([actions.packagesWrite, actions.test
 // allowed, so a new action stays refused until someone adds it here.
 export const approvalActions = Object.freeze([actions.write, actions.restore, actions.remove, actions.deleteData]);
 
+// The one request text of the test change. It has no effect on the site.
+export const testChangeRequest = JSON.stringify({ command: 'test-change' });
+
 // The transport validates the full request before submission. Map its command
 // to authority here so approval cannot substitute a different action.
 const commandActions = new Map([

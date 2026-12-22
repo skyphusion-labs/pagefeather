@@ -5,19 +5,27 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseUnparsed } from './parses.mjs';
+import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
 const routes = 'write-routes.mjs', http = 'http.mjs', helper = 'test-change.mjs';
 const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/cloudflare.mjs', bunny = 'hosts/bunny.mjs';
 const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
-const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs';
+const harness = '../tests/management/e2e.mjs', moveSteps = '../tests/management/e2e-move.mjs';
+const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs', mount = 'mount_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
+const offSent = 'N21 off is absent on a Worker';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
+const limit = 'N9: a store with a limit';
+const writer = 'writer-check_test.mjs', oneCheck = 'each protected request reads the writer row once';
+const notBuilt = 'a hosted service with a store and no check of it is not built';
+const warmCopy = 'a warm copy of an old service answers 503 on each protected route', coldCopy = warmCopy.replace('warm', 'cold');
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
   ['R01', routes, 'return accepted.includes(text) ?', 'return accepted.includes(text.trim()) ?', own, one],
-  ['R02', routes, `['{"command":"test-change"}']`, `['{"command":"test-change"}', '{"command":"write"}']`, own, one],
+  ['R02', routes, '[testChangeRequest]', `[testChangeRequest, '{"command":"write"}']`, own, one],
   ['R03', routes, 'fatal: true, ignoreBOM: true', 'fatal: true', own, one],
   ['R04', routes, "import { newClaimId } from './store.mjs';", "import { newClaimId } from './store.mjs';\nimport './execution.mjs';", own, 'N20: no executor is reachable'],
   ['R05', routes, "if (request.headers.get('content-type') !== 'application/json') return refuse(415, 'unsupported_media_type');", '', own, refusals],
@@ -42,12 +50,15 @@ const mutants = [
   ['R24', guard, 'value => value === WRITES_ON', 'value => Boolean(value)', own, word],
   ['R25', guard, 'value => value === WRITES_ON', 'value => String(value).toLowerCase().trim() === WRITES_ON', own, word],
   ['R26', worker, 'writeStore: writes ? adapters : undefined', '...(writes ? { writeStore: adapters } : {})', own, 'cloudflare with private adapters: ' + word],
-  ['R27', worker, "cache[writes ? 'on' : 'off']", 'cache.on', own, 'cloudflare with private adapters: ' + word],
+  ['R27', worker, "setting = writes + ' ' + origin.origin", 'setting = origin.origin', own, 'cloudflare with private adapters: ' + word],
   ['R28', bunny, 'writeStore: writesEnabled(writes) ? all : undefined', '...(writesEnabled(writes) ? { writeStore: all } : {})', own, 'bunny with private adapters: ' + word],
   ['R29', local, 'if (!writesEnabled(value)) return undefined;', '', own, 'local: ' + word],
   ['R30', local, "!storeId || ", '', own, 'N4: the local host takes'],
   ['R31', local, "!/^[1-9][0-9]{0,14}$/.test(generation ?? '')", '!generation', own, 'N4: the local host takes'],
   ['R32', local, 'generation: Number(generation) }', 'generation: 1 }', own, 'N4: the local host takes'],
+  ['R68', local, 'try { named = storeIdentity(read); }', "try { named = storeIdentity(name => read(name) || '1'); }", hostTests, 'the local service does not start'],
+  ['R69', local, 'try { await verifyStore(sqliteDriver(auth.db), named); }', 'try { named; }', hostTests, 'the local service does not start'],
+  ['R102', guard, '!driver || writesEnabled(writes) ? driver : closed(driver)', 'driver', hostTests, 'with the write switch off the store gets a driver'],
   ['R33', helper, 'if (row?.required_action !== actions.testChange)', 'if (!row)', own, 'test change: the helper'],
   ['R34', helper, "if (row.state === 'completed') return { kind: 'completed' };", '', own, end],
   ['R35', helper, "now.state === 'completed' ? 'completed' : kind", 'kind', own, 'test change: a completion with a stored'],
@@ -56,21 +67,99 @@ const mutants = [
   ['R38', guard, "frame-ancestors 'none'\"", '"', hostTests, 'N17 only the exact origin'],
   ['R39', guard, "'referrer-policy': 'no-referrer',", '', hostTests, 'N17 only the exact origin'],
   ['R40', workerConfig, "if (writes && (writes.type !== 'plain_text' || !writesEnabled(writes.text))) refuse();", '', hostTests, 'N21 an install list'],
-  ['R41', bunnyConfig, "if (writes && (writes.type !== 'variable' || !writesEnabled(writes.value))) refuse();", '', hostTests, 'N21 an install list'],
+  ['R41', bunnyConfig, "if (!writesEnabled(writes.value) && writes.value !== WRITES_OFF) refuse();", '', hostTests, 'N21 an install list'],
   ['R42', 'status-limit.mjs', ' || held >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
   ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],
+  ['R46', routes, '    request: acceptedCommands[0],', `    request: '{"command": "test-change"}',`, own, limit],
+  ['R47', routes, ', unsupported: 409 }', ' }', own, limit],
+  ['R50', http, 'const pages = writeStore && origin?.rpId', 'const pages = origin?.rpId', mount, 'local: off or a wrong value'],
+  ['R63', bunnyConfig, 'value: writes === true ? WRITES_ON : WRITES_OFF }', 'value: writes ? WRITES_ON : WRITES_OFF }', hostTests, offSent],
+  ['R64', workerConfig, 'writes === true ? [{', 'writes ? [{', hostTests, offSent],
+  ['R65', bunnyConfig, "export const WRITES_OFF = 'off';", "export const WRITES_OFF = '';", hostTests, offSent],
+  ['R66', 'hosts/store.mjs', 'await check(); return owner', 'return owner', hostTests, 'the service store has the whole contract'],
+  ['R67', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', mount, 'shipped driver with writes off'],
+  ['R51', http, 'if (page) return page;', '', mount, 'local: on, one test change'],
+  ['R52', worker, "setting = writes + ' ' + origin.origin", 'setting = String(writes)', mount, 'the switch decides, not an adapter'],
+  ['R53', worker, '{ ...adapters, origin, writeStore: writes ? adapters : undefined }', '{ origin, ...adapters, writeStore: writes ? adapters : undefined }', mount, 'the switch decides, not an adapter'],
+  ['R54', bunny, '{ ...all, origin: target, writeStore', '{ ...all, writeStore', mount, 'bunny: on, one test change'],
+  ['R55', 'passkeys.mjs', 'accepts = [actions.testChange]', 'accepts = Object.values(actions)', mount, 'local: on, a command other than'],
+  ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
+  ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
+  ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
+  // One check of the writer row for each protected request (#4076).
+  ['R106', 'hosts/store.mjs', 'const ready = () => checked = verify()', 'const ready = () => checked ??= verify()', writer, 'cloudflare: ' + warmCopy],
+  ['R107', http, "try { await ready(); } catch { return { allowed: false, kind: 'store_unavailable' }; }", '', writer, 'local: ' + warmCopy],
+  ['R108', 'pages.mjs', 'try { await ready(); } catch { return unavailable(); }', '', writer, 'local: ' + warmCopy],
+  ['R109', local, 'const ready = () => verifyWriter(sqliteDriver(auth.db), named);', 'const ready = async () => {};', writer, 'the local service that runs answers 503'],
+  ['R110', 'edge.mjs', 'siteStatus, writeStore, origin, ready });', 'siteStatus, writeStore, origin });', writer, 'bunny: ' + warmCopy],
+  ['R111', http, '? await permitted(request, tenant, site, actions.testChange)', '? await authorized(request, tenant, site, actions.testChange)', writer, oneCheck],
+  ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
+  ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
+  ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
+  ['R115', local, 'siteStatus, writeStore, origin, ready }),', 'siteStatus, writeStore, origin }),', writer, 'local: ' + coldCopy],
+  // A host with a store and no check of it is not built (#4076).
+  ['R116', guard, "adapters.auth && typeof adapters.ready !== 'function'", 'false', writer, notBuilt],
+  ['R117', guard, '? checked(createStore(driver)) : {}', '? createStore(driver) : {}', writer, notBuilt],
+  ['R118', guard, ': checked({ ...adapters, ready });', ': { ...adapters, ready };', writer, notBuilt],
+  ['R119', worker, 'privateAdapters(key)', 'key', writer, notBuilt],
+  ['R120', bunny, 'privateAdapters(adapters)', 'adapters', writer, notBuilt],
+  ['R124', guard, "console.error('pagefeather management: store_check_missing');", '', writer, notBuilt],
+  ['R125', bunny, 'adapters.auth && (driver || createStore)', 'false', writer, 'bunny: private adapters with auth do not go together'],
+  // What a move does to the requests of an old copy (#4076).
+  ['R121', 'hosts/store.mjs', 'checked = verify()', 'checked = (ready.now ??= verify().finally(() => { ready.now = undefined; }))', writer, 'two requests at one time in one copy'],
+  ['R122', 'store.mjs', 'row?.store_id === storeId && row.generation === generation', 'row?.store_id === storeId', writer, 'cloudflare: after a cancelled move'],
+  ['R123', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", ')', writer, 'a move that lands during decision/finish'],
+  // The end-to-end run itself. These are outside the management folder.
+  ['R70', harness, "'--action', 'operations.read'", "'--action', 'sites.read'", 'e2e_test.mjs', 'simulated local: e2e runs the whole order'],
+  ['R71', harness, "after.served === JSON.stringify([[after.newest, 100]])", "after.served.includes(after.newest)", 'e2e_test.mjs', 'simulated cloudflare: e2e reads that only the switch changed'],
+  ['R72', harness, "'<path>');", "'$&');", 'e2e_test.mjs', 'e2e: the report keeps no file path'],
+  ['R73', harness, 'if (!teardownOnly && held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
+  ['R74', harness, 'if (teardownOnly && !held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
+  ['R75', harness, 'clearEnv: true, env,', '', 'e2e_test.mjs', 'e2e: the local service gets no variable of the run'],
+  ['R76', harness, "...[resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\\//, '')]), userInfo().username,", '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
+  ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
+  ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
+  ['R104', harness, "[path, path.replace(/^\\//, '')]", '[path]', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
+  ['R105', harness, "path.replace(/^\\//, '')", 'path.slice(1)', 'e2e_test.mjs', 'e2e: a relative work folder is redacted as it is'],
+  // The state move in the end-to-end run: each edit takes one check away.
+  ['R80', moveSteps, 'if (hosted) return count(await oldCopiesGone(ask, { waits, trail }));', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the cancel is waited out'],
+  ['R81', moveSteps, 'must(paused.status === 409 || paused.status === 503,', 'must(true,', 'e2e-move_test.mjs', 'a write is taken while the move is stopped'],
+  ['R82', moveSteps, 'red.status === \'FAIL\' && /^the service', 'true || /^the service', 'e2e-move_test.mjs', 'the service that names the old store is not reported'],
+  ['R83', moveSteps, 'expect(await readChange(next, done), kept, \'the completed change\');', 'await readChange(next, done);', 'e2e-move_test.mjs', 'the completed change is not the same after the move'],
+  ['R84', moveSteps, 'expect(await stateOf(site, next, waiting), \'cancelled\', \'the queued change\');\n    const', 'const', 'e2e-move_test.mjs', 'the queued change is still queued after the move'],
+  ['R85', moveSteps, 'must(printed.split(\'\\n\').includes(`audit: the first ${pair[1]} rows are the rows of the kept pair`),', 'must(true,', 'e2e-move_test.mjs', 'an audit row is not the row from before the move'],
+  ['R86', moveSteps, 'expect(await status(token, done), 401, \'a read with the old bearer token\');', '', 'e2e-move_test.mjs', 'the old bearer token reads'],
+  ['R87', moveSteps, 'expect((await submit(site, token, \'move-old-token\')).status, 401, \'a write with the old bearer token\');', 'await submit(site, token, \'move-old-token\');', 'e2e-move_test.mjs', 'the old bearer token writes'],
+  ['R88', moveSteps, 'expect((await finish(unused.begun, unused.input)).status, 403,', 'expect(await finish(unused.begun, unused.input).then(() => 403), 403,', 'e2e-move_test.mjs', 'a decision that was not sent is taken after the move'],
+  ['R89', moveSteps, 'expect((await finish(used.begun, used.input)).status, 403,', 'expect(await finish(used.begun, used.input).then(() => 403), 403,', 'e2e-move_test.mjs', 'a used decision is taken after the move'],
+  ['R90', moveSteps, '    await replays(\'with the passkey on\');\n', '', 'e2e-move_test.mjs', 'a used decision is taken once the passkey is on'],
+  ['R91', moveSteps, 'expect((await decide(owner, site, id)).status, 403, \'the passkey after the move\');', 'await decide(owner, site, id);', 'e2e-move_test.mjs', 'the passkey is on after the move'],
+  ['R92', moveSteps, 'expect((await decide(owner, site, id)).status, 403, \'the passkey after the first "passkey enable"\');', 'await decide(owner, site, id);', 'e2e-move_test.mjs', 'the first "passkey enable" already turns the passkey on'],
+  ['R93', moveSteps, 'unchanged(await withStore(before.where, countsIn), old, \'the rows of the old store\');', '', 'e2e-move_test.mjs', 'a new write is in the old store too'],
+  ['R94', moveSteps, 'expect(await sent(before), \'refused\', name + \' of the old writer\');', 'await sent(before);', 'e2e-move_test.mjs', 'the old store takes a write of the old writer'],
+  ['R95', moveSteps, 'expect(await sent(latest), \'refused\', name + \' of the old writer with the newest generation\');', 'await sent(latest);', 'e2e-move_test.mjs', 'the old store takes a write with its newest generation'],
+  ['R96', moveSteps, 'must(refused === 401 || refused === 403, `the old store answered ${refused}`);', '', 'e2e-move_test.mjs', 'the old store still takes its credential'],
+  ['R97', moveSteps, 'expect(await storeStatus(credential), 200, \'the control: the new credential reads the new store\');', '', 'e2e-move_test.mjs', 'the new credential does not read'],
+  ['R98', harness, 'expect(await databases.there(), 0, \'databases that are still there\');', '', 'e2e-move_test.mjs', 'a database that is still there after remove is reported'],
+  ['R99', moveSteps, 'expect((await finish(first, used.input)).status, 200, \'confirm\');\n    // After the last confirm, so that its audit rows are in the pair.\n    pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));', 'pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));\n    expect((await finish(first, used.input)).status, 200, \'confirm\');', 'e2e-move_test.mjs', 'an audit row of the last confirm is not the row from before the move'],
+  ['R100', moveSteps, '    await servesNew();\n', '', 'e2e-move_test.mjs', 'the service still reads the old store after the move'],
+  ['R101', moveSteps, 'expect(await status(next, done), 200, \'the control: the new bearer token\');', '', 'e2e-move_test.mjs', 'an old copy answers late after the move'],
+  ['R58', guard, "if (!plain) headers.set('strict-transport-security', HSTS);", '', mount, 'cloudflare: off or a wrong value'],
+  ['R59', guard, "refusal(503, 'unavailable', plain)", "refusal(503, 'unavailable')", mount, 'HTTPS only is '],
+  ['R60', guard, 'if (!plain) headers', 'headers', mount, 'local: off or a wrong value'],
 ];
 
+refuseRepeatedIds(mutants);
 for (const [id, file, from, , tests, name] of mutants) {
-  if (read(file).split(from).length !== 2 || !read(tests).includes(name.replace(/^(cloudflare|bunny|local)( with private adapters)?: /, ''))) {
+  if (read(file).split(from).length !== 2 || !(read(tests) + read('fixtures/mount.mjs')).includes(name.replace(/^(cloudflare|bunny|local)( with private adapters)?: /, ''))) {
     throw new Error('Invalid mutation anchor or test: ' + id);
   }
 }
-const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
+const only = oneMutant(mutants);
 const chosen = mutants.filter(([id]) => !only || id === only);
-if (!chosen.length) throw new Error('No mutant has the ID ' + only);
+refuseUnparsed(chosen.map(([id, file, from, to]) => ['Route rule ' + id, file, read(file).split(from).join(to)]));
 
 function run(directory, tests, name) {
   const args = ['test', '-A', '--reporter=tap'];
@@ -86,18 +175,25 @@ if (process.argv.includes('--check')) {
   for (const [id, file, from, to, tests, name] of chosen) {
     baselines[tests] ??= run(source, tests, only && name);
     const baseline = baselines[tests];
-    if (baseline.status !== 0) throw new Error('Unmodified tests failed: ' + tests + baseline.stderr + baseline.stdout.slice(-1000));
+    refuseFailedBaseline(tests, baseline);
     if (!line('ok', name).test(baseline.stdout)) throw new Error('The test for ' + id + ' did not run');
     const scratch = mkdtempSync(join(tmpdir(), 'pf-route-mutant-'));
     try {
       const directory = join(scratch, 'management');
       cpSync(source, directory, { recursive: true });
+      // The operator tests also read these, outside the management folder.
+      if (tests.startsWith('e2e')) {
+        cpSync(resolve(source, '../tests/management'), join(scratch, 'tests/management'), { recursive: true });
+      }
+      if (tests === 'operator_test.mjs' || tests.startsWith('e2e')) {
+        for (const name of ['deploy', 'package.json']) cpSync(resolve(source, '..', name), join(scratch, name), { recursive: true });
+      }
       writeFileSync(join(directory, file), read(file).split(from).join(to));
       const result = run(directory, tests, name);
       if (result.status !== 1 || !line('not ok', name).test(result.stdout)) {
-        throw new Error('Route rule ' + id + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Route rule ' + id + ' failed as expected');
+        survived('Route rule ' + id, name, result);
+      } else console.log('Route rule ' + id + ' failed as expected');
     } finally { rmSync(scratch, { recursive: true }); }
   }
+  refuseSurvivors();
 }

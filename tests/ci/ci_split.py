@@ -147,7 +147,7 @@ def box_key_errs(jid, lines):
 # run line. A suffix on the run line (`|| :`, `&`, a trailing comment), another run value or a forced env value is a failure; a wanted change is a change to this constant in the
 # same PR, which is the reviewed act (the same pin as COVERAGE_LINES). The checks above it only say what went wrong.
 BOX_LINES = [
-    '    runs-on: ubuntu-latest',
+    "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}",
     '    timeout-minutes: 45',
     '    steps:',
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
@@ -468,7 +468,7 @@ def setup_errs(p, job):
 # change to this constant in the same PR, which is the reviewed act. The readable checks below it only say what went wrong.
 COVERAGE_LINES = [
     '  coverage:',
-    '    runs-on: ubuntu-latest',
+    "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}",
     '    timeout-minutes: 30',
     '    steps:',
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
@@ -550,6 +550,15 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
     errs.extend(ascii_errs(ci_text))
     if nightly is not None:
         errs.extend(nightly_errs(nightly))
+    # Coverage inherits both blocks (#2843). Its job pin alone cannot see a
+    # runtime override here. Allow a driver revision bump without a gate edit.
+    lines = ci_text.split("\n")
+    for key, pattern in (("env", r"env:\n  SQLITE_DI_REF: [0-9a-f]{7,40}"),
+                         ("permissions", r"permissions:\n  contents: read")):
+        blocks = ["\n".join(code_lines("\n".join([lines[n]] + block_span(lines, n))))
+                  for k, n in top_level_keys(ci_text) if k == key]
+        if len(blocks) != 1 or not re.fullmatch(pattern, blocks[0]):
+            errs.append("workflow %s must match %s so coverage inherits only the reviewed settings" % (key, pattern))
     if not triggers_ok(ci_text):
         errs.append("ci.yml triggers are not exactly pull_request, merge_group, one nightly schedule and workflow_dispatch; "
                     "a pull_request_target, a push, a workflow_run or a filter is refused")

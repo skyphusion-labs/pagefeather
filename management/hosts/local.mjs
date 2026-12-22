@@ -5,6 +5,7 @@ import { sqliteDriver, sqliteStore } from '../sqlite.mjs';
 import { operationStore } from '../operations.mjs';
 import { managementHandler } from '../http.mjs';
 import { SCHEMA_VERSION, verifySchema } from '../schema.mjs';
+import { verifyStore, verifyWriter } from './store.mjs';
 import { managementStore } from '../store.mjs';
 import { WRITES_VAR, guarded, parseOrigin, writesEnabled } from './guard.mjs';
 
@@ -19,24 +20,29 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus, writeStore }) {
+export function localHandler({ origin, auth, operations, siteStatus, writeStore, ready }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore, origin, ready }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 
-// The store contract for the write routes, or undefined when the switch is off.
 // The store ID and the generation come from the configuration only (N4).
+function storeIdentity(read) {
+  const storeId = read('PF_MANAGEMENT_STORE_ID'), generation = read('PF_MANAGEMENT_GENERATION');
+  if (!storeId || !/^[1-9][0-9]{0,14}$/.test(generation ?? '')) {
+    throw new Error('The service and its write routes need PF_MANAGEMENT_STORE_ID and PF_MANAGEMENT_GENERATION: ' +
+      'the store and the generation of the database, readable by the service');
+  }
+  return { storeId, generation: Number(generation) };
+}
+
+// The store contract for the write routes and the passkeys, or undefined when the switch is off.
 export function localWriteStore(db, read = name => Deno.env.get(name)) {
   let value;
   // A launch that does not give access to the variable keeps the routes off.
   try { value = read(WRITES_VAR); } catch { return undefined; }
   if (!writesEnabled(value)) return undefined;
-  const storeId = read('PF_MANAGEMENT_STORE_ID'), generation = read('PF_MANAGEMENT_GENERATION');
-  if (!storeId || !/^[1-9][0-9]{0,14}$/.test(generation ?? '')) {
-    throw new Error('The write routes need PF_MANAGEMENT_STORE_ID and PF_MANAGEMENT_GENERATION');
-  }
-  return managementStore(sqliteDriver(db), { storeId, generation: Number(generation) });
+  return managementStore(sqliteDriver(db), storeIdentity(read));
 }
 
 export async function startLocal() {
@@ -63,7 +69,19 @@ export async function startLocal() {
     const environment = Object.fromEntries(config.sites.map(site => [site.tokenEnv, Deno.env.get(site.tokenEnv)]));
     siteStatus = await siteStatusService({ ...config, environment });
   }
+  // The service starts on the store that it is told, and on no other one.
+  // A launch that gives no access to one of the two variables gives no value.
+  const read = name => { try { return Deno.env.get(name); } catch { return undefined; } };
+  let named;
+  try { named = storeIdentity(read); }
+  catch (error) { auth.close(); throw error; }
+  try { await verifyStore(sqliteDriver(auth.db), named); }
+  catch (cause) {
+    auth.close();
+    throw new Error('The store is not the one of PF_MANAGEMENT_STORE_ID and PF_MANAGEMENT_GENERATION', { cause });
+  }
   const operations = operationStore(auth.db);
   const writeStore = localWriteStore(auth.db);
-  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, writeStore }));
+  const ready = () => verifyWriter(sqliteDriver(auth.db), named);
+  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, writeStore, ready }));
 }

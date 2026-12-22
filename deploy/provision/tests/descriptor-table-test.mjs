@@ -18,10 +18,9 @@ const DEFAULT_OPTS = { mediaBucket: mediaBucketName('blog'), siteOrigin: 'https:
 
 // 1. BYTE-EQUIVALENCE: the default set equals the exact array the reducer must
 // produce for a current b-dosql site, element for element and key for key. The
-// baseline was RE-FROZEN for the default-on object-cache L2 (#218): the default
-// site now gains the OBJECT_CACHE_L2 var + the OC_KV binding. OC_KV carries no
-// namespace_id here; the per-site id is injected by its resourceCreateOp at
-// provision (see provision-test), exactly as approach A's OC_KV injection does.
+// baseline was RE-FROZEN when the object-cache L2 became opt-in (pagefeather#2648):
+// the default site has no OBJECT_CACHE_L2 var and no OC_KV binding. The opt-in
+// adds both; OC_KV carries no namespace_id until its resourceCreateOp injects it.
 // The async-email queue is OPT-IN (default:false), so it is NOT in this baseline.
 const EXPECTED_DEFAULT = [
   { type: 'plain_text', name: 'PHP_ENV', text: '{"USE_ZEND_ALLOC":"0"}' },
@@ -31,12 +30,10 @@ const EXPECTED_DEFAULT = [
   { type: 'plain_text', name: 'PHP_DO_POOL', text: '1' },
   { type: 'plain_text', name: 'DB_IN_DO', text: 'on' },
   { type: 'plain_text', name: 'REQUEST_FRAMES', text: 'on' }, // #589 part 1: on by default
-  { type: 'plain_text', name: 'OBJECT_CACHE_L2', text: 'on' },
   { type: 'images', name: 'IMAGES' },
   { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'wp-wfp-blog-media' },
   { type: 'durable_object_namespace', name: 'PHP_RUNTIME', class_name: 'PhpRuntime' },
   { type: 'send_email', name: 'EMAIL' },
-  { type: 'kv_namespace', name: 'OC_KV' },
 ];
 let eq = true;
 try { deepStrictEqual(bDosqlBindings(DEFAULT_OPTS), EXPECTED_DEFAULT); } catch { eq = false; }
@@ -44,11 +41,12 @@ ok('default bDosqlBindings matches the frozen baseline (deepStrictEqual)', eq);
 ok('default set JSON string matches the frozen baseline exactly',
   JSON.stringify(bDosqlBindings(DEFAULT_OPTS)) === JSON.stringify(EXPECTED_DEFAULT));
 
-// 2. The table carries the six default-on descriptors plus the six opt-ins, in order.
+// 2. The table carries the five default-on descriptors plus the seven opt-ins, in order.
 ok('descriptor order is runtime, images, media, php-runtime, email, pdf-invoices, zone-purge, object-cache-l2, async-email-queue, ai-alt-text, analytics-engine, vectorize-search',
   B_DOSQL_DESCRIPTORS.map((d) => d.name).join(',') === 'runtime,images,media,php-runtime,email,pdf-invoices,zone-purge,object-cache-l2,async-email-queue,ai-alt-text,analytics-engine,vectorize-search');
-ok('the six infra descriptors are default-on; PDF, zone-purge, async-email-queue, ai-alt-text, analytics-engine and vectorize-search are opt-in',
-  B_DOSQL_DESCRIPTORS.filter((d) => d.default).map((d) => d.name).join(',') === 'runtime,images,media,php-runtime,email,object-cache-l2' &&
+ok('the five infra descriptors are default-on; PDF, zone-purge, object-cache-l2, async-email-queue, ai-alt-text, analytics-engine and vectorize-search are opt-in',
+  B_DOSQL_DESCRIPTORS.filter((d) => d.default).map((d) => d.name).join(',') === 'runtime,images,media,php-runtime,email' &&
+  B_DOSQL_DESCRIPTORS.find((d) => d.name === 'object-cache-l2').default === false &&
   B_DOSQL_DESCRIPTORS.find((d) => d.name === 'pdf-invoices').default === false &&
   B_DOSQL_DESCRIPTORS.find((d) => d.name === 'zone-purge').default === false &&
   B_DOSQL_DESCRIPTORS.find((d) => d.name === 'async-email-queue').default === false &&
@@ -56,15 +54,13 @@ ok('the six infra descriptors are default-on; PDF, zone-purge, async-email-queue
   B_DOSQL_DESCRIPTORS.find((d) => d.name === 'analytics-engine').default === false &&
   B_DOSQL_DESCRIPTORS.find((d) => d.name === 'vectorize-search').default === false);
 
-// 3. Reducer parts for a default site: no generated secrets, exactly the one
-// default-on resource op (object-cache-l2 KV create), vars before bindings.
+// 3. Reducer parts for a default site: no generated secrets, no resource op, vars before bindings.
 const asm = assembleBDosql(DEFAULT_OPTS);
 ok('default assemble has no generated secrets', Object.keys(asm.secretGenerators).length === 0);
-ok('default assemble has exactly the object-cache-l2 resource-create op',
-  asm.resourceCreateOps.map((r) => r.name).join(',') === 'object-cache-l2' && typeof asm.resourceCreateOps[0].op === 'function');
+ok('default assemble has no resource-create op', asm.resourceCreateOps.length === 0);
 ok('vars come before bindings in the assembled order',
   asm.vars.every((v) => v.type === 'plain_text') &&
-  asm.bindings[0].name === 'IMAGES' && asm.bindings[asm.bindings.length - 1].name === 'OC_KV');
+  asm.bindings[0].name === 'IMAGES' && asm.bindings[asm.bindings.length - 1].name === 'EMAIL');
 
 // 4. bDosqlVars is the RUNTIME var subset only (not the integration vars), in order.
 ok('bDosqlVars emits exactly the seven runtime vars in order (#589 part 1: REQUEST_FRAMES on by default, after DB_IN_DO)',
@@ -73,11 +69,11 @@ ok('bDosqlVars emits exactly the seven runtime vars in order (#589 part 1: REQUE
 // 5. PDF opt-in: exactly one BROWSER binding appended after the default set,
 // INVOICE_TOKEN generated, and the DEFAULT set is untouched (no browser, no secret).
 const pdf = bDosqlBindings({ ...DEFAULT_OPTS, enable: ['pdf-invoices'] });
-ok('PDF opt-in adds exactly one BROWSER binding (object-cache-l2 OC_KV follows it in array order)',
+ok('PDF opt-in adds exactly one BROWSER binding, after the default set',
   pdf.length === EXPECTED_DEFAULT.length + 1 &&
   pdf.filter((b) => b.type === 'browser').length === 1 &&
   JSON.stringify(pdf.find((b) => b.type === 'browser')) === JSON.stringify({ type: 'browser', name: 'BROWSER' }) &&
-  pdf[pdf.length - 1].name === 'OC_KV');
+  pdf[pdf.length - 1].name === 'BROWSER');
 ok('default set carries NO browser binding', !bDosqlBindings(DEFAULT_OPTS).some((b) => b.type === 'browser'));
 ok('PDF opt-in generates an INVOICE_TOKEN secret',
   typeof bDosqlSecrets({ ...DEFAULT_OPTS, enable: ['pdf-invoices'] }).INVOICE_TOKEN === 'string' &&
@@ -93,19 +89,20 @@ ok('default secrets are empty (WP_SALT/SPIKE_TOKEN are the CLI literal, not the 
 ok('an unknown opt-in name is ignored (default set unchanged)',
   JSON.stringify(bDosqlBindings({ ...DEFAULT_OPTS, enable: ['not-a-descriptor'] })) === JSON.stringify(EXPECTED_DEFAULT));
 
-// 7. The resource-op seam: default carries the object-cache-l2 op; PDF adds none
-// of its own (BROWSER needs no provisioned resource), so a PDF site still has just it.
-ok('bDosqlResourceCreateOps is exactly [object-cache-l2] for the default set',
-  bDosqlResourceCreateOps(DEFAULT_OPTS).map((r) => r.name).join(',') === 'object-cache-l2');
-ok('a PDF site adds no resource op (BROWSER needs none); still exactly [object-cache-l2]',
-  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['pdf-invoices'] }).map((r) => r.name).join(',') === 'object-cache-l2');
+// 7. The resource-op seam: neither the default set nor PDF has one (BROWSER needs no provisioned resource).
+ok('bDosqlResourceCreateOps is empty for the default set', bDosqlResourceCreateOps(DEFAULT_OPTS).length === 0);
+ok('a PDF site adds no resource op (BROWSER needs none)',
+  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['pdf-invoices'] }).length === 0);
 
-// 7b. Object-cache L2 (#218) is DEFAULT-ON and PER-SITE: the OBJECT_CACHE_L2 var
-// and the OC_KV kv_namespace binding are in the default set (no id until injected).
-ok('object-cache L2 is ON by default (OBJECT_CACHE_L2 var = on)',
-  bDosqlBindings(DEFAULT_OPTS).some((b) => b.type === 'plain_text' && b.name === 'OBJECT_CACHE_L2' && b.text === 'on'));
-ok('the OC_KV kv_namespace binding is in the default set with no id until injected',
-  bDosqlBindings(DEFAULT_OPTS).some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV' && !('namespace_id' in b)));
+// 7b. Object-cache L2 (#218) is OPT-IN since pagefeather#2648, and PER-SITE.
+ok('default set carries NO object-cache L2 var and NO OC_KV binding',
+  !bDosqlBindings(DEFAULT_OPTS).some((b) => /^OBJECT_CACHE_L2/.test(b.name) || b.name === 'OC_KV'));
+const l2 = bDosqlBindings({ ...DEFAULT_OPTS, enable: ['object-cache-l2'] });
+ok('object-cache-l2 opt-in sets OBJECT_CACHE_L2 = on and records the choice',
+  ['OBJECT_CACHE_L2', 'OBJECT_CACHE_L2_SET'].every((n) => l2.some((b) => b.type === 'plain_text' && b.name === n && b.text === 'on')));
+ok('object-cache-l2 opt-in binds OC_KV with no id until injected, and adds its resource op',
+  l2.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV' && !('namespace_id' in b)) &&
+  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['object-cache-l2'] }).map((r) => r.name).join(',') === 'object-cache-l2');
 
 // 7c. Durable async email (#190) is OPT-IN (default:false), NOT default-on: a
 // default-on queue would divert order mail to a queue with no consumer (the
@@ -119,8 +116,8 @@ ok('async-email-queue opt-in adds the ASYNC_EMAIL_QUEUE var = on',
   aeq.some((b) => b.type === 'plain_text' && b.name === 'ASYNC_EMAIL_QUEUE' && b.text === 'on'));
 ok('async-email-queue opt-in adds the EMAIL_QUEUE queue binding with no queue_name until injected',
   aeq.some((b) => b.type === 'queue' && b.name === 'EMAIL_QUEUE' && !('queue_name' in b)));
-ok('async-email-queue opt-in adds its per-site queue resource op (object-cache-l2 + async-email-queue)',
-  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['async-email-queue'] }).map((r) => r.name).join(',') === 'object-cache-l2,async-email-queue');
+ok('async-email-queue opt-in adds its per-site queue resource op (only its own)',
+  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['async-email-queue'] }).map((r) => r.name).join(',') === 'async-email-queue');
 
 // 7d. Workers AI auto alt-text (#203 / #201 Phase 2) is OPT-IN (default:false,
 // Workers AI is metered). The default site carries NO ai binding; enabling adds
@@ -139,8 +136,8 @@ ok('ai-alt-text opt-in adds NO var beyond the default set (binding presence is t
   ai.filter((b) => b.type === 'plain_text').length === EXPECTED_DEFAULT.filter((b) => b.type === 'plain_text').length);
 ok('ai-alt-text opt-in generates NO secret',
   Object.keys(bDosqlSecrets({ ...DEFAULT_OPTS, enable: ['ai-alt-text'] })).length === 0);
-ok('ai-alt-text opt-in adds no resource op (still exactly [object-cache-l2])',
-  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['ai-alt-text'] }).map((r) => r.name).join(',') === 'object-cache-l2');
+ok('ai-alt-text opt-in adds no resource op (none at all)',
+  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['ai-alt-text'] }).map((r) => r.name).join(',') === '');
 // 7e. Pageview analytics (#201 Phase 2) is OPT-IN (default:false, a privacy
 // implication, and the writes are metered). The default set carries NEITHER the
 // WP_ANALYTICS var NOR the ANALYTICS binding; both appear only when enabled, and
@@ -154,8 +151,8 @@ ok('analytics-engine opt-in adds the WP_ANALYTICS var = on',
 ok('analytics-engine opt-in adds exactly one ANALYTICS analytics_engine binding with the per-site dataset',
   an.filter((b) => b.type === 'analytics_engine').length === 1 &&
   JSON.stringify(an.find((b) => b.type === 'analytics_engine')) === JSON.stringify({ type: 'analytics_engine', name: 'ANALYTICS', dataset: 'wp-wfp-blog-analytics' }));
-ok('analytics-engine opt-in adds NO resource op (dataset auto-created; only object-cache-l2 remains)',
-  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['analytics-engine'], analyticsDataset: 'wp-wfp-blog-analytics' }).map((r) => r.name).join(',') === 'object-cache-l2');
+ok('analytics-engine opt-in adds NO resource op (dataset auto-created)',
+  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['analytics-engine'], analyticsDataset: 'wp-wfp-blog-analytics' }).map((r) => r.name).join(',') === '');
 ok('analytics-engine opt-in contributes no secret (writes need no signing secret)',
   Object.keys(bDosqlSecrets({ ...DEFAULT_OPTS, enable: ['analytics-engine'], analyticsDataset: 'wp-wfp-blog-analytics' })).length === 0);
 let anthrew = false; try { bDosqlBindings({ ...DEFAULT_OPTS, enable: ['analytics-engine'] }); } catch { anthrew = true; }
@@ -177,7 +174,7 @@ ok('a PDF-only site (no zone) still carries NO PURGE_ZONE / PURGE_TOKEN',
 
 // (b) WITH a zone configured: PURGE_ZONE var equals the zone id, PURGE_TOKEN secret
 // equals the SUPPLIED token (not random). zone-purge adds no resource op of its own,
-// so the only op present is the default object-cache-l2 one.
+// so there is no op at all.
 const zbind = bDosqlBindings(ZONE_OPTS);
 const pz = zbind.find((b) => b.name === 'PURGE_ZONE');
 ok('zone-purge adds a PURGE_ZONE plain_text var equal to the configured zone id',
@@ -186,8 +183,8 @@ ok('zone-purge adds PURGE_TOKEN as the SUPPLIED value (not generated)',
   bDosqlSecrets(ZONE_OPTS).PURGE_TOKEN === 'shared-platform-purge-token');
 ok('PURGE_TOKEN is SUPPLIED, not per-site random: two provisions give the SAME value',
   bDosqlSecrets(ZONE_OPTS).PURGE_TOKEN === bDosqlSecrets(ZONE_OPTS).PURGE_TOKEN);
-ok('zone-purge adds NO non-var binding and no resource op of its own (only object-cache-l2 remains)',
-  bDosqlResourceCreateOps(ZONE_OPTS).map((r) => r.name).join(',') === 'object-cache-l2' &&
+ok('zone-purge adds NO non-var binding and no resource op of its own',
+  bDosqlResourceCreateOps(ZONE_OPTS).map((r) => r.name).join(',') === '' &&
   zbind.filter((b) => b.type !== 'plain_text').length === EXPECTED_DEFAULT.filter((b) => b.type !== 'plain_text').length);
 
 // (c) enabling zone-purge WITHOUT a zone or token fails loudly (the guard), so a
@@ -208,7 +205,7 @@ ok('bDosqlVars still requires siteOrigin', threw);
 // vectorize binding. Enabling adds exactly two bindings, the account Workers AI
 // binding and the per-site Vectorize index binding (index_name injected by the
 // resource op, like the queue), no var, no secret, and exactly one resource op
-// (the index create) alongside the default object-cache-l2 one.
+// (the index create).
 ok('default set carries NO ai and NO vectorize binding (vectorize-search is opt-in)',
   !bDosqlBindings(DEFAULT_OPTS).some((b) => b.type === 'ai' || b.type === 'vectorize'));
 const vs = bDosqlBindings({ ...DEFAULT_OPTS, enable: ['vectorize-search'] });
@@ -223,8 +220,8 @@ ok('vectorize-search opt-in adds NO var beyond the default set (binding presence
   vs.filter((b) => b.type === 'plain_text').length === EXPECTED_DEFAULT.filter((b) => b.type === 'plain_text').length);
 ok('vectorize-search opt-in generates NO secret',
   Object.keys(bDosqlSecrets({ ...DEFAULT_OPTS, enable: ['vectorize-search'] })).length === 0);
-ok('vectorize-search opt-in adds its per-site index resource op (object-cache-l2 + vectorize-search)',
-  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['vectorize-search'] }).map((r) => r.name).join(',') === 'object-cache-l2,vectorize-search');
+ok('vectorize-search opt-in adds its per-site index resource op (only its own)',
+  bDosqlResourceCreateOps({ ...DEFAULT_OPTS, enable: ['vectorize-search'] }).map((r) => r.name).join(',') === 'vectorize-search');
 
 // 11. AI-binding DEDUP (assembleBDosql). ai-alt-text and vectorize-search both
 // emit the account {type:'ai',name:'AI'} binding; the reducer dedups by

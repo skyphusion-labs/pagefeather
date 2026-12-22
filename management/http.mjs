@@ -1,6 +1,8 @@
 import { actions } from './actions.mjs';
 import { publicResult } from './public-result.mjs';
 import { authorize } from './authorize.mjs';
+import { passkeyPages } from './pages.mjs';
+import { passkeyFlow } from './passkeys.mjs';
 import { MAX_COMMAND_BYTES, acceptedCommands, cancelTestChange, isOwnTestChange, submitTestChange } from './write-routes.mjs';
 
 const routes = [
@@ -27,7 +29,7 @@ const writeRoutes = [
     description: 'The exact text, with no space: ' + acceptedCommands.join(' or '),
     enum: acceptedCommands.map(text => JSON.parse(text)) } } } },
   responses: { ...writeResponses, '200': accepted('The operation of an earlier request with this key'),
-    '201': accepted('Queued. A passkey must confirm it'), '409': { description: 'Refused, or another request has this key' },
+    '201': accepted('Queued. A passkey must confirm it'), '409': { description: 'Refused, not supported by this store, or another request has this key' },
     '415': { description: 'Content type is not application/json' }, '429': { description: 'The person or the tenant is at a limit',
       headers: { 'Retry-After': { description: 'Seconds until a place is free', schema: { type: 'integer' } } } } } },
   { path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}/cancel', parameters: [],
@@ -94,14 +96,26 @@ function json(status, body, headers = {}) {
 }
 
 // writeStore is the store contract of store.mjs. A host gives it only when its
-// switch is on. Without it the write routes do not exist.
-export function managementHandler({ auth, operations, siteStatus, writeStore }) {
-  const authorized = async (request, tenant, site, action) => {
+// switch is on (#3926). Without it the write routes, the passkey routes and the
+// pages do not exist. origin is the result of parseOrigin of the host. An origin
+// with an IP address has no RP ID, so it has no passkey routes and no pages.
+// ready throws when the store is not, or is no longer, the store of this service. Each protected route calls it
+// once, before all other work, so a copy of an old service refuses with 503 and never with 401 or 403 (#4076).
+export function managementHandler({ auth, operations, siteStatus, writeStore, origin, ready = async () => {} }) {
+  const pages = writeStore && origin?.rpId
+    ? passkeyPages({ flow: passkeyFlow({ store: writeStore, origin: origin.origin, rpId: origin.rpId }), ready }) : undefined;
+  const permitted = async (request, tenant, site, action) => {
     const token = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
     return authorize(auth, token, { tenant, site, action });
   };
+  const authorized = async (...input) => {
+    try { await ready(); } catch { return { allowed: false, kind: 'store_unavailable' }; }
+    return permitted(...input);
+  };
   const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind } });
   return async request => {
+    const page = await pages?.(request);
+    if (page) return page;
     const path = new URL(request.url).pathname;
     if (request.method === 'GET' && path === '/api/v1/health') {
       return json(200, { version: '1', status: 'ok' });
@@ -145,7 +159,7 @@ export function managementHandler({ auth, operations, siteStatus, writeStore }) 
     // A person who can submit the test change can read their own, without the
     // grant to read all operations of the site.
     const requester = writeStore && id && decision.kind === 'forbidden'
-      ? await authorized(request, tenant, site, actions.testChange) : decision;
+      ? await permitted(request, tenant, site, actions.testChange) : decision;
     if (!requester.allowed) return denied(requester);
     try {
       if (id) {

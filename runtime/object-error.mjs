@@ -14,6 +14,7 @@
 // Seen on tsv1113w (2026-11-13): 4 admin writes and a login died this way, and 2 of the writes WERE
 // saved. Before #398 it was not classified, so it was thrown and the WfP dispatcher answered 502.
 // The match is on the stable text only, never on the reference id.
+import { phpHeaderKey } from './php-header-key.mjs';
 export const MEMORY_RESET = /exceeded its memory limit/i;
 export const STORAGE_RESET = /Durable Object storage caused object to be reset/i;
 export const OVERLOADED = /Durable Object is overloaded/i;
@@ -68,15 +69,47 @@ export function mayHaveWritten(method) {
 }
 
 /**
+ * Does PHP put this query name in $_GET['_method']? php_register_variable_ex cuts at a NUL, drops leading spaces, turns
+ * spaces and dots into "_" up to the first "[", and reads "name[...]" as an array called name. A "[" with no "]" after
+ * it gives a name that is never "_method".
+ */
+export function isPhpMethodName(name) {
+	const s = String(name).split('\0')[0].replace(/^ +/, '');
+	const open = s.indexOf('[');
+	if (open !== -1 && s.indexOf(']', open) === -1) return false;
+	return (open === -1 ? s : s.slice(0, open)).replace(/[ .]/g, '_') === '_method';
+}
+
+/**
+ * #4037: WordPress takes the REST method from $_GET['_method'] or HTTP_X_HTTP_METHOD_OVERRIDE, so the transport method does
+ * not say what the request can do. A header is compared by its PHP key, never by its spelling (php-header-key.mjs): PHP
+ * reads "-", "." and "_" in a header name as the same character. The key rule also counts other punctuation, which only
+ * withholds a retry.
+ */
+export function overridesMethod(request) {
+	for (const [name] of request.headers) if (phpHeaderKey(name) === 'HTTP_X_HTTP_METHOD_OVERRIDE') return true;
+	for (const name of new URL(request.url).searchParams.keys()) if (isPhpMethodName(name)) return true;
+	return false;
+}
+
+/**
+ * Can this request write? The one test for the retry and for retry advice (#4037): the method, or either override. An
+ * override that names GET counts too; WordPress routing is not copied here.
+ */
+export function mayWrite(request) {
+	return mayHaveWritten(request.method) || overridesMethod(request);
+}
+
+/**
  * What the front Worker answers for a classified failure that was not (or no longer) retried:
  * 'write-loss' (write-loss.mjs: frame probe, then rolled back only when the frame proves it,
  * otherwise the 500 "may have been saved") for a reset, or for a platform internal error
- * (#1004), on a method that may have written. Otherwise '503' (objectErrorHeaders).
- * GET, HEAD and OPTIONS stay 503. A full queue stays 503: the request never ran.
+ * (#1004), on a request that may write (mayWrite). Otherwise '503' (objectErrorHeaders).
+ * An ordinary GET, HEAD or OPTIONS stays 503. A full queue stays 503: the request never ran.
  * An unclassified error never gets here: it is thrown.
  */
-export function objectErrorOutcome(kind, method, unsafe = false) {
-	return (isResetKind(kind) || kind === 'internal') && (mayHaveWritten(method) || unsafe === true) ? 'write-loss' : '503';
+export function objectErrorOutcome(kind, request, unsafe = false) {
+	return (isResetKind(kind) || kind === 'internal') && (mayWrite(request) || unsafe === true) ? 'write-loss' : '503';
 }
 
 
@@ -85,14 +118,14 @@ export function isObjectCallDeadlineError(e) {
 	return !!(e && e.deadline === true && e.response);
 }
 
-/** Retry once on #605 no-answer for safe methods, same rule as a memory reset. */
-export function shouldRetryObjectDeadline(method, attempt) {
-	return attempt === 0 && RETRY_METHODS.has(String(method || '').toUpperCase());
+/** Retry once on #605 no-answer for a request that cannot write, same rule as a memory reset. */
+export function shouldRetryObjectDeadline(request, attempt) {
+	return attempt === 0 && !mayWrite(request);
 }
 
-/** Retry this failure? Only a reset (memory or storage, #398), only a GET, HEAD or OPTIONS, only the first attempt. */
-export function shouldRetryObjectError(kind, method, attempt) {
-	return isResetKind(kind) && RETRY_METHODS.has(String(method || '').toUpperCase()) && attempt === 0;
+/** Retry this failure? Only a reset (memory or storage, #398), only a read with no method override (#4037), only the first attempt. */
+export function shouldRetryObjectError(kind, request, attempt) {
+	return isResetKind(kind) && attempt === 0 && !mayWrite(request);
 }
 
 /**
@@ -101,7 +134,7 @@ export function shouldRetryObjectError(kind, method, attempt) {
  * An error classifyObjectError does not know is thrown, as before. send makes its own stub and
  * request each time: a stub that saw the reset is not reused.
  */
-export async function fetchWithMemoryRetry(send, method, onRetry, canRetry = null) {
+export async function fetchWithMemoryRetry(send, request, onRetry, canRetry = null) {
 	for (let attempt = 0; ; attempt++) {
 		try {
 			return { r: await send(attempt), attempts: attempt + 1 };
@@ -112,15 +145,15 @@ export async function fetchWithMemoryRetry(send, method, onRetry, canRetry = nul
 				// classified failure of one (a reset, or the #976 internal error; first or second death; a full queue never ran it, so
 				// not that) canRetry asks whether the dead attempt's frame is proven rolled back, or never opened. If not, the answer is
 				// the write-loss 500 (unsafe: true): no retry onto a kept commit point, and never the 503 "try again" that repeats it.
-				if (canRetry && kind !== 'overloaded' && RETRY_METHODS.has(String(method || '').toUpperCase()) && !(await canRetry(e, attempt))) return { error: e, kind, attempts: attempt + 1, unsafe: true };
-				if (shouldRetryObjectError(kind, method, attempt)) {
+				if (canRetry && kind !== 'overloaded' && !mayWrite(request) && !(await canRetry(e, attempt))) return { error: e, kind, attempts: attempt + 1, unsafe: true };
+				if (shouldRetryObjectError(kind, request, attempt)) {
 					if (onRetry) await onRetry(e, attempt);
 					continue;
 				}
 				return { error: e, kind, attempts: attempt + 1 };
 			}
 			if (isObjectCallDeadlineError(e)) {
-				if (shouldRetryObjectDeadline(method, attempt)) {
+				if (shouldRetryObjectDeadline(request, attempt)) {
 					if (onRetry) await onRetry(e, attempt);
 					continue;
 				}

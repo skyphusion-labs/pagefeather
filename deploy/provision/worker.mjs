@@ -6,6 +6,7 @@
 //   Path A (private): POST /         operator bearer, kind wp|a (CLI parity).
 //   Path B (public):  POST /demo     Turnstile, demo-tier b-dosql only, ephemeral.
 import { provisionSite } from './provision.mjs';
+import { PASSWORD_UNCONFIRMED_NOTE } from './ops.mjs';
 import { readSite } from './registry.mjs';
 import { postInstallCheck } from './site-check.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
@@ -41,6 +42,9 @@ const json = (obj, status) => Response.json(obj, { status });
 // subrequests at 3 s; the request has no wall-clock cap while the caller waits (CPU time is what the plan limits), and the paid plan's
 // subrequest limit is 10,000 (docs/guide/cost.md). Past it the reply says "not reachable yet" (check.pending), never FAILED.
 export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000, noSiteWaitMs: 75000 };
+
+// pagefeather#4031: an unconfirmed password never goes out without the words that say so.
+const passwordNote = (r) => (r.admin && r.admin.unconfirmedPassword ? { passwordNote: PASSWORD_UNCONFIRMED_NOTE } : {});
 
 export default {
   async fetch(request, env) {
@@ -94,7 +98,7 @@ async function handleOperator(request, env) {
     }
     const cfg = await buildServerCfg(env, { ...req, ...aOpts });
     const r = await provisionSite(ctx, cfg);
-    const reply = { ok: true, provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname, existing: !!r.existing, installed: !!r.installed, admin: r.admin };
+    const reply = { ok: true, provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname, existing: !!r.existing, installed: !!r.installed, admin: r.admin, ...passwordNote(r), ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}) };
     // #1767: judge a NEW site as the operator and as a visitor, with the token the core minted (it is in cfg, never in the reply).
     // An existing site is not checked (its token is not known here). A red check leaves the site and the reply stays 200.
     if (!r.existing) {
@@ -155,7 +159,7 @@ async function handleDemo(request, env) {
     const expiresAt = Date.now() + DEMO_TTL_MS;
     const cfg = await buildServerCfg(env, { kind: pub.kind, name, domain: env.DEMO_BASE, demo: true, expiresAt });
     const r = await provisionSite(ctx, cfg);
-    return json({ ok: true, demo: true, name, hostname: r.hostname, expiresAt, ttlMs: DEMO_TTL_MS, installed: !!r.installed, admin: r.admin }, 200);
+    return json({ ok: true, demo: true, name, hostname: r.hostname, expiresAt, ttlMs: DEMO_TTL_MS, installed: !!r.installed, admin: r.admin, ...passwordNote(r), ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}) }, 200);
   } catch (e) {
     // No demo was made, so its slot is free again (the rate count stays).
     await callDemoGate(env, '/release', { slot: gate.slot });
