@@ -1,0 +1,298 @@
+// The part of the end-to-end run (e2e.mjs) that moves the state to another store (#3943, exit items 3, 4
+// and 5 of #3863). All steps use the installed service and the "manage" command. Three things need more:
+//   - the old writer: no installed service has its settings after the move, so the store driver is used;
+//   - the row counts of the old store and of the new store;
+//   - a stop of the move at one exact write (the store driver does not send it), and a publish that does
+//     not arrive (this run holds that request back). The local "manage" command takes no other driver, so
+//     that one local move calls the same code without the command line.
+import { lstatSync } from 'node:fs';
+import { issueToken } from '../../management/auth.mjs';
+import { providerFor } from '../../management/install/command.mjs';
+import { localTarget, sqliteAt } from '../../management/install/local.mjs';
+import { moveStore } from '../../management/install/move-store.mjs';
+import { hostedStore } from '../../management/install/store-ops.mjs';
+import { COUNTED_TABLES, LOCAL_TABLES, STATE_TABLES } from '../../management/state-snapshot.mjs';
+import { StoreError } from '../../management/store-driver.mjs';
+import { managementStore, newClaimId } from '../../management/store.mjs';
+
+export const PREPARE = 'before the move: a completed change, a queued change, a passkey and a bearer token';
+export const CANCELLED = 'a move that stops before the old store is retired and is then cancelled: the old store works again';
+export const SEEDED = 'seeded failure: a service that still names the old store is reported red';
+export const MOVE = 'move the state to another store, with the same host name';
+export const HISTORY = 'after the move: the completed change and its audit rows are the same, the queued change is cancelled';
+export const NO_REPLAY = 'refused after the move: the old bearer token, and a decision from before the move';
+export const PASSKEY = 'refused after the move: the passkey, until the operator enables it again';
+export const NEW_ONLY = 'after the move: a new write is in the new store only';
+export const OLD_WRITER = 'after the move: the old writer changes nothing in the old store';
+export const OLD_CREDENTIAL = 'after the move: the old store refuses its service credential, and it is still there';
+export const MOVE_STEPS = Object.freeze([PREPARE, CANCELLED, SEEDED, MOVE, HISTORY, NO_REPLAY, PASSKEY, NEW_ONLY,
+  OLD_WRITER, OLD_CREDENTIAL]);
+export const GONE = 'remove: each store database is gone, read by its id';
+
+const must = (condition, label) => { if (!condition) throw new Error(label); };
+const expect = (actual, wanted, label) => must(actual === wanted, `${label}: expected ${wanted}, got ${actual}`);
+
+// After a publish an old copy of the service can still answer now and then, on Cloudflare up to 14.1 seconds
+// after the command ended (#4003). ask throws for each answer that is not from the new version. The wait
+// ends after a quiet time with no such answer, and one such answer starts the time again. If the service
+// does not settle, the wait fails with the last answer. The time is that of the pauses only, so the real
+// time is longer.
+export async function oldCopiesGone(ask, { waits, quiet = 20000, every = 500, limit = 240000 }) {
+  let clean = 0, last = 'no answer';
+  for (let spent = 0; spent <= limit; spent += every) {
+    try {
+      await ask();
+      if (clean >= quiet) return;
+      clean += every;
+    } catch (error) { clean = 0; last = error.message; }
+    await waits(every);
+  }
+  throw new Error('an old copy of the service still answers: ' + last);
+}
+
+// The publish of each provider. With "held" the provider seems to take it, and it does not arrive. The
+// variables of Bunny are held too: a running service was once seen to take one with no publish.
+export function heldPublish(provider) {
+  const publish = provider === 'cloudflare' ? { PUT: /\/workers\/scripts\/[^/]+$/ }
+    : { POST: /\/compute\/script\/\d+\/publish(\/|$)/, PUT: /\/compute\/script\/\d+\/variables$/ };
+  let held = 0;
+  return { count: () => held, send(url, init = {}, next) {
+    if (!publish[init.method ?? 'GET']?.test(new URL(url).pathname)) return next(url, init);
+    held++;
+    return Promise.resolve(provider === 'cloudflare' ? Response.json({ success: true, result: {} })
+      : new Response(null, { status: 204 }));
+  } };
+}
+
+// Each database file or database that the record names, and a read of which of them are there.
+export function databasesOf({ provider, record, env, fetchImpl, extra }) {
+  if (provider === 'local') {
+    const files = [record.storePath, ...(record.retired ?? []).map(item => item.path), record.move?.path]
+      .filter(Boolean).flatMap(path => [path, path + '-wal', path + '-shm']);
+    return { count: files.length / 3, there: async () => files.filter(path => {
+      try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    }).length };
+  }
+  const ids = Object.entries(record.steps).filter(([key, step]) => /^database\d*$/.test(key) && step.state === 'created')
+    .map(([, step]) => step.id);
+  const { kinds } = providerFor({ provider }, env, { ...extra, fetchImpl });
+  return { count: ids.length, async there() {
+    let found = 0;
+    for (const id of ids) if (await kinds.database.read(id)) found++;
+    return found;
+  } };
+}
+
+// run: the helpers of e2e.mjs. on: what the steps before made. The write switch is on.
+export async function moveSteps({ provider, hosted, recordPath, record, env, extra, fetchImpl, waits, results, step, manage,
+  up, send, base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus, life },
+{ owner }) {
+  const site = 'main';
+  const hostedStores = hosted && (extra.store ?? hostedStore({ fetchImpl }));
+
+  // A store of this install, past the service. where: a file path, or the id of a hosted database.
+  async function withStore(where, body) {
+    if (!hosted) {
+      const opened = await sqliteAt(where);
+      try { return await body(opened.driver); } finally { opened.close(); }
+    }
+    const access = provider === 'cloudflare'
+      ? { provider, account: env.CLOUDFLARE_ACCOUNT_ID, databaseId: where, token: env.CLOUDFLARE_API_TOKEN }
+      // This makes a database token that ends after 15 minutes. "remove" deletes the database before that.
+      : { provider, databaseId: where, key: env.BUNNYNET_API_KEY, issuing() {} };
+    return body((await hostedStores.open(access)).driver);
+  }
+  const place = () => {
+    const { storeId, generation, storePath, steps } = record();
+    return { storeId, generation, where: hosted ? steps.database.id : storePath };
+  };
+  const names = [...Object.keys(STATE_TABLES), ...COUNTED_TABLES, ...LOCAL_TABLES];
+  const one = async (driver, sql, ...params) => (await driver.read({ sql, params })).rows[0];
+  // The number of rows of each table, and the digest of the newest audit row.
+  const countsIn = driver => one(driver, 'SELECT ' + names.map(name => `(SELECT count(*) FROM ${name}) AS ${name}`).join(', ') +
+    ', (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1) AS newest');
+  const text = value => JSON.stringify(value);
+
+  const readChange = async (token, id) => {
+    const reply = await send(`${base(site)}/operations/${id}`, { token });
+    expect(reply.status, 200, 'read of the change');
+    return text(reply.json);
+  };
+  // One read on a new connection.
+  async function status(token, id) {
+    const client = hosted ? Deno.createHttpClient({ poolMaxIdlePerHost: 0 }) : undefined;
+    try {
+      const response = await fetchImpl(`${record().origin}${base(site)}/operations/${id}`, { redirect: 'manual',
+        headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(30000), ...(client && { client }) });
+      await response.body?.cancel();
+      return response.status;
+    } finally { client?.close(); }
+  }
+  const answers = (token, id, label) => async () => expect(await status(token, id), 200, label);
+  const settled = async ask => { if (hosted) await oldCopiesGone(ask, { waits }); else await ask(); };
+  const auditPair = printed => /^audit: count (\d+), full ([a-f0-9]{64})$/m.exec(printed) ?? [];
+
+  let before, token, done, waiting, kept, pair, used, unused, madeAt, oldCredential;
+  if (!await step(PREPARE, async () => {
+    await manage(['principal', 'add', '--tenant', 'e2e', '--principal', 'mover']);
+    await manage(['grant', 'add', '--tenant', 'e2e', '--site', site, '--principal', 'mover', '--action', 'packages.test_change']);
+    token = (await rotate('mover')).token;
+    done = await queued(site, token, 'move-done');
+    const begun = await begin(site, done);
+    used = { begun, input: await assertion(owner, begun) };
+    expect((await finish(begun, used.input)).status, 200, 'confirm');
+    kept = await readChange(token, done);
+    expect(JSON.parse(kept).state, 'completed', 'state');
+    before = place();
+    oldCredential = { ...credential };
+    if (provider === 'bunny') expect(await storeStatus(oldCredential), 200, 'the service credential reads the store');
+  })) return;
+
+  // The cancel first: it leaves the same install in use, so one install shows both.
+  if (!await step(CANCELLED, async () => {
+    let stops = 0;
+    // The same stop on each provider: the write that retires the old store is not sent.
+    const stopping = side => async (...of) => {
+      const opened = await side(...of);
+      return { ...opened, driver: { ...opened.driver, atomic(input) {
+        if (!text(input).includes('"writer.moved"')) return opened.driver.atomic(input);
+        stops++;
+        throw new StoreError('unknown');
+      } } };
+    };
+    const target = hosted ? null : localTarget({ recordPath, out() {} });
+    const stopped = await (hosted ? manage(['move-store'], { store: { ...hostedStores, open: stopping(hostedStores.open) } })
+      : moveStore({ ...target, side: stopping(target.side) }, { recordPath, out() {}, actor: 'e2e',
+        options: { abandon: [], resolve: {} } })).then(() => null, error => error);
+    must(stopped, 'the move did not stop');
+    must(stops, 'the move stopped before the write that retires the old store');
+    // The control: the old store is paused, so it takes no write now.
+    const paused = await submit(site, token, 'move-paused');
+    must(paused.status === 409 || paused.status === 503, `a write during the stopped move: got ${paused.status}`);
+    const printed = await manage(['move-store', '--cancel']);
+    must(/^cancelled: the service uses the old store\.$/m.test(printed), 'the command does not say that the move is cancelled');
+    await up(printed);
+    // Both versions of the service can give this read, so here only the length of the wait counts.
+    await settled(answers(token, done, 'a read after the cancel'));
+    const now = place();
+    must(now.where === before.where && now.storeId === before.storeId, 'the service does not name the old store');
+    expect(await readChange(token, done), kept, 'the completed change');
+    const id = await queued(site, token, 'move-after-cancel');
+    expect((await decide(owner, site, id)).status, 200, 'confirm with the same passkey and token');
+    expect(await stateOf(site, token, id), 'completed', 'state');
+    before = now;
+  })) return;
+
+  let next;
+  const servesNew = () => answers(next, done, 'the service does not read the new store')();
+  if (!await step(MOVE, async () => {
+    waiting = await queued(site, token, 'move-queued');
+    pair = auditPair(await manage(['status'], { allow: [0, 3] }));
+    must(pair.length, '"status" shows no audit pair');
+    const begun = await begin(site, waiting);
+    unused = { begun, input: await assertion(owner, begun) };
+    madeAt = Date.now();
+    const { origin } = record();
+    let printed, held;
+    if (hosted) {
+      // The command itself must see that the service still names the old store.
+      held = heldPublish(provider);
+      printed = await manage(['move-store'], { allow: [3], through: held.send });
+      must(held.count(), 'no publish was held back');
+      must(/^The move is not finished\. Run "move-store" again\.$/m.test(printed), 'the command does not say that the move is not finished');
+    } else printed = await manage(['move-store']);
+    next = (await rotate('mover')).token;
+    // The service still names the old store now, so the check of this step must report that.
+    await step(SEEDED, servesNew);
+    const red = results.get(SEEDED);
+    results.set(SEEDED, red.status === 'FAIL' && /^the service does not read the new store: expected 200, got (401|503)$/.test(red.why)
+      ? { status: 'pass', why: 'reported red: ' + red.why } : { status: 'FAIL', why: 'the seeded failure was not reported' });
+    if (hosted) printed = await manage(['move-store']);
+    must(/^moved: the service uses the new store\. The host name is the same\.$/m.test(printed), 'the command does not say that the state moved');
+    const cancelled = Number(/^Work that was still queued at the pause is cancelled by the move \((\d+) operation/m.exec(printed)?.[1]);
+    // The old store is as it was at the pause, so it still has the queued work.
+    const { n } = await withStore(before.where, driver => one(driver, "SELECT count(*) AS n FROM operations WHERE state = 'queued'"));
+    must(n > 0, 'the old store has no queued work');
+    expect(cancelled, n, 'the printed number of cancelled operations');
+    await up(printed);
+    await settled(servesNew);
+    const now = place();
+    must(now.where !== before.where && now.storeId !== before.storeId, 'the record still names the old store');
+    expect(record().origin, origin, 'origin');
+  })) return;
+  const after = place();
+
+  await step(HISTORY, async () => {
+    expect(await readChange(next, done), kept, 'the completed change');
+    expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
+    const printed = await manage(['status', '--audit-count', pair[1], '--audit-full', pair[2]], { allow: [0, 3] });
+    must(printed.split('\n').includes(`audit: the first ${pair[1]} rows are the rows of the kept pair`),
+      'the audit rows are not those from before the move');
+  });
+
+  const replays = async when => {
+    must(Date.now() - madeAt < life, 'the decision is too old: its refusal would show nothing');
+    expect((await finish(unused.begun, unused.input)).status, 403, `a decision that was not sent before the move, ${when}`);
+    expect((await finish(used.begun, used.input)).status, 403, `a decision that was used before the move, ${when}`);
+  };
+  await step(NO_REPLAY, async () => {
+    expect(await status(token, done), 401, 'a read with the old bearer token');
+    expect((await submit(site, token, 'move-old-token')).status, 401, 'a write with the old bearer token');
+    expect(await status(next, done), 200, 'the control: the new bearer token');
+    await replays('with the passkey off');
+  });
+
+  let enabled = false;
+  await step(PASSKEY, async () => {
+    const id = await queued(site, next, 'move-new');
+    expect((await decide(owner, site, id)).status, 403, 'the passkey after the move');
+    expect(await stateOf(site, next, id), 'queued', 'state');
+    const enable = ['passkey', 'enable', '--tenant', 'e2e', '--site', site, '--credential', owner.credentialId];
+    const first = await manage(enable).then(() => '', error => error.message);
+    const time = /with --created (\S+Z)\.$/.exec(first)?.[1];
+    must(time, 'the first "passkey enable" does not ask for the time');
+    expect((await decide(owner, site, id)).status, 403, 'the passkey after the first "passkey enable"');
+    await manage([...enable, '--created', time]);
+    expect((await decide(owner, site, id)).status, 200, 'the control: the same passkey after "passkey enable"');
+    expect(await stateOf(site, next, id), 'completed', 'state');
+    enabled = true;
+    // The passkey is on, so it is not the reason for this refusal.
+    await replays('with the passkey on');
+    expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
+  });
+
+  const has = (where, id) => withStore(where, async driver =>
+    (await one(driver, 'SELECT count(*) AS n FROM operations WHERE id = ?', id)).n);
+  await step(NEW_ONLY, async () => {
+    const [old, now] = [await withStore(before.where, countsIn), await withStore(after.where, countsIn)];
+    const id = await queued(site, next, 'move-new-only');
+    if (enabled) expect((await decide(owner, site, id)).status, 200, 'confirm');
+    expect(text(await withStore(before.where, countsIn)), text(old), 'the rows of the old store');
+    expect(await has(before.where, id), 0, 'the new change in the old store');
+    expect(await has(after.where, id), 1, 'the control: the new change in the new store');
+    const grown = await withStore(after.where, countsIn);
+    must(grown.operations === now.operations + 1 && grown.audit > now.audit, 'the control: the counts of the new store did not grow');
+  });
+
+  await step(OLD_WRITER, async () => {
+    const { digest } = issueToken();
+    const writes = { 'tenant add': store => store.tenants.add({ claimId: newClaimId(), actor: 'e2e', tenant: 'old-writer' }),
+      'token issue': store => store.tokens.issue({ claimId: newClaimId(), actor: 'e2e', tenant: 'e2e', principal: 'dev', digest, ttl: 60000 }) };
+    const old = await withStore(before.where, countsIn);
+    for (const [name, write] of Object.entries(writes)) {
+      const sent = at => withStore(at.where, async driver => (await write(managementStore(driver, at))).kind);
+      expect(await sent(before), 'refused', name + ' of the old writer');
+      expect(text(await withStore(before.where, countsIn)), text(old), 'the rows of the old store after ' + name);
+      expect(await sent(after), 'won', `the control: ${name} in the new store`);
+    }
+  });
+
+  if (provider === 'bunny') {
+    await step(OLD_CREDENTIAL, async () => {
+      const refused = await storeStatus(oldCredential);
+      must(refused === 401 || refused === 403, `the old store answered ${refused}`);
+      expect(await has(before.where, done), 1, 'the control: the old store has its rows');
+      expect(await storeStatus(credential), 200, 'the control: the new credential reads the new store');
+    });
+  }
+}

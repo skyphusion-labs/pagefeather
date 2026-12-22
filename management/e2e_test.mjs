@@ -107,12 +107,12 @@ const providerEnv = {
 
 // The whole order against a simulated provider whose service is the real host code. It says nothing
 // about the real APIs.
-for (const provider of ['cloudflare']) {
+for (const provider of ['cloudflare', 'bunny']) {
   Deno.test(`simulated ${provider}: e2e runs the whole order`, async () => {
     const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
     try {
       const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
-        fetchImpl: cloud.fetchImpl, extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+        fetchImpl: cloud.fetchImpl, extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
         out: line => lines.push(line) });
       const report = lines.join('\n');
       assert.equal(code, 3, report);
