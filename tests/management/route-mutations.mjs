@@ -53,6 +53,7 @@ const mutants = [
   ['R32', local, 'generation: Number(generation) }', 'generation: 1 }', own, 'N4: the local host takes'],
   ['R60', local, 'try { named = storeIdentity(read); }', "try { named = storeIdentity(name => read(name) || '1'); }", hostTests, 'the local service does not start'],
   ['R61', local, 'try { await verifyStore(sqliteDriver(auth.db), named); }', 'try { named; }', hostTests, 'the local service does not start'],
+  ['R62', guard, '!driver || writesEnabled(writes) ? driver : gated(driver, false)', 'driver', hostTests, 'with the write switch off the store gets a driver'],
   ['R33', helper, 'if (row?.required_action !== actions.testChange)', 'if (!row)', own, 'test change: the helper'],
   ['R34', helper, "if (row.state === 'completed') return { kind: 'completed' };", '', own, end],
   ['R35', helper, "now.state === 'completed' ? 'completed' : kind", 'kind', own, 'test change: a completion with a stored'],

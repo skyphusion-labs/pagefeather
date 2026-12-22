@@ -9,7 +9,7 @@ import { openapi } from './http.mjs';
 import { guarded, parseOrigin, writesEnabled } from './hosts/guard.mjs';
 import { localHandler, localOrigin, localWriteStore } from './hosts/local.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { serveBunny } from './hosts/bunny.mjs';
+import { bunnyHost, serveBunny } from './hosts/bunny.mjs';
 import { checkWorkerBindings, workerBindings } from './hosts/cloudflare-config.mjs';
 import { bunnyEnvironment, checkBunnyEnvironment } from './hosts/bunny-config.mjs';
 import { bunnyStore } from './hosts/bunny-store.mjs';
@@ -542,3 +542,24 @@ Deno.test('simulated bunny: the driver gets the database host name in small lett
   assert.equal(hosts[0], 'db-1-fake.lite.bunnydb.net');
   store.close();
 });
+
+for (const host of ['cloudflare', 'bunny']) {
+  Deno.test(`${host}: simulated: with the write switch off the store gets a driver that sends no write`, async () => {
+    for (const writes of [undefined, 'test-change']) {
+      const sent = [], origin = 'https://management.example';
+      const driver = { work: 'any', read: async () => ({ rows: [] }), atomic: async list => { sent.push(list); return 'sent'; } };
+      let given;
+      const createStore = value => { given = value; return { auth: {} }; };
+      if (host === 'bunny') bunnyHost({ origin, driver, createStore, writes, environmentNames: [] });
+      else {
+        await cloudflareHost({ createDriver: () => driver, createStore }).fetch(new Request(origin + '/nothing'),
+          { PF_MANAGEMENT_ORIGIN: origin, DB: {}, PF_MANAGEMENT_DB: {}, PF_MANAGEMENT_WRITES: writes });
+      }
+      const write = given.atomic([{ sql: 'DELETE FROM tokens', params: [] }]);
+      if (writes) assert.equal(await write, 'sent');
+      else await assert.rejects(write, error => error.kind === 'unavailable');
+      assert.equal(sent.length, writes ? 1 : 0);
+      assert.deepEqual(await given.read({ sql: 'SELECT 1', params: [] }), { rows: [] });
+    }
+  });
+}

@@ -37,6 +37,9 @@ The switch is off on a first install. A repeat install without `--writes` keeps 
 - While hosted writes are off, a hosted `install` other than `--writes off` is refused, and so
   is `upgrade` of a record that has the switch on.
 
+With the switch off, a hosted service gives its store a driver that refuses each write and
+sends nothing to the database.
+
 A local service reads the switch when it starts, so restart it with the printed command.
 
 ### What "off" and "on" mean on a hosted service
