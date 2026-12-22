@@ -52,7 +52,7 @@ os.close(fd)' "$1" "$2"
 
 # ---- deploy.sh ----------------------------------------------------------------------------------------------------
 src_deploy_resolve() { # src_deploy_resolve <site>
-  local s=$1 variant origin sub
+  local s=$1 variant origin sub state_account
   [ -n "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "sample store: a deploy.sh site needs ACCOUNT_ID and CLOUDFLARE_API_TOKEN (the R2 clear and the workers.dev name); nothing loaded" >&2; return 1; }
   valid_site "$s" || { echo "sample store: bad site name '$s'; nothing loaded" >&2; return 1; }
   # shellcheck disable=SC2034 # NAME and TF are read by tf-backend.sh site_state
@@ -60,6 +60,8 @@ src_deploy_resolve() { # src_deploy_resolve <site>
   # shellcheck disable=SC1091
   . "$ROOT/deploy/tf-backend.sh"
   site_state "$TF" || { echo "sample store: no deploy.sh state for $s; nothing loaded" >&2; return 1; }
+  state_account=$(cd "$TF" && terraform output -raw account_id 2>/dev/null) || state_account=""
+  [ "$state_account" = "$ACCOUNT_ID" ] || { echo "sample store: missing or different account_id in deploy.sh state for $s; nothing loaded" >&2; return 1; }
   variant=$(cd "$TF" && terraform output -raw variant 2>/dev/null) || variant=""
   case "$variant" in
     a) KIND=a ;;

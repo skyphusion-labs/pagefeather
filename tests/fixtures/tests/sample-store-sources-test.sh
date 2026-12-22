@@ -66,7 +66,7 @@ mode() { python3 -I -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys
 cnt() { if [ -e "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 
 # ---------- deploy.sh ----------
-export ROOT FAKE_TF_WS=alpha FAKE_TF_VARIANT=a FAKE_TF_SPIKE_TOKEN=tok-D1-secret FAKE_TF_ADMIN_PASSWORD=pw-D1-secret FAKE_TF_MEDIA_BUCKET=alpha-media
+export ROOT FAKE_TF_ACCOUNT_ID=acct1 FAKE_TF_WS=alpha FAKE_TF_VARIANT=a FAKE_TF_SPIKE_TOKEN=tok-D1-secret FAKE_TF_ADMIN_PASSWORD=pw-D1-secret FAKE_TF_MEDIA_BUCKET=alpha-media
 SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: resolves, rc 0" "$(var rc)" 0
 check "deploy: host from SITE_ORIGIN, kind from the variant output, bucket and endpoint" "$(var HOST) $(var KIND) $(var B) $(var EP)" "alpha.acme.workers.dev a alpha-media https://acct1.r2.cloudflarestorage.com"
@@ -75,6 +75,12 @@ check "deploy: the password is the admin_password output" "$(cat "$W/pw")" pw-D1
 check "deploy: token and password files are mode 600" "$(mode "$W/tok") $(mode "$W/pw")" "0o600 0o600"
 check "deploy: the workspace is selected, never made" "$(grep -c '^workspace select alpha$' "$T/tf.log"):$(grep -c -e 'new' -e 'or-create' "$T/tf.log")" "1:0"
 check "deploy: neither secret is in the output" "$(grep -c -e tok-D1-secret -e pw-D1-secret "$W/out")" 0
+for state_account in other ""; do
+  : > "$T/tf.log"
+  FAKE_TF_ACCOUNT_ID=$state_account SITE_ORIGIN=https://shop.example.com run src_deploy_resolve alpha
+  check "deploy: different or empty state account stops before credentials ($state_account)" \
+    "$(var rc):$(grep -Ec 'output -raw (spike_token|admin_password)' "$T/tf.log")" "1:0"
+done
 run src_deploy_resolve alpha
 check "deploy: no SITE_ORIGIN reads the account subdomain from the API" "$(var rc) $(var HOST)" "0 alpha.acme.workers.dev"
 FAKE_TF_VARIANT=c1 SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
