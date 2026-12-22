@@ -75,8 +75,7 @@ link until you run `install --accept-host-name HOST`. A new host name ends every
 | Service to its store | D1 binding, no credential | a token for the one database, in a script secret |
 
 The Bunny service token has no end date. `status` shows the date it was made. To replace it,
-run `pagefeather manage upgrade --provider bunny --rotate-store-credential`. The old token
-stays valid, and the command says so. To end it, add `--revoke-store-tokens` (see "Revoke").
+run `pagefeather manage upgrade --provider bunny --rotate-store-credential` (see "Revoke").
 
 To read or set up a store, these commands use the operator credential: the D1 query API on
 Cloudflare, and on Bunny a database token that ends after 15 minutes.
@@ -88,17 +87,25 @@ name there. It keeps the database unless you add `--delete-store`. It cannot see
 that are not in the record. A released provider host name can be taken by another party,
 and the passkeys stay on the devices.
 
-On Bunny, a kept database keeps the service token valid. `remove` says so and exits 3. With
-`--revoke-store-tokens` it revokes: it makes a test token, proves that the database accepts it,
-sends the revoke and asks until the database refuses the test token. An error that is not a
-refusal is not proof. With `--delete-store` no revoke is needed, because the database is deleted.
+On Bunny, `remove` revokes the service token first, reads the refusal while the database is
+alive, and only then deletes the database with `--delete-store`. If it cannot read the refusal, it
+keeps the database, says "not confirmed" and exits 3. Run it again.
 
 ## Revoke
 
-The Bunny documents do not agree on what a revoke ends: the tokens of one database only, or the
-tokens of every database in the account. No live test has shown it. If your account holds other
-databases, a revoke can stop their services. Both commands print this warning before the call.
+On Bunny, a revoke ends every token of that one database. A live test on 2026-12-22 UTC showed
+that a second database was not touched, and that the old token was still taken 0.3 seconds after
+the call and refused 3.6 seconds after it (#3870; one run, region `NY`). So the command does not
+trust the answer of the call. It makes a test token, proves that the database accepts it, sends the
+revoke and then reads with the test token each second, at most 60 times, until the database
+answers 401 or 403. Each other answer, 404 too, is not a refusal.
+
 The call is `POST /database/v2/databases/{id}/auth/revoke`.
+
+`upgrade --rotate-store-credential` does these steps: revoke, make a new token, set the secret,
+publish, and then ask the service until it shows that it reads the store. **The service is down
+for a short time**, from the revoke until the new code is live. If the command stops in between,
+run it again.
 
 ## Bunny database
 
@@ -119,7 +126,9 @@ region, the command shows the refusal text of the provider and nothing is made.
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
-- Not checked live: the Bunny revoke, adding a host name and its certificate, the provider lists,
-  and each part that the probe did not call.
+- A second test checked the Bunny revoke call. The `remove` and rotation steps around it did not
+  run on a real account.
+- Not checked live: adding a host name and its certificate, the provider lists, and each part that
+  no test called.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

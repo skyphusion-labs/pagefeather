@@ -80,8 +80,8 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.match(status.text, /deployed code is the code of this package/);
     assert.equal((await run('upgrade')).code, 0);
 
-    // N16: remove keeps the store unless asked. On Bunny the revoke is named.
-    const kept = await run('remove', ...(host === 'bunny' ? ['--revoke-store-tokens'] : []));
+    // N16: remove keeps the store unless asked.
+    const kept = await run('remove');
     assert.equal(kept.code, 0, kept.text);
     assert.match(kept.text, /kept: the store database/);
     assert.match(kept.text, /taken by another party/);
@@ -90,7 +90,8 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.equal(state.scripts.size + state.pullzones.size + state.domains.size, 0);
     if (host === 'bunny') {
       assert.match(kept.text, /the database refused it/);
-      assert.equal([...state.databases.values()][0].tokens.size, 0);
+      const [database] = state.databases.values();
+      assert.ok([...database.tokens].every(token => database.ending?.tokens.has(token)), 'no token stays valid');
     }
     assert.equal((await run('install')).code, 0);
     assert.equal(state.databases.size, 1);
@@ -246,7 +247,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const result = await run(verb);
       assert.equal(result.code, 0, verb + result.text);
     }
-    const removed = await run('remove', ...(host === 'bunny' ? ['--revoke-store-tokens'] : []));
+    const removed = await run('remove');
     assert.equal(removed.code, 0, removed.text);
   });
 
@@ -291,11 +292,11 @@ for (const host of ['cloudflare', 'bunny']) {
     for (const [fault, label] of [['ignored', 'a token that still works'], ['outage', 'a database that does not answer']]) {
       test(`N16 ${label} is not proof that the service credential is dead`, async ({ state, run, read }) => {
         await run('install');
-        state.afterInvalidate = fault;
-        const removed = await run('remove', '--revoke-store-tokens');
+        state.afterRevoke = fault;
+        const removed = await run('remove');
         assert.equal(removed.code, 3, removed.text);
-        assert.match(removed.text, /not confirmed: the service store credential was not proven dead/);
-        assert.ok((await read()).store.credential, 'the record keeps the credential');
+        assert.match(removed.text, /not confirmed: the database did not refuse the service store token/);
+        assert.ok(!(await read()).store.revoked, 'the record does not call the token ended');
       });
     }
   }
@@ -311,14 +312,16 @@ for (const host of ['cloudflare', 'bunny']) {
   });
 }
 
-Deno.test('simulated bunny: rotation happens only with the named flags', () => fixture('bunny', async ({ state, run }) => {
+Deno.test('simulated bunny: rotation happens only with the named flag', () => fixture('bunny', async ({ state, run }) => {
   await run('install');
   const before = secretsOf(state);
   assert.equal((await run('upgrade')).code, 0);
   assert.deepEqual(secretsOf(state), before);
-  assert.equal((await run('upgrade', '--rotate-store-credential', '--revoke-store-tokens')).code, 0);
+  assert.equal((await run('upgrade', '--rotate-store-credential')).code, 0);
   assert.notDeepEqual(secretsOf(state), before);
-  assert.equal([...state.databases.values()][0].tokens.size, 1);
+  const [database] = state.databases.values();
+  const token = [...state.scripts.values()][0].secrets.get('PF_MANAGEMENT_DB_TOKEN');
+  assert.ok(database.tokens.has(token) && !database.ending?.tokens.has(token));
 }));
 
 Deno.test('a credential is never an argument, and no message repeats a value', () => {

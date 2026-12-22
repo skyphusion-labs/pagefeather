@@ -55,18 +55,20 @@ function pipeline(db, body) {
 // The regions that a live account accepted (#3870). Each other name is refused here.
 const DATABASE_REGIONS = ['NY', 'DE'];
 const STORAGE_REGIONS = ['us-east-1'];
+// A live revoke acted some seconds after its answer (#3870). Here the old token is taken for this many reads.
+export const REVOKE_DELAY_READS = 3;
 
 const reply = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
 
 export function fakeCloud() {
   const state = {
     databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
-    calls: [], emptyLists: new Set(), tamper: null, afterInvalidate: null, lose: new Set(), refuseWrite: new Set(),
+    calls: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
   };
   let next = 100;
   const id = () => String(++next);
   const list = (kind, items) => state.emptyLists.has(kind) ? [] : items;
-  const addDatabase = (key, name) => state.databases.set(key, { name, db: new DatabaseSync(':memory:'), tokens: new Set() });
+  const addDatabase = (key, name) => state.databases.set(key, { name, db: new DatabaseSync(':memory:'), tokens: new Set(), ending: null });
   // The host name of a Bunny database, as the provider writes it: with capitals.
   const hostOf = key => `${key.replace('_', '-').toUpperCase()}-Fake.lite.bunnydb.net`;
   const code = value => state.tamper ?? value;
@@ -150,10 +152,12 @@ export function fakeCloud() {
       // The version 2 API has no auth/invalidate: it falls to the 404 below.
       if (action === '/auth/revoke') {
         if (init.body !== undefined) return reply(400);
-        // 'ignored': the provider says yes and ends nothing. 'outage': the database stops answering.
-        if (state.afterInvalidate !== 'ignored') database.tokens.clear();
-        if (state.afterInvalidate === 'outage') database.down = true;
-        return reply(204);
+        // 'ignored': the provider says yes and ends nothing. 'outage' and 'gone': the database stops
+        // answering, with 503 or 404.
+        if (state.afterRevoke !== 'ignored') database.ending = { tokens: new Set(database.tokens), reads: REVOKE_DELAY_READS };
+        if (state.afterRevoke === 'outage') database.down = 503;
+        if (state.afterRevoke === 'gone') database.down = 404;
+        return reply(state.revokeStatus, state.revokeStatus === 204 ? undefined : {});
       }
       if (action) return reply(404);
       if (method === 'DELETE') { state.databases.delete(key); return reply(204); }
@@ -165,7 +169,7 @@ export function fakeCloud() {
         const made = id(), zone = id();
         state.pullzones.set(zone, { Name: json.Name, Hostnames: [{ Value: json.Name + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
           CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
-        state.scripts.set(made, { Name: json.Name, variables: new Map(), secrets: new Map(), code: '', published: '' });
+        state.scripts.set(made, { Name: json.Name, variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
         return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: json.Name }] });
       }
       if (!key) return reply(200, { Items: list('script', [...state.scripts].map(([item, script]) => ({ Id: Number(item), Name: script.Name }))) });
@@ -175,7 +179,7 @@ export function fakeCloud() {
       if (rest === '/variables') { script.variables.set(json.Name, json.DefaultValue); return reply(204); }
       if (rest === '/secrets') { script.secrets.set(json.Name, json.Secret); return reply(204); }
       if (rest === '/code' && method === 'POST') { script.code = json.Code; return reply(204); }
-      if (rest === '/publish') { script.published = script.code; return reply(204); }
+      if (rest === '/publish') { script.published = script.code; script.live = new Map(script.secrets); return reply(204); }
       if (rest === '/code') return reply(200, { Code: code(script.published) });
       return reply(200, { Id: Number(key), Name: script.Name,
         EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
@@ -205,9 +209,16 @@ export function fakeCloud() {
     const { hostname, pathname, search } = new URL(url);
     if (hostname.endsWith('.lite.bunnydb.net')) {
       const database = [...state.databases].find(([key]) => hostOf(key).toLowerCase() === hostname)?.[1];
-      if (database?.down) return reply(503);
+      if (database?.down) return reply(database.down);
       const token = /^Bearer (.+)$/.exec(init.headers.authorization)?.[1];
       if (!database?.tokens.has(token)) return reply(401);
+      // Ending tokens are taken for some reads of any of them, and then all of them are gone at once.
+      const ending = database.ending;
+      if (ending?.tokens.has(token) && ending.reads-- === 0) {
+        for (const old of ending.tokens) database.tokens.delete(old);
+        database.ending = null;
+        return reply(401);
+      }
       return reply(200, pipeline(database.db, JSON.parse(init.body)));
     }
     const method = init.method ?? 'GET';
@@ -220,6 +231,17 @@ export function fakeCloud() {
       return response;
     }
     if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
+    // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
+    const zone = [...state.pullzones.values()].find(item => item.Hostnames.some(name => name.Value === hostname));
+    const script = zone && [...state.scripts.values()].find(item => item.Name === zone.Name);
+    if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
+      state.calls.push(`service ${pathname}`);
+      const url = script.live.get('PF_MANAGEMENT_DB_URL');
+      const found = [...state.databases].find(([key]) => url === `libsql://${hostOf(key)}/`)?.[1];
+      const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
+      const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
+      return reply(reads ? 401 : 503);
+    }
     throw new TypeError('name not found');
   }
 

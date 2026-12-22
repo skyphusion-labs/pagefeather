@@ -166,10 +166,10 @@ const revokeMutants = [
   ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
   ['B02', 'install/bunny.mjs', "storageRegion = 'us-east-1'", "storageRegion = 'eu-central-1'", 'install makes the database in the default regions'],
   ['B03', 'install/api.mjs', ".split(value.replace(/^Bearer /, '')).join('[redacted]')", '', 'a refusal text is shown only when asked'],
-  ['B04', 'install/engine.mjs', '} else if (!record.store.revoked) {', '} else if (false) {', 'remove without the option sends no revoke'],
-  ['B05', 'install/engine.mjs', 'if (options.revokeTokens) {\n          out(`warning: ${REVOKE_SCOPE}`);\n          if', 'if (true) {\n          if', 'remove with the option warns'],
-  ['B06', 'install/engine.mjs', '} else oldTokenStands = true;', '}', 'a rotation revokes only with the option'],
-  ['B07', 'install/command.mjs', 'if (options.revokeTokens && options.deleteStore) {', 'if (false) {', 'the new options are refused'],
+  ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return false;', 'if (!await store.refuses(access, probe)) return false;', 'remove revokes and reads the refusal'],
+  ['B05', 'install/engine.mjs', "if (attempt > 1) await sleep(1000);\n      try { if", "try { if", 'remove revokes and reads the refusal'],
+  ['B06', 'install/engine.mjs', 'else if (ended) await drop', "else if (true) await drop", 'a database that '],
+  ['B07', 'install/engine.mjs', 'return response.status === 401;', 'return true;', 'a rotation is not confirmed when the service'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');
@@ -208,7 +208,7 @@ for (const [number, file, from, , name] of installMutants) {
 }
 const revokeTests = read('revoke_test.mjs');
 for (const [number, file, from, , name] of revokeMutants) {
-  if (read(file).split(from).length !== 2 || !revokeTests.includes("'" + name)) {
+  if (read(file).split(from).length !== 2 || !(revokeTests.includes("'" + name) || revokeTests.includes('`' + name))) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }

@@ -6,8 +6,10 @@
 // secrets, code upload, publish, code read back and delete; pull zone force TLS, caches off, read and
 // delete. A database name can have at most 16 characters. The storage region "eu-central-1" was
 // refused, and "us-east-1" with the primary region "NY" was accepted. auth/invalidate gives 404.
+// auth/revoke answered 200 and ended the tokens of that one database only, some seconds later: the
+// old token was taken 0.3 seconds after the call and refused 3.6 seconds after it.
 //
-// Not checked: auth/revoke (the public API description names it; it was not called), addHostname,
+// Not checked: addHostname,
 // loadFreeCertificate and the three lists of this file.
 import { DB_TOKEN_SECRET, DB_URL_SECRET, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { ProviderError, apiClient, required } from './api.mjs';
@@ -67,10 +69,11 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
       return required((await call('PUT', `${databases}/${id(record.steps.database.id)}/auth/generate`,
         { json: { authorization: 'full-access' } })).token);
     },
-    // Revokes tokens. The scope is not proven: this database, or each database of the account. The
-    // caller makes this call only when the operator named it, after it said so (REVOKE_SCOPE).
+    // Ends every token of this database, some seconds after the answer. The caller reads the effect.
+    // The public API description says 204, and a live account answered 200. The body is not read.
     async endStoreTokens(record) {
-      await call('POST', `${databases}/${id(record.steps.database.id)}/auth/revoke`);
+      const answer = await call('POST', `${databases}/${id(record.steps.database.id)}/auth/revoke`, { raw: true });
+      await answer.body?.cancel();
     },
     // The create of the script also makes the linked pull zone (A6).
     async createScript(record, ensure) {

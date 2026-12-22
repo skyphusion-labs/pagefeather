@@ -7,9 +7,8 @@ import { auditLines } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, saveRecord, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
-// Said before a token revoke, and with each report that a token stands.
-export const REVOKE_SCOPE = 'The provider documents do not agree on what a token revoke ends: the tokens of this ' +
-  'database only, or the tokens of every database in the account. If the account holds other databases, their services can stop.';
+// A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
+export const TOKEN_READS = 60;
 const PREFIX = 'pf-mgmt-';
 
 const released = 'A released provider host name can be taken by another party. Passkeys made for it stay on the devices.';
@@ -218,6 +217,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   async function newCredential(record) {
     delete record.store.revoked;
+    record.store.credential = null;
     save(record);
     await provider.setStoreSecrets(record, await provider.issueStoreToken(record));
     record.store.credential = { created: now() };
@@ -238,28 +238,47 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         store.ready(provider.name);
         await store.migrate(provider.storeAccess(record));
       }
-      let oldTokenStands = false;
+      let unproven = false;
       if (options.rotateCredential) {
         if (!provider.serviceCredential) refuse('This host has no service store credential: the Worker uses a binding.');
-        if (options.revokeTokens) {
-          out(`warning: ${REVOKE_SCOPE}`);
-          await provider.endStoreTokens(record);
-        } else oldTokenStands = true;
-        record.store.credential = null;
-        save(record);
+        // The revoke ends every token of the database, so the service cannot read it until the publish.
+        out('The service is down from the revoke until the new code is published.');
+        unproven = !await revoke(record);
         await newCredential(record);
       }
       await deploy(record, bundle);
       const problems = await provider.check(record);
       out(`upgraded: ${provider.name} ${record.name}, version ${record.release.version}`);
       for (const problem of problems) out(`not confirmed: ${problem}`);
-      if (oldTokenStands) {
-        out(`not confirmed: the old service store token is still valid. This command did not end it. ${REVOKE_SCOPE} ` +
-          'To end each token, run "upgrade --rotate-store-credential --revoke-store-tokens".');
+      if (unproven) {
+        out(`not confirmed: the database did not refuse the old service store token within ${TOKEN_READS} seconds. ` +
+          'Run "upgrade --rotate-store-credential" again.');
       }
-      return problems.length || oldTokenStands ? 3 : 0;
+      let down = false;
+      if (options.rotateCredential && !await serviceReads(record)) {
+        down = true;
+        out('not confirmed: the service did not show that it reads the store with the new token');
+      }
+      return problems.length || unproven || down ? 3 : 0;
     });
   }
+
+  // Ask once each second until the answer is true. An error is not an answer.
+  async function until(ask) {
+    for (let attempt = 1; attempt <= TOKEN_READS; attempt++) {
+      if (attempt > 1) await sleep(1000);
+      try { if (await ask()) return true; } catch { /* not proven */ }
+    }
+    return false;
+  }
+
+  // A protected route reads the store before it refuses an unknown token: 401. Without the store: 503.
+  const serviceReads = record => until(async () => {
+    const response = await fetchImpl(record.origin + '/api/v1/tenants/pf-check/sites/pf-check/operations',
+      { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${'A'.repeat(43)}` } });
+    await response.body?.cancel();
+    return response.status === 401;
+  });
 
   // A list counts only when the same call returned the recorded id (N29). Even then it is a hint.
   async function listHints(kind, step) {
@@ -317,7 +336,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     }
     if (record.store.credential) {
       out(`service store credential: made ${record.store.credential.created}, no end date. ` +
-        'Replace it with "upgrade --rotate-store-credential". The old one stays valid without --revoke-store-tokens.');
+        'Replace it with "upgrade --rotate-store-credential", which ends the old one.');
     }
     if (record.origin) hostText(record);
     out(blind);
@@ -348,24 +367,21 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return { confirmed: true, text: `removed: ${kind} ${step.name}` };
   }
 
-  // Ends the service credential. A token made just before the end stands for it, and the database must refuse it.
-  async function endCredential(record) {
+  // Ends every token of the database. A token made just before stands for the one of the service. The
+  // answer of the call proves nothing: the database must refuse that token. Only 401 or 403 is a refusal.
+  async function revoke(record) {
     try {
       const access = provider.storeAccess(record);
       const probe = await provider.issueStoreToken(record);
       if (!await store.accepts(access, probe)) return false;
+      record.store.credential = null;
+      save(record);
       await provider.endStoreTokens(record);
-      for (let attempt = 1; attempt <= DELETE_READS; attempt++) {
-        if (await store.refuses(access, probe)) {
-          record.store.credential = null;
-          record.store.revoked = now();
-          save(record);
-          return true;
-        }
-        await sleep(1000);
-      }
-    } catch { /* not proven */ }
-    return false;
+      if (!await until(() => store.refuses(access, probe))) return false;
+      record.store.revoked = now();
+      save(record);
+      return true;
+    } catch { return false; }
   }
 
   // Remove needs no store write, so it works while hosted writes are off.
@@ -382,26 +398,21 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         out(result.text);
       };
       for (const kind of provider.removeOrder) if (created(kind)) await drop(kind);
-      // A database that is deleted needs no revoke. A kept one keeps its tokens until the operator ends them.
-      if (provider.serviceCredential && created('database') && !options.deleteStore) {
-        if (options.revokeTokens) {
-          out(`warning: ${REVOKE_SCOPE}`);
-          if (await endCredential(record)) out('service store credential: ended, and the database refused it');
-          else { confirmed = false; out('not confirmed: the service store credential was not proven dead'); }
-        } else if (!record.store.revoked) {
+      // The order is: revoke, read the refusal while the database is alive, then delete the database.
+      let ended = true;
+      if (provider.serviceCredential && created('database') && !record.store.revoked) {
+        ended = await revoke(record);
+        if (ended) out('service store credential: ended, and the database refused it');
+        else {
           confirmed = false;
-          out(`not confirmed: the service store token is still valid. This command did not end it. ${REVOKE_SCOPE} ` +
-            'To end it, run "remove" with --revoke-store-tokens, or delete the database with --delete-store.');
+          out(`not confirmed: the database did not refuse the service store token within ${TOKEN_READS} seconds. ` +
+            'Treat the token as valid, and run "remove" again.');
         }
       }
       if (created('database')) {
-        if (options.deleteStore) {
-          await drop('database');
-          if (provider.serviceCredential) {
-            out(created('database') ? 'not confirmed: the service store token is still valid, because its database is not deleted'
-              : 'service store token: its database is deleted, so it needs no revoke');
-          }
-        } else out(`kept: the store database ${record.steps.database.name}. To delete it, add --delete-store.`);
+        if (!options.deleteStore) out(`kept: the store database ${record.steps.database.name}. To delete it, add --delete-store.`);
+        else if (ended) await drop('database');
+        else out(`kept: the store database ${record.steps.database.name}, so that the refusal can still be read`);
       }
       for (const [kind, step] of Object.entries(record.steps)) {
         if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);

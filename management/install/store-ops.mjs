@@ -1,7 +1,7 @@
 // The store operations that install and the operator commands need on a hosted database (#3866). They run
 // on the operator machine, with the operator credential (N10). Cloudflare: the D1 HTTP API. Bunny: the
 // database pipeline with a database token. Both go through the drivers of #3864. A probe checked the D1
-// HTTP API and the Bunny token call on 2026-12-22 UTC (#3870). Not checked live: the Bunny revoke, and
+// HTTP API, the Bunny token call and the Bunny revoke on 2026-12-22 UTC (#3870). Not checked live:
 // the reply fields of a D1 read that the D1 driver now demands.
 import { readFileSync } from 'node:fs';
 import { BUNNY_WRITES_ENABLED, bunnyDriver } from '../bunny-driver.mjs';

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { apiClient } from './install/api.mjs';
 import { parseManage, runManage } from './install/command.mjs';
-import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { REVOKE_DELAY_READS, fakeCloud } from './fixtures/fake-providers.mjs';
 import { installName } from './install/record.mjs';
 
 const KEY = 'fixture-account-key';
@@ -16,9 +16,12 @@ const KEY = 'fixture-account-key';
 async function fixture(body) {
   const directory = await mkdtemp(join(tmpdir(), 'pf-revoke-'));
   const cloud = fakeCloud();
-  const events = [], bodies = [];
+  const events = [], bodies = [], sleeps = [];
+  const atDelete = [];
   const fetchImpl = (url, init = {}) => {
     const { pathname } = new URL(url);
+    // What the database still took when its delete was sent.
+    if (init.method === 'DELETE' && pathname.startsWith('/database/')) atDelete.push([...[...cloud.state.databases.values()][0].tokens]);
     events.push(`call ${init.method ?? 'GET'} ${pathname}`);
     if (init.method === 'POST' && pathname === '/database/v2/databases') bodies.push(JSON.parse(init.body));
     return cloud.fetchImpl(url, init);
@@ -29,19 +32,19 @@ async function fixture(body) {
     const out = line => { text += line + '\n'; events.push(`out ${line}`); };
     try {
       const code = await runManage([verb, '--provider', 'bunny', '--record', join(directory, 'record.json'), ...args],
-        { BUNNYNET_API_KEY: KEY }, { out }, { store: cloud.store, fetchImpl, sleep: async () => {} });
+        { BUNNYNET_API_KEY: KEY }, { out }, { store: cloud.store, fetchImpl, sleep: async ms => { sleeps.push(ms); } });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
   const sent = part => events.filter(event => event.startsWith('call ') && event.endsWith(part)).length;
-  const warnedFirst = () => {
-    const warned = events.findIndex(event => event.startsWith('out warning: ') && event.includes('every database in the account'));
-    return warned >= 0 && warned < events.findIndex(event => event.endsWith('/auth/revoke'));
-  };
+  const at = start => events.findIndex(event => event.startsWith(start));
   // The service token is the one in the secrets of the script. The provider also holds operator tokens.
   const serviceToken = () => [...cloud.state.scripts.values()][0].secrets.get('PF_MANAGEMENT_DB_TOKEN');
-  const valid = token => [...cloud.state.databases.values()][0].tokens.has(token);
-  try { await body({ cloud, state: cloud.state, run, sent, warnedFirst, serviceToken, valid, bodies }); }
+  const valid = token => {
+    const database = [...cloud.state.databases.values()][0];
+    return database.tokens.has(token) && !database.ending?.tokens.has(token);
+  };
+  try { await body({ cloud, state: cloud.state, run, sent, at, serviceToken, valid, bodies, sleeps, events, atDelete }); }
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -97,70 +100,100 @@ test('the version 2 API has no auth/invalidate', () => fixture(async ({ cloud, s
   assert.equal(old.status, 404);
 }));
 
-test('remove without the option sends no revoke and says that the token is valid', () => fixture(async ({ state, run, sent, serviceToken, valid }) => {
+test('the simulated provider takes the old token for some reads after a revoke', () => fixture(async ({ cloud, state, run }) => {
   await run('install');
-  const token = serviceToken();
-  const kept = await run('remove');
-  assert.equal(kept.code, 3, kept.text);
-  assert.match(kept.text, /not confirmed: the service store token is still valid/);
-  assert.match(kept.text, /every database in the account/);
-  assert.equal(sent('/auth/revoke'), 0);
-  assert.ok(valid(token));
-  assert.equal(state.scripts.size, 0);
+  const [key] = state.databases.keys();
+  const api = `https://api.bunny.net/database/v2/databases/${key}`;
+  const { token } = await (await cloud.fetchImpl(`${api}/auth/generate`, { method: 'PUT' })).json();
+  const read = async () => (await cloud.fetchImpl(`https://${key.replace('_', '-')}-fake.lite.bunnydb.net/v2/pipeline`,
+    { headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ requests: [{ batch: { steps: [] } }] }) })).status;
+  assert.equal((await cloud.fetchImpl(`${api}/auth/revoke`, { method: 'POST' })).status, 200);
+  const statuses = [];
+  for (let round = 0; round <= REVOKE_DELAY_READS; round++) statuses.push(await read());
+  assert.deepEqual(statuses, [...Array(REVOKE_DELAY_READS).fill(200), 401]);
 }));
 
-test('remove with the option warns before it revokes', () => fixture(async ({ run, sent, warnedFirst, serviceToken, valid }) => {
+test('remove revokes and reads the refusal before it deletes the database', () => fixture(async ({ state, run, sent, serviceToken, sleeps, atDelete }) => {
   await run('install');
   const token = serviceToken();
-  const removed = await run('remove', '--revoke-store-tokens');
-  assert.equal(removed.code, 0, removed.text);
-  assert.equal(sent('/auth/revoke'), 1);
-  assert.ok(warnedFirst());
-  assert.ok(!valid(token));
-  // The record knows that the token ended.
-  const again = await run('remove');
-  assert.equal(again.code, 0, again.text);
-  assert.doesNotMatch(again.text, /still valid/);
-}));
-
-test('a deleted database needs no revoke', () => fixture(async ({ state, run, sent }) => {
-  await run('install');
+  sleeps.length = 0;
   const removed = await run('remove', '--delete-store');
   assert.equal(removed.code, 0, removed.text);
-  assert.match(removed.text, /needs no revoke/);
-  assert.equal(sent('/auth/revoke'), 0);
+  assert.equal(sent('/auth/revoke'), 1);
+  assert.match(removed.text, /ended, and the database refused it/);
+  // More than one read, one second apart, then the delete.
+  assert.deepEqual(sleeps.filter(ms => ms === 1000).slice(0, REVOKE_DELAY_READS), Array(REVOKE_DELAY_READS).fill(1000));
+  // The database had refused the token before the delete was sent.
+  assert.equal(atDelete.length, 1);
+  assert.ok(!atDelete[0].includes(token));
   assert.equal(state.databases.size, 0);
 }));
 
-test('a database that is not deleted leaves a token that is valid', () => fixture(async ({ state, run }) => {
+test('remove revokes the tokens of a database that it keeps, and only once', () => fixture(async ({ state, run, sent, serviceToken, valid }) => {
   await run('install');
-  state.refuseWrite.add(`DELETE /databases/${[...state.databases.keys()][0]}`);
-  const removed = await run('remove', '--delete-store');
-  assert.equal(removed.code, 3, removed.text);
-  assert.match(removed.text, /still valid, because its database is not deleted/);
+  const token = serviceToken();
+  state.revokeStatus = 204; // The public API description says 204. The live account answered 200.
+  const removed = await run('remove');
+  assert.equal(removed.code, 0, removed.text);
+  assert.equal(sent('/auth/revoke'), 1);
+  assert.ok(!valid(token));
+  const again = await run('remove');
+  assert.equal(again.code, 0, again.text);
+  assert.equal(sent('/auth/revoke'), 0);
 }));
 
-test('a rotation revokes only with the option', () => fixture(async ({ run, sent, warnedFirst, serviceToken, valid }) => {
+for (const [effect, what] of [['ignored', 'still takes'], ['gone', 'answers 404 for'], ['outage', 'answers 503 for']]) {
+  test(`a database that ${what} the token after a revoke is not confirmed, and is kept`, () => fixture(async ({ state, run, sent, sleeps }) => {
+    await run('install');
+    state.afterRevoke = effect;
+    sleeps.length = 0;
+    const removed = await run('remove', '--delete-store');
+    assert.equal(removed.code, 3, removed.text);
+    assert.match(removed.text, /not confirmed: the database did not refuse the service store token within 60 seconds/);
+    assert.equal(sleeps.filter(ms => ms === 1000).length, 59);
+    assert.equal(sent('/auth/revoke'), 1);
+    assert.equal(state.databases.size, 1);
+  }));
+}
+
+test('a rotation revokes, makes a new token, publishes and then asks the service', () => fixture(async ({ run, sent, at, events, serviceToken, valid }) => {
   await run('install');
   const first = serviceToken();
-  const plain = await run('upgrade', '--rotate-store-credential');
-  assert.equal(plain.code, 3, plain.text);
-  assert.match(plain.text, /the old service store token is still valid/);
-  assert.equal(sent('/auth/revoke'), 0);
+  const rotated = await run('upgrade', '--rotate-store-credential');
+  assert.equal(rotated.code, 0, rotated.text);
+  assert.match(rotated.text, /The service is down from the revoke/);
+  assert.equal(sent('/auth/revoke'), 1);
   const second = serviceToken();
-  assert.notEqual(second, first);
-  assert.ok(valid(first) && valid(second), 'the old token stays valid');
-  const ended = await run('upgrade', '--rotate-store-credential', '--revoke-store-tokens');
-  assert.equal(ended.code, 0, ended.text);
-  assert.ok(warnedFirst());
-  assert.ok(!valid(first) && !valid(second) && valid(serviceToken()));
+  assert.ok(second !== first && !valid(first) && valid(second));
+  const revoked = events.findIndex(event => event.endsWith('/auth/revoke'));
+  const secret = events.findIndex(event => event.startsWith('call PUT ') && event.endsWith('/secrets'));
+  const published = events.findIndex(event => event.startsWith('call POST ') && event.endsWith('/publish'));
+  const asked = at('call GET /api/v1/tenants/');
+  assert.ok(revoked >= 0 && revoked < secret && secret < published && published < asked, events.join('\n'));
 }));
 
-test('the new options are refused where they do not apply', () => {
-  for (const argv of [['remove', '--provider', 'cloudflare', '--revoke-store-tokens'],
-    ['install', '--provider', 'cloudflare', '--region', 'NY'], ['install', '--provider', 'cloudflare', '--storage-region', 'x'],
-    ['upgrade', '--provider', 'bunny', '--revoke-store-tokens'],
-    ['remove', '--provider', 'bunny', '--delete-store', '--revoke-store-tokens']]) {
+test('a rotation is not confirmed when the service does not read the store', () => fixture(async ({ state, run }) => {
+  await run('install');
+  state.serviceDown = true;
+  const rotated = await run('upgrade', '--rotate-store-credential');
+  assert.equal(rotated.code, 3, rotated.text);
+  assert.match(rotated.text, /not confirmed: the service did not show that it reads the store/);
+}));
+
+test('a rotation that cannot prove the revoke is not confirmed', () => fixture(async ({ state, run, serviceToken }) => {
+  await run('install');
+  const first = serviceToken();
+  state.afterRevoke = 'ignored';
+  const rotated = await run('upgrade', '--rotate-store-credential');
+  assert.equal(rotated.code, 3, rotated.text);
+  assert.match(rotated.text, /not confirmed: the database did not refuse the old service store token/);
+  assert.notEqual(serviceToken(), first);
+}));
+
+test('the region options are refused for Cloudflare, and the old revoke option for all', () => {
+  for (const argv of [['install', '--provider', 'cloudflare', '--region', 'NY'],
+    ['install', '--provider', 'cloudflare', '--storage-region', 'x'], ['remove', '--provider', 'bunny', '--revoke-store-tokens'],
+    ['upgrade', '--provider', 'bunny', '--rotate-store-credential', '--revoke-store-tokens']]) {
     assert.throws(() => parseManage(argv), error => error.exitCode === 2, argv.join(' '));
   }
 });
