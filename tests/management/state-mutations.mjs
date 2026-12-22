@@ -122,6 +122,8 @@ const raceMutants = [
   ['R19', 'race/race.mjs', ' || report.triedAgain >= RUN_AGAIN', '', 'a check with no reply stops the run'],
   ['R20', 'race/noreply.mjs', "if (response.status >= 500) throw new NoReply('HTTP ' + response.status, ms());", '', 'the cause of a failure: a broken connection'],
   ['R21', 'race/race.mjs', '(count ? again : run)', '(run)', 'a lost reply in a check, then a pass'],
+  ['R22', 'race/providers.mjs', 'url.hostname.toLowerCase()', 'url.hostname', 'live run: names and ids'],
+  ['R23', 'race/providers.mjs', ' || url.username || url.password', '', 'a database address of another form'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

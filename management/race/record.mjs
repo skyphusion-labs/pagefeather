@@ -116,7 +116,7 @@ export async function teardown(record, provider, wait) {
       : after[row.name] === false ? 'proven, and it no longer shows the resource' : 'still shows the resource';
     if (row.list === 'still shows the resource' && row.state === 'deleted') row.state = 'deleting';
   }
-  const witness = resources.some(r => !['planned', 'refused'].includes(r.state)) ? await provider.witness() : { refused: true, note: 'nothing was created' };
+  const witness = resources.some(r => !['planned', 'refused'].includes(r.state)) ? await provider.witness() : { refused: true, note: 'no secret was made' };
   record.data.witness = witness;
   record.save();
   const gone = result.every(r => ['planned', 'refused', 'deleted'].includes(r.state)) && witness.refused;
