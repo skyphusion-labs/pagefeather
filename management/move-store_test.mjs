@@ -470,16 +470,18 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
   });
 
   pair('after a move a passkey is turned on with the time that the command prints', async ({ ok, run, storeOf, read }) => {
+    // An id that starts with two dashes (#4088).
+    const id = '--' + 'A'.repeat(41);
     const before = (await read()).storeId;
     (await storeOf(before)).prepare(`INSERT INTO passkeys (tenant, site, principal, credential_id, public_key,
-      sign_count, backup_eligible, backup_state, enabled, created) VALUES ('t', 's', 'p', 'cred', 'a2V5', 0, 0, 0, 1, 1000)`)
-      .run();
+      sign_count, backup_eligible, backup_state, enabled, created) VALUES ('t', 's', 'p', ?, 'a2V5', 0, 0, 0, 1, 1000)`)
+      .run(id);
     await ok('move-store');
-    const one = ['passkey', 'enable', '--tenant', 't', '--site', 's', '--credential', 'cred'];
+    const one = ['passkey', 'enable', '--tenant', 't', '--site', 's', '--credential', id];
     const asked = await run(...one);
     assert.equal(asked.code, 2, asked.text);
     assert.match(asked.text, /--created 1970-01-01T00:00:01\.000Z/);
-    assert.match(await ok(...one, '--created', '1970-01-01T00:00:01.000Z'), /passkey enabled: cred/);
+    assert.match(await ok(...one, '--created', '1970-01-01T00:00:01.000Z'), new RegExp('^passkey enabled: ' + id + '$', 'm'));
   });
 
   pair('remove deletes each database of the moves only with --delete-store', async ({ ok, run, stores }) => {
