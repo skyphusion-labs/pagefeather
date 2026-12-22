@@ -213,7 +213,15 @@ test('Bunny limit: confirm refuses other work that is in the store', () => other
 const driverFaults = files => {
   const faults = [];
   for (const [path, text] of Object.entries(files)) {
-    if (['sqlite.mjs', 'store-driver.mjs'].includes(path)) continue;
+    if (path === 'sqlite.mjs') continue;
+    // The gate is made in this file. Its one use there can only close it.
+    if (path === 'store-driver.mjs') {
+      const named = text.replace(/^\s*\/\/.*$/gm, '').split('\n').filter(line => /(?<![\w.])gated\b/.test(line));
+      if (named.join('\n') !== 'export function gated(driver, enabled) {\nexport const closed = driver => gated(driver, false);') {
+        faults.push(path + ': the gate is used in another way');
+      }
+      continue;
+    }
     const gates = [...text.matchAll(/(?<![\w.])gated\(/g)].length;
     if (!gates && !/(?<![\w.])atomic\s*(?:\(|:|=)/.test(text.replace(/^\s*\/\/.*$/gm, ''))) {
       // Only a driver declares the work that it permits, and only the store reads it.
@@ -241,6 +249,11 @@ test('hosted writes: a driver with no live result cannot be on', () => {
   assert.deepEqual(driverFaults(files), []);
   // The controls: each of these must be found.
   const d1 = files['d1-driver.mjs'], third = d1.replaceAll('D1', 'Third');
+  const gate = files['store-driver.mjs'];
+  for (const text of [gate + 'export const opened = driver => gated(driver, true);\n', gate + 'export const other = gated;\n',
+    gate.replace('gated(driver, false)', 'gated(driver, true)')]) {
+    assert.deepEqual(driverFaults({ 'store-driver.mjs': text }), ['store-driver.mjs: the gate is used in another way']);
+  }
   for (const [path, text, fault] of [
     ['third-driver.mjs', third, 'no live result'],
     ['hosts/third.mjs', 'export const third = db => ({ read: db.read, atomic: list => db.batch(list) });', 'no live result'],
