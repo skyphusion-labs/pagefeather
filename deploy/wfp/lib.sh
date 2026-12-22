@@ -1103,6 +1103,7 @@ try: r = json.load(sys.stdin)["result"]
 except (ValueError, KeyError, TypeError): sys.exit(1)
 if not isinstance(r, dict): sys.exit(1)
 d = r.get("description")
+if d is not None and not isinstance(d, str): sys.exit(1)
 print(d if isinstance(d, str) else "")'
 }
 # 0 when the site's live user Worker already binds the index (a vectorize binding with this index_name); 1 otherwise or unreadable.

@@ -1,0 +1,1019 @@
+[
+  {
+    "file": "admin-bar.test.js",
+    "title": "Admin Bar > Logged out > Should not show admin bar when logged out",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 3592,
+    "result": "passed"
+  },
+  {
+    "file": "admin-bar.test.js",
+    "title": "Admin Bar > Should show admin bar when user logged in",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 4309,
+    "result": "passed"
+  },
+  {
+    "file": "cache-control-headers-directives.test.js",
+    "title": "Cache Control header directives > No private directive present in cache control when user not logged in.",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 18626,
+    "result": "passed"
+  },
+  {
+    "file": "cache-control-headers-directives.test.js",
+    "title": "Cache Control header directives > Private directive header present in cache control when logged in.",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 13792,
+    "result": "passed"
+  },
+  {
+    "file": "cache-control-headers-directives.test.js",
+    "title": "Cache Control header directives > Correct directives present in cache control header when not logged in on 404 page.",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 3863,
+    "result": "passed"
+  },
+  {
+    "file": "classic-menus.test.js",
+    "title": "Classic Menus > creates a menu, adds a custom link, and assigns it to a location",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 25000,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "classic-menus.test.js",
+    "title": "Classic Menus > deletes a menu",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 12800,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "comments.test.js",
+    "title": "Front-end comments > submits a comment on a post and shows it in Comments",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 157,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Quick Draft > should allow Quick Draft to be created with Title and Content",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 55814,
+    "result": "failed",
+    "symptom": "assertion"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Quick Draft > should prevent Quick Draft from being created without Title and Content",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 50105,
+    "result": "passed"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Quick Draft > should allow Quick Draft to be created with only the Title",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 54461,
+    "result": "failed",
+    "symptom": "assertion"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Quick Draft > should allow Quick Draft to be created with only the Content",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 55647,
+    "result": "failed",
+    "symptom": "assertion"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Dashboard preferences > keeps the Welcome panel dismissed after reload",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 53909,
+    "result": "passed"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Dashboard preferences > saves Welcome visibility from Screen Options",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 60513,
+    "result": "passed"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Dashboard preferences > saves widget visibility from Screen Options",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 62142,
+    "result": "passed"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Dashboard preferences > saves a widget collapse and expansion",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 60846,
+    "result": "passed"
+  },
+  {
+    "file": "dashboard.test.js",
+    "title": "Dashboard preferences > saves widget order after moving down and up",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 59270,
+    "result": "passed"
+  },
+  {
+    "file": "edit-posts.test.js",
+    "title": "Edit Posts > displays a message in the posts table when a search finds no posts",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 6046,
+    "result": "passed"
+  },
+  {
+    "file": "edit-posts.test.js",
+    "title": "Edit Posts > lists a published post and renders its title and content on the front end",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 23273,
+    "result": "passed"
+  },
+  {
+    "file": "edit-posts.test.js",
+    "title": "Edit Posts > allows an existing post to be edited using the Edit button",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 26878,
+    "result": "passed"
+  },
+  {
+    "file": "edit-posts.test.js",
+    "title": "Edit Posts > allows an existing post to be quick edited using the Quick Edit button",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 23310,
+    "result": "failed",
+    "symptom": "assertion"
+  },
+  {
+    "file": "edit-posts.test.js",
+    "title": "Edit Posts > allows an existing post to be deleted using the Trash button",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 28622,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "edit-posts.test.js",
+    "title": "bulk edits only the selected posts",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 50430,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "empty-trash-restore-trashed-posts.test.js",
+    "title": "Undo restores a trashed post to its published status",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 29607,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "empty-trash-restore-trashed-posts.test.js",
+    "title": "bulk trashes only the selected posts",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 47724,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "empty-trash-restore-trashed-posts.test.js",
+    "title": "Restore trash post",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35766,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "empty-trash.test.js",
+    "title": "Empty Trash > Empty Trash",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 2614,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "general-settings-invalid-timezone.test.js",
+    "title": "Settings -> General > Does not allow saving an invalid timezone string with \"\"",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 6660,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "general-settings-invalid-timezone.test.js",
+    "title": "Settings -> General > Does not allow saving an invalid timezone string with \"0\"",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 6567,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "general-settings-invalid-timezone.test.js",
+    "title": "Settings -> General > Does not allow saving an invalid timezone string with \"Barry/Gary\"",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 6315,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "general-settings.test.js",
+    "title": "Settings -> General > Saving General Settings preserves the active theme options",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 28713,
+    "result": "passed"
+  },
+  {
+    "file": "hello.test.js",
+    "title": "Hello World > Should load properly",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 6403,
+    "result": "passed"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > sends the Document-Isolation-Policy header on the grid",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 6304,
+    "result": "passed"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > uploads an image through the client-side pipeline",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35373,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > warns before leaving while a pipeline upload is in flight",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35883,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > shows an error for a disallowed file type",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35960,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > uploads several files at once, including duplicates",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 36073,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > reports pipeline progress on the tile",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 6146,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > surfaces a pipeline error with its message and file name",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35952,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > leaves audio files to the classic uploader",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35874,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > leaves files that are not processable images to the classic uploader",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 36003,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > leaves images of a type the page was not rendered with to the classic uploader",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35735,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35722,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > leaves JPEG images to the classic uploader while plupload resizes them",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 5994,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > leaves files to the classic uploader until the pipeline settings have landed",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35707,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > hands a HEIC the browser cannot decode to the server when it can convert it",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35746,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > reports the HEIC error when neither the browser nor the server can convert it",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35905,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library grid client-side uploads > deletes the attachment when finalizing the upload fails",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 36054,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library without cross-origin isolation > does not send the Document-Isolation-Policy header in list mode",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 12402,
+    "result": "passed"
+  },
+  {
+    "file": "media-library-client-side-upload.test.js",
+    "title": "Media Library without cross-origin isolation > falls back to the classic uploader when the page is not isolated",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 34002,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-library.test.js",
+    "title": "Media library > permanently deletes one attachment",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 27388,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "media-library.test.js",
+    "title": "Media library > bulk deletes selected attachments and keeps the unselected attachment",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 53085,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "media-library.test.js",
+    "title": "Media library > filters the grid by media type",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 43691,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "media-library.test.js",
+    "title": "Media library > searches for an existing image",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 21912,
+    "result": "passed"
+  },
+  {
+    "file": "media-library.test.js",
+    "title": "Media library > shows an empty result when searching for missing media",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 21956,
+    "result": "passed"
+  },
+  {
+    "file": "media-library.test.js",
+    "title": "Media library > edits attachment title, alternative text, and description",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 31947,
+    "result": "passed"
+  },
+  {
+    "file": "media-modal-client-side-upload.test.js",
+    "title": "Media modal client-side uploads > loads the media frame integration in the block editor",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 19878,
+    "result": "passed"
+  },
+  {
+    "file": "media-modal-client-side-upload.test.js",
+    "title": "Media modal client-side uploads > leaves the upload-media store configured by the block editor",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 20269,
+    "result": "passed"
+  },
+  {
+    "file": "media-modal-client-side-upload.test.js",
+    "title": "Media modal client-side uploads > uploads an image from the media modal through the client-side pipeline",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 30008,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-modal-client-side-upload.test.js",
+    "title": "Media modal client-side uploads > surfaces a pipeline error in the modal",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 30869,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-modal-client-side-upload.test.js",
+    "title": "Media modal client-side uploads > leaves an uploader that does not post attachments to plupload",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 30399,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-modal-client-side-upload.test.js",
+    "title": "Media modal uploads without cross-origin isolation > falls back to the classic uploader when the editor is not isolated",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 49695,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > sends the Document-Isolation-Policy header",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 5826,
+    "result": "passed"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > uploads an image through the client-side pipeline",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35231,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > creates every image size when two sizes share dimensions",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 36460,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > warns before leaving while a pipeline upload is in flight",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35774,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > shows an error for a disallowed file type",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35383,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > attaches the upload to the post named by post_id",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 46885,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > uploads several files at once, including duplicates",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35678,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > reports pipeline progress on the item",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35446,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > surfaces a pipeline error with the server message",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35625,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > uploads unattached when post_id is not a valid post",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35354,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > forwards plupload multipart params to the REST upload",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 5491,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > leaves audio files to the classic uploader",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35130,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > splits a batch of an image and audio between the pipeline and the classic uploader",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35476,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > leaves JPEG images to the classic uploader while plupload resizes them",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 5344,
+    "result": "failed",
+    "symptom": "other"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > renders a failed upload with an accessible Dismiss button",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35603,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > hands a HEIC the browser cannot decode to the server when it can convert it",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35656,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > keeps a PostInit handler another script placed in wpUploaderInit",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35971,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File client-side uploads > fires uploadComplete only once plupload has finished its share of a batch",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35359,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-new-client-side-upload.test.js",
+    "title": "Add New Media File uploads without cross-origin isolation > falls back to the classic uploader when the page is not isolated",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 35910,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-upload.test.js",
+    "title": "Test dismissing failed upload works correctly",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 16150,
+    "result": "failed",
+    "symptom": "file input not attached"
+  },
+  {
+    "file": "media-upload.test.js",
+    "title": "uploads a JPEG and shows the completed attachment",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 15626,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "moderate-comments.test.js",
+    "title": "Moderate Comments > approves a pending comment",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 34782,
+    "result": "passed"
+  },
+  {
+    "file": "moderate-comments.test.js",
+    "title": "Moderate Comments > marks a comment as spam",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 23731,
+    "result": "passed"
+  },
+  {
+    "file": "moderate-comments.test.js",
+    "title": "Moderate Comments > replies to a comment from the admin",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 27056,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "moderate-comments.test.js",
+    "title": "Moderate Comments > moves multiple comments to spam with a bulk action",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 47306,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "moderate-comments.test.js",
+    "title": "Moderate Comments > quick edits a comment and persists its content",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 29513,
+    "result": "passed"
+  },
+  {
+    "file": "pages/quick-edit-page.test.js",
+    "title": "Quick Edit page > saves a page parent using Quick Edit",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 29780,
+    "result": "failed",
+    "symptom": "assertion"
+  },
+  {
+    "file": "personal-data-requests.test.js",
+    "title": "Export Personal Data > adds a requester to the personal data request list",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 45386,
+    "result": "passed"
+  },
+  {
+    "file": "personal-data-requests.test.js",
+    "title": "Erase Personal Data > adds a requester to the personal data request list",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 43594,
+    "result": "passed"
+  },
+  {
+    "file": "plugins.test.js",
+    "title": "Plugin management > uploads, activates and deactivates a plugin",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 19262,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "plugins.test.js",
+    "title": "Plugin management > replaces an installed plugin with an uploaded version",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 19636,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "plugins.test.js",
+    "title": "Plugin management > deletes an inactive plugin after confirmation",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 18871,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "privacy.test.js",
+    "title": "Privacy page creation > creates a draft privacy page and selects it in settings",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 34299,
+    "result": "passed"
+  },
+  {
+    "file": "privacy.test.js",
+    "title": "copies suggested policy text without tutorial or toolbar text",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 5894,
+    "result": "passed"
+  },
+  {
+    "file": "profile/applications-passwords.test.js",
+    "title": "Manage applications passwords > should correctly create a new application password",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 35323,
+    "result": "passed"
+  },
+  {
+    "file": "profile/applications-passwords.test.js",
+    "title": "Manage applications passwords > should correctly revoke a single application password",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 36160,
+    "result": "passed"
+  },
+  {
+    "file": "profile/applications-passwords.test.js",
+    "title": "Manage applications passwords > should correctly revoke all the application passwords",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 36120,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Category management > adds a term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 23114,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Category management > quick edits a term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 26201,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Category management > deletes a term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 18035,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Category management > shows an empty result when searching for a missing term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 16067,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Category management > adds a category with a parent",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 34821,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Category management > bulk deletes selected categories; the default category cannot be selected",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 32225,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Tag management > adds a term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 21013,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Tag management > quick edits a term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 23126,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Tag management > deletes a term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 15083,
+    "result": "passed"
+  },
+  {
+    "file": "taxonomies.test.js",
+    "title": "Tag management > shows an empty result when searching for a missing term",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 14115,
+    "result": "passed"
+  },
+  {
+    "file": "theme-activation.test.js",
+    "title": "Theme activation > activates an installed theme from its card",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 40336,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "themes.test.js",
+    "title": "Theme management > deletes an inactive theme from its details",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 28197,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "themes.test.js",
+    "title": "Theme management > replaces an installed theme with an uploaded version",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 24087,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "themes.test.js",
+    "title": "Theme management > searches for an installed theme",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 26454,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "themes.test.js",
+    "title": "Theme management > shows an empty result when searching for a missing theme",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 26108,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "users.test.js",
+    "title": "User management > creates a user who can log in",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 27873,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "users.test.js",
+    "title": "User management > bulk deletes selected users and keeps the unselected user",
+    "project": "all",
+    "status": "unexpected",
+    "duration_ms": 59954,
+    "result": "failed",
+    "symptom": "timeout"
+  },
+  {
+    "file": "users.test.js",
+    "title": "User management > prevents an administrator from changing their own role to subscriber",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 53906,
+    "result": "passed"
+  },
+  {
+    "file": "users.test.js",
+    "title": "User management > shows an empty result when searching for a missing user",
+    "project": "all",
+    "status": "expected",
+    "duration_ms": 21566,
+    "result": "passed"
+  }
+]

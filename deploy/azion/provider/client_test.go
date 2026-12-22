@@ -62,7 +62,7 @@ func TestProviderErrorOmitsEchoedSource(t *testing.T) {
 func TestCreateRecoversFunctionWhenResponseIsLost(t *testing.T) {
 	var mu sync.Mutex
 	var name string
-	var posts, deletes int
+	var posts, deletes, lookups int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -85,6 +85,12 @@ func TestCreateRecoversFunctionWhenResponseIsLost(t *testing.T) {
 			}
 			_ = conn.Close()
 		case req.Method == "GET" && req.URL.Path == functions:
+			lookups++
+			if lookups == 1 {
+				// The accepted create has not reached the list endpoint yet.
+				_, _ = w.Write([]byte(`{"results":[]}`))
+				return
+			}
 			if req.URL.Query().Get("name") != name {
 				t.Error("lookup did not use the generated Function name")
 			}
@@ -119,5 +125,27 @@ func TestCreateRecoversFunctionWhenResponseIsLost(t *testing.T) {
 	mu.Unlock()
 	if err != nil || seenDeletes != 1 {
 		t.Fatalf("cleanup of recovered Function: %v, deletes=%d", err, seenDeletes)
+	}
+}
+
+func TestRecoveryRefusesUncertainOwnership(t *testing.T) {
+	for label, reply := range map[string]string{
+		"duplicate": `{"results":[{"id":1,"name":"wanted"},{"id":2,"name":"wanted"}]}`,
+		"partial":   `{"total_pages":2,"results":[{"id":1,"name":"wanted"}]}`,
+		"invalid":   `{"results":[{"id":"../x","name":"wanted"}]}`,
+	} {
+		t.Run(label, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != "GET" || req.URL.Path != functions || req.URL.Query().Get("name") != "wanted" {
+					t.Error("unexpected recovery request")
+				}
+				_, _ = w.Write([]byte(reply))
+			}))
+			defer server.Close()
+			r := siteResource{api: &client{base: server.URL, token: "unit-fixture", http: server.Client()}}
+			if item, err := r.recoverFunction(context.Background(), "wanted"); err == nil || item.ID != "" {
+				t.Fatal("uncertain ownership returned a usable Function")
+			}
+		})
 	}
 }

@@ -1,0 +1,84 @@
+## Eight-product writer replay, 22 December 2026 (#3819)
+
+This is an experiment for [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819).
+It does not qualify the replica or establish capacity. The four earlier writes remain unexplained.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #3819 Standalone 1 | Workers Paid, b-dosql | 2026-12-22 | 4.107.0 | `load.py` with woo 100 45 twice, wide 100 120 | 10257 of 10274 validated, 1384 writes passed |
+| #3819 WfP 1 | Workers Paid, b-dosql | 2026-12-22 | 4.107.0 | `load.py` with woo 100 45 twice, wide 100 120 | 10984 of 11014 validated, 1483 writes passed |
+| #3819 Standalone 2 | Workers Paid, b-dosql | 2026-12-22 | 4.107.0 | `load.py` with wide 100 120 twice | 10740 of 10765 validated, 1613 writes passed |
+| #3819 WfP 2 | Workers Paid, b-dosql | 2026-12-22 | 4.107.0 | `load.py` with wide 100 120 twice | 12599 of 12632 validated, 1669 writes passed |
+
+### What ran
+
+- The [runtime and fixture](https://github.com/skyphusion-labs/pagefeather/tree/2448cd24/research/replica) came from the original experiment. The Worker ran PHP Lean with WordPress 7.2, WooCommerce 11.2.1, 160 products, b-dosql, 16 readers, the in-memory object cache and request frames. The diagnostic wrapper below was the only change to the request path. No scheduling change from the later branch ran.
+- Each path had its own store. Anonymous requests and direct requests for the private site archive returned 404 before the store was seeded. Each store passed the commit, rollback and savepoint smoke checks. Priming sent 96 reads and saw all 16 readers.
+- The standalone version was `678e4ca9-ec7a-47a7-b84b-392a1e232f16`. The Workers for Platforms (WfP) dispatcher was `667c8197-75a2-4abe-b812-35043f4327f4` and its user Worker was `c9d709b5-3f26-45b6-994f-0b9b2282df04`.
+- A fresh four-vCPU, 8 GB Vultr client in Chicago ran each series. It measured CPU busy time from one-second differences in the first eight counters in `/proc/stat`, treating idle and I/O wait as idle. The table gives the largest sample, including drain time. Drain is the time from the end of admission to the last completion.
+- Use [load.py](https://github.com/skyphusion-labs/pagefeather/blob/c87b461b/research/replica/load.py) with 96 Store API readers and four writers. Each series starts at the UTC time in the table. The first plan on each path was `woo 100 45`, `woo 100 45`, `wide 100 120`. The second used two `wide 100 120` windows on the same store. Reset all eight slots to Version6 before **each** wide window, including the first window of the second plan. Wait for the prior window to drain. Do not retry a failed operation.
+- Run `python3 research/replica/check_history.py RESULT.json` at `2448cd24` on each window separately. The checker starts at Version6, follows unique writes per product, checks aborts, and rejects impossible time order. A two-event commit and read passed locally. Both an omitted event and a stale read after a completed commit failed. The client also rejected a mismatched title and content pair.
+
+### Results
+
+| Path | Series UTC | Window | Seconds | Valid / admitted | Valid writes / attempted | Peak CPU % | Drain s | Full history |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Standalone | 08:47:37 | 1 | 45 | 2337 / 2337 | 300 / 300 | 13.3 | 2.07 | Pass |
+| Standalone | 08:47:37 | 2 | 45 | 2317 / 2317 | 296 / 296 | 12.3 | 1.59 | Pass |
+| Standalone | 08:47:37 | 3 | 120 | 5603 / 5620 | 788 / 788 | 7.5 | 7.26 | Fail |
+| WfP | 08:52:58 | 1 | 45 | 2266 / 2266 | 319 / 319 | 14.5 | 2.33 | Pass |
+| WfP | 08:52:58 | 2 | 45 | 2657 / 2657 | 336 / 336 | 13.2 | 2.71 | Pass |
+| WfP | 08:52:58 | 3 | 120 | 6061 / 6091 | 828 / 828 | 14.0 | 4.82 | Fail |
+| Standalone | 08:58:38 | 1 | 120 | 5590 / 5590 | 840 / 840 | 9.0 | 3.51 | Pass |
+| Standalone | 08:58:38 | 2 | 120 | 5150 / 5175 | 773 / 773 | 13.5 | 6.94 | Fail |
+| WfP | 09:04:55 | 1 | 120 | 6460 / 6460 | 859 / 859 | 16.8 | 3.08 | Pass |
+| WfP | 09:04:55 | 2 | 120 | 6139 / 6172 | 810 / 810 | 14.8 | 3.5 | Fail |
+
+All 44,685 natural requests returned HTTP 200. Of those, 44,580 passed validation, including all 6,149 writes. Each of the six wide windows included both savepoints (1130 and 1127 on slot 2), the commit (1279 on slot 0) and the abort (90305 on slot 5) exactly once. The abort restored the prior value. This comparison matches inputs, not the ordering or timing of the original failures.
+
+All four single-product windows and two of the six wide windows passed the full checker. In the other four wide windows, 42 standalone and 63 WfP reads passed the product check but lacked a reader ID and the required calls metric. No failed read was removed to get a passing history. The original gateway can fall through to the primary on either an empty replica result or an exception. Missing headers do not distinguish those paths. See [#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989).
+
+### Induced failure after the load
+
+On the standalone store I deployed a separate control version, `cf7e2089-b0e1-464a-b5ba-96b7ce11f151`. Only the operator could select the existing frame-close failure in `runtime/fault-inject.mjs`. The load key could still perform a normal commit with the same control header. The first two attempts at version 7101 returned 200. They do not establish that the fault fired.
+
+On a later 7101 attempt and fresh savepoints 7201 and 7301, the object and client returned 500. Each had an unknown write outcome and a matching open frame with zero points and zero undone. The next commit saw the failed request's version as its prior value. For 7301 I also restarted the primary **after** the frame lookup and checked that its object identity changed before the next commit. A new object can share an isolate. This check does not establish what a cold isolate would recover. See [#3990](https://github.com/skyphusion-labs/pagefeather/issues/3990).
+
+On WfP user version `f7f16c47-0079-4bea-81af-ef1fa5d4d9eb` the same three induced savepoint failures returned 500 with an unknown outcome and open frame. The following writes again saw versions 7101, 7201 and 7301 respectively. The object identity changed before the last check. This demonstrates a way to produce a 500 on both paths. It does not identify the four original failures.
+
+### Cleanup
+
+All four client and firewall deletions returned 204. Inventory checks found none of their IDs. After removing the two Workers, dispatch script and namespace, KV namespace and empty temporary bucket, I checked for the exact resources and both Durable Object namespace IDs. None remained. I revoked the run token and checked that the provider no longer returned it.
+
+### Capture the next failure
+
+On the private research fixture only, in the harness subclass of `PhpRuntime.fetch`, copy the synthetic write's `x-pf-req` from the object request to the response when present. Add `x-trial-status` from the object response status alongside `x-trial-timing`. After `site.fetch`, call the following helper only for commit, abort and savepoint. Keep the normal response unchanged for other operations.
+
+```js
+export async function explain(response,env) {
+ if (response.status < 500) return response;
+ const id = response.headers.get('x-pf-req');
+ if (!id) return response;
+ const out = new Response(response.body,response);
+ let marker='unavailable';
+ try {
+  const stub=env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName('php-0'));
+  const check=await stub.fetch(new Request('https://php-object/_frame?id='+encodeURIComponent(id)));
+  if(check.ok) {
+   const {frame}=await check.json();
+   if(frame===null) marker='absent';
+   else if(frame.req===id && ['kept','open','rolled-back'].includes(frame.state) && Number.isInteger(frame.points) && Number.isInteger(frame.undone)) {
+    marker=[frame.state,frame.points,frame.undone].join('/');
+   }
+  }
+ } catch {}
+ out.headers.set('x-trial-frame',marker);
+ return out;
+}
+```
+
+For a failed operation, retain the operation, slot, version, start and end, validation stage, object status, frame result, SQL, write-loss and reset headers. Keep request IDs and edge trace IDs private. The client also stopped on quota responses. The probe ran only after an error response with a request ID. A frame lookup can run recovery. It reports the state at lookup time. A null result does not prove that the request never ran. A kept frame can include an intentional abort.
+
+Local controls checked matching kept and rolled-back records, a null record, a different request ID and a missing frame field. They preserved the status, body and write-loss marker. A 200 and a 500 without an ID made no probe call.
+
+For the next load run, use the [durable receipts experiment](https://github.com/skyphusion-labs/pagefeather/pull/3833) to join the intent to object entry, PHP result, frame close and client receipt even when no response arrives. Keep those stages separate. The old experiment cannot recover missing receipts after teardown.
