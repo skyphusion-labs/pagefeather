@@ -4,6 +4,8 @@
 # BUILD_WAIT 4, BUILD_EVICT_AFTER 1, BUILD_POLL_S 0.3. Cases:
 #   flip-2       0  a re-upload flips /_build: no evict needed
 #   evict-only   0  flips only after /_evict: wait_build calls it, then flips
+#   evict-twice  0  the object comes back on the old build after the first /_evict: wait_build calls it again (#4105)
+#   slow-boot    0  no build id while the new build boots: /_evict is NOT called again (#4105)
 #   never        1  never flips: fails at BUILD_WAIT, last "old"
 # Exits 0 only when every case gives what it must.
 set -u
@@ -25,6 +27,11 @@ run() ( # run <mode>: prints "<rc> <output>"
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 r=$(run flip-2);     ok "flip-2 -> 0 (${r#*|})"     "$([ "${r%%|*}" = 0 ] && echo 1 || echo 0)"
 r=$(run evict-only); ok "evict-only -> 0, evict called (${r#*|})" "$([ "${r%%|*}" = 0 ] && printf '%s' "$r" | grep -q "calling /_evict" && echo 1 || echo 0)"
+evicts() { printf '%s' "$1" | grep -c 'calling /_evict' || true; }
+r=$(run evict-twice); ok "evict-twice -> 0, evict called twice (${r#*|})" "$([ "${r%%|*}" = 0 ] && [ "$(evicts "$r")" = 2 ] && echo 1 || echo 0)"
+r=$(run slow-boot); ok "slow-boot -> 0, evict called once (${r#*|})" "$([ "${r%%|*}" = 0 ] && [ "$(evicts "$r")" = 1 ] && echo 1 || echo 0)"
+# The default wait outlasts several evicts (#4105): one evict at 20 s and a limit of 60 s lost a good upload.
+ok "the default BUILD_WAIT is 180 s in every place" "$([ "$(grep -c 'BUILD_WAIT:-180}' "$LIB")" = 3 ] && ! grep -q 'BUILD_WAIT:-60}' "$LIB" && echo 1 || echo 0)"
 r=$(run never);      ok "never -> 1, last old (${r#*|})" "$([ "${r%%|*}" = 1 ] && printf '%s' "$r" | grep -q "did not go live" && echo 1 || echo 0)"
 # Use a stub for DNS and connection failures so the tests do not depend on a resolver.
 for probe in wait_build kind_a_wait_build; do
