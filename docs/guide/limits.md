@@ -226,6 +226,16 @@ These notes are dated 2026-12-04. The 2026-12-13 paragraph above reports a later
 - **16 readers, 10 rounds, no writers:** 0 failed, 0 different. **16 readers with 4 editors saving drafts at the same time, 10 rounds:** 0 failed, 0 different. That is 160 reads with writers.
 - **What this does not show:** the wc suite's load on an isolate near the memory line. The one 503 that earlier tails traced to its error was `Network connection lost.` (the platform dropping the object's storage link; a read, so nothing was lost). The same error cut `/_dbexport` off in 3 of 36 attempts in the #1022 readback runs. The limit is that a read can answer 503 when the platform drops the object; it is honest and retryable.
 
+### Uncached requests can queue or fail on the built-in database (#3668, #3815)
+
+Each site sends uncached PHP work to one Durable Object. It runs one PHP request at a time. At 100 clients, the median uncached response took 32.2 s on Workers Paid and 32.9 s on Workers for Platforms (WfP) in [cq5a23](../results/latency/cq5a23.md). Neither tier returned a 5xx in that step. In [cq61u7](../results/latency/cq61u7.md), 99 of 375 Paid requests returned a 5xx. The median includes those errors. These runs do not separate time in the object inbox from time waiting for the PHP lock.
+
+**Experimental readers ([#3793](https://github.com/skyphusion-labs/pagefeather/issues/3793)).** The [160-product trial](https://github.com/skyphusion-labs/pagefeather/pull/3797) used 16 readers, 96 Store API clients and four writers. Each reader needs a database copy and must check for committed changes with the primary. The primary also handles reads that a reader cannot serve. This experiment is outside the published 0.7.2 package.
+
+- At `2448cd24`, the second 45 s standalone run on one product returned [one HTTP 502 in 1,978 requests](https://github.com/skyphusion-labs/pagefeather/issues/3815). The client did not record the method or a request ID for that failure. Its source and the outcome of the operation are unknown. The [eight-product runs](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928264654) also had one standalone timeout and two WfP timeouts.
+- At `c87b461b`, [all 19,212 requests across six runs returned HTTP 200](https://github.com/skyphusion-labs/pagefeather/issues/3815#issuecomment-7928855344). Only 19,186 passed validation. The primary served nine reads after a reader declined on standalone and 17 after an overload on WfP. All 26 passed the product checks but lacked the reader metrics. Both affected runs failed the full history check.
+
+Do not use the successful requests alone to claim that every operation ran in a consistent order. The [four HTTP 500 responses to writes](https://github.com/skyphusion-labs/pagefeather/issues/3819) remain a separate question. Use the [MySQL option](start-here-mysql.md) for a store.
 
 ## The sample store is a maintainer fixture (#2173)
 
