@@ -12,7 +12,7 @@ const read = file => readFileSync(join(source, file), 'utf8');
 const routes = 'write-routes.mjs', http = 'http.mjs', helper = 'test-change.mjs';
 const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/cloudflare.mjs', bunny = 'hosts/bunny.mjs';
 const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
-const harness = '../tests/management/e2e.mjs';
+const harness = '../tests/management/e2e.mjs', moveSteps = '../tests/management/e2e-move.mjs';
 const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs', mount = 'mount_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
 const offSent = 'N21 off is absent on a Worker';
@@ -91,6 +91,26 @@ const mutants = [
   ['R76', harness, 'resolve(work), work, homedir(), userInfo().username,', '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
   ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
   ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
+  // The state move in the end-to-end run: each edit takes one check away.
+  ['R80', moveSteps, 'if (hosted) return oldCopiesGone(ask, { waits });', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the move is waited out'],
+  ['R81', moveSteps, 'must(paused.status === 409 || paused.status === 503,', 'must(true,', 'e2e-move_test.mjs', 'a write is taken while the move is stopped'],
+  ['R82', moveSteps, 'red.status === \'FAIL\' && /^the service', 'true || /^the service', 'e2e-move_test.mjs', 'the service that names the old store is not reported'],
+  ['R83', moveSteps, 'expect(await readChange(next, done), kept, \'the completed change\');', 'await readChange(next, done);', 'e2e-move_test.mjs', 'the completed change is not the same after the move'],
+  ['R84', moveSteps, 'expect(await stateOf(site, next, waiting), \'cancelled\', \'the queued change\');\n    const', 'const', 'e2e-move_test.mjs', 'the queued change is still queued after the move'],
+  ['R85', moveSteps, 'must(printed.split(\'\\n\').includes(`audit: the first ${pair[1]} rows are the rows of the kept pair`),', 'must(true,', 'e2e-move_test.mjs', 'an audit row is not the row from before the move'],
+  ['R86', moveSteps, 'expect(await status(token, done), 401, \'a read with the old bearer token\');', '', 'e2e-move_test.mjs', 'the old bearer token reads'],
+  ['R87', moveSteps, 'expect((await submit(site, token, \'move-old-token\')).status, 401, \'a write with the old bearer token\');', 'await submit(site, token, \'move-old-token\');', 'e2e-move_test.mjs', 'the old bearer token writes'],
+  ['R88', moveSteps, 'expect((await finish(unused.begun, unused.input)).status, 403,', 'expect(await finish(unused.begun, unused.input).then(() => 403), 403,', 'e2e-move_test.mjs', 'a decision that was not sent is taken after the move'],
+  ['R89', moveSteps, 'expect((await finish(used.begun, used.input)).status, 403,', 'expect(await finish(used.begun, used.input).then(() => 403), 403,', 'e2e-move_test.mjs', 'a used decision is taken after the move'],
+  ['R90', moveSteps, '    await replays(\'with the passkey on\');\n', '', 'e2e-move_test.mjs', 'a used decision is taken once the passkey is on'],
+  ['R91', moveSteps, 'expect((await decide(owner, site, id)).status, 403, \'the passkey after the move\');', 'await decide(owner, site, id);', 'e2e-move_test.mjs', 'the passkey is on after the move'],
+  ['R92', moveSteps, 'expect((await decide(owner, site, id)).status, 403, \'the passkey after the first "passkey enable"\');', 'await decide(owner, site, id);', 'e2e-move_test.mjs', 'the first "passkey enable" already turns the passkey on'],
+  ['R93', moveSteps, 'unchanged(await withStore(before.where, countsIn), old, \'the rows of the old store\');', '', 'e2e-move_test.mjs', 'a new write is in the old store too'],
+  ['R94', moveSteps, 'expect(await sent(before), \'refused\', name + \' of the old writer\');', 'await sent(before);', 'e2e-move_test.mjs', 'the old store takes a write of the old writer'],
+  ['R95', moveSteps, 'expect(await sent(latest), \'refused\', name + \' of the old writer with the newest generation\');', 'await sent(latest);', 'e2e-move_test.mjs', 'the old store takes a write with its newest generation'],
+  ['R96', moveSteps, 'must(refused === 401 || refused === 403, `the old store answered ${refused}`);', '', 'e2e-move_test.mjs', 'the old store still takes its credential'],
+  ['R97', moveSteps, 'expect(await storeStatus(credential), 200, \'the control: the new credential reads the new store\');', '', 'e2e-move_test.mjs', 'the new credential does not read'],
+  ['R98', harness, 'expect(await databases.there(), 0, \'databases that are still there\');', '', 'e2e-move_test.mjs', 'a database that is still there after remove is reported'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {
@@ -123,10 +143,10 @@ if (process.argv.includes('--check')) {
       const directory = join(scratch, 'management');
       cpSync(source, directory, { recursive: true });
       // The operator tests also read these, outside the management folder.
-      if (tests === 'e2e_test.mjs') {
+      if (tests.startsWith('e2e')) {
         cpSync(resolve(source, '../tests/management'), join(scratch, 'tests/management'), { recursive: true });
       }
-      if (tests === 'operator_test.mjs' || tests === 'e2e_test.mjs') {
+      if (tests === 'operator_test.mjs' || tests.startsWith('e2e')) {
         for (const name of ['deploy', 'package.json']) cpSync(resolve(source, '..', name), join(scratch, name), { recursive: true });
       }
       writeFileSync(join(directory, file), read(file).split(from).join(to));

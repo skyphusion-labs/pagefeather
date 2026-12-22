@@ -12,6 +12,7 @@ import { localTarget, sqliteAt } from '../../management/install/local.mjs';
 import { moveStore } from '../../management/install/move-store.mjs';
 import { hostedStore } from '../../management/install/store-ops.mjs';
 import { COUNTED_TABLES, LOCAL_TABLES, STATE_TABLES } from '../../management/state-snapshot.mjs';
+import { quiet } from '../../management/install/quiet.mjs';
 import { StoreError } from '../../management/store-driver.mjs';
 import { managementStore, newClaimId } from '../../management/store.mjs';
 
@@ -32,22 +33,14 @@ export const GONE = 'remove: each store database is gone, read by its id';
 const must = (condition, label) => { if (!condition) throw new Error(label); };
 const expect = (actual, wanted, label) => must(actual === wanted, `${label}: expected ${wanted}, got ${actual}`);
 
-// After a publish an old copy of the service can still answer now and then, on Cloudflare up to 14.1 seconds
-// after the command ended (#4003). ask throws for each answer that is not from the new version. The wait
-// ends after a quiet time with no such answer, and one such answer starts the time again. If the service
-// does not settle, the wait fails with the last answer. The time is that of the pauses only, so the real
-// time is longer.
-export async function oldCopiesGone(ask, { waits, quiet = 20000, every = 500, limit = 240000 }) {
-  let clean = 0, last = 'no answer';
-  for (let spent = 0; spent <= limit; spent += every) {
-    try {
-      await ask();
-      if (clean >= quiet) return;
-      clean += every;
-    } catch (error) { clean = 0; last = error.message; }
-    await waits(every);
-  }
-  throw new Error('an old copy of the service still answers: ' + last);
+// After a publish an old copy of the service can still answer now and then (#4003). ask throws for each
+// answer that is not from the new version. This is the quiet wait of the installer.
+export async function oldCopiesGone(ask, { waits }) {
+  let last = 'no answer';
+  if (await quiet(async () => {
+    try { await ask(); return true; } catch (error) { last = error.message; return false; }
+  }, { sleep: waits })) return;
+  throw new Error('not confirmed: an old copy of the service still answers: ' + last);
 }
 
 // The publish of each provider. With "held" the provider seems to take it, and it does not arrive. The
@@ -75,8 +68,8 @@ export function databasesOf({ provider, record, env, fetchImpl, extra }) {
   }
   const ids = Object.entries(record.steps).filter(([key, step]) => /^database\d*$/.test(key) && step.state === 'created')
     .map(([, step]) => step.id);
-  const { kinds } = providerFor({ provider }, env, { ...extra, fetchImpl });
   return { count: ids.length, async there() {
+    const { kinds } = providerFor({ provider }, env, { ...extra, fetchImpl });
     let found = 0;
     for (const id of ids) if (await kinds.database.read(id)) found++;
     return found;
@@ -112,24 +105,24 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
   const countsIn = driver => one(driver, 'SELECT ' + names.map(name => `(SELECT count(*) FROM ${name}) AS ${name}`).join(', ') +
     ', (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1) AS newest');
   const text = value => JSON.stringify(value);
+  const unchanged = (now, old, label) => {
+    const other = Object.keys(old).filter(name => now[name] !== old[name]);
+    must(!other.length, `${label}: changed in ${other.join(', ')}`);
+  };
 
   const readChange = async (token, id) => {
     const reply = await send(`${base(site)}/operations/${id}`, { token });
     expect(reply.status, 200, 'read of the change');
     return text(reply.json);
   };
-  // One read on a new connection.
-  async function status(token, id) {
-    const client = hosted ? Deno.createHttpClient({ poolMaxIdlePerHost: 0 }) : undefined;
-    try {
-      const response = await fetchImpl(`${record().origin}${base(site)}/operations/${id}`, { redirect: 'manual',
-        headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(30000), ...(client && { client }) });
-      await response.body?.cancel();
-      return response.status;
-    } finally { client?.close(); }
-  }
+  const status = async (token, id) => (await send(`${base(site)}/operations/${id}`, { token })).status;
   const answers = (token, id, label) => async () => expect(await status(token, id), 200, label);
-  const settled = async ask => { if (hosted) await oldCopiesGone(ask, { waits }); else await ask(); };
+  // After a publish. A local service is started again, so it has no old copy.
+  async function serves(printed, ask) {
+    if (hosted) return oldCopiesGone(ask, { waits });
+    await up(printed);
+    await ask();
+  }
   const auditPair = printed => /^audit: count (\d+), full ([a-f0-9]{64})$/m.exec(printed) ?? [];
 
   let before, token, done, waiting, kept, pair, used, unused, madeAt, oldCredential;
@@ -138,9 +131,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     await manage(['grant', 'add', '--tenant', 'e2e', '--site', site, '--principal', 'mover', '--action', 'packages.test_change']);
     token = (await rotate('mover')).token;
     done = await queued(site, token, 'move-done');
-    const begun = await begin(site, done);
-    used = { begun, input: await assertion(owner, begun) };
-    expect((await finish(begun, used.input)).status, 200, 'confirm');
+    expect((await decide(owner, site, done)).status, 200, 'confirm');
     kept = await readChange(token, done);
     expect(JSON.parse(kept).state, 'completed', 'state');
     before = place();
@@ -171,9 +162,8 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     must(paused.status === 409 || paused.status === 503, `a write during the stopped move: got ${paused.status}`);
     const printed = await manage(['move-store', '--cancel']);
     must(/^cancelled: the service uses the old store\.$/m.test(printed), 'the command does not say that the move is cancelled');
-    await up(printed);
-    // Both versions of the service can give this read, so here only the length of the wait counts.
-    await settled(answers(token, done, 'a read after the cancel'));
+    // An old copy can give this read too, so here only the length of the wait counts.
+    await serves(printed, answers(token, done, 'a read after the cancel'));
     const now = place();
     must(now.where === before.where && now.storeId === before.storeId, 'the service does not name the old store');
     expect(await readChange(token, done), kept, 'the completed change');
@@ -186,18 +176,24 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
   let next;
   const servesNew = () => answers(next, done, 'the service does not read the new store')();
   if (!await step(MOVE, async () => {
+    // The two decisions are made as late as possible, because a challenge lives for some minutes only.
+    const confirmed = await queued(site, token, 'move-used');
+    const first = await begin(site, confirmed);
+    used = { begun: first, input: await assertion(owner, first) };
     waiting = await queued(site, token, 'move-queued');
     pair = auditPair(await manage(['status'], { allow: [0, 3] }));
     must(pair.length, '"status" shows no audit pair');
+    madeAt = Date.now();
     const begun = await begin(site, waiting);
     unused = { begun, input: await assertion(owner, begun) };
-    madeAt = Date.now();
+    expect((await finish(first, used.input)).status, 200, 'confirm');
     const { origin } = record();
     let printed, held;
     if (hosted) {
       // The command itself must see that the service still names the old store.
       held = heldPublish(provider);
-      printed = await manage(['move-store'], { allow: [3], through: held.send });
+      // No publish arrives, so a pause between the reads of its proof would only use up time.
+      printed = await manage(['move-store'], { allow: [3], through: held.send, sleep: async () => {} });
       must(held.count(), 'no publish was held back');
       must(/^The move is not finished\. Run "move-store" again\.$/m.test(printed), 'the command does not say that the move is not finished');
     } else printed = await manage(['move-store']);
@@ -214,8 +210,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     const { n } = await withStore(before.where, driver => one(driver, "SELECT count(*) AS n FROM operations WHERE state = 'queued'"));
     must(n > 0, 'the old store has no queued work');
     expect(cancelled, n, 'the printed number of cancelled operations');
-    await up(printed);
-    await settled(servesNew);
+    await serves(printed, servesNew);
     const now = place();
     must(now.where !== before.where && now.storeId !== before.storeId, 'the record still names the old store');
     expect(record().origin, origin, 'origin');
@@ -259,6 +254,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     // The passkey is on, so it is not the reason for this refusal.
     await replays('with the passkey on');
     expect(await stateOf(site, next, waiting), 'cancelled', 'the queued change');
+    return { note: `the decisions were ${Math.round((Date.now() - madeAt) / 1000)} s old` };
   });
 
   const has = (where, id) => withStore(where, async driver =>
@@ -267,7 +263,7 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     const [old, now] = [await withStore(before.where, countsIn), await withStore(after.where, countsIn)];
     const id = await queued(site, next, 'move-new-only');
     if (enabled) expect((await decide(owner, site, id)).status, 200, 'confirm');
-    expect(text(await withStore(before.where, countsIn)), text(old), 'the rows of the old store');
+    unchanged(await withStore(before.where, countsIn), old, 'the rows of the old store');
     expect(await has(before.where, id), 0, 'the new change in the old store');
     expect(await has(after.where, id), 1, 'the control: the new change in the new store');
     const grown = await withStore(after.where, countsIn);
@@ -279,10 +275,14 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
     const writes = { 'tenant add': store => store.tenants.add({ claimId: newClaimId(), actor: 'e2e', tenant: 'old-writer' }),
       'token issue': store => store.tokens.issue({ claimId: newClaimId(), actor: 'e2e', tenant: 'e2e', principal: 'dev', digest, ttl: 60000 }) };
     const old = await withStore(before.where, countsIn);
+    // The generation of the old store went up with the move. A writer that knows it is refused too.
+    const latest = { ...before, generation: (await withStore(before.where, driver =>
+      one(driver, 'SELECT generation FROM writer_authority'))).generation };
     for (const [name, write] of Object.entries(writes)) {
       const sent = at => withStore(at.where, async driver => (await write(managementStore(driver, at))).kind);
       expect(await sent(before), 'refused', name + ' of the old writer');
-      expect(text(await withStore(before.where, countsIn)), text(old), 'the rows of the old store after ' + name);
+      expect(await sent(latest), 'refused', name + ' of the old writer with the newest generation');
+      unchanged(await withStore(before.where, countsIn), old, 'the rows of the old store after ' + name);
       expect(await sent(after), 'won', `the control: ${name} in the new store`);
     }
   });

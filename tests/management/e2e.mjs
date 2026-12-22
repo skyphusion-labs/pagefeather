@@ -203,8 +203,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
   };
 
-  // through: a function that gets each provider request of the command before it is sent. store: another
-  // store client for this one command.
+  // through: a function that gets each provider request of the command before it is sent. Each
+  // other option is given to this one command only.
   // One "manage" command. The output stays in memory: it can hold a host name or a one-time secret.
   // Each hosted command takes the lock of the record, so one command runs at a time. "queue" ends when
   // the last command that was started ends.
@@ -214,7 +214,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     queue = next.then(() => {}, () => {});
     return next;
   }
-  async function command(line, { allow = [0], through, store } = {}) {
+  async function command(line, { allow = [0], through, ...change } = {}) {
     const argv = line.concat('--provider', provider, '--record', recordPath);
     commands.push('manage ' + line.filter((word, i) => word.startsWith('--') || !line[i - 1]?.startsWith('--')).join(' '));
     const lines = [];
@@ -222,7 +222,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     try {
       code = await runManage(argv, env, { out: text => lines.push(text) },
         { ...extra, ...(hosted ? { fetchImpl: through ? (url, init) => through(url, init, observed) : observed } : {}),
-      ...(store ? { store } : {}), terminal: false, actor: 'e2e' });
+          ...change, terminal: false, actor: 'e2e' });
     } catch (error) {
       throw new Error(`manage ${line[0]} exit ${error.exitCode ?? 'error'}: ${error.message}`);
     }
@@ -664,7 +664,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     const databases = databasesOf({ provider, record: record(), env, fetchImpl, extra });
     const stood = await databases.there().catch(() => null);
     const readBack = () => databases.count && step(GONE, async () => {
-      must(stood, 'the control: no database was read before the remove');
+      must(stood >= databases.count, 'the control: not each database was read before the remove');
       expect(await databases.there(), 0, 'databases that are still there');
       return { note: `${databases.count} databases` };
     });
