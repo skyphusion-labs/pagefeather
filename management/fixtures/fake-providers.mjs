@@ -115,6 +115,7 @@ export function fakeCloud() {
         const metadata = JSON.parse(await init.body.get('metadata').text());
         const old = state.scripts.get(name);
         state.scripts.set(name, { bindings: metadata.bindings, code: await init.body.get('service.mjs').text(),
+          compatibility: metadata.compatibility_date, versions: (old?.versions ?? 0) + 1,
           subdomain: old?.subdomain ?? { enabled: false, previews_enabled: true } });
         return reply(200, {});
       }
@@ -127,9 +128,22 @@ export function fakeCloud() {
         const kept = sent.map(item => item.type === 'inherit' ? script.bindings.find(old => old.name === item.name) : item);
         if (kept.includes(undefined)) return reply(400);
         script.bindings = kept;
+        script.versions++;
         return reply(200, {});
       }
-      if (rest === '/settings') return reply(200, { result: { bindings: script.bindings } });
+      if (rest === '/settings') {
+        return reply(200, { result: { bindings: script.bindings, compatibility_date: script.compatibility,
+          compatibility_flags: [] } });
+      }
+      // Each upload and each change of the settings makes a version, and the newest one serves all.
+      if (rest === '/versions') {
+        return reply(200, { result: { items: Array.from({ length: script.versions }, (_, at) =>
+          ({ id: 'version-' + (at + 1), number: at + 1 })) } });
+      }
+      if (rest === '/deployments') {
+        return reply(200, { result: { deployments: [{ versions: [{ version_id: 'version-' + script.versions,
+          percentage: 100 }] }] } });
+      }
       if (rest === '/subdomain') { if (method === 'POST') script.subdomain = json; return reply(200, { result: script.subdomain }); }
       if (rest === '/content/v2') {
         const form = new FormData();

@@ -28,7 +28,9 @@ export const STEPS = Object.freeze([
   'refused: wrong RP ID', 'refused: wrong digest', 'refused: no user verification', 'refused: a principal without the grant',
   'confirm with the passkey and read the result', 'refused: a replayed challenge', 'refused: a revoked passkey',
   'refused: an expired challenge', 'refused: one person, when the policy asks for a second approver',
-  'suspend the site', 'rotate and revoke the bearer token', 'seeded failure is reported red',
+  'suspend the site', 'seeded failure is reported red', 'turn the write switch off while the service is on',
+  'the provider holds what it held before, without the switch', 'the write switch off again changes nothing',
+  'rotate and revoke the bearer token',
   'move the state to another pair', 'a passkey is refused after the move until enabled again',
   'remove', 'the store refuses the old service credential',
 ]);
@@ -43,6 +45,9 @@ export function notApplicable(provider) {
   }
   if (provider === 'cloudflare') {
     reasons['the store refuses the old service credential'] = 'the Worker uses a D1 binding and holds no store credential';
+  }
+  if (provider !== 'cloudflare') {
+    reasons['the provider holds what it held before, without the switch'] = 'this read of the settings is for a Worker only';
   }
   return reasons;
 }
@@ -59,27 +64,105 @@ export function redact(text, known = []) {
     .replace(/\b([a-z0-9-]+\.)+[a-z]{2,}\b/gi, '<host>').slice(0, 300);
 }
 
-// Start the local service with the "start:" line that "manage install" printed.
-async function startShipped(command, origin) {
-  const child = new Deno.Command('bash', { args: ['-c', 'exec env ' + command], cwd: root,
-    stdout: 'null', stderr: 'null', stdin: 'null' }).spawn();
-  const stop = async () => { try { child.kill('SIGTERM'); } catch { /* it ended */ } await child.status; };
-  for (let left = 100; left; left--) {
-    try {
-      const response = await fetch(origin + '/api/v1/health');
-      await response.body?.cancel();
-      if (response.status === 200) return stop;
-    } catch { /* not listening yet */ }
+export function freePort() {
+  const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
+  const { port } = listener.addr;
+  listener.close();
+  return port;
+}
+
+// Start the local service with the "start:" line that "manage install" printed. Only the process that
+// this run started counts: the port must be free before, and the process must say itself that it
+// listens. An answer on the port from another process proves nothing.
+export async function startShipped(command, origin, tries = 100) {
+  const port = Number(new URL(origin).port || 80);
+  const failed = why => new Error('the local service did not start: ' + why);
+  try { Deno.listen({ hostname: '127.0.0.1', port }).close(); }
+  catch { throw failed(`the port ${port} is in use`); }
+  const child = new Deno.Command('bash', { args: ['-c', 'exec env NO_COLOR=1 ' + command], cwd: root,
+    stdout: 'piped', stderr: 'piped', stdin: 'null' }).spawn();
+  let ended = false, text = '';
+  // Both pipes are read to the end, so that the service never waits on a full pipe.
+  const read = async stream => {
+    for await (const chunk of stream.pipeThrough(new TextDecoderStream())) text = (text + chunk).slice(0, 20000);
+  };
+  const output = Promise.all([read(child.stdout), read(child.stderr)]);
+  const status = child.status.then(() => { ended = true; });
+  const stop = async () => {
+    try { child.kill('SIGTERM'); } catch { /* it ended */ }
+    await status;
+    await output;
+  };
+  const listens = new RegExp(`Listening on http://[^\\s/]+:${port}\\b`);
+  for (let left = tries; left && !ended; left--) {
+    if (listens.test(text)) {
+      try {
+        const response = await fetch(origin + '/api/v1/health');
+        await response.body?.cancel();
+        if (response.status === 200) return stop;
+      } catch { /* not yet */ }
+    }
     await pause(100);
   }
+  const died = ended;
   await stop();
-  throw new Error('the local service did not start');
+  const line = text.split('\n').find(item => /error/i.test(item)) ?? 'it printed no error';
+  throw failed((died ? 'it ended: ' : 'it did not say that it listens: ') + line);
+}
+
+// What Cloudflare holds for the Worker of this install: reads only, with the token of the run.
+export async function workerHolds({ fetchImpl, account, token, name }) {
+  const root = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}` +
+    `/workers/scripts/${encodeURIComponent(name)}`;
+  const get = async path => {
+    const response = await fetchImpl(root + path, { redirect: 'manual', signal: AbortSignal.timeout(30000),
+      headers: { authorization: 'Bearer ' + token } });
+    expect(response.status, 200, 'read of the Worker ' + path.slice(1));
+    return response;
+  };
+  const result = async path => (await (await get(path)).json()).result;
+  const settings = await result('/settings');
+  const route = await result('/subdomain');
+  const code = (await (await get('/content/v2')).formData()).get('service.mjs');
+  const [deployment] = (await result('/deployments')).deployments;
+  const newest = (await result('/versions')).items.reduce((best, item) => item.number > best.number ? item : best);
+  return {
+    bindings: [...settings.bindings].sort((a, b) => a.name < b.name ? -1 : 1),
+    code: await digestOf(typeof code === 'string' ? new TextEncoder().encode(code) : await code.arrayBuffer()),
+    route: JSON.stringify([route.enabled, route.previews_enabled]),
+    compatibility: JSON.stringify([settings.compatibility_date, settings.compatibility_flags]),
+    newest: newest.id, served: JSON.stringify(deployment.versions.map(item => [item.version_id, item.percentage])),
+  };
+}
+const digestOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+  .map(byte => byte.toString(16).padStart(2, '0')).join('');
+export const bundleDigest = async () =>
+  digestOf(await Deno.readFile(new URL('management/bundle/dist/cloudflare/service.mjs', root)));
+
+// After the switch went off: the four bindings, and all other things as before.
+export function workerChange(before, after, record, code) {
+  const wanted = { DB: 'd1', PF_MANAGEMENT_GENERATION: 'plain_text', PF_MANAGEMENT_ORIGIN: 'plain_text',
+    PF_MANAGEMENT_STORE_ID: 'plain_text' };
+  expect(JSON.stringify(after.bindings.map(item => [item.name, item.type])), JSON.stringify(Object.entries(wanted)),
+    'bindings by name and type');
+  const of = (held, name) => held.bindings.find(item => item.name === name);
+  must(of(after, 'DB').id === of(before, 'DB').id, 'the database binding changed');
+  must(of(after, 'DB').id === record.steps.database.id, 'the database is not the one of the record');
+  for (const [name, value] of [['PF_MANAGEMENT_ORIGIN', record.origin], ['PF_MANAGEMENT_STORE_ID', record.storeId],
+    ['PF_MANAGEMENT_GENERATION', String(record.generation)]]) {
+    must(of(after, name).text === of(before, name).text && of(after, name).text === value, name + ' changed');
+  }
+  must(before.code === code && after.code === code, 'the code is not the code of the bundle');
+  must(after.route === before.route, 'the workers.dev or preview setting changed');
+  must(after.compatibility === before.compatibility, 'the compatibility date or flags changed');
+  must(after.served === JSON.stringify([[after.newest, 100]]), 'the newest version does not serve all requests');
 }
 
 export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = fetch,
   extra = {}, serve = startShipped, expiryWait = CHALLENGE_LIFE + 5000, waits = pause, teardownOnly = false,
-  port = 18787, out = line => console.log(line) }) {
+  port, out = line => console.log(line) }) {
   const hosted = provider !== 'local';
+  if (!hosted) port ??= freePort();
   const recordPath = resolve(work, 'record.json');
   const results = new Map(), commands = [];
   const record = () => { try { return JSON.parse(readFileSync(recordPath, 'utf8')); } catch { return null; } };
@@ -119,7 +202,11 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   }
 
   async function step(name, body) {
-    try { await body(); results.set(name, { status: 'pass' }); return true; }
+    try {
+      const made = await body();
+      results.set(name, { status: 'pass', ...(made?.note ? { why: made.note } : {}) });
+      return true;
+    }
     catch (error) { results.set(name, { status: 'FAIL', why: redact(error.message, known()) }); return false; }
   }
   // A step that the others need: without it the run goes to teardown.
@@ -206,6 +293,21 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     `${base('main')}/passkeys/decision/begin`];
   const anOperation = '01234567-89ab-cdef-0123-456789abcdef';
 
+  async function writeRoutesOff() {
+    expect((await submit('main', null, 'off')).status, 404, 'submit');
+    expect((await send(`${base('main')}/operations/${anOperation}/cancel`, { method: 'POST' })).status, 404, 'cancel');
+    const paths = (await send('/api/v1/openapi.json')).json.paths;
+    must(!Object.values(paths).some(route => route.post), 'the API description names a POST');
+  }
+  async function pagesOff() {
+    for (const path of probes().slice(1)) expect((await send(path, { method: 'POST', body: '{}' })).status, 404, path);
+    for (const path of ['/passkeys/register/e2e/main', `/changes/e2e/main/${anOperation}`, '/assets/pages/confirm.js']) {
+      expect((await send(path)).status, 404, path);
+    }
+  }
+  const holds = () => workerHolds({ fetchImpl, account: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
+    name: record().name });
+
   async function install(writes) {
     const flags = provider === 'local' ? ['--port', String(port), '--store', resolve(work, 'management.db')]
       : wantedOrigin ? ['--origin', wantedOrigin] : [];
@@ -216,7 +318,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     origin = record().origin;
     if (!hosted) {
       await stopServer?.();
-      stopServer = await serve(/^start: (.*)$/m.exec(printed)?.[1], origin, record());
+      stopServer = await serve(/^start: (.*)$/m.exec(printed)?.[1], origin);
     }
   }
   async function until(ask, label) {
@@ -244,18 +346,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     });
     // Independent reads of the live service with the switch off.
     await Promise.all([
-      needed('write switch off: write routes answer 404', async () => {
-        expect((await submit('main', null, 'off')).status, 404, 'submit');
-        expect((await send(`${base('main')}/operations/${anOperation}/cancel`, { method: 'POST' })).status, 404, 'cancel');
-        const paths = (await send('/api/v1/openapi.json')).json.paths;
-        must(!Object.values(paths).some(route => route.post), 'the API description names a POST');
-      }),
-      step('write switch off: passkey routes and pages answer 404', async () => {
-        for (const path of probes().slice(1)) expect((await send(path, { method: 'POST', body: '{}' })).status, 404, path);
-        for (const path of ['/passkeys/register/e2e/main', `/changes/e2e/main/${anOperation}`, '/assets/pages/confirm.js']) {
-          expect((await send(path)).status, 404, path);
-        }
-      }),
+      needed('write switch off: write routes answer 404', writeRoutesOff),
+      step('write switch off: passkey routes and pages answer 404', pagesOff),
       step('security headers and no caching, switch off', async () => {
         secured(await send('/api/v1/health'), 'health');
         secured(await send('/no-such-path'), 'unknown path');
@@ -286,6 +378,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
             '--action', 'packages.test_change']);
         }
       }
+      // The requester reads an own change with the write grant only while the switch is on.
+      await manage(['grant', 'add', '--tenant', 'e2e', '--site', 'main', '--principal', 'dev', '--action', 'operations.read']);
       dev = await rotate('dev');
     });
     await needed('register a passkey and accept it', async () => {
@@ -343,11 +437,13 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       refusedFinish(target, await assertion(owner, target, { flags: UP }), 'no user verification'));
     await step('refused: a principal without the grant', async () =>
       refusedFinish(target, await assertion(outsider, target), 'passkey of another principal'));
+    // A reply that was signed for one change, sent for another one. The seeded failure uses it too.
+    const anotherSignature = async (operationId, signedFor) => refusedFinish(target,
+      { ...await assertion(owner, await begin('main', signedFor)), operationId }, 'signature for another change');
     let otherChange;
     await step('refused: wrong digest', async () => {
       otherChange = await queued('main', dev.token, 'digest');
-      const signedOther = await assertion(owner, await begin('main', otherChange));
-      await refusedFinish(target, { ...signedOther, operationId: first }, 'signature for another change');
+      await anotherSignature(first, otherChange);
     });
     let confirmed;
     await needed('confirm with the passkey and read the result', async () => {
@@ -404,6 +500,64 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     };
     await Promise.all([policyAndSuspend(), expiry()]);
 
+    // The seeded failure: the signature IS for this change, so the service takes it, and the check of
+    // the step "wrong digest" must report that.
+    const seeded = 'seeded failure is reported red';
+    await step(seeded, async () => {
+      const id = await queued('main', dev.token, 'seeded');
+      await anotherSignature(id, id);
+    });
+    const red = results.get(seeded);
+    results.set(seeded, red.status === 'FAIL' && red.why.startsWith('signature for another change: expected 403, got 200')
+      ? { status: 'pass', why: 'reported red: ' + red.why } : { status: 'FAIL', why: 'the seeded failure was not reported' });
+
+    // The same answer as a path that the service does not have.
+    const writeIsUnknown = async () => {
+      const unknown = await send('/no-such-path', { method: 'POST', body: COMMAND });
+      const write = await submit('main', dev.token, 'switched-off');
+      return write.status === unknown.status && write.json?.error?.kind === unknown.json?.error?.kind;
+    };
+    const switchedOff = async () => {
+      await writeRoutesOff();
+      await pagesOff();
+      expect(await stateOf('main', dev.token, first), 'completed', 'a read with the switch off');
+      expect((await send(`${base('main')}/operations/${anOperation}`, { token: 'A'.repeat(43) })).status, 401,
+        'an unknown token on a read route');
+    };
+    const turnOff = async () => {
+      const text = await install('off');
+      must(/^write switch: off/m.test(text), 'the command does not say that the switch is off');
+      await up(text);
+      return text;
+    };
+    const before = provider === 'cloudflare' ? await holds().catch(error => ({ error })) : null;
+    await step('turn the write switch off while the service is on', async () => {
+      const started = Date.now(), seconds = () => Math.ceil((Date.now() - started) / 1000);
+      await turnOff();
+      const command = seconds();
+      await until(async () => {
+        for (let read = 0; read < 5; read++) if (!await writeIsUnknown()) return false;
+        return true;
+      }, 'the writes are still on');
+      const seen = seconds();
+      await switchedOff();
+      return { note: `off at most ${seen} s after the command started; the command took ${command} s` };
+    });
+    let after;
+    if (provider === 'cloudflare') {
+      await step('the provider holds what it held before, without the switch', async () => {
+        if (before.error) throw before.error;
+        after = await holds();
+        workerChange(before, after, record(), await bundleDigest());
+      });
+    }
+    await step('the write switch off again changes nothing', async () => {
+      await turnOff();
+      must(await writeIsUnknown(), 'a write is answered');
+      await switchedOff();
+      if (after) workerChange(before, await holds(), record(), await bundleDigest());
+    });
+
     await step('rotate and revoke the bearer token', async () => {
       const next = await rotate('dev', dev.id);
       const read = token => send(`${base('main')}/operations/${first}`, { token });
@@ -412,13 +566,6 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await manage(['revoke', '--tenant', 'e2e', '--token-id', next.id]);
       expect((await read(next.token)).status, 401, 'the revoked token');
     });
-
-    // The seeded failure: a check that is false on purpose goes through the same code as each step.
-    const seeded = 'seeded failure is reported red';
-    await step(seeded, async () => expect((await send('/api/v1/health')).status, 418, 'seeded'));
-    const red = results.get(seeded);
-    results.set(seeded, red.status === 'FAIL' && red.why.startsWith('seeded: expected 418, got 200')
-      ? { status: 'pass', why: 'reported red: ' + red.why } : { status: 'FAIL', why: 'the seeded failure was not reported' });
   }
 
   // Read the database with a token, straight at the public database address. 401 or 403 is a refusal.
@@ -449,8 +596,9 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
         expect(before, 200, 'the control: the token read the store before remove');
         const status = await storeStatus();
         must(status === 401 || status === 403, `the store answered ${status}`);
-        // The operator credential still reads the store, so it is alive.
-        must(/store: schema /.test(await manage(['status'], { allow: [0, 3] })), 'the store is not alive');
+        // "status" reads no store after the tokens were ended. An operator command makes a new token and
+        // reads it: the store is there. "remove" ends that token too.
+        must(/\be2e\b/.test(await manage(['tenant', 'list'])), 'the store does not show its tenant');
       });
     }
     const deleted = await step('remove', () => manage(['remove', '--delete-store']));
