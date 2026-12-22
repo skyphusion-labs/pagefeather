@@ -15,10 +15,14 @@ import { freshFetch, quiet, readerFor, REPLY_LIMIT } from './install/quiet.mjs';
 function certificate() {
   const folder = mkdtempSync(join(tmpdir(), 'pf-fresh-'));
   try {
-    const key = join(folder, 'key.pem'), cert = join(folder, 'cert.pem');
+    const key = join(folder, 'key.pem'), cert = join(folder, 'cert.pem'), config = join(folder, 'openssl.cnf');
+    // The test names each extension in its own config. The default config of some OpenSSL versions marks the
+    // certificate as a CA, and a client then refuses it as the certificate of a server.
+    writeFileSync(config, ['[req]', 'distinguished_name = name', 'x509_extensions = server', 'prompt = no',
+      '[name]', 'CN = localhost',
+      '[server]', 'subjectAltName = DNS:localhost', 'basicConstraints = critical, CA:FALSE', ''].join('\n'));
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-      '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert],
-    { stdio: 'ignore' });
+      '-days', '1', '-config', config, '-keyout', key, '-out', cert], { stdio: 'ignore' });
     return { key: readFileSync(key, 'utf8'), cert: readFileSync(cert, 'utf8') };
   } finally { rmSync(folder, { recursive: true }); }
 }
