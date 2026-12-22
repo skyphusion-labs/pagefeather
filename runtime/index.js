@@ -25,7 +25,7 @@ import { turnstileEnabled, turnstileRoute, readRouteFields, TurnstileSlot } from
 import { adminGate, xmlrpcOff } from './access-gate.mjs';
 import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore } from './perf-headers.mjs';
 import * as pageVersions from './page-versions.mjs';
-import { resetFailures, writeLossResponse, wantsJson, setShapeTables } from './write-loss.mjs';
+import { resetFailures, writeLossResponse, wantsJson, sqlShape, failedStatements } from './write-loss.mjs';
 import { holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
 import { createLedger, createSqlMeter } from './mem-ledger.mjs';
 import { createCronState, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY } from './index/cron.mjs';
@@ -83,12 +83,6 @@ import SITE_REMOTE from './build/site-remote-index.js';
 // object can report which code version it runs (issue #35 slice 5).
 import BUILD_ID from './build/build-id.js';
 
-// WebAssembly memory never shrinks. Past the recycle line, boot a fresh runtime for the next request.
-// OPcache shared memory (48 MB since #394) is part of it. Measured 2026-11-04 on Paid:
-// 81 MiB after the first page with OPcache on. The line is recycle-line.mjs's: RECYCLE_WASM_MIB, default
-// 100 MiB (#598). A bad value is logged once per isolate.
-let recycleRefusedLogged = false;
-let ENV;
 // Approach A (index-a.js) registers a MySQL handler here. B leaves it null and
 // every database message goes to D1.
 let dbHandler = null;
@@ -97,8 +91,21 @@ export function setDbHandler(h) {
 	// runtime starts and answer PHP's matching statements.
 	dbHandler = h ? withBootPrefetch(h, { tablePrefix }) : h;
 }
+
+const ISOLATE_ID = Math.random().toString(36).slice(2, 8);
+let selfTickKicked = false; // #1310: this isolate sent its one self-tick kick (CRON_SELF_TICK=on)
+// A Worker shares one engine across requests. A SQLite actor gets its own
+// closure, including all PHP callbacks that can resume after an await.
+// Never look up the current actor through a mutable module binding.
+function createEngine() {
+// WebAssembly memory never shrinks. Past the recycle line, boot a fresh runtime for the next request.
+// OPcache shared memory (48 MB since #394) is part of it. Measured 2026-11-04 on Paid:
+// 81 MiB after the first page with OPcache on. The line is recycle-line.mjs's: RECYCLE_WASM_MIB, default
+// 100 MiB (#598). A bad value is logged once per isolate.
+let recycleRefusedLogged = false;
+let ENV;
 const dbState = createDbState(); // #1999: the state of index/db-bridge.mjs, passed in (a local `db` is the SQL connection in many places here)
-setShapeTables(() => shapeTableNames(dbState));
+const tableNames = () => shapeTableNames(dbState);
 const fault = createFaultState(); // #1999: the fault-injection seams, armed in PhpRuntime.fetch and read by index/db-bridge.mjs
 const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); the newer lines (frame close #1576, cron leg #1581) name it by this constant
 
@@ -174,7 +181,6 @@ let heapOk = false;
 // Performance instrument (docs/research/perf-dosql.md), PHP object only. Counts do not
 // need the clock: in a Worker or a Durable Object, Date.now() moves only at
 // I/O, so a time measured across synchronous PHP and SQLite work can read 0.
-const ISOLATE_ID = Math.random().toString(36).slice(2, 8);
 // Set on the first request this isolate serves (#474). Date.now() reads 0 at module scope in
 // Workers (time does not move outside a request), so a module-scope value made isoAgeS epoch seconds.
 let isolateStart = 0;
@@ -423,7 +429,6 @@ const purge = { purgeRequested: false, gatewayPurger: null }; // #1998: the purg
 //   emailDueRequest  the request asked for the email-due wake (#969); handleInner sends it after the answer.
 const mailState = { tickMail: null, cronRunSink: null, objStorage: null, inCronLeg: false, pendingEmails: [], emailDueRequest: false };
 let lastOrigin = null;
-let selfTickKicked = false; // #1310: this isolate sent its one self-tick kick (CRON_SELF_TICK=on)
 const ORIGIN_KEY = 'skyphusion-origin';
 
 // Keep the two-argument rollback callback used by txnRecover.
@@ -458,123 +463,6 @@ function ovPickerFor(pool) {
 	if (!ovPicker || ovPicker.pool !== pool) ovPicker = { pool, p: createPicker(pool) };
 	return ovPicker.p;
 }
-export class PhpRuntime extends DurableObject {
-	// #352: an isolate that died with a frame or a transaction open is rolled back FIRST, before any request,
-	// alarm, /_dbexport or snapshot reads the database (blockConcurrencyWhile holds them all).
-	constructor(ctx, env) {
-		super(ctx, env);
-		ENV = env;
-		// A new object can reuse the module after ctx.abort(). Its predecessor's
-		// recovered flag and in-memory frame belong to the previous instance.
-		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => {
-			dbState.undoLog = null;
-			await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2);
-		});
-	}
-	requestPurge(opts) {
-		return requestObjectPurge(this.ctx, opts);
-	}
-
-	sendDuePurge() {
-		return sendObjectPurge(this.ctx, this.env);
-	}
-
-	async alarm() {
-		// #1186: on a cron-off approach A build this object has no alarm work (the Cron Trigger is cleared too, #1192):
-		// the alarm deletes itself and does not re-arm, so due work never runs a leg here. Logged, so the opt-out shows.
-		if (aCronObjectOff(this.env)) {
-			await this.ctx.storage.deleteAlarm();
-			console.log(JSON.stringify({ '@event': 'cron-off', m: 'cron-off', action: 'alarm-deleted' }));
-			return;
-		}
-		// #1152: the build this alarm runs on, from this code's own BUILD_ID, before anything else (an abort below included):
-		// /_cron-build reports it, so a readback is ok only once an alarm has run the deployed code.
-		await this.ctx.storage.put(CRON_ALARM_BUILD_KEY, { build: BUILD_ID, at: Date.now() });
-		// #837: the purge object runs only the purge block. No cron leg, no re-arm of the cron cadence. After the #1186
-		// cron-off opt-out and the #1152 build record (cron-version.test.mjs), before armBeforeRun (alarm-arm.test.mjs).
-		// No error leaves alarm() (#291); a .catch, not a try, so alarm-arm.test.mjs's source order holds.
-		if (await this.ctx.storage.get(PURGE_ONLY_KEY)) {
-			await this.sendDuePurge().catch((e) => console.log(JSON.stringify({ m: 'alarm', purgeOnlyError: String((e && e.message) || e).slice(0, 200) })));
-			return;
-		}
-		// The next tick is armed FIRST (#291, alarm-arm.mjs armBeforeRun): a run killed below (an
-		// isolate reset) still leaves a future alarm. A purge retry sets a sooner one, which replaces it.
-		this.tickAt = await armBeforeRun(this.ctx.storage, Date.now(), Number((this.env && this.env.CRON_INTERVAL_MS) || 60000));
-		// #1152: a tick from a newer (or other) Worker build. At the START of the leg (the next tick is armed above; nothing
-		// is claimed yet; no PHP run in flight in this isolate), reset onto the deployed version: the next event starts the
-		// new code. At most once per VERSION_ABORT_GAP_MS (a split deployment's ticks alternate builds: no flapping).
-		const vp = await this.ctx.storage.get(CRON_VERSION_PENDING_KEY);
-		if (vp && phpPending === 0 && cronVersionAbort({ own: BUILD_ID, tick: vp.build, lastAbortAt: await this.ctx.storage.get(CRON_VERSION_ABORT_KEY), now: Date.now() })) {
-			await this.ctx.storage.put(CRON_VERSION_ABORT_KEY, Date.now());
-			await this.ctx.storage.delete(CRON_VERSION_PENDING_KEY);
-			console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
-			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
-			this.ctx.abort('cron-version');
-			return;
-		}
-		// No error leaves alarm() (#291): a throw spends the platform retry budget, and an object that
-		// used it up got no alarm at all afterwards. The error is stored for /_purgestate instead.
-		try {
-			// #1057: this object's durable mail store (email-retry.mjs): its due retries go first, with no PHP, bounded
-			// like the cron drain; a cron leg below that fails a send stores it here too (inCronLeg).
-			mailState.objStorage = this.ctx.storage;
-			mailState.inCronLeg = true;
-			const drained = await boundedWait(mailRetryDrain(this.env, this.ctx.storage, stats).catch((e) => console.log(JSON.stringify({ m: 'email-retry', drainError: String((e && e.message) || e).slice(0, 160) }))), SEND_TIMEOUT_MS);
-			// #1059: the next mail retry, so the idle back-off below never passes it (mailRetryArm only pulls sooner).
-			this.mailNext = drained && drained !== TIMED_OUT ? drained.next : null;
-			await this.alarmRun();
-		} catch (e) {
-			const rec = await recordAlarmFatal(this.ctx.storage, e, Date.now());
-			console.log(JSON.stringify({ m: 'alarm', fatal: rec.error, count: rec.count }));
-		} finally {
-			mailState.inCronLeg = false;
-		}
-	}
-
-	alarmRun() {
-		return runRuntimeAlarm.call(this, runtimeAlarmContext);
-	}
-
-	// #390: is the cron leg idle? Reads the cron option and Action Scheduler's next pending action from this object's
-	// database (the object's SQLite, Hyperdrive MySQL, or D1), with no PHP. Returns idleDecision plus what it read.
-	async cronIdle(now) {
-		const env = this.env;
-		const st = (await this.ctx.storage.get(IDLE_KEY)) || { n: 0 };
-		const p = tablePrefix(env);
-		const q = async (sql) => {
-			if (env.DB_IN_DO === 'on') return [...this.ctx.storage.sql.exec(sql).raw()];
-			if (dbHandler && typeof dbHandler.oneShot === 'function') {
-				const r = await dbHandler.oneShot(env, sql);
-				if (!r || !r.ok) throw new Error(String((r && r.error) || 'no answer'));
-				return r.rows || [];
-			}
-			if (env.DB) return (await env.DB.prepare(sql).raw()) || [];
-			throw new Error('no database');
-		};
-		let wp = null;
-		let as = { known: false };
-		try {
-			const r = await q(`SELECT option_value FROM ${p}options WHERE option_name = 'cron'`);
-			wp = r.length ? wpCronState(String(r[0][0]), Math.floor(now / 1000)) : { due: false, next: null };
-		} catch {
-			wp = null;
-		}
-		try {
-			const r = await q(`SELECT MIN(scheduled_date_gmt) FROM ${p}actionscheduler_actions WHERE status = 'pending'`);
-			as = { known: true, next: r.length ? parseGmt(r[0][0]) : null };
-		} catch (e) {
-			// No Action Scheduler table (no WooCommerce): nothing pending. Any other error: unknown, so the leg runs.
-			as = /no such table|doesn't exist|1146/i.test(String((e && e.message) || e)) ? { known: true, next: null } : { known: false };
-		}
-		const d = idleDecision({ now, intervalMs: Number(env.CRON_INTERVAL_MS || 60000), streak: Number(st.n) || 0, emailRush: false, wp, as, mailNext: this.mailNext, selfTick: cronSelfTickOn(env) });
-		return { ...d, streak: Number(st.n) || 0, wp, as };
-	}
-
-	fetch(raw) {
-		return fetchRuntimeObject.call(this, objectRequestContext, raw);
-	}
-}
-
 const objectTransport = { ISOLATE_ID, memIdOf, siteOrigin };
 function toPhpObject(req, env, url, ctx, target = null) {
 	return forwardPhpRequest(objectTransport, req, env, url, ctx, target);
@@ -831,123 +719,10 @@ const site = {
 	},
 };
 
-// The cached entrypoint (wrangler.toml: exports.Pages.cache). It gets only what
-// pageCacheRoute() lets through, with no Cookie header.
-export class Pages extends WorkerEntrypoint {
-	async fetch(req) {
-		probeTrace(req, 'pages', { iso: ISOLATE_ID });
-		// #1170 lever: an engine self-hop asked for the cached copy ONLY. Reaching code means a miss: answer it now, never
-		// render here (this isolate's PHP is held by the request that asked). A hit never reaches this line.
-		if (req.headers.get(SELF_CACHE_ONLY_HEADER) === '1') return selfCacheMissResponse();
-		// #296 step 1: the page version is part of the cache key only; WordPress never sees it.
-		if (pageVersions.pageVersionsOn(this.env, dbHandler)) req = pageVersions.stripPcv(req);
-		const probe = probeArm(req, this.env); // #1277 probe, explained below
-		const probeColo = probe === 'pages' || probe === 'loop' ? await traceColo(fetch) : null;
-		const r = probe !== 'loop' ? await site.fetch(req, this.env, this.ctx) : await this.ctx.exports.default.fetch(renderRequest(req, this.env.PLACEMENT_PROBE_KEY));
-		// So a test can see which entrypoint answered (the gateway sets nothing).
-		const out = new Response(r.body, r);
-		out.headers.set('x-entrypoint', 'pages');
-		// #628: when PHP rendered this answer. A cached copy keeps it (page-stamp.mjs).
-		stampRendered(out.headers);
-		// An operator request (it carries the token header) may be answered with the performance
-		// headers; never let the edge cache keep that copy for the next visitor. cache-control alone
-		// was not enough: the edge obeys cloudflare-cdn-cache-control over it (perf-headers.mjs).
-		if (isOperatorRequest(req)) noStoreAnywhere(out.headers);
-		// #1277 probe: pages rendered here as today, loop handed the render to the gateway's fetch handler (above). The
-		// answer says where each side ran, and is never stored.
-		if (probeColo) {
-			out.headers.set('x-pf-probe-arm', probe);
-			out.headers.set('x-pf-probe-colo-pages', probeColo);
-			noStoreAnywhere(out.headers);
-			console.log(JSON.stringify({ m: 'placement-probe', at: 'pages', arm: probe, colo: probeColo, id: req.headers.get('x-perf-id') || undefined }));
-		}
-		return out;
-	}
-	// An RPC method, so not cached. A purge reaches only the cache of the
-	// entrypoint that calls it, so the purge of the page cache runs here.
-	async purge(tags) {
-		if (!this.ctx.cache) return { ok: false, error: NO_CACHE_API }; // purge-state.mjs drops only this (#699)
-		const r = await this.ctx.cache.purge({ tags });
-		return { ok: !!(r && r.success !== false), errors: (r && r.errors) || [] };
-	}
-}
-
-// The gateway (not cached). A request that pageCacheRoute() accepts goes to
-// Pages without its Cookie header; every other request runs here.
-export default {
-	async fetch(req, env, ctx) {
-		probeTrace(req, 'gateway', { iso: ISOLATE_ID }); // #1328: link one request's events (probe-trace.mjs)
-		const url = new URL(req.url);
-		// #855: the cron tick is Worker to PhpRuntime only, never a public URL.
-		if (url.pathname === CRON_TICK_PATH) return new Response('Not Found', { status: 404 });
-		if (url.pathname === MAIL_RETRY_PATH) return new Response('Not Found', { status: 404 }); // #1057: internal only
-		if (url.pathname === EMAIL_DUE_PATH) return new Response('Not Found', { status: 404 }); // #1215: internal only
-		// #1310 self-tick kick: no Cron Trigger fires here (CRON_SELF_TICK=on, a WfP user Worker), so this isolate's first
-		// site request sends the cron object the same tick scheduled() sends: the first arm, the origin, the build (#1152)
-		// and the watchdog re-arm. Once per isolate; the flag is set first, so a failed send is not retried per request.
-		// An engine path (/_ping, /_install) never kicks: a leg must not start against a half-installed database (#185).
-		if (cronSelfTickOn(env) && !selfTickKicked && !url.pathname.startsWith('/_')) {
-			selfTickKicked = true;
-			approachACronScheduled({ cron: 'self-tick', scheduledTime: Date.now() }, env, ctx, siteOrigin, BUILD_ID).catch((e) => console.log(JSON.stringify({ m: 'cron', selfTickError: String((e && e.message) || e).slice(0, 160) })));
-		}
-		// #752: the PHP object's start-by tick lands here, FIRST: a cheap 204, before the page cache and any object call.
-		if (url.pathname === TICK_PATH) return tickResponse();
-		// #1700: the admin scripts, in any spelling of the path, and (gate on) only with a valid Access token. Before the page
-		// cache, the object and PHP: access-gate.mjs.
-		// @admin-gate-begin
-		const adminRefused = await adminGate(req, env);
-		if (adminRefused) return adminRefused;
-		// @admin-gate-end
-		kickPurge(ctx, ENV, purge); // #837
-		// #912: //checkout-link is the home page. Merge the slash and redirect.
-		// #1005: GET, HEAD and OPTIONS only. A 301 on any other method is followed as GET and the body is lost.
-		const merged = collapsedSlashRedirect(req.url, req.method);
-		if (merged) return Response.redirect(merged, 301);
-		// #1277 probe (off unless PLACEMENT_PROBE_KEY; placement-probe.mjs): direct (the control) and render (Pages' loop arm)
-		// skip the page cache (pageCacheRoute) and render below, in this placed fetch handler. Never stored.
-		const probe = probeArm(req, env);
-		const probeColo = probe === 'direct' || probe === 'render' ? await traceColo(fetch) : null;
-		let pcvMissed = false;
-		if (pageCacheRoute(req, url, env)) {
-			const h = new Headers(req.headers);
-			h.delete('cookie');
-			h.delete('authorization');
-			h.delete(SELF_CACHE_ONLY_HEADER); // #1170: only the engine's own self-hop sends it
-			// #296 step 1: with PAGE_CACHE_VERSIONS=on the version is SET on the URL (the cache key); a
-			// failed read gives null, and the request is served below, uncached.
-			const pages = pageVersions.pageVersionsOn(env, dbHandler) ? await versionedPagesRequest(req, h, env, dbHandler) : new Request(req, { headers: h });
-			if (pages) return ctx.exports.Pages.fetch(pages);
-			pcvMissed = true;
-		}
-		// pq1210 (#2099, TM-PQ1210-4): requests in the PHP path of this isolate (queued for the lock included), for the clock-tick record. Down in a finally.
-		let r;
-		fetchesInFlight++;
-		try { r = await site.fetch(req, env, ctx); } finally { fetchesInFlight--; }
-		if (probeColo) {
-			const pout = new Response(r.body, r);
-			pout.headers.set('x-pf-probe-arm', probe);
-			pout.headers.set('x-pf-probe-colo-render', probeColo);
-			noStoreAnywhere(pout.headers);
-			console.log(JSON.stringify({ m: 'placement-probe', at: 'gateway', arm: probe, colo: probeColo, id: req.headers.get('x-perf-id') || undefined }));
-			return pout;
-		}
-		if (!pcvMissed) return r;
-		// Served without a version: no cache in front (a zone cache on a custom domain) may keep it.
-		const out = new Response(r.body, r);
-		noStoreAnywhere(out.headers);
-		return out;
-	},
-	async queue(batch, env, ctx) {
-		ENV = env; // moved here from consumeEmailQueue (#1996): the consumer takes env as a parameter
-		return consumeEmailQueue(batch, env, stats);
-	},
-	async scheduled(event, env, ctx) {
-		return approachACronScheduled(event, env, ctx, siteOrigin, BUILD_ID);
-	},
-};
-
 // These entry points use live bindings from the Worker, including across awaits.
 const phpRequestContext = {
+	sqlShape: (sql) => sqlShape(sql, tableNames),
+	failedStatements: (failures) => failedStatements(failures, 8, tableNames),
 	ENGINE_RECYCLE_MIB, BUNDLE_BUFFERS, OPCACHE_BOOT, OPCACHE_REMOTE, SITE_REMOTE, dbState, oc,
 	versionsGuard, stats, rt, reuseActive, dropRuntime, dropRuntimeIdle, memIdOf, sqlMeter,
 	heapSnap, HEAP_PHP_PROBE, ledgerSnapshot, ledgerLog, ISOLATE_ID, siteOrigin, callTag,
@@ -1033,6 +808,7 @@ const runtimeAlarmContext = {
 };
 
 const phpMessageContext = {
+	tableNames,
 	smtpDial: createWorkerSmtpDial(connectSmtpSocket),
 	dbState, fault, oc, versionsGuard, stats, rt, MEM_ID_RE, sqlMeter, dbClockOff, heapSnap,
 	ledgerLog, ISOLATE_ID, phpLock, noteFailure, cron, turnstileSlot, r2State, purge, mailState,
@@ -1058,3 +834,252 @@ const phpMessageContext = {
 async function handle(req, env, url, spikeOk, maxBody, ctx) {
 	return withBootRefusal(() => handleInner(phpRequestContext, req, env, url, spikeOk, maxBody, ctx));
 }
+
+return {
+	site, siteOrigin, purge, stats, mailState, evictDrain, undo, deleteFrameR2,
+	objectRequestContext, runtimeAlarmContext,
+	get phpPending() { return phpPending; },
+	get ENV() { return ENV; },
+	set ENV(value) { ENV = value; },
+	get fetchesInFlight() { return fetchesInFlight; },
+	set fetchesInFlight(value) { fetchesInFlight = value; },
+};
+}
+
+const worker = createEngine();
+const { site, siteOrigin } = worker;
+
+export class PhpRuntime extends DurableObject {
+	#engine;
+	// #352: an isolate that died with a frame or a transaction open is rolled back FIRST, before any request,
+	// alarm, /_dbexport or snapshot reads the database (blockConcurrencyWhile holds them all).
+	constructor(ctx, env) {
+		super(ctx, env);
+		this.#engine = env.DB_IN_DO === 'on' ? createEngine() : worker;
+		this.#engine.ENV = env;
+		const { undo, deleteFrameR2 } = this.#engine;
+		// A new object can reuse the module after ctx.abort(). Its predecessor's
+		// recovered flag and in-memory frame belong to the previous instance.
+		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => {
+			await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2);
+		});
+	}
+	requestPurge(opts) {
+		return requestObjectPurge(this.ctx, opts);
+	}
+
+	sendDuePurge() {
+		return sendObjectPurge(this.ctx, this.env);
+	}
+
+	async alarm() {
+		// #1186: on a cron-off approach A build this object has no alarm work (the Cron Trigger is cleared too, #1192):
+		// the alarm deletes itself and does not re-arm, so due work never runs a leg here. Logged, so the opt-out shows.
+		if (aCronObjectOff(this.env)) {
+			await this.ctx.storage.deleteAlarm();
+			console.log(JSON.stringify({ '@event': 'cron-off', m: 'cron-off', action: 'alarm-deleted' }));
+			return;
+		}
+		// #1152: the build this alarm runs on, from this code's own BUILD_ID, before anything else (an abort below included):
+		// /_cron-build reports it, so a readback is ok only once an alarm has run the deployed code.
+		await this.ctx.storage.put(CRON_ALARM_BUILD_KEY, { build: BUILD_ID, at: Date.now() });
+		// #837: the purge object runs only the purge block. No cron leg, no re-arm of the cron cadence. After the #1186
+		// cron-off opt-out and the #1152 build record (cron-version.test.mjs), before armBeforeRun (alarm-arm.test.mjs).
+		// No error leaves alarm() (#291); a .catch, not a try, so alarm-arm.test.mjs's source order holds.
+		if (await this.ctx.storage.get(PURGE_ONLY_KEY)) {
+			await this.sendDuePurge().catch((e) => console.log(JSON.stringify({ m: 'alarm', purgeOnlyError: String((e && e.message) || e).slice(0, 200) })));
+			return;
+		}
+		// The next tick is armed FIRST (#291, alarm-arm.mjs armBeforeRun): a run killed below (an
+		// isolate reset) still leaves a future alarm. A purge retry sets a sooner one, which replaces it.
+		this.tickAt = await armBeforeRun(this.ctx.storage, Date.now(), Number((this.env && this.env.CRON_INTERVAL_MS) || 60000));
+		// #1152: a tick from a newer (or other) Worker build. At the START of the leg (the next tick is armed above; nothing
+		// is claimed yet; no PHP run in flight in this isolate), reset onto the deployed version: the next event starts the
+		// new code. At most once per VERSION_ABORT_GAP_MS (a split deployment's ticks alternate builds: no flapping).
+		const { mailState, stats, evictDrain } = this.#engine;
+		const vp = await this.ctx.storage.get(CRON_VERSION_PENDING_KEY);
+		if (vp && this.#engine.phpPending === 0 && cronVersionAbort({ own: BUILD_ID, tick: vp.build, lastAbortAt: await this.ctx.storage.get(CRON_VERSION_ABORT_KEY), now: Date.now() })) {
+			await this.ctx.storage.put(CRON_VERSION_ABORT_KEY, Date.now());
+			await this.ctx.storage.delete(CRON_VERSION_PENDING_KEY);
+			console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
+			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
+			this.ctx.abort('cron-version');
+			return;
+		}
+		// No error leaves alarm() (#291): a throw spends the platform retry budget, and an object that
+		// used it up got no alarm at all afterwards. The error is stored for /_purgestate instead.
+		try {
+			// #1057: this object's durable mail store (email-retry.mjs): its due retries go first, with no PHP, bounded
+			// like the cron drain; a cron leg below that fails a send stores it here too (inCronLeg).
+			mailState.objStorage = this.ctx.storage;
+			mailState.inCronLeg = true;
+			const drained = await boundedWait(mailRetryDrain(this.env, this.ctx.storage, stats).catch((e) => console.log(JSON.stringify({ m: 'email-retry', drainError: String((e && e.message) || e).slice(0, 160) }))), SEND_TIMEOUT_MS);
+			// #1059: the next mail retry, so the idle back-off below never passes it (mailRetryArm only pulls sooner).
+			this.mailNext = drained && drained !== TIMED_OUT ? drained.next : null;
+			await this.alarmRun();
+		} catch (e) {
+			const rec = await recordAlarmFatal(this.ctx.storage, e, Date.now());
+			console.log(JSON.stringify({ m: 'alarm', fatal: rec.error, count: rec.count }));
+		} finally {
+			mailState.inCronLeg = false;
+		}
+	}
+
+	alarmRun() {
+		return runRuntimeAlarm.call(this, this.#engine.runtimeAlarmContext);
+	}
+
+	// #390: is the cron leg idle? Reads the cron option and Action Scheduler's next pending action from this object's
+	// database (the object's SQLite, Hyperdrive MySQL, or D1), with no PHP. Returns idleDecision plus what it read.
+	async cronIdle(now) {
+		const env = this.env;
+		const st = (await this.ctx.storage.get(IDLE_KEY)) || { n: 0 };
+		const p = tablePrefix(env);
+		const q = async (sql) => {
+			if (env.DB_IN_DO === 'on') return [...this.ctx.storage.sql.exec(sql).raw()];
+			if (dbHandler && typeof dbHandler.oneShot === 'function') {
+				const r = await dbHandler.oneShot(env, sql);
+				if (!r || !r.ok) throw new Error(String((r && r.error) || 'no answer'));
+				return r.rows || [];
+			}
+			if (env.DB) return (await env.DB.prepare(sql).raw()) || [];
+			throw new Error('no database');
+		};
+		let wp = null;
+		let as = { known: false };
+		try {
+			const r = await q(`SELECT option_value FROM ${p}options WHERE option_name = 'cron'`);
+			wp = r.length ? wpCronState(String(r[0][0]), Math.floor(now / 1000)) : { due: false, next: null };
+		} catch {
+			wp = null;
+		}
+		try {
+			const r = await q(`SELECT MIN(scheduled_date_gmt) FROM ${p}actionscheduler_actions WHERE status = 'pending'`);
+			as = { known: true, next: r.length ? parseGmt(r[0][0]) : null };
+		} catch (e) {
+			// No Action Scheduler table (no WooCommerce): nothing pending. Any other error: unknown, so the leg runs.
+			as = /no such table|doesn't exist|1146/i.test(String((e && e.message) || e)) ? { known: true, next: null } : { known: false };
+		}
+		const d = idleDecision({ now, intervalMs: Number(env.CRON_INTERVAL_MS || 60000), streak: Number(st.n) || 0, emailRush: false, wp, as, mailNext: this.mailNext, selfTick: cronSelfTickOn(env) });
+		return { ...d, streak: Number(st.n) || 0, wp, as };
+	}
+
+	fetch(raw) {
+		return fetchRuntimeObject.call(this, this.#engine.objectRequestContext, raw);
+	}
+}
+
+// The cached entrypoint (wrangler.toml: exports.Pages.cache). It gets only what
+// pageCacheRoute() lets through, with no Cookie header.
+export class Pages extends WorkerEntrypoint {
+	async fetch(req) {
+		probeTrace(req, 'pages', { iso: ISOLATE_ID });
+		// #1170 lever: an engine self-hop asked for the cached copy ONLY. Reaching code means a miss: answer it now, never
+		// render here (this isolate's PHP is held by the request that asked). A hit never reaches this line.
+		if (req.headers.get(SELF_CACHE_ONLY_HEADER) === '1') return selfCacheMissResponse();
+		// #296 step 1: the page version is part of the cache key only; WordPress never sees it.
+		if (pageVersions.pageVersionsOn(this.env, dbHandler)) req = pageVersions.stripPcv(req);
+		const probe = probeArm(req, this.env); // #1277 probe, explained below
+		const probeColo = probe === 'pages' || probe === 'loop' ? await traceColo(fetch) : null;
+		const r = probe !== 'loop' ? await site.fetch(req, this.env, this.ctx) : await this.ctx.exports.default.fetch(renderRequest(req, this.env.PLACEMENT_PROBE_KEY));
+		// So a test can see which entrypoint answered (the gateway sets nothing).
+		const out = new Response(r.body, r);
+		out.headers.set('x-entrypoint', 'pages');
+		// #628: when PHP rendered this answer. A cached copy keeps it (page-stamp.mjs).
+		stampRendered(out.headers);
+		// An operator request (it carries the token header) may be answered with the performance
+		// headers; never let the edge cache keep that copy for the next visitor. cache-control alone
+		// was not enough: the edge obeys cloudflare-cdn-cache-control over it (perf-headers.mjs).
+		if (isOperatorRequest(req)) noStoreAnywhere(out.headers);
+		// #1277 probe: pages rendered here as today, loop handed the render to the gateway's fetch handler (above). The
+		// answer says where each side ran, and is never stored.
+		if (probeColo) {
+			out.headers.set('x-pf-probe-arm', probe);
+			out.headers.set('x-pf-probe-colo-pages', probeColo);
+			noStoreAnywhere(out.headers);
+			console.log(JSON.stringify({ m: 'placement-probe', at: 'pages', arm: probe, colo: probeColo, id: req.headers.get('x-perf-id') || undefined }));
+		}
+		return out;
+	}
+	// An RPC method, so not cached. A purge reaches only the cache of the
+	// entrypoint that calls it, so the purge of the page cache runs here.
+	async purge(tags) {
+		if (!this.ctx.cache) return { ok: false, error: NO_CACHE_API }; // purge-state.mjs drops only this (#699)
+		const r = await this.ctx.cache.purge({ tags });
+		return { ok: !!(r && r.success !== false), errors: (r && r.errors) || [] };
+	}
+}
+
+// The gateway (not cached). A request that pageCacheRoute() accepts goes to
+// Pages without its Cookie header; every other request runs here.
+export default {
+	async fetch(req, env, ctx) {
+		probeTrace(req, 'gateway', { iso: ISOLATE_ID }); // #1328: link one request's events (probe-trace.mjs)
+		const url = new URL(req.url);
+		// #855: the cron tick is Worker to PhpRuntime only, never a public URL.
+		if (url.pathname === CRON_TICK_PATH) return new Response('Not Found', { status: 404 });
+		if (url.pathname === MAIL_RETRY_PATH) return new Response('Not Found', { status: 404 }); // #1057: internal only
+		if (url.pathname === EMAIL_DUE_PATH) return new Response('Not Found', { status: 404 }); // #1215: internal only
+		// #1310 self-tick kick: no Cron Trigger fires here (CRON_SELF_TICK=on, a WfP user Worker), so this isolate's first
+		// site request sends the cron object the same tick scheduled() sends: the first arm, the origin, the build (#1152)
+		// and the watchdog re-arm. Once per isolate; the flag is set first, so a failed send is not retried per request.
+		// An engine path (/_ping, /_install) never kicks: a leg must not start against a half-installed database (#185).
+		if (cronSelfTickOn(env) && !selfTickKicked && !url.pathname.startsWith('/_')) {
+			selfTickKicked = true;
+			approachACronScheduled({ cron: 'self-tick', scheduledTime: Date.now() }, env, ctx, siteOrigin, BUILD_ID).catch((e) => console.log(JSON.stringify({ m: 'cron', selfTickError: String((e && e.message) || e).slice(0, 160) })));
+		}
+		// #752: the PHP object's start-by tick lands here, FIRST: a cheap 204, before the page cache and any object call.
+		if (url.pathname === TICK_PATH) return tickResponse();
+		// #1700: the admin scripts, in any spelling of the path, and (gate on) only with a valid Access token. Before the page
+		// cache, the object and PHP: access-gate.mjs.
+		// @admin-gate-begin
+		const adminRefused = await adminGate(req, env);
+		if (adminRefused) return adminRefused;
+		// @admin-gate-end
+		kickPurge(ctx, worker.ENV, worker.purge); // #837
+		// #912: //checkout-link is the home page. Merge the slash and redirect.
+		// #1005: GET, HEAD and OPTIONS only. A 301 on any other method is followed as GET and the body is lost.
+		const merged = collapsedSlashRedirect(req.url, req.method);
+		if (merged) return Response.redirect(merged, 301);
+		// #1277 probe (off unless PLACEMENT_PROBE_KEY; placement-probe.mjs): direct (the control) and render (Pages' loop arm)
+		// skip the page cache (pageCacheRoute) and render below, in this placed fetch handler. Never stored.
+		const probe = probeArm(req, env);
+		const probeColo = probe === 'direct' || probe === 'render' ? await traceColo(fetch) : null;
+		let pcvMissed = false;
+		if (pageCacheRoute(req, url, env)) {
+			const h = new Headers(req.headers);
+			h.delete('cookie');
+			h.delete('authorization');
+			h.delete(SELF_CACHE_ONLY_HEADER); // #1170: only the engine's own self-hop sends it
+			// #296 step 1: with PAGE_CACHE_VERSIONS=on the version is SET on the URL (the cache key); a
+			// failed read gives null, and the request is served below, uncached.
+			const pages = pageVersions.pageVersionsOn(env, dbHandler) ? await versionedPagesRequest(req, h, env, dbHandler) : new Request(req, { headers: h });
+			if (pages) return ctx.exports.Pages.fetch(pages);
+			pcvMissed = true;
+		}
+		// pq1210 (#2099, TM-PQ1210-4): requests in the PHP path of this isolate (queued for the lock included), for the clock-tick record. Down in a finally.
+		let r;
+		worker.fetchesInFlight++;
+		try { r = await site.fetch(req, env, ctx); } finally { worker.fetchesInFlight--; }
+		if (probeColo) {
+			const pout = new Response(r.body, r);
+			pout.headers.set('x-pf-probe-arm', probe);
+			pout.headers.set('x-pf-probe-colo-render', probeColo);
+			noStoreAnywhere(pout.headers);
+			console.log(JSON.stringify({ m: 'placement-probe', at: 'gateway', arm: probe, colo: probeColo, id: req.headers.get('x-perf-id') || undefined }));
+			return pout;
+		}
+		if (!pcvMissed) return r;
+		// Served without a version: no cache in front (a zone cache on a custom domain) may keep it.
+		const out = new Response(r.body, r);
+		noStoreAnywhere(out.headers);
+		return out;
+	},
+	async queue(batch, env, ctx) {
+		worker.ENV = env; // moved here from consumeEmailQueue (#1996): the consumer takes env as a parameter
+		return consumeEmailQueue(batch, env, worker.stats);
+	},
+	async scheduled(event, env, ctx) {
+		return approachACronScheduled(event, env, ctx, siteOrigin, BUILD_ID);
+	},
+};

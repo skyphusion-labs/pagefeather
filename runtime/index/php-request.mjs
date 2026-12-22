@@ -12,7 +12,7 @@ import { phpSourcePath } from '../php-source-guard.mjs';
 import { adminPathRefusal, handoffUrl } from '../access-gate.mjs';
 import { perfHeadersAllowed } from '../perf-headers.mjs';
 import { createTrace as createQueryTrace } from '../qtrace.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader } from '../write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape as defaultShape, failedStatements as defaultFailures, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader } from '../write-loss.mjs';
 import { failedAnswerCount } from '../mail-gate.mjs';
 import { ledgerOn } from '../mem-ledger.mjs';
 import { recycleLine, recycleDecision } from '../recycle-line.mjs';
@@ -40,6 +40,7 @@ import { memfsHeld, fsSampleWhy } from '../memfs-held.mjs';
 
 export async function handleInner(workerState, req, env, url, spikeOk, maxBody, ctx) {
 	const {
+		sqlShape = defaultShape, failedStatements = defaultFailures,
 		ENGINE_RECYCLE_MIB, BUNDLE_BUFFERS, OPCACHE_BOOT, OPCACHE_REMOTE, SITE_REMOTE, dbState, oc,
 		versionsGuard, stats, rt, reuseActive, dropRuntime, dropRuntimeIdle, memIdOf, sqlMeter,
 		heapSnap, HEAP_PHP_PROBE, ledgerSnapshot, ledgerLog, ISOLATE_ID, siteOrigin, callTag,
