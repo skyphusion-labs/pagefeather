@@ -416,6 +416,8 @@ def main():
             if args.command == "add":
                 return add(run, api, args.gcore_token_file, args)
             state = json.loads((run / "site.json").read_text())
+            if state["kind"] == "assets":
+                raise ValueError("Operate the asset component through its parent run")
             if args.command == "check":
                 return health(run, api, state)
             if args.command == "setup":

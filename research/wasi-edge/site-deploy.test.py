@@ -2,7 +2,7 @@
 
 from argparse import Namespace
 from importlib import import_module
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -92,6 +92,32 @@ with tempfile.TemporaryDirectory(prefix="pf-asset-pair-") as directory:
         assert deploy.asset_origin(work, api, build) == origin
         assert json.loads((work / "site.json").read_text())["deployment"] == deployment
 print("Conformance gate, matching private assets and generated origins passed")
+
+
+# A child receipt belongs to the parent, even if addressed under a different name.
+with tempfile.TemporaryDirectory(prefix="pf-fastedge-child-") as directory:
+    child = Path(directory).resolve() / "assets"
+    child.mkdir(mode=0o700)
+    receipt = {"kind": "assets", "deployment": {"app_id": 3, "binary_id": 4}, "secret_ids": {}}
+    deploy.write_json(child / "site.json", receipt)
+    for verb in ("remove", "update", "rollback", "setup", "check"):
+        argv = ["site-deploy.py", verb, str(child), "--gcore-token-file", "unused",
+                "--artifact", "unused.wasm", "--build", "a" * 12, "--wordpress", "unused"]
+        with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO) as errors, \
+                patch.object(deploy.live, "FastEdge") as client, patch.object(deploy, "remove") as remove, \
+                patch.object(deploy, "deployed") as deployed, patch.object(deploy, "setup_sqlite") as setup:
+            try:
+                deploy.main()
+            except SystemExit as error:
+                assert error.code != 0 and "parent run" in errors.getvalue(), errors.getvalue()
+            else:
+                raise AssertionError(f"Direct asset {verb} was accepted")
+            assert not client.return_value.mock_calls
+            remove.assert_not_called()
+            deployed.assert_not_called()
+            setup.assert_not_called()
+            assert json.loads((child / "site.json").read_text()) == receipt
+print("Direct asset child operations refused")
 
 
 def paired_removal(*, runtime_exists=True, fail_once=False):
