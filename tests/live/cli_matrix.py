@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/live/cli_matrix.py (#3459): a re-runnable driver for the published pagefeather CLI.
 
-  run    --cases FILE --out NEWFILE.jsonl --vantage LABEL [--only ID,...] [--version 0.7.1] [--npx-cmd CMD] [--record FILE]
+  run    --cases FILE --out NEWFILE.jsonl --vantage LABEL [--only ID,...] [--version 0.7.2] [--npx-cmd CMD] [--record FILE]
   render --in A.jsonl [B.jsonl ...] --out FILE.md
   scan   --in FILE_OR_DIR... --needles-from ENVFILE...
 
@@ -55,11 +55,12 @@ import urllib.request
 # Frozen account hashes (sha256 of the lowercase 32-hex Cloudflare account id). The labels are for messages only.
 # The tables below are the grammar of this one CLI release (#3496). A run with another --version is refused until the
 # tables are read again for that release and this constant changes in the same pull request.
-GRAMMAR_VERSION = "0.7.1"
-# Published 0.7.1 tarball and source revision (#3505). Update with the grammar version.
-PINNED_TARBALL_SHA256 = "0140f727b340a12a1d75c04660b4a563a145e73a5d8bd47445fab7b253289678"
-PINNED_SOURCE_SHA = "bc3a6543d63ba6938811b329fe396f2a2f05e614"
-# Separate opt-in candidate for the 0.7.1 failure replay (#3755). See README for the build.
+GRAMMAR_VERSION = "0.7.2"
+# Published 0.7.2 tarball and source revision (#3505). Update with the grammar version.
+PINNED_TARBALL_SHA256 = "5afb3b5528f7e6b61cc464b37e4f671a8f33bfa6e5ac3fbe5c0536415a0615af"
+PINNED_SOURCE_SHA = "0322432935947736fa641fe888d69d9107776026"
+# Separate opt-in candidate for the 0.7.1 failure replay (#3755). Never label those bytes as published.
+CANDIDATE_VERSION = "0.7.1"
 CANDIDATE_SOURCE = "7b7e4b73da2bf0ee9a62a31fa2ab8117cb85091d"
 CANDIDATE_SHA256 = "6f73b835132499636682bd5a1db1c3a5b9740d2061e69753cdc7dcac4dbb6eb9"
 
@@ -99,7 +100,7 @@ ENVELOPE_KEYS = {"schema", "ok", "code", "command", "site", "result", "error"}
 DASHES = ("\u2013", "\u2014")
 ROW_STATUS_WORDS = ("pass", "fail", "not_run", "started")
 
-# ---- the closed grammar of the published CLI (0.7.1; pagefeather deploy/provision/grammar.mjs and bin/shell.mjs) ----
+# ---- the closed grammar of the published CLI (0.7.2; pagefeather deploy/provision/grammar.mjs and bin/shell.mjs) ----
 EDGE_NAMES = ("cloudflare", "cloudflare-wfp", "bunny", "azion", "fastedge", "wasmer")
 RUNDIR_EDGES = ("bunny", "azion", "fastedge", "wasmer")
 CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Cloudflare credential
@@ -126,7 +127,7 @@ PATH_FLAGS = ("--state", "--out", "--token-file", "--site-token-out", "--admin-f
               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
               "--archive-dir", "--assets", "--public-assets", "--bunny-key-file", "--terraform-upstash", "--restore-bundle",
               "--alert-url-file", "--quiesce-script", "--qstash-token-file", "--admin-app-password-file", "--uploads-dir", "--uploads-out")
-# Flags that only the bunny edge reads (0.7.1 deploy/bunny/cli.mjs and bunny-jobs.mjs). --snapshot is a path on azion and a
+# Flags that only the bunny edge reads (0.7.2 deploy/bunny/cli.mjs and bunny-jobs.mjs). --snapshot is a path on azion and a
 # switch on bunny; --archive-dir and --backup-max-age-hours are read by both edges.
 BUNNY_FLAGS = ("--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
                "--restore-bundle", "--smtp-plugin-relay", "--mail-allowed-to", "--alert-url-file", "--quiesce-script",
@@ -139,7 +140,7 @@ BUNNY_NAME_RE = re.compile(r"pf-edge-[a-f0-9]{16}")
 HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 RELAY_RE = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
 MAIL_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
-# Wasmer verbs (0.7.1 deploy/wasmer/cli.mjs): the flags each verb takes among the ones the driver scopes (#3606). A scoped flag on
+# Wasmer verbs (0.7.2 deploy/wasmer/cli.mjs): the flags each verb takes among the ones the driver scopes (#3606). A scoped flag on
 # any other Wasmer verb is refused by the CLI ("Unknown option"), and the driver refuses it too. --confirm is a remove flag only.
 WASMER_SCOPED = ("--prepare-only", "--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
                  "--uploads-out", "--from-origin", "--confirm", "--out", "--from")
@@ -147,21 +148,21 @@ WASMER_VERB_FLAGS = {"add": ("--persistent-uploads", "--prepare-only"), "resume"
                      "backup": ("--out", "--uploads-dir", "--wasmer-volume"),
                      "restore": ("--from", "--uploads-out", "--from-origin"), "restore-uploads": ("--verify-only",),
                      "remove": ("--confirm",)}
-# Flags that only the wasmer edge reads (0.7.1 deploy/wasmer/cli.mjs); anywhere else the driver refuses them.
+# Flags that only the wasmer edge reads (0.7.2 deploy/wasmer/cli.mjs); anywhere else the driver refuses them.
 WASMER_ONLY_FLAGS = ("--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
                      "--uploads-out", "--from-origin")
 # Wasmer verbs that change or read back a deployed app: delete-class, so only an app this run added (N2).
 WASMER_DELETE_VERBS = ("update", "rollback", "backup", "restore", "resume", "restore-uploads", "remove")
-# Words that only a Cloudflare edge has (0.7.1 grammar.mjs): refused on an account-free edge (#3599).
+# Words that only a Cloudflare edge has (0.7.2 grammar.mjs): refused on an account-free edge (#3599).
 CF_ONLY_FLAGS = ("--hyperdrive", "--cust-zone", "--placement", "--dcv-delegation", "--domain", "--mode", "--zone-name")
 CF_NAME_RE = re.compile(r"(?i)(cloudflare|cf_)")
 # An edge that takes no Cloudflare credential, and the commands that reach it.
 NOCF_EDGES = ("bunny", "wasmer", "fastedge")
 NOCF_CMDS = ("site", "bunny", "bunny-jobs", "wasmer", "fastedge", "edge")
-# Flags that only the azion edge reads (0.7.1 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
+# Flags that only the azion edge reads (0.7.2 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
 AZION_FLAGS = ("--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
                "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
-# The verbs of `pagefeather azion` as 0.7.1 lists them, with the class of each. update, rollback, backup and remove are
+# The verbs of `pagefeather azion` as 0.7.2 lists them, with the class of each. update, rollback, backup and remove are
 # delete-class (they change, restore or read back a deployed site); status and check are reads.
 AZION_VERBS = {"setup": "add", "restore": "add", "build": "add", "add": "add", "update": "delete", "rollback": "delete",
                "backup": "delete", "remove": "delete", "status": "read", "check": "read"}
@@ -173,7 +174,7 @@ LABEL_PS = "planetscale-test"
 LABEL_UPSTASH = "upstash-management"
 REPO_RE = re.compile(r"skyphusion-labs/[A-Za-z0-9_.-]{1,100}")
 CR_REPO_DEFAULT = "skyphusion-labs/pagefeather"
-# The QStash schedule ids that `bunny-jobs` makes in 0.7.1 are <ledger name>-wp-cron and <ledger name>-snapshot, and a
+# The QStash schedule ids that `bunny-jobs` makes in 0.7.2 are <ledger name>-wp-cron and <ledger name>-snapshot, and a
 # ledger name is pf-edge- and 16 hex characters (the CLI refuses any other ledger).
 SCHED_RE = re.compile(r"(pf-edge-[a-f0-9]{16})-(wp-cron|snapshot)")
 UPSTASH_MEMBER_OK = ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN")
@@ -428,7 +429,7 @@ def classify(words):
 
 
 def _scope_check(p):
-    """#3496: --preflight, --dry-run and --check make a command a read only where 0.7.1 has that path. Elsewhere the
+    """#3496: --preflight, --dry-run and --check make a command a read only where 0.7.2 has that path. Elsewhere the
     CLI refuses the flag; the driver must not depend on that, so it refuses too."""
     fl, pos, cmd = p.flags, p.pos, p.cmd
     if "--preflight" in fl:
@@ -443,7 +444,7 @@ def _scope_check(p):
         else:
             ok_ = cmd == "preflight"
         if not ok_:
-            raise ParseError("--preflight is a read only where 0.7.1 has a preflight path")
+            raise ParseError("--preflight is a read only where 0.7.2 has a preflight path")
     for f in AZION_FLAGS:
         if f in fl:
             both = f in ("--snapshot", "--archive-dir", "--backup-max-age-hours")
@@ -755,7 +756,7 @@ def is_cf_name(k):
 
 
 def zone_name_cmd(p):
-    """#3587: the commands whose 0.7.1 grammar takes --zone-name: preflight wfp setup|teardown and edge (or wfp) setup|teardown
+    """#3587: the commands whose 0.7.2 grammar takes --zone-name: preflight wfp setup|teardown and edge (or wfp) setup|teardown
     on cloudflare-wfp. A site verb takes its zone from WFP_SAAS_ZONE_ID."""
     if p.cmd == "preflight":
         return len(p.pos) == 3 and p.pos[1] == "wfp" and p.pos[2] in ("setup", "teardown")
@@ -819,7 +820,7 @@ def wasmer_rundir(p):
 
 def probe_ok(case):
     """#3606: a refusal probe is a case that says so and expects exit 2. Only a probe may send a Wasmer remove with no or a wrong
-    --confirm, or an add with --db sqlite. 0.7.1 refuses a bare remove, a remove with no --confirm and --db sqlite at parse, and a
+    --confirm, or an add with --db sqlite. 0.7.2 refuses a bare remove, a remove with no --confirm and --db sqlite at parse, and a
     wrong --confirm in the installer (which compares it with the app of the run directory)."""
     e = case.get("expect_exit")
     return case.get("refusal_probe") is True and type(e) is int and e == 2
@@ -842,7 +843,7 @@ def wasmer_problem(case, p, header):
         if f == "--from" and p.cmd != "site":
             allowed = ()
         if f not in allowed:
-            return "%s is not a flag of wasmer %s in 0.7.1 (the CLI refuses it); the driver refuses it too (#3606)" % (f, verb)
+            return "%s is not a flag of wasmer %s in 0.7.2 (the CLI refuses it); the driver refuses it too (#3606)" % (f, verb)
     if verb == "remove" and case.get("refusal_probe") is True:
         for f in PROBE_REMOVE_REFUSED:
             if f in p.flags:
@@ -1118,7 +1119,7 @@ def is_hostname_write(p):
 
 
 def edge_problem(p, prod):
-    """N4 (ernst M2): the 0.7.1 CLI reads the edge of a site from its record, so a prod site write with no --edge may be WfP."""
+    """N4 (ernst M2): the 0.7.2 CLI reads the edge of a site from its record, so a prod site write with no --edge may be WfP."""
     if prod and p.kind != READ and p.cmd == "site" and p.edge_flag is None:
         return "a site write on prod needs an explicit --edge: the CLI reads the edge from the site record, so none may be WfP (N4)"
     return None
@@ -1179,7 +1180,7 @@ def wasmer_prepare(p):
 
 def created_database(p):
     """The database a PlanetScale create or add of this run makes: --name of `db create planetscale` and `onboard
-    planetscale`, and the site of `site add --create planetscale` (the 0.7.1 teardown wants a database named like the site)."""
+    planetscale`, and the site of `site add --create planetscale` (the 0.7.2 teardown wants a database named like the site)."""
     if p.kind != ADD or wasmer_prepare(p):
         return None
     if p.cmd == "db" and len(p.pos) > 2 and p.pos[1] == "create" and p.pos[2] == "planetscale":
@@ -1210,7 +1211,7 @@ def ps_problem(p, env, header, databases, site):
     if want is None or "PSCALE_ORG" not in env or sha(env["PSCALE_ORG"]) != want:
         return "PSCALE_ORG must be set and hash to planetscale_org_sha256 in the cases header (N10)"
     if "DELETE_DATABASE" in env:
-        # 0.7.1 ties the Hyperdrive and PlanetScale database name to the site.
+        # 0.7.2 ties the Hyperdrive and PlanetScale database name to the site.
         # A database recorded for a different site cannot confirm this removal.
         if not isinstance(site, str) or not SITE_RE.fullmatch(site) or p.cmd != "site" or len(p.pos) < 2 \
                 or p.pos[1] != "remove" or p.target != site or env["DELETE_DATABASE"] != site \
@@ -2154,7 +2155,7 @@ def private_env_dirs(root):
     return paths
 
 
-def pack_sha(version, words, root):
+def pack_sha(version, words, root, archive):
     """N6: sha256 of the tarball that `npm pack pagefeather@<version>` fetches into a new temp directory. Returns None
     when the pack failed (the caller compares it with the header and so refuses)."""
     d = tempfile.mkdtemp(prefix="cli-matrix-pack-", dir=root)
@@ -2166,7 +2167,13 @@ def pack_sha(version, words, root):
         if err or rc != 0 or len(files) != 1:
             return None
         with open(os.path.join(d, files[0]), "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
+            data = f.read()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest == PINNED_TARBALL_SHA256:
+            # Stage the checked bytes outside the pack directory for this run only.
+            with open(archive, "xb") as dst:
+                dst.write(data)
+        return digest
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -2247,7 +2254,7 @@ def stage_candidate(path, private):
                 os.chmod(target, 0o700)
     with open(os.path.join(private, "package", "package.json"), encoding="utf-8") as f:
         manifest = json.load(f)
-    if manifest.get("name") != "pagefeather" or manifest.get("version") != GRAMMAR_VERSION:
+    if manifest.get("name") != "pagefeather" or manifest.get("version") != CANDIDATE_VERSION:
         raise FileRefused("candidate does not match the CLI grammar")
     entry = os.path.join(private, "package", "bin", "pagefeather.mjs")
     node = shutil.which("node")
@@ -2263,11 +2270,14 @@ def cmd_run(a):
     if not VANTAGE_RE.fullmatch(a.vantage):
         eprint("vantage has bad characters")
         return 2
+    expected = CANDIDATE_VERSION if a.candidate_tarball is not None else GRAMMAR_VERSION
+    if a.version is None:
+        a.version = expected
     if not VERSION_RE.fullmatch(a.version):
         eprint("version is not a release number")
         return 2
-    if a.version != GRAMMAR_VERSION:
-        eprint("the tables of this driver read CLI %s only; --version %s is refused (#3496)" % (GRAMMAR_VERSION, a.version))
+    if a.version != expected:
+        eprint("the tables of this driver read CLI %s only; --version %s is refused (#3496)" % (expected, a.version))
         return 2
     if not cf_api_ok(a.cf_api):
         eprint("--cf-api may only be the default or a loopback http address")
@@ -2313,6 +2323,9 @@ def execute_cases(a, accounts, cases, header, private_env, candidate=None):
                             continue
                         row = json.loads(line)
                         check_build(row, bool(candidate))
+                        if row.get("version") != a.version or row.get("tarball") != (
+                                CANDIDATE_SHA256 if candidate else PINNED_TARBALL_SHA256):
+                            raise FileRefused("record does not match the selected CLI version and tarball")
                         dst.write(line)
                 record_sites = load_record(snapshot, bunny_names)
                 record_dbs = record_databases(snapshot)
@@ -2352,11 +2365,15 @@ def execute_cases(a, accounts, cases, header, private_env, candidate=None):
         if want is None:
             eprint("the cases header needs tarball_shasum (the sha256 of the pagefeather tarball) (N6)")
             return 2
-        tarball = pack_sha(a.version, shlex.split(a.pack_cmd) if a.pack_cmd else ["npm", "pack"], header.get("scratch_root"))
+        archive = os.path.join(private_env["HOME"], "pagefeather.tgz")
+        tarball = pack_sha(a.version, shlex.split(a.pack_cmd) if a.pack_cmd else ["npm", "pack"],
+                           header["scratch_root"], archive)
         if tarball != want:
             eprint("the tarball of pagefeather@%s does not match tarball_shasum; nothing ran (N6)" % a.version)
             return 2
-    npx = candidate or a.npx_cmd or ("npx -y pagefeather@%s" % a.version)
+    npx = candidate or a.npx_cmd or "npx"
+    if chosen and not candidate and not a.npx_cmd:
+        npx = shlex.join(["npx", "--offline", "--yes", "--package=file:" + archive, "--", "pagefeather"])
     scrub = Scrubber()
     preload_needles(cases, scrub)
     run = Run(npx, scrub, record_sites, a.version, accounts, header)
@@ -2422,6 +2439,7 @@ def cmd_render(a):
     last = {}
     order = []
     candidate = None
+    versions = set()
     for p in a.inputs:
         try:
             with open(p, "r", encoding="utf-8") as f:
@@ -2431,6 +2449,10 @@ def cmd_render(a):
                         if candidate is None:
                             candidate = isinstance(r, dict) and "candidate_sha" in r
                         check_build(r, candidate)
+                        version = r.get("version")
+                        if version is not None and (not isinstance(version, str) or not VERSION_RE.fullmatch(version)):
+                            raise FileRefused("invalid CLI version")
+                        versions.add(version)
                         key = (p, r.get("id"))
                         if key not in last:
                             order.append(key)
@@ -2439,7 +2461,7 @@ def cmd_render(a):
             eprint("could not read %s or mixed CLI builds" % os.path.basename(p))
             return 2
     rows = [last[k] for k in order]
-    if len({r.get("version") for r in rows}) > 1:
+    if len(versions) > 1:
         eprint("render refused: the rows come from more than one CLI version (#3496)")
         return 2
     for r in rows:
@@ -2457,6 +2479,8 @@ def cmd_render(a):
     ran = [r for r in rows if r.get("status") != "not_run"]
     skipped = [r for r in rows if r.get("status") == "not_run"]
     title = "# CLI matrix" + (" (candidate %s, tarball %s)" % (CANDIDATE_SOURCE[:12], CANDIDATE_SHA256[:12]) if candidate else "")
+    if versions and None not in versions:
+        title += " (pagefeather@%s)" % next(iter(versions))
     lines = [title, "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Overrides | Vantage | Status |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in ran:
@@ -2563,7 +2587,7 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--vantage", required=True)
     r.add_argument("--only")
-    r.add_argument("--version", default="0.7.1")
+    r.add_argument("--version", help="assert the selected release or candidate version")
     r.add_argument("--candidate-tarball", help="run only the reviewed local candidate archive")
     r.add_argument("--npx-cmd", dest="npx_cmd")
     r.add_argument("--record")
