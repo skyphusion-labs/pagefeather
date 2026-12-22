@@ -2139,16 +2139,17 @@ if isinstance(value, str):
         fi
         ;;
       *)
-        # pagefeather#4105: the object can come back on the OLD version while the new one still spreads, so one evict is not
-        # enough. After the first, only an old build that ANSWERS is evicted again: no answer can be the new build booting.
-        if [ "$4" = "_build" ] && { [ "$evicted" = 0 ] || [ -n "$b" ]; } && [ $((SECONDS - t0)) -ge "$next_evict" ]; then
-          echo "  the old build still runs after $((SECONDS - t0)) s; calling /_evict (best-effort)" >&2
-          curl_cfg "$text" -s -o /dev/null -m 30 "$1/_evict" || true
-          evicted=1; next_evict=$((SECONDS - t0 + ${BUILD_EVICT_AFTER:-20}))
-        fi
         if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-180}" ]; then
           echo "the new $6 $3 did not go live in ${BUILD_WAIT:-180} s (last: ${b:-none})" >&2
           return 1
+        fi
+        # pagefeather#4105: the object can come back on the OLD version while the new one still spreads, so one evict is not
+        # enough. After the first, only an old build that ANSWERS is evicted again: no answer can be the new build booting.
+        # A repeat needs a full interval before BUILD_WAIT, so that a rollback does not start inside its drain (#4110).
+        if [ "$4" = "_build" ] && { [ "$evicted" = 0 ] || { [ -n "$b" ] && [ $((SECONDS - t0 + ${BUILD_EVICT_AFTER:-20})) -le "${BUILD_WAIT:-180}" ]; }; } && [ $((SECONDS - t0)) -ge "$next_evict" ]; then
+          echo "  the old build still runs after $((SECONDS - t0)) s; calling /_evict (best-effort)" >&2
+          curl_cfg "$text" -s -o /dev/null -m 30 "$1/_evict" || true
+          evicted=1; next_evict=$((SECONDS - t0 + ${BUILD_EVICT_AFTER:-20}))
         fi
         ;;
     esac
