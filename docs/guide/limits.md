@@ -537,6 +537,8 @@ One transaction for a whole request cannot be built on this path: `BEGIN` is ref
 
 ### When a database statement fails on the platform (#3969)
 
+An isolate memory reset follows the lost write rules above (#4020). The statement failure rules below cover other platform failures.
+
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
