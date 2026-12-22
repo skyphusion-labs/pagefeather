@@ -29,9 +29,11 @@ driver, and no option or variable turns it on.
 The switch is off on a first install. A repeat install without `--writes` keeps the setting.
 `install`, `upgrade` and `status` print the setting of the record.
 
-- Off always works. On an installed service, `install --writes off` sends only the switch. It
+- Off always works. On an installed service, `install --writes off` sends the switch first. It
   does not call the store, so it also works while hosted writes are off or the store does not
-  answer. Give it with no other change.
+  answer. Give it with no other change. It then reads the deployed code and the settings of the
+  service, and exits 3 if one of them is not right. On Bunny it publishes only when the code of
+  the script is the code of this package.
 - On needs your word. If the service and the record do not agree, `install` without `--writes`
   and `upgrade` stop and change nothing. `status` is red and names both sides.
 - If `--writes off` stops with an error, the service can still be on. Run it again.
@@ -43,7 +45,8 @@ A local service reads the switch when it starts, so restart it with the printed 
 `--writes off` sends the value. The running service can take the old value for a short time
 after the command ends. The switch is off when a submit gets the answer of an unknown path. On
 Bunny a variable is in force before a publish (measured 2026-12-22), so an install sends "off"
-before all other variables and "on" after all of them.
+before all other variables. It sends "on" last, after the publish and after the code was read
+back.
 
 ## Status and the audit chain
 

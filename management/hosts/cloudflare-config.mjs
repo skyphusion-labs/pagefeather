@@ -24,7 +24,7 @@ export function workerBindings({ origin, databaseId, storeId, generation, writes
 
 // Refuses any binding list that is not exactly the one above. Each name is compared on its own,
 // so a name that holds a comma cannot stand for two bindings.
-export function checkWorkerBindings(bindings) {
+export function checkWorkerBindings(bindings, databaseId) {
   const refuse = () => { throw new Error('forbidden_worker_binding'); };
   if (!Array.isArray(bindings)) refuse();
   const writes = bindings.find(binding => binding?.name === WRITES_VAR);
@@ -33,6 +33,7 @@ export function checkWorkerBindings(bindings) {
   const database = bindings.find(binding => binding?.name === D1_BINDING);
   const origin = bindings.find(binding => binding?.name === ORIGIN_VAR);
   if (database?.type !== 'd1' || typeof database.id !== 'string' || !database.id) refuse();
+  if (databaseId !== undefined && database.id !== databaseId) refuse();
   if (origin?.type !== 'plain_text' || !parseOrigin(origin.text)) refuse();
   for (const name of [STORE_ID_VAR, GENERATION_VAR]) {
     const value = bindings.find(binding => binding?.name === name);

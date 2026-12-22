@@ -64,11 +64,23 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     name: 'bunny',
     // The value of the variable. Not checked: whether the published release reads it before a publish.
     liveWrites: async record => switchOn(await readScript(record.steps.script.id)),
-    // Sets the switch off and publishes, so that the running release has it. Nothing else is sent.
+    // Sends the switch off. The variable is live at once, with no publish. Nothing else is sent.
     async writesOff(record) {
-      const script = `${scripts}/${id(record.steps.script.id)}`;
-      await call('PUT', `${script}/variables`, { json: { Name: WRITES_VAR, DefaultValue: WRITES_OFF, Required: true } });
-      await call('POST', `${script}/publish`, { json: {} });
+      await call('PUT', `${scripts}/${id(record.steps.script.id)}/variables`,
+        { json: { Name: WRITES_VAR, DefaultValue: WRITES_OFF, Required: true } });
+    },
+    // Publishes the draft of the script. The caller reads the draft first.
+    async publish(record) {
+      await call('POST', `${scripts}/${id(record.steps.script.id)}/publish`, { json: {} });
+    },
+    // "on" is sent last: after the publish and after the code was read back.
+    async writesOn(record) {
+      const gate = bunnyEnvironment(record).find(item => item.name === WRITES_VAR);
+      if (!writesEnabled(gate.value)) return;
+      await call('PUT', `${scripts}/${id(record.steps.script.id)}/variables`,
+        { json: { Name: gate.name, DefaultValue: gate.value, Required: true } });
+      // So that the running release has the same value as the variable.
+      await this.publish(record);
     },
     serviceCredential: true,
     // Bunny has no account in the record, so a digest of the key shows that a later run uses the same one.
@@ -125,7 +137,7 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     async provision(record, bundle) {
       const script = `${scripts}/${id(record.steps.script.id)}`;
       // A variable is live when it is set, before the publish (measured 2026-12-22). So "off" is sent
-      // first, and "on" last, after the other variables and the code.
+      // first. "on" is not sent here: writesOn sends it after the code was read back.
       const variables = checkBunnyEnvironment(bunnyEnvironment(record));
       const gate = variables.find(item => item.name === WRITES_VAR), on = writesEnabled(gate.value);
       const set = ({ name, value }) =>
@@ -134,10 +146,6 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
       if (!on) await set(gate);
       for (const item of variables) if (item !== gate) await set(item);
       await call('POST', `${script}/code`, { json: { Code: new TextDecoder().decode(bundle['service.mjs']) } });
-      await publish();
-      if (!on) return;
-      await set(gate);
-      // So that the running release has the same value as the variable.
       await publish();
     },
     async deployed(record) {

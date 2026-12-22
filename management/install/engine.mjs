@@ -136,7 +136,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // "install --writes off" on an installed service: only the switch is sent. No store call and no gate,
   // so it works when the store does not answer, has a newer schema or has another writer.
-  async function turnOff(record, options) {
+  async function turnOff(record, bundle, options) {
     const more = ['origin', 'acceptHost', 'changeHost', 'ignoreExisting'].some(name => options[name] !== undefined) ||
       Object.keys(options.resolve ?? {}).length || options.abandon?.length;
     if (more) refuse('"--writes off" on an installed service changes only the switch. Give it with no other change.');
@@ -147,8 +147,19 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     record.writes = false;
     save(record);
     let live;
+    const problems = [];
     try {
       await provider.writesOff(record);
+      // The switch is sent. Before anything else goes to the service, its code is read.
+      let same = false;
+      try {
+        verifyDeployed(bundle, await provider.deployed(record));
+        same = true;
+      } catch { problems.push('the deployed code is not the code of this package, or it was not read'); }
+      if (provider.publish) {
+        if (same) await provider.publish(record);
+        else problems.push('nothing was published, so that no other code goes live');
+      }
       live = await provider.liveWrites(record);
     } catch (error) {
       out('not confirmed: the service may still have the write switch on. Run "install --writes off" again.');
@@ -158,7 +169,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     out('Only the write switch was sent.');
     out(SWITCH_DELAY);
     if (live) out(`not confirmed: ${switchDiffers(live, record)}. Run "install --writes off" again.`);
-    return live || record.store.rotation ? 3 : 0;
+    // The other settings are read too, so that a changed service is not left green.
+    try {
+      for (const problem of await provider.check(record)) {
+        if (!live || problem !== switchDiffers(live, record)) problems.push(problem);
+      }
+    } catch { problems.push('the settings of the service were not read'); }
+    for (const problem of problems) out(`not confirmed: ${problem}`);
+    return live || problems.length || record.store.rotation ? 3 : 0;
   }
 
   // What a store call needs. The store says "issuing" before it makes a token.
@@ -179,6 +197,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     await provider.provision(record, bundle, ensureIn(record));
     // Read the code back. A difference stops here, before a route changes (N14).
     verifyDeployed(bundle, await provider.deployed(record));
+    // Only a host where the switch is sent apart from the code has this.
+    await provider.writesOn?.(record);
     record.release = { version: packageVersion, digest: sha256(bundle['service.mjs']) };
     save(record);
   }
@@ -189,7 +209,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       let record = open();
       // Off always works. An incomplete install whose service is off goes on as a normal install.
       if (options.writes === 'off' && record?.steps.script?.state === 'created' &&
-        (record.release || await provider.liveWrites(record))) return marked(record, () => turnOff(record, options));
+        (record.release || await provider.liveWrites(record))) return marked(record, () => turnOff(record, bundle, options));
       // With hosted writes off, install stops here. The record has no part in this: it can be changed.
       store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');

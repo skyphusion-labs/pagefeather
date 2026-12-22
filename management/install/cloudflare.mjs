@@ -129,13 +129,13 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
       const origin = settings.find(binding => binding.name === ORIGIN_VAR);
       if (switchOn(settings) !== (record.writes === true)) problems.push(switchDiffers(switchOn(settings), record));
       try {
-        checkWorkerBindings(settings);
+        checkWorkerBindings(settings, record.steps.database.id);
         if (origin.text !== record.origin) problems.push('the Worker has another origin');
         const value = name => settings.find(binding => binding.name === name).text;
         if (value(STORE_ID_VAR) !== record.storeId || value(GENERATION_VAR) !== String(record.generation)) {
           problems.push('the Worker names another store');
         }
-      } catch { problems.push('the Worker has bindings that install did not send'); }
+      } catch { problems.push('the Worker has bindings that install did not send, or another database'); }
       return problems;
     },
   };

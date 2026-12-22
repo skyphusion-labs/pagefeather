@@ -169,6 +169,18 @@ for (const host of ['cloudflare', 'bunny']) {
       assert.match(status.text, /the service has the write switch ON, the record says off/);
     }));
 
+  test(`${host}: --writes off over other code turns the switch off, publishes nothing and exits 3`, () =>
+    fixture(host, async ({ state, run }) => {
+      assert.equal((await run('install', '--writes', 'on')).code, 0);
+      state.tamper = 'other code';
+      state.calls.length = 0;
+      const off = await run('install', '--writes', 'off');
+      assert.equal(off.code, 3, off.text);
+      assert.match(off.text, /^not confirmed: the deployed code is not the code of this package/m);
+      assert.equal(service(state).on(), false);
+      assert.deepEqual(state.calls.filter(call => /\/publish$/.test(call)), []);
+    }));
+
   test(`${host}: upgrade does not send "on" while hosted writes are off`, () =>
     fixture(host, async ({ state, run, edit, hostedWrites }) => {
       assert.equal((await run('install')).code, 0);
@@ -308,3 +320,25 @@ test('bunny: each mix of old and new variables writes the matching store or refu
     assert.ok(written.includes('1,0') && written.includes('0,1') && written.includes('0,0'), written.join(' '));
   }
 });
+
+test('cloudflare: a binding to another database is red for status and for --writes off', () => fixture('cloudflare', async ({ state, run }) => {
+  assert.equal((await run('install', '--writes', 'on')).code, 0);
+  const [script] = state.scripts.values();
+  script.bindings.find(binding => binding.type === 'd1').id = 'another-database';
+  for (const args of [['status'], ['install', '--writes', 'off']]) {
+    const result = await run(...args);
+    assert.equal(result.code, 3, result.text);
+    assert.match(result.text, /or another database/);
+  }
+}));
+
+test('bunny: "on" is not sent when the code that is read back is not the code that was sent', () => fixture('bunny', async ({ state, run, sends }) => {
+  assert.equal((await run('install')).code, 0);
+  state.tamper = 'other code';
+  sends.length = 0;
+  const result = await run('install', '--writes', 'on');
+  assert.notEqual(result.code, 0, result.text);
+  assert.ok(sends.includes('publish'), sends.join(' '));
+  assert.ok(!sends.includes(NAME), sends.join(' '));
+  assert.equal([...state.scripts.values()][0].variables.get(NAME), 'off');
+}));
