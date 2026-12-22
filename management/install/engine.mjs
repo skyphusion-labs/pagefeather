@@ -4,7 +4,7 @@
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
-import { loadRecord, locked, newRecord, refuse, saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
+import { loadRecord, locked, newRecord, refuse, reopen, saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
@@ -161,8 +161,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return live || record.store.rotation ? 3 : 0;
   }
 
+  // What a store call needs. The store says "issuing" before it makes a token.
+  const accessTo = record => ({ ...provider.storeAccess(record), issuing: () => reopen(recordPath, record) });
+
   async function storeState(record) {
-    const state = await store.read(provider.storeAccess(record));
+    const state = await store.read(accessTo(record));
     if (state.version > store.version) refuse('The store has a newer schema than this package. Use the newer package. Nothing was changed.');
     if (record.store.setUp && !state.version) refuse('The store is empty, and the record says that it was set up. It is not set up again.');
     // An older schema has no writer to compare. A store that is set up must name this install.
@@ -211,7 +214,6 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       await present(record);
       if (options.writes === undefined) await sameSwitch(record);
-      reopen(record);
 
       // The switch of the owner. Without the option the recorded value stays; a new record has it off.
       if (options.writes !== undefined) record.writes = options.writes === 'on';
@@ -221,7 +223,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (changes) await changeHost(record, options);
       await ensure('database', async () => ({ database: await provider.kinds.database.create(record.name) }));
 
-      const access = provider.storeAccess(record);
+      const access = accessTo(record);
       let state = await storeState(record);
       if (state.version && state.version < store.version) refuse('The store has an older schema. Run "upgrade".');
       // A set-up that stopped after the schema left no writer. It is finished here.
@@ -310,13 +312,6 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     save(record);
   }
 
-  // A store call makes a token, so an earlier revoke no longer covers every token. It is sent again.
-  function reopen(record) {
-    if (!record.store.revoked) return;
-    delete record.store.revoked;
-    save(record);
-  }
-
   // Say that an old token may be valid, also when the command stops with an error.
   async function marked(record, body) {
     try { return await body(); }
@@ -337,12 +332,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       await present(record);
       await sameSwitch(record);
-      reopen(record);
       const state = await storeState(record);
       // Only this command, run by the operator, moves the schema. It never lowers it.
       if (state.version < store.version) {
         store.ready(provider.name);
-        await store.migrate(provider.storeAccess(record));
+        await store.migrate(accessTo(record));
       }
       return marked(record, () => upgradeFrom(record, bundle, state, options));
     });
@@ -451,12 +445,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       bad('store: not read. Its service tokens were ended, and a read would make a new token.');
     } else if (record.steps.database?.state === 'created') {
       try {
-        const state = await store.read(provider.storeAccess(record));
+        const state = await store.read(accessTo(record));
         const writer = state.writer?.storeId === record.storeId ? 'this install' : 'NOT this install';
         (writer === 'this install' && state.version === store.version ? out : bad)(
           `store: schema ${state.version} (package ${store.version}), writer ${writer}, passkeys ${state.passkeys}`);
         if (state.version === store.version) {
-          const access = provider.storeAccess(record);
+          const access = accessTo(record);
           // A value from the store stays on its own line.
           for (const row of await store.tenants(access, record)) out(tenantLine(row).replace(HIDDEN, '?'));
           for (const line of auditLines(await store.audit(access, record),
@@ -556,9 +550,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function revoke(record) {
     record.store.rotation ??= { started: now() };
     save(record);
-    const access = provider.storeAccess(record);
+    const access = accessTo(record);
     let probe;
     try {
+      reopen(recordPath, record);
       probe = await provider.issueStoreToken(record, { expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() });
       if (!await store.accepts(access, probe)) return NOT_SENT;
     } catch { return NOT_SENT; }

@@ -4,7 +4,7 @@
 import { issueToken } from '../auth.mjs';
 import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
-import { MAX_TTL, managementStore, newClaimId } from '../store.mjs';
+import { MAX_TTL, checks, managementStore, newClaimId } from '../store.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { refuse, requireAcceptedHost } from './record.mjs';
 
@@ -30,10 +30,61 @@ export async function checkStore(driver, provider) {
 
 const time = value => value === null || value === undefined ? 'unknown' : new Date(value).toISOString();
 
+const SITE = ['tenant', 'site'];
+// The options that each command needs.
+const NEEDS = {
+  'tenant add': ['tenant'], 'principal add': ['tenant', 'principal'], 'site add': SITE, 'site list': ['tenant'],
+  'grant add': [...SITE, 'principal', 'action'], 'grant remove': [...SITE, 'principal', 'action'],
+  enroll: [...SITE, 'adminOrigin'], resume: SITE, suspend: SITE, policy: SITE, list: SITE,
+  rotate: ['tenant', 'principal'], revoke: ['tenant', 'tokenId'],
+  'passkey link': [...SITE, 'principal'], 'passkey pending': SITE, 'passkey accept': [...SITE, 'id', 'code'],
+  'passkey refuse': [...SITE, 'id'], 'passkey revoke': [...SITE, 'credential'],
+};
+// Each option: its flag, the name that the store gives it, and the kind that the store takes.
+const OPTIONS = {
+  tenant: ['--tenant', 'tenant', 'id'], site: ['--site', 'site', 'id'], principal: ['--principal', 'principal', 'id'],
+  action: ['--action', 'action', 'action'], adminOrigin: ['--admin-origin', 'adminOrigin', 'origin'],
+  tokenId: ['--token-id', 'digest', 'digest'], id: ['--id', 'pendingId', 'uuid'], code: ['--code', 'code', 'id'],
+  credential: ['--credential', 'credentialId', 'blob'],
+};
+
+const days = options => Number(options.days ?? 30);
+
+// Every argument is checked here, before a store is opened.
+export function checkArguments(command, options, { record, terminal = false }) {
+  const needs = NEEDS[command] ?? [];
+  for (const name of needs) if (options[name] === undefined) refuse(`This command needs ${OPTIONS[name][0]}.`);
+  for (const name of needs) {
+    const [, field, kind] = OPTIONS[name];
+    if (!checks[kind](options[name])) refuse(`A value is not valid: ${field}.`);
+  }
+  const made = { 'tenant add': 'tenant', 'site add': 'site' }[command];
+  if (made && !isLinkName(options[made])) {
+    refuse(`A ${made} id has 1 to 256 of these characters: A-Z a-z 0-9 _ -. Another id can have no registration link.`);
+  }
+  if (command === 'policy' && options.selfConfirm !== undefined && !['yes', 'no'].includes(options.selfConfirm)) {
+    refuse('--self-confirm must be yes or no.');
+  }
+  if (command === 'rotate' && (!Number.isInteger(days(options)) || days(options) < 1 || days(options) * DAY > MAX_TTL.token)) {
+    refuse('--days must be a whole number from 1 to 366.');
+  }
+  if (command === 'passkey link') {
+    requireAcceptedHost(record); // N18: before the first registration link.
+    // A link with this shape must exist.
+    try { registerLink(record.origin, options.tenant, options.site, ''); }
+    catch (error) { refuse(`A value is not valid: ${error.message.replace('Invalid store input: ', '')}.`); }
+  }
+  // A one-time secret goes to a terminal only, unless a named flag says otherwise.
+  if (['rotate', 'passkey link'].includes(command) && !terminal && !options.showSecret) {
+    refuse('The output is not a terminal, and this command prints a one-time secret. Add --print-secret to allow it. Nothing changed.');
+  }
+}
+
 export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
   sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   // Each line is one line, whatever a value from the store holds.
   const out = line => print(line.replace(HIDDEN, '?'));
+  checkArguments(command, options, { record, terminal });
   await checkStore(driver, record.provider);
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();
@@ -41,11 +92,6 @@ export async function operate({ command, options, record, driver, out: print, te
     refuse('This install is not the active writer of the store. Nothing was changed.');
   }
   const { tenant, site, principal } = options;
-  const need = (...names) => {
-    for (const [name, flag] of names) if (options[name] === undefined) refuse(`This command needs ${flag}.`);
-  };
-  const needSite = () => need(['tenant', '--tenant'], ['site', '--site']);
-
   // One write. 'why' says which condition can be false when the store refuses.
   async function write(send, why) {
     const claimId = newClaimId();
@@ -74,13 +120,6 @@ export async function operate({ command, options, record, driver, out: print, te
     return 0;
   }
 
-  // A one-time secret goes to a terminal only, unless a named flag says otherwise.
-  const mayShow = () => {
-    if (!terminal && !options.showSecret) {
-      refuse('The output is not a terminal, and this command prints a one-time secret. Add --print-secret to allow it. Nothing changed.');
-    }
-  };
-
   const enrollment = async () => await store.enrollments.get(tenant, site);
 
   async function revokeToken(digest) {
@@ -91,8 +130,6 @@ export async function operate({ command, options, record, driver, out: print, te
   }
 
   async function grant(change) {
-    needSite();
-    need(['principal', '--principal'], ['action', '--action']);
     await write(claimId => store.grants[change]({ claimId, actor, tenant, principal, site, action: options.action }),
       change === 'add' ? 'The principal or the site does not exist, or the grant is there already.' : 'There is no such grant.');
     const done = `grant ${change === 'add' ? 'added' : 'removed'}: ${principal} ${options.action} on ${tenant}/${site}`;
@@ -103,12 +140,7 @@ export async function operate({ command, options, record, driver, out: print, te
 
   // tenant add, principal add and site add.
   async function add(table, names, why) {
-    need(...names.map(name => [name, '--' + name]));
     const values = Object.fromEntries(names.map(name => [name, options[name]]));
-    const made = names.at(-1);
-    if (made !== 'principal' && !isLinkName(values[made])) {
-      refuse(`A ${made} id has 1 to 256 of these characters: A-Z a-z 0-9 _ -. Another id can have no registration link.`);
-    }
     await write(claimId => table.add({ claimId, actor, ...values }), why);
     out(`added: ${names.map(name => `${name} ${values[name]}`).join(', ')}`);
     return 0;
@@ -126,7 +158,6 @@ export async function operate({ command, options, record, driver, out: print, te
       'The tenant does not exist, or the principal is there already.'),
     'site add': () => add(store.sites, ['tenant', 'site'], 'The tenant does not exist, or the site is there already.'),
     async 'site list'() {
-      need(['tenant', '--tenant']);
       const rows = await store.sites.list(tenant);
       if (!rows.length) out('no site listed');
       for (const row of rows) out(`site ${row.id}`);
@@ -146,8 +177,6 @@ export async function operate({ command, options, record, driver, out: print, te
     'grant add': () => grant('add'),
     'grant remove': () => grant('remove'),
     async enroll() {
-      needSite();
-      need(['adminOrigin', '--admin-origin']);
       const current = await enrollment();
       if (current?.state === 'suspended') refuse('This site is suspended. Run "resume" first. Nothing changed.');
       const expectedRevision = current?.revision ?? 0;
@@ -158,7 +187,6 @@ export async function operate({ command, options, record, driver, out: print, te
       return 0;
     },
     async resume() {
-      needSite();
       const current = await enrollment();
       if (current?.state !== 'suspended') refuse('This site is not suspended. Nothing changed.');
       await write(claimId => store.enrollments.set({ claimId, actor, tenant, site, adminOrigin: current.admin_origin,
@@ -167,7 +195,6 @@ export async function operate({ command, options, record, driver, out: print, te
       return 0;
     },
     async suspend() {
-      needSite();
       const current = await enrollment();
       if (!current) refuse('This site has no enrollment. Nothing changed.');
       await write(claimId => store.enrollments.set({ claimId, actor, tenant, site, adminOrigin: current.admin_origin,
@@ -178,12 +205,10 @@ export async function operate({ command, options, record, driver, out: print, te
       });
     },
     async policy() {
-      needSite();
       const current = await store.policies.get(tenant, site);
       if (options.selfConfirm === undefined) {
         out(current ? `self_confirm = ${current.self_confirm} (revision ${current.revision})` : 'no policy: no one can confirm alone');
       } else {
-        if (!['yes', 'no'].includes(options.selfConfirm)) refuse('--self-confirm must be yes or no.');
         await write(claimId => store.policies.set({ claimId, actor, tenant, site, selfConfirm: options.selfConfirm === 'yes',
           expectedRevision: current?.revision ?? 0 }), 'The site does not exist, or another operator changed it now.');
         out(`policy set: self_confirm = ${options.selfConfirm === 'yes' ? 1 : 0}`);
@@ -194,10 +219,6 @@ export async function operate({ command, options, record, driver, out: print, te
       return 0;
     },
     async rotate() {
-      need(['tenant', '--tenant'], ['principal', '--principal']);
-      const days = Number(options.days ?? 30);
-      if (!Number.isInteger(days) || days < 1 || days * DAY > MAX_TTL.token) refuse('--days must be a whole number from 1 to 366.');
-      mayShow();
       const old = options.tokenId;
       if (old !== undefined && !(await store.tokens.list(tenant))
         .some(row => row.digest === old && row.principal === principal && row.revoked_at === null)) {
@@ -205,10 +226,10 @@ export async function operate({ command, options, record, driver, out: print, te
       }
       // The new token is stored first, so a refusal leaves the old one in use.
       const { token, digest } = issueToken();
-      await write(claimId => store.tokens.issue({ claimId, actor, tenant, principal, digest, ttl: days * DAY }),
+      await write(claimId => store.tokens.issue({ claimId, actor, tenant, principal, digest, ttl: days(options) * DAY }),
         'The principal does not exist.');
       out(`token id: ${digest}`);
-      out(`token (shown once, valid ${days} days): ${token}`);
+      out(`token (shown once, valid ${days(options)} days): ${token}`);
       if (old === undefined) return 0;
       let code = 3;
       try { code = await revokeToken(old); }
@@ -216,11 +237,9 @@ export async function operate({ command, options, record, driver, out: print, te
       return code;
     },
     async revoke() {
-      need(['tenant', '--tenant'], ['tokenId', '--token-id']);
       return revokeToken(options.tokenId);
     },
     async list() {
-      needSite();
       const current = await enrollment();
       const first = (await store.audit.list(tenant)).find(row => row.site === site && row.event.startsWith('enrollment.'));
       out(current ? `enrollment: ${current.state}, ${current.admin_origin}, revision ${current.revision}, created ${time(first?.at)}`
@@ -240,11 +259,6 @@ export async function operate({ command, options, record, driver, out: print, te
       return 0;
     },
     async 'passkey link'() {
-      needSite();
-      need(['principal', '--principal']);
-      requireAcceptedHost(record); // N18: before the first registration link.
-      registerLink(record.origin, tenant, site, ''); // Before the write: a link with this shape must exist.
-      mayShow();
       const { token, digest } = issueToken();
       await write(claimId => store.passkeys.issueLink({ claimId, actor, tenant, site, principal, digest, ttl: MAX_TTL.link }),
         'The principal does not exist, or the site has no active enrollment.');
@@ -253,7 +267,6 @@ export async function operate({ command, options, record, driver, out: print, te
       return 0;
     },
     async 'passkey pending'() {
-      needSite();
       const rows = await store.passkeys.pending(tenant, site);
       if (!rows.length) out('no pending passkey');
       for (const row of rows) {
@@ -264,8 +277,6 @@ export async function operate({ command, options, record, driver, out: print, te
       return 0;
     },
     async 'passkey accept'() {
-      needSite();
-      need(['id', '--id'], ['code', '--code']);
       const row = (await store.passkeys.pending(tenant, site)).find(item => item.id === options.id);
       await write(claimId => store.passkeys.accept({ claimId, actor, tenant, site, pendingId: options.id, code: options.code }),
         'No pending passkey has this id and short code, or it ended, or the enrollment changed.');
@@ -273,16 +284,12 @@ export async function operate({ command, options, record, driver, out: print, te
         async () => (await store.passkeys.get(tenant, site, row.credential_id))?.enabled === 1);
     },
     async 'passkey refuse'() {
-      needSite();
-      need(['id', '--id']);
       await write(claimId => store.passkeys.refuse({ claimId, actor, tenant, site, pendingId: options.id }),
         'No pending passkey has this id.');
       out(`pending passkey refused: ${options.id}`);
       return 0;
     },
     async 'passkey revoke'() {
-      needSite();
-      need(['credential', '--credential']);
       await write(claimId => store.passkeys.disable({ claimId, actor, tenant, site, credentialId: options.credential }),
         'This site has no enabled passkey with this id.');
       return confirmed(`passkey revoked: ${options.credential}`,

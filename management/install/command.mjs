@@ -9,8 +9,8 @@ import { cloudflareProvider } from './cloudflare.mjs';
 import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
 import { installLocal, sqliteAt, upgradeLocal } from './local.mjs';
-import { operate } from './operator.mjs';
-import { loadRecord, refuse } from './record.mjs';
+import { checkArguments, operate } from './operator.mjs';
+import { loadRecord, locked, refuse, reopen } from './record.mjs';
 import { hostedStore } from './store-ops.mjs';
 
 export const manageUsage = `usage: pagefeather manage <command> --provider cloudflare|bunny|local [options]
@@ -170,13 +170,18 @@ const writesStore = ({ verb, selfConfirm }) => !['status', 'list', 'site list', 
   !(verb === 'policy' && selfConfirm === undefined);
 
 // The store of a hosted install, opened with the operator credential (N10).
-async function openHosted({ options, record, store, env, extra }) {
+async function openHosted({ options, recordPath, store, env, extra }) {
   // Before any provider call: with hosted writes off, a command that writes stops here.
   if (writesStore(options)) store.ready(options.provider);
   const provider = providerFor(options, env, extra);
-  if (provider.account && record.account !== provider.account) refuse('The record belongs to another account. Nothing was run.');
-  if (record.steps.database?.state !== 'created' || !record.store.setUp) refuse('The install is not complete. Run "install".');
-  return store.open(provider.storeAccess(record), { readOnly: !writesStore(options) });
+  // The lock, so that "remove" cannot revoke between the cleared mark and the new token.
+  return locked(recordPath, async () => {
+    const record = loadRecord(recordPath) ?? refuse('There is no record. Run "pagefeather manage install" first.');
+    if (provider.account && record.account !== provider.account) refuse('The record belongs to another account. Nothing was run.');
+    if (record.steps.database?.state !== 'created' || !record.store.setUp) refuse('The install is not complete. Run "install".');
+    return store.open({ ...provider.storeAccess(record), issuing: () => reopen(recordPath, record) },
+      { readOnly: !writesStore(options) });
+  });
 }
 
 // openDriver replaces the store that would be opened. Only a test gives it.
@@ -197,10 +202,12 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
   if (!service.includes(verb) || (target === 'local' && verb === 'status')) {
     const record = loadRecord(recordPath) ?? refuse('There is no record. Run "pagefeather manage install" first.');
     if (record.provider !== target) refuse('The record belongs to another provider. Nothing was run.');
+    // Before the store is opened: opening a hosted store makes a token.
+    checkArguments(verb, options, { record, terminal });
     let opened;
     if (openDriver) opened = await openDriver(record);
     else if (target === 'local') opened = await sqliteAt(record.storePath);
-    else opened = await openHosted({ options, record, store, env, extra });
+    else opened = await openHosted({ options, recordPath, store, env, extra });
     try { return await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep }); }
     finally { opened.close?.(); }
   }
