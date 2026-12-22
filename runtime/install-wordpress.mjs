@@ -51,5 +51,8 @@ if ( $tz === '' || ! in_array( $tz, timezone_identifiers_list(), true ) ) {
 	$tz = 'America/Detroit';
 }
 update_option( 'timezone_string', $tz );
-echo json_encode( array( 'installed' => true, 'user_id' => $r['user_id'], 'title' => $title, 'timezone_string' => get_option( 'timezone_string' ) ) );
+// pagefeather#4032: wp_install keeps the password of an admin user that already exists. Say if this request's password is the stored one.
+$user = get_userdata( $r['user_id'] );
+$password_set = $user && wp_check_password( $pw, $user->user_pass, $user->ID );
+echo json_encode( array( 'installed' => true, 'password_set' => $password_set, 'user_id' => $r['user_id'], 'title' => $title, 'timezone_string' => get_option( 'timezone_string' ) ) );
 `;

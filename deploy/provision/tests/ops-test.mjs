@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { sha256Hex, r2BucketResource } from '../cf.mjs';
 import {
   createR2Bucket, mintScopedR2Token, putSecret, writeKVMapEntry,
-  deployNamespaceScript, updateNamespaceScript, deployContainerWorkerFromDigest, activeVersionBindings, scriptExists, installWordPress, ensureCacheVersions, ensureKVNamespace,
+  deployNamespaceScript, updateNamespaceScript, deployContainerWorkerFromDigest, activeVersionBindings, scriptExists, installWordPress, installCacheWarning, INSTALL_CACHE_WARNING, ensureCacheVersions, ensureKVNamespace,
   createKvNamespace, createQueue, createVectorizeIndex, placeNamespaceScript,
 } from '../ops.mjs';
 import { upsertSite, readSite, listSites, removeSite } from '../registry.mjs';
@@ -556,6 +556,48 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
       fetchImpl: async () => { if (n++ === 0) throw new Error('lost'); return ALREADY(503); } });
     ok('4024: a lost answer, then 503 already until the tries run out: already, uncertain and flagged', r.already === true && r.earlierReplyUncertain === true && r.cacheNotDropped === true);
   }
+}
+
+// pagefeather#4029 to #4032: what the operator is told after an install.
+{
+  const reply = (status, out) => new Response(JSON.stringify({ out, errors: [] }), { status, headers: { 'content-type': 'application/json' } });
+  const mkClock = () => { const c = { t: 1_000_000 }; c.now = () => c.t; c.sleep = async (ms) => { c.t += ms; }; return c; };
+  const run = async (via, answers) => {
+    let n = 0;
+    const next = async () => { const a = answers[Math.min(n, answers.length - 1)]; n++; return a(); };
+    const how = via === 'http' ? { hostname: 'x.dev', fetchImpl: next } : { scriptName: 'site-x', dispatcher: { get: () => ({ fetch: next }) } };
+    let r = {}, error;
+    try { r = await installWordPress({ spikeToken: 'tok', adminPassword: 'abcdefghijkl', retries: 3, intervalMs: 2000, budgetMs: 20000, clock: mkClock(), ...how }); }
+    catch (e) { error = e; }
+    return { r, error, n };
+  };
+  const LOST = () => { throw new Error('lost'); };
+  const ALREADY = () => reply(200, '{"installed":"already"}');
+  for (const via of ['http', 'dispatch']) {
+    const a = await run(via, [LOST, ALREADY]);
+    ok(`4031 ${via}: a lost answer, then already: uncertain`, a.r.already === true && a.r.earlierReplyUncertain === true);
+    const b = await run(via, [() => reply(500, ''), ALREADY]);
+    ok(`4031 ${via}: a 500 with no install result, then already: uncertain`, b.r.already === true && b.r.earlierReplyUncertain === true);
+    const c = await run(via, [LOST]);
+    ok(`4031 ${via}: every answer lost: the error says the password may be set`, c.error && c.error.earlierReplyUncertain === true);
+    const c2 = await run(via, [() => reply(401, '')]);
+    ok(`4031 ${via}: only refusals: nothing is uncertain`, c2.error && c2.error.earlierReplyUncertain === false);
+    const d = await run(via, [() => reply(200, '{"installed":true,"password_set":false,"user_id":1}')]);
+    ok(`4032 ${via}: installed with password_set false is "already", not a password this call set`, d.r.installed === true && d.r.already === true && d.r.earlierReplyUncertain === undefined);
+    const d2 = await run(via, [LOST, () => reply(200, '{"installed":true,"password_set":false,"user_id":1}')]);
+    ok(`4032 ${via}: password_set false after a lost answer: the password is known not to work`, d2.r.already === true && d2.r.earlierReplyUncertain === undefined);
+    const e = await run(via, [() => reply(200, '{"installed":true,"password_set":true,"user_id":1}')]);
+    ok(`4032 ${via}: installed with password_set true is a password this call set`, e.r.already === false);
+  }
+  const why = { 401: 'the site refused the token', 302: 'the site answered with a redirect, which is not followed' };
+  for (const [status, text] of Object.entries(why)) {
+    const r = (await run('http', [() => reply(503, '{"installed":true,"user_id":7}'), () => new Response(null, { status: Number(status) })])).r;
+    ok(`4030: 503 installed, then ${status}: the warning names it`, r.installed === true && r.cacheNotDroppedReason === text && installCacheWarning(r) === `${INSTALL_CACHE_WARNING} The last try got no install answer: ${text}.`);
+  }
+  const plain = (await run('http', [() => reply(503, '{"installed":true,"user_id":7}')])).r;
+  ok('4030: 503 to the end: the plain warning, no reason', plain.cacheNotDropped === true && plain.cacheNotDroppedReason === undefined && installCacheWarning(plain) === INSTALL_CACHE_WARNING);
+  ok('4029: the warning asks for no step and says when the entries expire', !/run the install/.test(INSTALL_CACHE_WARNING) && /do not need to do anything/.test(INSTALL_CACHE_WARNING) && /24 hours/.test(INSTALL_CACHE_WARNING));
+  ok('4029: no warning without cacheNotDropped', installCacheWarning({ installed: true }) === null && installCacheWarning(null) === null);
 }
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

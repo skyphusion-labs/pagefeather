@@ -1025,6 +1025,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     else if (!installStarted || (r.alreadyInstalled && !r.earlierReplyUncertain)) removeAdmin();
     else err(`site add: keep ${adminPath}; WordPress may have received that password.`);
     delete admin.password;
+    delete admin.unconfirmedPassword; // pagefeather#4031: the file holds it; it is never printed
   }
   const summary = {
     provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname,
@@ -1037,7 +1038,8 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
   };
   // N7: a public Actions log must not print the password: mask it before the JSON that holds it.
-  if (env.GITHUB_ACTIONS === 'true' && admin.password) out(`::add-mask::${admin.password}`);
+  const printed = admin.password || admin.unconfirmedPassword;
+  if (env.GITHUB_ACTIONS === 'true' && printed) out(`::add-mask::${printed}`);
   out(JSON.stringify(summary, null, 2));
   if (r.cacheWarning) err(`site add ${r.name}: ${r.cacheWarning}`); // pagefeather#4024
   if (!r.installed && r.existing) {

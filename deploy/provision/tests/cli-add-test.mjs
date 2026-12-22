@@ -465,7 +465,7 @@ async function runWith(api, tf, over = {}) {
 // pagefeather#4024: a 503 that says installed is not a clean success. The CLI shows the password and, when the object cache
 // entries could not be dropped, one plain warning in the JSON and in the text.
 {
-  const WARN = 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.';
+  const WARN = 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.';
   const answering = (answers) => {
     const api = fakeApi(); const inner = api.fetchImpl; let n = 0;
     api.fetchImpl = async (url, init = {}) => {
@@ -495,6 +495,8 @@ async function runWith(api, tf, over = {}) {
   ok('4024 cli: only 503 already: warned, and the unused password file is removed', c.json.cacheWarning === WARN && c.errText.includes(WARN) && !existsSync(c.adminFile) && c.json.admin.passwordFile === undefined);
   const d = await go(['lost', [200, 'already']], 'c4024d');
   ok('4024 cli: a lost answer, then already: the password file may be the only copy, so it is kept', existsSync(d.adminFile) && /keep /.test(d.errText) && !/password unchanged/.test(d.json.installNote || ''));
+  const held = JSON.parse(readFileSync(d.adminFile, 'utf8')).password;
+  ok('4031 cli: an unconfirmed password stays in the file and is not printed', d.json.admin.unconfirmedPassword === undefined && typeof held === 'string' && !JSON.stringify(d.json).includes(held) && !d.errText.includes(held));
 }
 
 // pagefeather#1802 item 2 (TM-NP1209-19): the post-install check ON and failing. The token is in no output and no check URL, the

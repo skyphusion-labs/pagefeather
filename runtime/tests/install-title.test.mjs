@@ -119,7 +119,7 @@ for (const existing of [false, true]) {
 		['#3804 unreadable mode', 'Shop_', null, false, false],
 		['#3804 incomplete despite folding', 'Shop_', '1', true, false],
 	]) {
-		test(`${label} existing=${existing}`, () => {
+		for (const matches of existing ? [true] : [true, false]) test(`${label} existing=${existing} passwordMatches=${matches}`, () => {
 			const php = install.replace(/^require.*$/gm, '')
 				.replaceAll('@file_get_contents', 'fixture_input')
 				.replaceAll('@unlink', 'fixture_unlink');
@@ -143,10 +143,14 @@ function fixture_unlink($file) {}
 function is_email($email) { return false; }
 function update_option(...$args) {}
 function get_option($name) { return 'America/Detroit'; }
+function get_userdata($id) { return (object) array('ID'=>$id, 'user_pass'=>'stored'); }
+function wp_check_password($pw, $hash, $id) { return ${matches}; }
 ?>`;
 			const run = spawnSync('php', [], { input: fixture + php, encoding: 'utf8' });
 			assert.equal(run.status, 0, run.stderr);
 			const result = JSON.parse(run.stdout);
+			// pagefeather#4032: the answer says if the stored admin password is this request's.
+			if (result.installed === true) assert.equal(result.password_set, matches);
 			assert.equal(result.installed, !accepted ? false : existing ? 'already' : true);
 			if (!accepted) assert.match(result.error, /incomplete/i);
 		});

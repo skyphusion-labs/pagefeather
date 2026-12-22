@@ -600,7 +600,9 @@ async function parseInstallResponse(res) {
   let inner = null;
   try { inner = body && typeof body.out === 'string' ? JSON.parse(body.out) : null; } catch { inner = null; }
   if (inner && (inner.installed === true || inner.installed === 'already')) {
-    return { ok: true, result: { installed: true, already: inner.installed === 'already', userId: inner.user_id } };
+    // pagefeather#4032: password_set false says the stored admin password is not the one this request sent.
+    const notSet = inner.password_set === false;
+    return { ok: true, result: { installed: true, already: inner.installed === 'already' || notSet, userId: inner.user_id, ...(notSet ? { notSet } : {}) } };
   }
   return { ok: false, error: cleanInstallError((inner && inner.error) || (body && body.errors)) || `HTTP ${res && res.status}` };
 }
@@ -628,10 +630,16 @@ async function isDispatcherNoSite(res) {
   } catch { return false; }
 }
 // A fixed reason per class, never a header or a body.
-const installReason = (status, noSite) => noSite ? 'the site map entry has not reached this edge yet' : status === 401 || status === 403 ? 'the site refused the token' : status === 404 ? 'the site is not ready yet (normal while a new site starts)' : status >= 500 ? 'server error' : status ? 'unexpected answer' : 'no answer';
+const installReason = (status, noSite) => noSite ? 'the site map entry has not reached this edge yet' : status === 401 || status === 403 ? 'the site refused the token' : status === 404 ? 'the site is not ready yet (normal while a new site starts)' : status >= 300 && status < 400 ? 'the site answered with a redirect, which is not followed' : status >= 500 ? 'server error' : status ? 'unexpected answer' : 'no answer';
 
 // pagefeather#4024: the one line an operator sees when the install is done but /_install kept answering 503.
-export const INSTALL_CACHE_WARNING = 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.';
+// pagefeather#4029: the reader has nothing to do. Every stored entry has a TTL of at most OC_L2_TTL_CEILING_S (24 hours).
+export const INSTALL_CACHE_WARNING = 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.';
+// pagefeather#4030: when the last try was refused or redirected, the warning says so. null when there is nothing to warn about.
+export const installCacheWarning = (install) => !(install && install.cacheNotDropped) ? null
+  : install.cacheNotDroppedReason ? `${INSTALL_CACHE_WARNING} The last try got no install answer: ${install.cacheNotDroppedReason}.` : INSTALL_CACHE_WARNING;
+// pagefeather#4031: shown with a password that may or may not work. It names what the reader can do.
+export const PASSWORD_UNCONFIRMED_NOTE = 'It is not known if this password was set. Try to sign in with it. If it does not work, use "Lost your password?" on the sign-in page (the site must be able to send email).';
 
 // One install header. Empty, too long, or a control character is omitted. The
 // worker then uses the site name, or the hostname. Never a product name.
@@ -664,14 +672,15 @@ export async function installWordPress({
   let earlierReplyUncertain = false;
   // pagefeather#4024: /_install answers 503 with installed true or "already" when it could not change the object cache token. That
   // is asked again. setHere is the answer of a try that installed (so this call set the password); uncached is the last such 503.
-  let setHere = null, uncached = null;
+  let setHere = null, uncached = null, refused = null;
   const done = (result, cacheNotDropped) => {
     const already = !setHere && result.already;
     return {
       installed: true, already, userId: (setHere || result).userId,
       via: viaDispatch ? 'dispatch' : 'http',
-      ...(already && earlierReplyUncertain ? { earlierReplyUncertain } : {}),
-      ...(cacheNotDropped ? { cacheNotDropped } : {}),
+      // notSet is the site's proof that the password does not work, so nothing is uncertain then (pagefeather#4032).
+      ...(already && earlierReplyUncertain && !result.notSet ? { earlierReplyUncertain } : {}),
+      ...(cacheNotDropped ? { cacheNotDropped, ...(refused ? { cacheNotDroppedReason: refused } : {}) } : {}),
     };
   };
   // The short budget (retries) counts every answer except the dispatcher's no-site 404; that one is waited out for
@@ -704,9 +713,10 @@ export async function installWordPress({
       } else last = parsed.error;
     } catch (e) { last = (e && e.message) || String(e); }
     if (noSite) { if (firstNoSite === null) firstNoSite = clock.now(); } else others++;
-    // An HTTP install may have committed before it returned an unreadable reply.
-    if (!answered && !viaDispatch && (status === 0 || (status >= 200 && status < 300) || status >= 500)) earlierReplyUncertain = true;
+    // An install may have committed before it returned an unreadable reply, on either path (pagefeather#4031).
+    if (!answered && (status === 0 || (status >= 200 && status < 300) || status >= 500)) earlierReplyUncertain = true;
     const fatal = status === 401 || status === 403 || (status >= 300 && status < 400);
+    refused = fatal ? installReason(status, noSite) : null;
     const wait = noSite ? intervalMs : delay; // the no-site wait keeps its fixed step (#1815)
     let more;
     if (viaDispatch) more = others < retries;
@@ -720,7 +730,9 @@ export async function installWordPress({
     if (!viaDispatch) delay = Math.min(Math.max(delay * 2, intervalMs), Math.max(INSTALL_BACKOFF_CAP_MS, intervalMs));
   }
   if (uncached) return done(uncached, true); // installed: a throw here would lose the password this call set
-  throw new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
+  const failed = new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
+  failed.earlierReplyUncertain = earlierReplyUncertain; // pagefeather#4031: the caller must not drop a password that may be set
+  throw failed;
 }
 
 // #734: the options versions table for an approach-A site that renders OBJECT_CACHE_VERSIONS=on, which no provision

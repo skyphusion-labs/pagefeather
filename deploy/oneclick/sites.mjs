@@ -4,7 +4,7 @@
 // workers.dev subdomain, the site map namespace, and each site's front door (a
 // small plain Worker, wp-<name>, that runs deploy/wfp/dispatcher/worker.js).
 import { cfFetch, opError } from './vendor/provision/cf.mjs';
-import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamespaceScript } from './vendor/provision/ops.mjs';
+import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamespaceScript, PASSWORD_UNCONFIRMED_NOTE } from './vendor/provision/ops.mjs';
 import { provisionSite, removeNamespaceSite } from './vendor/provision/provision.mjs';
 import { readSite, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
@@ -396,10 +396,15 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
       ok: true, name: req.name, existing: !!r.existing, installed: !!r.installed,
       url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
       user: r.admin && r.admin.user, password: r.admin && r.admin.password,
+      ...(r.admin && r.admin.unconfirmedPassword ? { unconfirmedPassword: r.admin.unconfirmedPassword, passwordNote: PASSWORD_UNCONFIRMED_NOTE } : {}),
       store, woo, tier: 'wp', ...(check ? { check } : {}),
       ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}), // pagefeather#4024
       // The install note can carry an upstream message, so it is logged, not shown.
-      ...(r.installNote ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` } : {}),
+      // pagefeather#4029: "did not finish" only when it did not. An installed site that was already there says that instead.
+      ...(!r.installNote ? {}
+        : !r.installed ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` }
+          : r.earlierReplyUncertain ? {}
+            : { note: 'WordPress was already installed, so this request did not set a password. Sign in with the password the site already had.' }),
     };
   }
 
