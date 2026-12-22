@@ -1,6 +1,7 @@
 // The checks of the state move in the end-to-end run (tests/management/e2e-move.mjs). In each case the
 // simulated provider or service does one wrong thing, and the named step must be the one that says so.
 // The control is the whole order in e2e_test.mjs: with nothing wrong, each of these steps is a pass.
+import { Socket } from 'node:net';
 import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
@@ -164,14 +165,14 @@ Deno.test('the wait for old copies fails when they do not go away', async () => 
   const waits = async () => {}, trail = [], on = { waits, trail };
   await assert.rejects(oldCopiesGone(async () => {
     if (++reads % 50 === 0) throw new Error('old');
-    trail.push({});
+    trail.push(new Socket());
   }, on),
     /not confirmed: an old copy of the service still answers: old/);
   reads = 0;
-  await oldCopiesGone(async () => { reads++; trail.push({}); }, on);
+  await oldCopiesGone(async () => { reads++; trail.push(new Socket()); }, on);
   assert.equal(reads, 61);
   // Replies on one connection, and no reply, end no wait.
-  const one = {};
+  const one = new Socket();
   await assert.rejects(oldCopiesGone(async () => { trail.push(one); }, on), /not confirmed/);
   await assert.rejects(oldCopiesGone(async () => {}, on), /not confirmed/);
 });

@@ -266,11 +266,12 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   // of those that came during a wait.
   let waitingFor = 0, foreign = 0, older = 0;
   // The connection of each reply, in order, and what the quiet waits that ended as good counted (#4045).
-  const trail = [], waited = { waits: 0, reads: 0, connections: 0 };
+  const trail = [], waited = { waits: 0, reads: 0, ports: new Set() }, portOf = new WeakMap();
+  // Called right after a wait that ended as good, so its reads are the last ones of the trail.
   const count = done => {
     waited.waits++;
     waited.reads += done.reads;
-    waited.connections += done.connections;
+    for (const connection of trail.slice(-done.reads)) waited.ports.add(portOf.get(connection));
   };
   // A reply as a failed check prints it, on one line, with no host, id or token.
   const said = (response, text, ours) => `status ${response.status}, ${response.headers.get('content-type') ?? 'no content type'}, ` +
@@ -282,6 +283,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
       signal: AbortSignal.timeout(30000) });
     trail.push(response.connection);
+    if (response.connection) portOf.set(response.connection, response.localPort);
     const text = await response.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* a page */ }
@@ -770,9 +772,10 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   }
   if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);
   if (hosted) out(`replies of the version from before a change, during a wait: ${older}`);
-  // Counted by the socket of each reply. A wait does not end as good with fewer connections than reads.
-  if (hosted) out(`quiet waits that ended as good: ${waited.waits}, with ${waited.reads} reads on ` +
-    `${waited.connections} connections`);
+  // The reader opens a new socket for each read, so one socket for each read is how it is built, not a
+  // result. The local ports are counted from the sockets. A port can come back later.
+  if (hosted) out(`quiet waits that ended as good: ${waited.waits}, with ${waited.reads} reads, each through a ` +
+    `new socket by construction; different local ports: ${waited.ports.size}`);
   out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
   out('commands:\n  ' + [...new Set(commands)].join('\n  '));
   if (!clean) {

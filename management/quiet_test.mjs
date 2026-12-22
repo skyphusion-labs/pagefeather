@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Socket } from 'node:net';
 import { quiet, QUIET_GAP_MS } from './install/quiet.mjs';
 
 // A run of the quiet wait on a clock of the test: each read takes cost milliseconds, and old() says which
@@ -11,7 +12,7 @@ async function wait({ cost, old = () => false }) {
     const started = time;
     time += cost;
     reads++;
-    return !old(started, reads) && {};
+    return !old(started, reads) && new Socket();
   }, { sleep: async ms => { time += ms; }, inTime: () => time < hard, clock: () => time });
   return { good, time, reads };
 }
@@ -46,16 +47,27 @@ test('quiet wait: the hard end is not confirmed', async () => {
   assert.equal((await wait({ cost: 8000 })).good, false);
 });
 
+const run = async read => quiet(read, { sleep: async () => {}, clock: (time => () => time += 2000)(0) });
+const socket = () => new Socket();
+
 // Each read that counts needs a connection of its own (#4045).
 test('quiet wait: reads that share a connection are not confirmed', async () => {
-  const run = async read => quiet(read, { sleep: async () => {}, clock: (time => () => time += 2000)(0) });
-  assert.deepEqual(await run(async () => ({})), { reads: 20, connections: 20 });
-  assert.deepEqual(await run(async () => [{}, {}]), { reads: 40, connections: 40 });
-  const one = {};
+  assert.deepEqual(await run(async () => socket()), { reads: 20, connections: 20 });
+  assert.deepEqual(await run(async () => [socket(), socket()]), { reads: 40, connections: 40 });
+  const one = socket();
   assert.equal(await run(async () => one), false);
-  assert.equal(await run(async () => [{}, one]), false);
-  // A reader that names no connection.
-  assert.equal(await run(async () => true), false);
-  assert.equal(await run(async () => []), false);
-  assert.equal(await run(async () => [{}, undefined]), false);
+  assert.equal(await run(async () => [socket(), one]), false);
+});
+
+// A value that is new for each read is not a connection.
+test('quiet wait: only a socket counts', async () => {
+  let number = 0;
+  for (const value of [() => true, () => ({}), () => ++number, () => 'connection ' + ++number, () => [],
+    () => [socket(), undefined], () => [socket(), {}]]) {
+    assert.equal(await run(async () => value()), false, String(value));
+  }
+  const one = socket();
+  // A list in a list would be a new value for each read, with one socket in it.
+  assert.equal(await run(async () => [[one]]), false);
+  assert.equal(await run(async () => [[socket()]]), false);
 });

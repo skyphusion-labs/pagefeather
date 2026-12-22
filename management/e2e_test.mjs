@@ -152,9 +152,9 @@ for (const provider of ['cloudflare', 'bunny']) {
       assert.equal(code, 3, report);
       assert.match(report, /^0 failed, 1 not run that had to run$/m);
       // Each read of a quiet wait is on a connection of its own, and the report says how many (#4045).
-      const [, waits, reads, connections] = report.match(
-        /^quiet waits that ended as good: (\d+), with (\d+) reads on (\d+) connections$/m);
-      assert.ok(Number(waits) > 0 && Number(reads) >= 20 * Number(waits) && connections === reads, report);
+      const [, waits, reads, ports] = report.match(
+        /^quiet waits that ended as good: (\d+), with (\d+) reads, each through a new socket by construction; different local ports: (\d+)$/m);
+      assert.ok(Number(waits) > 0 && Number(reads) >= 20 * Number(waits) && ports === reads, report);
       assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
       // A hosted "remove" keeps the record as the list of what was made. No lock stays.
       assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);

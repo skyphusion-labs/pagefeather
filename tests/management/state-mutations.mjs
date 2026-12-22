@@ -341,6 +341,8 @@ const quietMutants = [
   ['Q03', 'install/quiet.mjs', 'Math.max(at - last, QUIET_GAP_MS)', 'QUIET_GAP_MS', 'quiet wait: slow reads end good'],
   ['Q04', 'install/quiet.mjs', 'QUIET_GAP_MS) : 0;', 'QUIET_GAP_MS) : span;', 'quiet wait: an old reply at 14 s'],
   ['Q05', 'install/quiet.mjs', ' && connections.size >= reads', '', 'quiet wait: reads that share a connection'],
+  ['Q06', 'install/quiet.mjs', 'each.every(connection => connection instanceof Socket)', 'each.every(Boolean)', 'quiet wait: only a socket counts'],
+  ['Q07', 'install/quiet.mjs', '[await read()].flat()', '[await read()].flat(Infinity)', 'quiet wait: only a socket counts'],
 ];
 
 // The reader of the quiet wait. The named case of fresh-read_test.mjs must fail.
