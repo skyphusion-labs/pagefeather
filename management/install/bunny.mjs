@@ -76,15 +76,17 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     // Only the pull zone has characters after the name. loadRecord limits the form of record.name.
     fits: (record, kind, name) => kind === 'pullzone'
       ? new RegExp(`^${record.name}-[a-z0-9]{1,16}$`).test(name) : name === record.name,
-    // A pull zone also has to be the one that is linked to the script of this install. After the script
-    // is gone, only the link that was read and kept before its delete counts.
+    // A pull zone also has to be the one that is linked to the script of this install. The script is
+    // read whenever the record has its id, whatever the record says of it. Only when it is not there
+    // does the link that was read and kept before its delete count.
     linkMark: record => `${record.steps.script?.id}/${record.steps.pullzone?.id}`,
-    async belongs(record, kind, value) {
+    async belongs(record, kind, value, found, seen = {}) {
       if (kind !== 'pullzone') return true;
       const script = record.steps.script;
       if (!script?.id) return false;
-      const found = script.state === 'created' ? await readScript(script.id) : null;
-      if (found) return (found.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
+      const live = await readScript(script.id);
+      seen.script = Boolean(live);
+      if (live) return (live.LinkedPullZones ?? []).some(zone => String(zone.Id) === String(value));
       return record.steps.pullzone?.link === `${script.id}/${value}`;
     },
     kinds,

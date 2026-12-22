@@ -103,7 +103,19 @@ the account key, `remove` cannot prove that delete, and it exits 3 each time. Fi
 provider dashboard. If the resource is not there, add `--accept-unproven-delete KIND` to
 `remove` (with `--delete-store` for the database). It records the resource as removed, says
 that this is not proven, and exits 3. It takes only a resource whose delete was sent with
-another key.
+another key. Each later `remove` of this record also exits 3.
+
+A Bunny pull zone is deleted only when it is linked to the script of this install. If the
+script is not there and no link was kept, `remove` cannot show that the zone is yours. It does
+not delete it. When everything else in the record is removed, or the store is kept by your
+choice, it prints the id, the name and the host name by which you can tell. If the zone is
+yours, delete it in the Bunny dashboard, then run `remove --accept-unproven-delete pullzone`.
+This records the zone as removed by you, not proven, and `remove` exits 3. It takes a zone only
+when it reads absent. Do not delete the record file while `remove` says so: the record is the
+only list of what can still be live.
+
+`status` does not read the store after `remove` ended its service tokens, because a read would
+make a new token.
 
 ## The host name
 
@@ -177,7 +189,8 @@ the one account, not the token of `install`.
 
 To read or set up a store, these commands use the operator credential: the D1 query API on
 Cloudflare, and on Bunny a database token that ends after 15 minutes. That token is read-only when
-the command only reads.
+the command only reads. A token that ends only by its end time can work for about one minute
+more. This was measured on 2026-12-22 on one account; Bunny does not promise it.
 
 ## Remove
 
@@ -202,7 +215,7 @@ answers 404 and the list of that kind shows other entries or is read in full.
 On Bunny, a revoke ends every token of that one database. A live test on 2026-12-22 UTC showed
 that a second database was not touched, and that the old token was still taken 0.3 seconds after
 the call and refused 3.6 seconds after it (#3870; one run, region `NY`). So the command does not
-trust the answer of the call. It makes a test token that ends after 30 minutes, proves that the database accepts it, sends the
+trust the answer of the call. It makes a test token that ends after 30 minutes (and about one minute more, as above), proves that the database accepts it, sends the
 revoke and then reads with the test token each second, at most 60 times, until the database
 answers 401 or 403. Each other answer, 404 too, is not a refusal.
 
