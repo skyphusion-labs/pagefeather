@@ -7,4 +7,21 @@ export const actions = Object.freeze({
   remove: 'sites.remove',
   deleteData: 'sites.delete_data',
   approve: 'operations.approve',
+  packagesWrite: 'packages.write',
+  testChange: 'packages.test_change',
 });
+
+// Work on a site's packages needs a current enrollment and policy. The test
+// change has its own action, so a grant for it gives no other write.
+export const packageActions = Object.freeze([actions.packagesWrite, actions.testChange]);
+
+// The transport validates the full request before submission. Map its command
+// to authority here so approval cannot substitute a different action.
+const commandActions = new Map([
+  ['write', actions.write], ['restore', actions.restore],
+  ['remove', actions.remove], ['delete_data', actions.deleteData],
+]);
+export function requiredAction(request) {
+  try { return commandActions.get(JSON.parse(request)?.command) ?? null; }
+  catch { return null; }
+}

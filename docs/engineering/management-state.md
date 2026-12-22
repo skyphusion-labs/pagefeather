@@ -1,4 +1,82 @@
+# Controller state
+
+## Store contract
+
+`management/store.mjs` holds all SQL and all rules of the management store,
+one time. A provider supplies only a driver, and `management/store-driver.mjs`
+defines it:
+
+- `driver.atomic([{ sql, params }])` runs the statements in order, as one
+  transaction in one request. It gives one `{ rows, changes }` for each.
+- `driver.read({ sql, params })` reads from the primary.
+- `StoreError('unavailable')` means that nothing was stored.
+  `StoreError('unknown')` means that the reply was lost.
+
+The only driver today is local SQLite, `sqliteDriver` in
+`management/sqlite.mjs`. D1 and Bunny DB have read adapters only.
+
+The first statement of each write decides. It adds the audit row, and its
+WHERE clause holds every condition of authority: the writer, the token, the
+grant, the state, the revision and the expiry. The later statements act only
+if that row exists. If one of them changes no row, the transaction stops. Thus
+no change exists without its audit row, and no part of a change is visible.
+
+The caller makes a claim ID for each write, and the audit row stores it. After
+an unknown result, call `resolve(claimId)`. If the row exists, the write won.
+If it does not exist, the result stays unknown, because the request can still
+arrive. Never send the change again with a new claim ID.
+
+The database clock decides each expiry. The clock of the host does not.
+
+## Writer authority
+
+The table `writer_authority` has one row: the store ID, a generation and a
+phase. Each write checks all three. `writers.advance` moves the generation, and
+then each write of the old generation changes nothing.
+
+## Audit record
+
+A trigger refuses an update or a delete of an audit row. Each row holds the
+digest of the row before it, so a lost or moved row is visible. The digest
+does not cover the time. A person who can write to the database can drop the
+triggers and make a new chain. The audit record does not protect against that
+person.
+
+## Schema version 2
+
+`management/schema.sql` creates version 2. The service does not create or
+change tables. It refuses each other version at startup.
+
+To move a version 1 store:
+
+1. Stop the service.
+2. Make a backup of the database file.
+3. Run `node management/migrate.mjs /absolute/path/auth.db`.
+4. Start the service.
+
+The migration is one transaction. A failure leaves the version 1 store as it
+was. Version 2 permits one running or unknown operation for each site. If a
+version 1 store has more, the migration fails. Decide the result of that work
+first. Queued work from version 1 has no expiry time, so it can be cancelled or
+expired, but it cannot start.
+
+A store that the migration made has the same tables, indexes and triggers as a
+new store. `schemaDigest` in `management/schema.mjs` compares them.
+
+## Limits of the store
+
+- The local driver is tested on a disposable database file. No test has run
+  this contract on a live D1 or Bunny DB.
+- Bunny DB can lose a confirmed write if its primary fails. The time limit is
+  10 seconds or 4096 frames. No write adapter for Bunny DB exists yet.
+- Snapshot, restore and transfer do not support version 2. They refuse it. The
+  text below is about version 1 stores only. A backup of a version 2 store is a
+  copy of the database file with the service stopped.
+
 # Controller state transfer
+
+This part applies to schema version 1 only. A version 2 store is refused, as a
+source and as a destination.
 
 The logical format in `management/state-snapshot.mjs` has version 1. Its
 envelope contains the format, version, source store ID, cutoff generation and

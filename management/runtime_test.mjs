@@ -1,7 +1,9 @@
 import process from 'node:process';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { sqliteStore } from './sqlite.mjs';
+import { readFileSync } from 'node:fs';
+import { sqliteDriver, sqliteStore } from './sqlite.mjs';
+import { migrateStore } from './schema.mjs';
 import { execute } from './execution.mjs';
 
 async function nodePath() {
@@ -62,29 +64,33 @@ Deno.test('missing entry fails before starting Node', async () => {
   assert.equal((await execute({ node, entry, cwd, args: [], env: {} })).kind, 'spawn_failed');
 });
 
-Deno.test('startup requires exactly one supported database version before operations initialization', async () => {
+Deno.test('startup refuses each store that is not version 2 and never migrates it', async () => {
   const dir = await Deno.makeTempDir();
   const path = join(dir, 'auth.db');
   const store = sqliteStore(path);
+  const objects = () => JSON.stringify(store.db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all());
+  const start = async () => {
+    const before = objects();
+    const { code, stderr } = await new Deno.Command(Deno.execPath(), {
+      args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG',
+        '--allow-read=' + dir, '--allow-write=' + dir, 'management/serve.mjs'],
+      clearEnv: true, env: { PF_MANAGEMENT_SQLITE: path },
+    }).output();
+    assert.notEqual(code, 0);
+    assert.equal(objects(), before, 'startup changed the schema');
+    return new TextDecoder().decode(stderr);
+  };
   try {
-    for (const [sql, valid] of [
-      ['', false],
-      ['CREATE TABLE schema_version(version INTEGER PRIMARY KEY)', false],
-      ['INSERT INTO schema_version VALUES (2)', false],
-      ['INSERT INTO schema_version VALUES (1)', false],
-      ['DELETE FROM schema_version WHERE version = 2', true],
-    ]) {
-      if (sql) store.db.exec(sql);
-      const { code, stderr } = await new Deno.Command(Deno.execPath(), {
-        args: ['run', '--no-prompt', '--allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG',
-          '--allow-read=' + dir, '--allow-write=' + dir, 'management/serve.mjs'],
-        clearEnv: true, env: { PF_MANAGEMENT_SQLITE: path },
-      }).output();
-      // No network grant. Only a supported schema may reach the bind attempt.
-      assert.notEqual(code, 0);
-      assert.match(new TextDecoder().decode(stderr), valid ? /Requires net access/ : /Unsupported management schema/);
-      assert.equal(!!store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='operations'").get(), valid);
-    }
+    assert.match(await start(), /Unsupported management schema/);
+    store.db.exec(readFileSync('management/fixtures/schema-v1.sql', 'utf8'));
+    assert.match(await start(), /Expected version 2\. For a version 1 store, .*run management\/migrate\.mjs/);
+    await migrateStore(sqliteDriver(store.db), readFileSync('management/schema.sql', 'utf8'));
+    // No network grant. Only a supported schema may reach the bind attempt.
+    assert.match(await start(), /Requires net access/);
+    store.db.exec('INSERT INTO schema_version VALUES (3)');
+    assert.match(await start(), /Unsupported management schema/);
+    store.db.exec('DELETE FROM schema_version');
+    assert.match(await start(), /Unsupported management schema/);
   } finally {
     store.close();
     await Deno.remove(dir, { recursive: true });

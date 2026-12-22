@@ -12,8 +12,9 @@ action requires one matching site grant and the token's tenant must
 match the route tenant. A tenant-level grant cannot authorize a site
 action. Missing grants deny access.
 
-Applying schema.sql adds the action vocabulary and insert and update
-triggers to existing stores. Existing grant rows are preserved. Operators
+schema.sql creates the action vocabulary and its insert and update triggers.
+To change an existing store, use the
+[migration](management-state.md#schema-version-2). It keeps the grant rows. Operators
 should inspect legacy rows whose action is absent from grant_actions and
 reconcile them before relying on those grants. Unknown actions do not
 match the actions used by the service.
@@ -28,6 +29,12 @@ match the actions used by the service.
 | sites.remove | Site | Pending removal, #3234 |
 | sites.delete_data | Site | Pending deletion, #3234 |
 | operations.approve | Site | Internal approval store only. Pending route, #3234 |
+| packages.write | Site | Store only. No route and no executor |
+| packages.test_change | Site | Store only. No route and no executor |
+
+`packages.test_change` permits the harmless test change only. It is separate
+from `packages.write` and `sites.write`, so a grant for one gives nothing for
+the others.
 
 The read grant permits a principal to read operations of all principals
 on that site. An authenticated caller without a grant gets 403 whether
@@ -88,7 +95,8 @@ A confirmation string cannot grant approval.
 
 The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
 exceptions for #3231, under a site policy: a passkey assertion for one exact
-package change, or for a code-only return to a verified release. It is not implemented. A bearer token never approves its own request.
+package change, or for a code-only return to a verified release. The store has the
+tables and the atomic methods for the first one. WebAuthn verification, routes and execution are not implemented. A bearer token never approves its own request.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
@@ -115,8 +123,9 @@ remains required. Submission and execution integration remain disabled.
 
 Operation storage retains scoped IDs, principals, timestamps and
 outcomes. Public result projection excludes arbitrary messages.
-The read routes omit results from history. Full audit events and
-retention limits for audit records remain pending in #3233.
+The read routes omit results from history. Each write through the
+[store contract](management-state.md#store-contract) adds an audit row in the
+same transaction. Retention limits for audit records remain pending in #3233.
 Request size, rate and concurrency limits for submission remain pending
 in #3234. Cookie-based sessions and CSRF protection remain pending for
 browser integration. No cookie authentication is currently exposed.

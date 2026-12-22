@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { tokenDigest } from './auth.mjs';
-import { actions } from './actions.mjs';
-import { requiredAction } from './operations.mjs';
+import { actions, requiredAction } from './actions.mjs';
 
 const refused = () => ({ kind: 'refused' });
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
@@ -15,22 +14,11 @@ export function approvalDigest({ tenant, requester, site, operationId, expiresAt
   ]), 'utf8').digest('hex');
 }
 
+// Synchronous local store. New writes use the contract in store.mjs.
 export function approvalStore(db) {
-  db.exec(`
-    PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS approvals (
-      id TEXT PRIMARY KEY, approver TEXT NOT NULL, requester TEXT NOT NULL,
-      tenant TEXT NOT NULL, site TEXT NOT NULL, operation_id TEXT NOT NULL,
-      expires_at INTEGER NOT NULL, consumed_at INTEGER, digest TEXT NOT NULL,
-      config_revision TEXT NOT NULL, action TEXT, requester_token TEXT, approver_token TEXT
-    );
-    CREATE INDEX IF NOT EXISTS approvals_operation ON approvals(tenant, site, operation_id);
-  `);
-  // Old approvals lack credential bindings and must remain unusable.
-  const columns = new Set(db.prepare('PRAGMA table_info(approvals)').all().map(c => c.name));
-  for (const column of ['action', 'requester_token', 'approver_token']) {
-    if (!columns.has(column)) db.exec('ALTER TABLE approvals ADD COLUMN ' + column + ' TEXT');
-  }
+  // schema.sql owns the table. Old approvals lack credential bindings and remain
+  // unusable, because claim refuses a row without an action.
+  db.exec('PRAGMA busy_timeout = 5000');
   const operation = db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? AND id = ?');
   const approval = db.prepare('SELECT * FROM approvals WHERE tenant = ? AND site = ? AND operation_id = ? AND id = ?');
   const grant = db.prepare('SELECT 1 FROM grants WHERE tenant = ? AND principal = ? AND site = ? AND action = ? LIMIT 1');

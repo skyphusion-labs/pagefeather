@@ -24,7 +24,8 @@ isolation.
 Run the component tests with `deno test -A management/*test.mjs`.
 
 See [controller state transfer](../docs/engineering/management-state.md)
-for the logical snapshot format, local migration procedure and activation limits.
+for the store contract, the migration from schema version 1, the logical
+snapshot format and the limits.
 
 ## Operation retention
 
@@ -44,7 +45,10 @@ The current routes expose health, OpenAPI and authorized operation reads.
 Submission remains disabled pending the CLI metadata and approval contracts.
 
 From the repository root, use a dedicated database directory.
-Startup requires exactly one row in `schema_version` with version 1.
+Startup requires exactly one row in `schema_version` with version 2.
+The service never migrates a store. To move a version 1 store, stop the
+service, make a backup and run
+`node management/migrate.mjs /absolute/path/auth.db`.
 This checks the version marker only. It does not validate every table.
 
 For a local service with status disabled, start with a new database.
@@ -130,9 +134,8 @@ HTTP listener and the installed CLI with simulated provider responses.
 
 ## Internal approval store
 
-Initialize the auth schema and operation store before creating
-`approvalStore(db)` on the same SQLite connection. The store adds its
-table without replacing existing operations. Issue requires a separately
+Create the database from schema.sql before you call `approvalStore(db)` on
+the same SQLite connection. The store does not create tables. Issue requires a separately
 authenticated approver token and a server-selected configuration revision.
 Claim requires the returned approval ID and digest, the same scoped
 operation and the current server revision. Both methods return a refusal

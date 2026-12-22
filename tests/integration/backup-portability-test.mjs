@@ -17,7 +17,7 @@ const refused = code => error => error.code === code;
 function cleanDestination(controllerId) {
   const control = new DatabaseSync(':memory:');
   const store = sqliteStore(':memory:');
-  store.db.exec(readFileSync(new URL('../../management/schema.sql', import.meta.url), 'utf8'));
+  store.db.exec(readFileSync(new URL('../../management/fixtures/schema-v1.sql', import.meta.url), 'utf8'));
   operationStore(store.db);
   approvalStore(store.db);
   initializeStoreIdentity(store.db, 'restored');

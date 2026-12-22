@@ -1,32 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { actions } from './actions.mjs';
+import { requiredAction } from './actions.mjs';
+import { historyQuery } from './history.mjs';
 import { publicResult } from './public-result.mjs';
 
-// The transport validates the full request before submission. Map its command
-// to authority here so approval cannot substitute a different action.
-const commandActions = new Map([
-  ['write', actions.write], ['restore', actions.restore],
-  ['remove', actions.remove], ['delete_data', actions.deleteData],
-]);
-export function requiredAction(request) {
-  try { return commandActions.get(JSON.parse(request)?.command) ?? null; }
-  catch { return null; }
-}
+export { requiredAction };
 
+// Synchronous local store. It serves the read routes and the version 1 transfer
+// tests. New writes use the contract in store.mjs. schema.sql owns the tables.
 export function operationStore(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS operations (
-      id TEXT PRIMARY KEY, tenant TEXT NOT NULL, principal TEXT NOT NULL,
-      site TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL,
-      state TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL, request TEXT NOT NULL,
-      result TEXT, UNIQUE(tenant, principal, key)
-    );
-    CREATE INDEX IF NOT EXISTS operations_site ON operations(tenant, site, created);
-  `);
-  const columns = new Set(db.prepare('PRAGMA table_info(operations)').all().map(c => c.name));
-  for (const column of ['required_action', 'requester_token']) {
-    if (!columns.has(column)) db.exec('ALTER TABLE operations ADD COLUMN ' + column + ' TEXT');
-  }
   const find = db.prepare('SELECT * FROM operations WHERE tenant = ? AND principal = ? AND key = ?');
   const get = db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? AND id = ?');
   const insert = db.prepare('INSERT OR IGNORE INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, result, required_action, requester_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)');
@@ -68,28 +49,9 @@ export function operationStore(db) {
       return db.prepare("UPDATE operations SET request = '', result = NULL WHERE updated < ? AND request != '' AND state IN ('completed', 'refused')")
         .run(before).changes;
     },
-    historyPage(tenant, site, { limit = 50, cursor = null } = {}) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid limit');
-      let position = null;
-      if (cursor !== null) {
-        if (typeof cursor !== 'string' || cursor.length > 256 || !/^[A-Za-z0-9_-]+$/.test(cursor)) {
-          throw new Error('Invalid cursor');
-        }
-        try { position = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')); }
-        catch { throw new Error('Invalid cursor'); }
-        if (!Array.isArray(position) || position.length !== 2 ||
-            !Number.isSafeInteger(position[0]) || typeof position[1] !== 'string' ||
-            !/^[a-f0-9-]{36}$/.test(position[1])) throw new Error('Invalid cursor');
-      }
-      const rows = position
-        ? db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? AND (created < ? OR (created = ? AND id > ?)) ORDER BY created DESC, id ASC LIMIT ?')
-          .all(tenant, site, position[0], position[0], position[1], limit + 1)
-        : db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? ORDER BY created DESC, id ASC LIMIT ?')
-          .all(tenant, site, limit + 1);
-      const more = rows.length > limit;
-      if (more) rows.pop();
-      const last = rows.at(-1);
-      return { operations: rows, nextCursor: more ? Buffer.from(JSON.stringify([last.created, last.id])).toString('base64url') : null };
+    historyPage(tenant, site, options) {
+      const query = historyQuery(tenant, site, options);
+      return query.page(db.prepare(query.sql).all(...query.params));
     },
     history(tenant, site, limit = 50) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid limit');

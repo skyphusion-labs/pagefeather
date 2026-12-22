@@ -218,17 +218,6 @@ test('requester credential must belong to the operation principal', () => {
   } finally { f.close(); }
 });
 
-test('legacy approval schema migrates without authorizing old records', () => {
-  const f = fixture();
-  try {
-    f.db.exec("DROP TABLE approvals; CREATE TABLE approvals (id TEXT PRIMARY KEY, approver TEXT NOT NULL, requester TEXT NOT NULL, tenant TEXT NOT NULL, site TEXT NOT NULL, operation_id TEXT NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER, digest TEXT NOT NULL, config_revision TEXT NOT NULL)");
-    const store = approvalStore(f.db);
-    const columns = f.db.prepare('PRAGMA table_info(approvals)').all().map(c => c.name);
-    for (const column of ['action', 'requester_token', 'approver_token']) assert.ok(columns.includes(column));
-    assert.equal(store.issue({ ...f.input, token: f.approver.token, expiresAt: 500 }, 100).kind, 'approved');
-  } finally { f.close(); }
-});
-
 test('approval digest includes the required action', () => {
   const fields = { tenant: 't', requester: 'p', site: 's', operationId: 'id',
     expiresAt: 500, request: '{}', configRevision: 'r', action: 'sites.restore' };

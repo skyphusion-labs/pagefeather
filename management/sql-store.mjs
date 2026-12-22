@@ -1,9 +1,10 @@
 // query(sql, parameters) returns rows. Use a parameterized driver for each backend.
-export function authStore(query) {
+// live is an optional fixed SQL condition that the token must also meet.
+export function authStore(query, live = '') {
   return {
     async lookup(digest) {
       const rows = await query(
-        'SELECT tenant, principal, expires_at, revoked_at FROM tokens WHERE digest = ?',
+        'SELECT tenant, principal, expires_at, revoked_at FROM tokens WHERE digest = ?' + live,
         [digest],
       );
       if (rows.length !== 1) return null;

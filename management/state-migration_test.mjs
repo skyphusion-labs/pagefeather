@@ -143,6 +143,26 @@ test('shared store handoff, rollback before writes, and missing authority refuse
   } finally { f.close(); }
 });
 
+test('a version 2 store is refused as a snapshot source and as a destination', async () => {
+  const f = createStateFixture();
+  const { readFileSync } = await import('node:fs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { initializeStoreIdentity, sqliteStateAdapter } = await import('./state-sqlite.mjs');
+  const { readSnapshot } = await import('./state-snapshot.mjs');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+    initializeStoreIdentity(db, 'store-v2');
+    const adapter = sqliteStateAdapter(db, { storeId: 'store-v2', controllerId: 'controller-v2', authority: f.authority });
+    await assert.rejects(async () => readSnapshot(adapter, { at: 1000 }), refused('incompatible'));
+    pauseMigration(args(f));
+    const snapshot = await pausedSnapshot(args(f));
+    await assert.rejects(stageSnapshot(adapter, snapshot, { expectedStoreId: 'store-v2' }), refused('incompatible'));
+    // The control: the same snapshot goes into a version 1 store.
+    await stageSnapshot(f.destination, snapshot, { expectedStoreId: 'store-b' });
+  } finally { db.close(); f.close(); }
+});
+
 test('running operations, incompatible schema and unbound destinations refuse', async () => {
   const f = createStateFixture();
   try {

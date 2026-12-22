@@ -14,7 +14,7 @@ test('restart preserves unknown and partial outcomes without replay', () => {
   let store;
   try {
     store = sqliteStore(path);
-    store.db.exec(readFileSync(new URL('../../management/schema.sql', import.meta.url), 'utf8'));
+    store.db.exec(readFileSync(new URL('../../management/fixtures/schema-v1.sql', import.meta.url), 'utf8'));
     store.db.exec("INSERT INTO tenants VALUES ('t'),('other'); INSERT INTO principals VALUES ('t','requester'),('t','approver'),('other','requester'); INSERT INTO sites VALUES ('t','site'),('other','site'); INSERT INTO grants VALUES ('t','requester','site','sites.write'),('t','approver','site','operations.approve')");
     const requester = issueToken(), approver = issueToken(), replacement = issueToken();
     const token = store.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)');
