@@ -28,6 +28,15 @@ Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` v
 
 Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `rotation_test.py`, `rotation_mutants_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.
 
+## Reading latency data (#3062)
+
+Run `python3 -I tests/conformance/round/main_test.py` for the archive
+reader. A released `latency.txt` can contain up to 4096 bytes. A larger
+released file gives only the `latency.big` marker. An unreleased file
+gives neither entry. The test blocks extraction in both refusal cases.
+Run `python3 -I tests/conformance/round/collect_io_mutants_test.py`
+to check that bypassing the release list or the size limit fails the test.
+
 ## The box log reader (`boxlog.py`, pf#3325)
 
 `python3 -I tests/conformance/round/boxlog.py read --stem <stem> [--last N] [--since <unix>] [--run <runid>]` prints the lines a box shipped to `pf-box-log`, read through the Workers Observability query API. The token is `CF_OBS_READ_TOKEN_LEAD` in the environment (never argv), checked against its pin before the first call. It is the lead-only reader `lead-boxlog-read` (TM-BS1219 N12, epic #3327) and has its own name in `secret_pins.json`: `CF_OBS_READ_TOKEN` is the CI token (COLLECT), a separate token, and the two never share a pin list (pf#3413). Its pin is the one entry of `CF_OBS_READ_TOKEN_LEAD`; a lead token with no pin is refused `PIN_NOT_DEFINED` (fail closed).
