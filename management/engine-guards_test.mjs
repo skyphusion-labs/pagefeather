@@ -333,6 +333,34 @@ test('bunny: a pull zone that cannot be shown to be ours is named, then accepted
   assert.ok((await world.read()).steps.pullzone.unproven);
 }));
 
+test('bunny: a pull zone is not accepted when nothing shows that the key sees the account', () => fixture('bunny', async world => {
+  const zone = await zoneLeft(world);
+  world.state.pullzones.delete(zone);
+  const before = await world.read();
+  // As a key of another account: each read of a recorded resource finds nothing, and each list is empty.
+  for (const kind of ['database', 'script', 'pullzone']) world.state.emptyLists.add(kind);
+  const refused = await world.run('remove', '--accept-unproven-delete', 'pullzone');
+  assert.equal(refused.code, 2, refused.text);
+  assert.match(refused.text, /nothing in this run shows that this key sees the account/);
+  assert.deepEqual(await world.read(), before);
+  world.state.emptyLists.delete('database');
+  const taken = await world.run('remove', '--accept-unproven-delete', 'pullzone');
+  assert.match(taken.text, /^recorded as removed, not proven: pullzone /m);
+}));
+
+test('bunny: a pull zone is not accepted while the script of the install is linked to it', () => fixture('bunny', async world => {
+  await installed(world);
+  const [zone] = world.state.pullzones.keys();
+  // The zone reads absent and no list shows it, and the live script still names it.
+  world.answer = url => url.pathname === '/pullzone/' + zone ? new Response('', { status: 404 }) : null;
+  world.state.emptyLists.add('pullzone');
+  const before = await world.read();
+  const refused = await world.run('remove', '--accept-unproven-delete', 'pullzone');
+  assert.equal(refused.code, 2, refused.text);
+  assert.match(refused.text, /is there and is linked to that pull zone/);
+  assert.deepEqual(await world.read(), before);
+}));
+
 test('bunny: the record is not to be deleted while something else is open', () => fixture('bunny', async world => {
   await zoneLeft(world);
   world.state.refuseWrite.add('POST /auth/revoke');

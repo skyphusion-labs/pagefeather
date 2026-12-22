@@ -429,6 +429,26 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return !(await api.list()).some(item => item.id === step.id || item.name === step.name);
   }
 
+  // A key of another account also reads 404 and an empty list. So before a pull zone is taken as gone on
+  // the word of the operator, something else of this record must show that the key sees its account.
+  async function seesAccount(record) {
+    for (const [kind, step] of Object.entries(record.steps)) {
+      if (kind === 'pullzone' || step.state !== 'created') continue;
+      try {
+        if (kind === 'script' && await provider.kinds.script.read(step.id)) return true;
+        if ((await provider.kinds[kind].list()).some(item => item.id === step.id)) return true;
+      } catch { /* proves nothing */ }
+    }
+    return false;
+  }
+
+  async function linkedScript(record, step) {
+    if (!record.steps.script?.id) return false;
+    const seen = {};
+    try { return await provider.belongs(record, 'pullzone', step.id, undefined, seen) && seen.script === true; }
+    catch { return true; } // Not read, so it can be there.
+  }
+
   // Delete one recorded resource after the owned check, and prove it (A2, A3, B6).
   // accepted: the operator takes a delete that was sent with another key, which cannot be proven.
   async function deleteOne(record, kind, accepted = false) {
@@ -573,6 +593,16 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         if (!sent && !neverSent) {
           refuse('--accept-unproven-delete is for a delete that was sent with another key, or for a pull zone that ' +
             `is not there. ${kind} is neither. Nothing was changed.`);
+        }
+        if (kind !== 'pullzone') continue;
+        if (await linkedScript(record, step)) {
+          refuse('--accept-unproven-delete pullzone: the script of this install is there and is linked to that pull ' +
+            'zone, or it was not read. Delete the zone in the Bunny dashboard through that link, or delete the ' +
+            'script first. Nothing was changed.');
+        }
+        if (!await seesAccount(record)) {
+          refuse('--accept-unproven-delete pullzone: nothing in this run shows that this key sees the account of ' +
+            'this install. Use the key of the install. Nothing was changed.');
         }
       }
       // Check every recorded resource before the first delete, while the links between them are there.

@@ -90,7 +90,9 @@ not delete it. When everything else in the record is removed, or the store is ke
 choice, it prints the id, the name and the host name by which you can tell. If the zone is
 yours, delete it in the Bunny dashboard, then run `remove --accept-unproven-delete pullzone`.
 This records the zone as removed by you, not proven, and `remove` exits 3. It takes a zone only
-when it reads absent. Do not delete the record file while `remove` says so: the record is the
+when it reads absent, when the script of this install is not linked to it, and when the same run
+shows that the key sees your account: a list shows another resource of the record, or the script
+of the record reads by its id. A key of another account reads "absent" too. Do not delete the record file while `remove` says so: the record is the
 only list of what can still be live.
 
 `status` does not read the store after `remove` ended its service tokens, because a read would
