@@ -278,7 +278,7 @@ revoke tokens.
 | --- | --- |
 | Tenants, principals, sites, grants | The same |
 | Operations | The same IDs, retry keys, digests, states, results and times. The request text is not copied. Queued work becomes cancelled. Partial or unknown work stays so |
-| Approvals | The history. None can be used |
+| Approvals | The history. None can be used. The expiry of an unused approval becomes 0, so a slow clock of the copy does not matter |
 | Tokens | The digests, all revoked |
 | Enrollments and policies | The same, with the next revision |
 | Passkeys | The same, all off until the operator enables each one |

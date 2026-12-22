@@ -12,7 +12,7 @@ const store = 'store.mjs';
 const moveMutants = [
   ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
   ['M02', snapshot, 'revoked_at: row.revoked_at ?? at', 'revoked_at: row.revoked_at', 'the copy keeps the history'],
-  ['M03', snapshot, 'Math.min(row.expires_at, at)', 'row.expires_at', 'the copy keeps the history'],
+  ['M03', snapshot, 'expires_at: 0 }', 'expires_at: Math.min(row.expires_at, at) }', 'the copy keeps the history'],
   ['M04', snapshot, '{ ...row, enabled: 0 }', 'row', 'a passkey of the source is refused'],
   ['M05', snapshot, 'enrollments: tables.enrollments.map(row => ({ ...row, revision: row.revision + 1 }))', 'enrollments: tables.enrollments', 'the copy keeps the history'],
   ['M06', snapshot, 'policies: tables.policies.map(row => ({ ...row, revision: row.revision + 1 }))', 'policies: tables.policies', 'the copy keeps the history'],
