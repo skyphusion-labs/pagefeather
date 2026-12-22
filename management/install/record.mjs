@@ -1,5 +1,6 @@
 // The install record (#3866). It is the only inventory of what an install made (B1, B4).
-// It holds names and ids. It holds no token, key or password (N10).
+// It holds names and ids. It holds no token, key or password (N10). A Bunny record also holds 16 hex
+// characters of a digest of the key (keyMark in bunny.mjs).
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';

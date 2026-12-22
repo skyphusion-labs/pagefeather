@@ -172,11 +172,12 @@ export function fakeCloud() {
     if ((match = /^\/compute\/script(?:\/(\d+))?(\/[a-z]+)?(\?.*)?$/.exec(path))) {
       const [, key, rest] = match;
       if (!key && method === 'POST') {
-        const made = id(), zone = id();
-        state.pullzones.set(zone, { Name: json.Name, Hostnames: [{ Value: json.Name + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
+        // A live account adds 5 characters to the name of the linked pull zone (#3870).
+        const made = id(), zone = id(), zoneName = `${json.Name}-${'c6' + zone}`;
+        state.pullzones.set(zone, { Name: zoneName, Hostnames: [{ Value: zoneName + '.b-cdn.net', IsSystemHostname: true, ForceSSL: true }],
           CacheControlMaxAgeOverride: -1, CacheControlPublicMaxAgeOverride: -1 });
-        state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: json.Name }], variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
-        return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: json.Name }] });
+        state.scripts.set(made, { Name: json.Name, linked: [{ Id: Number(zone), PullZoneName: zoneName }], variables: new Map(), secrets: new Map(), live: new Map(), code: '', published: '' });
+        return reply(201, { Id: Number(made), LinkedPullZones: [{ Id: Number(zone), PullZoneName: zoneName }] });
       }
       if (!key) return reply(200, { Items: list('script', [...state.scripts].map(([item, script]) => ({ Id: Number(item), Name: script.Name }))) });
       const script = state.scripts.get(key);
@@ -241,8 +242,8 @@ export function fakeCloud() {
     }
     if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
-    const zone = [...state.pullzones.values()].find(item => item.Hostnames.some(name => name.Value === hostname));
-    const script = zone && [...state.scripts.values()].find(item => item.Name === zone.Name);
+    const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname))?.[0];
+    const script = zone && [...state.scripts.values()].find(item => item.linked.some(link => String(link.Id) === zone));
     if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
       state.calls.push(`service ${pathname}`);
       const url = script.live.get('PF_MANAGEMENT_DB_URL');

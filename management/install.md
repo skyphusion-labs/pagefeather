@@ -46,6 +46,8 @@ the database to the Worker.
 
 `install` writes a record file before it makes anything. The default is
 `~/.pagefeather/manage-<provider>.json`, mode 600. It holds names and ids, and no token or key.
+A Bunny record also holds 16 hex characters of a digest of the key, to show that a later run
+uses the same key.
 
 **The record is the only list of what was made. Keep a copy.** If you lose it, the resources
 stay live, with their service credential, until you delete them by hand. A list from the
@@ -54,8 +56,10 @@ provider does not replace it: a list can show nothing while resources exist.
 The commands do not take the record as proof. The record must be a regular file of this user with
 mode 600, and its name must have the form that `install` makes (`pf-mgmt-` and 8 characters). A
 resource is used or deleted only if it has the name that `install` gives to that kind for this
-record. A custom domain must also lead to that Worker, and a Bunny pull zone must be linked to the
-recorded script. **The limit that stays:** a record that someone changed can name the resources of
+record. A custom domain must also lead to that Worker. A Bunny pull zone is different, because
+Bunny adds a hyphen and some characters to its name: it must have such a name and be linked to the
+recorded script. `remove` reads that link and keeps it in the record before it deletes the script.
+If it cannot read the link, it keeps the script and exits 3. **The limit that stays:** a record that someone changed can name the resources of
 another `pf-mgmt` install in the same account, and the commands then act on that install.
 
 ## A new API token
@@ -69,8 +73,20 @@ If a create call gets no reply, the command stops and does not send it again. `s
 `remove` name that step and exit 3. Then do one of these:
 
 - Find the resource in the provider dashboard. Run `install` with `--resolve-step KIND=ID`.
+  A lost Edge Script create leaves two steps, `script` and `pullzone`: give both ids. While the
+  pull zone step is unknown, `remove` keeps the script.
 - Give the step up with `--abandon-step KIND`. The record never makes that resource again.
   To install, start a new record with `--record`, and delete the old resource by hand.
+
+## A delete that is not proven
+
+`remove` counts a resource as gone only after some reads in a row do not find it, and no list
+shows its id or name. An empty list proves nothing. If a delete was sent and you then changed
+the account key, `remove` cannot prove that delete, and it exits 3 each time. First look in the
+provider dashboard. If the resource is not there, add `--accept-unproven-delete KIND` to
+`remove` (with `--delete-store` for the database). It records the resource as removed, says
+that this is not proven, and exits 3. It takes only a resource whose delete was sent with
+another key.
 
 ## The host name
 
