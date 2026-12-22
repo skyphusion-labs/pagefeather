@@ -344,7 +344,7 @@ function workspace(fn) {
 const KEY = 'account-key-secret', DB_TOKEN = 'database-token-secret', ACCOUNT = 'a'.repeat(32);
 // Each reply here was measured on the live service, or is in the API description
 // of the provider (the token call). A call that was not measured is refused.
-function fakeBunny({ path, lose = false, lists = false, deletes = true, rename = false, keyDies = false, tokenLives = false, replicas, control = 200, wrongForm = false } = {}) {
+function fakeBunny({ path, lose = false, lists = false, deletes = true, rename = false, keyDies = false, tokenLives = false, replicas, control = 200, wrongForm = false, address = 'libsql://01ABCDEFGH-made.lite.bunnydb.net/' } = {}) {
   const live = new Map([['db_other', { name: 'not-ours' }]]), log = [];
   const exact = (data, keys) => assert.deepEqual(Object.keys(data).sort(), keys);
   let deleted = false;
@@ -353,6 +353,7 @@ function fakeBunny({ path, lose = false, lists = false, deletes = true, rename =
     log.push([method, url.pathname, path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null, data]);
     const reply = (value, status = 200) => Response.json(value, { status });
     if (url.hostname.endsWith('.lite.bunnydb.net')) {
+      assert.equal(String(input), 'https://01abcdefgh-made.lite.bunnydb.net/v2/pipeline');
       assert.equal(headers.authorization, 'Bearer ' + DB_TOKEN);
       return live.size > 1 || tokenLives ? reply({ results: [{ type: 'ok' }] }) : reply({}, 404);
     }
@@ -381,7 +382,7 @@ function fakeBunny({ path, lose = false, lists = false, deletes = true, rename =
     }
     if (method === 'DELETE') { deleted = true; if (deletes) live.delete(id); return reply({ db_id: id }); }
     assert.equal(method, 'GET');
-    return reply({ db: { id, ...live.get(id), url: 'libsql://made.lite.bunnydb.net/' } });
+    return reply({ db: { id, ...live.get(id), url: address } });
   };
   return { fetcher, log, live };
 }
@@ -483,6 +484,23 @@ test('the control call of the teardown must work before the first create', async
       assert.equal(fake.log.length, 1);
       assert.equal(fake.log[0][0], 'GET');
       assert.equal(existsSync(join(dir, 'record.json')), false);
+    })();
+  }
+});
+
+test('a database address of another form gets no token, and the database is deleted', async () => {
+  for (const address of ['libsql://01ABC-made.example.com/', 'libsql://01ABC-made.lite.bunnydb.net.example.com/', 'libsql://01ABC-made.lite.bunnydb.network/',
+    'libsql://user:word@01ABC-made.lite.bunnydb.net/', 'libsql://user@01ABC-made.lite.bunnydb.net/']) {
+    await workspace(async dir => {
+      const fake = fakeBunny({ address });
+      const { result, lines } = await run(dir, fake);
+      assert.match(result.cause.what, /address of the new database has another form/, address);
+      assert.ok(!fake.log.some(([method, path]) => method === 'PUT' || path === '/v2/pipeline'), address);
+      assert.equal(result.verdict, 'fail');
+      assert.deepEqual([...fake.live.keys()], ['db_other']);
+      assert.equal(result.teardown.everythingInTheRecordIsGone, true);
+      assert.equal(result.teardown.testSecretRefused, 'no secret was made');
+      assert.ok(lines.includes('The test secret after the teardown: no secret was made'), lines.join('\n'));
     })();
   }
 });

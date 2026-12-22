@@ -129,7 +129,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
     },
     // The key of the test Worker must be of no use after the teardown.
     witness: async () => record.data.secrets.url ? refusal(READY_TRIES, wait, async () => (await query()).status)
-      : { refused: true, note: 'no address was made' },
+      : { refused: true, note: record.data.secrets.key ? 'the secret had no address' : 'no secret was made' },
   };
 }
 
@@ -163,9 +163,11 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
       });
       const { status, body } = await api(one(database.id));
       if (status !== 200 || body?.db?.name !== database.name) throw new Stop('The new database could not be read, status ' + status);
-      const url = new URL(body.db.url);
-      if (!/^[a-z0-9-]+\.lite\.bunnydb\.net$/.test(url.hostname)) throw new Stop('The address of the new database has another form');
-      record.data.secrets.endpoint = 'https://' + url.hostname + '/v2/pipeline';
+      // The address is libsql://<ID with capitals>-<name>.lite.bunnydb.net/. URL
+      // makes a host lower case only for web addresses. A host name has no case.
+      const url = new URL(body.db.url), host = url.hostname.toLowerCase();
+      if (!/^[a-z0-9-]+\.lite\.bunnydb\.net$/.test(host) || url.username || url.password) throw new Stop('The address of the new database has another form');
+      record.data.secrets.endpoint = 'https://' + host + '/v2/pipeline';
       const end = Date.now() + 3600000;
       const made = await api(one(database.id) + '/auth/generate', 'PUT', { authorization: 'full-access', expires_at: new Date(end).toISOString() });
       if (made.status !== 200 || !made.body?.token) throw new Stop('No database token was made, status ' + made.status);
@@ -197,6 +199,6 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
       return { database: Array.isArray(rows) ? rows.map(row => row.id) : [] };
     },
     witness: async () => record.data.secrets.token ? refusal(READY_TRIES, wait, async () => (await query()).status)
-      : { refused: true, note: 'no token was made' },
+      : { refused: true, note: 'no secret was made' },
   };
 }
