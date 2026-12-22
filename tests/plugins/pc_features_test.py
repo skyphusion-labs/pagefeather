@@ -80,6 +80,9 @@ s = cf7()
 check("contact-form-7: ok, and it submits to the form id read from the list", (F.feature_contact_form_7(s), s.log[-1][1].count("/12/")), (True, 1))
 for st, want in (("mail_sent", True), ("mail_failed", "ok-no-mail"), ("validation_failed", False), ("spam", False), ("aborted", False), ("something_else", False)):
     check("  answer status %s is %r (S4: ok only on mail_sent; mail_failed is its own result)" % (st, want), F.feature_contact_form_7(cf7(reply=(200, json.dumps({"status": st, "message": "m"})))), want)
+for body in ([], {"message": "m", "status": []}, {"message": "  ", "status": "mail_sent"}):
+    check("malformed form reply fails: " + str(body),
+          F.feature_contact_form_7(cf7(reply=(200, json.dumps(body)))), False)
 check("  no form in the list is False", F.feature_contact_form_7(cf7(listing="<p>none</p>")), False)
 check("  an empty message is False", F.feature_contact_form_7(cf7(reply=(200, json.dumps({"status": "mail_sent", "message": ""})))), False)
 check("  a reply with no status is False", F.feature_contact_form_7(cf7(reply=(200, json.dumps({"message": "m"})))), False)
