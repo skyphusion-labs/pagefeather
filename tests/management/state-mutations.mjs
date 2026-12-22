@@ -247,8 +247,10 @@ const switchMutants = [
   ['W21', 'install/bunny.mjs', "deployed: record => codeAt(record, 'releases/active'),", "deployed: record => codeAt(record, 'code'),", 'bunny: a publish that takes nothing'],
   ['W22', 'install/engine.mjs', 'if (publish && !await isRecorded(provider.draft)) {', 'if (false) {', 'bunny: a changed draft is not published'],
   ['W23', 'install/engine.mjs', 'published = await isRecorded(provider.deployed);', 'published = true;', 'bunny: a draft that changes between'],
-  ['W24', 'install/engine.mjs', 'return row >= SWITCH_READS;', 'return row >= 1;', 'cloudflare: the switch is off only after five'],
-  ['W25', 'install/engine.mjs', 'row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : 0;', 'row = await running(record, end - Date.parse(now())) === wanted ? row + 1 : row;', 'bunny: the switch is off only after five'],
+  ['W24', 'install/quiet.mjs', 'QUIET_READS = 61', 'QUIET_READS = 5', 'cloudflare: an old copy that answers late'],
+  ['W92', 'install/quiet.mjs', 'QUIET_GAP_MS = 500', 'QUIET_GAP_MS = 100', 'cloudflare: an old copy that answers late'],
+  ['W25', 'install/quiet.mjs', 'row = seen ? row + 1 : 0;', 'row = seen ? row + 1 : row;', 'bunny: an old copy that answers late'],
+  ['W93', 'install/engine.mjs', 'headers: NEW_CONNECTION, ', '', 'bunny: an old copy that answers late'],
   ['W26', 'install/engine.mjs', "if (published && !live && (publish || !provider.publish)) stopped = await serves(record, 'off');", 'stopped = !live;', 'cloudflare: a service that goes on taking writes'],
   ['W27', 'install/engine.mjs', "record.writes === true && !await serves(record, 'on')", 'false', 'bunny: a service that does not show'],
   ['W28', 'install/engine.mjs', 'await draft();\n      try {', 'try {', 'bunny: "on" is not sent over a draft'],
@@ -257,7 +259,7 @@ const switchMutants = [
   ['W31', 'install/engine.mjs', "if (!publish) out('Only", "out('Only", 'bunny: --writes off says'],
   ['W32', 'install/bunny.mjs', 'await checkDraft();', '', 'bunny: a draft that changes while'],
   ['W33', 'install/engine.mjs', 'await backToOff(record, draft);', '', 'bunny: a last read of the published code that fails'],
-  ['W34', 'install/engine.mjs', '}, () => Date.parse(now()) < end);', '});', 'bunny: the wait for the running service ends'],
+  ['W34', 'install/engine.mjs', '{ sleep, inTime: () => Date.parse(now()) < end });', '{ sleep });', 'bunny: the wait for the running service ends'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.

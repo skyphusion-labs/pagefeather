@@ -14,15 +14,17 @@ import { homedir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { fromService } from '../../management/install/api.mjs';
+import { NEW_CONNECTION, quiet } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
 import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
 
 const COMMAND = '{"command":"test-change"}';
 const CHALLENGE_LIFE = 300000;
-// The wait after an install or a publish: this many service replies in a row, this far apart, is about 20
-// seconds or more. It reads at most SETTLE_LIMIT times.
-const SETTLE_RUN = 40, SETTLE_STEP = 500, SETTLE_LIMIT = 240;
+// A connection for each read, for the quiet wait. HTTP/2 would keep one connection.
+let oneEach = null;
+const newConnections = (url, init) => fetch(url, { ...init,
+  client: oneEach ??= Deno.createHttpClient({ http2: false, poolMaxIdlePerHost: 0 }) });
 const root = new URL('../../', import.meta.url);
 
 // The steps in the order of the report. A step with no result is "not run", never a pass.
@@ -175,7 +177,7 @@ export function workerChange(before, after, record, code) {
   must(after.served === JSON.stringify([[after.newest, 100]]), 'the newest version does not serve all requests');
 }
 
-export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = fetch,
+export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = newConnections,
   extra = {}, serve = startShipped, expiryWait = CHALLENGE_LIFE + 5000, waits = pause, teardownOnly = false,
   port, out = line => console.log(line) }) {
   const hosted = provider !== 'local';
@@ -239,8 +241,9 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   async function needed(name, body) { if (!await step(name, body)) throw new Error('stopped'); }
 
   let origin = null, stopServer = null;
-  // Replies that the service did not send: a count of those that came during a wait.
-  let waitingFor = 0, foreign = 0;
+  // Replies that the service did not send, and replies of the version from before the last change: a count
+  // of those that came during a wait.
+  let waitingFor = 0, foreign = 0, older = 0;
   // A reply as a failed check prints it, on one line, with no host, id or token.
   const said = (response, text, ours) => `status ${response.status}, ${response.headers.get('content-type') ?? 'no content type'}, ` +
     `${ours ? 'from the service' : 'not from the service'}, body: ${redact(text.replace(/\s+/g, ' ')
@@ -248,7 +251,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       .replace(/[A-Za-z0-9_-]{16,}/g, '<id>').replace(/(\d{1,3}\.){3}\d{1,3}/g, '<address>').slice(0, 200), known())}`;
   const send = async (path, { method = 'GET', token, headers = {}, body } = {}) => {
     const response = await fetchImpl(origin + path, { method, redirect: 'manual', body,
-      headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
+      headers: { ...NEW_CONNECTION, ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
       signal: AbortSignal.timeout(30000) });
     const text = await response.text();
     let json = null;
@@ -363,24 +366,25 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       stopServer = await serve(/^start: (.*)$/m.exec(printed)?.[1], origin);
     } else await settle();
   }
-  // After an install or a publish an edge can answer in place of the service. Measured live: for about 10
-  // seconds, mixed with replies of the service. So the wait ends only after service replies without a break
-  // over a longer time. A read that fails in any other way also starts the run again.
+  // After an install or a publish, an edge can answer in place of the service, and an old copy of the
+  // service can answer too (#4003). The wait is the quiet wait of the installer: each round reads the write
+  // switch and one other path, and each reply that is not the expected one starts the time again.
   async function settle() {
-    let row = 0, last = 'no reply';
+    let round = 0, last = 'no reply';
     waitingFor++;
     try {
-      for (let read = 0; read < SETTLE_LIMIT; read++) {
+      if (await quiet(async () => {
         try {
-          if (read % 2) want(await send('/no-such-path', { method: 'POST', body: '{}' }), 404, 'an unknown path');
+          const write = await submit('main', null, 'wait');
+          if (write.status !== (record().writes === true ? 401 : 404)) older++;
+          want(write, record().writes === true ? 401 : 404, 'the write switch');
+          if (round++ % 2) want(await send('/no-such-path', { method: 'POST', body: '{}' }), 404, 'an unknown path');
           else want(await send('/api/v1/health'), 200, 'health');
-          row++;
-        } catch (error) { row = 0; last = error.message; }
-        if (row === SETTLE_RUN) return;
-        await waits(SETTLE_STEP);
-      }
+          return true;
+        } catch (error) { last = error.message; throw error; }
+      }, { sleep: waits })) return;
     } finally { waitingFor--; }
-    throw new Error('the service did not answer without a break: ' + last);
+    throw new Error('not confirmed: the service did not answer without a break: ' + last);
   }
   async function until(ask, label) {
     waitingFor++;
@@ -716,6 +720,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     out(`${result.status.padEnd(7)}  ${name}${result.why ? ' (' + result.why + ')' : ''}`);
   }
   if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);
+  if (hosted) out(`replies of the version from before a change, during a wait: ${older}`);
   out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
   out('commands:\n  ' + [...new Set(commands)].join('\n  '));
   if (!clean) {

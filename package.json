@@ -91,6 +91,7 @@
     "management/hosts/cloudflare-config.mjs",
     "management/hosts/guard.mjs",
     "management/install/api.mjs",
+    "management/install/quiet.mjs",
     "management/install/bunny.mjs",
     "management/install/cloudflare.mjs",
     "management/install/command.mjs",

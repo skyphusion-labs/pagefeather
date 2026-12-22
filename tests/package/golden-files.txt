@@ -89,6 +89,7 @@ management/install/command.mjs
 management/install/engine.mjs
 management/install/local.mjs
 management/install/operator.mjs
+management/install/quiet.mjs
 management/install/record.mjs
 management/install/store-ops.mjs
 management/node-runner.mjs
