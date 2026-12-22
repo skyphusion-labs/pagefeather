@@ -7,8 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { ungatedBunnyDriver } from './bunny-driver.mjs';
-import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { fakeCloud, writingBunnyDriver } from './fixtures/fake-providers.mjs';
 import { fakePipeline } from './fixtures/hosted-databases.mjs';
 import { bunnyEnvironment } from './hosts/bunny-config.mjs';
 import { serviceStore } from './hosts/store.mjs';
@@ -264,14 +263,14 @@ test('bunny: off is sent before all other variables, and on after all of them', 
 
 // The variables of a Bunny script are live one by one, so a stop leaves old code with a mix of old and
 // new values. Two stores and two configurations that differ in each value, stopped after each send.
-// The driver is the one without the gate of this package, so that only the writer row can refuse.
+// The driver has writes on, so that only the writer row can refuse.
 test('bunny: each mix of old and new variables writes the matching store or refuses', async () => {
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
   const make = async (host, storeId, generation) => {
     const db = new DatabaseSync(':memory:');
     db.exec(schema);
     const fetcher = fakePipeline(db);
-    const driver = ungatedBunnyDriver({ endpoint: `https://${host}/v2/pipeline`, token: 'token-' + host, fetcher });
+    const driver = writingBunnyDriver({ endpoint: `https://${host}/v2/pipeline`, token: 'token-' + host, fetcher });
     const writers = managementStore(driver, { storeId, generation: 1 }).writers;
     await writers.initialize({ claimId: randomUUID(), actor: 'test' });
     if (generation === 2) await writers.advance({ claimId: randomUUID(), actor: 'test', phase: 'active' });
@@ -295,7 +294,7 @@ test('bunny: each mix of old and new variables writes the matching store or refu
       for (const name of names.slice(0, stop)) values[name] = after[name];
       const rows = () => stores.map(item => item.db.prepare('SELECT count(*) AS n FROM tenants').get().n);
       const had = rows();
-      const driver = ungatedBunnyDriver({ endpoint: `${values.PF_MANAGEMENT_DB_URL.replace('libsql:', 'https:')}/v2/pipeline`,
+      const driver = writingBunnyDriver({ endpoint: `${values.PF_MANAGEMENT_DB_URL.replace('libsql:', 'https:')}/v2/pipeline`,
         token: values.PF_MANAGEMENT_DB_TOKEN, fetcher });
       const createStore = serviceStore({ storeId: values.PF_MANAGEMENT_STORE_ID, generation: values.PF_MANAGEMENT_GENERATION });
       try { await createStore(driver).tenants.add({ claimId: randomUUID(), actor: 'test', tenant: 't' + stop }); }

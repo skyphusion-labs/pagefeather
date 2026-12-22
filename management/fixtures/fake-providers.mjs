@@ -62,6 +62,9 @@ export const REVOKE_DELAY_READS = 3;
 
 const reply = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
 
+// The Bunny driver with writes on, for a test that brings its own pipeline.
+export const writingBunnyDriver = config => gated(ungatedBunnyDriver(config), true);
+
 export function fakeCloud() {
   const state = {
     // now and expiry: a token with expires_at is refused from that time and the grace of the provider.
