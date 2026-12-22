@@ -258,7 +258,8 @@ export function stagingTables({ tables, cutoff: { at } }) {
     tokens: tables.tokens.map(row => ({ ...row, revoked_at: row.revoked_at ?? at })),
     // Queued work needs a new request and a new authorization.
     operations: tables.operations.map(row => row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row),
-    approvals: tables.approvals.map(row => row.consumed_at === null ? { ...row, expires_at: Math.min(row.expires_at, at) } : row),
+    // 0 and not the time of the snapshot, because the clock of the copy can be slow.
+    approvals: tables.approvals.map(row => row.consumed_at === null ? { ...row, expires_at: 0 } : row),
     enrollments: tables.enrollments.map(row => ({ ...row, revision: row.revision + 1 })),
     policies: tables.policies.map(row => ({ ...row, revision: row.revision + 1 })),
     passkeys: tables.passkeys.map(row => ({ ...row, enabled: 0 })),

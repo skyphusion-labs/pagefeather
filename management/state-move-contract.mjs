@@ -159,6 +159,11 @@ export const moveCases = {
         (await rows(f, revision + name + ' ORDER BY tenant, site')).map(row => ({ ...row, revision: row.revision + 1 })), name);
     }
 
+    const approvals = host => rows(host, 'SELECT id, consumed_at, expires_at FROM approvals ORDER BY id');
+    const expected = (await approvals(f)).map(row => row.consumed_at === null ? { ...row, expires_at: 0 } : row);
+    assert.ok(expected.some(row => row.expires_at === 0) && expected.some(row => row.expires_at > 0), 'control');
+    assert.deepEqual(await approvals(g), expected);
+
     // Nothing that was open works, also not with the tokens and passkeys back.
     const { open: old } = f;
     assert.deepEqual(await rows(g, 'SELECT count(*) AS n FROM tokens WHERE revoked_at IS NULL'), [{ n: 0 }]);
