@@ -94,6 +94,10 @@ printf 'Error: Failed to query available provider packages\n\nCould not retrieve
 printf 'Error: Failed to install provider from shared cache\n\nthe provider cache at /x has a copy of cloudflare/cloudflare 5.28.1 that doesn'"'"'t match any of the checksums recorded in the dependency lock file\n' > "$T/e/cache-mismatch"
 printf 'Error: Failed to install provider\n\nError while installing cloudflare/cloudflare v5.28.1: unsuccessful request to https://releases.hashicorp.com/x.zip: 503 Service Unavailable\n' > "$T/e/install503"
 printf 'Error: Failed to install provider\n\nError while installing cloudflare/cloudflare v5.28.1: unsuccessful request to https://releases.hashicorp.com/x.zip: 404 Not Found\n' > "$T/e/install404"
+# #4123: the text of Terraform 1.17.3 when the connection closes before any answer to the zip request (wrapped as printed).
+printf 'Error: Failed to install provider\n\nError while installing hashicorp/null v3.2.3: releases.hashicorp.com: Get\n"https://releases.hashicorp.com/terraform-provider-null/3.2.3/terraform-provider-null_3.2.3_linux_amd64.zip":\nEOF\n' > "$T/e/zip-eof"
+{ cat "$T/e/zip-eof"; printf '\nError: Inconsistent dependency lock file\n'; } > "$T/e/both-eof-lockfile"
+printf 'Error: Failed to install provider\n\nError while installing hashicorp/null v3.2.3: "local.zip": EOF\n' > "$T/e/file-eof"
 printf 'Error: CANARY-TF-STDERR-9f3a registry failed: could not query provider registry for registry.terraform.io/x/y: the request failed after 2 attempts, please try again later\n' > "$T/e/canary"
 
 # run_tf <plan> [helper args...]: runs the helper against $T/root with the stand-in. Sets RC; stdout in $T/out, stderr in $T/err.
@@ -136,7 +140,11 @@ run_tf "install404 ok" "$IN" -input=false
 check "a provider download 404 is not retried: one attempt" "$(attempts)" 1
 run_tf "install503 ok" "$IN" -input=false
 check "a provider download 503 is retried: success in 2 attempts" "$RC/$(attempts)" "0/2"
-for d in both-backend both-lock both-checksum both-lockfile both-403 both-key both-sig both-core both-refresh both-load cache-mismatch; do
+run_tf "zip-eof ok" "$IN" -input=false
+check "#4123 a provider zip that gets a bare EOF is retried: success in 2 attempts" "$RC/$(attempts)" "0/2"
+run_tf "file-eof ok" "$IN" -input=false
+check "#4123 an EOF that is not the answer to a GET is not retried: one attempt" "$(attempts)" 1
+for d in both-eof-lockfile both-backend both-lock both-checksum both-lockfile both-403 both-key both-sig both-core both-refresh both-load cache-mismatch; do
   run_tf "$d ok" "$IN" -input=false
   check "the registry error AND a deny signature ($d): one attempt, nonzero (R3)" "$(attempts)/$([ "$RC" != 0 ] && echo nonzero)" "1/nonzero"
 done

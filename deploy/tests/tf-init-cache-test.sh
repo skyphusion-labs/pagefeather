@@ -11,6 +11,9 @@
 #      one and the poison never runs; the same when the operator sets TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true (R14)
 #   5. control: the instrument reads a poisoned provider file as not-real, so the checks above could have failed
 #   6. the helper never edits the lock file
+#   7. #4123 a provider zip download that breaks once is retried and the init passes; one that always breaks fails, and
+#      the printed diagnostic names the cause and shows no environment value
+# Exit 0: every check passed. Exit 1: a check failed. An init that must pass and fails prints a bounded diagnostic.
 # Could not reach the registry for the first download: exit 3, "could not measure", never a pass. Run:
 #   bash deploy/tests/tf-init-cache-test.sh        (about 20 seconds)
 set -u
@@ -22,16 +25,30 @@ command -v python3 >/dev/null 2>&1 || { echo "could not measure: no python3 (the
 T=$(mktemp -d "${TMPDIR:-/tmp}/tfinit-cache.XXXXXX"); PROXY_PID=""
 trap '[ -z "$PROXY_PID" ] || { kill "$PROXY_PID"; wait "$PROXY_PID"; } 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
+# diag <file>: the last 30 lines of an init output, 300 characters each. Every value of this shell's environment and every
+# test path is replaced by its name first, so a job log gets the cause and no value.
+diag() {
+  echo "--- diagnostic (${1##*/}, last 30 lines) ---"
+  PF_DIAG_T="$T" python3 -I -c '
+import os, sys
+values = sorted(((v, k) for k, v in os.environ.items() if len(v) >= 6), key=lambda p: -len(p[0]))
+for line in open(sys.argv[1], errors="replace").read().splitlines()[-30:]:
+    for v, k in values:
+        line = line.replace(v, "<" + k + ">")
+    print("  " + line[:300])
+' "$1"
+  echo "--- end of diagnostic ---"
+}
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 mkdir -p "$T/home" "$T/seed"
 printf 'terraform {\n  required_providers {\n    null = { source = "hashicorp/null", version = "3.2.3" }\n  }\n}\n' > "$T/seed/main.tf"
 # The logging proxy: CONNECT only, one host per line in $T/hosts, then a plain tunnel.
 cat > "$T/proxy.py" <<'PY'
-import socket, threading, sys, select
+import os, socket, threading, sys, select
 srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("127.0.0.1", 0)); srv.listen(50)
 open(sys.argv[2], "w").write(str(srv.getsockname()[1]))
-def pipe(a, b):
+def pipe(a, b, broken):
     try:
         while True:
             r, _, _ = select.select([a, b], [], [], 30)
@@ -39,6 +56,7 @@ def pipe(a, b):
             for s in r:
                 d = s.recv(65536)
                 if not d: return
+                if broken and s is b: return  # closed at the first server byte: the client gets no answer
                 (b if s is a else a).sendall(d)
     except OSError:
         pass
@@ -53,9 +71,13 @@ def handle(c):
             buf += d
         host, port = buf.split(b"\r\n")[0].decode().split(" ")[1].rsplit(":", 1)
         with open(sys.argv[1], "a") as f: f.write(host + "\n")
+        # sys.argv[3] holds the releases.hashicorp.com connection to break: a number (counted since the log restarted) or "all".
+        which = open(sys.argv[3]).read().strip() if os.path.exists(sys.argv[3]) else ""
+        nth = str(open(sys.argv[1]).read().split().count("releases.hashicorp.com"))
+        broken = host == "releases.hashicorp.com" and which in (nth, "all")
         u = socket.create_connection((host, int(port)), timeout=20)
         c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        pipe(c, u)
+        pipe(c, u, broken)
     except Exception:
         c.close()
 while True:
@@ -63,25 +85,28 @@ while True:
     threading.Thread(target=handle, args=(c,), daemon=True).start()
 PY
 : > "$T/hosts"
-python3 -I "$T/proxy.py" "$T/hosts" "$T/port" & PROXY_PID=$!
+python3 -I "$T/proxy.py" "$T/hosts" "$T/port" "$T/break" & PROXY_PID=$!
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 [ -s "$T/port" ] || { echo "could not measure: the logging proxy did not start"; exit 3; }
 LIVE=http://127.0.0.1:$(cat "$T/port")
 DEAD=http://127.0.0.1:1
 # The lock file, made once by Terraform itself (the real hashes). Not made by the helper.
-if ! ( cd "$T/seed" && env -u TF_CLI_CONFIG_FILE -u TF_PLUGIN_CACHE_DIR HOME="$T/home" HTTPS_PROXY=$LIVE terraform init -input=false -no-color >"$T/seed.out" 2>&1 ) || [ ! -s "$T/seed/.terraform.lock.hcl" ]; then
-  echo "could not measure: the first init (needs the registry) failed"; tail -5 "$T/seed.out"; exit 3
+if ! ( cd "$T/seed" && env -i PATH="$PATH" HOME="$T/home" TMPDIR="$T" HTTPS_PROXY=$LIVE terraform init -input=false -no-color >"$T/seed.out" 2>&1 ) || [ ! -s "$T/seed/.terraform.lock.hcl" ]; then
+  echo "could not measure: the first init (needs the registry) failed"; diag "$T/seed.out"; exit 3
 fi
 rm -rf "$T/seed/.terraform"
 LOCK_SUM=$(cksum < "$T/seed/.terraform.lock.hcl")
 mkroot() { rm -rf "$1"; mkdir -p "$1"; cp "$T/seed/main.tf" "$1/"; [ "${2:-lock}" = nolock ] || cp "$T/seed/.terraform.lock.hcl" "$1/"; }
 # run <dir> <proxy url> [env words...]: the helper on that root; the default cache under the test HOME; the hosts log restarted.
+# A retry waits 2, 4 and 6 s, so one short network fault does not use all the tries.
 run() {
   local d=$1 px=$2; shift 2
   : > "$T/hosts"
-  env -i PATH="$PATH" HOME="$T/home" TMPDIR="$T" HTTPS_PROXY=$px PF_TF_INIT_DELAY_S=0 "$@" \
+  env -i PATH="$PATH" HOME="$T/home" TMPDIR="$T" HTTPS_PROXY=$px PF_TF_INIT_DELAY_S=2 "$@" \
     bash "$HELPER" "$d" -input=false -no-color >"$T/out" 2>"$T/err"
 }
+# passes <label> <status>: an init that must pass. A failure shows why, before the next run overwrites the output.
+passes() { check "$1" "$2" 0; [ "$2" = 0 ] || diag "$T/err"; }
 hosts() { sort -u "$T/hosts" | tr '\n' ' '; }
 CACHE="$T/home/.pagefeather/tf-plugin-cache"
 pbin() { find "$CACHE/registry.terraform.io/hashicorp/null/3.2.3" -type f -name 'terraform-provider-null*' 2>/dev/null | head -1; }
@@ -91,21 +116,22 @@ real_in() { local f; f=$(installed "$1"); [ -n "$f" ] && [ "$(wc -c < "$f" | tr 
 
 # 1 cold cache
 mkroot "$T/r1"; run "$T/r1" "$LIVE"; rc=$?
-check "cold cache, registry reachable: exit 0" "$rc" 0
+passes "cold cache, registry reachable: exit 0" "$rc"
 check "...the provider was downloaded (releases.hashicorp.com contacted)" "$(grep -c releases.hashicorp.com "$T/hosts" | awk '{print ($1 > 0) ? "yes" : "no"}')" yes
 check "...it is now in the cache, a directory of mode 0700" "$([ -n "$(pbin)" ] && echo cached)/$(ls -ld "$CACHE" | cut -c1-10)" "cached/drwx------"
 check "...and the helper did not change the lock file" "$(cksum < "$T/r1/.terraform.lock.hcl")" "$LOCK_SUM"
 # 2 warm cache
 mkroot "$T/r2"; run "$T/r2" "$LIVE"; rc=$?
-check "warm cache, registry reachable: exit 0" "$rc" 0
+passes "warm cache, registry reachable: exit 0" "$rc"
 check "...NO download (releases.hashicorp.com not contacted); hosts: $(hosts)" "$(grep -c releases.hashicorp.com "$T/hosts")" 0
 check "...and the real provider is in the root" "$(real_in "$T/r2")" real
 # 3 registry cut
-rm -rf "$CACHE"; mkroot "$T/r3"; run "$T/r3" "$DEAD"; rc=$?
+rm -rf "$CACHE"; mkroot "$T/r3"; run "$T/r3" "$DEAD" PF_TF_INIT_DELAY_S=0; rc=$?
 check "cold cache, registry cut: init fails (R18: a first init needs the registry)" "$([ "$rc" != 0 ] && echo failed || echo "rc=$rc")" failed
 check "...classed a registry error and retried (3 waits, then gave up)" "$(grep -c 'next in' "$T/err")/$(grep -c 'tf_init: .*giving up' "$T/err")" "3/1"
-mkroot "$T/r3b"; run "$T/r3b" "$LIVE"   # warm the cache again
-mkroot "$T/r3c"; run "$T/r3c" "$DEAD"; rc=$?
+mkroot "$T/r3b"; run "$T/r3b" "$LIVE"; rc=$?
+passes "the cache is warm again: exit 0" "$rc"
+mkroot "$T/r3c"; run "$T/r3c" "$DEAD" PF_TF_INIT_DELAY_S=0; rc=$?
 check "WARM cache, registry cut: still fails (R18: the warm cache saves the download, not the registry round trip)" "$([ "$rc" != 0 ] && echo failed || echo "rc=$rc")" failed
 check "...and is retried as a registry error" "$(grep -c 'next in' "$T/err")" 3
 # 4 poison
@@ -114,7 +140,7 @@ poison_case() { # poison_case <label> [env words]
   rm -f "$T/POISON-RAN"; poison || { echo "FAIL the cached provider file was not found"; fails=$((fails + 1)); return; }
   local pb; pb=$(pbin)
   mkroot "$T/rp"; run "$T/rp" "$LIVE" "$@"; local rc=$?
-  check "POISON ($label): init exits 0 (Terraform replaced the bad entry)" "$rc" 0
+  passes "POISON ($label): init exits 0 (Terraform replaced the bad entry)" "$rc"
   check "POISON ($label): the poisoned file never ran" "$([ -e "$T/POISON-RAN" ] && echo ran || echo no)" no
   check "POISON ($label): the root got the REAL provider, not the poison" "$(real_in "$T/rp")" real
   check "POISON ($label): the lock refused the entry, so the real package was downloaded again" "$(grep -c releases.hashicorp.com "$T/hosts" | awk '{print ($1 > 0) ? "yes" : "no"}')" yes
@@ -129,7 +155,17 @@ poison_case "operator sets TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true, 
 rm -f "$T/POISON-RAN"; poison
 mkdir -p "$T/ctl/.terraform/providers/x"; cp "$(pbin)" "$T/ctl/.terraform/providers/x/terraform-provider-null_v3.2.3_x5"
 check "CONTROL: a root holding the poisoned file reads as not-real (the checks above can go red)" "$(real_in "$T/ctl")" not-real
+# 7 a broken provider download (#4123). Connection 1 to releases.hashicorp.com is the checksum list, connection 2 the zip.
+rm -rf "$CACHE"; mkroot "$T/r7"; echo 2 > "$T/break"; run "$T/r7" "$LIVE"; rc=$?
+passes "the provider zip download breaks once: exit 0" "$rc"
+check "...after exactly one retry" "$(grep -c 'next in' "$T/err")" 1
+rm -rf "$CACHE"; mkroot "$T/r7b"; echo all > "$T/break"; run "$T/r7b" "$LIVE" PF_TF_INIT_DELAY_S=0; rc=$?
+rm -f "$T/break"
+check "every download breaks: init fails" "$([ "$rc" != 0 ] && echo failed || echo "rc=$rc")" failed
+said=$(diag "$T/err")
+check "...the diagnostic names the download that failed" "$(grep -q releases.hashicorp.com <<<"$said" && echo named)" named
+check "...and shows no test path or PATH value" "$(grep -cF -e "$T" -e "$PATH" <<<"$said")" 0
 rm -rf "$CACHE"
 
 echo "$fails failing check(s)"
-exit "$fails"
+[ "$fails" = 0 ] || exit 1
