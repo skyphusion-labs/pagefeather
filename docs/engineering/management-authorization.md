@@ -98,7 +98,7 @@ A confirmation string cannot grant approval.
 The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
 exceptions for #3231, under a site policy: a passkey assertion for one exact
 package change, or for a code-only return to a verified release. The store has the
-tables and the atomic methods for the first one. WebAuthn verification, routes and execution are not implemented. A bearer token never approves its own request.
+tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) exist, but no host serves the routes. Execution is not implemented. A bearer token never approves its own request.
 
 A bearer token approves site work only: write, restore, remove and delete data.
 The list is `approvalActions` in `management/actions.mjs`, and both the approval
@@ -148,6 +148,89 @@ integration remains disabled.
 If you suspend a site, no queued operation of that site can be confirmed with a
 passkey. A test change that was confirmed before the suspension still gets its
 end, because that end changes only the record. It has no effect on the site.
+
+## Passkeys
+
+`management/webauthn.mjs` verifies WebAuthn replies. `management/passkeys.mjs`
+holds the registration and confirmation flow and its four route handlers.
+Both use Web Crypto only, with no dependency and no host API.
+
+**The routes are off.** No host imports them, and a test proves that each host
+answers 404 for them. Before a host serves them, the store needs a limit on
+live challenges and a cleanup of expired ones
+([#3894](https://github.com/skyphusion-labs/pagefeather/issues/3894)). Until then, a stranger with an operation
+ID or a live link could add rows without a limit.
+
+| POST below `/api/v1/tenants/{tenant}/sites/{site}/passkeys/` | Body | Reply |
+| --- | --- | --- |
+| `registration/begin` | `link` | `nonce`, `options` |
+| `registration/finish` | `link`, `nonce`, `credentialId`, `clientDataJSON`, `attestationObject` | `pendingId`, `shortCode` |
+| `decision/begin` | `operationId`, `purpose` | `nonce`, `options`, `change` |
+| `decision/finish` | `operationId`, `purpose`, `nonce`, `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` | `operationId`, `changeId`, `state`, `adminOrigin` |
+
+Each member is a string, and binary values are base64url text with no padding.
+`purpose` is `confirm` or `refuse`. The body is the exact output of
+`JSON.stringify`, 16 KiB at most. `options` is the `publicKey` value for
+the browser, with `challenge` and `user.id` as base64url text.
+
+### Checks before the flow
+
+A route refuses a request that carries `Authorization` or a query, a
+`Sec-Fetch-Site` that is not exactly `same-origin`, an `Origin` that is not
+exactly the management origin, a content type that is not exactly
+`application/json`, and a body with a missing, extra or repeated member. It
+sets no cookie and sends no CORS header. An error is one fixed code.
+Each refusal of the flow is `refused`, so the reply does not say which check failed.
+`unknown` means that the reply of the store was lost. Read the state. Do not send
+the request again.
+
+### What the passkey signs
+
+The challenge is the SHA-256 of 256 random bits (the nonce), the purpose and the
+record. The record of a decision is the tenant, site, operation ID, change digest,
+enrollment revision and policy revision. The record of a registration is the
+tenant, site and link digest. The service keeps only the digest of the
+challenge. The page returns the nonce, and the service makes the challenge again
+from the stored record. Thus an assertion for one change is not valid for another.
+The statement that uses the challenge checks each of these fields again.
+
+### What the verifier checks
+
+- The type, the challenge, the exact origin and the RP ID hash.
+- No cross-origin frame. `topOrigin` is refused, whatever its value.
+- User presence and user verification.
+- ES256 on P-256, or RS256 with 2048 to 4096 bits and exponent 65537. No other
+  algorithm. The verifier checks that an ES256 point is on the curve, because one
+  host (Deno) accepts a point that is not.
+- The signature. ES256 must be in strict DER form.
+- The credential ID and the counter. The counter must grow, or be zero each time.
+- The backup flags. Backup eligibility must not change after registration. The
+  store keeps both flags and the counter.
+- One correct form of each input. It refuses trailing bytes, repeated keys and
+  CBOR that is not in its shortest form.
+
+The RP ID is the full host of the management origin. The flow refuses a site if
+its WordPress admin host equals the RP ID or is below it.
+
+### Limits
+
+- **Attestation is not trusted.** The service asks for none, and it ignores a
+  statement that arrives. It cannot say which device or product holds the key.
+  Registration also has no proof that the person holds the private key. The one-time
+  link and the short code that the operator compares are the control.
+- A synced passkey is accepted. The backup flags are recorded, and no policy
+  refuses them yet.
+- The service does not keep the assertion. The audit row names the principal and not
+  the credential ([#3888](https://github.com/skyphusion-labs/pagefeather/issues/3888)).
+- The operation ID is random, with 122 bits. A person who has it can read the stored
+  change through `decision/begin` before any passkey is used.
+- A confirmed test change stays `running` until an executor finishes it (#3234).
+- A passkey for `localhost` is shared by every port and local program. It gives no
+  defence against a different program of the same user. A service at `127.0.0.1` has
+  no RP ID, so it has no passkeys.
+- The tests use a software authenticator and fixed vectors from the W3C. No
+  physical authenticator or browser is tested yet (#3868). The store cases run on local
+  SQLite only until the D1 and Bunny Database adapters exist.
 
 ## Evidence and recovery
 
