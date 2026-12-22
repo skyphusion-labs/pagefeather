@@ -14,7 +14,12 @@ $pf_site_login = $pf_site_path === '/site/wp-login.php';
 $rehearsal = is_file(__DIR__ . '/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php');
 $ajax = $rehearsal && $pf_site_path === '/site/wp-admin/admin-ajax.php';
 $editor = $rehearsal && in_array($pf_site_path, ['/site/wp-admin/post-new.php', '/site/wp-admin/post.php'], true);
-$pf_site_admin = $editor || $ajax || in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
+$general = $rehearsal && $pf_site_path === '/site/wp-admin/options.php';
+$screen = $rehearsal && in_array($pf_site_path, [
+    '/site/wp-admin/edit.php', '/site/wp-admin/upload.php',
+    '/site/wp-admin/profile.php', '/site/wp-admin/options-general.php',
+], true);
+$pf_site_admin = $screen || $general || $editor || $ajax || in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
 $pf_site_host = parse_url(PF_WASI_ORIGIN, PHP_URL_HOST);
 $_SERVER['REQUEST_METHOD'] = PF_WASI_SITE_METHOD;
 $_SERVER['REQUEST_URI'] = PF_WASI_SITE_URI;
@@ -22,7 +27,7 @@ $_SERVER['HTTP_HOST'] = $pf_site_host;
 $_SERVER['SERVER_NAME'] = $pf_site_host;
 $_SERVER['SERVER_PORT'] = '443';
 $_SERVER['HTTPS'] = 'on';
-$_SERVER['SCRIPT_NAME'] = $pf_site_admin ? (($editor || $ajax) ? $pf_site_path : '/site/wp-admin/index.php') : ($pf_site_login ? '/site/wp-login.php' : '/site/index.php');
+$_SERVER['SCRIPT_NAME'] = $pf_site_admin ? (($screen || $general || $editor || $ajax) ? $pf_site_path : '/site/wp-admin/index.php') : ($pf_site_login ? '/site/wp-login.php' : '/site/index.php');
 $_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
 $_SERVER['QUERY_STRING'] = $pf_site_query ?? '';
 parse_str($_SERVER['QUERY_STRING'], $_GET);
@@ -45,7 +50,7 @@ foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
         $_COOKIE[$pf_cookie_name] = rawurldecode($pf_cookie_value);
     }
 }
-if (($pf_site_login || $ajax || ($rehearsal && $pf_site_path === '/site/wp-admin/options-permalink.php')) && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
+if (($pf_site_login || $general || $ajax || ($rehearsal && $pf_site_path === '/site/wp-admin/options-permalink.php')) && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
     parse_str(PF_WASI_UPLOAD, $_POST);
 }
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
@@ -237,11 +242,21 @@ if ($ajax) {
     }
     return;
 }
-if ($rehearsal && in_array($pf_site_path, ['/site/wp-admin/options-permalink.php', '/site/wp-admin/themes.php'], true)) {
+if ($general || ($rehearsal && in_array($pf_site_path, ['/site/wp-admin/options-permalink.php', '/site/wp-admin/themes.php'], true))) {
     if (!current_user_can('manage_options')) {
         http_response_code(403);
         echo 'Forbidden';
         return;
+    }
+    if ($general) {
+        if (($_POST['action'] ?? '') !== 'update' || ($_POST['option_page'] ?? '') !== 'general'
+            || !is_string($_POST['_wpnonce'] ?? null)) {
+            http_response_code(400);
+            echo 'Invalid settings form.';
+            return;
+        }
+        // Restrict the core redirect to the form served by this fixture.
+        $_REQUEST['_wp_http_referer'] = '/site/wp-admin/options-general.php';
     }
     $activate = $pf_site_path === '/site/wp-admin/themes.php' && isset($_GET['action']);
     if ($activate && (($_GET['action'] ?? '') !== 'activate'
@@ -255,10 +270,11 @@ if ($rehearsal && in_array($pf_site_path, ['/site/wp-admin/options-permalink.php
     // exits PHP before the embedding host can persist the changed database.
     if ($activate || PF_WASI_SITE_METHOD === 'POST') {
         final class PF_Settings_Saved extends Exception {}
-        $target = admin_url($activate ? 'themes.php?activated=true' : 'options-permalink.php?settings-updated=true');
+        $settings = $general ? 'options-general.php' : 'options-permalink.php';
+        $target = admin_url($activate ? 'themes.php?activated=true' : $settings . '?settings-updated=true');
         add_filter('x_redirect_by', static function ($by, $status, $location) use ($target) {
-            if ($status === 302 && $location === $target) {
-                throw new PF_Settings_Saved($location);
+            if ($status === 302 && ($location === $target || $location === substr($target, strlen(PF_WASI_ORIGIN)))) {
+                throw new PF_Settings_Saved($target);
             }
             return $by;
         }, PHP_INT_MAX, 3);
@@ -276,6 +292,16 @@ if ($pf_site_admin) {
     if (!is_user_logged_in()) {
         wp_safe_redirect(wp_login_url(admin_url()));
         echo 'Sign in to WordPress.';
+        return;
+    }
+    if ($screen) {
+        if (array_diff(array_keys($_GET), $pf_site_path === '/site/wp-admin/edit.php' ? ['s', 'post_status', 'post_type', 'paged'] : ['settings-updated'])) {
+            http_response_code(400);
+            echo 'Unsupported screen query.';
+            return;
+        }
+        chdir(ABSPATH . 'wp-admin');
+        require ABSPATH . 'wp-admin/' . basename($pf_site_path);
         return;
     }
     if ($editor) {

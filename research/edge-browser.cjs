@@ -45,6 +45,21 @@ async function run() {
     await page.fill('#user_pass', process.env.WP_PASSWORD);
     await page.click('#wp-submit');
     await page.waitForSelector('#wpadminbar');
+    phase = 'admin';
+    // Record all four screens even if one is unavailable or redirects to login.
+    for (const [name, selector] of [
+      ['edit.php', '#posts-filter'],
+      ['upload.php', 'body.upload-php'],
+      ['profile.php', '#your-profile'],
+      ['options-general.php', '#timezone_string'],
+    ]) {
+      const url = base + '/wp-admin/' + name;
+      const response = await page.goto(url);
+      if (!response?.ok() || page.url() !== url || !await page.locator(selector).count()) {
+        bad.add('unavailable ' + name);
+      }
+    }
+    assert.equal(bad.size, 0);
     phase = 'editor';
     const editor = await page.goto(base + '/wp-admin/post-new.php');
     assert(editor.ok());
