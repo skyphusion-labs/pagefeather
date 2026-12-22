@@ -8,6 +8,26 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRemotePacks, createFetchBudget, REMOTE_HOLD_BYTES, REMOTE_FETCH_CAP, SITE_FETCH_CAP, SITE_HOLD_BYTES } from '../remote-packs.mjs';
 
+// pagefeather#4063: a fetched pack is checked with SHA-256, which is async and slow on a loaded host. A fixed
+// sleep after a fetch resolves can end before the check does. Track the checks and wait for them.
+const digest = crypto.subtle.digest.bind(crypto.subtle);
+const checks = new Set();
+crypto.subtle.digest = (...args) => {
+	const p = digest(...args);
+	checks.add(p);
+	p.finally(() => checks.delete(p));
+	return p;
+};
+// Every check that has started is done, and so is what follows it in the same turn (parse, hold, mark).
+const turn = () => new Promise((r) => setImmediate(r));
+const settle = async () => {
+	await turn();
+	while (checks.size) {
+		await Promise.allSettled(checks);
+		await turn();
+	}
+};
+
 // Three packs of 1000 bytes; file fN lives in pack N. parse() gives each pack one entry.
 const bytes = [0, 1, 2].map((n) => new Uint8Array(1000).fill(n + 1));
 const index = {
@@ -318,7 +338,7 @@ function gated(extra = {}) {
 			return new Promise((res) => waiting.set(n, () => res(mutate[n] ? mutate[n](bytes6[n].slice()) : bytes6[n].slice())));
 		},
 	});
-	const release = async (n) => { waiting.get(n)(); await new Promise((r2) => setTimeout(r2, 5)); };
+	const release = async (n) => { waiting.get(n)(); await settle(); };
 	// Parsing and insertion happen in the same turn. Wait for parsing when
 	// a test needs the pack to be held after release.
 	const releaseAndWaitForParse = (n) => new Promise((resolve) => {
@@ -414,7 +434,6 @@ test('an open that joins a read-ahead fetch which then fails fetches the pack it
 	await p0;
 	const join = r.open('f1'); // pack 1 is in flight, started by the read-ahead
 	await release(1); // it fails the check
-	await new Promise((r2) => setTimeout(r2, 5));
 	assert.equal(started.filter((x) => x === 'oc-1.zip').length, 2, 'the joining open fetched it again');
 	await release(1);
 	await join;
@@ -484,7 +503,7 @@ function gatedP(extra = {}) {
 			return new Promise((res) => waiting.set(n, () => res(mutate[n] ? mutate[n](bytesP[n].slice()) : bytesP[n].slice())));
 		},
 	});
-	const release = async (n) => { waiting.get(n)(); await new Promise((r2) => setTimeout(r2, 5)); };
+	const release = async (n) => { waiting.get(n)(); await settle(); };
 	return { r, started, stats, release };
 }
 
@@ -635,7 +654,7 @@ test('boot plan: the held high-water stays at the hold budget; no plan keeps the
 		});
 		if (r.kick) r.kick();
 		for (let n = 0; n < N; n++) await open(r, 'f' + n);
-		await new Promise((r2) => setTimeout(r2, 5));
+		await settle();
 		r.endRequest();
 		return { held: r.lastHeldMax(), n: stats.rfN };
 	};
