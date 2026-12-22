@@ -2112,7 +2112,7 @@ site_title_ok() { # site_title_ok <url> <want>
 # Poll the deployed build. Exit 4 if the final probe could not resolve or connect
 # to the host. Other verification failures keep exit 1.
 wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
-  local t0=$SECONDS b evicted=0 text response curl_rc
+  local t0=$SECONDS b next_evict=${BUILD_EVICT_AFTER:-20} evicted=0 text response curl_rc
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
   while :; do
     curl_rc=0
@@ -2133,20 +2133,23 @@ if isinstance(value, str):
     [ "$b" = "$3" ] && { echo "  $6 $b live after $((SECONDS - t0)) s"; return 0; }
     case "$curl_rc" in
       5|6|7)
-        if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-60}" ]; then
+        if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-180}" ]; then
           echo "could not reach $1 to read $6 (exit status $curl_rc from curl)" >&2
           return 4
         fi
         ;;
       *)
-        if [ "$4" = "_build" ] && [ "$evicted" = 0 ] && [ $((SECONDS - t0)) -ge "${BUILD_EVICT_AFTER:-20}" ]; then
+        if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-180}" ]; then
+          echo "the new $6 $3 did not go live in ${BUILD_WAIT:-180} s (last: ${b:-none})" >&2
+          return 1
+        fi
+        # pagefeather#4105: the object can come back on the OLD version while the new one still spreads, so one evict is not
+        # enough. After the first, only an old build that ANSWERS is evicted again: no answer can be the new build booting.
+        # A repeat needs a full interval before BUILD_WAIT, so that a rollback does not start inside its drain (#4110).
+        if [ "$4" = "_build" ] && { [ "$evicted" = 0 ] || { [ -n "$b" ] && [ $((SECONDS - t0 + ${BUILD_EVICT_AFTER:-20})) -le "${BUILD_WAIT:-180}" ]; }; } && [ $((SECONDS - t0)) -ge "$next_evict" ]; then
           echo "  the old build still runs after $((SECONDS - t0)) s; calling /_evict (best-effort)" >&2
           curl_cfg "$text" -s -o /dev/null -m 30 "$1/_evict" || true
-          evicted=1
-        fi
-        if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-60}" ]; then
-          echo "the new $6 $3 did not go live in ${BUILD_WAIT:-60} s (last: ${b:-none})" >&2
-          return 1
+          evicted=1; next_evict=$((SECONDS - t0 + ${BUILD_EVICT_AFTER:-20}))
         fi
         ;;
     esac
@@ -2155,7 +2158,7 @@ if isinstance(value, str):
 }
 
 # Poll the object's running build. If it has not flipped by BUILD_EVICT_AFTER,
-# call /_evict once, then keep polling to BUILD_WAIT (#35).
+# call /_evict, and again every BUILD_EVICT_AFTER while the old build still answers, up to BUILD_WAIT (#35, #4105).
 wait_build() { # <origin> <token> <want>
   wait_build_probe "$@" _build build build
 }
