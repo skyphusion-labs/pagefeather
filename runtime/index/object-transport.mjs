@@ -110,8 +110,8 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 	// The hint applies only when the object is made. D1's primary is in the
 	// Chicago area; "enam" is Eastern North America.
 	let t0 = Date.now();
-	// A GET or HEAD that dies in an object reset (memory #335, or storage #398) is sent once more
-	// (object-error.mjs fetchWithMemoryRetry); each attempt makes its own stub and request. A #605 no-answer on GET/HEAD/OPTIONS is retried once.
+	// A read that dies in an object reset (memory #335, or storage #398) is sent once more (not one that may write: #4037)
+	// (object-error.mjs fetchWithMemoryRetry); each attempt makes its own stub and request. A #605 no-answer on such a read is retried once.
 	// #605: if this attempt has not started answering within the deadline, abort it. Exempt
 	// paths (install, import, sqlimport, cron) pass 0 and are not cut. 0 also means the
 	// operator set OBJECT_CALL_DEADLINE_S=off.
@@ -149,13 +149,13 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 			return callPhpObject(stub, sent, {
 				deadlineMs: objectDeadlineMs,
 				controller: ac,
-				method: req.method,
+				request: req,
 				objectName: name,
 				json: wantsJson(url.pathname, url.search, req.headers.get('accept')),
 				pfReq,
 			});
 		},
-		req.method,
+		req,
 		async (e, a) => console.log(JSON.stringify({ m: isObjectCallDeadline(e) ? 'object-deadline-retry' : 'isolate-reset-retry', attempt: a, kind: classifyObjectError(e) || (isObjectCallDeadline(e) ? 'no-answer' : null), path: url.pathname, deadlineMs: e.deadlineMs || null, ...(await memIdOf(req, env)), error: String(e.message).slice(0, 200) })),
 		// bd1201 (#1580): retry only a dead attempt that kept nothing: no frame (it never wrote), or a frame proven rolled back.
 		// A frame the probe cannot read while frames are on is unknown, so it is not retried either.
@@ -172,8 +172,8 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 		throw e;
 	});
 	if (res.gone) {
-		console.log(JSON.stringify({ m: 'disconnect', path: url.pathname, method: req.method, call: callId, writeLoss: disconnectAnswer(req.method).headers.get('x-write-loss') }));
-		return disconnectAnswer(req.method);
+		console.log(JSON.stringify({ m: 'disconnect', path: url.pathname, method: req.method, call: callId, writeLoss: disconnectAnswer(req).headers.get('x-write-loss') }));
+		return disconnectAnswer(req);
 	}
 	if (res.deadline) {
 		console.log(JSON.stringify({ m: 'object-deadline', path: url.pathname, method: req.method, deadlineMs: res.deadlineMs, attempts: res.attempts, call: callId, ...(await memIdOf(req, env)), answered: res.deadline.status }));
@@ -199,11 +199,11 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 		const reset = isResetKind(kind);
 		const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal' : 'overloaded';
 		console.log(JSON.stringify({ m: tag, kind, path: url.pathname, retried, ...(await memIdOf(req, env)), call: callId, error: String(e.message).slice(0, 200) }));
-		// A method that may have written (anything but GET, HEAD or OPTIONS) and died in a reset,
+		// A request that may have written (object-error.mjs mayWrite) and died in a reset,
 		// or in a platform internal error (#1004): its earlier writes may be saved (#350; #398 saw
 		// a page create and a delete saved), so no 503 "try again" and never the dispatcher 502
 		// (write-loss.mjs). The frame probe answers rolled back only when it proves rollback.
-		if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {
+		if (objectErrorOutcome(kind, req, res.unsafe === true) === 'write-loss') {
 			// #352: "nothing was saved" only when the object PROVES the frame rolled back.
 			const fr = await frameProbe(env, name, pfReq);
 			console.log(JSON.stringify({ m: 'frame-probe', phase: 'request-killed', state: fr ? fr.state : null, points: fr ? fr.points : null }));
@@ -243,7 +243,7 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 	out.headers.set('x-php-object', name);
 	// A Store API checkout refused because the verifier was unreachable: nothing was written, so
 	// the client may retry (#351).
-	const ra = retryAfterFor(pre && pre.route, pre && pre.res, out.status);
+	const ra = retryAfterFor(pre && pre.route, pre && pre.res, out.status, out.headers);
 	if (ra) out.headers.set('retry-after', ra);
 	// The answer came from the retry after a memory reset (#335): the instrument for the A/B.
 	if (retried) out.headers.set('x-isolate-retry', '1');

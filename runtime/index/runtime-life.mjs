@@ -1,6 +1,7 @@
 // Retire and reuse the Worker runtime using its caller-owned state.
 import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
+import { objectCacheBulkChange } from './object-cache.mjs';
 
 export function createRuntimeLife(rt, ctx) {
 	// #1177: a runtime is booted or booting in this isolate, so a local run adds no boot.
@@ -70,15 +71,25 @@ export function createRuntimeLife(rt, ctx) {
 // One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
 // The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
-export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle }) {
+export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc }) {
 	const { runWpCli } = await import('../wp-cli-run.mjs');
 	return withPhp(async () => {
-		dropRuntimeIdle();
-		const booted = await boot(origin);
+		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
+		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
+		let result, moved;
 		try {
-			return await runWpCli(booted.php, argv, ctl || {});
+			dropRuntimeIdle();
+			const booted = await boot(origin);
+			try {
+				result = await runWpCli(booted.php, argv, ctl || {});
+			} finally {
+				dropRuntime();
+			}
 		} finally {
-			dropRuntime();
+			moved = await objectCacheBulkChange(oc);
 		}
+		if (moved) return result;
+		// #4016: the command ran, so its output stays, and the answer says what did not happen.
+		return { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The command ran, but the object cache token could not be changed afterwards, so old cached values can be read. Run wp cache flush.\n` };
 	});
 }

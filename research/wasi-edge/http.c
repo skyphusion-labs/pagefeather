@@ -1376,6 +1376,10 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
 
 #ifdef PF_WASI_CONFORMANCE
     if (method == PF_HTTP_TYPES_METHOD_GET
+        && (has_path_prefix(uri, "/site/wp-admin/themes.php?action=activate&")
+            || matches_route(uri, "/site/wp-admin/themes.php?activated=true")
+            || matches_route(uri, "/site/wp-admin/options-permalink.php?settings-updated=true"))) return "GET";
+    if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/wp-admin/post-new.php")
             || has_path_prefix(uri, "/site/wp-admin/post-new.php?")
             || has_path_prefix(uri, "/site/wp-admin/post.php?"))) return "GET";
@@ -1616,7 +1620,8 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
 #ifdef PF_WASI_CONFORMANCE
     // Opening the editor creates an auto-draft used by later REST requests.
     if (matches_route(uri, "/site/wp-admin/post-new.php")
-        || has_path_prefix(uri, "/site/wp-admin/post-new.php?")) write = true;
+        || has_path_prefix(uri, "/site/wp-admin/post-new.php?")
+        || has_path_prefix(uri, "/site/wp-admin/themes.php?action=activate&")) write = true;
 #endif
     struct response_body *snapshot = calloc(1, sizeof(*snapshot));
     struct response_body *body = calloc(1, sizeof(*body));
@@ -1698,8 +1703,14 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
         write = false;
     }
 #endif
-    bool login_redirect = matches_route(uri, "/site/wp-login.php") && site.status == 302;
-    if (write && (site.status < 300 || login_redirect) && !(cron && site.status == 204)) {
+    bool commit_redirect = site.status == 302 && matches_route(uri, "/site/wp-login.php");
+#ifdef PF_WASI_CONFORMANCE
+    // Only a successful core settings redirect supplies a new snapshot.
+    if (write && site.status == 302 && changed->length && site.location[0]
+        && (matches_route(uri, "/site/wp-admin/options-permalink.php")
+            || has_path_prefix(uri, "/site/wp-admin/themes.php?action=activate&"))) commit_redirect = true;
+#endif
+    if (write && (site.status < 300 || commit_redirect) && !(cron && site.status == 204)) {
         if (!changed->length) goto finish;
         char route[sizeof("/fixture/commit/") + 64] = "/fixture";
         if (site.asset) {

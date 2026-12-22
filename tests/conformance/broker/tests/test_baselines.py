@@ -1,5 +1,6 @@
 """Baselines, the diff and the sweep (rc1212 R1 to R6 controls, adapted to the mr1214 lanes). Offline; every id is fake."""
 import copy, json, os, unittest
+import unittest.mock
 from _h import b, par, mk, B4Case, FakeCF, ok, state, make_inv, routes_for, H, PAID, FREE, OUT
 
 SHAPE = os.path.join(OUT, "tests", "shape")

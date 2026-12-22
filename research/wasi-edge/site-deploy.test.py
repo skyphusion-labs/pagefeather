@@ -392,3 +392,32 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "in use" in str(error)
         else:
             raise AssertionError("a shared binary was eligible for deletion")
+
+# A preset or a redirect alone cannot establish that a settings change persisted.
+settings_job = runpy.run_path(str(deploy.source / 'check-wp-settings.py'))
+base = 'https://pagefeather-wasi-012345abcdef-92.fastedge.app/site'
+admin = base + '/wp-admin/'
+
+def settings_site(saved_link, saved_theme):
+    site = Mock(base=base)
+    def form(value):
+        return (200, {}, b'name="_wpnonce" value="abcdef" name="permalink_structure" value="' + value + b'"')
+    destination = (200, {}, b'<div id="wpadminbar">')
+    site.req.side_effect = [
+        form(b''),
+        (302, {'Location': admin + 'options-permalink.php?settings-updated=true'}, b''), destination,
+        form(saved_link),
+        (200, {}, b'action=activate&amp;stylesheet=twentytwentyone&amp;_wpnonce=abc123'),
+        (302, {'location': admin + 'themes.php?activated=true'}, b''), destination,
+    ]
+    site.json.side_effect = [(200, [{'stylesheet': 'pagefeather-wasi-fixture'}]), (200, [{'stylesheet': saved_theme}])]
+    return site
+
+
+verify = settings_job['verify_changes']
+verify(settings_site(b'/%postname%/', 'twentytwentyone'))
+rejected(lambda: verify(settings_site(b'', 'twentytwentyone')), 'Permalink did not persist')
+rejected(lambda: verify(settings_site(b'/%postname%/', 'pagefeather-wasi-fixture')), 'Theme did not persist')
+rejected(lambda: settings_job['redirect'](Mock(base=base), (302, {'Location': base + '/'}, b''), 'themes.php'),
+         'Unexpected redirect')
+print('Settings redirects and independent readbacks passed')

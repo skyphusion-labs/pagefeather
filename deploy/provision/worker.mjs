@@ -94,7 +94,7 @@ async function handleOperator(request, env) {
     }
     const cfg = await buildServerCfg(env, { ...req, ...aOpts });
     const r = await provisionSite(ctx, cfg);
-    const reply = { ok: true, provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname, existing: !!r.existing, installed: !!r.installed, admin: r.admin };
+    const reply = { ok: true, provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname, existing: !!r.existing, installed: !!r.installed, admin: r.admin, ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}) };
     // #1767: judge a NEW site as the operator and as a visitor, with the token the core minted (it is in cfg, never in the reply).
     // An existing site is not checked (its token is not known here). A red check leaves the site and the reply stays 200.
     if (!r.existing) {
@@ -155,7 +155,7 @@ async function handleDemo(request, env) {
     const expiresAt = Date.now() + DEMO_TTL_MS;
     const cfg = await buildServerCfg(env, { kind: pub.kind, name, domain: env.DEMO_BASE, demo: true, expiresAt });
     const r = await provisionSite(ctx, cfg);
-    return json({ ok: true, demo: true, name, hostname: r.hostname, expiresAt, ttlMs: DEMO_TTL_MS, installed: !!r.installed, admin: r.admin }, 200);
+    return json({ ok: true, demo: true, name, hostname: r.hostname, expiresAt, ttlMs: DEMO_TTL_MS, installed: !!r.installed, admin: r.admin, ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}) }, 200);
   } catch (e) {
     // No demo was made, so its slot is free again (the rate count stays).
     await callDemoGate(env, '/release', { slot: gate.slot });

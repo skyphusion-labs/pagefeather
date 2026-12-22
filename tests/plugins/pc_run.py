@@ -104,7 +104,7 @@ def ok(r, admin=False):
 def plugin_row(html, slug):
     """The <tr> of one plugin on plugins.php, found by data-plugin="<dir>/..." (the file path core always writes). NOT by
     data-slug: that is the update-data slug or a sanitized plugin NAME, not the directory (RV2-1653 S2)."""
-    m = re.search(rb'<tr[^>]*data-plugin="' + re.escape(slug.encode()) + rb'/[^"]*"[^>]*>(.*?)</tr>', html, re.S)
+    m = re.search(rb'<tr\b[^>]*\sdata-plugin="' + re.escape(slug.encode()) + rb'/[^"]*"[^>]*>(.*?)</tr>', html, re.S)
     return m.group(1) if m else None
 
 
@@ -112,7 +112,7 @@ def not_proven_off(html):
     """Every plugin dir on plugins.php whose row does NOT show an activate link. An activate link is the positive proof
     that the plugin is off; a missing deactivate link proves nothing (RV2-1653 B1)."""
     out = []
-    for m in re.finditer(rb'<tr[^>]*data-plugin="([^"/]+)/[^"]*"[^>]*>(.*?)</tr>', html, re.S):
+    for m in re.finditer(rb'<tr\b[^>]*\sdata-plugin="([^"/]+)/[^"]*"[^>]*>(.*?)</tr>', html, re.S):
         if not action_link(m.group(2), "activate"):
             out.append(m.group(1).decode(errors="replace"))
     return out

@@ -41,7 +41,7 @@ async function drive(req) {
 		},
 	};
 	try {
-		const result = await fetchWithMemoryRetry(() => stub.fetch(attemptRequest(req, replay)), req.method);
+		const result = await fetchWithMemoryRetry(() => stub.fetch(attemptRequest(req, replay)), req);
 		return { result, seen };
 	} catch (e) {
 		return { threw: e, seen };

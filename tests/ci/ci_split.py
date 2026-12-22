@@ -147,7 +147,7 @@ def box_key_errs(jid, lines):
 # run line. A suffix on the run line (`|| :`, `&`, a trailing comment), another run value or a forced env value is a failure; a wanted change is a change to this constant in the
 # same PR, which is the reviewed act (the same pin as COVERAGE_LINES). The checks above it only say what went wrong.
 BOX_LINES = [
-    '    runs-on: ubuntu-latest',
+    "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}",
     '    timeout-minutes: 45',
     '    steps:',
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
@@ -468,7 +468,7 @@ def setup_errs(p, job):
 # change to this constant in the same PR, which is the reviewed act. The readable checks below it only say what went wrong.
 COVERAGE_LINES = [
     '  coverage:',
-    '    runs-on: ubuntu-latest',
+    "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}",
     '    timeout-minutes: 30',
     '    steps:',
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
