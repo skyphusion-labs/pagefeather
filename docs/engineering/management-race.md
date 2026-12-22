@@ -5,15 +5,45 @@ operation, and no winner after a change of authority. This test checks that on
 local SQLite, on offline copies of D1 and Bunny Database, and on the live
 services. `management/race/cli.mjs` is the command.
 
-Each provider passed the live race once, on 2026-12-21, from a harness version
-before the reviewed one
-([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
-[Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
-Two D1 runs before that stopped on a lost reply, and the cause is not known.
-These results do not turn on writes. Hosted writes are off: `D1_WRITES_ENABLED` in
-`management/d1-driver.mjs` and `BUNNY_WRITES_ENABLED` in
-`management/bunny-driver.mjs` are false. Set one to true only in a change that
-links a live result with the verdict `pass` for that provider.
+## Which hosted driver can write
+
+| Driver | Constant | Writes | Live result |
+| --- | --- | --- | --- |
+| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139) |
+| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139) |
+
+The run used commit `314acaf907c49ccc2eb995f2684d25be22e11914`. Its limits:
+
+- It is one run for each provider at that commit. A rare fault can stay hidden;
+  see the numbers below.
+- The Bunny database had a primary region only. The run does not show what the
+  store does with a replica.
+- No run tested a failover of a provider, or the clock of the database after one.
+- Each provider also passed once on 2026-12-21, from an earlier version of the test
+  ([D1](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934446360),
+  [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3870#issuecomment-7934686462)).
+  Two D1 runs before that stopped on a lost reply, and the cause is not known.
+
+A constant that is on lets the driver write. It does not add a route, and it does
+not turn one on. No host uses a hosted driver yet.
+
+Set a constant to true only in a change that links a live result with the verdict
+`pass` for that provider. Set it to false if the result no longer holds. The gate
+refuses each write if its value is not exactly `true`. A test fails if a driver
+has no constant, or if its constant is on with no link to a result.
+
+### Only the test change on Bunny Database
+
+Bunny Database can lose a write that it confirmed, if its primary fails. The time
+limit is 10 seconds or 4096 frames. A revocation or a used challenge can then come
+back. That does no harm for the test change, because it has no effect on the site.
+It is not safe for other work. So do not use Bunny Database for any other action
+until a later threat model permits it.
+
+The driver and the store do not check this. They take each action of the store on
+each provider. The limit depends on the callers: the service has no route that
+submits other work. Before a route or a command submits other work, it must
+refuse a store on Bunny Database.
 
 ## What the test does
 

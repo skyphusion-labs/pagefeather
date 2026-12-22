@@ -3,8 +3,11 @@
 // A step runs only if the step before it succeeded.
 import { StoreError, checkStatement, failureKind, gated } from './store-driver.mjs';
 
-// Turn this on only in a change that links a live result of the race test (N8).
-export const BUNNY_WRITES_ENABLED = false;
+// On, because the live race test passed on Bunny Database (N8):
+// https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139
+// If that result no longer holds for this driver, set it to false. A primary that
+// fails can lose a confirmed write, so use this store for the test change only (N9).
+export const BUNNY_WRITES_ENABLED = true;
 
 export const bunnyDriver = config => gated(ungatedBunnyDriver(config), BUNNY_WRITES_ENABLED);
 

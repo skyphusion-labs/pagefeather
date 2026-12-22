@@ -24,9 +24,10 @@ the driver gives an error, but the change is stored then.
 
 The service uses only the local driver, `sqliteDriver` in
 `management/sqlite.mjs`. `management/d1-driver.mjs` and
-`management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Their writes
-are off until the [race test](management-race.md) passes live at the reviewed
-commit.
+`management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Both can write,
+because both passed the live [race test](management-race.md). No host uses them
+yet. On Bunny DB, use only the test change
+([why](management-race.md#only-the-test-change-on-bunny-database)).
 
 The first statement of each write decides. It adds the audit row, and its
 WHERE clause holds every condition of authority: the writer, the token, the
@@ -180,7 +181,7 @@ the two. The digest covers the schema, not the rows.
 
 - The local driver is tested on a disposable database file. The D1 and Bunny DB
   drivers passed this contract only on offline copies. Each one also passed the
-  live [race test](management-race.md) once, at an earlier commit.
+  live [race test](management-race.md), which has one case of this contract.
 - Bunny DB can lose a confirmed write if its primary fails. The time limit is
   10 seconds or 4096 frames.
 - Snapshot, restore and transfer do not support version 2. They refuse it. The
@@ -272,5 +273,6 @@ inspection. Never treat a failed handoff as proof that no change occurred.
 
 Activation is disabled by default and is available only for explicitly
 enabled transient SQLite fixtures. No production controller is wired to
-the fence. One live race pass for each of D1 and Bunny DB is not enough to
-turn on writes. Do not enable live activation until the controller integration, provider guarantees and independent review are complete.
+the fence. The live race test of D1 and Bunny DB does not cover this handoff.
+Do not enable live activation until the controller integration, provider
+guarantees and independent review are complete.

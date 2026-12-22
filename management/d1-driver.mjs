@@ -3,8 +3,10 @@
 // then sends each query to the primary (N5).
 import { StoreError, checkStatement, failureKind, gated } from './store-driver.mjs';
 
-// Turn this on only in a change that links a live result of the race test (N8).
-export const D1_WRITES_ENABLED = false;
+// On, because the live race test passed on D1 (N8):
+// https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139
+// If that result no longer holds for this driver, set it to false.
+export const D1_WRITES_ENABLED = true;
 
 export const d1Driver = binding => gated(ungatedD1Driver(binding), D1_WRITES_ENABLED);
 

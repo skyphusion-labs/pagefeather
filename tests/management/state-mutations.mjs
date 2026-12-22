@@ -101,8 +101,12 @@ const storeMutants = [
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
 const raceMutants = [
-  ['R01', 'd1-driver.mjs', 'D1_WRITES_ENABLED = false', 'D1_WRITES_ENABLED = true', 'hosted writes are off'],
-  ['R02', 'bunny-driver.mjs', 'BUNNY_WRITES_ENABLED = false', 'BUNNY_WRITES_ENABLED = true', 'hosted writes are off'],
+  ['R01', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', 'hosted writes: a gate that is not'],
+  ['R02', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (!enabled) throw', 'hosted writes: a gate that is not'],
+  ['R50', 'store-driver.mjs', 'gated(driver, enabled)', 'gated(driver, enabled = true)', 'hosted writes: a gate that is not'],
+  ['R51', 'd1-driver.mjs', ', D1_WRITES_ENABLED);', ', true);', 'hosted writes: a driver with no live result'],
+  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139\n', '', 'hosted writes: a driver with no live result'],
+  ['R53', 'sql-store.mjs', 'export function authStore(', "import { gated } from './store-driver.mjs';\nexport const third = driver => gated(driver, true);\nexport function authStore(", 'hosted writes: a driver with no live result'],
   ['R03', 'store-driver.mjs', '/constraint/i.test(message) ?', 'true ?', 'a driver says unavailable only'],
   ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
   ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
