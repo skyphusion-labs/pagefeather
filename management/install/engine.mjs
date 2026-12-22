@@ -135,10 +135,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   };
 
   // A recorded resource that is gone or has another name is never made again (N15).
-  async function present(record) {
+  // mayBeGone: the key of one step whose resource can be proven gone.
+  async function present(record, mayBeGone) {
     for (const [kind, step] of Object.entries(record.steps)) {
       if (step.state !== 'created') continue;
       const found = await provider.kinds[kindOf(kind)].read(step.id);
+      if (!found && kind === mayBeGone && await isGone(kindOf(kind), step)) continue;
       if (!found) refuse(`The recorded ${kind} ${step.name} is not there. It is not made again. Run "status".`);
       if (!await owned(record, kind, step, found)) refuse(`The recorded ${kind} has another name. Nothing was changed.`);
       // The key reads a resource of this record. A replaced key of the same account is kept this way.
@@ -951,11 +953,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       ? { old: record.move.key, new: 'database' } : { old: 'database', new: record.move.key };
     const accessAt = (record, key) => ({ ...provider.storeAccess({ ...record,
       steps: { ...record.steps, database: record.steps[key] } }), issuing: () => reopen(recordPath, record) });
-    async function ready(record, options) {
+    async function ready(record, options, mayBeGone) {
       await provider.awaitKey?.();
       await settle(record, options);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
-      await present(record);
+      await present(record, mayBeGone);
     }
     return {
       // Hosted writes are a constant of the package. With them off, nothing is called at the provider.
@@ -980,8 +982,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         }
       },
       async again(record, options) {
-        await ready(record, options);
+        await ready(record, options, options.newStoreMayBeGone ? record.move.key : undefined);
       },
+      // The new database is proven gone, so the record does not name it as there any more.
+      forget(record) {
+        const step = record.steps[record.move.key];
+        if (step?.state === 'created') record.steps[record.move.key] = { ...step, state: 'deleted', serviceToken: false };
+      },
+      stale: record => record.store.rotation ? STALE_TOKEN : null,
       // Step 1: a new database with the schema and no other row.
       async create(record) {
         const move = record.move;
@@ -1001,7 +1009,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       },
       async exists(record) {
         const step = record.steps[record.move.key];
-        return step?.state === 'created' && Boolean(await provider.kinds.database.read(step.id));
+        if (step?.state !== 'created') return false;
+        // One read that says "absent" is not proof.
+        return Boolean(await provider.kinds.database.read(step.id)) || !(await isGone('database', step));
       },
       side: async (record, which) => store.open(accessAt(record, keys(record)[which])),
       // Step 5, in the record only: "database" is the one that the service uses.

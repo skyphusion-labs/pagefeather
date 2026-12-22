@@ -5,7 +5,7 @@
 //
 // Each step is written in the record before its call. A repeat takes a done step from the store and not
 // from the record. At each moment at most one of the two stores takes writes.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { abandonCopy, activateMove, cancelMove, pauseSource, resumeSource, LOSS_WINDOW } from '../state-move.mjs';
 import { readSnapshot, stageSnapshot, stagedGeneration, validateSnapshot } from '../state-snapshot.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
@@ -16,32 +16,42 @@ export function snapshotLeft(recordPath) {
   try { lstatSync(snapshotPath(recordPath)); return true; }
   catch (error) { return error.code !== 'ENOENT'; }
 }
+const partPath = recordPath => `${snapshotPath(recordPath)}.part`;
 // A link is removed, and not the file that it names.
-export function dropSnapshot(recordPath) {
-  try { unlinkSync(snapshotPath(recordPath)); }
+function drop(path) {
+  try { unlinkSync(path); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+export function dropSnapshot(recordPath) {
+  drop(partPath(recordPath));
+  drop(snapshotPath(recordPath));
 }
 export const snapshotLine = recordPath =>
   `a snapshot file of a store move is left at ${snapshotPath(recordPath)}. It holds the store. ` +
   'Run "move-store" or "move-store --cancel" to end the move.';
 
 // The snapshot holds token digests and passkeys, so its content is never printed. The file is made new
-// with mode 600: a file or a link that is there is not used.
+// with mode 600: a file or a link that is there is not used. It gets its name only when it is whole, so a
+// run that stops leaves no cut file under that name.
 function writeSnapshot(recordPath, snapshot) {
+  const bad = () => refuse(`The snapshot file ${snapshotPath(recordPath)} was not made new. Nothing was staged.`);
+  if (snapshotLeft(recordPath)) bad();
+  drop(partPath(recordPath));
   let fd;
   try {
-    fd = openSync(snapshotPath(recordPath),
+    fd = openSync(partPath(recordPath),
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  } catch { refuse(`The snapshot file ${snapshotPath(recordPath)} was not made new. Nothing was staged.`); }
+  } catch { bad(); }
   try {
     writeFileSync(fd, JSON.stringify(snapshot));
     fsyncSync(fd);
   } finally { closeSync(fd); }
+  renameSync(partPath(recordPath), snapshotPath(recordPath));
 }
 
 async function fileSnapshot(recordPath, digest) {
-  const bad = () => refuse(`The snapshot file ${snapshotPath(recordPath)} is not the one of this move. ` +
-    'Nothing was staged. Run "move-store --cancel".');
+  const bad = () => refuse(`The snapshot file ${snapshotPath(recordPath)} is not the one of this move.`);
+  if (!snapshotLeft(recordPath)) refuse(`The snapshot file ${snapshotPath(recordPath)} is gone.`);
   let fd, snapshot;
   try { fd = openSync(snapshotPath(recordPath), constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0)); }
   catch { bad(); }
@@ -54,6 +64,13 @@ async function fileSnapshot(recordPath, digest) {
   if (snapshot.digest !== digest) bad();
   return snapshot;
 }
+
+// The two cases with no way back. Only the snapshot file and the new database can end a move after the
+// old store is retired.
+const NO_SNAPSHOT = 'The old store is retired, and without this file the move cannot end and cannot be ' +
+  'cancelled. The old store stays closed to writes.';
+const NEW_STORE_GONE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
+  'stays closed to writes, and no command opens it again.';
 
 const newestEvent = async driver =>
   (await driver.read({ sql: 'SELECT event, digest FROM audit ORDER BY seq DESC LIMIT 1', params: [] })).rows[0];
@@ -113,7 +130,15 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       out('Every bearer token of the old store is revoked: run "rotate" for each principal that needs one.');
       out('Passkeys are off in the new store until "passkey enable" turns each one on.');
       out('The old database is kept and stays in the record. "remove --delete-store" deletes it.');
-      return 0;
+      return unrevoked();
+    }
+
+    // An earlier run can stop between a new token and its publish. The move ends, because only "upgrade"
+    // ends that token, and "upgrade" is refused during a move.
+    function unrevoked() {
+      const line = target.stale?.(record);
+      if (line) out(line);
+      return line ? 3 : 0;
     }
 
     async function activate(move) {
@@ -125,6 +150,14 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         await pauseSource({ source, generation: move.source.generation, claimId: move.claims.pause, actor });
         out('The old store is paused. It takes no write until the move ends or is cancelled.');
       }
+      const load = async () => {
+        try { return await fileSnapshot(recordPath, move.digest); }
+        catch (error) {
+          const retired = (await newestEvent(source.driver))?.event === 'writer.moved';
+          return refuse(`${error.message} ` +
+            (retired ? NO_SNAPSHOT : 'Nothing was staged. Run "move-store --cancel".'));
+        }
+      };
       // Step 3. The digest is in the record before the first stage call.
       let staged = await writerOf(destination);
       if (!move.digest || !staged && !snapshotLeft(recordPath)) {
@@ -133,12 +166,12 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         save();
         writeSnapshot(recordPath, read);
       }
-      let snapshot = await fileSnapshot(recordPath, move.digest);
+      let snapshot = await load();
       if (!staged || staged.phase === 'paused' && staged.generation === stagedGeneration(snapshot)) {
         await stageSnapshot(destination, snapshot, { expectedStoreId: destination.storeId, claimId: move.claims.stage, actor });
       }
       // Step 4. activateMove reads both stores for what is done, after the loss window.
-      snapshot = await fileSnapshot(recordPath, move.digest);
+      snapshot = await load();
       // The same service with the same host name serves every site, so each site is ready.
       const bindings = snapshot.tables.sites.map(row => ({ tenant: row.tenant, site: row.id, ready: true }));
       const result = await activateMove({ source, destination, snapshot, bindings, actor,
@@ -160,19 +193,29 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       }
       move.cancelling = true;
       save();
-      await target.again(record, options);
+      await target.again(record, { ...options, newStoreMayBeGone: true });
       const made = await target.exists(record);
       const source = await side('old', move.source.storeId);
       await settle();
       let row = await writerOf(source);
       if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {
+        if (!made) {
+          out(NEW_STORE_GONE);
+          return 3;
+        }
+        let destination;
         try {
-          const destination = await side('new', move.destination.storeId);
+          destination = await side('new', move.destination.storeId);
           await cancelMove({ source, destination, snapshot: await fileSnapshot(recordPath, move.digest), actor,
             claimIds: { abandon: move.claims.abandon, reclaim: move.claims.reclaim } });
-        } catch {
-          out('not confirmed: the new store did not record that it is given up. Both stores stay closed to writes. ' +
-            'Run "move-store --cancel" again.');
+        } catch (error) {
+          out(`not confirmed: the old store was not opened again: ${error.message}`);
+          if (!snapshotLeft(recordPath)) out(NO_SNAPSHOT);
+          else {
+            const open = destination && (await writerOf(destination).catch(() => null))?.phase === 'active';
+            out(`${open ? 'The old store stays closed to writes. The new store is open.' : 'Both stores stay closed to writes.'} ` +
+              'Run "move-store --cancel" again.');
+          }
           return 3;
         }
       } else if (row.phase === 'paused') {
@@ -192,11 +235,12 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         return 3;
       }
       dropSnapshot(recordPath);
+      if (!made) target.forget?.(record);
       delete record.move;
       save();
       out('cancelled: the service uses the old store.');
       if (made) out('The new database stays in the record, and it takes no write. "remove --delete-store" deletes it.');
-      return 0;
+      return unrevoked();
     }
 
     // Give up the new store: it can never become active, and its credential ends.

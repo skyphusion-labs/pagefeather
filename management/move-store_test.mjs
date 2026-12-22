@@ -2,7 +2,8 @@
 // SQLite database. A pass here says nothing about the real APIs.
 // Plain node:test, so the mutation runner can run it too.
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,9 +33,10 @@ async function fixture(host, body) {
     read: statement => driver.read(statement),
     atomic: async statements => {
       if (!fault || !JSON.stringify(statements).includes(`"${fault.event}"`)) return driver.atomic(statements);
-      const { stored } = fault;
+      const { stored, after } = fault;
       fault = null;
       if (stored) await driver.atomic(statements);
+      after?.();
       throw new StoreError('unknown');
     } };
   const hosted = cloud.storeWith({ cloudflare: true, bunny: true });
@@ -43,6 +45,7 @@ async function fixture(host, body) {
     return { ...opened, driver: faulty(opened.driver) };
   } };
   let fetchImpl = cloud.fetchImpl;
+  let lossWindow = 0;
   const run = async (...args) => {
     lines.length = 0;
     let code, message = '';
@@ -53,12 +56,12 @@ async function fixture(host, body) {
         code = await moveStore({ ...target, side: async (...of) => {
           const opened = await target.side(...of);
           return { ...opened, driver: faulty(opened.driver) };
-        } }, { recordPath: record, out, actor: 'tester',
+        } }, { recordPath: record, out, actor: 'tester', lossWindow,
           options: { cancel: args.includes('--cancel'), abandon: [], resolve: {} } });
       } else {
         code = await runManage([...args, '--provider', host, '--record', record], providers[host], { out },
           { store, fetchImpl: (...of) => fetchImpl(...of), sleep: async () => {},
-            terminal: true, lossWindow: 0 });
+            terminal: true, lossWindow });
       }
     } catch (error) { code = error.exitCode ?? 1; message = `${error.kind ?? ''} ${error.message}`; }
     return { code, text: [...lines, message].join('\n') };
@@ -80,7 +83,14 @@ async function fixture(host, body) {
       db.prepare('SELECT store_id FROM writer_authority').get()?.store_id === storeId);
     const writer = async storeId => ({ ...(await storeOf(storeId)).prepare('SELECT phase, generation FROM writer_authority').get() });
     await body({ cloud, state: cloud.state, run, ok, read, record, directory, storeOf, writer, stores,
-      snapshot: `${record}.move-snapshot`, failAt: (event, stored = false) => { fault = { event, stored }; },
+      snapshot: `${record}.move-snapshot`, failAt: (event, stored = false, after) => { fault = { event, stored, after }; },
+      waitFor: ms => { lossWindow = ms; },
+      // The new database of the move is deleted by hand.
+      loseNew: async () => {
+        const { move, steps } = JSON.parse(await readFile(record, 'utf8'));
+        if (host === 'local') await unlink(move.path);
+        else cloud.state.databases.delete(steps[move.key].id);
+      },
       pending: () => fault, fetchWith: wrap => { fetchImpl = wrap ? wrap(cloud.fetchImpl) : cloud.fetchImpl; } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -205,15 +215,172 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       assert.equal(reads, 240);
       fetchWith();
       assert.equal((await read()).move.pointed, true);
+      assert.match((await run('move-store', '--cancel')).text, /so this move cannot be cancelled/);
       await ok('move-store');
     });
+
+    // A run that stopped between a new store token and its publish leaves this mark.
+    pair('a move with a store token that may be valid ends with a line for it and exit 3',
+      async ({ run, read, record, fetchWith }) => {
+        fetchWith(real => (url, init) => proof(url, init) ? Promise.resolve(old()) : real(url, init));
+        assert.equal((await run('move-store')).code, 3);
+        fetchWith();
+        const held = await read();
+        held.store.rotation = { started: '2026-01-01T00:00:00.000Z' };
+        await writeFile(record, JSON.stringify(held));
+        const result = await run('move-store');
+        assert.equal(result.code, 3, result.text);
+        assert.match(result.text, /moved: the service uses the new store/);
+        assert.match(result.text, /a service store token of this install may still be valid/);
+        assert.equal((await read()).move, undefined);
+      });
   }
+
+  if (host === 'bunny') {
+    pair('a move ends the service token of the old database', async ({ ok, state, read }) => {
+      const database = state.databases.get((await read()).steps.database.id);
+      const [script] = state.scripts.values();
+      const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
+      assert.equal(database.tokens.has(token), true);
+      await ok('move-store');
+      assert.equal(database.tokens.has(token), false);
+    });
+  }
+
+  pair('a cancel goes on when the new database is gone and the old store is not retired',
+    async ({ run, ok, read, failAt, writer, loseNew, snapshot }) => {
+      const before = await read();
+      failAt('writer.moved');
+      assert.notEqual((await run('move-store')).code, 0);
+      await loseNew();
+      // A local repeat makes the file again, so it has no dead end here.
+      if (host !== 'local') assert.match((await run('move-store')).text, /is not there\. It is not made again/);
+      await ok('move-store', '--cancel');
+      assert.equal((await writer(before.storeId)).phase, 'active');
+      assert.equal((await read()).move, undefined);
+      await assert.rejects(stat(snapshot), { code: 'ENOENT' });
+      await ok('status');
+      await ok('site', 'add', '--tenant', 't', '--site', 'back');
+      await ok('move-store');
+    });
+
+  if (host !== 'local') {
+    pair('one read that does not show the new database does not take it as gone',
+      async ({ ok, run, read, failAt, fetchWith }) => {
+        failAt('writer.moved');
+        await run('move-store');
+        const { move, steps } = await read();
+        let hidden = 0;
+        fetchWith(real => (url, init) => {
+          const one = String(url).includes(steps[move.key].id) && (init?.method ?? 'GET') === 'GET';
+          // The second read of it in the run is the one that asks if it is there.
+          return one && ++hidden === 2 ? Promise.resolve(new Response('{}', { status: 404 })) : real(url, init);
+        });
+        await run('move-store', '--cancel');
+        fetchWith();
+        assert.ok(hidden > 2, `the database was read ${hidden} times`);
+        assert.equal((await read()).steps[move.key]?.state ?? 'created', 'created');
+      });
+  }
+
+  pair('a new database that is gone after the retire leaves the old store closed',
+    async ({ run, read, failAt, writer, loseNew }) => {
+      const before = await read();
+      failAt('writer.open');
+      await run('move-store');
+      await loseNew();
+      const result = await run('move-store', '--cancel');
+      assert.equal(result.code, 3, result.text);
+      assert.match(result.text, /the new database is gone, and the old store is retired/);
+      assert.match((await run('move-store')).text, /This move is being cancelled/);
+      assert.equal((await writer(before.storeId)).phase, 'paused');
+    });
+
+  pair('a lost snapshot file after the retire is named, and so is the dead end',
+    async ({ run, failAt, snapshot }) => {
+      failAt('writer.open');
+      await run('move-store');
+      await unlink(snapshot);
+      const forward = await run('move-store');
+      assert.match(forward.text, /is gone\. The old store is retired.*cannot end and cannot be cancelled/);
+      const cancel = await run('move-store', '--cancel');
+      assert.equal(cancel.code, 3, cancel.text);
+      assert.match(cancel.text, /not confirmed: the old store was not opened again: .*is gone/);
+      assert.match(cancel.text, /cannot end and cannot be cancelled/);
+      assert.doesNotMatch(cancel.text, /Both stores/);
+    });
+
+  pair('a lost snapshot file before the retire asks for a cancel', async ({ run, ok, failAt, snapshot }) => {
+    failAt('writer.moved');
+    await run('move-store');
+    await unlink(snapshot);
+    assert.match((await run('move-store')).text, /is gone\. Nothing was staged\. Run "move-store --cancel"/);
+    await ok('move-store', '--cancel');
+  });
+
+  pair('a cancel does not say that a new store that is open is closed',
+    async ({ run, read, failAt, writer, directory }) => {
+      // The record cannot be written after the new store opens, so the record does not name it.
+      failAt('writer.open', true, () => chmodSync(directory, 0o500));
+      try { await run('move-store'); } finally { chmodSync(directory, 0o700); }
+      // The run could not remove its lock file either.
+      await rm(join(directory, 'record.json.lock'), { force: true });
+      const { move } = await read();
+      assert.equal(move.pointed, undefined);
+      assert.equal((await writer(move.destination.storeId)).phase, 'active');
+      failAt('writer.abandoned');
+      const result = await run('move-store', '--cancel');
+      assert.equal(result.code, 3, result.text);
+      assert.match(result.text, /The new store is open/);
+      assert.doesNotMatch(result.text, /Both stores/);
+    });
+
+  pair('a link at the snapshot name is not written through', async ({ run, failAt, snapshot, directory }) => {
+    failAt('writer.paused');
+    await run('move-store');
+    const other = join(directory, 'other');
+    await writeFile(other, 'kept');
+    await symlink(other, snapshot);
+    assert.match((await run('move-store')).text, /was not made new/);
+    assert.equal(await readFile(other, 'utf8'), 'kept');
+  });
+
+  pair('a part of a snapshot file from a run that stopped does not block the move',
+    async ({ run, ok, failAt, snapshot }) => {
+      failAt('writer.paused');
+      await run('move-store');
+      await writeFile(`${snapshot}.part`, '{"cut', { mode: 0o600 });
+      await ok('move-store');
+      await assert.rejects(stat(`${snapshot}.part`), { code: 'ENOENT' });
+    });
+
+  pair('a cancel waits out the loss window before it reads the old store', async ({ run, ok, failAt, waitFor }) => {
+    failAt('writer.paused');
+    await run('move-store');
+    waitFor(137);
+    const real = globalThis.setTimeout;
+    let waits = 0;
+    globalThis.setTimeout = (done, ms, ...rest) => { if (ms === 137) waits++; return real(done, ms, ...rest); };
+    try { await ok('move-store', '--cancel'); }
+    finally { globalThis.setTimeout = real; }
+    assert.ok(waits > 0, 'the cancel did not wait');
+  });
 
   pair('a snapshot file that is not the one of the move is not staged', async ({ run, ok, read, failAt, snapshot, storeOf }) => {
     failAt('store.restore');
     await run('move-store');
     assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
+    assert.match((await read()).move.digest, /^[a-f0-9]{64}$/);
     const real = await readFile(snapshot, 'utf8');
+    // A file that others can read, or one of another user, is not used.
+    await chmod(snapshot, 0o644);
+    assert.match((await run('move-store')).text, /is not the one of this move/);
+    await chmod(snapshot, 0o600);
+    const uid = process.getuid;
+    // Only the check of the snapshot file gets another user.
+    process.getuid = () => uid.call(process) + Number(new Error().stack.includes('fileSnapshot'));
+    try { assert.match((await run('move-store')).text, /is not the one of this move/); }
+    finally { process.getuid = uid; }
     const destination = (await read()).move.destination.storeId;
     // The snapshot of another install: valid in itself, with another digest.
     let other;

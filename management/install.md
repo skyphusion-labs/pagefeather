@@ -246,7 +246,18 @@ record. While a move is not finished, `install` with writes on and `upgrade` are
 
 `move-store --cancel` goes back to the old store. It is possible until the new store is open and in
 the record. The new database then takes no write, and it cannot be used again. If the old store is
-retired and the new store does not answer, both stay closed to writes. Run the cancel again.
+retired and the new store does not answer, the old store stays closed to writes. The output says if
+the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
+the old store is not retired.
+
+Two cases have no way out. The old store then stays closed to writes, and no command opens it:
+
+- the old store is retired and the new database is gone;
+- the old store is retired and the snapshot file is gone or changed. Keep this file until the move
+  ends.
+
+If a move ends while a store token of this install may still be valid, the command says so and exits
+with 3. Run "upgrade --rotate-store-credential" until that line is gone.
 
 The snapshot file holds token digests and passkeys. The command deletes it when the move ends or is
 cancelled. `status` says when one is left.
