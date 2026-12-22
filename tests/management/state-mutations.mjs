@@ -149,6 +149,9 @@ const raceMutants = [
   ['R47', 'race/race.mjs', "if (stored !== 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
   ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R70', 'store-driver.mjs', ' || /[$@#:]/.test(text)', '', 'a hosted read refuses each statement'],
+  ['R71', 'race/race.mjs', 'if (stored > 0 && !kinds.some(toldOrUnsure)) fault(', 'if (false) fault(', 'the judge of two copies'],
+  ['R72', 'race/race.mjs', 'if (after && !toldOrUnsure(kinds[0])) fault(', 'if (false) fault(', 'the judge of two copies'],
   ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
 ];
 

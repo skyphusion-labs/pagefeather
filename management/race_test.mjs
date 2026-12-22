@@ -128,7 +128,9 @@ for (const [name, make] of Object.entries(adapters)) {
 
 const WRITES = ['INSERT INTO a VALUES (1)', 'INSERT INTO a VALUES (1) RETURNING id', 'WITH x AS (SELECT 1) INSERT INTO a SELECT * FROM x', 'SELECT 1; DELETE FROM a',
   '/* SELECT */ INSERT INTO a VALUES (1)', "SELECT 1 /* ' */; DELETE FROM a; -- '", "SELECT 1 -- '\n; DELETE FROM a; -- '", 'SELECT [\']; DELETE FROM a; --\']',
-  'UPDATE a SET id = 2', 'DELETE FROM a', 'REPLACE INTO a VALUES (1)', 'WITH x AS (SELECT 1) REPLACE  INTO a SELECT * FROM x', 'DROP TABLE a', 'PRAGMA user_version = 7', 'PRAGMA table_info = 1', 'VACUUM', ''];
+  'UPDATE a SET id = 2', 'DELETE FROM a', 'REPLACE INTO a VALUES (1)', 'WITH x AS (SELECT 1) REPLACE  INTO a SELECT * FROM x', 'DROP TABLE a', 'PRAGMA user_version = 7', 'PRAGMA table_info = 1', 'VACUUM', '',
+  // SQLite reads each of these as one parameter name up to the ), with the quote mark in it.
+  ...['$', '@', '#', ':'].flatMap(mark => ["'", '"'].map(quote => `WITH x AS (SELECT ${mark}a(${quote})) DELETE FROM a WHERE ${mark}a(${quote}) IS NULL`))];
 test('a hosted read refuses each statement that is not a read, before any request', async () => {
   for (const [name, shipped] of [['D1', (db, calls) => d1Driver(fakeD1(db, calls))],
     ['Bunny', (db, calls) => bunnyDriver({ ...config, fetcher: fakePipeline(db, calls) })]]) {
@@ -228,6 +230,11 @@ test('the judge of two copies allows one effect and one winner', () => {
   assert.deepEqual(faults(false, pair('won', 'unknown', 2), pair('won', 'unknown', 0)), ['the change is stored 2 times', 'the change is stored 0 times']);
   assert.deepEqual(faults(false, pair('won', 'refused')), ['a copy got refused']);
   assert.deepEqual(faults(true, pair('won', 'unavailable')), ['the second copy got unavailable']);
+  assert.deepEqual(faults(false, pair('unavailable', 'unavailable')), ['a change is stored, but no copy got won or unknown']);
+  assert.deepEqual(faults(true, pair('unavailable', 'unknown')), ['the first copy got unavailable']);
+  // The controls: a lost reply is not a fault.
+  assert.deepEqual(faults(false, pair('unknown', 'unavailable'), pair('unknown', 'unknown')), []);
+  assert.deepEqual(faults(true, pair('unknown', 'unknown')), []);
 });
 
 test('two store calls with one claim ID send the same statements', async () => {
