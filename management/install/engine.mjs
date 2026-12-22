@@ -600,7 +600,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         }
         try { await provider.kinds[kind].list(); }
         catch { refuse(`${flag}: the provider did not take a read with this key. Nothing was changed.`); }
-        if (step.deleteSent === undefined) {
+        const unsent = step.deleteSent === undefined;
+        if (unsent) {
           let neverSent = false;
           try { neverSent = await isGone(kind, step); } catch { /* not read, so not taken */ }
           if (!neverSent) refuse(`${flag}: it is there, or it was not read. Run "remove" with no option. Nothing was changed.`);
