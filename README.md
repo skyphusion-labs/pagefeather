@@ -68,12 +68,12 @@ A canary checks selected deployments and suites on one build. Each count shows h
 <!-- canary:begin latest -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API |
 | --- | --- | --- | --- | --- |
-| approach A | Paid (approach A, Hyperdrive, Azure eastus) | 103 of 118 | 214 of 229 | 213 of 214 |
-| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured |
-| WfP kind a | Paid (WfP, kind a, Azure eastus) | 104 of 118 | 214 of 229 | 213 of 214 |
-| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 104 of 118 | not measured | not measured |
+| approach A | Paid (approach A, Hyperdrive, Azure eastus2) | not measured | not measured | not measured |
+| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | not measured | not measured | not measured |
+| WfP kind a | Paid (WfP, kind a, Azure eastus2) | not measured | not measured | not measured |
+| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | not measured | not measured | not measured |
 
-[Run ca1216-cq61u7](docs/results.md), 2026-12-21 UTC, build `d273d4ba`. [Failing tests](docs/results/failures/cq61u7.md).
+[Run ca1216-cqvozi](docs/results.md), 2026-12-22 UTC, build `ee0e88e1`. [Failing tests](docs/results/failures/cqvozi.md).
 <!-- canary:end -->
 
 ### Comparison with stock WordPress
