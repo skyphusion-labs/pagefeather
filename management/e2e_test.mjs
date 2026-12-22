@@ -4,7 +4,7 @@ import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
 import { runManage } from './install/command.mjs';
-import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, workerChange, workerHolds } from '../tests/management/e2e.mjs';
+import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
@@ -48,6 +48,13 @@ Deno.test('e2e: the revision is the commit, says that there are changes, or is n
 const address = port => `http://127.0.0.1:${port}`;
 const serve = port => Deno.serve({ hostname: '127.0.0.1', port, onListen() {} }, () => new Response('ok'));
 const listener = port => `'${Deno.execPath()}' eval 'Deno.serve({hostname:"127.0.0.1",port:${port}},()=>new Response("ok"))'`;
+
+Deno.test('e2e: only a number is a local port, and with none the count is not known', () => {
+  assert.equal(portCount([5001, 5002, 5001]), 2);
+  assert.equal(portCount([5001, undefined, null, '5002']), 1);
+  assert.equal(portCount([undefined, undefined]), 'not known');
+  assert.equal(portCount([]), 'not known');
+});
 
 Deno.test('e2e: the local start counts only the process that it started', async () => {
   // The control: a process that says that it listens, and answers.

@@ -101,7 +101,9 @@ test('https: fetch with "connection: close" stays on one connection', { skip: !g
 });
 
 // The same control with the fetch of Node, in a child process that trusts the test certificate. Whether that
-// fetch speaks HTTP/2 is a choice of the Node version, so the result is read from what the server saw.
+// fetch speaks HTTP/2 is a choice of the Node version, so the result is read from what the server saw. This is a
+// measurement, not a gate: it passes with HTTP/2 and with HTTP/1.1, and the Node of CI (24) speaks HTTP/1.1.
+// The Deno control above is the one that holds the HTTP/2 case in CI.
 test('https: the Node fetch with "connection: close" closes nothing where it speaks HTTP/2',
   { skip: Boolean(globalThis.Deno) }, async t => {
     const server = await served(tls, reply);

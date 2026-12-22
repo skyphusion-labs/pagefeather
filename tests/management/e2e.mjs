@@ -171,6 +171,8 @@ export async function workerHolds({ fetchImpl, account, token, name }) {
 }
 const digestOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
   .map(byte => byte.toString(16).padStart(2, '0')).join('');
+// How many different local ports the sockets of the reads had. A reader that names no port gives none.
+export const portCount = ports => new Set(ports.filter(Number.isInteger)).size || 'not known';
 export const bundleDigest = async () =>
   digestOf(await Deno.readFile(new URL('management/bundle/dist/cloudflare/service.mjs', root)));
 
@@ -266,12 +268,12 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   // of those that came during a wait.
   let waitingFor = 0, foreign = 0, older = 0;
   // The connection of each reply, in order, and what the quiet waits that ended as good counted (#4045).
-  const trail = [], waited = { waits: 0, reads: 0, ports: new Set() }, portOf = new WeakMap();
+  const trail = [], waited = { waits: 0, reads: 0, ports: [] }, portOf = new WeakMap();
   // Called right after a wait that ended as good, so its reads are the last ones of the trail.
   const count = done => {
     waited.waits++;
     waited.reads += done.reads;
-    for (const connection of trail.slice(-done.reads)) waited.ports.add(portOf.get(connection));
+    for (const connection of trail.slice(-done.reads)) waited.ports.push(portOf.get(connection));
   };
   // A reply as a failed check prints it, on one line, with no host, id or token.
   const said = (response, text, ours) => `status ${response.status}, ${response.headers.get('content-type') ?? 'no content type'}, ` +
@@ -775,7 +777,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   // The reader opens a new socket for each read, so one socket for each read is how it is built, not a
   // result. The local ports are counted from the sockets. A port can come back later.
   if (hosted) out(`quiet waits that ended as good: ${waited.waits}, with ${waited.reads} reads, each through a ` +
-    `new socket by construction; different local ports: ${waited.ports.size}`);
+    `new socket by construction; different local ports: ${portCount(waited.ports)}`);
   out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
   out('commands:\n  ' + [...new Set(commands)].join('\n  '));
   if (!clean) {
