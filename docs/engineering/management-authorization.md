@@ -289,16 +289,21 @@ import `pages.mjs`.
 - Each page has a policy with no inline script or style, no other origin and no
   frame, and `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 - The pages use no cookie, no browser storage and no login.
-- A stored value is plain text in a list, so it does not look like an input. Each
-  control character and direction character is replaced, and a value is cut at
-  200 characters. The site address is the largest value.
+- A stored value is plain text in a list, so it does not look like an input. The
+  site address is the largest value.
+- A hidden character, a direction character and a space that is not the usual one
+  are shown as their code point, for example `\u200B`. A value is cut at 200
+  characters and a name at 64. A mark outside the value says so, and a value that
+  is not text has a mark too. Letters that only look alike are not marked.
+- A change with a cut or a code point has no confirm button. Refuse stays
+  possible.
 - The register page shows the stored WordPress admin address before it makes a
   passkey. It asks for a challenge when it loads.
 - The site and each item stand above the buttons. A change that the page cannot
   show in full, and a site that needs a second person, have no confirm button.
 - The page compares the record again before it asks for the passkey. If the record
   differs, the page shows the new one and asks nothing.
-- The return link uses the stored admin origin and adds `pagefeather_change` with the
+- The return link is for an `https` address only. It uses the stored admin origin and adds `pagefeather_change` with the
   change ID. No value of the request can change it. This link is not final: the
   WordPress screens (#3248) set it.
 - A refusal does not say why. An expired change and a change of another site look
