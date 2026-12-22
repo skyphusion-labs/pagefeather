@@ -308,6 +308,8 @@ RP ID. A test proves that no host file imports `pages.mjs`.
 
 - The link secret is in the fragment, so a browser does not send it in the address
   or in a `Referer`. The page removes it from the address bar at once.
+- If the page script does not load, the registration link stays in the address bar,
+  so close the tab and make a new link.
 - Each page has a policy with no inline script or style, no other origin and no
   frame, and `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 - The pages use no cookie, no browser storage and no login.

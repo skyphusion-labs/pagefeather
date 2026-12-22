@@ -69,6 +69,7 @@ const mutants = [
   ['R55', 'passkeys.mjs', 'accepts = [actions.testChange]', 'accepts = Object.values(actions)', mount, 'local: on, a command other than'],
   ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
+  ['R58', guard, "if (!plain) headers.set('strict-transport-security', HSTS);", '', mount, 'cloudflare: off or a wrong value'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

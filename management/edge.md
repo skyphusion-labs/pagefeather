@@ -129,6 +129,12 @@ Every response from the three hosts has `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none';
 frame-ancestors 'none'`. A page can set its own policy for the last two.
 
+Every response from Cloudflare and Bunny also has `Strict-Transport-Security:
+max-age=31536000`, on refusals and unknown paths too. A browser then uses only
+HTTPS for this host name for one year after its last visit. The header has no
+`includeSubDomains` and no `preload`, so it does not change your other hosts. The
+local host uses HTTP and does not send it.
+
 ## No caching
 
 Every response from the three hosts has `Cache-Control: private, no-store,
