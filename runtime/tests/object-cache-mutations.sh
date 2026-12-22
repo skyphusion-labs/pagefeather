@@ -135,5 +135,9 @@ mutant "the reply body is not capped" index/redis-object-cache.mjs $NS 'a reply 
 mutant "a fractional TTL is not floored" index/object-cache.mjs $NS 'a fractional TTL is floored' \
   "Math.floor(ttlS > 0 ? ttlS : 0)" "(ttlS > 0 ? ttlS : 0)"
 
+# #1595: a refused oversize set keeps the old value in the isolate's memory.
+mutant "a refused set keeps the old value" index/object-cache.mjs tests/object-cache.test.mjs 'an oversized replacement invalidates the old value' \
+  "objectCacheDrop(op.k, oc);" ""
+
 echo "mutants failed: $fails"
 [ "$fails" -eq 0 ]
