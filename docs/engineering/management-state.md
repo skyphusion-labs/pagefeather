@@ -59,11 +59,10 @@ result or a revision. If only that input differs, the result is `unknown`, and
 
 The database clock decides each expiry. The clock of the host does not.
 
-Only `management/store.mjs` and `management/schema.mjs` write to a version 2
-store. A test reads the other modules of `management/` and fails if one of them
+Only `management/store.mjs` and `management/schema.mjs` write to a store that a
+service uses. `management/state-snapshot.mjs` fills an empty store with a copy.
+A test reads the other modules of `management/` and fails if one of them
 contains a write. `operationStore` in `management/operations.mjs` only reads.
-`management/state-sqlite.mjs` writes version 1 stores, and it refuses a version 2
-store.
 
 The operator methods `tenants.add`, `principals.add` and `sites.add` make the
 first rows of a tenant. `sites.list(tenant)` gives the sites of a tenant.
@@ -209,8 +208,8 @@ was. Version 2 permits one running or unknown operation for each site. If a
 version 1 store has more, the migration fails. Decide the result of that work
 first. The migration also fails if a table, index or trigger is not one that
 version 1 made. It compares them before it commits, so the store stays version 1.
-This includes the table `controller_store_identity`, which the transfer code
-below can add. The check does not see a table whose name starts with `_`,
+This includes the table `controller_store_identity`, which the transfer code of
+version 1 could add. The check does not see a table whose name starts with `_`,
 `sqlite_` or `libsql_`, so a version 1 store with such an extra table still
 migrates. Queued work from version 1 has no expiry time, so it can be cancelled or
 expired, but it cannot start.
@@ -227,94 +226,128 @@ the two. The digest covers the schema, not the rows.
   live [race test](management-race.md) once, at an earlier commit.
 - Bunny DB can lose a confirmed write if its primary fails. The time limit is
   10 seconds or 4096 frames.
-- Snapshot, restore and transfer do not support version 2. They refuse it. The
-  text below is about version 1 stores only. A backup of a version 2 store is a
-  copy of the database file with the service stopped.
+- A [move](#move-the-state-to-another-store) needs the source store.
 
-# Controller state transfer
+# Move the state to another store
 
-This part applies to schema version 1 only. A version 2 store is refused, as a
-source and as a destination.
+`management/state-move.mjs` moves the state of one store to another store. Each
+of the two can be SQLite, D1 or Bunny DB, because the code uses only the
+[driver](#store-contract). The moves are tested with SQLite. The move code has
+no live result for D1 or Bunny DB yet, and the writes of both hosted drivers are
+off.
 
-The logical format in `management/state-snapshot.mjs` has version 1. Its
-envelope contains the format, version, source store ID, cutoff generation and
-Unix millisecond observation time, tables, row counts and a SHA-256 digest.
-The digest covers canonical JSON of every other envelope field. It detects
-changes and does not authenticate or encrypt the archive. The archive owner
-must protect and authenticate the envelope before accepting it.
+No CLI command, HTTP route or service calls this code. An operator tool calls
+it, from a computer that can reach both stores.
 
-The exported inventory `STATE_TABLES` specifies the exact columns and
-nullable types for schema_version, tenants, principals, tokens, sites,
-grant_actions, grants, operations and approvals. Store identity and controller
-identity are separate. The store identity and the authority database are
-provisioned independently and never copied as table data. Unknown tables,
-columns, versions, broken references and duplicate logical keys are refused.
+## Steps of a move
 
-Operation request bodies are always omitted, including nested values.
-Operation IDs, scoped retry keys, request digests, states, timestamps and
-action and credential references remain. Results are reduced to the
-`publicResult` projection. Unreadable legacy results are omitted. Import
-rejects request bodies and results outside that projection even when the
-envelope digest is valid. Token digests and approval history are sensitive
-and must stay inside the protected archive. Copied tokens are revoked at
-the cutoff unless already revoked. Live sessions, provider credentials and
-host paths are not transferred. Rebind sites and enroll new credentials
-separately. Queued operations need external reconciliation and fresh
-authorization; their missing request bodies cannot be replayed. Partial
-and unknown outcomes remain available for investigation and must never be
-automatically replayed.
+A side of the move is `{ driver, storeId, host }`. `host` is the full host name
+of the management service. Each store needs a store ID of its own. Never use an
+ID for a second store.
 
-## Local adapter and operator procedure
+1. Make the new store with `migrateStore`, and do not write to it.
+2. `previewMove({ source, destination, bindings })` changes nothing. It shows
+   the store IDs, the generation, the number of rows, the work that is running,
+   queued or not known, the sites with no binding on the new side, and what is
+   not copied. Go on only if `canPause` is true.
+3. Stop the services that use the source.
+4. `pauseSource({ source, generation, claimId, actor })` stops each write of the
+   source. It is refused while an operation runs. Finish that operation, or
+   settle it, first.
+5. `readSnapshot(source)` gives the snapshot of the paused store.
+6. `stageSnapshot(destination, snapshot, { expectedStoreId })` fills the new
+   store. The copy is paused, so it takes no write. If the step stops, run it
+   again with the same snapshot. Another snapshot is refused.
+7. `activateMove({ source, destination, snapshot, bindings, claimIds, actor })`
+   compares the copy with the snapshot and the snapshot with the source. Then it
+   retires the source, reads that back, and opens the copy. It gives the new
+   generation.
+8. Set the store ID and the generation in the configuration of the new service,
+   and start it.
+9. Make new tokens. All old tokens are revoked, on both sides.
 
-`readSnapshot` reads a consistent SQLite transaction. An active snapshot
-is useful for inspection or backup. A handoff requires a paused snapshot
-at the current authority generation. `stageSnapshot` validates the envelope,
-requires an independently supplied destination store ID, and stages into
-an empty inactive store. SQLite imports in one transaction and checks the
-result. A failed import rolls back. An occupied destination is refused.
-Restore alone never activates a controller.
+`claimIds` is `{ retire, open }`. Make them with `newClaimId()` and write them
+down before the call. If a step says that it is not confirmed, run the same step
+again with the same input. It finds the parts that are done.
 
-The migration functions preview the source, destination and required site
-bindings. Pause requires an exclusive authority and no running operations.
-After pausing, export and stage, compare the records and grants, confirm
-the site bindings, then transfer the authority to the destination
-controller and increment the generation. Both shared and separate store
-handoffs revoke source tokens. A shared store transfers authority
-without copying rows. A stale lease cannot
-write through the adapter. Every write and claim must use the same
-authority and `runWrite` fence. A controller with direct database access
-can bypass this fence, so activation is unsafe until all write paths
-are covered and access to the coordinator is controlled.
+At each moment at most one of the two stores takes writes. Between the two parts
+of step 7 none does.
 
-The lease is a plain state record and is not a secret or authentication
-credential. Restrict coordinator access to trusted controllers. Provision a
-unique store ID for each physical store. Reusing an ID can make a separate
-database appear to hold authority and prevent staging.
+To move the state back later, do the same steps in the other direction, into a
+new empty store. The old source stays retired.
 
-The snapshot layer checks that a destination reports generation zero and
-contains no controller rows before staging. The adapter must repeat both
-checks atomically with its import. Validation returns a detached copy so
-the caller cannot change the validated data while staging is in progress.
+### Stop a move
 
-If export or import fails, leave the source paused while investigating.
-Resume the source with a new generation and revoke its tokens when it is
-safe to abandon the transfer. An interrupted stage may require a new empty
-destination. Before a destination write is attempted, rollback can restore
-the previous authority. After any attempted write, reconcile or perform a
-verified reverse transfer to a new empty store. If the source is lost,
-a protected backup can be staged for inspection, but its historical cutoff
-cannot establish exclusive authority or account for later writes.
+- Before step 7, `resumeSource` lets the source go on, with a new generation. The
+  copy can then never become active.
+- After step 7, `cancelMove` gives the authority back to the source. It works
+  only while the copy has no write of its own. After such a write, move the state
+  back into a new store. The tokens of the source stay revoked.
 
-## Limits
+### Another service for the same store
 
-The SQLite coordinator serializes cooperating writers with a separate
-database. It records write intent before executing a write so interruption
-conservatively blocks rollback. The coordinator and store do not share a
-distributed transaction. A crash during token revocation may leave tokens
-revoked while authority remains paused. Resume and re-enroll after
-inspection. Never treat a failed handoff as proof that no change occurred.
+If the new service can use the same store, do not copy it. Stop the old service,
+call `pauseSource` and then `resumeSource`, and start the new service with the
+new generation. A write from the old service then changes nothing. This does not
+revoke tokens.
 
-Activation is disabled by default and is available only for explicitly
-enabled transient SQLite fixtures. No production controller is wired to
-the fence. One live race pass for each of D1 and Bunny DB is not enough to
-turn on writes. Do not enable live activation until the controller integration, provider guarantees and independent review are complete.
+## What the copy holds
+
+| Data | In the copy |
+| --- | --- |
+| Tenants, principals, sites, grants | The same |
+| Operations | The same IDs, retry keys, digests, states, results and times. The request text is not copied. Queued work becomes cancelled. Partial or unknown work stays so |
+| Approvals | The history. None can be used |
+| Tokens | The digests, all revoked |
+| Enrollments and policies | The same, with the next revision |
+| Passkeys | The same, all off |
+| Audit record | Each row, and one new row `store.restore` |
+| Challenges, registration links, pending registrations | Not copied |
+
+A retry of an old request finds the old operation, so it does not run again. An
+unknown operation still blocks its site until an operator settles it. Work that
+was queued needs a new request and a new approval.
+
+The snapshot holds no token, no request text, no challenge, no session, no
+provider credential and no path of the computer. It holds digests of tokens,
+public keys of passkeys and the audit record. Keep it private.
+
+The snapshot has a digest of its content. A changed or cut snapshot is refused,
+also if somebody makes the digest again: the audit rows must follow each other,
+and `activateMove` compares the snapshot with the source. For a snapshot in an
+archive, the [backup](management-backup.md) adds a key.
+
+## Limits of a move
+
+- **A copy of a store that was not paused cannot become active.** You can stage
+  it and look at it. An operation can have run after that snapshot, and the copy
+  does not know it. Activation could then repeat that operation. The refusal
+  says this.
+- **Recovery after the loss of the source is not possible yet.** `activateMove`
+  needs the source, to retire it. If the source is lost, a backup gives a copy
+  that you can read, and no more.
+- A snapshot does not know a revocation that was made after it.
+- Bunny DB can lose a write that it reported as done. So each step waits
+  15 seconds and then reads the primary again. This is longer than the 10 seconds
+  in which Bunny DB can lose it. The other limit of Bunny DB, 4096 frames, has no
+  time, so a loss after the wait is still possible in theory. `lossWindow: 0` on
+  a side is only for a provider that does not lose a confirmed write.
+- The writer row stops each write that goes through `management/store.mjs`. A
+  party with the database key can write past it. After a move, revoke the
+  database key of the old service.
+- The operator makes the bindings, and the code checks only the list that it
+  gets: `{ tenant, site, ready: true }` for each site.
+- The whole snapshot is in memory. The audit record is not made shorter, so it
+  sets the size.
+- An archive of a version 1 store is not restorable with this code. Migrate the
+  store and make a new backup.
+
+| Code | Meaning |
+| --- | --- |
+| `incompatible` | The version, tables, indexes or triggers are different |
+| `integrity`, `snapshot` | The snapshot or the copy is changed or not complete |
+| `stage` | The destination is not empty, or it did not take a row |
+| `authority` | The store or the host is not the one of this move, or it has no authority |
+| `busy` | An operation runs, or the store changed during the read |
+| `bindings` | A site has no binding on the new side |
+| `reconcile` | A step is not confirmed, or a store changed. The message says which |

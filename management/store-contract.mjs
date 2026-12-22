@@ -14,18 +14,18 @@ import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, MAX_QUEUED_OPERATIONS, MAX_QUEUED_P
   MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode } from './store.mjs';
 
 export const schemaText = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-const digestOf = seed => issueToken(seed).digest;
-const id = newClaimId;
-const TTL = 60000;
-const site = { tenant: 't', site: 's' };
-const writeRequest = JSON.stringify({ command: 'write', value: 1 });
+export const digestOf = seed => issueToken(seed).digest;
+export const id = newClaimId;
+export const TTL = 60000;
+export const site = { tenant: 't', site: 's' };
+export const writeRequest = JSON.stringify({ command: 'write', value: 1 });
 const testRequest = JSON.stringify({ command: 'test-change' });
 
 // Change stored rows directly, for example to move an expiry time.
-const raw = (f, sql, ...params) => f.driver.atomic([{ sql, params }]);
-const rows = async (f, sql, ...params) => (await f.driver.read({ sql, params })).rows;
+export const raw = (f, sql, ...params) => f.driver.atomic([{ sql, params }]);
+export const rows = async (f, sql, ...params) => (await f.driver.read({ sql, params })).rows;
 const PAST = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1000";
-const kind = async (promise, expected, message = 'expected ' + expected) => {
+export const kind = async (promise, expected, message = 'expected ' + expected) => {
   const result = await promise;
   assert.equal(result.kind, expected, message);
   return result;
@@ -69,7 +69,7 @@ export async function setup(host, create = managementStore) {
   return f;
 }
 
-async function submitWrite(f, key = 'k', extra = {}) {
+export async function submitWrite(f, key = 'k', extra = {}) {
   const claimId = id();
   await kind(f.store.operations.submit({ claimId, ...site, key, request: writeRequest, action: actions.write,
     requesterDigest: f.dev.digest, ttl: TTL, ...extra }), 'won');
@@ -83,7 +83,7 @@ async function writer(f, principal, where = site) {
   await kind(f.store.grants.add(f.grant(principal, actions.write, where)), 'won');
   return token;
 }
-async function approved(f, key, extra) {
+export async function approved(f, key, extra) {
   const operationId = await submitWrite(f, key, extra);
   const approvalId = id();
   await kind(f.store.approvals.issue({ claimId: approvalId, ...site, operationId, approverDigest: f.lead.digest,
@@ -94,7 +94,7 @@ const testChange = (f, changeId, extra = {}) => ({ claimId: id(), ...site, key: 
   action: actions.testChange, requesterDigest: f.dev.digest, ttl: TTL, changeId, enrollmentRevision: 1,
   policyRevision: 1, ...extra });
 
-async function registerPasskey(f, principal, credentialId, publicKey = 'key_' + credentialId) {
+export async function registerPasskey(f, principal, credentialId, publicKey = 'key_' + credentialId) {
   const linkDigest = digestOf(), challengeDigest = digestOf(), pendingId = id();
   await kind(f.store.passkeys.issueLink({ claimId: id(), actor: 'op', ...site, principal, digest: linkDigest, ttl: TTL }), 'won');
   await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'register', digest: challengeDigest,
@@ -110,7 +110,7 @@ async function enabledPasskey(f, principal, credentialId) {
   return credentialId;
 }
 // A queued test change with a passkey and a challenge that can confirm it.
-async function confirmable(f, changeId = 'c1', purpose = 'confirm', principal = 'dev') {
+export async function confirmable(f, changeId = 'c1', purpose = 'confirm', principal = 'dev') {
   const credentialId = 'cred_' + changeId;
   await enabledPasskey(f, principal, credentialId);
   const submission = testChange(f, changeId);
@@ -192,7 +192,7 @@ async function withdrawnBeforeWrite(host, create, cases, prepare, send) {
 }
 
 // Each kind of write once, in an order in which each one is valid.
-async function everyWrite(f, run) {
+export async function everyWrite(f, run) {
   const s = f.store, op = 'op';
   const write = (name, send) => run(name, send);
   await write('tenant.add', c => s.tenants.add({ ...c, actor: op, tenant: 'v' }));
@@ -266,7 +266,7 @@ async function everyWrite(f, run) {
   }
   await write('passkey.disable', c => s.passkeys.disable({ ...c, actor: op, ...site, credentialId: 'two' }));
 }
-const everything = async f => {
+export const everything = async f => {
   const state = {};
   const tables = await rows(f, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name");
   for (const { name } of tables) state[name] = await rows(f, 'SELECT * FROM ' + name);

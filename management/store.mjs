@@ -86,11 +86,31 @@ export async function shortCode(publicKey) {
 // An audit row stores this digest. The host makes it before the write, so it
 // cannot cover seq, at and previous. It has no secret key, so it finds damage,
 // but not a change by a party who can write to the database.
-const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+export const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
 // The digest of all rows up to this one, with each column. The store never
 // holds it, so a value that the operator keeps outside shows each change.
 const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,
   row.event, row.subject, row.actor, row.at, row.digest, row.previous]));
+export const EMPTY_CHAIN = Object.freeze({ count: 0, last: null, full: null });
+// Add the next audit row to a chain. If the row does not fit, the result has
+// only the reason.
+export async function nextLink({ count, last, full }, row) {
+  if (row.previous !== last) return { reason: 'previous' };
+  if (row.digest !== await auditDigest(row)) return { reason: 'digest' };
+  return { count: count + 1, last: row.digest, full: await fullDigest(full, row) };
+}
+
+// The events that say if this database can have an active writer. The last one
+// decides. A copy that is not open yet, a store that was moved away and a copy
+// that was given up are parked, and no change of phase can wake them.
+export const MOVE_EVENTS = Object.freeze({ 'store.restore': true, 'writer.moved': true, 'writer.abandoned': true,
+  'writer.open': false, 'writer.reclaimed': false });
+const eventList = names => sql([`(${names.map(name => `'${name}'`).join(', ')})`]);
+const lastMove = sql`(SELECT event FROM audit WHERE event IN ${eventList(Object.keys(MOVE_EVENTS))} ORDER BY seq DESC LIMIT 1)`;
+const notParked = sql`COALESCE(${lastMove}, 'none') NOT IN ${eventList(Object.keys(MOVE_EVENTS).filter(name => MOVE_EVENTS[name]))}`;
+const nothingRuns = sql`NOT EXISTS (SELECT 1 FROM operations WHERE state = 'running')`;
+const endTokens = won => ({ optional: sql`UPDATE tokens SET revoked_at = ${NOW} WHERE revoked_at IS NULL AND ${won}` });
+const headIs = digest => sql`(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1) = ${digest}`;
 
 export const newClaimId = () => crypto.randomUUID();
 
@@ -655,6 +675,16 @@ export function managementStore(driver, { storeId, generation }) {
     },
   };
 
+  const holds = phase => sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
+    AND store_id = ${storeId} AND generation = ${generation} AND phase = ${phase})`;
+  const nextGeneration = (phase, won) => sql`UPDATE writer_authority SET generation = ${generation + 1}, phase = ${phase}
+    WHERE singleton = 1 AND ${won}`;
+  // The subject of the two rows of one move: the other store and the snapshot.
+  const moveSubject = (other, snapshot) => {
+    check({ other, snapshot }, { other: 'id', snapshot: 'digest' });
+    if (other === storeId) throw new Error('Invalid store input: other');
+    return JSON.stringify([other, snapshot]);
+  };
   const writers = {
     get: () => one(sql`SELECT store_id, generation, phase FROM writer_authority WHERE singleton = 1`),
     // Set up a new store. generation must be 1.
@@ -666,13 +696,45 @@ export function managementStore(driver, { storeId, generation }) {
           SELECT 1, ${storeId}, 1, 'active' WHERE ${won}`], sql`1 = 1`);
     },
     // Move to the next generation. Each write of the old generation is refused.
-    advance({ claimId, actor, phase }) {
-      check({ actor }, { actor: 'id' });
+    // With idle, the change is refused while an operation runs.
+    advance({ claimId, actor, phase, idle = false }) {
+      check({ actor, idle }, { actor: 'id', idle: 'flag' });
       if (!['active', 'paused'].includes(phase)) throw new Error('Invalid store input: phase');
       return write({ claimId, event: 'writer.' + phase, subject: storeId + '/' + (generation + 1), actor },
-        sql`EXISTS (SELECT 1 FROM writer_authority WHERE store_id = ${storeId} AND generation = ${generation})`,
-        won => [sql`UPDATE writer_authority SET generation = ${generation + 1}, phase = ${phase}
-          WHERE singleton = 1 AND ${won}`], sql`1 = 1`);
+        sql`EXISTS (SELECT 1 FROM writer_authority WHERE store_id = ${storeId} AND generation = ${generation})
+          AND ${notParked} AND (${Number(!idle)} = 1 OR ${nothingRuns})`,
+        won => [nextGeneration(phase, won)], sql`1 = 1`);
+    },
+    // The four steps of a state move. Only state-move.mjs calls them. last is
+    // the digest of the newest audit row that the caller checked, so a change
+    // after that check makes the step refused.
+    // Give up the authority of a paused store. No token works here after it.
+    retire({ claimId, actor, destination, snapshot, last }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.moved', subject: moveSubject(destination, snapshot), actor },
+        sql`${notParked} AND ${nothingRuns} AND ${headIs(last)}`,
+        won => [nextGeneration('paused', won), endTokens(won)], holds('paused'));
+    },
+    // Let the staged copy take writes.
+    open({ claimId, actor, source, snapshot, last }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.open', subject: moveSubject(source, snapshot), actor },
+        sql`${lastMove} = 'store.restore' AND ${headIs(last)}`,
+        won => [nextGeneration('active', won)], holds('paused'));
+    },
+    // Give up a copy that took no write of its own. phase is its phase now.
+    abandon({ claimId, actor, source, snapshot, last, phase }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.abandoned', subject: moveSubject(source, snapshot), actor },
+        sql`${lastMove} IN ('store.restore', 'writer.open') AND ${headIs(last)}`,
+        won => [nextGeneration('paused', won), endTokens(won)], holds(phase));
+    },
+    // Take the authority back after the copy was given up. last is the row of retire.
+    reclaim({ claimId, actor, destination, snapshot, last }) {
+      check({ actor, last }, { actor: 'id', last: 'digest' });
+      return write({ claimId, event: 'writer.reclaimed', subject: moveSubject(destination, snapshot), actor },
+        sql`${lastMove} = 'writer.moved' AND ${headIs(last)}`,
+        won => [nextGeneration('active', won)], holds('paused'));
     },
   };
 
@@ -703,22 +765,21 @@ export function managementStore(driver, { storeId, generation }) {
     async verify({ pageSize = 500, count: end = null } = {}) {
       check({ pageSize }, { pageSize: 'positive' });
       if (end !== null) check({ count: end }, { count: 'positive' });
-      let count = 0, seq = 0, last = null, full = null;
+      let chain = EMPTY_CHAIN, seq = 0;
       for (;;) {
-        const limit = end === null ? pageSize : Math.min(pageSize, end - count);
+        const limit = end === null ? pageSize : Math.min(pageSize, end - chain.count);
         const page = await read(sql`SELECT * FROM audit WHERE seq > ${seq} ORDER BY seq LIMIT ${limit}`);
         for (const row of page) {
-          const reason = row.previous !== last ? 'previous' : row.digest !== await auditDigest(row) ? 'digest' : null;
-          if (reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason };
-          ({ seq, digest: last } = row);
-          full = await fullDigest(full, row);
-          count++;
+          const next = await nextLink(chain, row);
+          if (next.reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason: next.reason };
+          chain = next;
+          seq = row.seq;
         }
-        if (count === end) return { ok: true, count, last, full };
+        if (chain.count === end) return { ok: true, ...chain };
         if (page.length < limit) {
           // Fewer rows than the operator counted before.
           if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };
-          return { ok: true, count, last, full };
+          return { ok: true, ...chain };
         }
       }
     },

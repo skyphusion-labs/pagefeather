@@ -29,5 +29,5 @@ export const recoveryRefusals = [
 ];
 export const snapshotInventory = [
   'schema_version', 'tenants', 'principals', 'tokens', 'sites', 'grant_actions',
-  'grants', 'operations', 'approvals',
+  'grants', 'operations', 'approvals', 'enrollments', 'policies', 'passkeys', 'audit',
 ];

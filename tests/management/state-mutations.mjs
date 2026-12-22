@@ -5,36 +5,52 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const snapshot = 'state-snapshot.mjs';
-const sqlite = 'state-sqlite.mjs';
-const migration = 'state-migration.mjs';
-// Each edit must occur exactly once. Each named test must independently fail.
-const mutants = [
-  ['01', snapshot, 'canonical(countsOf(tables)) !== canonical(snapshot.counts) ||', 'false ||'],
-  ['02', snapshot, 'canonical(before) !== canonical(after)', 'false'],
-  ['03', snapshot, 'identity.storeId !== expectedStoreId || ', ''],
-  ['04', snapshot, "if (snapshot.tables.operations.some(row => row.state === 'running')) transferError('busy');", ''],
-  ['05', snapshot, "if (canonical(actual) !== canonical(normalizeTables(tables))) transferError('integrity');", ''],
-  ['06', snapshot, 'op.tenant !== r.tenant || op.site !== r.site || op.principal !== r.requester ||', 'false ||'],
-  ['07', snapshot, "result.tokens.some(r => !/^[a-f0-9]{64}$/.test(r.digest) || !principal(r.tenant, r.principal))", 'result.tokens.some(r => false)'],
-  ['08', sqlite, 'if (!validId(storeId) || read().storeId === storeId)', 'if (!validId(storeId))'],
-  ['09', sqlite, "if (!leaseMatches(state, lease, 'active')) transferError('authority');\n        return sync(fn());", 'return sync(fn());'],
-  ['10', migration, 'source.revokeTokens(at);\n    return { storeId: target.storeId', 'if (target.storeId !== lease.storeId) source.revokeTokens(at);\n    return { storeId: target.storeId'],
-  ['11', migration, "if (!sameRows(destination.readTables(), stagingTables(snapshot))) transferError('integrity');", ''],
-  ['12', migration, '!sameRows(portableTables(source.readTables()), snapshot.tables)', 'false'],
-  ['13', migration, 'source.revokeTokens(at);\n    return { ...state', 'return { ...state'],
-  ['14', migration, 'previousStore.revokeTokens(at);', ''],
-  ['15', sqlite, "if (!['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())", "if (false && !['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())"],
-  ['16', sqlite, "versionOne(db);\n    db.exec('CREATE TABLE", "db.exec('CREATE TABLE"],
-  ['17', sqlite, 'versionOne(db); return fn(db);', 'return fn(db);'],
-  ['18', sqlite, "versionOne(db);\n        return db.prepare('UPDATE tokens", "return db.prepare('UPDATE tokens"],
-  ['19', sqlite, "return transaction(db, () => {\n        versionOne(db);\n        return db", 'versionOne(db);\n      return transaction(db, () => {\n        return db'],
-  ['20', sqlite, 'if (hasMarker(db)) versionOne(db);', ''],
-  ['21', sqlite, 'versions.length !== 1 || versions[0].version !== 1', 'versions.some(row => row.version !== 1)'],
+const move = 'state-move.mjs';
+const store = 'store.mjs';
+// The state move (#3543). Each edit removes one rule, and the named case of
+// state-move_test.mjs must fail. Each edit must occur exactly once.
+const moveMutants = [
+  ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
+  ['M02', snapshot, 'revoked_at: row.revoked_at ?? at', 'revoked_at: row.revoked_at', 'the copy keeps the history'],
+  ['M03', snapshot, 'Math.min(row.expires_at, at)', 'row.expires_at', 'the copy keeps the history'],
+  ['M04', snapshot, '{ ...row, enabled: 0 }', 'row', 'a passkey of the source is refused'],
+  ['M05', snapshot, 'enrollments: tables.enrollments.map(row => ({ ...row, revision: row.revision + 1 }))', 'enrollments: tables.enrollments', 'the copy keeps the history'],
+  ['M06', snapshot, 'policies: tables.policies.map(row => ({ ...row, revision: row.revision + 1 }))', 'policies: tables.policies', 'the copy keeps the history'],
+  ['M07', snapshot, "column === 'request' && !requests", 'false', 'the snapshot has no secret'],
+  ['M08', snapshot, 'if (JSON.stringify(publicResult(value)) !== row.result)', 'if (false)', 'the snapshot has no secret'],
+  ['M09', move, "snapshot.cutoff.phase !== 'paused'", 'false', 'a copy of a store that was not paused'],
+  ['M10', move, 'content(now) !== content(snapshot)', 'false', 'the snapshot has no secret'],
+  ['M11', store, '${nothingRuns} AND ${headIs(last)}', '${nothingRuns}', 'each step of a move'],
+  ['M12', store, "${lastMove} = 'store.restore' AND ${headIs(last)}", "${lastMove} = 'store.restore'", 'each step of a move'],
+  ['M13', store, "'writer.open') AND ${headIs(last)}", "'writer.open')", 'each step of a move'],
+  ['M14', store, "${lastMove} = 'writer.moved' AND ${headIs(last)}", "${lastMove} = 'writer.moved'", 'each step of a move'],
+  ['M15', store, "${lastMove} = 'store.restore' AND", '', 'each step of a move'],
+  ['M16', store, "${lastMove} = 'writer.moved' AND", '', 'each step of a move'],
+  ['M17', store, 'AND ${notParked} AND (${Number', 'AND (${Number', 'after the move no kind'],
+  ['M18', store, '(${Number(!idle)} = 1 OR ${nothingRuns})', '1 = 1', 'a running operation stops'],
+  ['M19', store, 'WHERE revoked_at IS NULL AND ${won}` });\nconst headIs', 'WHERE 1 = 0 AND ${won}` });\nconst headIs', 'after the move no kind'],
+  ['M20', snapshot, "if (parked(tables.audit)) transferError('authority', 'This store was moved, or it is a copy that is not open.');\n  const value", 'const value', 'after the move no kind'],
+  ['M21', snapshot, "snapshot.tables.operations.some(row => row.state === 'running')", 'false', 'a running operation stops'],
+  ['M22', snapshot, ' || expectedStoreId === snapshot.storeId', '', 'staging that stops'],
+  ['M23', snapshot, "store_id = ${expectedStoreId} AND generation = ${generation} AND phase = 'paused')", '1 = 1)', 'a staging request that arrives'],
+  ['M37', snapshot, 'WHERE ${count(name)} = ${offset + first} AND EXISTS', 'WHERE EXISTS', 'a staging request that arrives'],
+  ['M24', snapshot, 'WHERE ${sql([empty])}', 'WHERE 1 = 1', 'staging that stops'],
+  ['M25', snapshot, 'COUNTED_TABLES.some(name => read[name] !== 0)', 'false', 'staging that stops'],
+  ['M26', snapshot, 'canonical(normalizeTables(read.tables)) !== canonical(expected)', 'false', 'staging that stops'],
+  ['M27', snapshot, 'canonical(await chainOf(tables.audit)) !== canonical(snapshot.audit)', 'false', 'the snapshot has no secret'],
+  ['M28', snapshot, ' || await digest(value) !== claimed', '', 'the snapshot has no secret'],
+  ['M29', snapshot, 'canonical(same) !== canonical(now) ||', '', 'a store with other rules'],
+  ['M30', move, 'await settled(side);\n  let row;', 'let row;', 'each step waits'],
+  ['M31', move, 'await settled(destination);\n  const copy', 'const copy', 'each step waits'],
+  ['M32', move, 'row?.store_id !== side.storeId || row.generation !== generation || row.phase !== phase', 'false', 'a write that the provider loses'],
+  ['M33', move, "if (!await lastStep(source, 'writer.moved', destination.storeId, snapshot.digest)) transferError('reconcile', notConfirmed);", '', 'a source that goes on'],
+  ['M34', move, "if (missing(snapshot.tables.sites, bindings).length) transferError('bindings');", '', 'missing bindings'],
+  ['M35', move, ' || snapshot.host !== source.host', '', 'missing bindings'],
+  ['M36', move, '!open && row?.generation !== generation', 'false', 'after a write of the copy'],
 ];
 
 // The store contract (#3864). Each edit removes one rule from the store, and the
 // named case of store_test.mjs must fail.
-const store = 'store.mjs';
 const storeMutants = [
   ['S01', store, 'WHERE ${fence} AND ${where}`', 'WHERE ${where}`', 'N4: after the generation moves'],
   ['S02', store, 'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`',
@@ -49,7 +65,7 @@ const storeMutants = [
   ['S09', store, "' AND expires_at > ' + NOW.sql", "''", 'N6: the database clock'],
   ['S10', 'schema.sql', 'CREATE UNIQUE INDEX IF NOT EXISTS operations_active', 'CREATE INDEX IF NOT EXISTS operations_active', 'N7: constraints refuse'],
   ['S11', store, '(await sha256(publicKey))', "(await sha256('key'))", 'N11: a dump of the store'],
-  ['S12', store, '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)', 'NULL', 'N12: each kind of write'],
+  ['S12', store, '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)\n', 'NULL\n', 'N12: each kind of write'],
   ['S13', store, 'conditions.push(onePersonConfirms, ', 'conditions.push(', 'N23: without a policy for one person'],
   ['S14', store, '(${signCount} > k.sign_count OR', '(1 = 1 OR', 'passkeys: policy, counter and purpose'],
   ['S15', store, 'sql`${approver} <> o.principal`', 'sql`1 = 1`', 'N1: an approval binds'],
@@ -68,12 +84,12 @@ const storeMutants = [
   ['S27', store, '${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM sites', 'NOT EXISTS (SELECT 1 FROM sites', 'tenants: a tenant'],
   ['S28', store, 'AND site IS ${site} ORDER BY principal', 'ORDER BY principal', 'tenants: a tenant'],
   ['S29', store, 'row.subject, row.actor]', 'row.subject]', 'audit: verify reports'],
-  ['S30', store, "row.previous !== last ? 'previous' : ", '', 'audit: verify reports'],
-  ['S31', store, "row.digest !== await auditDigest(row) ? 'digest' : null", 'null', 'audit: verify reports'],
+  ['S30', store, "if (row.previous !== last) return { reason: 'previous' };", '', 'audit: verify reports'],
+  ['S31', store, "if (row.digest !== await auditDigest(row)) return { reason: 'digest' };", '', 'audit: verify reports'],
   ['S32', store, 'if (page.length < limit) {', 'if (true) {', 'audit: verify reports'],
   ['S50', store, 'row.at, row.digest, row.previous]', 'row.digest, row.previous]', 'audit: a digest kept outside'],
   ['S51', store, "if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };", '', 'audit: a digest kept outside'],
-  ['S52', store, 'Math.min(pageSize, end - count)', 'pageSize', 'audit: a digest kept outside'],
+  ['S52', store, 'Math.min(pageSize, end - chain.count)', 'pageSize', 'audit: a digest kept outside'],
   ['S33', store, "sql`o.enrollment_revision IS NOT NULL`,\n          belowLimit(sql`operation_id = ${operationId}`)", 'sql`o.enrollment_revision IS NOT NULL`', 'challenges: the number'],
   ['S63', store, ' AND NOT ${belowLimit(match)}', '', 'challenges: the wait at the limit'],
   ['S64', store, 'SELECT 0 WHERE changes() <> 1 AND ${won}', 'SELECT 0 WHERE 1 = 0 AND ${won}', 'N3: a used claim ID'],
@@ -174,9 +190,9 @@ const raceMutants = [
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
-const tests = read('state-guards_test.mjs');
-for (const [number, file, from] of mutants) {
-  if (read(file).split(from).length !== 2 || !tests.includes("test('guard " + number + ':')) {
+const moveTests = read('state-move-contract.mjs');
+for (const [number, file, from, , name] of moveMutants) {
+  if (read(file).split(from).length !== 2 || !moveTests.includes("'" + name)) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
@@ -194,29 +210,19 @@ for (const [number, file, from, , name] of raceMutants) {
   }
 }
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (moveMutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
 } else {
-  function run(directory, number) {
-    const args = ['--test', '--test-reporter=tap'];
-    if (number) args.push('--test-name-pattern=^guard ' + number + ':');
-    args.push(join(directory, 'state-guards_test.mjs'));
-    return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
-  }
-  const baseline = run(source);
-  if (baseline.status !== 0 || !/^ok \d+ - guard 15:/m.test(baseline.stdout)) {
-    throw new Error('Unmodified guard tests failed: ' + baseline.stderr + baseline.stdout.slice(-1000));
-  }
   function runStore(directory, name, file = 'store_test.mjs') {
     const args = ['--test', '--test-reporter=tap'];
-    if (name) args.push('--test-name-pattern=^(local SQLite: )?' + name);
+    if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + name);
     args.push(join(directory, file));
     return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
   }
-  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants]]) {
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {
-      if (!new RegExp('^ok \\d+ - (local SQLite: )?' + name, 'm').test(storeBaseline.stdout)) {
+      if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(storeBaseline.stdout)) {
         throw new Error('The store test for ' + number + ' did not run');
       }
       const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
@@ -225,24 +231,11 @@ if (process.argv.includes('--check')) {
         cpSync(source, directory, { recursive: true });
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
-        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
+        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(result.stdout)) {
           throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
         }
         console.log('Store rule ' + number + ' failed as expected');
       } finally { rmSync(scratch, { recursive: true }); }
     }
-  }
-  for (const [number, file, from, to] of mutants) {
-    const scratch = mkdtempSync(join(tmpdir(), 'pf-state-mutant-'));
-    try {
-      const directory = join(scratch, 'management');
-      cpSync(source, directory, { recursive: true });
-      writeFileSync(join(directory, file), read(file).replace(from, to));
-      const result = run(directory, number);
-      if (result.status !== 1 || !new RegExp('^not ok \\d+ - guard ' + number + ':', 'm').test(result.stdout)) {
-        throw new Error('Guard ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Guard ' + number + ' failed as expected');
-    } finally { rmSync(scratch, { recursive: true }); }
   }
 }

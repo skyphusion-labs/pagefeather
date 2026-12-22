@@ -2434,7 +2434,7 @@ jobs:
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
           node --test tests/integration/controller-portability-test.mjs
-          node --test tests/integration/migration-portability-test.mjs tests/integration/backup-portability-test.mjs
+          node --test tests/integration/backup-portability-test.mjs
           deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
