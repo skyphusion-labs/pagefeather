@@ -174,9 +174,9 @@ fixture. The size of `service.mjs` before and after
 
 | Host | Before | Before, gzip | After | After, gzip |
 | --- | --- | --- | --- | --- |
-| Local | 53,738 | 16,380 | 86,986 | 27,688 |
-| Cloudflare | 50,162 | 15,164 | 83,478 | 26,440 |
-| Bunny | 56,996 | 17,628 | 90,276 | 28,871 |
+| Local | 53,738 | 16,380 | 87,529 | 27,813 |
+| Cloudflare | 50,162 | 15,164 | 84,021 | 26,594 |
+| Bunny | 56,996 | 17,628 | 90,819 | 29,015 |
 
 ### For contributors
 

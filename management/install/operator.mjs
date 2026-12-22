@@ -1,12 +1,11 @@
 // Operator commands for enrollment, policy, tokens and passkeys (#3867). They work through the store
 // contract only and take the driver as an argument. Each act has its audit row in the same
 // transaction (N12). No command sends a write again after a lost reply.
-import { userInfo } from 'node:os';
 import { issueToken } from '../auth.mjs';
-import { registerLink } from '../page-paths.mjs';
+import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, managementStore, newClaimId } from '../store.mjs';
-import { auditLines } from './audit-lines.mjs';
+import { auditLines, tenantLine } from './audit-lines.mjs';
 import { refuse, requireAcceptedHost } from './record.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
@@ -31,8 +30,10 @@ export async function checkStore(driver, provider) {
 
 const time = value => value === null || value === undefined ? 'unknown' : new Date(value).toISOString();
 
-export async function operate({ command, options, record, driver, out, terminal = false, actor = userInfo().username,
+export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
   sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
+  // Each line is one line, whatever a value from the store holds.
+  const out = line => print(line.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, '?'));
   await checkStore(driver, record.provider);
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();
@@ -104,12 +105,22 @@ export async function operate({ command, options, record, driver, out, terminal 
   async function add(table, names, why) {
     need(...names.map(name => [name, '--' + name]));
     const values = Object.fromEntries(names.map(name => [name, options[name]]));
+    const made = names.at(-1);
+    if (made !== 'principal' && !isLinkName(values[made])) {
+      refuse(`A ${made} id has 1 to 256 of these characters: A-Z a-z 0-9 _ -. Another id can have no registration link.`);
+    }
     await write(claimId => table.add({ claimId, actor, ...values }), why);
     out(`added: ${names.map(name => `${name} ${values[name]}`).join(', ')}`);
     return 0;
   }
 
   const commands = {
+    async 'tenant list'() {
+      const rows = await store.tenants.list();
+      if (!rows.length) out('no tenant listed');
+      for (const row of rows) out(tenantLine(row));
+      return 0;
+    },
     'tenant add': () => add(store.tenants, ['tenant'], 'The tenant is there already.'),
     'principal add': () => add(store.principals, ['tenant', 'principal'],
       'The tenant does not exist, or the principal is there already.'),
@@ -125,6 +136,7 @@ export async function operate({ command, options, record, driver, out, terminal 
       const enabled = (await driver.read({ sql: 'SELECT count(*) AS n FROM passkeys WHERE enabled = 1', params: [] })).rows[0].n;
       out(`store: schema version ${SCHEMA_VERSION}, this install is its writer`);
       out(`enabled passkeys: ${enabled}`);
+      for (const row of await store.tenants.list()) out(tenantLine(row));
       const now = await store.audit.verify({ count: null });
       const then = options.keep && await store.audit.verify({ count: options.keep.count });
       const lines = auditLines(now, then, options.keep);
@@ -136,11 +148,22 @@ export async function operate({ command, options, record, driver, out, terminal 
     async enroll() {
       needSite();
       need(['adminOrigin', '--admin-origin']);
-      const expectedRevision = (await enrollment())?.revision ?? 0;
+      const current = await enrollment();
+      if (current?.state === 'suspended') refuse('This site is suspended. Run "resume" first. Nothing changed.');
+      const expectedRevision = current?.revision ?? 0;
       await write(claimId => store.enrollments.set({ claimId, actor, tenant, site, adminOrigin: options.adminOrigin,
         state: 'active', expectedRevision }),
         'The store has no such tenant and site (see "site add"), or another operator changed it now.');
       out(`enrolled: ${tenant}/${site} with admin origin ${options.adminOrigin}`);
+      return 0;
+    },
+    async resume() {
+      needSite();
+      const current = await enrollment();
+      if (current?.state !== 'suspended') refuse('This site is not suspended. Nothing changed.');
+      await write(claimId => store.enrollments.set({ claimId, actor, tenant, site, adminOrigin: current.admin_origin,
+        state: 'active', expectedRevision: current.revision, resume: true }), 'Another operator changed the enrollment now.');
+      out(`resumed: ${tenant}/${site} with admin origin ${current.admin_origin}`);
       return 0;
     },
     async suspend() {
@@ -220,6 +243,7 @@ export async function operate({ command, options, record, driver, out, terminal 
       needSite();
       need(['principal', '--principal']);
       requireAcceptedHost(record); // N18: before the first registration link.
+      registerLink(record.origin, tenant, site, ''); // Before the write: a link with this shape must exist.
       mayShow();
       const { token, digest } = issueToken();
       await write(claimId => store.passkeys.issueLink({ claimId, actor, tenant, site, principal, digest, ttl: MAX_TTL.link }),
@@ -233,7 +257,8 @@ export async function operate({ command, options, record, driver, out, terminal 
       const rows = await store.passkeys.pending(tenant, site);
       if (!rows.length) out('no pending passkey');
       for (const row of rows) {
-        out(`pending ${row.id}: ${row.principal}, short code ${row.short_code}, ` +
+        // No short code: the operator types what the person reads out.
+        out(`pending ${row.id}: ${row.principal}, ` +
           `${row.backup_eligible ? 'synced passkey' : 'device passkey'}, ends ${time(row.expires_at)}`);
       }
       return 0;

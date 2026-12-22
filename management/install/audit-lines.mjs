@@ -13,3 +13,7 @@ export function auditLines(now, then, keep) {
   }
   return lines;
 }
+
+// One tenant in "tenant list" and "status".
+export const tenantLine = row => `tenant ${row.id}: sites ${row.sites}, enrolled ${row.enrolled}, principals ${row.principals}, ` +
+  `enabled passkeys ${row.passkeys}, live tokens ${row.tokens}`;

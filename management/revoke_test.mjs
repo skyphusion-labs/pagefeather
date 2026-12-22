@@ -186,7 +186,7 @@ test('a rotation that cannot prove the revoke is not confirmed', () => fixture(a
   state.afterRevoke = 'ignored';
   const rotated = await run('upgrade', '--rotate-store-credential');
   assert.equal(rotated.code, 3, rotated.text);
-  assert.match(rotated.text, /not confirmed: the database did not refuse the old service store token/);
+  assert.match(rotated.text, /not confirmed: the database did not refuse the service store token/);
   assert.notEqual(serviceToken(), first);
 }));
 

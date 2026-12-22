@@ -1,0 +1,266 @@
+// The security rules of install, upgrade and remove (#3866): what may be deleted, when an old token
+// may still be valid, and what stops a command early. The providers are simulated. Plain node:test,
+// so the mutation runner can run it too.
+import assert from 'node:assert/strict';
+import { chmod, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { runManage } from './install/command.mjs';
+
+const environments = {
+  cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
+  bunny: { BUNNYNET_API_KEY: 'fixture-account-key' },
+};
+
+async function fixture(provider, body) {
+  const directory = await mkdtemp(join(tmpdir(), 'pf-guards-'));
+  const cloud = fakeCloud();
+  const path = join(directory, 'record.json');
+  const world = { cloud, state: cloud.state, path, store: cloud.store, env: environments[provider], fail: null };
+  const fetchImpl = (url, init = {}) => {
+    world.fail?.(new URL(url), init.method ?? 'GET', init);
+    return cloud.fetchImpl(url, init);
+  };
+  world.run = async (verb, ...args) => {
+    let text = '';
+    try {
+      const code = await runManage([verb, '--provider', provider, '--record', path, ...args], world.env,
+        { out: line => { text += line + '\n'; } }, { store: world.store, fetchImpl, sleep: async () => {} });
+      return { code, text };
+    } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
+  };
+  world.read = async () => JSON.parse(await readFile(path, 'utf8'));
+  world.edit = async change => {
+    const record = await world.read();
+    change(record);
+    await writeFile(path, JSON.stringify(record), { mode: 0o600 });
+  };
+  // A database of someone else in the same account.
+  world.victim = async name => {
+    const before = new Set(world.state.databases.keys());
+    await cloud.fetchImpl(provider === 'bunny' ? 'https://api.bunny.net/database/v2/databases'
+      : 'https://api.cloudflare.com/client/v4/accounts/fixture-account/d1/database', { method: 'POST',
+      body: JSON.stringify({ name, storage_region: 'us-east-1', primary_regions: ['NY'], replicas_regions: [] }) });
+    return [...world.state.databases.keys()].find(id => !before.has(id));
+  };
+  try { await body(world); }
+  finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+const STALE = /a service store token of this install may still be valid/;
+const installed = async world => {
+  const first = await world.run('install');
+  assert.equal(first.code, 0, first.text);
+};
+
+test('a record with a name that install does not make is refused', () => fixture('bunny', async world => {
+  await installed(world);
+  for (const name of ['victim', 'pf-mgmt-abc', 'pf-mgmt-ABCDEFGH', 'x pf-mgmt-abcdefgh']) {
+    await world.edit(record => { record.name = name; });
+    const refused = await world.run('remove', '--delete-store');
+    assert.equal(refused.code, 2, name);
+    assert.match(refused.text, /has an unknown format/);
+  }
+  assert.equal(world.state.databases.size, 1);
+}));
+
+test('a record that is a link, or that others can read, is not used', () => fixture('bunny', async world => {
+  await installed(world);
+  await chmod(world.path, 0o644);
+  assert.match((await world.run('status')).text, /must be a regular file of this user with mode 600/);
+  await chmod(world.path, 0o600);
+  await rename(world.path, world.path + '.real');
+  await symlink(world.path + '.real', world.path);
+  assert.match((await world.run('status')).text, /must be a regular file of this user with mode 600/);
+}));
+
+for (const provider of ['cloudflare', 'bunny']) {
+  test(`${provider}: a changed record cannot delete or end the tokens of another database`, () => fixture(provider, async world => {
+    await installed(world);
+    const id = await world.victim('customers');
+    await world.edit(record => { record.steps.database = { state: 'created', name: 'customers', id }; });
+    assert.equal((await world.run('install')).code, 2);
+    assert.equal((await world.run('upgrade')).code, 2);
+    assert.match((await world.run('status')).text, /database customers: the id has another name/);
+    world.state.calls.length = 0;
+    const removed = await world.run('remove', '--delete-store');
+    assert.equal(removed.code, 3, removed.text);
+    assert.match(removed.text, /database customers has another name at its id\. It was not deleted/);
+    assert.ok(world.state.databases.has(id));
+    assert.ok(!world.state.calls.some(call => call.includes(id) && !call.startsWith('GET ')), world.state.calls.join('\n'));
+  }));
+}
+
+test('cloudflare: a custom domain that leads to another Worker is not deleted', () => fixture('cloudflare', async world => {
+  assert.equal((await world.run('install', '--origin', 'https://confirm.example.com')).code, 0);
+  const [[id, domain]] = [...world.state.domains];
+  domain.service = 'other-worker';
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /domain confirm\.example\.com has another name at its id/);
+  assert.ok(world.state.domains.has(id));
+}));
+
+test('bunny: a pull zone that is not linked to the recorded script is not deleted', () => fixture('bunny', async world => {
+  await installed(world);
+  const [[zone]] = [...world.state.pullzones];
+  [...world.state.scripts.values()][0].linked = [{ Id: 1, PullZoneName: 'another' }];
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /pullzone pf-mgmt-\w{8} has another name at its id/);
+  assert.ok(world.state.pullzones.has(zone));
+}));
+
+test('an unknown step stops install and upgrade, and nothing is sent again', () => fixture('cloudflare', async world => {
+  world.state.lose.add('POST /d1/database');
+  assert.notEqual((await world.run('install')).code, 0);
+  world.state.lose.clear();
+  for (const verb of ['install', 'upgrade']) {
+    const refused = await world.run(verb);
+    assert.equal(refused.code, 2, verb);
+    assert.match(refused.text, /unknown: database .* was sent and no id came back/);
+  }
+  assert.equal(world.state.databases.size, 1);
+}));
+
+test('resolve takes only the resource with the name of this install', () => fixture('cloudflare', async world => {
+  world.state.lose.add('POST /d1/database');
+  await world.run('install');
+  world.state.lose.clear();
+  const [made] = world.state.databases.keys();
+  const id = await world.victim('customers');
+  const wrong = await world.run('install', '--resolve-step', 'database=' + id);
+  assert.equal(wrong.code, 2, wrong.text);
+  assert.match(wrong.text, /is not named pf-mgmt-/);
+  // Also when the name in the record was changed to fit the other resource.
+  await world.edit(record => { record.steps.database.name = 'customers'; });
+  assert.equal((await world.run('install', '--resolve-step', 'database=' + id)).code, 2);
+  await world.edit(record => { record.steps.database.name = record.name; });
+  const right = await world.run('install', '--resolve-step', 'database=' + made);
+  assert.equal(right.code, 0, right.text);
+}));
+
+test('with hosted writes off, a record that says set up does not start an install', () => fixture('bunny', async world => {
+  await installed(world);
+  await world.edit(record => { record.steps = {}; record.store = { setUp: true }; });
+  world.store = world.cloud.storeWith({ cloudflare: false, bunny: false });
+  world.state.calls.length = 0;
+  const refused = await world.run('install');
+  assert.equal(refused.code, 2, refused.text);
+  assert.match(refused.text, /hosted_writes_off/);
+  assert.deepEqual(world.state.calls, []);
+}));
+
+test('only 401 or 403 is a refusal of a token', () => fixture('bunny', async world => {
+  await installed(world);
+  const access = { provider: 'bunny', databaseId: [...world.state.databases.keys()][0], key: 'fixture-account-key' };
+  assert.equal(await world.store.refuses(access, 'no-such-token'), true);
+  const [database] = world.state.databases.values();
+  for (const status of [404, 500, 503]) {
+    database.down = status;
+    await assert.rejects(world.store.refuses(access, 'no-such-token'), /store_unavailable/, String(status));
+  }
+}));
+
+test('a rotation that stops after the revoke says that an old token may be valid', () => fixture('bunny', async world => {
+  await installed(world);
+  world.state.afterRevoke = 'ignored';
+  world.state.refuseWrite.add('PUT /secrets');
+  const stopped = await world.run('upgrade', '--rotate-store-credential');
+  assert.notEqual(stopped.code, 0);
+  assert.match(stopped.text, STALE);
+  assert.ok((await world.read()).store.rotation.started);
+  world.state.refuseWrite.clear();
+  for (const verb of ['status', 'install', 'upgrade']) {
+    const red = await world.run(verb);
+    assert.equal(red.code, 3, verb + red.text);
+    assert.match(red.text, STALE, verb);
+  }
+  // Only a revoke with its refusal clears it.
+  world.state.afterRevoke = null;
+  const rotated = await world.run('upgrade', '--rotate-store-credential');
+  assert.equal(rotated.code, 0, rotated.text);
+  assert.doesNotMatch(rotated.text, STALE);
+  assert.equal((await world.run('status')).code, 0);
+}));
+
+test('a token that was made and not placed stays in the record as possibly valid', () => fixture('bunny', async world => {
+  world.state.refuseWrite.add('PUT /secrets');
+  assert.notEqual((await world.run('install')).code, 0);
+  world.state.refuseWrite.clear();
+  const again = await world.run('install');
+  assert.equal(again.code, 3, again.text);
+  assert.match(again.text, STALE);
+  assert.equal((await world.run('upgrade', '--rotate-store-credential')).code, 0);
+  assert.equal((await world.read()).store.rotation, undefined);
+}));
+
+test('the token that tests a revoke has an end date', () => fixture('bunny', async world => {
+  await installed(world);
+  const before = world.state.generated.length;
+  const started = Date.now();
+  assert.equal((await world.run('remove')).code, 0);
+  const [probe] = world.state.generated.slice(before).filter(token => token.authorization === 'full-access');
+  const left = Date.parse(probe.expires_at) - started;
+  assert.ok(left > 20 * 60000 && left < 40 * 60000, probe.expires_at);
+}));
+
+test('a revoke that was not sent does not say that the database took the token', () => fixture('bunny', async world => {
+  await installed(world);
+  // Only the full-access token of the test of the revoke is refused; the reads of the store go on.
+  world.fail = (url, method, init) => {
+    if (url.pathname.endsWith('/auth/generate') && init.body.includes('full-access')) throw new TypeError('connection reset');
+  };
+  for (const [verb, ...args] of [['upgrade', '--rotate-store-credential'], ['remove']]) {
+    const result = await world.run(verb, ...args);
+    assert.equal(result.code, 3, result.text);
+    assert.match(result.text, /the revoke was not sent/);
+    assert.doesNotMatch(result.text, /did not refuse/);
+  }
+  assert.ok(!world.state.calls.some(call => call.endsWith('/auth/revoke')));
+}));
+
+test('a command that only reads the store gets a read-only token', () => fixture('bunny', async world => {
+  await installed(world);
+  const before = world.state.generated.length;
+  assert.equal((await world.run('status')).code, 0);
+  const made = world.state.generated.slice(before);
+  assert.ok(made.length && made.every(token => token.authorization === 'read-only'), JSON.stringify(made));
+}));
+
+for (const provider of ['cloudflare', 'bunny']) {
+  test(`${provider}: a delete whose last read is lost is confirmed by a later remove`, () => fixture(provider, async world => {
+    await installed(world);
+    let deleted = false;
+    world.fail = (url, method) => {
+      if (!/databases?\/[^/]+$/.test(url.pathname)) return;
+      if (method === 'DELETE') deleted = true;
+      else if (deleted) throw new TypeError('connection reset');
+    };
+    const first = await world.run('remove', '--delete-store');
+    assert.equal(first.code, 3, first.text);
+    assert.equal(world.state.databases.size, 0);
+    world.fail = null;
+    const second = await world.run('remove', '--delete-store');
+    assert.equal(second.code, 0, second.text);
+    assert.equal((await world.read()).steps.database.state, 'deleted');
+  }));
+}
+
+test('bunny: a lost delete is not confirmed with another key', () => fixture('bunny', async world => {
+  await installed(world);
+  let deleted = false;
+  world.fail = (url, method) => {
+    if (!/databases?\/[^/]+$/.test(url.pathname)) return;
+    if (method === 'DELETE') deleted = true;
+    else if (deleted) throw new TypeError('connection reset');
+  };
+  await world.run('remove', '--delete-store');
+  world.fail = null;
+  world.env = { BUNNYNET_API_KEY: 'another-fixture-key' };
+  const other = await world.run('remove', '--delete-store');
+  assert.equal(other.code, 3, other.text);
+  assert.match(other.text, /another key than the one that sent the delete/);
+}));

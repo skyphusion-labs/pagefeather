@@ -197,6 +197,14 @@ export function managementStore(driver, { storeId, generation }) {
         sql`NOT EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`,
         won => [sql`INSERT INTO tenants (id) SELECT ${tenant} WHERE ${won}`]);
     },
+    // Each tenant with its counts. A token counts while it is live.
+    list: () => read(sql`SELECT t.id,
+      (SELECT count(*) FROM sites WHERE tenant = t.id) AS sites,
+      (SELECT count(*) FROM enrollments WHERE tenant = t.id AND state = 'active') AS enrolled,
+      (SELECT count(*) FROM principals WHERE tenant = t.id) AS principals,
+      (SELECT count(*) FROM passkeys WHERE tenant = t.id AND enabled = 1) AS passkeys,
+      (SELECT count(*) FROM tokens WHERE tenant = t.id AND revoked_at IS NULL AND expires_at > ${NOW}) AS tokens
+      FROM tenants t ORDER BY t.id`),
   };
   const tenantExists = tenant => sql`EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`;
   const principals = {
@@ -276,11 +284,11 @@ export function managementStore(driver, { storeId, generation }) {
     get: (tenant, site) => one(sql`SELECT * FROM enrollments WHERE tenant = ${tenant} AND site = ${site}`),
     // expectedRevision is 0 for a new enrollment. Each change, and each
     // suspension, moves the revision, so queued work of the old one is refused.
-    set({ claimId, actor, tenant, site, adminOrigin, state, expectedRevision }) {
+    set({ claimId, actor, tenant, site, adminOrigin, state, expectedRevision, resume = false }) {
       check({ actor, tenant, site, adminOrigin, expectedRevision },
         { actor: 'id', ...scope, adminOrigin: 'origin', expectedRevision: 'count' });
-      if (!['active', 'suspended'].includes(state)) throw new Error('Invalid store input: state');
-      return write({ claimId, event: 'enrollment.' + state, tenant, site, subject: adminOrigin, actor },
+      if (!['active', 'suspended'].includes(state) || resume && state !== 'active') throw new Error('Invalid store input: state');
+      return write({ claimId, event: 'enrollment.' + (resume ? 'resumed' : state), tenant, site, subject: adminOrigin, actor },
         sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
           AND COALESCE((SELECT revision FROM enrollments WHERE tenant = ${tenant} AND site = ${site}), 0) = ${expectedRevision}`,
         won => [sql`INSERT INTO enrollments (tenant, site, admin_origin, revision, state)
