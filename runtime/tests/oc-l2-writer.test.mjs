@@ -305,6 +305,22 @@ test('past the drop limit with no way to leave the store, every key is still del
 	assert.equal(log.dels, 10);
 });
 
+test('the cap does not include writes that wait for the gap: each is written once, with the newest value (#4064)', async () => {
+	const open = [];
+	const { w, store, log, clock } = rig({ sleep: () => new Promise((ok) => open.push(ok)) });
+	for (let i = 0; i < 300; i++) { w.beginRequest(); await w.set(`k${i}`, 'OLD', 60); }
+	w.beginRequest();
+	const waits = [];
+	for (let i = 0; i < 300; i++) waits.push(w.set(`k${i}`, 'MIDDLE', 60), w.set(`k${i}`, 'NEW', 60));
+	for (let i = 0; i < 32; i++) await w.set(`spent${i}`, 'v', 60); // the request reaches its cap while they wait
+	clock.advance(1000);
+	for (const ok of open.splice(0)) ok();
+	await Promise.all(waits);
+	assert.equal(w.counts.capped, 0);
+	assert.equal(log.puts, 632);
+	for (let i = 0; i < 300; i++) assert.equal(store.get(`k${i}`), 'NEW', `k${i}`);
+});
+
 test('a delete always goes through, and cancels a pending write of the same key', async () => {
 	const { w, store, log } = rig();
 	await w.set('k', 'v1', 60);
