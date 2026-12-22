@@ -9,8 +9,16 @@ defines it:
 - `driver.atomic([{ sql, params }])` runs the statements in order, as one
   transaction in one request. It gives one `{ rows, changes }` for each.
 - `driver.read({ sql, params })` reads from the primary.
-- `StoreError('unavailable')` means that this request stored nothing.
-  `StoreError('unknown')` means that the reply was lost.
+- `StoreError('unavailable')` means that this request stored nothing. If the
+  network delivered it twice, the first copy can be stored.
+  `StoreError('unknown')` means that nobody knows, for example because the reply
+  was lost.
+
+The drivers for D1 and Bunny DB refuse a read that is not one plain SELECT, WITH
+or `PRAGMA table_info` before they send a request. This is a check of the text.
+Bunny DB also rolls back each read. D1 has no read-only call and no rollback, so
+D1 itself does not prevent a write in a read. If D1 reports a write for a read,
+the driver gives an error, but the change is stored then.
 
 The service uses only the local driver, `sqliteDriver` in
 `management/sqlite.mjs`. `management/d1-driver.mjs` and

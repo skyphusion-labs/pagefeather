@@ -13,7 +13,7 @@ import { contractCases, schemaText } from '../store-contract.mjs';
 import { managementStore } from '../store.mjs';
 import { emptyStore } from './assumptions.mjs';
 import { connect } from './connect.mjs';
-import { COMPATIBILITY_DATE, MAIN_MODULE, workerModules } from './modules.mjs';
+import { COMPATIBILITY_DATE, MAIN_MODULE, WORKER_LIFE, workerModules } from './modules.mjs';
 
 export function localSqlite() {
   const dir = mkdtempSync(join(tmpdir(), 'pf-race-'));
@@ -28,7 +28,7 @@ export async function localD1(wranglerPackage) {
   const modules = workerModules();
   const mf = new Miniflare({
     compatibilityDate: COMPATIBILITY_DATE, cf: false, modulesRoot: '/', d1Databases: { DB: 'race' }, d1Persist: dir,
-    bindings: { RACE_KEY: key },
+    bindings: { RACE_KEY: key, RACE_END: String(Date.now() + WORKER_LIFE) },
     modules: [MAIN_MODULE, ...Object.keys(modules).filter(name => name !== MAIN_MODULE)]
       .map(name => ({ type: 'ESModule', path: '/' + name, contents: modules[name] })),
   });

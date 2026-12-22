@@ -93,7 +93,10 @@ It creates these resources and deletes them at the end:
 - D1: one database `ms1221-race-<4 hex>` with the location hint `weur`, and one
   Worker `ms1221-race-w-<4 hex>`. The Worker has the binding `DB` to that
   database, a random secret `RACE_KEY` that each request must send, and its
-  workers.dev address. Preview addresses are off.
+  workers.dev address. Preview addresses are off. It refuses each request that
+  comes more than one hour after the upload (`RACE_END`), so it is of no use if
+  its delete fails. The run first reads the name of the Worker and stops if it
+  is in use.
 - Bunny: one database `ms1221-race-<4 hex>` with storage in `us-east-1`, the
   primary in NY and one replica in DE, and one token for it that ends after one
   hour. These regions are constants, because an account key may not read the
@@ -118,10 +121,23 @@ test database, so it has mode 600. Delete it after the run is closed.
 
 Only the IDs in the record are deleted. Before each delete the command reads the
 ID and compares the name. A delete is proven by three readings: 200 before it,
-404 after it, and then 200 for another call with the same key. After that, the
-saved test secret must be refused. If the run stopped before it made a secret,
-the result says `no secret was made`. A list is not used as proof, because a list
-can be empty while resources exist.
+404 after it, and then 200 for another call with the same key. A list is not
+used as proof, because a list can be empty while resources exist.
+
+After that, the command uses the saved test secret again. `testSecret` in the
+result says what it found:
+
+- `refused`: the provider answered 401 or 403.
+- `address gone`: the address answered 404. This shows that the secret has no
+  use. It does not show that the provider checked the secret. It counts only if
+  the same address gave 200 for the same secret before, and one process proved
+  the delete of that resource with the three readings. Both providers answered
+  404 in the live runs of 2026-12-21, so the word `refused` in those first
+  results means this.
+- `NOT confirmed`: each other answer, for example 408, 429, a 5xx status or no
+  reply. The run then fails.
+- `no secret was recorded`: the run stopped before it saved a secret. If the
+  reply that holds a token was lost, the provider can have made one.
 
 If the run stopped, or if you stopped it with Ctrl-C, delete what the record
 names:
@@ -129,6 +145,13 @@ names:
 ```sh
 node management/race/cli.mjs down --record /path/d1-record.json
 ```
+
+Use the key of the run. Another account gives 404 for each ID. So if `down` finds
+a resource already gone, it accepts that only if the record shows that the same
+key read it before (as a digest, not the key), and the control call works before
+and after a new read. If one process sent the delete and another one found it
+gone, a 404 for the test secret does not count, and the result stays `NOT
+confirmed`. Then a person must look.
 
 If the reply to a create is lost, the run stops and never sends the create
 again. The result says `possible leftover, not confirmed`. This stays so even if
@@ -166,3 +189,5 @@ the lost replies of the provider API. If a run stopped, `cause` says why.
   one. No accepted read of a revoked token in that run is not a proof for a
   replica that is behind.
 - Resources outside the record.
+- That a provider refuses an old secret while the database still exists. The test
+  deletes the database, so `address gone` is not that proof.

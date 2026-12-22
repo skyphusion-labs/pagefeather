@@ -34,8 +34,17 @@ export function ungatedD1Driver(binding) {
         throw new StoreError(failureKind(String(cause?.message)), { cause });
       }
     },
+    // D1 has no read-only call: all() stores the change of a statement that
+    // writes. The gate refuses such a statement by its text. If one gets past it,
+    // this check of the reply stops the caller, but the change is stored then.
     async read(statement) {
-      try { return { rows: result(await prepare(statement).all()).rows, changes: 0 }; }
+      let reply;
+      try { reply = await prepare(statement).all(); }
+      catch (cause) { throw new StoreError('unavailable', { cause }); }
+      if (reply?.meta?.changed_db !== false || reply.meta.rows_written !== 0) {
+        throw new StoreError('unknown', { cause: new Error('D1 does not report this as a read') });
+      }
+      try { return { rows: result(reply).rows, changes: 0 }; }
       catch (cause) { throw new StoreError('unavailable', { cause }); }
     },
   };
