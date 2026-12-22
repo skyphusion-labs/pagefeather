@@ -76,7 +76,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     name: 'cloudflare',
     // The switch that the deployed Worker holds.
     liveWrites: async record => switchOn(await bindingsOf(record)),
-    // Takes the switch out and keeps each other binding and the code. Not checked on a live account.
+    // Takes the switch out and keeps each other binding and the code. The end-to-end run (#3927) checked this on a
+    // live account: after it, the four other bindings and their values, the code, the workers.dev and preview setting
+    // and the compatibility settings were as before, and the newest version served all requests.
     async writesOff(record) {
       const bindings = (await bindingsOf(record)).filter(binding => binding.name !== WRITES_VAR)
         .map(binding => ({ type: 'inherit', name: binding.name }));

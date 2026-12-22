@@ -12,7 +12,7 @@ The source of this record is the [run report on #3927](https://github.com/skyphu
 
 The run was started by hand at `3c60e43bd0cfb4bf4417d70f8cf798e744372075`, on the branch `issue-3943-move-store`. Versions: package 0.7.2, Deno 2.9.9.
 
-The merged commit is not the commit of this run. In `management/`, the pull request changes after this run only one code comment in `management/install/cloudflare.mjs` and the text of `management/install.md`. The harness (`tests/management/e2e.mjs`, `tests/management/e2e-move.mjs`), the service bundle, `package.json` and `bin/` are equal to the commit of this run.
+The merged commit is not the commit of this run. In `management/`, the pull request changes after this run only two code comments in `management/install/cloudflare.mjs` and the text of `management/install.md`. The harness (`tests/management/e2e.mjs`, `tests/management/e2e-move.mjs`), the service bundle, `package.json` and `bin/` are equal to the commit of this run.
 
 | | Local Deno + SQLite | Workers + D1 | Bunny Edge Scripting + Bunny Database |
 | --- | --- | --- | --- |
