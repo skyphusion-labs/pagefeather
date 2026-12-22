@@ -1,5 +1,5 @@
-// Control characters, line separators and direction marks. A printed value cannot hide or move text.
-export const HIDDEN = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+// Control characters, line separators, direction marks and zero-width characters. A printed value cannot hide or move text.
+export const HIDDEN = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 // The audit lines of "status". now: verify() of the whole trail. then: verify() to the kept count.
 export function auditLines(now, then, keep) {
