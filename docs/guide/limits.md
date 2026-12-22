@@ -559,6 +559,8 @@ With the built-in database:
 
 - You go back to a release without the token, and then forward again within 24 hours. The old release does not drop the token.
 - You point the same backend at another store (another KV namespace, or another Redis database), change the site, and then point it back. The site cannot tell the two stores apart.
+- You change the site name (`SITE_NAME`) or the site address (`SITE_ORIGIN`), change the site, and then change it back. The KV and Redis keys hold the site name and the host, and the token does not change. Entries made under the first address, and changed under the second, are read again.
+- You go back to a release without the token, and do not go forward again. The old release reads keys without a token. These can hold entries from before the upgrade, so an old value can come back at the rollback itself. We read this in the code. We did not test it.
 
 On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the install and an SQL import do not clear KV or Redis there. The default groups are safe. A group that you add with `OBJECT_CACHE_GROUPS` can be read old until it expires.
 

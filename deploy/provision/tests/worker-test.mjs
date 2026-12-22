@@ -195,6 +195,15 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
     !r.calls.some((c) => /EVILZONE/.test(c.url)));
 }
 
+// --- pagefeather#4024: a 503 install is flagged in the reply, and the password this call set is returned ---
+{
+  let n = 0;
+  const DISPATCHER = { get: () => ({ fetch: async () => ({ ok: false, status: 503, json: async () => ({ out: n++ === 0 ? '{"installed":true,"user_id":1}' : '{"installed":"already"}' }) }) }) };
+  const r = await run(makeEnv({ DISPATCHER }), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));
+  ok('4024: the provisioning Worker returns the password and the object cache warning', r.res.status === 200 && r.json.installed === true && typeof r.json.admin.password === 'string'
+    && r.json.cacheWarning === 'WordPress is installed, but old object cache entries could not be dropped; run the install step again.');
+}
+
 // --- wp builds the correct server cfg end to end ---
 {
   const r = await run(makeEnv(), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));
