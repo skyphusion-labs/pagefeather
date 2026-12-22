@@ -17,7 +17,7 @@ ${names.map(([name, title]) => `test('${title}', () => assert.equal(${name}, 1))
 test('blind', () => {});
 `;
 
-function run(script, start, mutants, files, args = []) {
+function run(script, start, mutants, files, args = [], extra = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'pf-survivors-'));
   try {
     const scripts = join(scratch, 'tests/management'), source = join(scratch, 'management');
@@ -34,6 +34,8 @@ function run(script, start, mutants, files, args = []) {
     for (const [name, content] of Object.entries(files)) writeFileSync(join(source, name), content);
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT; // Without this, the inner test runs report to the outer one.
+    delete env.GITHUB_ACTIONS; // In CI a script refuses --only.
+    Object.assign(env, extra);
     return spawnSync(process.execPath, [join(scripts, script), ...args], { encoding: 'utf8', env });
   } finally { rmSync(scratch, { recursive: true }); }
 }
@@ -42,7 +44,7 @@ const change = name => [`${name} = 1`, `${name} = 2`];
 // The lists of the script that these cases give no mutant, and the test file that each one reads.
 const unused = { verb: 'move-store', host: 'bunny-names', install: 'new-key', zone: 'pull-zone', revoke: 'revoke',
   quiet: 'quiet', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards' };
-const state = (storeMutants, moveMutants, raceMutants = [], args = []) => run('state-mutations.mjs', "const root = resolve(",
+const state = (storeMutants, moveMutants, raceMutants = [], args = [], extra = {}) => run('state-mutations.mjs', "const root = resolve(",
   `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
 const raceMutants = ${JSON.stringify(raceMutants)};
 ${Object.keys(unused).map(list => `const ${list}Mutants = [];`).join('\n')}`, {
@@ -50,7 +52,7 @@ ${Object.keys(unused).map(list => `const ${list}Mutants = [];`).join('\n')}`, {
     'store.mjs': store, 'schema.sql': 'CREATE TABLE t (id INTEGER);', 'notes.txt': 'note', 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
     'race_test.mjs': checks([['b', 'race sees b']]), 'state-move_test.mjs': checks([['b', 'move: sees b']]),
     'state-move-contract.mjs': "// 'sees b'",
-  }, args);
+  }, args, extra);
 const red = [['S1', 'store.mjs', ...change('a'), 'sees a'], ['S3', 'store.mjs', ...change('c'), 'sees c']];
 const move = ['M1', 'store.mjs', ...change('b'), 'sees b'];
 
@@ -94,6 +96,34 @@ test('the output names the mutants that have no full check', () => {
     'Parsed as JavaScript only, the SQL text in the file is not checked: S7', 'Verified 5 unique mutation anchors and named tests']);
 });
 
+// #4062. The second mutant is a survivor, so a run of the full list does not pass.
+function refusesOtherArguments(part, [red, survivor], line) {
+  const one = part(['--only=' + red]);
+  assert.equal(one.status, 0, one.stderr);
+  assert.deepEqual(one.stdout.trim().split('\n'), ['Parsed 1 mutants', `${line} ${red} failed as expected`]);
+  assert.match(part(['--only=' + survivor]).stderr, new RegExp(`Error: Survivors: 1\n${line} ${survivor} did not fail`));
+  for (const [args, message, extra] of [[['--only=Z9'], 'No mutant has the ID Z9'], [['--only='], 'No mutant has the ID '],
+    [['--only', red], 'Give one argument at most'], [['--check', '--only=' + red], 'Give one argument at most'],
+    [[''], 'Unknown argument: '], [['--onyl=' + red], 'Unknown argument: --onyl=' + red], [[red], 'Unknown argument: ' + red],
+    [['--only=' + red], '--only is not a full run, so CI refuses it', { GITHUB_ACTIONS: 'true' }]]) {
+    const result = part(args, extra);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.ok(result.stderr.includes('Error: ' + message), result.stderr);
+    assert.equal(result.stdout, '');
+  }
+}
+
+test('state mutants: --only runs one mutant, and each other argument is refused', () => {
+  refusesOtherArguments((args, extra) => state(red, [move], [['R1', 'store.mjs', ...change('a'), 'blind']], args, extra), ['M1', 'R1'], 'Store rule');
+});
+
+test('CI runs the full list of each script', () => {
+  const lines = readFileSync(join(here, '../../.github/workflows/ci.yml'), 'utf8').split('\n').map(line => line.trim())
+    .filter(line => /tests\/management\/\w+-mutations\.mjs/.test(line));
+  assert.deepEqual(lines, ['state', 'route', 'passkey', 'page'].flatMap(name =>
+    [`node tests/management/${name}-mutations.mjs --check`, `node tests/management/${name}-mutations.mjs`]));
+});
+
 // The other three scripts run their tests in Deno. Each entry gives the start of the
 // runner part, the form of one mutant and the test files that the script reads.
 const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
@@ -105,9 +135,9 @@ const scripts = {
   Page: ['page-mutations.mjs', 'const files = ', byName, { 'pages_test.mjs': seen, 'pages_browser_test.mjs': '' }],
 };
 for (const [label, [script, start, form, files]] of Object.entries(scripts)) {
-  const part = (mutants, args) => run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
+  const part = (mutants, args, extra) => run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
-const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, args);
+const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, args, extra);
 
   test(label + ' mutants: each survivor is named, and the mutants after it run', () => {
     const result = part([form('X1', change('a'), 'sees a'), form('X2', change('b'), 'blind'), form('X3', change('c'), 'sees c'), form('X4', change('b'), 'blind')]);
@@ -123,6 +153,10 @@ const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, 
       assert.match(result.stderr, new RegExp(`Error: Mutants that do not parse: 1\n${label} rule X1 does not parse: store\\.mjs: SyntaxError: `));
       assert.equal(result.stdout, '');
     }
+  });
+
+  test(label + ' mutants: --only runs one mutant, and each other argument is refused', () => {
+    refusesOtherArguments((args, extra) => part([form('X1', change('a'), 'sees a'), form('X2', change('b'), 'blind')], args, extra), ['X1', 'X2'], label + ' rule');
   });
 }
 

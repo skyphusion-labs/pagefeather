@@ -1,10 +1,10 @@
-// Hosted only. The static mode checks edit anchors without running any mutant.
+// CI runs all of them. --check reads the anchors only. --only=<id> runs one mutant.
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -577,12 +577,13 @@ for (const [number, file, from, , name] of engineMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
-refuseUnparsed([...storeMutants, ...raceMutants, ...moveMutants, ...verbMutants, ...hostMutants, ...installMutants, ...zoneMutants,
-  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants]
-  .map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)]));
+const all = [...storeMutants, ...raceMutants, ...moveMutants, ...verbMutants, ...hostMutants, ...installMutants, ...zoneMutants,
+  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants];
+const only = oneMutant(all);
+const chosen = list => list.filter(([number]) => !only || number === only);
+refuseUnparsed(chosen(all).map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)]));
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (moveMutants.length + verbMutants.length + storeMutants.length + raceMutants.length + hostMutants.length
-    + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length + quietMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + all.length + ' unique mutation anchors and named tests');
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
@@ -601,9 +602,10 @@ if (process.argv.includes('--check')) {
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
     ['quiet_test.mjs', quietMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
-    const storeBaseline = runStore(source, null, testFile);
+    if (only && !chosen(list).length) continue;
+    const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
-    for (const [number, file, from, to, name] of list) {
+    for (const [number, file, from, to, name] of chosen(list)) {
       if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(storeBaseline.stdout)) {
         throw new Error('The store test for ' + number + ' did not run');
       }

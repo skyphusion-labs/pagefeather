@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { oneMutant, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -81,11 +81,10 @@ for (const [id, file, from, , name] of mutants) {
     throw new Error('Invalid mutation anchor or test: ' + id);
   }
 }
-const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
+const only = oneMutant(mutants);
 const chosen = mutants.filter(([id]) => !only || id === only);
 // A function keeps each dollar sign of the new text as written.
 const changed = (file, from, to) => read(file).replace(from, () => to);
-if (!chosen.length) throw new Error('No mutant has the ID ' + only);
 refuseUnparsed(chosen.map(([id, file, from, to]) => ['Page rule ' + id, file, changed(file, from, to)]));
 
 function run(directory, name) {
