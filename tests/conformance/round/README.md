@@ -42,3 +42,23 @@ Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `cla
 ## The rotation release input (pagefeather#3604)
 
 `rotation.py` reads `rotations/<run_id>.json` and its `.sig` (an `ssh-keygen -Y sign -n pf-conformance-rotation` signature by a key in `rotation_signers`) and hands the broker the verified bytes as the plan input `rotation.json`; `broker.apply_token_rotation` then accepts the one `{old_id, new_id}` pair of the `tokens` kind only against the live account. `rotation_guard.py` refuses a resident-token rotation while `run/LOCK` exists. The procedure and its limits are in `docs/runbooks/conformance.md`, "Rotating a resident conformance token". Tests: `rotation_test.py`, `broker/tests/test_3604.py`; the mutants run in CI only (`rotation_mutants_test.py`).
+
+### When START knows the box IP (#2845)
+
+Keep the current token scope. START cannot bind a token to a verified box
+address at mint time. In `start_one_box` it mints and records the token,
+then creates the instance. The runner address belongs to the runner.
+A plan value would be a claim about a box that does not yet exist.
+
+For an Azure job, START gets the instance ID after creation. It reads
+the instance by ID, checks its label against the box stem and validates
+the returned address. It opens the database firewall for that one address
+before releasing credentials. That rule does not restrict the API token.
+Token policy, expiry and revocation still apply. A leaked token could be
+used from another address until it expires or is revoked.
+
+To add an IP condition, first separate box allocation from token minting.
+Verify the egress address used for API calls and preserve cleanup on a
+failed mint. Do not use the runner IP. Run
+`python3 -I tests/conformance/round/start_test.py` to check the present
+order with local services.
