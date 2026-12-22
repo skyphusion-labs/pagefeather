@@ -73,6 +73,7 @@ export function refuseFailedBaseline(tests, { status, signal, stdout, stderr, er
   const shown = cases.slice(0, MOST_CASES).map(([name, text]) => 'not ok: ' + cut(clean(name), 200) + '\n' + cut(clean(text), 800));
   if (cases.length > MOST_CASES) shown.push('and ' + (cases.length - MOST_CASES) + ' more failed cases');
   // A file that does not load has no case, or in Node one case with this text. Show the end of what the run wrote.
+  // Limit: with TAP output, Deno writes only "Test failed" to stderr for such a file. Run the file by hand for the reason.
   if (!cases.length || cases.some(([, text]) => text === "'test failed'")) shown.push(clean(stderr).slice(-1000), clean(stdout).slice(-1000));
   throw new Error('Unmodified tests failed: ' + tests + ' (exit ' + (error?.code ?? status ?? signal) + '), failed cases: ' +
     cases.length + '\n' + shown.join('\n'));
