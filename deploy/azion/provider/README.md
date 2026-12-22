@@ -51,3 +51,15 @@ but the response is lost, the provider looks for an exact match before
 continuing. If it cannot establish the result, the diagnostic names the
 Function to inspect. State from earlier builds still uses its original
 Function name.
+
+## Function recovery and dependency review (#2847)
+
+On 2026-12-22, `govulncheck ./...` found no vulnerabilities in the
+provider with Go 1.27.5. No dependency update or exception was needed
+for this check. Run it again when the toolchain or module graph changes.
+
+If the create response is lost, look up the exact Function name before
+sending another create. The fake API tests delay visibility by one read.
+They check that the recovered ID is used for deletion and that a similar
+name is left alone. Duplicate matches, incomplete pages and invalid IDs
+cannot establish ownership. These tests do not measure live API delays.
