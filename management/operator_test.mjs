@@ -9,6 +9,7 @@ import { tokenDigest } from './auth.mjs';
 import { runManage } from './install/command.mjs';
 import { LOSS_WINDOW_MS } from './install/operator.mjs';
 import { loadRecord, saveRecord } from './install/record.mjs';
+import { registerPagePath } from './page-paths.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId } from './store.mjs';
 
@@ -184,7 +185,13 @@ Deno.test('N18: no registration link before the host name is accepted, and only 
     ok(await w.run(['install', '--accept-host-name', 'localhost']));
     refused(await w.run(link, { terminal: false }), /not a terminal/);
     assert.equal(w.rows(), before);
-    assert.match(ok(await w.run(link)), /^registration link \(shown once, 10 minutes, one use\):\nhttp:\/\/localhost:8799\/passkeys\/register#[\w-]{43}$/);
+    const [heading, printed] = ok(await w.run(link)).split('\n');
+    assert.equal(heading, 'registration link (shown once, 10 minutes, one use):');
+    const url = new URL(printed);
+    assert.equal(url.origin, 'http://localhost:8799');
+    assert.match(url.hash, /^#[\w-]{43}$/);
+    // The page route pattern itself, so the printed link and the served page cannot differ.
+    assert.deepEqual(registerPagePath.exec(url.pathname)?.slice(1), [where[1], where[3]], url.pathname);
   } finally { await w.done(); }
 });
 

@@ -3,6 +3,7 @@
 // transaction (N12). No command sends a write again after a lost reply.
 import { userInfo } from 'node:os';
 import { issueToken } from '../auth.mjs';
+import { registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, managementStore, newClaimId } from '../store.mjs';
 import { auditLines } from './audit-lines.mjs';
@@ -224,7 +225,7 @@ export async function operate({ command, options, record, driver, out, terminal 
       await write(claimId => store.passkeys.issueLink({ claimId, actor, tenant, site, principal, digest, ttl: MAX_TTL.link }),
         'The principal does not exist, or the site has no active enrollment.');
       out(`registration link (shown once, ${MAX_TTL.link / 60000} minutes, one use):`);
-      out(`${record.origin}/passkeys/register#${token}`);
+      out(registerLink(record.origin, tenant, site, token));
       return 0;
     },
     async 'passkey pending'() {
