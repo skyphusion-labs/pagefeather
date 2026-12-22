@@ -16,6 +16,8 @@ const verbMutants = [
   ['V01', verb, 'if (!move.pointed) await activate(move);', 'if (!move.digest) await activate(move);', 'simulated \\w+: a repeat ends a move that stopped at writer.open'],
   ['V02', verb, "if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {", 'if (false) {', 'simulated \\w+: a cancel after the old store is retired'],
   ['V03', verb, 'const left = made ? await close(move) : null;', 'const left = null;', 'simulated \\w+: a cancel before the old store is retired'],
+  ['V05', 'install/local.mjs', "which === 'new' && !", 'false && !', 'simulated \\w+: remove after a cancel deletes the new store'],
+  ['V06', 'install/local.mjs', '(other.open || other.copy)', 'other.open', 'simulated \\w+: remove after a cancel deletes the new store'],
   ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
 ];
 const moveMutants = [

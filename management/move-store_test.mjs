@@ -162,6 +162,18 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
       await assert.rejects(stat(snapshot), { code: 'ENOENT' });
     });
 
+  // Stopped before and after the new store has its writer row.
+  for (const event of ['store.restore', 'writer.moved']) {
+    pair(`remove after a cancel deletes the new store too, stopped at ${event}`, async ({ run, ok, failAt, stores }) => {
+      failAt(event);
+      assert.notEqual((await run('move-store')).code, 0);
+      await ok('move-store', '--cancel');
+      assert.equal((await stores()).length, 2);
+      await ok('remove', '--delete-store');
+      assert.equal((await stores()).length, 0);
+    });
+  }
+
   pair('a cancel whose new store does not record it keeps both stores closed',
     async ({ run, ok, read, failAt, writer }) => {
       const before = await read();
