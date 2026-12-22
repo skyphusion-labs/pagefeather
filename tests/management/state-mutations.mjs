@@ -245,6 +245,7 @@ const raceMutants = [
   ['R74', 'race/rehearse.mjs', 'SQLD_CHECKPOINT_INTERVAL_S: CHECKPOINT_INTERVAL,', '', 'the local libSQL server does no automatic checkpoint'],
   ['R75', 'race/cli.mjs', "if (report.verdict !== 'pass') showLog(first);", '', 'the local libSQL server does no automatic checkpoint'],
   ['R76', 'race/cli.mjs', "report.verdict = 'fail'; showLog(second);", "report.verdict = 'fail';", 'the local libSQL server does no automatic checkpoint'],
+  ['R104', 'race/cli.mjs', 'if (test.contract) {\n      const second = await target();', 'const second = await target();\n    if (test.contract) {', 'a rehearsal with no contract starts one server'],
   ['R77', 'race/cli.mjs', " + (first.setting ? ' ' + first.setting : '')", '', 'the local libSQL server does no automatic checkpoint'],
   ['R87', 'race/flow.mjs', "notRed.length ? 'NOT RED'", "false ? 'NOT RED'", 'passkey test: a broken provider fails'],
   ['R88', 'race/flow.mjs', "report.failed ? 'fail' :", "false ? 'fail' :", 'passkey test: a broken provider fails'],

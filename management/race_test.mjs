@@ -588,29 +588,47 @@ test('move test: a case with a lost reply runs again, and a case with no reply s
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
 });
 
-test('the local libSQL server does no automatic checkpoint, and a run that does not pass shows the end of its log', async () => {
-  // This server refuses each request, so the run and the contract do not pass.
-  const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')), sqld = join(dir, 'sqld');
+// Rehearse with a local server that refuses each request, so no part can pass.
+// starts is the number of servers that this command started. A server that nobody
+// closes stops by itself, so a fault does not leave a process behind.
+function rehearseRefused(...args) {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')), sqld = join(dir, 'sqld'), list = join(dir, 'starts');
   const flags = globalThis.Deno ? ['run', '-A', '--quiet'] : [];
-  writeFileSync(join(dir, 'server.mjs'), `import { createServer } from 'node:http';
+  writeFileSync(join(dir, 'server.mjs'), `import { appendFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import process from 'node:process';
 const port = process.argv[process.argv.indexOf('--http-listen-addr') + 1].split(':')[1];
+appendFileSync(${JSON.stringify(list)}, 'start\\n');
+setTimeout(() => process.exit(), 20000);
 console.log('too old '.repeat(2000) + 'interval ' + process.env.SQLD_CHECKPOINT_INTERVAL_S);
 createServer((q, r) => { r.statusCode = q.url === '/health' ? 200 : 401; r.end(); }).listen(port, '127.0.0.1');
 `);
   writeFileSync(sqld, `#!/bin/sh\nexec "${process.execPath}" ${flags.join(' ')} "${join(dir, 'server.mjs')}" "$@"\n`, { mode: 0o700 });
   try {
-    const { status, stdout } = spawnSync(process.execPath, [...flags, fileURLToPath(new URL('./race/cli.mjs', import.meta.url)), 'rehearse', 'bunny', '--sqld', sqld],
+    const result = spawnSync(process.execPath, [...flags, fileURLToPath(new URL('./race/cli.mjs', import.meta.url)), 'rehearse', 'bunny', '--sqld', sqld, ...args],
       { encoding: 'utf8', timeout: 30000 });
-    assert.equal(status, 1, stdout);
-    const ends = stdout.split('the end of the server log:\n').slice(1);
-    assert.equal(ends.length, 2, 'the race and the contract each show their server log');
-    for (const end of ends) {
-      assert.match(end, /^[^\n]*interval 3600\n/);
-      assert.ok(end.split('\n')[0].length < 8001, 'the log has a limit');
-    }
-    assert.match(stdout, /not a live result\. The local libSQL server ran with SQLD_CHECKPOINT_INTERVAL_S=3600, so it did no automatic checkpoint/);
+    return { ...result, starts: readFileSync(list, 'utf8').split('\n').length - 1 };
   } finally { rmSync(dir, { recursive: true }); }
+}
+
+test('the local libSQL server does no automatic checkpoint, and a run that does not pass shows the end of its log', () => {
+  const { status, stdout, starts } = rehearseRefused();
+  assert.equal(status, 1, stdout);
+  assert.equal(starts, 2, 'one server for the race and one for the contract');
+  const ends = stdout.split('the end of the server log:\n').slice(1);
+  assert.equal(ends.length, 2, 'the race and the contract each show their server log');
+  for (const end of ends) {
+    assert.match(end, /^[^\n]*interval 3600\n/);
+    assert.ok(end.split('\n')[0].length < 8001, 'the log has a limit');
+  }
+  assert.match(stdout, /not a live result\. The local libSQL server ran with SQLD_CHECKPOINT_INTERVAL_S=3600, so it did no automatic checkpoint/);
+});
+
+// The passkey test has no contract. A server that nothing closes keeps the command open (#3959).
+test('a rehearsal with no contract starts one server and stops after its result', () => {
+  const { status, stdout, starts } = rehearseRefused('--test', 'passkeys');
+  assert.match(stdout, /^offline /m);
+  assert.deepEqual({ status, starts }, { status: 1, starts: 1 });
 });
 
 test('move test: the judge reads the stored rows', () => {
