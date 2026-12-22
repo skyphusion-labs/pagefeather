@@ -463,7 +463,9 @@ Deno.test('the service store has the whole contract, and each call checks the st
   store.db.exec('CREATE TRIGGER changed BEFORE UPDATE ON tokens BEGIN SELECT 1; END');
   // Each method of the contract, so the handler cannot use one that a hosted store does not have.
   const shape = owner => Object.keys(owner).sort().map(key => typeof owner[key] === 'function' ? key : [key, shape(owner[key])]);
-  assert.deepEqual(shape(open(driver)), shape(managementStore(driver, { storeId: 'store-1', generation: 1 })));
+  const { ready, ...contract } = open(driver);
+  assert.equal(typeof ready, 'function');
+  assert.deepEqual(shape(contract), shape(managementStore(driver, { storeId: 'store-1', generation: 1 })));
   const calls = { read: 0, atomic: 0 };
   const counted = open({ read: statement => (calls.read++, driver.read(statement)), async atomic() { calls.atomic++; return []; } });
   for (const [name, part] of Object.entries(counted)) {

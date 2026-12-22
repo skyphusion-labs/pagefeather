@@ -60,6 +60,19 @@ export function heldPublish(provider) {
   } };
 }
 
+// A stop of the move on each provider: the write that retires the old store is not sent. open gives { driver }.
+export function stopBeforeRetire(open) {
+  let stops = 0;
+  return { count: () => stops, async open(...of) {
+    const opened = await open(...of);
+    return { ...opened, driver: { ...opened.driver, atomic(input) {
+      if (!JSON.stringify(input).includes('"writer.moved"')) return opened.driver.atomic(input);
+      stops++;
+      throw new StoreError('unknown');
+    } } };
+  } };
+}
+
 // Each database file or database that the record names, and a read of which of them are there.
 export function databasesOf({ provider, record, env, fetchImpl, extra }) {
   if (provider === 'local') {
@@ -144,22 +157,13 @@ export async function moveSteps({ provider, hosted, recordPath, record, env, ext
 
   // The cancel first: it leaves the same install in use, so one install shows both.
   if (!await step(CANCELLED, async () => {
-    let stops = 0;
-    // The same stop on each provider: the write that retires the old store is not sent.
-    const stopping = side => async (...of) => {
-      const opened = await side(...of);
-      return { ...opened, driver: { ...opened.driver, atomic(input) {
-        if (!text(input).includes('"writer.moved"')) return opened.driver.atomic(input);
-        stops++;
-        throw new StoreError('unknown');
-      } } };
-    };
     const target = hosted ? null : localTarget({ recordPath, out() {} });
-    const stopped = await (hosted ? manage(['move-store'], { store: { ...hostedStores, open: stopping(hostedStores.open) } })
-      : moveStore({ ...target, side: stopping(target.side) }, { recordPath, out() {}, actor: 'e2e',
+    const stop = stopBeforeRetire(hosted ? hostedStores.open : target.side);
+    const stopped = await (hosted ? manage(['move-store'], { store: { ...hostedStores, open: stop.open } })
+      : moveStore({ ...target, side: stop.open }, { recordPath, out() {}, actor: 'e2e',
         options: { abandon: [], resolve: {} } })).then(() => null, error => error);
     must(stopped, 'the move did not stop');
-    must(stops, 'the move stopped before the write that retires the old store');
+    must(stop.count(), 'the move stopped before the write that retires the old store');
     // The control: the old store is paused, so it takes no write now.
     const paused = await submit(site, token, 'move-paused');
     must(paused.status === 409 || paused.status === 503, `a write during the stopped move: got ${paused.status}`);

@@ -5,6 +5,7 @@
 //
 //   deno run -A tests/management/old-copy-probe.mjs --work DIR
 //     [--minutes 12] [--rounds 1] [--readers 4]   a round is one move and one watch
+//     [--cancel-first]          in each round, stop one move before the old store is retired and cancel it
 //     [--origin https://HOST]   a host name that you control
 //     [--teardown]              only remove what the record in DIR names, then stop
 //
@@ -19,8 +20,9 @@ import { MARK_HEADER, settingsMark } from '../../management/hosts/store-vars.mjs
 import { fromService } from '../../management/install/api.mjs';
 import { providerFor, runManage } from '../../management/install/command.mjs';
 import { NEW_CONNECTION } from '../../management/install/quiet.mjs';
+import { hostedStore } from '../../management/install/store-ops.mjs';
 import { newConnections, redact, revision } from './e2e.mjs';
-import { databasesOf, heldPublish } from './e2e-move.mjs';
+import { databasesOf, heldPublish, stopBeforeRetire } from './e2e-move.mjs';
 
 const provider = 'cloudflare';
 const GAP_MS = 500;
@@ -30,7 +32,8 @@ const SHOWN = 200;
 const must = (condition, label) => { if (!condition) throw new Error(label); };
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
-export async function runProbe({ work, origin: wantedOrigin, minutes = 12, rounds = 1, readers = 4, teardownOnly = false,
+export async function runProbe({ work, origin: wantedOrigin, minutes = 12, rounds = 1, readers = 4, cancelFirst = false,
+  teardownOnly = false,
   env = Deno.env.toObject(), fetchImpl = newConnections, extra = {}, waits = pause, clock = () => performance.now(),
   out = line => console.log(line) }) {
   const recordPath = resolve(work, 'record.json');
@@ -151,16 +154,16 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
   }
 
   // Many copies must have read the store before the move, as in a service that is in use.
-  async function warm() {
+  async function warm(when = 'before the move') {
     const replies = [];
     await watch(reads(WARM_READS), [read], reply => replies.push(reply));
-    out('before the move:');
+    out(when + ':');
     table(replies);
     must(replies.some(reply => reply.good), 'the service does not answer before the move');
   }
 
   // The seeded failure: the store is moved and the publish does not arrive, so the service names the old store. The
-  // same reads must report that. The counts of 401 and 503 show how many copies had read the old store before.
+  // same reads must report that. Each copy reads the writer row for each request, so each reply is a 503.
   async function seeded() {
     const old = settings.get(current), publish = heldPublish(provider), replies = [];
     let time = 0;
@@ -175,8 +178,20 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
     out('  it was reported');
   }
 
+  // The end-to-end run cancels one move before the real one, so the service is published one more time.
+  async function cancelledMove() {
+    await warm('before the cancelled move');
+    const store = extra.store ?? hostedStore({ fetchImpl }), stop = stopBeforeRetire(store.open);
+    const stopped = await manage(['move-store'], { store: { ...store, open: stop.open } }).then(() => null, error => error);
+    must(stopped && stop.count(), 'the move did not stop before the write that retires the old store');
+    const printed = await manage(['move-store', '--cancel']);
+    must(/^cancelled: the service uses the old store\.$/m.test(printed), 'the move was not cancelled');
+    out('one move was stopped and cancelled');
+  }
+
   let unexpected = 0;
   async function round(number) {
+    if (cancelFirst) await cancelledMove();
     await warm();
     if (number === 1) await seeded();
     publishedAt = null;
@@ -238,12 +253,13 @@ if (import.meta.main) {
   const options = { teardownOnly: false };
   const names = { '--work': 'work', '--origin': 'origin', '--minutes': 'minutes', '--rounds': 'rounds', '--readers': 'readers' };
   const usage = () => {
-    console.error('usage: old-copy-probe.mjs --work DIR [--minutes N] [--rounds N] [--readers N] [--origin URL] [--teardown]');
+    console.error('usage: old-copy-probe.mjs --work DIR [--minutes N] [--rounds N] [--readers N] [--cancel-first] [--origin URL] [--teardown]');
     Deno.exit(2);
   };
   for (let index = 0; index < Deno.args.length; index++) {
     const flag = Deno.args[index];
     if (flag === '--teardown') { options.teardownOnly = true; continue; }
+    if (flag === '--cancel-first') { options.cancelFirst = true; continue; }
     const value = Deno.args[++index];
     if (!Object.hasOwn(names, flag) || value === undefined) usage();
     const number = ['--minutes', '--rounds', '--readers'].includes(flag);

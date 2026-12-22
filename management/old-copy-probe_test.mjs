@@ -32,7 +32,7 @@ Deno.test('the mark names the settings and shows no store ID', async () => {
 });
 
 // old: 'warm' or 'cold' gives some requests of the watch to a copy with the settings from before the move.
-async function probe({ old = null, wrong, rounds = 1 } = {}) {
+async function probe({ old = null, wrong, rounds = 1, cancelFirst } = {}) {
   const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
   let time = 0, copy = null, uploads = 0, after = 0;
   const fetchImpl = async (url, init = {}) => {
@@ -58,7 +58,7 @@ async function probe({ old = null, wrong, rounds = 1 } = {}) {
     return cloud.fetchImpl(url, init);
   };
   try {
-    const code = await runProbe({ work, env, minutes: 1, rounds, readers: 2, fetchImpl, clock: () => time,
+    const code = await runProbe({ work, env, minutes: 1, rounds, cancelFirst, readers: 2, fetchImpl, clock: () => time,
       waits: async ms => { time += ms; }, out: line => lines.push(line),
       extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist } });
     return { code, report: lines.join('\n'), cloud };
@@ -80,11 +80,20 @@ Deno.test('with no old copy: the seeded failure is reported and no reply of the 
   clean(result);
 });
 
-Deno.test('an old copy that had read its store before the move answers 401 and 403', async () => {
+Deno.test('with one cancelled move first, the real move is measured the same way', async () => {
+  const result = await probe({ cancelFirst: true });
+  assert.equal(result.code, 0, result.report);
+  assert.match(result.report, /one move was stopped and cancelled\nbefore the move:\n  40 x GET 200, store 1, generation 3, switch on/);
+  assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, store 1, generation 3, switch on[^]*it was reported/);
+  assert.match(result.report, /round 1, all replies:\n  \d+ x GET 200, store \d, generation 6, switch on/);
+  clean(result);
+});
+
+Deno.test('an old copy that had read its store before the move answers 503, not 401 or 403', async () => {
   const result = await probe({ old: 'warm' });
   assert.equal(result.code, 1, result.report);
-  assert.match(result.report, /after the publish: GET 401 unauthenticated, store 1, generation 1, switch on/);
-  assert.match(result.report, /after the publish: POST 403 refused, store 1, generation 1, switch on/);
+  assert.match(result.report, /after the publish: GET 503 store_unavailable, store 1, generation 1, switch on/);
+  assert.match(result.report, /after the publish: POST 503 unavailable, store 1, generation 1, switch on/);
   assert.match(result.report, /the last reply of old settings ended [0-9.]+ s after the publish/);
   assert.match(result.report, /^4 replies were not expected$/m);
   clean(result);

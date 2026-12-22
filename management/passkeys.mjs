@@ -199,6 +199,7 @@ const statuses = { invalid_request: 400, refused: 403, wrong_origin: 403, method
 const reply = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 // retryAfter is absent unless the kind is limited.
 const failure = (kind, retryAfter) => reply(statuses[kind], { error: { kind, retryAfter } });
+export const unavailable = () => failure('unavailable');
 
 const MAX_BODY = 16384;
 async function readBody(request) {
