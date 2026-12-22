@@ -314,10 +314,10 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// ab1210 (#2151, F1): end the pack request on every exit (endPackRequest, packs.mjs).
 		try {
 			const drain = workerState.evictDrain;
-			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', draining: drain.draining, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1', pending: workerState.phpPending, running: workerState.phpRunning });
+			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', draining: drain.draining, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1', sqlite: env.DB_IN_DO === 'on', pending: workerState.phpPending, running: workerState.phpRunning });
 			console.log(JSON.stringify({ m: 'evict', status: plan.status, start: plan.start, iso: ISOLATE_ID, pending: workerState.phpPending, running: workerState.phpRunning }));
 			// The opt-in drop runs at the abort, after the drain (never under a run): a probe that wants a fresh runtime on the same build.
-			if (plan.start) this.ctx.waitUntil(drain.start({ abort: (why) => this.ctx.abort(why), drop: plan.drop ? dropRuntime : null }));
+			if (plan.start) this.ctx.waitUntil(drain.start({ abort: (why) => this.ctx.abort(why), drop: plan.drop ? dropRuntime : null, prepare: workerState.retireForReset }));
 			return Response.json(plan.body, { status: plan.status, headers: { 'cache-control': 'private, no-store' } });
 		} finally {
 			endPackRequest(packs, runEpochAtStart, workerState.runEpoch);

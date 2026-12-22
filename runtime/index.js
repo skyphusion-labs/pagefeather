@@ -152,9 +152,23 @@ const rt = {
 	bootOrigin: null, // the current runtime's WP_HOME origin
 };
 // #603 (C): a build that defines its memory cannot reuse an imported spare.
+// A deliberate reset hands over drained memory even when ordinary
+// recycle reuse is off. Install the loader guards from the first boot.
+const importsMemory = moduleImportsMemory(wasmModule);
+rt.resetReuse = () => ENV?.DB_IN_DO === 'on' && importsMemory;
+async function retireForReset() {
+	if (!rt.resetReuse() || liveRuns || phpPending || !rt.lastBootedPhp) return;
+	rt.resetting = true;
+	try {
+		dropRuntime();
+		await rt.spare.waitPending(100);
+	} finally {
+		rt.resetting = false;
+	}
+}
 const { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRuntimeIdle } = createRuntimeLife(rt, {
 	get env() { return ENV; },
-	importsMemory: moduleImportsMemory(wasmModule),
+	importsMemory,
 });
 // The admin memory trace of the request now running (#434, php/mem-trace.php): set by the
 // memTrace message at PHP shutdown, read once into the operator-only x-mem-trace header.
@@ -245,7 +259,7 @@ let runEpoch = 0;
 // there, so its runtime is released when it ends. runRelease ends the head page request's phpPending hold (object-request.mjs).
 let liveRuns = 0;
 let runRelease = null;
-// #3294: the /_evict drain of this isolate (evict.mjs). Module state outlives ctx.abort(), so it ends itself before the abort.
+// #3294: the actor drain ends before abort. A new SQLite engine takes only guarded, retired memory.
 const evictDrain = createEvictDrain({ counts: () => ({ pending: phpPending, running: liveRuns }), log: (e) => console.log(JSON.stringify({ ...e, iso: ISOLATE_ID })) });
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
@@ -768,6 +782,7 @@ const phpRequestContext = {
 };
 
 const objectRequestContext = {
+	retireForReset,
 	sqlImport, PHP_ENGINE, ENGINE_RECYCLE_MIB, BUILD_ID, dbState, fault, WRITE_LOSS_EVENT, oc,
 	stats, dropRuntime, memIdOf, ledgerSnapshot, headroomLedger, ISOLATE_ID, siteOrigin, phpLock,
 	phpShedMs, runEndedResponse, withPhp, packs, turnstileSlot, wpCliRuntime, r2State, mailState,
@@ -842,7 +857,7 @@ async function handle(req, env, url, spikeOk, maxBody, ctx) {
 }
 
 return {
-	site, siteOrigin, purge, stats, mailState, evictDrain, undo, deleteFrameR2,
+	site, siteOrigin, purge, stats, mailState, evictDrain, retireForReset, undo, deleteFrameR2,
 	objectRequestContext, runtimeAlarmContext,
 	get phpPending() { return phpPending; },
 	get ENV() { return ENV; },
@@ -909,6 +924,8 @@ export class PhpRuntime extends DurableObject {
 			await this.ctx.storage.delete(CRON_VERSION_PENDING_KEY);
 			console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
 			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
+			await this.#engine.retireForReset();
+			if (this.#engine.phpPending || this.#engine.objectRequestContext.phpRunning) return;
 			this.ctx.abort('cron-version');
 			return;
 		}
