@@ -8,9 +8,11 @@
 //   - coalesces: at most one PUT per key per minGapMs; a newer value inside the gap is written once
 //     when the gap ends (the LATEST value, never dropped, so KV does not keep an old one);
 //   - caps the PUTs one request may start (capPerRequest). The cap does NOT include a write that waits for
-//     the gap: it is checked when a set starts to wait or to write, so one request can schedule more writes
-//     than the cap, one for each key written less than minGapMs before (#4064). Counting them would save no
-//     store operation (a write past the cap becomes a delete) and would take new values out of the store.
+//     the gap: it is checked in set(), not when a waiting write runs, so one request can schedule more writes
+//     than the cap, one for each key written less than minGapMs before (#4064). Counting them would take new
+//     values out of the store. Up to the delete limit (maxDrops) it would save no store operation, since a
+//     write past the cap becomes a delete. Past that limit, on a site with a key token, it would save some,
+//     because the token is dropped and every entry of the site is left behind.
 //     A waiting write is counted when it starts, maybe against a later request. Past the cap the value stays
 //     in the isolate's Map only, and the store must not keep an older one (#4048): the key is deleted, unless
 //     this request read the key and it was not there. The last value this isolate knows is no proof:

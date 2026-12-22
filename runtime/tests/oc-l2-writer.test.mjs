@@ -313,10 +313,13 @@ test('the cap does not include writes that wait for the gap: each is written onc
 	const waits = [];
 	for (let i = 0; i < 300; i++) waits.push(w.set(`k${i}`, 'MIDDLE', 60), w.set(`k${i}`, 'NEW', 60));
 	for (let i = 0; i < 32; i++) await w.set(`spent${i}`, 'v', 60); // the request reaches its cap while they wait
+	assert.equal(w.counts.capped, 0, 'all 32 were written');
+	await w.set('over', 'v', 60);
+	assert.equal(w.counts.capped, 1, 'the cap is reached: the next write is capped');
 	clock.advance(1000);
 	for (const ok of open.splice(0)) ok();
 	await Promise.all(waits);
-	assert.equal(w.counts.capped, 0);
+	assert.equal(w.counts.capped, 1, 'no waiting write was capped');
 	assert.equal(log.puts, 632);
 	for (let i = 0; i < 300; i++) assert.equal(store.get(`k${i}`), 'NEW', `k${i}`);
 });
