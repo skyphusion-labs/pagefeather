@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runManage } from './install/command.mjs';
+import { parseManage, runManage } from './install/command.mjs';
 import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
@@ -233,6 +233,35 @@ async function withLocal(body) {
     await body({ ...w, port, store, storeId, read, remove, kept });
   } finally { await w.done(); }
 }
+
+// #4088: 1 random id in 4096 starts with two dashes.
+const dashes = '--' + 'A'.repeat(41);
+
+test('a passkey id that starts with two dashes is a value, and a flag is not', () => {
+  const parse = (verb, ...rest) => parseManage(['passkey', verb, ...where, '--provider', 'local', ...rest]);
+  for (const verb of ['revoke', 'enable']) {
+    assert.equal(parse(verb, '--credential', dashes).credential, dashes);
+    assert.equal(parse(verb, '--credential', dashes, '--actor', 'x').actor, 'x');
+    // A flag of this command, a flag of another command, and a text that is no id of the service.
+    for (const value of ['--actor', '--record', '--cancel', '--delete-store', '--', dashes + '=', dashes.slice(0, -1) + 'B']) {
+      assert.throws(() => parse(verb, '--credential', value), error => error.exitCode === 2, value);
+    }
+    assert.throws(() => parse(verb, '--credential', '--actor', 'x'), error => error.exitCode === 2);
+    assert.throws(() => parse(verb, '--credential'), error => error.exitCode === 2);
+    // Only this option takes such a value.
+    assert.throws(() => parse(verb, '--actor', dashes), error => error.exitCode === 2);
+  }
+});
+
+test('passkey revoke works with an id that starts with two dashes', () => withSite('local', async w => {
+  const db = new DatabaseSync(JSON.parse(await readFile(w.record, 'utf8')).storePath);
+  try {
+    db.prepare(`INSERT INTO passkeys (tenant, site, principal, credential_id, public_key, sign_count, backup_eligible,
+      backup_state, enabled, created) VALUES ('t', 's', 'p', ?, 'a2V5', 0, 0, 0, 1, 1000)`).run(dashes);
+    ok(await w.run(['passkey', 'revoke', ...where, '--credential', dashes]));
+    assert.equal(db.prepare('SELECT enabled FROM passkeys WHERE credential_id = ?').get(dashes).enabled, 0);
+  } finally { db.close(); }
+}));
 
 test('local remove keeps the store and names it, and deletes it only when asked', () => withLocal(async w => {
   const kept = ok(await w.run(['remove']));
