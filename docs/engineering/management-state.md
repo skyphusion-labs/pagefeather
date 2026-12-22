@@ -250,9 +250,10 @@ ID for a second store.
    the store IDs, the generation, the number of rows, the work that is running,
    queued or not known, the sites with no binding on the new side, and what is
    not copied. Go on only if `canPause` is true.
-3. Stop the services that use the source. If the source is Bunny DB, compare it
-   with your own record now. See the last Bunny DB item in the
-   [limits](#limits-of-a-move).
+3. If the source is Bunny DB, first
+   [compare it with your own record](#compare-the-source-with-your-own-record).
+   Do this while the source still takes writes. Then stop the services that use
+   the source, and compare one more time.
 4. `pauseSource({ source, generation, claimId, actor })` stops each write of the
    source. It is refused while an operation runs. Finish that operation, or
    settle it, first.
@@ -278,6 +279,31 @@ of step 7 none does.
 
 To move the state back later, do the same steps in the other direction, into a
 new empty store. The old source stays retired.
+
+### Compare the source with your own record
+
+Bunny DB can lose a change that it confirmed, and no step of the move finds that.
+So do this before step 4, because a paused store takes no repair.
+
+1. Compare the tokens, grants, passkeys, enrollments and policies in the source
+   with your own record of the changes that you made.
+2. Do each lost change again with the store of the source. Use the current
+   generation, and a new claim ID from `newClaimId()` for each call:
+
+   | Lost change | Call |
+   | --- | --- |
+   | A token was revoked | `tokens.revoke` |
+   | A grant was removed | `grants.remove` |
+   | A passkey was disabled | `passkeys.disable` |
+   | An enrollment was changed or suspended | `enrollments.set`, with the revision that is in the store now |
+   | A policy was changed | `policies.set`, with the revision that is in the store now |
+
+   Each call must give `won`. With another answer, read the store again before
+   you go on. No CLI command does this yet, so an operator tool makes the calls.
+3. Read the source again, and see that each repair is there. Wait at least
+   15 seconds and read it one more time, because Bunny DB can also lose a repair.
+4. Stop the services and compare again. If something is different, repair it now.
+   The source takes writes until step 4 of the move.
 
 ### Enable a passkey again
 
@@ -384,7 +410,8 @@ archive, the [backup](management-backup.md) adds a key.
   On Bunny DB it can start only the test change. On a store with no limit, such
   as SQLite or D1, it can start all work that the grant permits. So before you
   move from Bunny DB, compare the tokens, grants, passkeys, enrollments and
-  policies with your own record, and do each lost change again. See "Writes that
+  policies with your own record, and
+  [do each lost change again](#compare-the-source-with-your-own-record). See "Writes that
   Bunny Database can lose" in the [race test page](management-race.md).
 - The writer row stops each write that goes through `management/store.mjs`. A
   party with the database key can write past it. After a move, revoke the

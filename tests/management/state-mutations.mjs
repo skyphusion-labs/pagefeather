@@ -206,6 +206,7 @@ const raceMutants = [
   ['R67', 'race/move.mjs', 'result.bothOrders >= Math.ceil(plan.pauses * MIN_BOTH)', 'true', 'move test: a pause that no write meets'],
   ['R68', 'race/move.mjs', 'usage().written + rows > maxRows', 'false', 'move test: a pause that no write meets'],
   ['R69', 'race/move.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'move test: a case with a lost reply'],
+  ['R73', 'race/move.mjs', "declared: given.work ?? 'no limit is declared'", 'declared: hosted.work', 'move test: a provider on which'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');
