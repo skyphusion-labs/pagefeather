@@ -155,6 +155,14 @@ TM-RC1212 and TM-v3 numbers.
   remain); the single run lock; `is_sprint_name` (the grammar is `mr1214[a-z]-bNN`).
 * Changed: the Azure host rule from a pattern to the one exact host; the sweep from the whole account to one box; token names to `<stem>-cf`; the selftest (607 controls) and the mutation list.
 
+## Run the baseline tests alone (#3104)
+
+From `tests/conformance/broker/tests`, run
+`python3 -m unittest test_baselines`. The refusal case uses
+`unittest.mock.patch.dict` to replace the constants for that test.
+The module imports its own mock support so the check also works when
+it runs first. This test uses local fixtures only.
+
 ## Known limits
 
 * Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. For live canary evidence, see the [round results](../../../docs/results.md) for `cq5a23` and `cq61u7`.
