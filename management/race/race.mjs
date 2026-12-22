@@ -4,13 +4,13 @@
 import { readFileSync } from 'node:fs';
 import { actions } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
-import { migrateStore, schemaDigest } from '../schema.mjs';
+import { migrateStore } from '../schema.mjs';
+import { contractCases } from '../store-contract.mjs';
 import { NOW } from '../store-driver.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { assumptions, emptyStore } from './assumptions.mjs';
 import { connect } from './connect.mjs';
 import { openPool } from './pool.mjs';
-import { localSqlite } from './rehearse.mjs';
 
 // With no fault in n rounds, a fault that shows in more than 1 - 0.05^(1/n) of
 // the rounds is excluded with 95 percent confidence: 5 percent for 60 rounds,
@@ -37,18 +37,12 @@ const clean = text => String(text).replace(/[\w.-]+\.(workers\.dev|bunnydb\.net)
 
 export class RunStopped extends Error {}
 const schemaText = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+const N2 = 'N2: if the second statement fails, the first is not visible';
 const identity = { storeId: 'race', generation: 1 };
 const DIGEST = 'd'.repeat(64);
 const HOUR = NOW.sql + ' + 3600000';
 const scope = site => ({ tenant: 't', site });
 const count = (list, test) => list.filter(test).length;
-
-export async function referenceDigest() {
-  const local = localSqlite();
-  const connection = connect(local.target);
-  try { await migrateStore(connection.driver, schemaText); return await schemaDigest(connection.driver); }
-  finally { connection.close(); await local.close(); }
-}
 
 // Two requests overlap if each one starts before the other one ends.
 const overlap = (a, b) => a.start < b.end && b.start < a.end;
@@ -196,8 +190,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
 
   const lead = issueToken();
   try {
-    const digest = await referenceDigest();
-    for (const [name, run] of assumptions(schemaText, digest)) {
+    for (const [name, run] of assumptions(schemaText, target.kind !== 'sqlite')) {
       budget(3000);
       try {
         const note = await run(main.driver);
@@ -209,8 +202,18 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         throw new RunStopped('An assumption failed');
       }
     }
-    await emptyStore(main.driver);
-    await migrateStore(main.driver, schemaText);
+    const newStore = async () => { await emptyStore(main.driver); await migrateStore(main.driver, schemaText); };
+    // The case of the contract suite, unchanged, before any race.
+    {
+      budget(3000);
+      await newStore();
+      const faults = [];
+      try { await contractCases[N2]({ driver: main.driver, reopen: async () => main.driver, close() {} }, managementStore); }
+      catch (error) { faults.push(String(error.message).slice(0, 200)); }
+      finish('a later statement that fails leaves nothing behind', true, { faults });
+      if (faults.length) throw new RunStopped('A transaction is not whole');
+    }
+    await newStore();
     const store = managementStore(main.driver, identity);
     await direct(["INSERT INTO tenants VALUES ('t')", "INSERT INTO principals VALUES ('t', 'dev'), ('t', 'lead')",
       `INSERT INTO tokens VALUES ('${lead.digest}', 't', 'lead', ${HOUR}, NULL)`,
