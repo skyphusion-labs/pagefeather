@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const sqlite = 'state-sqlite.mjs';
@@ -165,9 +166,8 @@ if (process.argv.includes('--check')) {
       writeFileSync(join(directory, file), read(file).split(from).join(to));
       const result = runStore(directory, name);
       if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
-        throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Store rule ' + number + ' failed as expected');
+        survived('Store rule ' + number, name, result);
+      } else console.log('Store rule ' + number + ' failed as expected');
     } finally { rmSync(scratch, { recursive: true }); }
   }
   for (const [number, file, from, to] of mutants) {
@@ -178,9 +178,9 @@ if (process.argv.includes('--check')) {
       writeFileSync(join(directory, file), read(file).replace(from, to));
       const result = run(directory, number);
       if (result.status !== 1 || !new RegExp('^not ok \\d+ - guard ' + number + ':', 'm').test(result.stdout)) {
-        throw new Error('Guard ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Guard ' + number + ' failed as expected');
+        survived('Guard ' + number, 'guard ' + number, result);
+      } else console.log('Guard ' + number + ' failed as expected');
     } finally { rmSync(scratch, { recursive: true }); }
   }
+  refuseSurvivors();
 }
