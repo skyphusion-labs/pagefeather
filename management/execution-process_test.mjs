@@ -54,11 +54,32 @@ test('timeout and output cap stop the owned grandchild', async () => {
       const path = join(dir, mode + '.pid');
       try {
         const start = performance.now();
-        const result = await execute({
+        // Start the cancellation clock only after the grandchild has published its PID.
+        // The independent supervisor timeout above still covers inherited pipes.
+        const controller = new AbortController();
+        const running = execute({
           node: executable, entry, args: [mode, path], cwd: Deno.cwd(), env: {},
-          timeout: mode === 'tracked-timeout' ? 3000 : 30000, maxBytes: 1024,
+          timeout: 30000, maxBytes: 1024, signal: controller.signal,
         });
-        assert.equal(result.kind, 'unknown');
+        if (mode === 'tracked-timeout') {
+          while (!existsSync(path + '.ready') && performance.now() - start < 15000) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          if (!existsSync(path + '.ready')) {
+            controller.abort();
+            await running;
+            assert.fail('grandchild did not publish its PID');
+          }
+        }
+        const readyAt = performance.now();
+        const timer = mode === 'tracked-timeout' ? setTimeout(() => controller.abort(), 3000) : undefined;
+        try {
+          assert.equal((await running).kind, 'unknown');
+        } finally { clearTimeout(timer); }
+        if (mode === 'tracked-timeout') {
+          assert.ok(controller.signal.aborted, 'fixture exited before the deadline');
+          assert.ok(performance.now() - readyAt < 6000, 'deadline did not stop the fixture');
+        }
         if (mode === 'tracked-volume') {
           assert.ok(existsSync(path + '.volume'), 'output fixture did not start');
           assert.ok(performance.now() - start < 15000, 'output cap did not stop the fixture');
