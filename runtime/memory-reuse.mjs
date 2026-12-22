@@ -107,10 +107,12 @@ export function reuseOn(env) {
 // No lifetime (#724 review, finding 1): a dropped spare is not freed (GC did not come within 660 s, #598), so dropping
 // it only makes the next boot grow a second memory beside it. The spare persists until a boot takes it, or the
 // isolate goes.
-export function createSpare() {
-	let spare = null;
+// #3903: actors can share one physical slot. Pending drain promises
+// and counters belong to the owner. Only offer() after retirement can
+// publish a memory, and take() removes it synchronously before zeroing.
+export function createSpare({ slot = { memory: null } } = {}) {
 	const drop = () => {
-		spare = null;
+		slot.memory = null;
 	};
 	let pendingP = null;
 	const counts = { kept: 0, inFlight: 0, current: 0, noGuards: 0, taken: 0, replaced: 0 };
@@ -127,14 +129,14 @@ export function createSpare() {
 			if (!guarded) { counts.noGuards++; return 'no-guards'; }
 			if (current) { counts.current++; return 'newer-runtime'; }
 			if ((inFlight | 0) !== 0) { counts.inFlight++; return 'in-flight'; }
-			if (spare && spare !== memory) counts.replaced++;
-			spare = memory;
+			if (slot.memory && slot.memory !== memory) counts.replaced++;
+			slot.memory = memory;
 			counts.kept++;
 			return 'kept';
 		},
 		/** The spare, zeroed, for the next boot (and forgotten here); null when none. */
 		take() {
-			const m = spare;
+			const m = slot.memory;
 			drop();
 			if (!m) return null;
 			new Uint8Array(m.buffer).fill(0);
@@ -164,7 +166,7 @@ export function createSpare() {
 			return r;
 		},
 		get mib() {
-			return spare ? LEDGER_MIB(spare.buffer.byteLength) : 0;
+			return slot.memory ? LEDGER_MIB(slot.memory.buffer.byteLength) : 0;
 		},
 		counts,
 	};

@@ -578,7 +578,7 @@ test('#1619 sqlShape is bounded: a huge statement costs no scan beyond 400 chara
 
 test('#1619 index.js registers the table-name provider and reads it once before any failure needs it', () => {
 	const src = engineSrc();
-	assert.match(src, /setShapeTables\(\(\) => shapeTableNames\(dbState\)\);/);
+	assert.match(src, /const tableNames = \(\) => shapeTableNames\(dbState\);/);
 	assert.match(src, /FROM sqlite_master WHERE type = 'table'/);
 	assert.ok(src.indexOf('shapeTableNames(dbState); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');
 });

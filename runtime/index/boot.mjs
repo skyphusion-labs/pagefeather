@@ -106,11 +106,12 @@ export async function boot(origin, ctx) {
 	}
 	// #598 / #603: the retired runtime's memory, zeroed, when one was kept (PHP_MEMORY_REUSE=on); else null and the
 	// loader imports a new memory of the module's own limits.
-	const reuse = reuseActive() ? rt.spare.take() : null;
+	const resetReuse = rt.resetReuse?.();
+	const reuse = reuseActive() || resetReuse ? rt.spare.take() : null;
 	if (reuse) console.log(JSON.stringify({ m: 'mem-reuse', taken: LEDGER_MIB(reuse.buffer.byteLength) }));
 	// The origin is WP_HOME for this runtime: log it, so a wrong one is visible.
 	console.log(JSON.stringify({ m: 'boot', origin }));
-	rt.runtimeSerial++;
+	rt.runtimeSerial = rt.memoryPool ? ++rt.memoryPool.serial : rt.runtimeSerial + 1;
 	const serial = rt.runtimeSerial; // this runtime's serial (the drop serial if a drop supersedes it, finding 4)
 	rt.runtimeServed = 0;
 	rt.runtimeBootAt = Date.now();
@@ -144,7 +145,7 @@ export async function boot(origin, ctx) {
 		...(reuse ? { pagefeatherMemory: reuse } : {}),
 		// #603: the loader installs its reuse guards (the in-flight count, the retired refusals) only for a reuse
 		// runtime; every other runtime runs the upstream wrappers.
-		...(reuseActive() ? { pagefeatherReuse: true } : {}),
+		...(reuseActive() || resetReuse ? { pagefeatherReuse: true } : {}),
 	});
 	const php = new PHP(id);
 	// #761: php-wasm copies Authorization onto HTTP_AUTHORIZATION only. Apache with

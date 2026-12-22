@@ -24,7 +24,7 @@ import { ocGroupOf, ocL2GroupHash, ocL2GroupPrefix, dbTableOf, sqlParams, sqlRow
 // The object's storage, for transactionSync (real transactions, #60). Set with sqlDb.
 // Real SQL transactions for PHP with the database in the object (#60) and the REQUEST FRAME on the
 // same undo log (#352, REQUEST_FRAMES=on): undo-log.mjs, where the design and the tests live
-// (tests/undo-log.test.mjs). One instance per isolate: recover() runs once, in the PhpRuntime
+// (tests/undo-log.test.mjs). One instance per SQLite actor: recover() runs once, in the PhpRuntime
 // constructor, before anything reads the database.
 // #1999: the state of the object's database, made once by index.js and passed in as `dbState`.
 export function createDbState() {

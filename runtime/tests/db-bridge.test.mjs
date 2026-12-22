@@ -430,3 +430,37 @@ test('#3876 losing the run while a client reads aborts the export before another
 	assert.equal(writes, 1);
 	assert.equal(aborted, true);
 });
+
+test('#3874 a second database cannot clear an open frame or a stranded first database', () => {
+	const a = fakeSql(), b = fakeSql();
+	const make = () => undoFor(createDbState(), { txnOps: 0, undoRows: 0 }, { objectCache: new Map() }, () => ({ REQUEST_FRAMES: 'on' }));
+	const first = make();
+	a.db.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY, v TEXT)');
+	a.db.exec("INSERT INTO sample VALUES(1, 'seed')");
+	first.recover(a.db, a.storage);
+	first.arm(a.db, 'a-1');
+	const sql = "UPDATE sample SET v='partial' WHERE id=1";
+	first.statement(a.db, a.storage, sql, () => {
+		a.db.exec(sql);
+		first.afterStatement(a.db, sql, 1);
+		return { reply: { ok: true, changes: 1 }, rowsWritten: 1 };
+	}, []);
+	const row = () => a.db.exec('SELECT v FROM sample').one().v;
+	assert.equal(row(), 'partial');
+	make().recover(b.db, b.storage);
+	assert.equal(first.frameOpen(), true);
+	const rebuilt = make();
+	const unreadable = { exec(q, ...args) {
+		if (q.startsWith('SELECT active FROM _wp_undo_state')) throw new Error('read failed');
+		return a.db.exec(q, ...args);
+	} };
+	assert.throws(() => rebuilt.recover(unreadable, a.storage), /read failed/);
+	const peer = make();
+	peer.recover(b.db, b.storage);
+	assert.equal(peer.stranded(), false);
+	assert.equal(rebuilt.stranded(), true);
+	assert.equal(row(), 'partial');
+	rebuilt.recover(a.db, a.storage);
+	assert.equal(rebuilt.stranded(), false);
+	assert.equal(row(), 'seed');
+});

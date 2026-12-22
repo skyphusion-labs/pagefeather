@@ -244,3 +244,23 @@ test('a runtime retired while a call is suspended drains before its memory is ha
 	try { await php.run({ code: '<?php echo 1;' }); } catch { refused = true; }
 	assert.ok(refused, 'a retired runtime started a new call');
 });
+
+test('#3903 the shared slot exposes only a retired spare, once and zeroed', () => {
+	const slot = { memory: null };
+	const old = createSpare({ slot }), peer = createSpare({ slot });
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const offer = { on: true, inFlight: 0, current: false, guarded: true };
+	new Uint8Array(memory.buffer).fill(37);
+	old.setPending(new Promise(() => {}));
+	assert.equal(old.offer(memory, { ...offer, inFlight: 1 }), 'in-flight');
+	assert.equal(peer.pending, false);
+	assert.equal(peer.take(), null);
+	assert.equal(old.offer(memory, { ...offer, current: true }), 'newer-runtime');
+	assert.equal(peer.take(), null);
+	assert.equal(old.offer(memory, offer), 'kept');
+	const rebuilt = createSpare({ slot });
+	assert.equal(rebuilt.take(), memory);
+	assert.ok(new Uint8Array(memory.buffer).every((v) => v === 0));
+	assert.equal(old.take(), null);
+	assert.equal(peer.take(), null);
+});
