@@ -110,7 +110,7 @@ export async function boot(origin, ctx) {
 	if (reuse) console.log(JSON.stringify({ m: 'mem-reuse', taken: LEDGER_MIB(reuse.buffer.byteLength) }));
 	// The origin is WP_HOME for this runtime: log it, so a wrong one is visible.
 	console.log(JSON.stringify({ m: 'boot', origin }));
-	rt.runtimeSerial++;
+	rt.runtimeSerial = rt.memoryPool ? ++rt.memoryPool.serial : rt.runtimeSerial + 1;
 	const serial = rt.runtimeSerial; // this runtime's serial (the drop serial if a drop supersedes it, finding 4)
 	rt.runtimeServed = 0;
 	rt.runtimeBootAt = Date.now();

@@ -30,7 +30,7 @@ export function createRuntimeLife(rt, ctx) {
 			// its own, so this one would be held beside it for its whole life: never kept. (A runtime with no drop
 			// recorded, an orphan boot, counts as current: fail safe.)
 			const droppedAt = rt.droppedAtSerial.get(php);
-			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.runtimeSerial }).then((why) => {
+			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.memoryPool ? rt.memoryPool.serial : rt.runtimeSerial }).then((why) => {
 				rt.lastSpareOffer = why;
 				console.log(JSON.stringify({ m: 'mem-reuse', offer: why, spareMiB: rt.spare.mib }));
 			}));

@@ -94,6 +94,12 @@ export function setDbHandler(h) {
 
 const ISOLATE_ID = Math.random().toString(36).slice(2, 8);
 let selfTickKicked = false; // #1310: this isolate sent its one self-tick kick (CRON_SELF_TICK=on)
+// #3903: the isolate pays for every Wasm memory, including retired
+// ones. Share weak accounting, gate history and one drained spare.
+// Never share a PHP instance, pending drain, boot promise or run lock.
+const ledger = createLedger();
+const memoryPool = { slot: { memory: null }, memOf: new WeakMap(), gateClock: createGateClock(), serial: 0 };
+
 // A Worker shares one engine across requests. A SQLite actor gets its own
 // closure, including all PHP callbacks that can resume after an await.
 // Never look up the current actor through a mutable module binding.
@@ -130,15 +136,16 @@ const rt = {
 	lastBootedPhp: null,
 	bootGen: 0, // bumped on every drop so a late boot knows it was superseded
 	retirer: createRetirer((php) => releaseRuntime(php)),
-	spare: createSpare(), // retired runtime memory offered to the next boot (#598, #603)
-	memOf: new WeakMap(), // PHP runtime to its WebAssembly.Memory
+	spare: createSpare({ slot: memoryPool.slot }), // retired runtime memory offered to the next boot (#598, #603)
+	memOf: memoryPool.memOf, // PHP runtime to its WebAssembly.Memory
 	lastSpareOffer: null,
 	droppedAtSerial: new WeakMap(), // runtime serial at each drop (#705)
 	reuseMismatchLogged: false,
 	instantiating: null, // boot between taking the spare and completing instantiation (#724)
 	gateDecisions: 0, // decision serial reported on a boot refusal (#705)
-	gateClock: createGateClock(), // duration of the current refusal streak
-	runtimeSerial: 0, // runtimes booted in this isolate
+	gateClock: memoryPool.gateClock, // duration of the current refusal streak
+	memoryPool,
+	runtimeSerial: 0, // this engine's latest boot, unique in the isolate
 	runtimeServed: 0, // requests served by the current runtime
 	runtimeBootAt: 0,
 	runtimeBootBytes: 0, // includes inherited memory when reuse is on (#603)
@@ -156,7 +163,6 @@ let lastMemTrace = null;
 let lastR2Trace = null;
 // The isolate memory ledger (#394, mem-ledger.mjs): off unless MEM_LEDGER=on or an operator request
 // sends x-mem-ledger: 1. ledgerActive is set per request (and per cron leg), ledgerId is its x-perf-id.
-const ledger = createLedger();
 const sqlMeter = createSqlMeter();
 let ledgerActive = false;
 // #296 step 3: the query trace of THIS request (qtrace.mjs), or null. Spike token AND x-pf-qtrace: 1 only.
