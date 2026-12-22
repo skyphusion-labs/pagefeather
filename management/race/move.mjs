@@ -7,7 +7,7 @@ import { actions } from '../actions.mjs';
 import { migrateStore } from '../schema.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import { LOSS_WINDOW, activateMove, pauseSource } from '../state-move.mjs';
-import { activation, freshNames, moveCases, oldWriterChangesNothing, sideOf, usedStore } from '../state-move-contract.mjs';
+import { WRITE_KINDS, activation, freshNames, moveCases, oldWriterWins, sideOf, usedStore } from '../state-move-contract.mjs';
 import { readSnapshot, stageSnapshot } from '../state-snapshot.mjs';
 import { managementStore, newClaimId as id } from '../store.mjs';
 import { emptyStore } from './assumptions.mjs';
@@ -92,23 +92,24 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
   };
   const databases = [];
   try {
-    // After a lost reply a case runs again on an empty store. A wrong answer never does.
-    for (const [side, name] of LIVE_CASES) {
-      phase = name;
-      const at = Date.now();
+    // After a lost reply a case runs again from its start. A wrong answer never does.
+    const tries = async (rows, run) => {
       for (let count = 0;; count++) {
-        budget(3000);
+        budget(rows);
         const one = oneTry(hosted);
-        try {
-          await Promise.race([moveCase(one.driver, side, name), one.lost]);
-          finish(name, true, { targetIs: side, triedAgain: count, ms: Date.now() - at, faults: [] });
-          break;
-        } catch (error) {
-          if (!lostBy(error)) { finish(name, true, { targetIs: side, triedAgain: count, ms: Date.now() - at, faults: [reason(error)] }); break; }
+        try { return { count, value: await Promise.race([run(one.driver), one.lost]) }; }
+        catch (error) {
+          if (!lostBy(error)) return { count, error };
           await one.settled();
           if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: error });
         }
       }
+    };
+    for (const [side, name] of LIVE_CASES) {
+      phase = name;
+      const at = Date.now();
+      const { count, error } = await tries(3000, driver => moveCase(driver, side, name));
+      finish(name, true, { targetIs: side, triedAgain: count, ms: Date.now() - at, faults: error ? [reason(error)] : [] });
     }
 
     // Clients write while the operator pauses the store, again and again.
@@ -224,15 +225,17 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
       finish(phase, writes > 0 && kinds.includes('refused'), { writes, refused: kinds.filter(kind => kind === 'refused').length, auditRows: snapshot.audit.count, faults });
     }
 
-    // The control: a store that does not look at the writer row must be red here.
+    // The control: a store that does not look at the writer row must be red here,
+    // for each kind of write.
     phase = 'the control';
     {
-      budget(1000);
-      await freshNames(f);
-      const error = await oldWriterChangesNothing(f, 'store-1', 1, (driver, identity) => managementStore(withoutWriterRow(driver), identity)).then(() => null, e => e);
+      const at = Date.now();
+      const { count, value, error } = await tries(1000, async driver => oldWriterWins(await freshNames({ ...f, driver }), 'store-1', 1,
+        (inner, identity) => managementStore(withoutWriterRow(inner), identity)));
+      if (error) throw error;
       const after = broken.faults.filter(text => text === 'a write is stored after the pause').length;
-      report.control = { verdict: after && error?.code === 'ERR_ASSERTION' && !lostBy(error) ? 'red, as expected' : 'NOT RED',
-        writesAfterThePause: after, firstKindFromTheOldWriter: error ? reason(error) : null };
+      report.control = { verdict: after && value.red.length === WRITE_KINDS ? 'red, as expected' : 'NOT RED',
+        writesAfterThePause: after, redKinds: value.red.length, notRed: value.notRed, triedAgain: count, ms: Date.now() - at };
       log('control: ' + JSON.stringify(report.control));
     }
   } catch (error) {

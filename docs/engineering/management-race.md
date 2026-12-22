@@ -98,15 +98,21 @@ result for it yet.
 | The control | the source | Red |
 
 The control is a store whose writes do not look at the writer row. It must store
-a write after a pause, and the 28 kinds must fail on it.
+a write after a pause. Then the old writer sends each of the 28 kinds of write to
+it. The check of the refusal must be red for each kind, because the write wins.
+The result file gives the number as `redKinds`, and the names of the other kinds
+as `notRed`. With 27 or fewer, the run fails. Kinds that do not need each other
+run at the same time, to keep the run short. The control does not test the second
+part of the check, which compares all rows. An offline test does that.
 
 The pauses are `not valid` if fewer than half of the rounds have a write that won
 and a write that was refused at the time of the pause. For Bunny Database the
 whole move uses the real wait of 15 seconds two times. The other cases use no
 wait, so they do not test a write that the provider loses. If a reply is lost in
 one of the first four cases, the case starts again on an empty store, at most 2
-times. In the whole move the operator sends a step again with the same claim ID.
-A wrong answer is never tried again.
+times. The 28 kinds of the control also start again after a lost reply. In the
+whole move the operator sends a step again with the same claim ID. A wrong answer
+is never tried again.
 
 `rehearse` also runs every case of `management/state-move-contract.mjs` with the
 provider on each side. A live move between two hosted stores, or between D1 and

@@ -183,21 +183,29 @@ async function withdrawnBeforeWrite(host, create, cases, prepare, send) {
 }
 
 // Each kind of write once, in an order in which each one is valid.
-export async function everyWrite(f, run) {
+export async function everyWrite(f, run, { together = false } = {}) {
   const s = f.store, op = 'op';
   const write = (name, send) => run(name, send);
-  await write('tenant.add', c => s.tenants.add({ ...c, actor: op, tenant: 'v' }));
-  await write('principal.add', c => s.principals.add({ ...c, actor: op, tenant: 'v', principal: 'p' }));
-  await write('site.add', c => s.sites.add({ ...c, actor: op, tenant: 'v', site: 's' }));
-  const token = digestOf();
-  await write('token.issue', c => s.tokens.issue({ ...c, actor: op, tenant: 't', principal: 'dev', digest: token, ttl: TTL }));
-  await write('token.revoke', c => s.tokens.revoke({ ...c, actor: op, tenant: 't', digest: token }));
-  await write('grant.add', c => s.grants.add({ ...f.grant('lead', actions.siteRead), ...c }));
-  await write('grant.remove', c => s.grants.remove({ ...f.grant('lead', actions.siteRead), ...c }));
-  const other = { tenant: 't', site: 's2' };
-  await write('enrollment.active', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'active', expectedRevision: 0 }));
-  await write('enrollment.suspended', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'suspended', expectedRevision: 1 }));
-  await write('policy.set', c => s.policies.set({ ...c, actor: op, ...other, selfConfirm: false, expectedRevision: 0 }));
+  const people = async () => {
+    await write('tenant.add', c => s.tenants.add({ ...c, actor: op, tenant: 'v' }));
+    await write('principal.add', c => s.principals.add({ ...c, actor: op, tenant: 'v', principal: 'p' }));
+    await write('site.add', c => s.sites.add({ ...c, actor: op, tenant: 'v', site: 's' }));
+  };
+  const tokens = async () => {
+    const token = digestOf();
+    await write('token.issue', c => s.tokens.issue({ ...c, actor: op, tenant: 't', principal: 'dev', digest: token, ttl: TTL }));
+    await write('token.revoke', c => s.tokens.revoke({ ...c, actor: op, tenant: 't', digest: token }));
+  };
+  const grants = async () => {
+    await write('grant.add', c => s.grants.add({ ...f.grant('lead', actions.siteRead), ...c }));
+    await write('grant.remove', c => s.grants.remove({ ...f.grant('lead', actions.siteRead), ...c }));
+  };
+  const secondSite = async () => {
+    const other = { tenant: 't', site: 's2' };
+    await write('enrollment.active', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'active', expectedRevision: 0 }));
+    await write('enrollment.suspended', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'suspended', expectedRevision: 1 }));
+    await write('policy.set', c => s.policies.set({ ...c, actor: op, ...other, selfConfirm: false, expectedRevision: 0 }));
+  };
 
   const submit = async key => {
     let operationId;
@@ -214,16 +222,22 @@ export async function everyWrite(f, run) {
       approvalId, configRevision: 'c1' }); });
     return { actor: op, ...site, operationId, runClaimId, ...extra };
   };
-  const cancelled = await submit('cancel');
-  await write('operation.cancel', c => s.operations.cancel({ ...c, ...site, operationId: cancelled, requesterDigest: f.dev.digest }));
-  const expired = await submit('expire');
-  await raw(f, 'UPDATE operations SET expires_at = ' + PAST + ' WHERE id = ?', expired);
-  await write('operation.expire', c => s.operations.expire({ ...c, actor: op, ...site, operationId: expired }));
-  const finished = await start('finish');
-  await write('operation.completed', c => s.operations.finish({ ...finished, ...c, state: 'completed', result: { code: 0, ok: true } }));
-  const lost = await start('recover');
-  await write('operation.recover', c => s.operations.recover({ ...lost, ...c }));
-  await write('operation.settle', c => s.operations.settle({ ...lost, ...c, state: 'failed' }));
+  const cancel = async () => {
+    const cancelled = await submit('cancel');
+    await write('operation.cancel', c => s.operations.cancel({ ...c, ...site, operationId: cancelled, requesterDigest: f.dev.digest }));
+  };
+  const expire = async () => {
+    const expired = await submit('expire');
+    await raw(f, 'UPDATE operations SET expires_at = ' + PAST + ' WHERE id = ?', expired);
+    await write('operation.expire', c => s.operations.expire({ ...c, actor: op, ...site, operationId: expired }));
+  };
+  const runs = async () => {
+    const finished = await start('finish');
+    await write('operation.completed', c => s.operations.finish({ ...finished, ...c, state: 'completed', result: { code: 0, ok: true } }));
+    const lost = await start('recover');
+    await write('operation.recover', c => s.operations.recover({ ...lost, ...c }));
+    await write('operation.settle', c => s.operations.settle({ ...lost, ...c, state: 'failed' }));
+  };
 
   const register = async credentialId => {
     const linkDigest = digestOf(), challengeDigest = digestOf();
@@ -236,10 +250,21 @@ export async function everyWrite(f, run) {
     return pendingId;
   };
   const code = await shortCode('pk');
-  const refusedKey = await register('one');
-  await write('passkey.refuse', c => s.passkeys.refuse({ ...c, actor: op, ...site, pendingId: refusedKey }));
-  const acceptedKey = await register('two');
-  await write('passkey.accept', c => s.passkeys.accept({ ...c, actor: op, ...site, pendingId: acceptedKey, code }));
+  const refusedKey = async () => {
+    const pendingId = await register('one');
+    await write('passkey.refuse', c => s.passkeys.refuse({ ...c, actor: op, ...site, pendingId }));
+  };
+  const acceptedKey = async () => {
+    const pendingId = await register('two');
+    await write('passkey.accept', c => s.passkeys.accept({ ...c, actor: op, ...site, pendingId, code }));
+  };
+  // No lane needs a row of another lane. The confirmations below need the
+  // passkey, and a site where nothing runs.
+  const lanes = [people, tokens, grants, secondSite, cancel, expire, runs, refusedKey, acceptedKey];
+  if (together) {
+    const failed = (await Promise.allSettled(lanes.map(lane => lane()))).find(({ status }) => status === 'rejected');
+    if (failed) throw failed.reason;
+  } else for (const lane of lanes) await lane();
   let signCount = 0;
   for (const purpose of ['confirm', 'refuse']) {
     let operationId;
