@@ -167,7 +167,7 @@ test('the operator command migrates one existing store', () => {
 
 // The product modules of this directory. The rest are tests and test tools. No
 // product module may import one of those, because they can write.
-const testCode = /_test\.mjs$|^(fixtures|race)\/|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
+const testCode = /_test\.mjs$|^(fixtures|race)\/|^(store-contract|state-move-contract|execution-fixture|packed-status-smoke)\.mjs$/;
 const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
   .filter(name => name.endsWith('.mjs') && !testCode.test(name)).sort()
   .map(name => ({ name, text: readFileSync(new URL(name, import.meta.url), 'utf8') }));
@@ -186,13 +186,13 @@ const withoutGate = text => gateTexts.reduce((rest, part) => {
 test('only the store contract and the schema module write to a version 2 store', () => {
   for (const text of ['db.exec("UPDATE tokens SET revoked_at = 1")', 'db.exec(`delete from tokens where 1`)',
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
-  // state-sqlite.mjs writes version 1 only. state-guards_test.mjs proves that
-  // it refuses version 2.
-  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-sqlite.mjs', 'store-driver.mjs', 'store.mjs']);
+  // state-snapshot.mjs fills an empty store with a copy. Its writes need a store
+  // that is empty, or the paused writer row that the first of them made.
+  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
   const { text } = product.find(({ name }) => name === 'store-driver.mjs');
   assert.doesNotMatch(withoutGate(text), writesRows);
   assert.match(withoutGate(text + '\ndriver.atomic(statements);'), writesRows, 'control: a second write in that file');
-  assert.deepEqual(having(/from '[^']*(?:fixtures\/|-fixture\.mjs|store-contract|packed-status-smoke)/), []);
+  assert.deepEqual(having(/from '[^']*(?:fixtures\/|-fixture\.mjs|store-contract|state-move-contract|packed-status-smoke)/), []);
 });
 
 test('the service takes its generation from its configuration, never from the store', () => {
@@ -201,8 +201,11 @@ test('the service takes its generation from its configuration, never from the st
   for (const text of ['await store.writers.get()', 'const { writers } = store', 'SELECT generation FROM writer_authority']) {
     assert.match(text, reads, 'control');
   }
+  // The two modules of a state move also do. Only an operator uses them, and no
+  // module of the service imports them.
   const readers = having(reads).filter(name => !name.startsWith('install/'));
-  assert.deepEqual(readers, ['store.mjs']);
+  assert.deepEqual(readers, ['state-move.mjs', 'state-snapshot.mjs', 'store.mjs']);
+  assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['state-move.mjs']);
   const { db, driver } = memory(schemaText);
   try {
     for (const generation of [undefined, null, 0, '1']) {
