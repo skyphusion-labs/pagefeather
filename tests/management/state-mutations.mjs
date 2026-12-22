@@ -228,6 +228,8 @@ const engineMutants = [
   ['E35', 'install/record.mjs', 'if (!record.store.revoked) return;', 'return;', 'bunny: a store used after a revoke'],
   ['E36', 'install/command.mjs', 'issuing: () => reopen(recordPath, record) },', 'issuing: () => {} },', 'bunny: after a revoke, each operator command'],
   ['E37', 'install/command.mjs', 'checkArguments(verb, options, { record, terminal });', '', 'bunny: a command with a missing or wrong argument'],
+  ['E38', engine, 'if (!await seesAccount(record)) {', 'if (false) {', 'bunny: a pull zone is not accepted when nothing'],
+  ['E39', engine, 'if (await linkedScript(record, step)) {', 'if (false) {', 'bunny: a pull zone is not accepted while the script'],
   ['E05', engine, "refuse('There is no record. Run \"install\".');\n      if (unknownSteps(record).length)", "refuse('There is no record. Run \"install\".');\n      if (false)", 'an unknown step stops'],
   ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],
   ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],
