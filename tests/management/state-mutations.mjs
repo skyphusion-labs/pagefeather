@@ -99,6 +99,22 @@ const storeMutants = [
   ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
 ];
 
+// The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
+const raceMutants = [
+  ['R01', 'd1-driver.mjs', 'D1_WRITES_ENABLED = false', 'D1_WRITES_ENABLED = true', 'hosted writes are off'],
+  ['R02', 'bunny-driver.mjs', 'BUNNY_WRITES_ENABLED = false', 'BUNNY_WRITES_ENABLED = true', 'hosted writes are off'],
+  ['R03', 'store-driver.mjs', ' && !/audit\\.claim_id/.test(message)', '', 'a driver says unavailable only'],
+  ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
+  ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
+  ['R06', 'race/race.mjs', 'stored.some(row => row.seq > revoked.seq)', 'false', 'the judge reads the stored rows'],
+  ['R07', 'race/race.mjs', "if (faults.length) throw new RunStopped('A transaction is not whole');", '', 'race: a transaction that is not whole'],
+  ['R08', 'race/record.mjs', "if (resource.state !== 'planned') throw", 'if (false) throw', 'a lost create reply stops'],
+  ['R09', 'race/record.mjs', "resource.lost ? 'unknown' : 'deleted'", "'deleted'", 'a lost reply to the Worker upload'],
+  ['R10', 'race/record.mjs', 'if (!found.owned) {', 'if (false) {', 'a resource with another name'],
+  ['R11', 'race/record.mjs', '.includes(r.state)) && witness.refused;', '.includes(r.state));', 'a delete without its proof'],
+  ['R12', 'race/record.mjs', "before[row.name] !== true ? 'unproven, not used'", "false ? 'unproven, not used'", 'live run: names and ids'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -114,8 +130,15 @@ for (const [number, file, from, , name] of storeMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+// The driver tests have a name for each provider, so the file holds only the end of it.
+const raceTests = read('race_test.mjs');
+for (const [number, file, from, , name] of raceMutants) {
+  if (read(file).split(from).length !== 2 || !(raceTests.includes("'" + name) || raceTests.includes("'" + name.replace(/^\w+/, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -127,29 +150,31 @@ if (process.argv.includes('--check')) {
   if (baseline.status !== 0 || !/^ok \d+ - guard 15:/m.test(baseline.stdout)) {
     throw new Error('Unmodified guard tests failed: ' + baseline.stderr + baseline.stdout.slice(-1000));
   }
-  function runStore(directory, name) {
+  function runStore(directory, name, file = 'store_test.mjs') {
     const args = ['--test', '--test-reporter=tap'];
     if (name) args.push('--test-name-pattern=^(local SQLite: )?' + name);
-    args.push(join(directory, 'store_test.mjs'));
+    args.push(join(directory, file));
     return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
   }
-  const storeBaseline = runStore(source);
-  if (storeBaseline.status !== 0) throw new Error('Unmodified store tests failed: ' + storeBaseline.stdout.slice(-1000));
-  for (const [number, file, from, to, name] of storeMutants) {
-    if (!new RegExp('^ok \\d+ - (local SQLite: )?' + name, 'm').test(storeBaseline.stdout)) {
-      throw new Error('The store test for ' + number + ' did not run');
-    }
-    const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
-    try {
-      const directory = join(scratch, 'management');
-      cpSync(source, directory, { recursive: true });
-      writeFileSync(join(directory, file), read(file).split(from).join(to));
-      const result = runStore(directory, name);
-      if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
-        throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants]]) {
+    const storeBaseline = runStore(source, null, testFile);
+    if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
+    for (const [number, file, from, to, name] of list) {
+      if (!new RegExp('^ok \\d+ - (local SQLite: )?' + name, 'm').test(storeBaseline.stdout)) {
+        throw new Error('The store test for ' + number + ' did not run');
       }
-      console.log('Store rule ' + number + ' failed as expected');
-    } finally { rmSync(scratch, { recursive: true }); }
+      const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
+      try {
+        const directory = join(scratch, 'management');
+        cpSync(source, directory, { recursive: true });
+        writeFileSync(join(directory, file), read(file).split(from).join(to));
+        const result = runStore(directory, name, testFile);
+        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
+          throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+        }
+        console.log('Store rule ' + number + ' failed as expected');
+      } finally { rmSync(scratch, { recursive: true }); }
+    }
   }
   for (const [number, file, from, to] of mutants) {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-state-mutant-'));

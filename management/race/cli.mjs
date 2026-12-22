@@ -39,7 +39,8 @@ export function printTeardown(down, log) {
   }
   log('The test secret after the teardown: ' + (down.witness.refused ? 'refused' : 'NOT confirmed as refused'));
   log(down.gone ? 'Everything in the record is gone. Resources outside the record are not visible to this command.'
-    : 'NOT everything in the record is gone. Run down again.');
+    : down.unknown.length ? 'NOT everything in the record is confirmed as gone. Read the dashboard for each possible leftover.'
+      : 'NOT everything in the record is gone. Run down again.');
 }
 
 export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, log = print }) {

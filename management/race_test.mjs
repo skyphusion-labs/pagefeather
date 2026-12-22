@@ -9,8 +9,12 @@ import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
 import { live, localCheck } from './race/cli.mjs';
 import { workerModules } from './race/modules.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
-import { judge } from './race/race.mjs';
+import { assumptions } from './race/assumptions.mjs';
+import { judge, runRace } from './race/race.mjs';
 import { create, loadRecord, newRecord, outside, teardown } from './race/record.mjs';
+import { localSqlite } from './race/rehearse.mjs';
+import { sqliteDriver } from './sqlite.mjs';
+import { schemaText } from './store-contract.mjs';
 import { failureKind, gated, StoreError } from './store-driver.mjs';
 
 const test = globalThis.Deno ? Deno.test : (await import('node:test')).test;
@@ -74,7 +78,9 @@ for (const [name, make] of Object.entries(adapters)) {
       s('UPDATE a SET n = 1 WHERE id = 9'), s('SELECT v, n, ? AS big FROM a', 1780000000123)]);
     assert.deepEqual(results, [{ rows: [], changes: 1 }, { rows: [], changes: 0 }, { rows: [{ v: 'x', n: null, big: 1780000000123 }], changes: 0 }]);
     assert.equal(calls.length, 1, 'one request');
-    assert.equal(await kindOf(driver.atomic([s('INSERT INTO a (id, v) VALUES (2, ?)', 'y'), s('INSERT INTO a (id, v) VALUES (3, ?)', 'x')])), 'unavailable');
+    // The second statement fails and the third one is valid.
+    assert.equal(await kindOf(driver.atomic([s('INSERT INTO a (id, v) VALUES (2, ?)', 'y'), s('INSERT INTO a (id, v) VALUES (3, ?)', 'x'),
+      s('INSERT INTO a (id, v) VALUES (4, ?)', 'z')])), 'unavailable');
     assert.deepEqual((await driver.read(s('SELECT count(*) AS n FROM a'))).rows, [{ n: 1 }], 'nothing of a failed transaction is stored');
     for (const bad of [1.5, true, undefined, {}]) assert.equal(await kindOf(driver.atomic([s('SELECT ?', bad)])), 'unavailable');
     assert.equal(await kindOf(driver.atomic([])), 'unavailable');
@@ -151,6 +157,58 @@ test('race: local SQLite passes and the broken store is red with the same judge'
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.claims.storedClaims > report.control.claims.rounds);
   assert.ok(report.usage.written > 0 && report.usage.written < 20000);
+});
+
+// One fault for each of the checks 11 to 16. The checks before it get a good driver.
+const faulty = {
+  'no other write commits between the statements of one transaction': d => ({ ...d, async atomic(list) {
+    const results = [];
+    for (const statement of list) { results.push(...await d.atomic([statement])); await new Promise(setImmediate); }
+    return results;
+  } }),
+  // A hosted driver must not say 'nothing stored' for a claim ID that exists. The local one does.
+  'an error reply has the right meaning': d => d,
+  'counts and integers in a reply are numbers': d => ({ ...d, atomic: async list => (await d.atomic(list)).map(r => ({ ...r, changes: String(r.changes) })) }),
+  'a transaction can be larger than any that the store sends': d => ({ ...d, async atomic(list) {
+    if (list.some(({ params }) => params.some(value => String(value).length > 1000))) throw new StoreError('unavailable');
+    return d.atomic(list);
+  } }),
+  'a read and a write see the same database clock': d => ({ ...d, async read(statement) {
+    const { rows } = await d.read(statement);
+    return { rows: rows.map(row => row.at ? { ...row, at: row.at - 5000 } : row), changes: 0 };
+  } }),
+  'a changed version 1 store is refused and stays version 1': d => ({ ...d,
+    atomic: list => d.atomic(list.filter(({ sql }) => !/json_each/.test(sql))) }),
+};
+test('race: each added provider rule is red for a driver that breaks it', async () => {
+  for (const [name, fault] of Object.entries(faulty)) {
+    const db = new DatabaseSync(':memory:'), good = sqliteDriver(db), checks = assumptions(schemaText, false);
+    const at = checks.findIndex(([n]) => n === name);
+    assert.ok(at >= 10, name);
+    for (const [, run] of checks.slice(0, at)) await run(good);
+    await assert.rejects(assumptions(schemaText, name.startsWith('an error'))[at][1](fault(good)),
+      error => ['AssertionError', 'StoreError'].includes(error.name), name);
+    db.close();
+  }
+});
+
+test('race: a transaction that is not whole stops the run before any race', async () => {
+  const target = localSqlite(), lines = [];
+  // Only the write that confirms is split, so the checks before it pass.
+  const adapt = d => ({ ...d, async atomic(list) {
+    if (!list.some(({ sql }) => /UPDATE challenges/.test(sql))) return d.atomic(list);
+    const results = [];
+    for (const statement of list) results.push(...await d.atomic([statement]));
+    return results;
+  } });
+  try {
+    const report = await runRace(target.target, { adapt, log: line => lines.push(line) });
+    assert.equal(report.assumptions.filter(a => a.verdict === 'pass').length, 16, lines.join('\n'));
+    assert.equal(report.stopped, 'A transaction is not whole');
+    assert.equal(report.verdict, 'stopped');
+    assert.deepEqual(Object.values(report.cases).map(c => c.verdict), ['fail']);
+    assert.equal(report.processes, undefined);
+  } finally { await target.close(); }
 });
 
 test('the judge reads the stored rows, not the replies', () => {
@@ -336,12 +394,15 @@ test('live D1 run: one database and one Worker, both with their own proof', work
   for (const text of [JSON.stringify(result), lines.join('\n')]) for (const secret of [KEY, ACCOUNT, 'uuid-1', 'workers.dev', record.secrets.key]) assert.ok(!text.includes(secret));
 }));
 
-test('a lost reply to the Worker upload is looked up by name and removed', workspace(async dir => {
+test('a lost reply to the Worker upload: the Worker is removed, and the result stays not confirmed', workspace(async dir => {
   const fake = fakeCloudflare({ loseWorker: true });
   const { result, record } = await run(dir, fake, onCloudflare);
   assert.equal(result.verdict, 'fail');
   assert.equal(fake.d1.size + fake.scripts.size, 0);
-  assert.ok(record.resources.every(r => r.state === 'deleted'));
+  assert.equal(result.stopped, 'possible leftover, not confirmed');
+  assert.equal(result.teardown.notConfirmed, 1);
+  assert.equal(result.teardown.everythingInTheRecordIsGone, false);
+  assert.deepEqual(record.resources.map(r => r.state), ['deleted', 'unknown']);
 }));
 
 test('nothing is created if the local check, the account or the token is wrong', async () => {

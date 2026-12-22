@@ -1,0 +1,131 @@
+# Race test of the management store
+
+The management store must give one winner when many requests claim one
+operation, and no winner after a change of authority. This test checks that on
+local SQLite, on offline copies of D1 and Bunny Database, and on the live
+services. `management/race/cli.mjs` is the command.
+
+No live run has a result yet. Hosted writes are off: `D1_WRITES_ENABLED` in
+`management/d1-driver.mjs` and `BUNNY_WRITES_ENABLED` in
+`management/bunny-driver.mjs` are false. Set one to true only in a change that
+links a live result with the verdict `pass` for that provider.
+
+## What the test does
+
+1. It checks 16 rules that the store needs from a provider, one at a time. The
+   first failure stops the run. Examples: a failed constraint cancels the whole
+   transaction, no other write commits between two statements of one
+   transaction, and counts in a reply are numbers.
+2. It runs one case of the store contract with no change: if a later statement
+   fails, the first is not visible.
+3. It starts eight client processes, each with its own connection. They send
+   their requests at the same time through the store code that a host uses.
+4. It reads the stored rows and judges each round from them. A reply can only
+   make a verdict worse.
+5. It runs a control: a store that is wrong on purpose. It reads the authority,
+   waits, and then writes. The same judge must report it red in the same run.
+
+| Case | Rounds | Must be true |
+| --- | --- | --- |
+| Many claimers of one operation | 60 | One claim is stored |
+| Many users of one challenge | 40 | One confirmation is stored |
+| A revocation races a claim | 40 | No claim is stored after the revocation. Both orders occur |
+| A revocation, a suspension or a policy change commits first | 5 each | No claim is stored |
+| A new generation commits first | 5 | The old one stores no claim, the new one stores one |
+| A revoked token | 20 | Each check after the revocation refuses it |
+| A lost reply | 1 | The claim ID finds the stored claim |
+| The control | 10 and 10 | Red |
+
+With no fault in 60 rounds, a fault that shows in more than 5 percent of the
+rounds is excluded with 95 percent confidence. For 40 rounds the value is 7
+percent. A rarer fault can stay hidden. The cases with 5 rounds have a fixed
+order, so they do not depend on timing.
+
+A case is `not valid` if requests did not overlap in at least 75 percent of the
+rounds, or if it reached fewer than half of its rounds in 45 seconds. That is
+not a pass.
+
+## Offline
+
+```sh
+node management/race/cli.mjs check
+node management/race/cli.mjs rehearse d1 --wrangler /path/to/wrangler/package.json
+node management/race/cli.mjs rehearse bunny --sqld /path/to/sqld
+```
+
+`check` uses local SQLite. `rehearse` uses the D1 of Miniflare or a local libSQL
+server, and also runs the whole store contract. An offline pass is not a live
+result. One local server has no replica, no network and no failover.
+
+On a busy computer `check` can say `not valid`, because SQLite is so fast that
+requests do not overlap. A live run goes on in that case, but only if no case
+failed and the control was red.
+
+## Live
+
+A person runs this. No workflow holds a key for it. Commit all changes in
+`management` first. Put the two files outside the repository.
+
+```sh
+node management/race/cli.mjs run d1 --record /path/d1-record.json --result /path/d1-result.json
+node management/race/cli.mjs run bunny --record /path/bunny-record.json --result /path/bunny-result.json
+```
+
+The command reads keys only from the environment:
+
+- D1: `RACE_CF_ACCOUNT_ID` and `RACE_CF_API_TOKEN`. The token must be a token of
+  the account and must end within 24 hours. The run cannot read its scope, so
+  check that yourself. It needs D1 edit and Workers Scripts edit.
+- Bunny: `RACE_BUNNY_API_KEY`.
+
+It creates these resources and deletes them at the end:
+
+- D1: one database `ms1221-race-<4 hex>` with the location hint `weur`, and one
+  Worker `ms1221-race-w-<4 hex>`. The Worker has the binding `DB` to that
+  database, a random secret `RACE_KEY` that each request must send, and its
+  workers.dev address. Preview addresses are off.
+- Bunny: one database `ms1221-race-<4 hex>` with the primary in DE and a replica
+  in NY, and one token for it that ends after one hour.
+
+The account must hold no other D1 database and no other Worker, or the run stops
+before it creates anything. If you expect some, give the numbers with
+`--expect-d1` and `--expect-workers`.
+
+A run writes about 7,000 rows. It counts its writes and stops before 20,000. All
+rows are synthetic.
+
+## The run record
+
+The record holds the planned names before the first create, and each ID before
+the next call. It also holds the secret of the test Worker or the token of the
+test database, so it has mode 600. Delete it after the run is closed.
+
+Only the IDs in the record are deleted. Before each delete the command reads the
+ID and compares the name. A delete is proven by three readings: 200 before it,
+404 after it, and then 200 for another call with the same key. After that, the
+saved test secret must be refused. A list is not used as proof, because a list
+can be empty while resources exist.
+
+If the run stopped, or if you stopped it with Ctrl-C, delete what the record
+names:
+
+```sh
+node management/race/cli.mjs down --record /path/d1-record.json
+```
+
+If the reply to a create is lost, the run stops and never sends the create
+again. The result says `possible leftover, not confirmed`. This stays so even if
+the command found a Worker by its name and deleted it, because the lost request
+can still arrive. A person must read the dashboard.
+
+The result file holds counts, verdicts, regions, the date and the revision. It
+holds no secret, account ID, host name, or name or ID of a resource.
+
+## What the test does not show
+
+- The clock of the database after a failover, or on another primary.
+- A confirmed write that Bunny Database loses when its primary fails.
+- The D1 REST path. The run uses the binding, as the service does.
+- A stale replica, if the plain reads of the Bunny run were never stale. The
+  result gives that number. With zero, the test did not show that it can see one.
+- Resources outside the record.

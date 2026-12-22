@@ -58,6 +58,7 @@ export async function create(record, resource, send) {
   }
   // Only a refusal proves that the provider created nothing. 408 is a timeout.
   resource.state = status >= 400 && status < 500 && status !== 408 ? 'refused' : 'unknown';
+  if (resource.state === 'unknown') resource.lost = true;
   record.save();
   throw new Stop(resource.state === 'refused' ? `The create of ${resource.name} was refused with status ${status}`
     : `The reply to the create of ${resource.name} was lost. It is a possible leftover, not confirmed`);
@@ -90,7 +91,9 @@ export async function remove(record, resource, provider, wait = ms => new Promis
     await wait(PROOF_WAIT);
   }
   proof.control = await provider.control();
-  return save(proof.after === 404 && proof.control === 200 ? 'deleted' : 'deleting');
+  if (proof.after !== 404 || proof.control !== 200) return save('deleting');
+  // A lost create can still arrive after this delete. Only a person can close it (A5).
+  return save(resource.lost ? 'unknown' : 'deleted');
 }
 
 // Delete all resources of the record, the newest first. Never uses a list to

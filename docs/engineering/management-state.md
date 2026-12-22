@@ -12,8 +12,10 @@ defines it:
 - `StoreError('unavailable')` means that this request stored nothing.
   `StoreError('unknown')` means that the reply was lost.
 
-The only driver today is local SQLite, `sqliteDriver` in
-`management/sqlite.mjs`. D1 and Bunny DB have read adapters only.
+The service uses only the local driver, `sqliteDriver` in
+`management/sqlite.mjs`. `management/d1-driver.mjs` and
+`management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Their writes
+are off until the [race test](management-race.md) has a live result.
 
 The first statement of each write decides. It adds the audit row, and its
 WHERE clause holds every condition of authority: the writer, the token, the
@@ -165,10 +167,11 @@ the two. The digest covers the schema, not the rows.
 
 ## Limits of the store
 
-- The local driver is tested on a disposable database file. No test has run
-  this contract on a live D1 or Bunny DB.
+- The local driver is tested on a disposable database file. The D1 and Bunny DB
+  drivers passed this contract only on offline copies. No test has run on a live
+  D1 or Bunny DB.
 - Bunny DB can lose a confirmed write if its primary fails. The time limit is
-  10 seconds or 4096 frames. No write adapter for Bunny DB exists yet.
+  10 seconds or 4096 frames.
 - Snapshot, restore and transfer do not support version 2. They refuse it. The
   text below is about version 1 stores only. A backup of a version 2 store is a
   copy of the database file with the service stopped.
@@ -258,6 +261,5 @@ inspection. Never treat a failed handoff as proof that no change occurred.
 
 Activation is disabled by default and is available only for explicitly
 enabled transient SQLite fixtures. No production controller is wired to
-the fence. D1 and Bunny write adapters and their atomicity guarantees
-remain unverified. Do not enable live activation until the controller
+the fence. The atomicity guarantees of D1 and Bunny remain unverified live. Do not enable live activation until the controller
 integration, provider guarantees and independent review are complete.
