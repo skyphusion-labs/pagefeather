@@ -79,9 +79,8 @@ function l2OffLog(code) {
 	l2OffLogged.add(code);
 	console.log(JSON.stringify({ m: 'oc-l2-off', code }));
 }
-// { kv, redis }: which stores this site may touch. Both false when L2 is off. The options drop uses it too, so a store that
-// is bound but not the active one is still dropped (a switch back never reads old options).
-export function ocL2Bound(env) {
+// { kv, redis }: which stores this site may touch. Both false when L2 is off.
+function ocL2Bound(env) {
 	const none = { kv: false, redis: false };
 	if (!env || env.OBJECT_CACHE_L2 !== 'on') return none;
 	const b = env.OBJECT_CACHE_BACKEND;

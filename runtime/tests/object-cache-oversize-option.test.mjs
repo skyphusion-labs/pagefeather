@@ -22,7 +22,7 @@ async function run(autoload, l2) {
 	const child = spawn('php', ['-d', 'display_errors=stderr', PHP, autoload, String(BYTES)], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let err = '';
 	child.stderr.on('data', (d) => { err += d; });
-	let oc = newOc(), waits = [], refused = 0, done = null;
+	let oc = newOc(), waits = [], refused = 0, done = null, optionSet = null;
 	for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
 		const at = line.indexOf(' ');
 		const [verb, rest] = [line.slice(0, at), line.slice(at + 1)];
@@ -37,12 +37,20 @@ async function run(autoload, l2) {
 		}
 		assert.equal(verb, 'OC', `unexpected line from PHP: ${line.slice(0, 200)}`);
 		const { oc: op } = JSON.parse(rest);
+		if (op.op === 'set' && op.k.startsWith('options\0')) optionSet ??= op;
 		const reply = await objectCacheOp(op, () => env, oc, stats, () => null, 'iso1');
 		if (op.op === 'set' && reply.ok === false) refused++;
 		child.stdin.write(JSON.stringify(reply) + '\n');
 	}
 	assert.ok(done, `PHP did not finish: ${err}`);
-	return { done, refused, l2Puts: store.puts };
+	await Promise.all(waits.splice(0));
+	const counted = { optionSet, l2Puts: store.puts, l2Gets: stats.l2N };
+	// The control for "no options value in L2": the same store does take a value of another group.
+	if (l2 && optionSet) {
+		await objectCacheOp({ ...optionSet, k: 'posts\0probe', v: 'x' }, () => env, oc, stats, () => null, 'iso1');
+		await Promise.all(waits.splice(0));
+	}
+	return { done, refused, ...counted, controlPuts: store.puts - counted.l2Puts };
 }
 
 for (const autoload of ['yes', 'no']) {
@@ -50,7 +58,13 @@ for (const autoload of ['yes', 'no']) {
 		test(`an option over the value limit is never read old (autoload ${autoload}, L2 ${l2 ? 'on' : 'off'})`, async () => {
 			const r = await run(autoload, l2);
 			assert.ok(r.refused > 0, 'the cache refused a set, so the oversize path ran');
-			if (l2) assert.ok(r.l2Puts > 0, 'the old value reached the L2 store');
+			if (l2) {
+				// #3369: an options value without a version in its key never goes to L2 and is never read from it.
+				assert.ok(r.optionSet, 'PHP set an options value');
+				assert.equal(r.l2Puts, 0, 'no options value reached the L2 store');
+				assert.equal(r.l2Gets, 0, 'no options value was read from the L2 store');
+				assert.equal(r.controlPuts, 1, 'the L2 store is connected');
+			}
 			assert.deepEqual(r.done, { before: 'old', same_isolate: 'new', new_isolate: 'new' });
 		});
 	}

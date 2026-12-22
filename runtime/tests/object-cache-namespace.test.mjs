@@ -1,7 +1,7 @@
 // pagefeather#3357 and #3358 (epic #3356, ernst's threat model TM-CC1219, N1 to N9, SM-04/13/18/22): every persistent
-// object-cache store (Workers KV and Upstash Redis) carries a per-site namespace, and the options drop reaches every bound
-// store. The stores here are FAKES that implement the real command semantics (KV get/put/list/delete; Redis HGET, HSETEX,
-// HDEL, DEL over hashes). They prove the decision path; the first real run against both stores is docs/results.md.
+// object-cache store (Workers KV and Upstash Redis) carries a per-site namespace. pagefeather#3369: options reach a store
+// only under a versioned key, so the options drop (L1) leaves nothing to drop there. The stores here are FAKES that implement the real command semantics (KV get/put/list/delete; Redis HGET, HSETEX,
+// HDEL over hashes). They prove the decision path; the first real run against both stores is docs/results.md.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -107,9 +107,10 @@ for (const backend of [KV, RD]) {
 		const shared = { kv: kvStore() };
 		const A = isolate(envOn(backend, shared, siteVars('one', 'https://one.example.com')));
 		const B = isolate(envOn(backend, shared, siteVars('one', 'https://one.other.example.org')));
-		await A.op({ op: 'set', k: 'options\0alloptions', v: 'A-OPTS', ttl: 120 }); await A.settle();
+		await A.op({ op: 'set', k: 'posts\0wp_1', v: 'A-POST', ttl: 120 }); await A.settle();
+		assert.equal(storeSize(backend, shared), 1);
 		const B2 = isolate(envOn(backend, shared, siteVars('one', 'https://one.other.example.org')));
-		assert.deepEqual(await B2.op({ op: 'get', k: ['options\0alloptions'] }), { v: [null] });
+		assert.deepEqual(await B2.op({ op: 'get', k: ['posts\0wp_1'] }), { v: [null] });
 		assert.equal(ocNamespace(siteVars('one', 'https://one.example.com')) === ocNamespace(siteVars('one', 'https://one.other.example.org')), false);
 		void B;
 	});
@@ -126,7 +127,7 @@ for (const backend of [KV, RD]) {
 	});
 
 	const BAD = [['a:b'], ['*'], ['x'.repeat(31)], [''], [undefined], ['A'], ['-a'], ['a-'], ['a b'], ['a@b'], [7]];
-	test(`${backend}: a bad or absent SITE_NAME gives zero L2 calls on get, set, del, forget and the drop; one fixed log line (N2, N5)`, async () => {
+	test(`${backend}: a bad or absent SITE_NAME gives zero L2 calls on get, set, del and forget; one fixed log line (N2, N5)`, async () => {
 		for (const [bad] of BAD) {
 			ocL2LogReset();
 			const shared = { kv: kvStore() };
@@ -137,7 +138,6 @@ for (const backend of [KV, RD]) {
 				await S.op({ op: 'get', k: ['posts\0wp_2'] });
 				await S.op({ op: 'del', k: ['posts\0wp_1'] }); await S.settle();
 				ocReqForget(S.oc, S.getEnv); await S.settle();
-				await dropOptionsGroup(S.getEnv, S.oc);
 			});
 			assert.equal(l2Calls(backend, shared), 0, `SITE_NAME=${String(bad)}: no L2 call`);
 			assert.deepEqual(lines, ['{"m":"oc-l2-off","code":"namespace"}'], `SITE_NAME=${String(bad)}: one fixed line, no value`);
@@ -152,33 +152,9 @@ for (const backend of [KV, RD]) {
 			await withLogs(async () => {
 				await S.op({ op: 'set', k: 'posts\0wp_1', v: 'V', ttl: 120 }); await S.settle();
 				await S.op({ op: 'get', k: ['posts\0wp_2'] });
-				await dropOptionsGroup(S.getEnv, S.oc);
 			});
 			assert.equal(l2Calls(backend, shared), 0, `SITE_ORIGIN=${String(bad)}: no L2 call`);
 		}
-	});
-
-	test(`${backend}: an options write drops this site's options group on the store and leaves the other site's (#3358)`, async () => {
-		const shared = { kv: kvStore() };
-		const A = isolate(envOn(backend, shared, siteVars('alpha'))), B = isolate(envOn(backend, shared, siteVars('bravo')));
-		for (const S of [A, B]) {
-			await S.op({ op: 'set', k: 'options\0alloptions', v: 'OPTS', ttl: 120 });
-			await S.op({ op: 'set', k: 'options\0active_plugins', v: 'PLUGINS', ttl: 120 });
-			await S.op({ op: 'set', k: 'optionsx\0near', v: 'NEAR', ttl: 120 }); // a group that merely starts with options
-			await S.op({ op: 'set', k: 'posts\0wp_1', v: 'POST', ttl: 120 });
-			await S.settle();
-		}
-		assert.equal(storeSize(backend, shared), 8);
-		await dropOptionsGroup(A.getEnv, A.oc);
-		const left = storeKeys(backend, shared);
-		assert.equal(left.filter((k) => k.startsWith('oc:alpha@') && /options%00/.test(k)).length, 0, 'site A options group is gone from the store');
-		assert.equal(left.filter((k) => k.startsWith('oc:alpha@')).length, 2, 'site A keeps optionsx and posts');
-		assert.equal(left.filter((k) => k.startsWith('oc:bravo@')).length, 4, 'site B keeps everything');
-		const A2 = isolate(envOn(backend, shared, siteVars('alpha')));
-		assert.deepEqual(await A2.op({ op: 'get', k: ['options\0alloptions'] }), { v: [null] }, 'a new isolate of A no longer serves the stale options');
-		// the writer forgot the dropped keys: the same value is written again, not skipped as unchanged
-		await A.op({ op: 'set', k: 'options\0alloptions', v: 'OPTS', ttl: 120 }); await A.settle();
-		assert.equal(storeKeys(backend, shared).filter((k) => k.startsWith('oc:alpha@') && /options%00/.test(k)).length, 1);
 	});
 
 	test(`${backend}: the TTL of every persistent set is capped (N6), with the 60 s floor kept`, async () => {
@@ -198,34 +174,39 @@ for (const backend of [KV, RD]) {
 		await S.op({ op: 'get', k: ['user_meta\0wp_7'] });
 		assert.equal(l2Calls(backend, shared), 0);
 	});
-}
 
-test('redis: 10,000 foreign keys do not change the drop call count (N7): one DEL of one exact hash, no SCAN', async () => {
-	const shared = { kv: kvStore() };
-	const A = isolate(envOn(RD, shared, siteVars('alpha')));
-	await A.op({ op: 'set', k: 'options\0alloptions', v: 'OPTS', ttl: 120 }); await A.settle();
-	const count = async (foreign) => {
-		for (let i = 0; i < foreign; i++) redis.hashes.set('oc:other' + i + '@o.example.com:options', new Map([['f', 'v']]));
-		redis.calls.length = 0;
-		await dropOptionsGroup(A.getEnv, A.oc);
-		return redis.calls.map((c) => c.cmd);
-	};
-	const few = await count(0);
-	const many = await count(10000);
-	assert.deepEqual(few, [['DEL', 'oc:alpha@alpha.example.com:options']]);
-	assert.deepEqual(many, [['DEL', 'oc:alpha@alpha.example.com:options']], 'the same single command with 10,000 foreign hashes');
-	assert.equal(redis.hashes.size, 10000, 'no foreign hash was touched');
-	assert.ok(![...few, ...many].some((c) => /SCAN|KEYS|EVAL/i.test(c[0])));
-});
+	test(`${backend}: a late options set after an options drop is not read by a new instance (#3369)`, async () => {
+		const shared = { kv: kvStore() };
+		const A = isolate(envOn(backend, shared, siteVars('alpha'))), B = isolate(envOn(backend, shared, siteVars('alpha')));
+		await A.op({ op: 'set', k: 'options\0alloptions', v: 'OLD', ttl: 0 }); await A.settle();
+		dropOptionsGroup(A.oc);
+		await B.op({ op: 'set', k: 'options\0alloptions', v: 'OLD', ttl: 0 }); await B.settle(); // an instance that read before the drop
+		const C = isolate(envOn(backend, shared, siteVars('alpha')));
+		assert.deepEqual(await C.op({ op: 'get', k: ['options\0alloptions'] }), { v: [null] });
+	});
+
+	test(`${backend}: options reach the store only under a versioned key (#3369)`, async () => {
+		const shared = { kv: kvStore() };
+		const S = isolate(envOn(backend, shared, siteVars('alpha')));
+		await S.op({ op: 'set', k: 'options\0alloptions', v: 'O', ttl: 120 }); await S.settle();
+		await S.op({ op: 'set', k: 'options\0v12x\0wp_user_roles', v: 'R', ttl: 120 }); await S.settle(); // not a version salt
+		const cold = isolate(envOn(backend, shared, siteVars('alpha')));
+		assert.deepEqual(await cold.op({ op: 'get', k: ['options\0alloptions', 'options\0v12x\0wp_user_roles'] }), { v: [null, null] });
+		assert.equal(l2Calls(backend, shared), 0, 'no read and no write');
+		await S.op({ op: 'set', k: 'options\0v12\0alloptions', v: 'VERSIONED', ttl: 120 }); await S.settle();
+		const next = isolate(envOn(backend, shared, siteVars('alpha')));
+		assert.deepEqual(await next.op({ op: 'get', k: ['options\0v12\0alloptions'] }), { v: ['VERSIONED'] });
+	});
+}
 
 test('redis: the layout is one hash per group, a field per key, TTL per field', async () => {
 	const shared = { kv: kvStore() };
 	const A = isolate(envOn(RD, shared, siteVars('alpha')));
-	await A.op({ op: 'set', k: 'options\0alloptions', v: 'O', ttl: 120 });
-	await A.op({ op: 'set', k: 'options\0siteurl', v: 'S', ttl: 120 });
+	await A.op({ op: 'set', k: 'options\0v1\0alloptions', v: 'O', ttl: 120 });
+	await A.op({ op: 'set', k: 'options\0v1\0siteurl', v: 'S', ttl: 120 });
 	await A.op({ op: 'set', k: 'posts\0wp_1', v: 'P', ttl: 120 }); await A.settle();
 	assert.deepEqual([...redis.hashes.keys()].sort(), ['oc:alpha@alpha.example.com:options', 'oc:alpha@alpha.example.com:posts']);
-	assert.deepEqual([...redis.hashes.get('oc:alpha@alpha.example.com:options').keys()].sort(), ['options%00alloptions', 'options%00siteurl']);
+	assert.deepEqual([...redis.hashes.get('oc:alpha@alpha.example.com:options').keys()].sort(), ['options%00v1%00alloptions', 'options%00v1%00siteurl']);
 	assert.deepEqual(redis.calls[0].cmd.slice(0, 7), ['HSETEX', redis.calls[0].cmd[1], 'EX', 120, 'FIELDS', 1, redis.calls[0].cmd[6]]);
 });
 
@@ -233,7 +214,7 @@ test('redis: the endpoint is a full match, the token is sent as a bearer, redire
 	for (const url of ['http://a.upstash.io', 'https://a.upstash.io:8443', 'https://u:p@a.upstash.io', 'https://a.upstash.io/x', 'https://a.upstash.io?x=1', 'https://a.upstash.io.evil.com', 'https://evil.com/.upstash.io', 'https://A.upstash.io', undefined]) {
 		const env = { ...siteVars('alpha'), OBJECT_CACHE_BACKEND: 'redis', UPSTASH_REDIS_REST_URL: url, UPSTASH_REDIS_REST_TOKEN: TOKEN };
 		const S = isolate(env);
-		await withLogs(async () => { await S.op({ op: 'get', k: ['posts\0wp_1'] }); await dropOptionsGroup(S.getEnv, S.oc); });
+		await withLogs(async () => { await S.op({ op: 'get', k: ['posts\0wp_1'] }); });
 		assert.equal(redis.calls.length, 0, 'no call for ' + String(url));
 		ocL2LogReset();
 	}
@@ -272,7 +253,6 @@ test('redis: OBJECT_CACHE_BACKEND is a closed set: unset or kv is KV, redis is R
 			await S.op({ op: 'set', k: 'posts\0wp_1', v: 'V', ttl: 120 }); await S.settle();
 			await S.op({ op: 'get', k: ['posts\0wp_2'] });
 			await S.op({ op: 'del', k: ['posts\0wp_1'] }); await S.settle();
-			await dropOptionsGroup(S.getEnv, S.oc);
 		});
 		assert.equal(kv.calls.length + redis.calls.length, 0, `backend ${JSON.stringify(b)}: zero L2 calls on either store`);
 		assert.deepEqual(lines, ['{"m":"oc-l2-off","code":"backend"}']);
@@ -331,13 +311,12 @@ test('redis: a failure logs a fixed code only: no token, key, URL or reply in an
 		const S = isolate(envOn(RD, shared, siteVars('alpha')));
 		const lines = await withLogs(async () => {
 			await S.op({ op: 'get', k: [key] });
-			await S.op({ op: 'set', k: 'options\0' + 'SECRETKEY-planted', v: 'SECRETVALUE', ttl: 120 }); await S.settle();
-			await dropOptionsGroup(S.getEnv, S.oc);
+			await S.op({ op: 'set', k: 'posts\0' + 'SECRETKEY-planted', v: 'SECRETVALUE', ttl: 120 }); await S.settle();
 		});
 		assert.ok(lines.length >= 1);
 		for (const l of lines) {
 			for (const bad of [TOKEN, 'upstash.io', 'SECRETKEY', 'SECRETVALUE', 'alpha', 'example.com']) assert.ok(!l.includes(bad), `a log line holds ${bad}: ${l}`);
-			assert.match(l, /^\{"m":"(oc-redis-failed|options-cache-drop-failed)"(,"store":"redis")?,"code":"(timeout|network)"\}$/);
+			assert.match(l, /^\{"m":"oc-redis-failed","code":"(timeout|network)"\}$/);
 		}
 	}
 	// a non-ok HTTP answer and a body that is not JSON are codes too
@@ -347,54 +326,6 @@ test('redis: a failure logs a fixed code only: no token, key, URL or reply in an
 		const lines = await withLogs(async () => { await S.op({ op: 'get', k: ['posts\0z'] }); });
 		assert.deepEqual(lines, [`{"m":"oc-redis-failed","code":"${code}"}`]);
 	}
-});
-
-test('the drop reaches every bound store: one failing does not skip the other (#3358)', async () => {
-	const kv = kvStore();
-	const both = { ...siteVars('alpha'), OC_KV: kv, UPSTASH_REDIS_REST_URL: REDIS_URL, UPSTASH_REDIS_REST_TOKEN: TOKEN };
-	const seed = async (backend) => {
-		const S = isolate({ ...both, OBJECT_CACHE_BACKEND: backend });
-		await S.op({ op: 'set', k: 'options\0alloptions', v: 'OPTS', ttl: 120 }); await S.settle();
-	};
-	await seed('kv'); await seed('redis');
-	assert.equal(kv.m.size, 1); assert.equal(redis.hashes.size, 1);
-	// active backend redis, KV still bound: a drop empties BOTH (a switch back never reads old options)
-	const S = isolate({ ...both, OBJECT_CACHE_BACKEND: 'redis' });
-	await dropOptionsGroup(S.getEnv, S.oc);
-	assert.equal(kv.m.size, 0, 'the KV copy is dropped though redis is the active backend');
-	assert.equal(redis.hashes.size, 0, 'the Redis copy is dropped');
-	// KV failing: Redis is still dropped, and the log is a fixed code
-	await seed('kv'); await seed('redis');
-	const failingKv = { ...kv, list: async () => { throw new Error('list failed for ' + TOKEN); } };
-	const S2 = isolate({ ...both, OC_KV: failingKv, OBJECT_CACHE_BACKEND: 'kv' });
-	let lines = await withLogs(async () => { await dropOptionsGroup(S2.getEnv, S2.oc); });
-	assert.equal(redis.hashes.size, 0, 'Redis dropped though KV failed');
-	assert.deepEqual(lines, ['{"m":"options-cache-drop-failed","store":"kv"}']);
-	// Redis failing: KV is still dropped
-	await seed('redis'); await seed('kv');
-	redis.fail = new Error('down ' + TOKEN);
-	const S3 = isolate({ ...both, OBJECT_CACHE_BACKEND: 'kv' });
-	lines = await withLogs(async () => { await dropOptionsGroup(S3.getEnv, S3.oc); });
-	assert.equal(kv.m.size, 0, 'KV dropped though Redis failed');
-	assert.deepEqual(lines, ['{"m":"options-cache-drop-failed","store":"redis","code":"network"}']);
-});
-
-test('the drop with L2 off touches no store', async () => {
-	const kv = kvStore();
-	const S = isolate({ ...siteVars('alpha'), OBJECT_CACHE_L2: 'off', OC_KV: kv, UPSTASH_REDIS_REST_URL: REDIS_URL, UPSTASH_REDIS_REST_TOKEN: TOKEN });
-	await dropOptionsGroup(S.getEnv, S.oc);
-	assert.equal(kv.calls.length + redis.calls.length, 0);
-});
-
-test('KV: the drop deletes only keys under this site prefix, whatever the list returns (SM-18)', async () => {
-	const kv = kvStore();
-	kv.m.set('oc:bravo@bravo.example.com:options%00alloptions', 'B');
-	const evil = { ...kv, list: async () => ({ keys: [{ name: 'oc:bravo@bravo.example.com:options%00alloptions' }, { name: 'oc:alpha@alpha.example.com:options%00x' }], list_complete: true }) };
-	kv.m.set('oc:alpha@alpha.example.com:options%00x', 'A');
-	const S = isolate({ ...siteVars('alpha'), OC_KV: evil });
-	await dropOptionsGroup(S.getEnv, S.oc);
-	assert.equal(kv.m.has('oc:bravo@bravo.example.com:options%00alloptions'), true, 'the other site key was listed but not deleted');
-	assert.equal(kv.m.has('oc:alpha@alpha.example.com:options%00x'), false);
 });
 
 test('the namespace is read from env only and by full match (N2); old keys cannot equal new ones', () => {
