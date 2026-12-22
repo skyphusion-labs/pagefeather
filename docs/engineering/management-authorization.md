@@ -204,6 +204,12 @@ the confirmation still counts: the answer is `running` with `final: false`. Send
 same reply again to store the end. The service verifies the signature again, but
 not the counter, and it starts nothing twice. No begin route records an end.
 
+If the service stops between the two steps, that test change stays `running` and
+blocks its site. The next confirmation on the site ends it first. This occurs only
+after the signed reply is verified, and never for a refusal, a begin route or a read.
+It cannot end other work. If this end is not stored, the site is not free and the
+store does not take the new confirmation.
+
 ### What the verifier checks
 
 - The type, the challenge, the exact origin and the RP ID hash.

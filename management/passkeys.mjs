@@ -167,6 +167,9 @@ export function passkeyFlow({ store, origin, rpId }) {
         challenge, origin, rpId, passkey: { credentialId: passkey.credential_id, publicKey: passkey.public_key,
           signCount: repeat ? 0 : passkey.sign_count, backupEligible: passkey.backup_eligible === 1 } });
       if (!repeat) {
+        // A stopped service can leave a test change that blocks this site. The reply
+        // is verified, so end that one now. If this fails, the store refuses below.
+        if (purpose === 'confirm') await store.operations.completeLeftTest({ tenant, site });
         const kind = await settled(store.challenges[purpose]({ claimId: newClaimId(), tenant, site, operationId,
           challengeDigest: await digestOf(challenge), credentialId, signCount, backupState }));
         need(kind !== 'refused', 'store');
