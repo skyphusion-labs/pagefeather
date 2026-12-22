@@ -35,9 +35,9 @@ r=$(run slow-boot); ok "slow-boot -> 0, evict called once (${r#*|})" "$([ "${r%%
 ok "the default BUILD_WAIT is 180 s in every place" "$(grep -q 'BUILD_WAIT:-180}' "$LIB" && ! grep 'BUILD_WAIT:-' "$LIB" | sed 's/BUILD_WAIT:-180}//g' | grep -q 'BUILD_WAIT:-' && echo 1 || echo 0)"
 r=$(run never 4);      ok "never -> 1, last old (${r#*|})" "$([ "${r%%|*}" = 1 ] && printf '%s' "$r" | grep -q "did not go live" && echo 1 || echo 0)"
 # The last evict leaves one interval before the limit (#4110): here the first, at 2 s, but none at 4 s of 5.
-out=$(curl_cfg() { case "$*" in *_build*) echo '{"build":"old"}' ;; esac; }; BUILD_WAIT=5 BUILD_EVICT_AFTER=2 BUILD_POLL_S=0.2 wait_build http://x.test t new 2>&1); rc=$?
+out=$(curl_cfg() { case "$*" in (*_build*) echo '{"build":"old"}' ;; esac; }; BUILD_WAIT=5 BUILD_EVICT_AFTER=2 BUILD_POLL_S=0.2 wait_build http://x.test t new 2>&1); rc=$?
 ok "no evict without time left for it (rc $rc)" "$([ "$rc" = 1 ] && [ "$(evicts "$out")" = 1 ] && echo 1 || echo 0)"
-out=$(curl_cfg() { case "$*" in *_build*) echo '{"build":"old"}' ;; esac; }; BUILD_WAIT=0 BUILD_EVICT_AFTER=0 wait_build http://x.test t new 2>&1); rc=$?
+out=$(curl_cfg() { case "$*" in (*_build*) echo '{"build":"old"}' ;; esac; }; BUILD_WAIT=0 BUILD_EVICT_AFTER=0 wait_build http://x.test t new 2>&1); rc=$?
 ok "no evict in the pass that gives up (rc $rc)" "$([ "$rc" = 1 ] && [ "$(evicts "$out")" = 0 ] && echo 1 || echo 0)"
 # Use a stub for DNS and connection failures so the tests do not depend on a resolver.
 for probe in wait_build kind_a_wait_build; do
