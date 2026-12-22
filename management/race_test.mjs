@@ -144,9 +144,9 @@ test('race: local SQLite passes and the broken store is red with the same judge'
   const lines = [];
   const report = await localCheck(line => lines.push(line));
   assert.ok(['pass', 'not valid'].includes(report.verdict), lines.join('\n'));
-  assert.equal(report.assumptions.length, 10);
+  assert.equal(report.assumptions.length, 16);
   assert.ok(Object.values(report.cases).every(c => c.verdict !== 'fail'), lines.join('\n'));
-  assert.equal(Object.keys(report.cases).length, 9);
+  assert.equal(Object.keys(report.cases).length, 10);
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.claims.storedClaims > report.control.claims.rounds);

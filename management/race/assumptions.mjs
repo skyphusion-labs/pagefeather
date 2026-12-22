@@ -1,8 +1,8 @@
-// The ten provider rules that the store needs, one check for each. They run in
+// The provider rules that the store needs, one check for each. They run in
 // this order before any race, and the first failure stops the run.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatements } from '../schema.mjs';
+import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatements } from '../schema.mjs';
 import { NOW, StoreError } from '../store-driver.mjs';
 
 const version1 = readFileSync(new URL('../fixtures/schema-v1.sql', import.meta.url), 'utf8');
@@ -14,7 +14,8 @@ export async function emptyStore(driver) {
   if (rows.length) await driver.atomic(rows.map(({ name }) => s('DROP TABLE "' + name + '"')));
 }
 
-export function assumptions(schemaText, expectedDigest) {
+// hosted: a network is between the driver and the database, so a request can arrive twice.
+export function assumptions(schemaText, hosted) {
   const rows = async (d, sql, ...params) => (await d.read(s(sql, ...params))).rows;
   const count = async (d, table) => (await rows(d, 'SELECT count(*) AS n FROM ' + table))[0].n;
   const refused = async (promise, what) => {
@@ -94,10 +95,10 @@ export function assumptions(schemaText, expectedDigest) {
         s("INSERT INTO sites VALUES ('t', 's')"), s(`INSERT INTO operations VALUES ('a', 't', 'p', 's', 'k', 'd', 'unknown', 1, 2, '{}', NULL, 'sites.write', 'd')`)]);
       assert.deepEqual(await migrateStore(d, schemaText), { from: 1, to: SCHEMA_VERSION });
       assert.equal((await rows(d, 'SELECT state FROM operations'))[0].state, 'unknown');
-      assert.equal(await schemaDigest(d), expectedDigest, 'migrated store');
+      assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'migrated store');
       await emptyStore(d);
       assert.deepEqual(await migrateStore(d, schemaText), { from: 0, to: SCHEMA_VERSION });
-      assert.equal(await schemaDigest(d), expectedDigest, 'new store');
+      assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'new store');
     }],
     ['foreign keys are enforced', async d => {
       await refused(d.atomic([s("INSERT INTO sites VALUES ('none', 's')")]), 'a site of no tenant');
@@ -114,6 +115,62 @@ export function assumptions(schemaText, expectedDigest) {
       const { bound, ...rest } = row;
       assert.deepEqual(rest, { stored: 'integer', missing: 'null', value: 1780000000123, same: 1, one: 1 });
       return 'SQLite type of a bound integer: ' + bound;
+    }],
+    ['no other write commits between the statements of one transaction', async d => {
+      await d.atomic([s('CREATE TABLE probe_iso (n INTEGER)'), s('INSERT INTO probe_iso VALUES (0)')]);
+      const add = s('UPDATE probe_iso SET n = n + 1'), see = s('SELECT n FROM probe_iso');
+      // Work between the two reads, so that another transaction has time to enter.
+      const work = s('WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 50000) SELECT max(i) AS n FROM c');
+      const all = await Promise.all(Array.from({ length: 8 }, () => d.atomic([see, add, see, work, add, see])));
+      const seen = all.map(result => [0, 2, 5].map(i => result[i].rows[0].n));
+      for (const [first, second, third] of seen) assert.deepEqual([second, third], [first + 1, first + 2], 'another write is visible');
+      assert.deepEqual(seen.map(([first]) => first).sort((a, b) => a - b), [0, 2, 4, 6, 8, 10, 12, 14]);
+    }],
+    ['an error reply has the right meaning', async d => {
+      const kindOf = promise => promise.then(() => 'stored', error => error.kind);
+      const audit = (claim, digest) => s('INSERT INTO audit (claim_id, event, subject, actor, at, digest) VALUES (?, ?, ?, ?, 1, ?)', claim, 'probe', 'x', 'x', digest);
+      await d.atomic([audit('probe-1', 'one')]);
+      // A second copy of one request finds its own claim. That is not 'nothing stored'.
+      assert.equal(await kindOf(d.atomic([audit('probe-1', 'two')])), hosted ? 'unknown' : 'unavailable', 'the same claim');
+      assert.equal(await kindOf(d.atomic([audit('probe-2', 'two'), s("INSERT INTO tenants VALUES ('t')")])), 'unavailable', 'a constraint');
+      // Both answers are true here, because nothing is stored. 'stored' is not.
+      assert.notEqual(await kindOf(d.atomic([audit('probe-3', 'three'), s('INSERT INTO no_such_table VALUES (1)')])), 'stored', 'another error');
+      assert.deepEqual((await rows(d, "SELECT claim_id FROM audit WHERE event = 'probe'")).map(r => r.claim_id), ['probe-1']);
+    }],
+    ['counts and integers in a reply are numbers', async d => {
+      const result = await d.atomic([s('UPDATE probe_iso SET n = 0'), s('SELECT changes() AS n, ? AS most, ? AS least', Number.MAX_SAFE_INTEGER, -5)]);
+      assert.strictEqual(result[0].changes, 1);
+      assert.deepStrictEqual({ ...result[1].rows[0] }, { n: 1, most: Number.MAX_SAFE_INTEGER, least: -5 });
+      assert.strictEqual((await rows(d, 'SELECT version FROM schema_version'))[0].version, SCHEMA_VERSION);
+    }],
+    ['a transaction can be larger than any that the store sends', async d => {
+      // The store sends at most 26 parameters, 5 statements, 2298 characters of
+      // SQL in one statement, and a request text of 65536 characters.
+      const text = 'x'.repeat(65536), many = Array.from({ length: 60 }, (_, i) => i);
+      const result = await d.atomic([s('CREATE TABLE probe_big (n INTEGER, body TEXT)'),
+        s('INSERT INTO probe_big VALUES (?, ?)', 1, text),
+        s('SELECT ' + many.map(() => '?').join(' + ') + ' AS n', ...many),
+        s('SELECT 1 AS n /* ' + 'y'.repeat(10000) + ' */'),
+        ...many.slice(0, 16).map(n => s('UPDATE probe_big SET n = ?', n))]);
+      assert.deepEqual([result.length, result[2].rows[0].n], [20, 1770]);
+      assert.equal((await rows(d, 'SELECT body FROM probe_big'))[0].body, text);
+    }],
+    ['a read and a write see the same database clock', async d => {
+      const clock = s('SELECT ' + NOW.sql + ' AS at'), seen = [];
+      for (let i = 0; i < 4; i++) {
+        seen.push((await d.read(clock)).rows[0].at);
+        seen.push((await d.atomic([s('UPDATE probe_iso SET n = 1'), clock]))[1].rows[0].at);
+      }
+      assert.ok(seen.every((at, i) => !i || at >= seen[i - 1]), 'the clock went back');
+      return 'the clock after a failover is not tested';
+    }],
+    ['a changed version 1 store is refused and stays version 1', async d => {
+      await emptyStore(d);
+      await d.atomic([...schemaStatements(version1), s('CREATE TABLE probe_extra (x)')]);
+      const before = await schemaDigest(d);
+      await refused(migrateStore(d, schemaText), 'a store with an extra table');
+      assert.equal(await schemaDigest(d), before);
+      assert.deepEqual((await rows(d, 'SELECT version FROM schema_version')).map(r => r.version), [1]);
     }],
   ];
 }
