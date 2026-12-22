@@ -105,7 +105,7 @@ export function platformFailures(failures) {
  * statement error (DETERMINISTIC_FAILURE); any other text is a platform fault nobody has classed, and the request fails
  * instead of answering PHP's 2xx. A failure PHP reported itself (a dialect miss, src unset) keeps wpdb's path.
  */
-export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
+export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|reserved recovery table|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
 export function isPlatformFailure(f) {
 	const e = String((f && f.error) || '');
 	if (PLATFORM_FAILURE.test(e)) return true;
@@ -269,11 +269,11 @@ export function heldRequestMail(pending, lostWrites, req = {}) {
  * error text, which can carry a value. At most max entries, so one event stays small; the caller logs the
  * full count beside it.
  */
-export function failedStatements(failures, max = 8) {
+export function failedStatements(failures, max = 8, tables = tableProvider) {
 	const out = [];
 	for (const f of failures || []) {
 		if (out.length >= max) break;
-		out.push({ s: sqlShape(f && f.sql), c: classifyObjectError({ message: String((f && f.error) || '') }) || 'other' });
+		out.push({ s: sqlShape(f && f.sql, tables), c: classifyObjectError({ message: String((f && f.error) || '') }) || 'other' });
 	}
 	return out;
 }
@@ -327,7 +327,7 @@ function sqlTokens(s) {
  * the two dialects read differently (a backslash before a quote, a -- with no space after it) is "VERB ?" too.
  * "OTHER" when the verb is not SELECT, INSERT, UPDATE, DELETE or REPLACE (the binary form, an empty string).
  */
-export function sqlShape(sql) {
+export function sqlShape(sql, tables = tableProvider) {
 	const text = String(sql || '').slice(0, SHAPE_MAX);
 	const tok = sqlTokens(text);
 	const first = tok[0];
@@ -336,7 +336,7 @@ export function sqlShape(sql) {
 	if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE'].includes(verb)) return 'OTHER';
 	if (/\\['"]/.test(text) || /--[^\s]/.test(text)) return verb + ' ?';
 	let names = null;
-	try { names = tableProvider(); } catch { names = null; }
+	try { names = tables(); } catch { names = null; }
 	if (!names || typeof names.get !== 'function') return verb + ' ?';
 	const key = verb === 'UPDATE' ? 'UPDATE' : verb === 'INSERT' || verb === 'REPLACE' ? 'INTO' : 'FROM';
 	let depth = 0;

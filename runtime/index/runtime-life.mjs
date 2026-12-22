@@ -22,15 +22,15 @@ export function createRuntimeLife(rt, ctx) {
 		// call in flight, then one macrotask so the settled calls' JS continuations are done with the heap, then pfDead,
 		// after which the loader refuses it every new call. The retirer calls this only on a clean reap (no PHP run
 		// executing). The offer is the spare's pending offer, so the next boot waits for it (bounded).
-		// With reuse off nothing here changes what the runtime does: the loader installed no guards (#598 condition 2).
-		const on = reuseActive();
+		// A SQLite reset also has loader guards even with ordinary recycle reuse off.
+		const on = reuseActive() || (rt.resetting && rt.resetReuse?.());
 		if (M && on) {
 			const mem = rt.memOf.get(php);
 			// current (#705 finding 1): a runtime was instantiated AFTER this one was dropped. It runs on a memory of
 			// its own, so this one would be held beside it for its whole life: never kept. (A runtime with no drop
 			// recorded, an orphan boot, counts as current: fail safe.)
 			const droppedAt = rt.droppedAtSerial.get(php);
-			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.runtimeSerial }).then((why) => {
+			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.memoryPool ? rt.memoryPool.serial : rt.runtimeSerial }).then((why) => {
 				rt.lastSpareOffer = why;
 				console.log(JSON.stringify({ m: 'mem-reuse', offer: why, spareMiB: rt.spare.mib }));
 			}));

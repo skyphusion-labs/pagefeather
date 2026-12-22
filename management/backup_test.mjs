@@ -13,17 +13,17 @@ function fixture(factory) {
   const recoveryKey = randomKey();
   let clock = 1000;
   const snapshots = {
-    SNAPSHOT_VERSION: 1,
+    SNAPSHOT_VERSION: 2,
     readSnapshot(source) {
       return {
-        format: 'pagefeather.management.snapshot', version: 1, storeId: source.id,
+        format: 'pagefeather.management.snapshot', version: 2, storeId: source.id,
         cutoff: { at: clock, generation: 2 }, digest: 'fixture-' + clock,
-        tables: { schema_version: [{ version: 1 }], tenants: [{ id: 'private-tenant' }], operations: [] },
+        tables: { schema_version: [{ version: 2 }], tenants: [{ id: 'private-tenant' }], operations: [] },
         counts: { schema_version: 1, tenants: 1, operations: 0 },
       };
     },
     validateSnapshot(data) {
-      if (data.tables.schema_version[0].version !== 1) throw Object.assign(new Error('private row'), { code: 'incompatible' });
+      if (data.tables.schema_version[0].version !== 2) throw Object.assign(new Error('private row'), { code: 'incompatible' });
     },
     stageSnapshot(target, data, { expectedStoreId }) {
       if (target.id !== expectedStoreId) throw Object.assign(new Error('private'), { code: 'authority' });
@@ -267,7 +267,7 @@ Deno.test('authenticated completion must identify the archive and agree with its
     await fails(api.verify(info.id), 'incompatible');
   }
   for (const change of [{ counts: {} }, { digest: 'different' }, { cutoff: { ...info.cutoff, at: 1 } },
-    { schema: 2 }, { version: 2 }]) {
+    { schema: 1 }, { version: 1 }]) {
     await replace(change);
     await fails(api.verify(info.id), 'integrity');
   }

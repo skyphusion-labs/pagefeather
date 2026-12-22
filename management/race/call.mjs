@@ -2,27 +2,39 @@
 // each provider runs the same store code. This file uses no host API.
 import { authorize } from '../authorize.mjs';
 import { managementStore } from '../store.mjs';
+import { WORK } from '../store-driver.mjs';
 
+// The race lifts the limit on the work for these methods only.
+export const LIFTED_FOR = Object.freeze(['operations.claim']);
 const methods = ['operations.claim', 'challenges.confirm', 'tokens.revoke', 'grants.add', 'auth.check'];
 
-// racy selects the control below. The connection handles lose, which drops the
-// reply of the write after the database stored it.
-export async function callStore(driver, { method, input, identity, racy = 0 }) {
+// racy and noWriterRow select the controls below. The connection handles lose,
+// which drops the reply of the write after the database stored it. The claim of
+// an approval is not for the test change, so the store on Bunny Database refuses
+// it. The race lifts that limit for this one method, to test the database. A
+// host cannot.
+export async function callStore(declared, { method, input, identity, racy = 0, noWriterRow = false }) {
   if (!methods.includes(method)) throw new Error('Unknown store method');
+  let driver = LIFTED_FOR.includes(method) ? { ...declared, work: WORK.any } : declared;
+  if (noWriterRow) driver = withoutWriterRow(driver);
   const store = racy ? racyStore(driver, identity, racy) : managementStore(driver, identity);
   if (method === 'auth.check') return authorize(store.auth, input.token, input.scope);
   const [group, name] = method.split('.');
   return store[group][name](input);
 }
 
-// The control: a store that is wrong on purpose. Its claim reads the authority
+// The control of the move test: each write ignores the row of the current writer.
+export const withoutWriterRow = driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
+  ({ sql: sql.replace(/EXISTS \(SELECT 1 FROM writer_authority[^()]*phase = 'active'\)/g, '($& OR 1 = 1)'), params }))) });
+
+// The control of the race: a store that is wrong on purpose. Its claim reads the authority
 // with the full conditions, waits, and then writes without them. pause is the
 // wait in milliseconds. The race test must report it red.
 export function racyStore(driver, identity, pause) {
   const store = managementStore(driver, identity);
   return { ...store, operations: { ...store.operations, async claim(input) {
     let statements;
-    const capture = { read: s => driver.read(s), atomic: async list => { statements = list; return []; } };
+    const capture = { work: driver.work, read: s => driver.read(s), atomic: async list => { statements = list; return []; } };
     await managementStore(capture, identity).operations.claim(input);
     const [decide] = statements;
     // The same first statement, as a read: does the claim win at this moment?

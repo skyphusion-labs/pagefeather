@@ -6,6 +6,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -67,7 +68,7 @@ const mutants = [
   ['P53', flow, 'policy?.self_confirm === 1', 'true', 'a policy for two people'],
   ['P54', flow, "'cache-control': 'no-store'", "'cache-control': 'public'", 'routes: the four handlers'],
   ['P55', store, 'AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL', 'AND c.policy_revision = o.policy_revision', 'a challenge works once'],
-  ['P56', store, 'conditions.push(onePersonConfirms, passkeyGranted, ', 'conditions.push(onePersonConfirms, ', 'a passkey, grant or policy'],
+  ['P56', store, 'conditions.push(startPermitted, onePersonConfirms, passkeyGranted, ', 'conditions.push(startPermitted, onePersonConfirms, ', 'a passkey, grant or policy'],
   ['P57', flow, 'async ({ tenant, site, link }) =>', 'async ({ tenant, site, link, ttl }, MAX_TTL = { challenge: ttl ?? 300000 }) =>', 'the challenge lifetime'],
   ['P58', flow, 'async ({ tenant, site, operationId, purpose }) =>', 'async ({ tenant, site, operationId, purpose, ttl }, MAX_TTL = { challenge: ttl ?? 300000 }) =>', 'the challenge lifetime'],
   ['P59', flow, 'adminOrigin: enrolled.admin_origin, options: {', 'adminOrigin: origin, options: {', 'the admin address of a registration'],
@@ -82,6 +83,9 @@ const mutants = [
   ['P68', flow, 'const { signCount, backupState } = await verifyAssertion', 'await store.operations.completeLeftTest({ tenant, site });\n      const { signCount, backupState } = await verifyAssertion', 'a confirmation first ends'],
   ['P69', flow, 'const policy = await', 'await store.operations.completeLeftTest({ tenant, site });\n      const policy = await', 'a confirmation first ends'],
   ['P70', flow, 'need(await store.challenges.startedWith(', 'void (await store.challenges.startedWith(', 'a repeat must be'],
+  ['P71', store, 'AND p.self_confirm = 1)', 'AND p.self_confirm = 1 AND p.revision = 1)', 'a policy for two people'],
+  ['P72', store, 'conditions.push(startPermitted, onePersonConfirms, passkeyGranted, ', 'conditions.push(startPermitted, onePersonConfirms, ', 'a passkey confirms only for a person'],
+  ['P73', store, ' AND g.site = k.site', '', 'a passkey confirms only for a person'],
 ];
 
 const tests = read('webauthn_test.mjs') + read('passkeys_test.mjs') + read('fixtures/passkeys-contract.mjs');
@@ -114,9 +118,9 @@ if (process.argv.includes('--check')) {
       writeFileSync(join(directory, file), read(file).split(from).join(to));
       const result = run(directory, name);
       if (result.status !== 1 || !line('not ok', name).test(result.stdout)) {
-        throw new Error('Passkey rule ' + id + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Passkey rule ' + id + ' failed as expected');
+        survived('Passkey rule ' + id, name, result);
+      } else console.log('Passkey rule ' + id + ' failed as expected');
     } finally { rmSync(scratch, { recursive: true }); }
   }
+  refuseSurvivors();
 }

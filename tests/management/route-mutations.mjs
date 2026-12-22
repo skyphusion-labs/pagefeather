@@ -5,6 +5,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -124,9 +125,9 @@ if (process.argv.includes('--check')) {
       writeFileSync(join(directory, file), read(file).split(from).join(to));
       const result = run(directory, tests, name);
       if (result.status !== 1 || !line('not ok', name).test(result.stdout)) {
-        throw new Error('Route rule ' + id + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-      }
-      console.log('Route rule ' + id + ' failed as expected');
+        survived('Route rule ' + id, name, result);
+      } else console.log('Route rule ' + id + ' failed as expected');
     } finally { rmSync(scratch, { recursive: true }); }
   }
+  refuseSurvivors();
 }

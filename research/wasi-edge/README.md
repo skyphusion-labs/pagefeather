@@ -207,6 +207,16 @@ It keeps upload URLs private and rejects unauthenticated writes and
 downloads. Media processing, the Media Library's multipart upload,
 and integration with a production file store are separate stack gates.
 
+## Component identity for site-deploy.py
+
+Use a fresh `WASI_BUILD_ID` for each release. For a versioned component,
+`build.sh` appends a final WebAssembly custom section with the build ID
+and role (normal, rehearsal or assets). The operator checks the role and
+ID on add, update and rollback. A split pair needs one rehearsal component
+and one asset component with the same ID. Rebuild older unmarked artifacts
+before deployment. Existing receipts still support check and removal.
+The label prevents operator mistakes. Only deploy trusted artifacts.
+
 ## Exercise an in-place update and rollback
 
 Build two runtime components from the same fixture. Set

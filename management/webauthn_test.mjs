@@ -132,11 +132,14 @@ test('client data: malformed text is refused', async () => {
   const verify = async clientBytes => verifyAssertion({ ...await device.get({ challenge }, { clientBytes }), ...expected, passkey });
   await verify(json => encode(json));
   await verify(json => encode(json.replaceAll('/', '\\/')));
+  // The control for 'bad UTF-8': the same text with a valid byte is accepted.
+  const extra = json => encode(json.slice(0, -1) + ',"x":"?"}');
+  await verify(extra);
   for (const [name, change] of Object.entries({
     'trailing data': json => encode(json + '{}'),
     'trailing space': json => encode(json + ' '),
     'byte order mark': json => Uint8Array.from([0xef, 0xbb, 0xbf, ...encode(json)]),
-    'bad UTF-8': json => encode(json.replace('}', ',"x":"?"}')).map(byte => byte === 63 ? 0xff : byte),
+    'bad UTF-8': json => extra(json).map(byte => byte === 63 ? 0xff : byte),
     'second origin first': json => encode('{"origin":"https://evil.example",' + json.slice(1)),
     'second origin last': json => encode(json.replace(/}$/, ',"origin":"' + origin + '"}')),
     'escaped key': json => encode(json.replace('"origin"', '"\\u006frigin"')),

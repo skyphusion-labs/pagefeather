@@ -22,6 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 
+component_kind = import_module("component_kind")
 check = import_module("terraform-check")
 lifecycle = import_module("terraform-lifecycle")
 live = check.live
@@ -78,14 +79,23 @@ def bridge_settings(path, kind):
     return config
 
 
-def store_artifact(run, artifact, build):
+def component_digest(artifact, build, kind):
     if not re.fullmatch(r"[a-f0-9]{12}", build):
         raise ValueError("Supply the 12 hexadecimal digits embedded as WASI_BUILD_ID")
     with artifact.open("rb") as stream:
-        if not 8 <= os.fstat(stream.fileno()).st_size <= 100_000_000 or stream.read(8) != b"\0asm\r\0\x01\0":
+        size = os.fstat(stream.fileno()).st_size
+        if not 8 <= size <= 100_000_000 or stream.read(8) != b"\0asm\r\0\x01\0":
             raise ValueError("Supply a WebAssembly component of at most 100 MB")
+        expected = component_kind.section(kind, build)
+        stream.seek(max(8, size - len(expected)))
+        if stream.read() != expected:
+            raise ValueError(f"Expected component kind {kind} and build {build}. Rebuild with WASI_BUILD_ID")
         stream.seek(0)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def store_artifact(run, artifact, build, kind):
+    digest = component_digest(artifact, build, kind)
     destination = run / f"{digest}.wasm"
     if not destination.exists():
         with destination.open("xb") as output, artifact.open("rb") as stream:
@@ -277,7 +287,7 @@ def asset_origin(run, api, build, *, wait=False):
 
 def add_assets(run, api, token, artifact, build, durable_id):
     with workspace(run, True) as assets:
-        version = store_artifact(assets, artifact, build)
+        version = store_artifact(assets, artifact, build, "assets")
         scope = init_scope(assets)
         # The parent owns the shared secret. Destroy both apps before that secret.
         state = {"kind": "assets", "name": "pagefeather-wasi-" + secrets.token_hex(6),
@@ -301,6 +311,10 @@ def add(run, api, token, args):
     assets = getattr(args, "assets_artifact", None)
     if assets and not rehearsal:
         raise ValueError("Split assets require a WordPress rehearsal")
+    version = store_artifact(run, args.artifact, args.build, "rehearsal" if rehearsal else "normal")
+    if assets:
+        # Reject a swapped pair before provisioning shared secrets. Verify again when staging.
+        component_digest(assets, args.build, "assets")
     config = bridge_settings(args.bridge_config, args.kind)
     if args.kind == "sqlite":
         probe = Request(config["origin"] + "/fixture", headers={"Authorization": "Bearer " + config["secret"],
@@ -308,7 +322,6 @@ def add(run, api, token, args):
         with live.HTTP.open(probe, timeout=12) as response:
             if response.status != 204 or response.headers.get("ETag") != '"0"':
                 raise ValueError("SQLite add needs a fresh, dedicated snapshot relay")
-    version = store_artifact(run, args.artifact, args.build)
     (run / "probe").write_text(secrets.token_hex(32) + "\n")
     scope = init_scope(run)
     state = {"kind": args.kind, "name": "pagefeather-wasi-" + secrets.token_hex(6),
@@ -416,6 +429,8 @@ def main():
             if args.command == "add":
                 return add(run, api, args.gcore_token_file, args)
             state = json.loads((run / "site.json").read_text())
+            if state["kind"] == "assets":
+                raise ValueError("Operate the asset component through its parent run")
             if args.command == "check":
                 return health(run, api, state)
             if args.command == "setup":
@@ -426,11 +441,17 @@ def main():
                 return remove(run, api, args.gcore_token_file, state)
             if state.get("split_assets"):
                 raise ValueError("Recreate the disposable pair to change its build")
+            kind = "rehearsal" if state.get("wp_rehearsal") is True else "normal"
+            if args.command == "update":
+                version = store_artifact(run, args.artifact, args.build, kind)
             _, _, current = deployed(run, api, state)
-            pending = state.get("pending")
-            previous = pending["prior"] if pending and current == pending["candidate"] else state["previous"]
-            version = (store_artifact(run, args.artifact, args.build) if args.command == "update"
-                       else previous)
+            if args.command == "rollback":
+                pending = state.get("pending")
+                version = pending["prior"] if pending and current == pending["candidate"] else state["previous"]
+                if version is not None:
+                    digest = component_digest(run / version["path"], version["build"], kind)
+                    if version["path"] != f"{digest}.wasm":
+                        raise ValueError("The rollback component differs from the recorded version")
             if version is not None:
                 version = recorded_version(state["versions"], version)
             if version is None or version["path"] == current["path"] or version["build"] == current["build"]:

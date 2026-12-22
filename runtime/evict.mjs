@@ -1,14 +1,11 @@
 // #3294 (Part of #1572): the operator /_evict, as one decision and one bounded drain.
 //
-// ctx.abort() resets the OBJECT, not the isolate: the next request runs in the same isolate, with the same module state and the
-// same PHP runtime (fdprobe1112e, 2026-11-12; local workerd and er1219-paid, 2026-12-19). So /_evict KEEPS the runtime. It used to
-// drop it first (#279), and a dropped runtime's WebAssembly.Memory stays resident until a major GC that does not come in time (#598,
-// 2026-11-20). The next boot then grew a second memory beside it, and the first PHP page after the evict hit the isolate memory
-// limit (#3294). The 128 MiB limit is per isolate on Free and on Paid. The stacking was measured live on Workers Paid (er1219-paid,
-// 2026-12-19, main 4cadf94e: memLive 2, a 74.5 MiB retired memory); the reset was first reported on Free (#1572). Not Free-only.
-//   - a NEW build: the object comes back on the new version, which is a new isolate; the old runtime goes with the old isolate.
-//   - the SAME build: the kept runtime is already the current code. The cron version abort (index.js alarm) keeps it the same way.
-//
+// ctx.abort() can leave the module alive. A SQLite actor gets a new
+// PHP engine. After an idle drain it retires the previous runtime through
+// the guarded spare slot so the next boot can take its zeroed Wasm memory.
+// Non-SQLite actors retain the shared engine. A forced abort at the bound
+// cannot offer live memory. The ledger still counts it until collection.
+// See #3294 and #3903 for the measured cost of a second allocation.
 // The reset must never land under a live PHP run: the run's I/O is refused after it, the run holds the isolate's PHP lock until the
 // stuck-run bound (60 s), and the next request sheds a 503 (#3294). A refusal (409) while busy let steady traffic, or a stranger
 // with two slow requests, hold the evict off for good (REVIEW-3312-ERNST F3), and a fixed delay before the abort let a request that
@@ -41,10 +38,10 @@ export const EVICT_DRAIN_STALE_MS = EVICT_DRAIN_BOUND_MS + 5000;
 export const EVICT_ABORT_REASON = 'evict for a new build (issue #35)';
 
 /** abortable: typeof ctx.abort === 'function'; draining: a drain is already on. Returns { status, body, start }. */
-export function evictPlan({ abortable, draining, build, drop = false, pending = 0, running = 0 }) {
+export function evictPlan({ abortable, draining, build, drop = false, sqlite = false, pending = 0, running = 0 }) {
 	if (!abortable) return { status: 501, body: { evicted: false, reason: 'ctx.abort is not available on this compatibility date', build }, start: false };
 	if (draining) return { status: 200, body: { evicting: true, already: true, build }, start: false };
-	return { status: 200, body: { evicting: true, runtime: drop ? 'dropped' : 'kept', pending: pending | 0, running: running | 0, boundMs: EVICT_DRAIN_BOUND_MS, build }, start: true, drop: !!drop };
+	return { status: 200, body: { evicting: true, runtime: drop ? 'dropped' : sqlite ? 'rebuild' : 'kept', pending: pending | 0, running: running | 0, boundMs: EVICT_DRAIN_BOUND_MS, build }, start: true, drop: !!drop };
 }
 
 /**
@@ -62,7 +59,7 @@ export function createEvictDrain({ counts, now = () => Date.now(), sleep = (ms) 
 	return {
 		get draining() { return draining(); },
 		cancel() { if (since !== null) { since = null; gen++; } },
-		start({ abort, drop = null }) {
+		start({ abort, drop = null, prepare = null }) {
 			if (draining()) return null;
 			const t0 = (since = now());
 			const mine = ++gen;
@@ -72,6 +69,11 @@ export function createEvictDrain({ counts, now = () => Date.now(), sleep = (ms) 
 				for (;;) {
 					if (mine !== gen) return; // expired or cancelled: another path reset the object
 					const c = counts();
+					if (prepare && !drop && !c.pending && !c.running) {
+						await prepare();
+						prepare = null;
+						continue; // check cancellation and idle counts again after draining
+					}
 					if ((c.pending | 0) === 0 && (c.running | 0) === 0) break;
 					if (now() - t0 >= boundMs) { why = 'bound'; break; }
 					await sleep(pollMs);

@@ -147,3 +147,18 @@ test('#841: no alarm after the re-arm is stored as alarmAt "none"', async () => 
 	assert.equal(m.alarmState, 'stale');
 	assert.equal(m.alarmAt, 'none');
 });
+
+test('#3876: a verified snapshot records a closed frame in R2 and the response', async () => {
+	const b = bucket();
+	const r = await takeSnapshot({ dump: dumpOf(LINES), media: b, now: NOW, verified: true });
+	assert.equal(r.body.openFrame, false);
+	assert.equal(b.store.get(r.body.key).opts.customMetadata.openFrame, 'false');
+});
+
+test('#3876 a completed dump that lost its lock cannot publish a closed-frame snapshot', async () => {
+	const media = bucket();
+	const r = await takeSnapshot({ dump: dumpOf(LINES), media, now: NOW, verified: true, progress: () => false });
+	assert.equal(r.status, 503);
+	assert.equal(media.store.size, 0);
+	assert.equal(r.body.openFrame, undefined);
+});

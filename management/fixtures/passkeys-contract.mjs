@@ -2,7 +2,7 @@
 //   passkeyCases[name](await open())
 // open() is the one of store-contract.mjs. Each refusal is beside a valid control.
 import assert from 'node:assert/strict';
-import { actions } from '../actions.mjs';
+import { actions, testChangeRequest } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { AT, BE, BS, UP, UV, authenticator } from './authenticator.mjs';
 import { deriveChallenge, passkeyFlow, passkeyRoutes } from '../passkeys.mjs';
@@ -10,7 +10,8 @@ import { beforeNextWrite, setup } from '../store-contract.mjs';
 import { newClaimId as id } from '../store.mjs';
 import { StoreError } from '../store-driver.mjs';
 
-const TTL = 60000, site = { tenant: 't', site: 's' };
+// A slow provider must not end a change in the middle of a case.
+const TTL = 600000, site = { tenant: 't', site: 's' };
 export const origin = 'https://manage.example', rpId = 'manage.example';
 const raw = (f, sql, ...params) => f.driver.atomic([{ sql, params }]);
 const rows = async (f, sql, ...params) => (await f.driver.read({ sql, params })).rows;
@@ -51,7 +52,7 @@ async function world(host) {
   f.change = async (extra = {}) => {
     const operationId = id(), changeId = 'change-' + ++changes;
     await kind(f.store.operations.submit({ claimId: operationId, ...site, key: changeId, changeId,
-      request: JSON.stringify({ command: 'test-change', label: '<b>' + changeId + '</b>' }), action: actions.testChange,
+      request: testChangeRequest, action: actions.testChange,
       requesterDigest: f.dev.digest, ttl: TTL, enrollmentRevision: 1, policyRevision: 1, ...extra }), 'won');
     return { ...site, operationId };
   };
@@ -69,6 +70,8 @@ async function world(host) {
     .filter(row => row.event === 'operation.confirm' && row.subject === operationId).length;
   return f;
 }
+
+const labelled = JSON.stringify({ command: 'test-change', label: '<b>x</b>' });
 
 export const passkeyCases = {
   async 'a passkey registers from a link, waits for the operator, and confirms one change'(host) {
@@ -95,7 +98,7 @@ export const passkeyCases = {
       assert.deepEqual(Object.keys(view.change), ['operationId', 'changeId', 'action', 'request', 'digest', 'created',
         'expiresAt', 'adminOrigin', 'onePersonConfirms']);
       assert.equal(view.change.adminOrigin, 'https://wp.example');
-      assert.equal(view.change.request.label, '<b>' + view.change.changeId + '</b>');
+      assert.deepEqual(view.change.request, { command: 'test-change' });
       const result = await kind(f.flow.finishDecision({ ...target, purpose: 'confirm', nonce: view.nonce,
         ...await device.get(view.options, { flags: UP | UV | BE | BS }) }), 'ok');
       assert.deepEqual({ ...result }, { kind: 'ok', operationId: target.operationId, changeId: view.change.changeId,
@@ -272,6 +275,21 @@ export const passkeyCases = {
     await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'enrollment', 'suspended site');
   },
 
+  async 'a passkey confirms only for a person with the grant on this site'(host) {
+    const f = await world(host);
+    for (const [principal, elsewhere] of [['guest', null], ['away', { tenant: 't', site: 's2' }]]) {
+      await kind(f.store.principals.add({ claimId: id(), actor: 'op', tenant: 't', principal }), 'won');
+      if (elsewhere) await kind(f.store.grants.add(f.grant(principal, actions.testChange, elsewhere)), 'won');
+      const device = await f.enabled({}, principal), target = await f.change();
+      await refused(f.flow.finishDecision(await f.sign(device, target)), 'store', principal);
+      assert.equal(await f.state(target), 'queued', principal);
+      // Only the grant on this site was missing.
+      await kind(f.store.grants.add(f.grant(principal, actions.testChange)), 'won');
+      await kind(f.flow.finishDecision(await f.sign(device, target)), 'ok', principal);
+      assert.equal(await f.state(target), 'completed', principal);
+    }
+  },
+
   async 'a policy for two people refuses a confirmation and permits a refusal'(host) {
     const f = await world(host);
     const device = await f.enabled();
@@ -284,6 +302,11 @@ export const passkeyCases = {
     assert.equal(result.state, 'refused');
     assert.equal(await f.state(target), 'refused');
     await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'store', 'decided change');
+    // The policy refused it, not the new revision: one person confirms again at revision 3.
+    await kind(f.store.policies.set({ claimId: id(), actor: 'op', ...site, selfConfirm: true, expectedRevision: 2 }), 'won');
+    const alone = await f.change({ policyRevision: 3 });
+    await kind(f.flow.finishDecision(await f.sign(device, alone)), 'ok');
+    assert.equal(await f.state(alone), 'completed');
   },
 
   async 'the admin address of a registration comes from the store'(host) {
@@ -325,7 +348,7 @@ export const passkeyCases = {
       const target = await f.change(), refusal = await f.sign(device, target, 'refuse');
       const signed = await f.sign(device, target);
       let writes = 0;
-      const flow = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+      const flow = passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
         async atomic(statements) {
           if (++writes === 1) return f.driver.atomic(statements);
           if (commit) await f.driver.atomic(statements);
@@ -356,7 +379,7 @@ export const passkeyCases = {
     const target = await f.change(), other = await f.change();
     const signed = await f.sign(device, target), unused = await f.sign(device, target);
     let writes = 0;
-    const stops = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+    const stops = passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
       async atomic(statements) {
         if (++writes > 1) throw new StoreError('unavailable');
         return f.driver.atomic(statements);
@@ -399,7 +422,7 @@ export const passkeyCases = {
     // The service stops after this many writes.
     const stopping = most => {
       let writes = 0;
-      return passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+      return passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
         async atomic(statements) {
           if (++writes > most) throw new StoreError('unavailable');
           return f.driver.atomic(statements);
@@ -461,7 +484,7 @@ export const passkeyCases = {
     const f = await world(host);
     const device = await f.enabled(), first = await f.change(), second = await f.change();
     let writes = 0;
-    const lossy = commit => passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+    const lossy = commit => passkeyFlow({ origin, rpId, store: f.using({ ...f.driver,
       async atomic(statements) {
         writes++;
         if (commit) await f.driver.atomic(statements);
@@ -491,7 +514,11 @@ export const passkeyCases = {
     await kind(f.flow.finishDecision({ ...target, purpose: 'confirm', nonce: view.nonce, ...signed }), 'ok');
     secrets.push(begun.nonce, begun.options.challenge, view.nonce, view.options.challenge, signed.signature);
     let dump = '';
-    for (const { name } of await rows(f, "SELECT name FROM sqlite_master WHERE type = 'table'")) {
+    // D1 does not permit a read of its own tables. Their names begin with _cf_.
+    const all = (await rows(f, "SELECT name FROM sqlite_master WHERE type = 'table'")).map(row => row.name);
+    const closed = name => name.startsWith('_cf_');
+    f.leftOut?.(all.filter(closed));
+    for (const name of all.filter(name => !closed(name))) {
       dump += JSON.stringify(await rows(f, 'SELECT * FROM "' + name + '"'));
     }
     assert.ok(dump.includes(device.credentialId), 'the dump can find a stored value');
@@ -501,6 +528,12 @@ export const passkeyCases = {
         assert.ok(!dump.includes(form), 'a secret is in the store');
       }
     }
+  },
+
+  async 'the page gets the request of a change as it was stored'(host) {
+    const f = await world(host), target = await f.change({ request: labelled });
+    const view = await kind(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'ok');
+    assert.deepEqual(view.change.request, JSON.parse(labelled));
   },
 
   async 'routes: the four handlers complete both flows and send no cookie or CORS header'(host) {
@@ -532,6 +565,30 @@ export const passkeyCases = {
     assert.equal(await f.state(target), 'queued');
     const result = await call('decision/finish', reply);
     assert.deepEqual([result.status, result.body.state, result.body.final], [200, 'completed', true]);
+  },
+};
+
+// These cases have work that a driver with a limit refuses. For them only, a test
+// lifts the limit. A host cannot.
+export const liftedCases = Object.freeze([
+  'a confirmation first ends a test change that was left running, and ends nothing else',
+  'a passkey does not decide site work, and an admin host below the RP ID is refused',
+  'the page gets the request of a change as it was stored',
+]);
+
+// For a driver that takes only the test change.
+export const limitCases = {
+  async 'the limit of the driver refuses a change with a label, and permits the exact test change'(host) {
+    const f = await world(host), device = await f.enabled();
+    const count = async () => (await rows(f, 'SELECT (SELECT count(*) FROM operations) + (SELECT count(*) FROM audit) AS n'))[0].n;
+    const before = await count(), claimId = id();
+    await kind(f.store.operations.submit({ claimId, ...site, key: 'l', changeId: 'l', request: labelled,
+      action: actions.testChange, requesterDigest: f.dev.digest, ttl: TTL, enrollmentRevision: 1, policyRevision: 1 }), 'unsupported');
+    assert.equal(await count(), before, 'a refused change is stored');
+    await refused(f.flow.beginDecision({ ...site, operationId: claimId, purpose: 'confirm' }), 'operation');
+    const target = await f.change();
+    await kind(f.flow.finishDecision(await f.sign(device, target)), 'ok', 'control');
+    assert.equal(await f.state(target), 'completed');
   },
 };
 

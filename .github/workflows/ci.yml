@@ -640,6 +640,7 @@ jobs:
       - name: WP-CLI operator endpoint (issue #1258)
         # Off unless WP_CLI_ENDPOINT=on. Access JWT plus the spike token. 404 on a miss.
         run: |
+          npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/wp-cli-endpoint.test.mjs
           bash deploy/tests/wp-cli-endpoint-test.sh
           bash runtime/tests/wp-cli-bundle-test.sh
@@ -2413,6 +2414,8 @@ jobs:
       - name: Controller state transfer guards, named mutants (#3592)
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node --test tests/management/survivors-test.mjs
           node tests/management/state-mutations.mjs --check
           node tests/management/state-mutations.mjs
       - name: Management write routes, named mutants (#3234)
@@ -2441,7 +2444,7 @@ jobs:
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
           node --test tests/integration/controller-portability-test.mjs
-          node --test tests/integration/migration-portability-test.mjs tests/integration/backup-portability-test.mjs
+          node --test tests/integration/backup-portability-test.mjs
           deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:

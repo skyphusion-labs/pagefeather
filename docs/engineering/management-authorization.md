@@ -269,8 +269,10 @@ its WordPress admin host equals the RP ID or is below it.
   defence against a different program of the same user. A service at `127.0.0.1` has
   no RP ID, so it has no passkeys.
 - The tests use a software authenticator and fixed vectors from the W3C. No
-  physical authenticator is tested. The store cases run on local
-  SQLite only until the D1 and Bunny Database adapters exist.
+  physical authenticator or browser is tested yet (#3868). The test of the passkey
+  flow runs on local SQLite, D1 and Bunny Database: see
+  [the race test](management-race.md#the-test-of-the-passkey-flow). The flow itself has
+  not run on an installed service.
 
 ### CPU time of one check
 

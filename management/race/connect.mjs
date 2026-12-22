@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
-import { StoreError, checkStatement } from '../store-driver.mjs';
+import { StoreError, WORK, checkStatement } from '../store-driver.mjs';
 import { callStore } from './call.mjs';
 import { answerOrLost, failure, request, watched } from './noreply.mjs';
 
@@ -30,11 +30,11 @@ export const FAILED_REQUEST_ROWS = 30;
 //   | { kind: 'bunny', endpoint, token, local }  local is a loopback URL for the offline test.
 export function connect(target) {
   let written = 0, requests = 0, driver;
-  const counted = driver => Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
+  const counted = driver => ({ work: driver.work, ...Object.fromEntries(['atomic', 'read'].map(name => [name, async input => {
     requests++;
     try { return await driver[name](input); }
     catch (error) { written += FAILED_REQUEST_ROWS; throw error; }
-  }]));
+  }])) });
   const usage = () => ({ written, requests });
   // The failures of the store calls since the last take(). A reply that the test drops is not one.
   let failures = [];
@@ -50,7 +50,7 @@ export function connect(target) {
   if (target.kind === 'sqlite') {
     const db = new DatabaseSync(target.path);
     const inner = sqliteDriver(db);
-    driver = counted({ read: inner.read, async atomic(statements) {
+    driver = counted({ work: inner.work, read: inner.read, async atomic(statements) {
       const results = await inner.atomic(statements);
       results.forEach(({ changes }, i) => { written += rowsOf(statements[i].sql, changes); });
       if (lose) throw new StoreError('unknown');
@@ -76,6 +76,7 @@ export function connect(target) {
       return reply.value;
     };
     driver = counted({
+      work: WORK.any,
       // Check here too: JSON would turn a bad parameter into null.
       atomic: async statements => send('atomic', statements.map(checkStatement)),
       read: async statement => send('read', checkStatement(statement)),

@@ -181,3 +181,14 @@ test('cancel ends the drain at once, and its continuation never aborts', async (
 	assert.equal(r.aborts.length, 0);
 	assert.ok(r.drain.start({ abort: r.abort }), 'a later evict starts a new drain');
 });
+
+test('#3903 a SQLite reset prepares memory only at idle, then checks cancellation again', async () => {
+	const plan = evictPlan({ abortable: true, draining: false, sqlite: true });
+	assert.equal(plan.body.runtime, 'rebuild');
+	const events = [];
+	const drain = createEvictDrain({ counts: () => ({ pending: 0, running: 0 }), sleep: async () => {} });
+	await drain.start({ prepare: async () => { events.push('ready'); drain.cancel(); }, abort: () => events.push('abort') });
+	assert.deepEqual(events, ['ready']);
+	await drain.start({ prepare: async () => events.push('ready'), abort: () => events.push('abort') });
+	assert.deepEqual(events, ['ready', 'ready', 'abort']);
+});
