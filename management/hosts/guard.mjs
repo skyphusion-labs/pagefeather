@@ -81,9 +81,27 @@ export function guarded({ origin, handler, accepts = () => true }) {
   };
 }
 
+// A state move can end the authority of a store while copies of its service still run. So a store that can
+// authorize brings ready, the check for each protected request. Without it a host builds no handler (#4076).
+function checked(adapters) {
+  if (adapters.auth && typeof adapters.ready !== 'function') {
+    // The reply says "unavailable" only. This fixed text is for the log of the owner.
+    console.error('pagefeather management: store_check_missing');
+    throw new TypeError('store_check_missing');
+  }
+  return adapters;
+}
+
 // The store seam. A provider driver is described in store-driver.mjs.
-// createStore(driver) returns { auth, operations }. Without both, every protected route refuses.
-// The write routes need the whole contract of store.mjs, and refuse without it.
+// createStore(driver) returns { auth, operations, ready }. Without auth and operations, every protected route
+// refuses. The write routes need the whole contract of store.mjs, and refuse without it.
 export function storeFrom(driver, createStore) {
-  return driver && createStore ? createStore(driver) : {};
+  return driver && createStore ? checked(createStore(driver)) : {};
+}
+
+// The adapters that a wrapping host module makes itself. This service does not know their store, so they can
+// say with this word that they check it themselves. No other value stands for a missing check.
+export const SELF_CHECKED = 'self-checked';
+export function privateAdapters({ ready, ...adapters }) {
+  return ready === SELF_CHECKED ? adapters : checked({ ...adapters, ready });
 }

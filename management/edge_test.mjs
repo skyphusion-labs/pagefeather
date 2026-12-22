@@ -31,6 +31,7 @@ test('shared controller awaits operation reads and sanitizes delayed errors', as
 
 import worker from './hosts/cloudflare.mjs';
 import { serveBunny } from './hosts/bunny.mjs';
+import { SELF_CHECKED } from './hosts/guard.mjs';
 import { edgeHandler, statusExecutor } from './edge.mjs';
 
 const revision = 'a'.repeat(40);
@@ -39,8 +40,8 @@ const status = { kind: 'status', siteId: 's', outcome: 'completed',
 const origin = 'https://example.org';
 const sdk = { net: { http: { serve: handler => handler } } };
 const adapters = {
-  worker: config => req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
-  bunny: config => serveBunny(sdk, { ...config, origin, environmentNames: [] }),
+  worker: config => req => worker.fetch(req, { CONTROLLER: { ...config, ready: SELF_CHECKED }, PF_MANAGEMENT_ORIGIN: origin }),
+  bunny: config => serveBunny(sdk, { ...config, ready: SELF_CHECKED, origin, environmentNames: [] }),
 };
 
 for (const [name, adapter] of Object.entries(adapters)) {

@@ -7,7 +7,7 @@
 // the pages and the passkey routes together (#3926).
 import { confirm, register, style, ui } from './pages-assets.mjs';
 import { registerPagePath } from './page-paths.mjs';
-import { passkeyRoutes } from './passkeys.mjs';
+import { passkeyRoutes, unavailable } from './passkeys.mjs';
 
 // Sent with each page and asset. No cookie and no CORS header is ever added.
 export const pageHeaders = Object.freeze({
@@ -118,13 +118,16 @@ const html = body => respond('text/html; charset=utf-8', body);
 
 // flow is passkeyFlow() for the configured origin of the host. The result takes a
 // request and resolves to a response, or to null for a path that is not here.
-export function passkeyPages({ flow }) {
+// ready is the check of the store for each passkey request (http.mjs). A page and an asset read no store.
+export function passkeyPages({ flow, ready = async () => {} }) {
   return async request => {
     // A query is never read (N24). The pages take no value from it.
     const path = new URL(request.url).pathname;
     for (const { route, pattern } of apiRoutes) {
       const match = pattern.exec(path);
-      if (match) return await route.handle(request, { flow, params: { tenant: match[1], site: match[2] } });
+      if (!match) continue;
+      try { await ready(); } catch { return unavailable(); }
+      return await route.handle(request, { flow, params: { tenant: match[1], site: match[2] } });
     }
     if (request.method !== 'GET') return null;
     const asset = assets.get(path);

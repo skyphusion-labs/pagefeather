@@ -19,6 +19,9 @@ const one = 'N20: the routes accept one exact text', refusals = 'N22: a submissi
 const offSent = 'N21 off is absent on a Worker';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
 const limit = 'N9: a store with a limit';
+const writer = 'writer-check_test.mjs', oneCheck = 'each protected request reads the writer row once';
+const notBuilt = 'a hosted service with a store and no check of it is not built';
+const warmCopy = 'a warm copy of an old service answers 503 on each protected route', coldCopy = warmCopy.replace('warm', 'cold');
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
   ['R01', routes, 'return accepted.includes(text) ?', 'return accepted.includes(text.trim()) ?', own, one],
@@ -85,6 +88,29 @@ const mutants = [
   ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
+  // One check of the writer row for each protected request (#4076).
+  ['R106', 'hosts/store.mjs', 'const ready = () => checked = verify()', 'const ready = () => checked ??= verify()', writer, 'cloudflare: ' + warmCopy],
+  ['R107', http, "try { await ready(); } catch { return { allowed: false, kind: 'store_unavailable' }; }", '', writer, 'local: ' + warmCopy],
+  ['R108', 'pages.mjs', 'try { await ready(); } catch { return unavailable(); }', '', writer, 'local: ' + warmCopy],
+  ['R109', local, 'const ready = () => verifyWriter(sqliteDriver(auth.db), named);', 'const ready = async () => {};', writer, 'the local service that runs answers 503'],
+  ['R110', 'edge.mjs', 'siteStatus, writeStore, origin, ready });', 'siteStatus, writeStore, origin });', writer, 'bunny: ' + warmCopy],
+  ['R111', http, '? await permitted(request, tenant, site, actions.testChange)', '? await authorized(request, tenant, site, actions.testChange)', writer, oneCheck],
+  ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
+  ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
+  ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
+  ['R115', local, 'siteStatus, writeStore, origin, ready }),', 'siteStatus, writeStore, origin }),', writer, 'local: ' + coldCopy],
+  // A host with a store and no check of it is not built (#4076).
+  ['R116', guard, "adapters.auth && typeof adapters.ready !== 'function'", 'false', writer, notBuilt],
+  ['R117', guard, '? checked(createStore(driver)) : {}', '? createStore(driver) : {}', writer, notBuilt],
+  ['R118', guard, ': checked({ ...adapters, ready });', ': { ...adapters, ready };', writer, notBuilt],
+  ['R119', worker, 'privateAdapters(key)', 'key', writer, notBuilt],
+  ['R120', bunny, 'privateAdapters(adapters)', 'adapters', writer, notBuilt],
+  ['R124', guard, "console.error('pagefeather management: store_check_missing');", '', writer, notBuilt],
+  ['R125', bunny, 'adapters.auth && (driver || createStore)', 'false', writer, 'bunny: private adapters with auth do not go together'],
+  // What a move does to the requests of an old copy (#4076).
+  ['R121', 'hosts/store.mjs', 'checked = verify()', 'checked = (ready.now ??= verify().finally(() => { ready.now = undefined; }))', writer, 'two requests at one time in one copy'],
+  ['R122', 'store.mjs', 'row?.store_id === storeId && row.generation === generation', 'row?.store_id === storeId', writer, 'cloudflare: after a cancelled move'],
+  ['R123', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", ')', writer, 'a move that lands during decision/finish'],
   // The end-to-end run itself. These are outside the management folder.
   ['R70', harness, "'--action', 'operations.read'", "'--action', 'sites.read'", 'e2e_test.mjs', 'simulated local: e2e runs the whole order'],
   ['R71', harness, "after.served === JSON.stringify([[after.newest, 100]])", "after.served.includes(after.newest)", 'e2e_test.mjs', 'simulated cloudflare: e2e reads that only the switch changed'],

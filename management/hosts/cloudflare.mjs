@@ -1,6 +1,6 @@
 // Cloudflare Workers host: configuration and wiring only.
 import { edgeHandler } from '../edge.mjs';
-import { WRITES_VAR, guarded, hostedDriver, parseOrigin, refusal, storeFrom, writesEnabled } from './guard.mjs';
+import { WRITES_VAR, guarded, hostedDriver, parseOrigin, privateAdapters, refusal, storeFrom, writesEnabled } from './guard.mjs';
 import { D1_BINDING, ORIGIN_VAR, holdsApiToken } from './cloudflare-config.mjs';
 import { serviceStore } from './store.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from './store-vars.mjs';
@@ -19,7 +19,7 @@ export function cloudflareHost({ createDriver = d1Driver, createStore } = {}) {
     const handlers = cache.get(key), setting = writes + ' ' + origin.origin;
     if (!handlers.has(setting)) {
       const binding = env[D1_BINDING];
-      const adapters = key === env.CONTROLLER ? key
+      const adapters = key === env.CONTROLLER ? privateAdapters(key)
         : storeFrom(hostedDriver(binding && createDriver(binding), env[WRITES_VAR]),
           createStore ?? serviceStore({ storeId: env[STORE_ID_VAR], generation: env[GENERATION_VAR] }));
       // The switch decides, not an adapter that has its own writeStore.

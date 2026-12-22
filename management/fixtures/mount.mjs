@@ -70,7 +70,7 @@ async function link(w) {
   await won(w.store.passkeys.issueLink(w.by({ principal: 'dev', digest, ttl: 60000 })));
   return token;
 }
-async function registered(w, host) {
+export async function registered(w, host) {
   const device = await authenticator({ rpId: new URL(host.origin).hostname, origin: host.origin }), secret = await link(w);
   const { nonce, options } = await json(await passkey(host, 'registration/begin', { link: secret }), 200);
   const { pendingId, shortCode } = await json(await passkey(host, 'registration/finish',

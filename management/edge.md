@@ -154,9 +154,17 @@ binding. The Bunny host file opens the Bunny driver from two secrets. Before a
 protected route, the service checks the schema version, the schema digest and
 the writer row of the store: it must name the store ID and the generation of the
 configuration. Without a store identity, with a changed store or with another
-store, it answers 503. So while a store is paused at a new generation, a service
-that starts then also refuses reads. The local service makes the same check when
-it is given the two variables, and does not start on another store.
+store, it answers 503. A running copy keeps a passed check of the version and the
+schema. It reads the writer row again for each protected request, which is one
+more read of the store. So from the pause of a state move, each copy of the old
+service refuses all protected requests with 503, reads too, and never with 401 or
+403. If a move is cancelled, the service refuses until it is published again,
+because the generation of the store is then a new one. The
+local service does the same, and does not start on another store.
+
+A move can land after this check and before the end of the same request. A read
+can then give the old rows, or 401 or 403, one time. A write stores nothing: each
+write asks for the same writer row in its own transaction.
 
 ## Provider account keys
 
@@ -227,6 +235,16 @@ script answers 503 `environment_unreadable`. The bundle pins
 
 - `auth.lookup(digest)` reads the current record and grants by SHA-256 hex.
   Reject inactive stores and stale generations. Return null for no record.
+- `ready()` is the check of the store for each protected request. It throws when
+  the store is not, or is no longer, the store of this service, and the route
+  then answers 503. A host with `auth` and no `ready` is not built: a Worker
+  answers 503 on each path, and `serveBunny` throws. Each of them writes
+  `store_check_missing` to the log. `serveBunny` also throws, with `two_stores`,
+  for `auth` together with `driver` or `createStore`.
+  Adapters that check their store in `auth.lookup` say so with the exact value
+  `ready: 'self-checked'`. The service then makes no check of its own, so
+  `auth.lookup` must refuse a store that moved. A store from `createStore`
+  cannot say this.
 - `operations.get(tenant, site, id)` returns the scoped row or null.
   `operations.historyPage(tenant, site, {limit, cursor})` returns
   `{operations, nextCursor}`. Both methods may return promises. Scope all

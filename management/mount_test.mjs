@@ -102,7 +102,7 @@ for (const [name, list] of Object.entries(refusals)) {
 Deno.test('the switch decides, not an adapter that brings its own pages or store', async () => {
   const w = await mountWorld();
   try {
-    const own = { ...w.store, writeStore: w.store, pages: () => new Response('own'), origin: parseOrigin('https://evil.example') };
+    const own = { ...createStore(w.driver), writeStore: w.store, pages: () => new Response('own'), origin: parseOrigin('https://evil.example') };
     const worker = cloudflareHost();
     const call = (origin, value) => status({ origin, handle: request => worker.fetch(request,
       { CONTROLLER: own, PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value }) });

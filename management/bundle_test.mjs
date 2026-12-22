@@ -1,7 +1,8 @@
 // The pinned service bundles of N14. The rebuild below is the CI check that the committed digests are current.
 import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
-import { mountCases, mountWorld, pagePaths } from './fixtures/mount.mjs';
+import { mountCases, mountWorld, pagePaths, identity } from './fixtures/mount.mjs';
+import { serviceStore } from './hosts/store.mjs';
 import { bundleFiles, readManifest, sha256, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
 
 const manifest = await readManifest();
@@ -99,12 +100,13 @@ Deno.test('simulated cloudflare: the built bundle serves health on its origin on
 });
 
 // The page, passkey and write code as it is after the build, on the adapters of a test.
+const createStore = serviceStore({ storeId: identity.storeId, generation: '1' });
 for (const [title, run] of Object.entries(mountCases)) {
   Deno.test('simulated cloudflare, built bundle: ' + title, async () => {
     const worker = (await import(await source('cloudflare'))).default, w = await mountWorld();
     try {
       await run(w, (value, driver = w.driver) => {
-        const env = { CONTROLLER: w.using(driver), PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value };
+        const env = { CONTROLLER: createStore(driver), PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value };
         return { origin, handle: request => worker.fetch(request, env) };
       });
     } finally { w.close(); }

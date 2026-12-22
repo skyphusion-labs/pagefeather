@@ -5,7 +5,7 @@ import { sqliteDriver, sqliteStore } from '../sqlite.mjs';
 import { operationStore } from '../operations.mjs';
 import { managementHandler } from '../http.mjs';
 import { SCHEMA_VERSION, verifySchema } from '../schema.mjs';
-import { verifyStore } from './store.mjs';
+import { verifyStore, verifyWriter } from './store.mjs';
 import { managementStore } from '../store.mjs';
 import { WRITES_VAR, guarded, parseOrigin, writesEnabled } from './guard.mjs';
 
@@ -20,9 +20,9 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus, writeStore }) {
+export function localHandler({ origin, auth, operations, siteStatus, writeStore, ready }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore, origin }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore, origin, ready }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 
@@ -82,5 +82,6 @@ export async function startLocal() {
   }
   const operations = operationStore(auth.db);
   const writeStore = localWriteStore(auth.db);
-  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, writeStore }));
+  const ready = () => verifyWriter(sqliteDriver(auth.db), named);
+  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, writeStore, ready }));
 }

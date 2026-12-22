@@ -29,6 +29,7 @@ function fakeDriver(db) {
   };
 }
 const createStore = driver => ({
+  async ready() {},
   auth: authStore(async (sql, params) => (await driver.read({ sql, params })).rows),
   operations: {
     async get() { return null; },
@@ -463,7 +464,9 @@ Deno.test('the service store has the whole contract, and each call checks the st
   store.db.exec('CREATE TRIGGER changed BEFORE UPDATE ON tokens BEGIN SELECT 1; END');
   // Each method of the contract, so the handler cannot use one that a hosted store does not have.
   const shape = owner => Object.keys(owner).sort().map(key => typeof owner[key] === 'function' ? key : [key, shape(owner[key])]);
-  assert.deepEqual(shape(open(driver)), shape(managementStore(driver, { storeId: 'store-1', generation: 1 })));
+  const { ready, ...contract } = open(driver);
+  assert.equal(typeof ready, 'function');
+  assert.deepEqual(shape(contract), shape(managementStore(driver, { storeId: 'store-1', generation: 1 })));
   const calls = { read: 0, atomic: 0 };
   const counted = open({ read: statement => (calls.read++, driver.read(statement)), async atomic() { calls.atomic++; return []; } });
   for (const [name, part] of Object.entries(counted)) {
@@ -549,7 +552,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const sent = [], origin = 'https://management.example';
       const driver = { work: 'any', read: async () => ({ rows: [] }), atomic: async list => { sent.push(list); return 'sent'; } };
       let given;
-      const createStore = value => { given = value; return { auth: {} }; };
+      const createStore = value => { given = value; return { auth: {}, async ready() {} }; };
       if (host === 'bunny') bunnyHost({ origin, driver, createStore, writes, environmentNames: [] });
       else {
         await cloudflareHost({ createDriver: () => driver, createStore }).fetch(new Request(origin + '/nothing'),
