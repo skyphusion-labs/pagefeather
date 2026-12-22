@@ -27,7 +27,7 @@ match the actions used by the service.
 | sites.restore | Site | Pending recovery, #3234 |
 | sites.remove | Site | Pending removal, #3234 |
 | sites.delete_data | Site | Pending deletion, #3234 |
-| operations.approve | Site | Pending approval mechanism, #3278 |
+| operations.approve | Site | Internal approval store only. Pending route, #3234 |
 
 The read grant permits a principal to read operations of all principals
 on that site. An authenticated caller without a grant gets 403 whether
@@ -86,9 +86,9 @@ different principal from the requester and hold operations.approve on the
 same site. A separate authenticated request supplies the approver token.
 A confirmation string cannot grant approval.
 
-The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes one
-exception for #3231: a passkey assertion for one exact package change, under
-a site policy. It is not implemented. A bearer token never approves its own request.
+The [dashboard install design](wp-admin-packages.md#who-can-do-what) proposes two
+exceptions for #3231, under a site policy: a passkey assertion for one exact
+package change, or for a code-only return to a verified release. It is not implemented. A bearer token never approves its own request.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.

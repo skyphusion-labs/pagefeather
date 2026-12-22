@@ -17,10 +17,10 @@ Plugins and themes use the same exchanges.
 | Renew status pass | PHP, intake key | change ID | status pass, expiry |
 | Cancel | PHP, intake key | change ID | state, or refused if claimed |
 | Read confirmation | Management page, change ID | change ID | frozen change, site address, policy, passkey challenge, expiry |
-| Register passkey | Management page, single-use link from the CLI | link token, attestation | pending state, short code for the operator |
+| Register passkey | Management page, single-use link from the CLI | link token, attestation | pending state, short code that the service derives from the new public key |
 | Confirm | Management page, passkey | change ID, assertion | operation ID, state, return URL from the enrollment |
-| Approve or refuse | Management page, second passkey | change ID, assertion, decision | decision, state |
-| Read recovery | Management page, operation ID | operation ID | frozen recovery record, target derived by the service, versions that change, passkey challenge, expiry |
+| Approve or refuse | Management page, second passkey | change ID or recovery record ID, assertion, decision | decision, state |
+| Read recovery | Management page, latest operation ID of the site | operation ID | frozen recovery record, target derived by the service, versions that change, passkey challenge, expiry |
 | Confirm recovery | Management page, passkey and `sites.restore` | recovery record ID, assertion | operation ID, state |
 
 Enroll, set policy, issue a passkey link, suspend, rotate and revoke are local

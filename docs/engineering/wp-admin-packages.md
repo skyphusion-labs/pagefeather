@@ -254,7 +254,8 @@ plant or reuse. A management console with sessions (#3237) needs its own review.
 - The operator CLI issues a single-use link to register a passkey for a named
   principal. It lives 10 minutes at most. Require a discoverable credential
   and user verification. The new passkey is pending until the operator
-  accepts it in the CLI, which shows the same short code as the page. Record
+  accepts it in the CLI, which shows the same short code as the page. The
+  service derives the code from a hash of the new public key. Record
   the backup flags. A policy can refuse a synced passkey. Ask for two
   passkeys, so one lost device does not lock out a solo owner. A lost passkey is
   revoked and replaced through the CLI. WordPress never starts registration.
@@ -325,7 +326,15 @@ does not outlive the confirmation.
 - Start every build from the recorded originals, never from an earlier output.
 - For a change with only add actions, compare the output with the last verified
   release. Refuse a difference outside the paths of the added packages, except
-  in generated index files that the build names.
+  in the generated files below. The builder does not activate the added package
+  in its disposable data. Its code is compiled and not run.
+- The pinned build tool holds the fixed list of generated files for each engine
+  release. A build run cannot add to it. For each generated file, a step
+  outside the process that ran package code makes it again from the file tree,
+  or checks it: every entry for a path outside the added packages equals the
+  entry in the last verified release, and every new entry points below an
+  added package path. Compiled cache entries are in scope. If cache output is not
+  byte-stable, reuse the entries of the last verified release for unchanged files.
 - Recheck every package digest at build. Compute the output digest outside the
   process that ran package code. Deploy only that output, for that operation.
 - Before deployment, recheck the enrollment, the policy, the grant, the base
@@ -353,7 +362,8 @@ from the activation state that the site reports.
 - Keep staged and original ZIPs in a bucket that the site Worker does not bind.
   Quarantine and expire unclaimed files.
 - Check paths, links, duplicate entries and expansion in isolation.
-- A slug is lowercase letters, digits and hyphens. A ZIP has one top directory,
+- A slug is lowercase letters, digits and hyphens. Some paid plugins use
+  capitals or an underscore. The first release refuses them (#3248). A ZIP has one top directory,
   equal to the slug. A plugin lands only under `plugins/<slug>/` and a theme
   only under `themes/<slug>/`. Refuse must-use plugins, drop-ins and the slugs
   that Pagefeather owns.
@@ -379,8 +389,11 @@ Cancellation: a person can cancel a change until it is claimed. After the
 claim, closing the page or losing the connection does not cancel it.
 
 Recovery does not need WordPress. A person with `sites.restore` confirms it
-with a passkey, under the same approver policy as the site. The service derives
-the target from the operation. No request field selects it. The page shows
+with a passkey, under the same approver policy as the site. Recovery is offered
+only for the latest operation of the site. The target is the last verified
+release before it. No request field selects it. Keep one live recovery record
+per site. A second read returns the same record. Limit the rate. The record holds
+the base revision and an expiry and is refused when either is stale. The page shows
 every version that changes and marks each one that goes down. The passkey signs
 a frozen recovery record with its own digest. The local CLI
 of the operator remains the break-glass path. It uses the operator's own
@@ -405,7 +418,7 @@ the whole mechanism. Build and test each item before the feature is on.
 | One operation at most per change | The unique key is tenant, principal and idempotency key. | #3233 |
 | The output digest on the operation | No column. | #3233 |
 | A restart during a build that does not block the site | `recover` sets every running operation to unknown. Record the first provider write and use failed before it. | #3233 |
-| An audit log | Pending. | #3229 |
+| An audit log | Pending. | #3233 |
 | Intake key, upload and status routes with exact-origin access | No such routes. | #3234, #3245 |
 | Builder with no open network access | A GitHub-hosted runner has open egress. | #3246 |
 | A management service that a solo owner can install in their own account | Not part of any site install command. | #3242 |
