@@ -1,4 +1,6 @@
 // The whole configuration of the management Worker. This is the only place that names the D1 binding (N10).
+import { parseOrigin } from './guard.mjs';
+
 export const D1_BINDING = 'DB';
 export const ORIGIN_VAR = 'PF_MANAGEMENT_ORIGIN';
 
@@ -14,12 +16,14 @@ export function workerBindings({ origin, databaseId }) {
   ];
 }
 
-// Refuses any binding list that is not exactly the one above.
+// Refuses any binding list that is not exactly the one above. Each name is compared on its own,
+// so a name that holds a comma cannot stand for two bindings.
 export function checkWorkerBindings(bindings) {
-  const found = bindings.map(binding => binding.type + ':' + binding.name).sort();
-  const wanted = ['d1:' + D1_BINDING, 'plain_text:' + ORIGIN_VAR].sort();
-  if (holdsApiToken(bindings.map(binding => binding.name)) || found.join() !== wanted.join()) {
-    throw new Error('forbidden_worker_binding');
-  }
+  const refuse = () => { throw new Error('forbidden_worker_binding'); };
+  if (!Array.isArray(bindings) || bindings.length !== 2) refuse();
+  const database = bindings.find(binding => binding?.name === D1_BINDING);
+  const origin = bindings.find(binding => binding?.name === ORIGIN_VAR);
+  if (database?.type !== 'd1' || typeof database.id !== 'string' || !database.id) refuse();
+  if (origin?.type !== 'plain_text' || !parseOrigin(origin.text)) refuse();
   return bindings;
 }

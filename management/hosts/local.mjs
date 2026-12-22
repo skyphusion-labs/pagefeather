@@ -1,4 +1,4 @@
-// Local Deno host and persistent container: configuration and wiring only.
+// Local Deno host, on loopback only: configuration and wiring only.
 import { readFile } from 'node:fs/promises';
 import { siteStatusService } from '../site-status.mjs';
 import { sqliteDriver, sqliteStore } from '../sqlite.mjs';

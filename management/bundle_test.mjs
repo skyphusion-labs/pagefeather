@@ -1,7 +1,7 @@
 // The pinned service bundles of N14. The rebuild below is the CI check that the committed digests are current.
 import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
-import { bundleFiles, readManifest, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
+import { bundleFiles, readManifest, sha256, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
 
 const manifest = await readManifest();
 const directory = await Deno.makeTempDir();
@@ -37,15 +37,43 @@ Deno.test('N14 one changed byte, a missing file or an unknown host is refused', 
       { message: 'deployed_digest_mismatch' });
     assert.throws(() => verifyDeployed(files, { ...files, 'extra.mjs': files['service.mjs'] }),
       { message: 'deployed_digest_mismatch' });
-    assert.throws(() => verifyDeployed(files, {}), { message: 'deployed_digest_mismatch' });
+    const good = files['service.mjs'];
+    const joined = Object.keys(files).sort().join();
+    for (const deployed of [{}, null, undefined, { ...files, 'service.mjs': null }, { ...files, 'service.mjs': undefined },
+      { ...files, 'service.mjs': 7 }, { ...files, 'service.mjs': {} }, { [joined + ',']: good },
+      ...(bundleFiles[host].length > 1 ? [{ [joined]: good }] : [])]) {
+      assert.throws(() => verifyDeployed(files, deployed), { name: 'Error', message: 'deployed_digest_mismatch' });
+    }
   }
-  await assert.rejects(verifyBundle('other', { directory }), { message: 'bundle_digest_mismatch' });
+  for (const host of ['other', 'constructor', '__proto__']) {
+    await assert.rejects(verifyBundle(host, { directory }), { message: 'bundle_digest_mismatch' });
+  }
+  // A caller cannot give its own manifest.
+  const own = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(own + '/bunny');
+    await Deno.writeTextFile(own + '/bunny/service.mjs', 'other');
+    await assert.rejects(verifyBundle('bunny', { directory: own,
+      manifest: { hosts: { bunny: { 'service.mjs': sha256('other') } } } }), { message: 'bundle_digest_mismatch' });
+  } finally {
+    await Deno.remove(own, { recursive: true });
+  }
 });
 
-Deno.test('N10 the hosted bundles hold no provider REST endpoint and no API token name', async () => {
+// What no hosted bundle may name: a provider account API, or the key that opens it.
+const accountAccess = new RegExp(['api\\.cloudflare\\.com', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_API_KEY', 'CF_API_TOKEN',
+  'api\\.bunny\\.net', 'BUNNYNET_API_KEY', 'BUNNY_API_KEY', 'BUNNY_ACCESS_KEY', 'BUNNY_ACCOUNT_API_KEY', 'BUNNY_KEY',
+  'AccessKey'].join('|'), 'i');
+
+Deno.test('N10 the hosted bundles name no provider account API and no account key', async () => {
+  for (const planted of ['https://api.bunny.net/pullzone', 'Deno.env.get("BUNNYNET_API_KEY")', '{AccessKey:key}',
+    'https://api.cloudflare.com/client/v4', 'env.CLOUDFLARE_API_TOKEN']) {
+    assert.match(planted, accountAccess);
+  }
   for (const host of ['cloudflare', 'bunny']) {
     const source = await Deno.readTextFile(directory + '/' + host + '/service.mjs');
-    assert.doesNotMatch(source, /api\.cloudflare\.com|CLOUDFLARE_API_TOKEN|CF_API_TOKEN|node:|sqlite|child_process/);
+    assert.doesNotMatch(source, accountAccess, host);
+    assert.doesNotMatch(source, /node:|sqlite|child_process/, host);
   }
 });
 
@@ -60,19 +88,27 @@ Deno.test('simulated cloudflare: the built bundle serves health on its origin on
   assert.equal((await worker.fetch(health(), {})).status, 503);
 });
 
-Deno.test('simulated bunny: the built bundle registers its handler with the runtime', async () => {
+Deno.test('simulated bunny: the built bundle checks its environment and its origin', async () => {
   let handler;
-  const previous = Deno.env.get('PF_MANAGEMENT_ORIGIN');
-  Deno.env.set('PF_MANAGEMENT_ORIGIN', origin);
+  const { get, toObject } = Deno.env;
   globalThis.Bunny = { v1: { serve: value => { handler = value; }, registerMiddlewares() {} } };
+  // The bundle reads a stand-in environment, so the test never reads the real one.
+  const load = async (environment, tag) => {
+    Deno.env.get = name => environment[name];
+    Deno.env.toObject = () => ({ ...environment });
+    try { await import(await source('bunny') + '%0A//' + tag); } finally { Object.assign(Deno.env, { get, toObject }); }
+    return handler;
+  };
   try {
-    await import(await source('bunny'));
-    assert.equal((await handler(health())).status, 200);
-    assert.equal((await handler(new Request('https://other.example/api/v1/health'))).status, 421);
+    const control = await load({ PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_DB_TOKEN: 'fixture' }, 'control');
+    assert.equal((await control(health())).status, 200);
+    assert.equal((await control(new Request('https://other.example/api/v1/health'))).status, 421);
+    const keyed = await load({ PF_MANAGEMENT_ORIGIN: origin, BUNNYNET_API_KEY: 'fixture' }, 'keyed');
+    const response = await keyed(health());
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.kind, 'forbidden_credential');
   } finally {
     delete globalThis.Bunny;
-    if (previous === undefined) Deno.env.delete('PF_MANAGEMENT_ORIGIN');
-    else Deno.env.set('PF_MANAGEMENT_ORIGIN', previous);
   }
 });
 

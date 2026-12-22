@@ -11,6 +11,7 @@ import { localHandler, localOrigin } from './hosts/local.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { serveBunny } from './hosts/bunny.mjs';
 import { checkWorkerBindings, workerBindings } from './hosts/cloudflare-config.mjs';
+import { bunnyEnvironment, checkBunnyEnvironment } from './hosts/bunny-config.mjs';
 
 const schema = await Deno.readTextFile(new URL('./schema.sql', import.meta.url));
 const hosted = 'https://management.example';
@@ -267,4 +268,46 @@ Deno.test('simulated cloudflare: N10 an environment with an API token name serve
   for (const name of ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN', 'CF_D1_TOKEN', 'CLOUDFLARE_API_KEY']) {
     assert.deepEqual(await call({ [name]: 'fixture' }), [503, 'forbidden_credential'], name);
   }
+});
+
+Deno.test('N10 the Worker binding check compares each name and value', () => {
+  const [database, origin] = workerBindings({ origin: hosted, databaseId: 'database' });
+  const lists = {
+    'a comma in one name': [{ type: 'd1', name: 'DB,plain_text:PF_MANAGEMENT_ORIGIN', id: 'database' }],
+    'a duplicate database': [database, database],
+    'a duplicate origin': [origin, origin],
+    'a third binding': [database, origin, origin],
+    'a refused origin text': [database, { ...origin, text: 'not an origin' }],
+    'an empty database id': [{ ...database, id: '' }, origin],
+    'no database id': [{ type: 'd1', name: 'DB' }, origin],
+    'not a list': {},
+  };
+  for (const [name, list] of Object.entries(lists)) {
+    assert.throws(() => checkWorkerBindings(list), { message: 'forbidden_worker_binding' }, name);
+  }
+  assert.ok(checkWorkerBindings([origin, database]));
+});
+
+Deno.test('N10 the Bunny environment is exactly the origin variable', () => {
+  const good = bunnyEnvironment({ origin: hosted });
+  assert.equal(checkBunnyEnvironment(good), good);
+  const [origin] = good;
+  const lists = [[], [origin, origin], [origin, { type: 'secret', name: 'BUNNYNET_API_KEY', value: 'fixture' }],
+    [{ ...origin, name: 'BUNNY_API_KEY' }], [{ ...origin, name: 'PF_MANAGEMENT_ORIGIN,OTHER' }],
+    [{ ...origin, type: 'secret' }], [{ ...origin, value: 'not an origin' }], {}];
+  for (const list of lists) {
+    assert.throws(() => checkBunnyEnvironment(list), { message: 'forbidden_bunny_environment' }, JSON.stringify(list));
+  }
+});
+
+Deno.test('simulated bunny: N10 an account key name serves nothing, a database token name is allowed', async () => {
+  const call = environmentNames => outcome(
+    serveBunny({ net: { http: { serve: handler => handler } } }, { origin: hosted, environmentNames }),
+    request(hosted + '/api/v1/health'));
+  assert.deepEqual(await call(['PF_MANAGEMENT_ORIGIN', 'PF_MANAGEMENT_DB_URL', 'PF_MANAGEMENT_DB_TOKEN']), [200, null]);
+  for (const name of ['BUNNYNET_API_KEY', 'BUNNY_API_KEY', 'BUNNY_KEY', 'BUNNY_ACCESS_KEY', 'BUNNY_STORAGE_ACCESS_KEY',
+    'CLOUDFLARE_API_TOKEN']) {
+    assert.deepEqual(await call(['PF_MANAGEMENT_ORIGIN', name]), [503, 'forbidden_credential'], name);
+  }
+  assert.deepEqual(await call(null), [503, 'environment_unreadable']);
 });

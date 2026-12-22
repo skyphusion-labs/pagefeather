@@ -1,9 +1,14 @@
 // Bunny Edge Scripting host: configuration and wiring only.
 import { edgeHandler } from '../edge.mjs';
-import { guarded, parseOrigin, storeFrom } from './guard.mjs';
+import { guarded, parseOrigin, refusal, storeFrom } from './guard.mjs';
+import { holdsAccountKey } from './bunny-config.mjs';
 
 // config: { origin, driver, createStore } or { origin, auth, operations, executor, revision }.
-export function bunnyHost({ origin, driver, createStore, ...adapters } = {}) {
+// environmentNames are the names of the script variables and secrets, or null when unreadable.
+export function bunnyHost({ origin, driver, createStore, environmentNames = [], ...adapters } = {}) {
+  // N10: a script that can read an account key name serves nothing.
+  if (!environmentNames) return () => Promise.resolve(refusal(503, 'environment_unreadable'));
+  if (holdsAccountKey(environmentNames)) return () => Promise.resolve(refusal(503, 'forbidden_credential'));
   return guarded({ origin: parseOrigin(origin),
     handler: edgeHandler({ ...adapters, ...storeFrom(driver, createStore) }) });
 }

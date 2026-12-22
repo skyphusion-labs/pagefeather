@@ -6,9 +6,13 @@ OpenAPI document.
 
 | Host | File | Configuration |
 | --- | --- | --- |
-| Local Deno and persistent container | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG` |
+| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG` |
 | Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB` |
 | Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN` |
+
+The local host listens on loopback only. Do not publish it under a public
+name, through a proxy or a tunnel. A rewrite of the Host header would accept
+every public name. A container has no host rule of its own yet.
 
 The hosted hosts require Web Crypto, Fetch, AbortSignal.any and
 AbortSignal.timeout.
@@ -46,11 +50,24 @@ reaches a hosted host through a driver with `atomic(statements)` and
 is wired yet. A hosted bundle of this revision answers the two public routes
 and refuses the others with 503.
 
-## Worker configuration
+## Provider account keys
 
-The Worker has one D1 binding and one plain variable. It has no secret. It
-holds no Cloudflare API token. If the Worker environment has a variable with a
-Cloudflare API token name, every request gets 503 `forbidden_credential`.
+A hosted service never holds a provider account key.
+
+The Worker has one D1 binding and one plain variable. It has no secret. If the
+Worker environment has a variable with a Cloudflare API token name, every
+request gets 503 `forbidden_credential`.
+
+The Bunny script has the origin variable only. A later store needs one database
+URL and one database token. If the script environment has a Cloudflare API
+token name or a `BUNNY...KEY` name, every request gets 503
+`forbidden_credential`. If the script cannot list its environment, every
+request gets 503 `environment_unreadable`. The list call is not measured on
+Bunny.
+
+The name check is a trip wire. It does not find a key under another name. The
+exact lists in `cloudflare-config.mjs` and `bunny-config.mjs` are the control.
+No install command uses them yet.
 
 ## Bundles
 
