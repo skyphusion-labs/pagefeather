@@ -233,11 +233,12 @@ the two. The digest covers the schema, not the rows.
 `management/state-move.mjs` moves the state of one store to another store. Each
 of the two can be SQLite, D1 or Bunny DB, because the code uses only the
 [driver](#store-contract). The moves are tested with SQLite. The
-[live move test](management-race.md#the-test-of-a-state-move) passed once on D1
-and once on Bunny DB
-([result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041)),
-at an earlier commit. The other side of each move was a local SQLite store. The
-writes of both hosted drivers are off.
+[live move test](management-race.md#the-test-of-a-state-move) passed two times on
+D1 and two times on Bunny DB
+([first result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041),
+[second result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940)).
+Neither run used this exact version of the code. The other side of each move was
+a local SQLite store. The writes of both hosted drivers are off.
 
 No CLI command, HTTP route or service calls this code. An operator tool calls
 it, from a computer that can reach both stores.

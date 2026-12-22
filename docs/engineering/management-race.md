@@ -84,11 +84,18 @@ failed and the control was red.
 
 Add `--test move` to `check`, `rehearse` or `run`. It tests the
 [move of a store](management-state.md#move-the-state-to-another-store) with the
-provider on one side and SQLite in memory on the other side. It passed live once
-on each provider, on 2026-12-22
-([result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041)),
-at commit `c501ec6b`. The store changed after that commit: it now has limits on
-submissions and an end for a test change. The live runs did not test those.
+provider on one side and SQLite in memory on the other side. It passed live two
+times on each provider, on 2026-12-22:
+
+- [At `c501ec6b`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041).
+  That store had no limits on submissions and no end for a test change.
+- [At `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940),
+  a local merge of this code with later work. That store had both, and also the
+  limit on the work of Bunny Database, which the test lifted.
+
+Neither run used this exact version. The modules of the move,
+`management/state-move.mjs` and `management/state-snapshot.mjs`, are the same
+files as in both runs.
 
 | Case | The provider is | Must be true |
 | --- | --- | --- |
