@@ -89,7 +89,7 @@
 # AZ_MYSQL_HOST (one of the exact sprint servers, never a pf-mysql* host), AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD. The preflight checks them (and refuses any
 # MYSQL_*, PLACEMENT or other Azure key in creds.env: the job derives those). After the clone, az_provision runs the product's own deploy/azure-mysql/site_db.py create,
 # once per arm tag: database = the site name (<SITE_TAG><x>), a random user, a 40 character password made by python secrets, grants read back and judged. The
-# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus, MYSQL_DATABASE_T, MYSQL_USER_T,
+# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus2, MYSQL_DATABASE_T, MYSQL_USER_T,
 # MYSQL_PASSWORD_T) and into the mask list, never into a log or argv. The admin password is read by az_make_db and az_drop_all into ONE subshell each, never the job env.
 # WP_STORE=preloaded with azure: no lead can preload a database that does not exist yet, so the job loads the sample store itself into the fresh STORE site database
 # (tests/fixtures/load-sample-store.sh, SITE_SOURCE=deploy on approach-a, the mysql client with the vendored CA) after the store site is added (the wp site is a clean WordPress and never gets it).
@@ -148,7 +148,7 @@ DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='
 # az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The job makes each database and user itself (az_make_db). Only the broker's admin triple rides to the box (creds.env, never the job env or argv).
 AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'
 AZ_WAIT_S=${AZ_WAIT_S:-600}; AZ_WAIT_STEP_S=${AZ_WAIT_STEP_S:-10}; AZ_WAIT_TICK_S=${AZ_WAIT_TICK_S:-60}; AZ_WAIT_WHY=""   # a job input (never a secret): the wait for the firewall rule of this box (az_wait_host); the step and tick are test seams
-AZ_PLACEMENT=azure:eastus; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus (deploy/azure-mysql/variables.tf); the broker holds the admin password to AZ_PW_MIN letters and digits
+AZ_PLACEMENT=azure:eastus2; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus2 (deploy/azure-mysql/mr1214*.tfvars, #4039); the broker holds the admin password to AZ_PW_MIN letters and digits
  PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
