@@ -8,9 +8,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
-import { live, localCheck } from './race/cli.mjs';
+import { withoutWriterRow } from './race/call.mjs';
+import { live, localCheck, localMoveCheck, main } from './race/cli.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
+import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
 import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
 import { assumptions } from './race/assumptions.mjs';
@@ -327,6 +329,76 @@ test('race: local SQLite passes and the broken store is red with the same judge'
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.claims.storedClaims > report.control.claims.rounds);
   assert.ok(report.usage.written > 0 && report.usage.written < 20000);
+});
+
+const movePart = async (adapt, plan) => {
+  const { target, close } = localSqlite();
+  try { return await runMove(target, { adapt, plan: { clients: 2, pauses: 0, controlPauses: 1, ...plan } }); } finally { await close(); }
+};
+
+test('move test: local SQLite passes and the store without the writer row is red', async () => {
+  const lines = [];
+  const report = await localMoveCheck(line => lines.push(line));
+  assert.ok(['pass', 'not valid'].includes(report.verdict), lines.join('\n'));
+  assert.ok(Object.values(report.cases).every(c => c.verdict !== 'fail'), lines.join('\n'));
+  assert.equal(Object.keys(report.cases).length, LIVE_CASES.length + 2);
+  assert.equal(report.processes, 8);
+  assert.equal(report.control.verdict, 'red, as expected');
+  assert.ok(report.control.writesAfterThePause > 0 && report.usage.written < 20000);
+});
+
+test('move test: a provider on which the old writer can write fails, and a control that is not red fails', async () => {
+  const bad = await movePart(withoutWriterRow);
+  const { verdict, faults } = bad.cases['after the move no kind of write from the old writer changes a store'];
+  assert.deepEqual([verdict, faults.length], ['fail', 1]);
+  assert.match(faults[0], /tenant\.add 'won' !== 'refused'/);
+  assert.equal(bad.verdict, 'fail');
+  // This driver repairs the control, so the control finds nothing.
+  const green = await movePart(driver => ({ read: s => driver.read(s), atomic: list => driver.atomic(list.map(({ sql, params }) =>
+    ({ sql: sql.replaceAll(' OR 1 = 1)', ')'), params }))) }));
+  assert.deepEqual([green.control.verdict, green.verdict], ['NOT RED', 'fail']);
+  assert.ok(Object.values(green.cases).every(c => c.verdict === 'pass'));
+  const none = await movePart(undefined, { controlPauses: 0 });
+  assert.deepEqual([none.control.verdict, none.verdict], ['NOT RED', 'fail']);
+});
+
+test('move test: a pause that no write meets is not valid, and the row limit stops the run', async () => {
+  const slow = await movePart(driver => ({ ...driver, async atomic(list) {
+    if (list.some(({ params }) => params.includes('writer.paused'))) await new Promise(done => setTimeout(done, 400));
+    return driver.atomic(list);
+  } }), { pauses: 2 });
+  assert.deepEqual([slow.cases['a pause while clients write'].verdict, slow.verdict], ['not valid', 'not valid']);
+  const { target, close } = localSqlite();
+  try { assert.deepEqual(await runMove(target, { maxRows: 100 }).then(r => [r.verdict, r.usage.written]), ['stopped', 0]); } finally { await close(); }
+});
+
+test('move test: a case with a lost reply runs again, and a case with no reply stops the run', async () => {
+  let lost = 1;
+  const adapt = driver => ({ ...driver, async atomic(list) {
+    if (lost > 0 && list.some(({ params }) => params.includes('store.restore'))) { lost--; throw new StoreError('unknown', { cause: new NoReply('HTTP 503') }); }
+    return driver.atomic(list);
+  } });
+  const once = await movePart(adapt);
+  assert.deepEqual([once.verdict, once.cases[LIVE_CASES[0][1]].triedAgain, once.noReplies.count], ['pass', 1, 1]);
+  lost = Infinity;
+  const never = await movePart(adapt);
+  assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
+});
+
+test('move test: the judge reads the stored rows', () => {
+  const row = (event, claim_id) => ({ event, claim_id });
+  const paused = row('writer.paused', 'p'), active = row('writer.active', 'a');
+  const faults = (rows, replies = [], stale) => judgePauses(rows, replies, stale).faults;
+  assert.deepEqual(faults([row('grant.add', '1'), paused, active, row('grant.add', '2')], [{ claimId: '1', kind: 'won' }, { claimId: '3', kind: 'refused' }]), []);
+  assert.deepEqual(faults([paused, row('grant.add', '1')]), ['a write is stored after the pause']);
+  assert.deepEqual(faults([row('writer.moved', 'm'), row('grant.add', '1')]), ['a write is stored after the pause']);
+  assert.deepEqual(faults([row('grant.add', '1')], [], new Set(['1'])), ['a write of generation 1 is stored']);
+  assert.deepEqual(faults([], [{ claimId: '1', kind: 'won' }]), ['a client won with no stored write']);
+  assert.deepEqual(faults([row('grant.add', '1')], [{ claimId: '1', kind: 'refused' }]), ['a refused write is stored']);
+});
+
+test('move test: the command knows only its two tests', async () => {
+  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race or --test move/);
 });
 
 // One fault for each of the checks 11 to 16. The checks before it get a good driver.

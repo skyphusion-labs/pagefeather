@@ -256,7 +256,8 @@ export async function everyWrite(f, run) {
 export const everything = async f => {
   const state = {};
   const tables = await rows(f, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name");
-  for (const { name } of tables) state[name] = await rows(f, 'SELECT * FROM ' + name);
+  const all = await Promise.all(tables.map(({ name }) => rows(f, 'SELECT * FROM ' + name)));
+  tables.forEach(({ name }, i) => { state[name] = all[i]; });
   return JSON.stringify(state);
 };
 

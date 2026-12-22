@@ -3,6 +3,7 @@
 //   rehearse d1 --wrangler <package.json>    offline, with the D1 of Miniflare: the race and the contract suite
 //   rehearse bunny --sqld <file>             the same, with a local libSQL server
 //   run d1|bunny --record <file> --result <file> [--expect-d1 n] [--expect-workers n]
+// Add --test move to check, rehearse or run for the test of a state move.
 //   down --record <file>
 // Keys come from the environment and are never printed.
 import { execFileSync } from 'node:child_process';
@@ -11,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import process from 'node:process';
 import { MAX_ROWS, PLAN, runRace } from './race.mjs';
+import { MOVE_PLAN, runMove, runMoveContract } from './move.mjs';
 import { bunny, cloudflare } from './providers.mjs';
 import { clean, errorType } from './noreply.mjs';
 import { loadRecord, newRecord, outside, Stop, teardown } from './record.mjs';
@@ -18,13 +20,18 @@ import { localBunny, localD1, localSqlite, runContract } from './rehearse.mjs';
 
 const print = line => process.stdout.write(line + '\n');
 
-async function local(target, options) {
-  try { return await runRace(target.target, options); } finally { await target.close(); }
+async function local(target, options, race = runRace) {
+  try { return await race(target.target, options); } finally { await target.close(); }
 }
 // The gate of each live run: the same harness and judge must be red for the
 // broken store, and green for the real one, on local SQLite.
 const SMALL = Object.freeze({ clients: 8, claimRounds: 10, challengeRounds: 10, revokeRounds: 20, staleRounds: 5, firstRounds: 2, copyRounds: 2, controlRounds: 10 });
 export const localCheck = (log = () => {}) => local(localSqlite(), { plan: SMALL, log });
+export const localMoveCheck = (log = () => {}) => local(localSqlite(), { log }, runMove);
+const tests = {
+  race: { race: runRace, check: localCheck, contract: runContract, plan: PLAN },
+  move: { race: runMove, check: localMoveCheck, contract: runMoveContract, plan: MOVE_PLAN },
+};
 
 export function providerFor(name, env, options = {}) {
   if (name === 'd1') return cloudflare({ account: env.RACE_CF_ACCOUNT_ID, token: env.RACE_CF_API_TOKEN, ...options });
@@ -44,7 +51,7 @@ export function printTeardown(down, log) {
       : 'NOT everything in the record is gone. Run down again.');
 }
 
-export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, log = print }) {
+export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, plan = PLAN, log = print }) {
   const started = Date.now();
   const gate = await check();
   log('local check: ' + gate.verdict + ', control ' + (gate.control?.verdict ?? 'not run'));
@@ -58,7 +65,7 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   await provider.preflight?.();
   const record = newRecord(recordPath, { provider: name, resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
   provider.use(record);
-  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan: PLAN, regions: null, race: null, cause: null };
+  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan, regions: null, race: null, cause: null };
   let failure = null;
   try {
     const { target, regions, tokenEndShown } = await provider.up();
@@ -82,15 +89,17 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   return result;
 }
 
-async function main() {
-  const { positionals: [command, name], values } = parseArgs({ allowPositionals: true, options: Object.fromEntries(
-    ['record', 'result', 'wrangler', 'sqld', 'expect-d1', 'expect-workers'].map(key => [key, { type: 'string' }])) });
-  if (command === 'check') { const { verdict } = await localCheck(print); print('local ' + verdict); return verdict === 'pass'; }
+export async function main(args = process.argv.slice(2)) {
+  const { positionals: [command, name], values } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
+    ['record', 'result', 'wrangler', 'sqld', 'expect-d1', 'expect-workers', 'test'].map(key => [key, { type: 'string' }])) });
+  const test = Object.hasOwn(tests, values.test ?? 'race') ? tests[values.test ?? 'race'] : null;
+  if (!test) throw new Stop('Use --test race or --test move');
+  if (command === 'check') { const { verdict } = await test.check(print); print('local ' + verdict); return verdict === 'pass'; }
   if (command === 'rehearse') {
     if (name === 'd1' ? !values.wrangler : name !== 'bunny' || !values.sqld) throw new Stop('Give rehearse d1 --wrangler or rehearse bunny --sqld');
     const target = () => name === 'd1' ? localD1(values.wrangler) : localBunny(values.sqld);
-    const report = await local(await target(), { log: print });
-    const contract = await runContract(await target(), print);
+    const report = await local(await target(), { log: print }, test.race);
+    const contract = await test.contract(await target(), print);
     if (contract.failed) report.verdict = 'fail';
     print('offline ' + report.verdict + ' ' + JSON.stringify(report.usage) + '. This is not a live result.');
     return report.verdict === 'pass';
@@ -109,7 +118,8 @@ async function main() {
   if (git('status', '--porcelain', '--', '..')) throw new Stop('The management directory has changes that are not committed');
   const provider = providerFor(name, process.env, name === 'd1'
     ? { expected: { d1: Number(values['expect-d1'] ?? 0), worker: Number(values['expect-workers'] ?? 0) } } : {});
-  const result = await live(name, provider, { recordPath: values.record, revision: git('rev-parse', 'HEAD'), date: new Date().toISOString() });
+  const result = await live(name, provider, { recordPath: values.record, revision: git('rev-parse', 'HEAD'), date: new Date().toISOString(),
+    race: test.race, check: test.check, plan: test.plan });
   writeFileSync(resultPath, JSON.stringify(result, null, 2) + '\n');
   print('verdict: ' + result.verdict);
   return result.verdict === 'pass';
