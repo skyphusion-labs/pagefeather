@@ -2,13 +2,13 @@
 //   passkeyCases[name](await open())
 // open() is the one of store-contract.mjs. Each refusal is beside a valid control.
 import assert from 'node:assert/strict';
-import { actions } from './actions.mjs';
-import { issueToken } from './auth.mjs';
-import { AT, BE, BS, UP, UV, authenticator } from './fixtures/authenticator.mjs';
-import { deriveChallenge, passkeyFlow, passkeyRoutes } from './passkeys.mjs';
-import { beforeNextWrite, setup } from './store-contract.mjs';
-import { newClaimId as id } from './store.mjs';
-import { StoreError } from './store-driver.mjs';
+import { actions } from '../actions.mjs';
+import { issueToken } from '../auth.mjs';
+import { AT, BE, BS, UP, UV, authenticator } from './authenticator.mjs';
+import { deriveChallenge, passkeyFlow, passkeyRoutes } from '../passkeys.mjs';
+import { beforeNextWrite, setup } from '../store-contract.mjs';
+import { newClaimId as id } from '../store.mjs';
+import { StoreError } from '../store-driver.mjs';
 
 const TTL = 60000, site = { tenant: 't', site: 's' };
 export const origin = 'https://manage.example', rpId = 'manage.example';
@@ -60,17 +60,13 @@ async function world(host) {
     return { ...target, purpose, nonce: begun.nonce, ...await device.get(begun.options, spoil) };
   };
   // A new assertion for the same stored challenge, as the counter only grows.
-  f.resign = async (device, signed) => {
+  f.resign = async (device, signed, spoil) => {
     const { challenge } = JSON.parse(atob(signed.clientDataJSON.replaceAll('-', '+').replaceAll('_', '/')));
-    return { ...signed, ...await device.get({ challenge }) };
+    return { ...signed, ...await device.get({ challenge }, spoil) };
   };
   f.state = async ({ operationId }) => (await f.store.operations.get('t', 's', operationId)).state;
-  // One change runs at a time, so end it before the next one.
-  f.done = async ({ operationId }) => {
-    const { run_claim: runClaimId } = await f.store.operations.get('t', 's', operationId);
-    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId, runClaimId,
-      state: 'completed', result: { ok: true, code: 0 } }), 'won');
-  };
+  f.confirms = async ({ operationId }) => (await f.store.audit.list('t'))
+    .filter(row => row.event === 'operation.confirm' && row.subject === operationId).length;
   return f;
 }
 
@@ -103,13 +99,12 @@ export const passkeyCases = {
       const result = await kind(f.flow.finishDecision({ ...target, purpose: 'confirm', nonce: view.nonce,
         ...await device.get(view.options, { flags: UP | UV | BE | BS }) }), 'ok');
       assert.deepEqual({ ...result }, { kind: 'ok', operationId: target.operationId, changeId: view.change.changeId,
-        state: 'running', adminOrigin: 'https://wp.example' });
-      assert.equal(await f.state(target), 'running');
+        state: 'completed', final: true, adminOrigin: 'https://wp.example' });
+      assert.equal(await f.state(target), 'completed');
       const stored = await f.store.passkeys.get('t', 's', device.credentialId);
       assert.deepEqual([stored.principal, stored.sign_count, stored.backup_eligible, stored.backup_state], ['lead', 3, 1, 1]);
-      const { actor } = (await f.store.audit.list('t')).findLast(row => row.event === 'operation.confirm');
-      assert.equal(actor, 'passkey:lead');
-      await f.done(target);
+      const { actor, principal } = (await f.store.audit.list('t')).findLast(row => row.event === 'operation.confirm');
+      assert.deepEqual([actor, principal], ['passkey:' + device.credentialId, 'lead']);
     }
   },
 
@@ -184,19 +179,20 @@ export const passkeyCases = {
       ['cross_origin', { clientData: { crossOrigin: true } }], ['type', { clientData: { type: 'webauthn.create' } }],
       ['rp_id', { rpId: 'example' }], ['user_verification', { flags: UP | BE }], ['backup_flags', { flags: UP | UV }],
       ['signature', { signature: wire => wire.map((byte, i) => i === 10 ? byte ^ 1 : byte) }]]) {
-      await refused(f.flow.finishDecision(await f.sign(device, target, 'confirm', spoil)), reason);
+      await refused(f.flow.finishDecision(await f.resign(device, signed, spoil)), reason);
     }
-    // The stored digest moves, and so does each stored revision.
+    // The store keeps these fields permanent, so a changed read stands for a moved row.
     for (const column of ['digest', 'enrollment_revision', 'policy_revision']) {
-      const [{ value }] = await rows(f, 'SELECT ' + column + ' AS value FROM operations WHERE id = ?', target.operationId);
-      const changed = typeof value === 'number' ? value + 1 : 'f'.repeat(64);
-      await raw(f, 'UPDATE operations SET ' + column + ' = ? WHERE id = ?', changed, target.operationId);
-      await refused(f.flow.finishDecision(await f.resign(device, signed)), 'challenge', column);
-      await raw(f, 'UPDATE operations SET ' + column + ' = ? WHERE id = ?', value, target.operationId);
+      const get = async (...where) => {
+        const row = await f.store.operations.get(...where);
+        return { ...row, [column]: typeof row[column] === 'number' ? row[column] + 1 : 'f'.repeat(64) };
+      };
+      const moved = passkeyFlow({ store: { ...f.store, operations: { ...f.store.operations, get } }, origin, rpId });
+      await refused(moved.finishDecision(await f.resign(device, signed)), 'challenge', column);
     }
     assert.equal(await f.state(target), 'queued');
     await kind(f.flow.finishDecision(await f.resign(device, signed)), 'ok');
-    assert.equal(await f.state(target), 'running');
+    assert.equal(await f.state(target), 'completed');
     assert.equal(await f.state(second), 'queued');
   },
 
@@ -209,10 +205,13 @@ export const passkeyCases = {
     const fresh = await f.sign(device, target);
     // Two clicks at the same time start the work once.
     const results = await Promise.all([1, 2, 3].map(() => f.flow.finishDecision(fresh)));
-    assert.deepEqual(results.map(result => result.kind).sort(), ['ok', 'refused', 'refused']);
+    assert.ok(results.some(result => result.kind === 'ok'));
+    assert.equal(await f.confirms(target), 1);
+    // The used challenge cannot decide a change that is queued again.
+    await raw(f, "UPDATE operations SET state = 'queued' WHERE id = ?", target.operationId);
     await refused(f.flow.finishDecision(fresh), 'counter', 'replay');
+    await raw(f, "UPDATE operations SET state = 'completed' WHERE id = ?", target.operationId);
     // Without a counter, the used challenge alone stops the replay.
-    await f.done(target);
     const plain = await f.enabled();
     const zero = await f.sign(plain, second, 'refuse', { signCount: 0 });
     await kind(f.flow.finishDecision(zero), 'ok');
@@ -228,10 +227,10 @@ export const passkeyCases = {
     const store = { ...f.store, challenges: { ...f.store.challenges,
       issue: input => { ttls.push(input.ttl); return f.store.challenges.issue(input); } } };
     const flow = passkeyFlow({ store, origin, rpId });
-    const link = await f.link(), { operationId } = await f.change();
+    const link = await f.link(), confirm = await f.change(), refuse = await f.change();
     const steps = [['beginRegistration', 'registration/begin', { link }],
-      ['beginDecision', 'decision/begin', { operationId, purpose: 'confirm' }],
-      ['beginDecision', 'decision/begin', { operationId, purpose: 'refuse' }]];
+      ['beginDecision', 'decision/begin', { operationId: confirm.operationId, purpose: 'confirm' }],
+      ['beginDecision', 'decision/begin', { operationId: refuse.operationId, purpose: 'refuse' }]];
     for (const [step, path, input] of steps) {
       for (const extra of [{}, { ttl: 1, timeout: 1, lifetime: 1, expiresAt: 1 }]) {
         const begun = await kind(flow[step]({ ...site, ...input, ...extra }), 'ok');
@@ -257,7 +256,6 @@ export const passkeyCases = {
     const device = await f.enabled();
     const control = await f.change();
     await kind(f.flow.finishDecision(await f.sign(device, control)), 'ok');
-    await f.done(control);
     for (const [message, end] of Object.entries(cases)) {
       const passkey = await f.enabled(), target = await f.change();
       const signed = await f.sign(passkey, target);
@@ -288,6 +286,68 @@ export const passkeyCases = {
     await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'store', 'decided change');
   },
 
+  async 'the admin address of a registration comes from the store'(host) {
+    const f = await world(host);
+    const link = await f.link(), ask = () =>
+      kind(f.flow.beginRegistration({ ...site, link, adminOrigin: 'https://evil.example' }), 'ok');
+    assert.equal((await ask()).adminOrigin, 'https://wp.example');
+    await raw(f, 'UPDATE enrollments SET admin_origin = ?', 'https://moved.example');
+    assert.equal((await ask()).adminOrigin, 'https://moved.example');
+  },
+
+  async 'a full limit of challenges tells how long to wait'(host) {
+    const f = await world(host);
+    const device = await f.enabled(), target = await f.change(), other = await f.change(), link = await f.link();
+    const { operationId } = target, open = await f.sign(device, target);
+    for (let i = 1; i < 5; i++) await kind(f.flow.beginDecision({ ...target, purpose: 'refuse' }), 'ok');
+    for (let i = 0; i < 5; i++) await kind(f.flow.beginRegistration({ ...site, link }), 'ok');
+    const count = async () => (await rows(f, 'SELECT count(*) AS n FROM challenges'))[0].n;
+    const before = await count();
+    for (const [path, body] of [['decision/begin', { operationId, purpose: 'confirm' }],
+      ['decision/begin', { operationId, purpose: 'refuse' }], ['registration/begin', { link }]]) {
+      const response = await post(f.flow, path, body), { error, ...rest } = await response.json();
+      assert.deepEqual([response.status, error.kind, Object.keys(error), rest], [429, 'limited', ['kind', 'retryAfter'], {}]);
+      assert.ok(Number.isSafeInteger(error.retryAfter) && error.retryAfter > 0 && error.retryAfter <= 300000);
+    }
+    assert.equal(await count(), before);
+    // A refusal for a different cause stays the plain one.
+    await refused(f.flow.beginDecision({ ...site, operationId: id(), purpose: 'confirm' }), 'operation');
+    await refused(f.flow.beginRegistration({ ...site, link: issueToken().token }), 'store');
+    await kind(f.flow.beginDecision({ ...other, purpose: 'confirm' }), 'ok', 'a different change has its own count');
+    // A challenge that is open already still confirms.
+    await kind(f.flow.finishDecision(open), 'ok');
+  },
+
+  async 'a test change ends after its confirmation, and a repeat stores a lost end'(host) {
+    const f = await world(host);
+    const device = await f.enabled(), stranger = await f.device();
+    for (const [error, commit] of [['unavailable', false], ['unknown', false], ['unknown', true]]) {
+      const target = await f.change(), signed = await f.sign(device, target);
+      const refusal = await f.sign(device, target, 'refuse');
+      let writes = 0;
+      const flow = passkeyFlow({ origin, rpId, store: f.using({ read: statement => f.driver.read(statement),
+        async atomic(statements) {
+          if (++writes === 1) return f.driver.atomic(statements);
+          if (commit) await f.driver.atomic(statements);
+          throw new StoreError(error);
+        } }) });
+      const result = await kind(flow.finishDecision(signed), 'ok', 'the confirmation counts');
+      assert.deepEqual([result.state, result.final], commit ? ['completed', true] : ['running', false]);
+      assert.equal(await f.state(target), commit ? 'completed' : 'running');
+      // A read does not write, and a wrong reply stores no end.
+      await refused(f.flow.beginDecision({ ...target, purpose: 'confirm' }), 'store');
+      await refused(f.flow.finishDecision({ ...signed, signature: (await stranger.get({ challenge: 'x' })).signature }), 'signature');
+      await refused(f.flow.finishDecision(refusal), 'store', 'a refusal after the confirmation');
+      assert.equal(await f.state(target), commit ? 'completed' : 'running');
+      for (let i = 0; i < 2; i++) {
+        const again = await kind(f.flow.finishDecision(signed), 'ok', 'repeat');
+        assert.deepEqual([again.state, again.final], ['completed', true]);
+      }
+      assert.equal(await f.state(target), 'completed');
+      assert.equal(await f.confirms(target), 1);
+    }
+  },
+
   async 'a passkey does not decide site work, and an admin host below the RP ID is refused'(host) {
     const f = await world(host);
     const operationId = id();
@@ -313,11 +373,11 @@ export const passkeyCases = {
         throw new StoreError('unknown');
       } }) });
     await kind(lossy(true).finishDecision(await f.sign(device, first)), 'ok');
-    assert.equal(await f.state(first), 'running');
-    await f.done(first);
+    assert.equal(await f.state(first), 'completed');
+    assert.equal(writes, 2);
     const signed = await f.sign(device, second);
     await kind(lossy(false).finishDecision(signed), 'unknown');
-    assert.equal(writes, 2);
+    assert.equal(writes, 3);
     assert.equal(await f.state(second), 'queued');
     const down = { async read() { throw new StoreError('unavailable'); }, async atomic() { throw new StoreError('unavailable'); } };
     const broken = passkeyFlow({ origin, rpId, store: f.using(down) });
@@ -376,7 +436,7 @@ export const passkeyCases = {
       { status: 400, body: { error: { kind: 'invalid_request' } } });
     assert.equal(await f.state(target), 'queued');
     const result = await call('decision/finish', reply);
-    assert.deepEqual([result.status, result.body.state], [200, 'running']);
+    assert.deepEqual([result.status, result.body.state, result.body.final], [200, 'completed', true]);
   },
 };
 

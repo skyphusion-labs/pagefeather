@@ -156,19 +156,16 @@ holds the registration and confirmation flow and its four route handlers.
 Both use Web Crypto only, with no dependency and no host API.
 
 **The routes are off.** No host imports them, and a test proves that each host
-answers 404 for them. Before a host serves them, the store needs a limit on
-live challenges and a cleanup of expired ones
-([#3894](https://github.com/skyphusion-labs/pagefeather/issues/3894)). Until then, a stranger with an operation
-ID or a live link could add rows without a limit.
+answers 404 for them. The switch of the write routes does not turn them on.
 
 | POST below `/api/v1/tenants/{tenant}/sites/{site}/passkeys/` | Body | Reply |
 | --- | --- | --- |
-| `registration/begin` | `link` | `nonce`, `options` |
+| `registration/begin` | `link` | `nonce`, `adminOrigin`, `options` |
 | `registration/finish` | `link`, `nonce`, `credentialId`, `clientDataJSON`, `attestationObject` | `pendingId`, `shortCode` |
 | `decision/begin` | `operationId`, `purpose` | `nonce`, `options`, `change` |
-| `decision/finish` | `operationId`, `purpose`, `nonce`, `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` | `operationId`, `changeId`, `state`, `adminOrigin` |
+| `decision/finish` | `operationId`, `purpose`, `nonce`, `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` | `operationId`, `changeId`, `state`, `final`, `adminOrigin` |
 
-Each member is a string, and binary values are base64url text with no padding.
+Each member of a body is a string, and binary values are base64url text with no padding.
 `purpose` is `confirm` or `refuse`. The body is the exact output of
 `JSON.stringify`, 16 KiB at most. `options` is the `publicKey` value for
 the browser, with `challenge` and `user.id` as base64url text.
@@ -195,7 +192,17 @@ from the stored record. Thus an assertion for one change is not valid for anothe
 The statement that uses the challenge checks each of these fields again.
 
 A challenge lives for 300 seconds. The value is a constant, and no request can
-change it. A limit on live challenges bounds the request rate only for this reason.
+change it. One operation, or one registration link, has five live challenges at
+most. At that limit the begin routes answer 429 with the kind `limited` and
+`retryAfter`, the milliseconds until the oldest one expires.
+
+### The end of a test change
+
+A confirmed test change has no work to do, so `decision/finish` records its end at
+once and answers `completed` with `final: true`. If the store does not take the end,
+the confirmation still counts: the answer is `running` with `final: false`. Send the
+same reply again to store the end. The service verifies the signature again, but
+not the counter, and it starts nothing twice. No begin route records an end.
 
 ### What the verifier checks
 
@@ -223,15 +230,14 @@ its WordPress admin host equals the RP ID or is below it.
   link and the short code that the operator compares are the control.
 - A synced passkey is accepted. The backup flags are recorded, and no policy
   refuses them yet.
-- The service does not keep the assertion. The audit row names the principal and not
-  the credential ([#3888](https://github.com/skyphusion-labs/pagefeather/issues/3888)).
+- The service does not keep the assertion. The audit row names the credential.
 - The operation ID is random, with 122 bits. A person who has it can read the stored
   change through `decision/begin` before any passkey is used.
-- The limit of #3894 is five live challenges for one operation, and `confirm` and
-  `refuse` share it. Thus five open `refuse` challenges block a new `confirm`
-  challenge until one expires (300 seconds). A person who has the operation ID can
-  cause this, and can repeat it.
-- A confirmed test change stays `running` until an executor finishes it (#3234).
+- `confirm` and `refuse` share the five live challenges of an operation. Thus a
+  person who has the operation ID can open five `refuse` challenges and block a new
+  `confirm` challenge until one expires, 300 seconds at most, and can repeat this
+  until the operation expires. It does not stop a challenge that is open already, it
+  decides nothing, and it reaches no other operation. A new request has a new ID.
 - A passkey for `localhost` is shared by every port and local program. It gives no
   defence against a different program of the same user. A service at `127.0.0.1` has
   no RP ID, so it has no passkeys.

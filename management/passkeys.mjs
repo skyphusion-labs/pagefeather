@@ -4,8 +4,9 @@
 //
 // No host serves these routes yet. This file reads no clock: the store decides
 // expiry. It holds no session. Each assertion is for one stored record.
-import { packageActions } from './actions.mjs';
+import { actions, packageActions } from './actions.mjs';
 import { MAX_TTL, newClaimId, shortCode } from './store.mjs';
+import { completeTestChange } from './test-change.mjs';
 import { WebAuthnError, encodeBase64url, verifyAssertion, verifyRegistration } from './webauthn.mjs';
 
 // Every purpose that a challenge can have (N25). There is no login.
@@ -49,6 +50,7 @@ const outcome = run => async input => {
 // Each function resolves to one of:
 //   { kind: 'ok', ... }        done
 //   { kind: 'refused', reason }  nothing changed
+//   { kind: 'limited', retryAfter }  too many live challenges. Milliseconds to wait
 //   { kind: 'unavailable', error }  the store did not answer; nothing changed
 //   { kind: 'unknown' }        the reply of the store was lost. Do not repeat it.
 export function passkeyFlow({ store, origin, rpId }) {
@@ -61,8 +63,16 @@ export function passkeyFlow({ store, origin, rpId }) {
     let result = await write;
     // Read a lost result one time. Never send the write again.
     if (result.kind === 'unknown') result = await store.resolve(result.claimId);
-    need(result.kind !== 'refused', 'store');
     return result.kind;
+  }
+  // Gives null when the challenge is stored, and if not, the result to return.
+  async function notIssued(write, tenant, site, target) {
+    const kind = await settled(write);
+    if (kind === 'won') return null;
+    if (kind !== 'refused') return { kind };
+    const retryAfter = await store.challenges.retryAfter(tenant, site, target);
+    need(retryAfter !== null, 'store');
+    return { kind: 'limited', retryAfter };
   }
   async function enrollment(tenant, site) {
     need(name.test(tenant) && name.test(site), 'input');
@@ -88,13 +98,14 @@ export function passkeyFlow({ store, origin, rpId }) {
     // link is the secret of the one-time link that the operator made.
     beginRegistration: outcome(async ({ tenant, site, link }) => {
       need(secret.test(link), 'input');
-      await enrollment(tenant, site);
+      const enrolled = await enrollment(tenant, site);
       const nonce = random(), linkDigest = await digestOf(link);
       const challenge = await deriveChallenge(nonce, 'register', tenant, site, linkDigest);
-      const kind = await settled(store.challenges.issue({ claimId: newClaimId(), actor: 'passkey-page', tenant, site,
-        purpose: 'register', digest: await digestOf(challenge), linkDigest, ttl: MAX_TTL.challenge }));
-      if (kind !== 'won') return { kind };
-      return { kind: 'ok', nonce, options: {
+      const failed = await notIssued(store.challenges.issue({ claimId: newClaimId(), actor: 'passkey-page', tenant, site,
+        purpose: 'register', digest: await digestOf(challenge), linkDigest, ttl: MAX_TTL.challenge }), tenant, site, { linkDigest });
+      if (failed) return failed;
+      // The admin address comes from the stored enrollment, never from the request.
+      return { kind: 'ok', nonce, adminOrigin: enrolled.admin_origin, options: {
         challenge,
         rp: { id: rpId, name: 'Pagefeather management at ' + url.host },
         // A new user ID each time, so a second passkey does not replace the first.
@@ -115,6 +126,7 @@ export function passkeyFlow({ store, origin, rpId }) {
       const pendingId = newClaimId();
       const kind = await settled(store.passkeys.register({ claimId: pendingId, tenant, site, linkDigest,
         challengeDigest: await digestOf(challenge), ...passkey, ttl: MAX_TTL.registration }));
+      need(kind !== 'refused', 'store');
       if (kind !== 'won') return { kind };
       return { kind: 'ok', pendingId, shortCode: await shortCode(passkey.publicKey) };
     }),
@@ -125,9 +137,9 @@ export function passkeyFlow({ store, origin, rpId }) {
       const row = await change(tenant, site, operationId, purpose);
       const policy = await store.policies.get(tenant, site);
       const nonce = random(), challenge = await decisionChallenge(nonce, purpose, row);
-      const kind = await settled(store.challenges.issue({ claimId: newClaimId(), actor: 'passkey-page', tenant, site,
-        purpose, digest: await digestOf(challenge), operationId, ttl: MAX_TTL.challenge }));
-      if (kind !== 'won') return { kind };
+      const failed = await notIssued(store.challenges.issue({ claimId: newClaimId(), actor: 'passkey-page', tenant, site,
+        purpose, digest: await digestOf(challenge), operationId, ttl: MAX_TTL.challenge }), tenant, site, { operationId });
+      if (failed) return failed;
       return { kind: 'ok', nonce,
         // The list is empty, so the reply names no credential.
         options: { challenge, rpId, allowCredentials: [], userVerification: 'required', timeout: MAX_TTL.challenge },
@@ -137,7 +149,9 @@ export function passkeyFlow({ store, origin, rpId }) {
           onePersonConfirms: policy?.self_confirm === 1 } };
     }),
 
-    // Verify the assertion, then let one statement of the store decide.
+    // Verify the assertion, then let one statement of the store decide. A test
+    // change then ends at once. If its end is not stored, the confirmation still
+    // counts, final is false, and the same reply sent again stores the end.
     finishDecision: outcome(async ({ tenant, site, operationId, purpose, nonce, credentialId, clientDataJSON,
       authenticatorData, signature }) => {
       need(secret.test(nonce), 'input');
@@ -146,13 +160,24 @@ export function passkeyFlow({ store, origin, rpId }) {
       const passkey = await store.passkeys.get(tenant, site, credentialId);
       need(passkey?.enabled === 1, 'passkey');
       const challenge = await decisionChallenge(nonce, purpose, row);
+      // The counter has moved, so a repeat skips that check only. It starts nothing.
+      const repeat = purpose === 'confirm' && row.required_action === actions.testChange &&
+        ['running', 'completed'].includes(row.state);
       const { signCount, backupState } = await verifyAssertion({ credentialId, clientDataJSON, authenticatorData, signature,
         challenge, origin, rpId, passkey: { credentialId: passkey.credential_id, publicKey: passkey.public_key,
-          signCount: passkey.sign_count, backupEligible: passkey.backup_eligible === 1 } });
-      const kind = await settled(store.challenges[purpose]({ claimId: newClaimId(), tenant, site, operationId,
-        challengeDigest: await digestOf(challenge), credentialId, signCount, backupState }));
-      if (kind !== 'won') return { kind };
-      return { kind: 'ok', operationId, changeId: row.change_id, state: purpose === 'confirm' ? 'running' : 'refused',
+          signCount: repeat ? 0 : passkey.sign_count, backupEligible: passkey.backup_eligible === 1 } });
+      if (!repeat) {
+        const kind = await settled(store.challenges[purpose]({ claimId: newClaimId(), tenant, site, operationId,
+          challengeDigest: await digestOf(challenge), credentialId, signCount, backupState }));
+        need(kind !== 'refused', 'store');
+        if (kind !== 'won') return { kind };
+      }
+      let state = 'refused';
+      if (purpose === 'confirm') {
+        const end = await completeTestChange(store, { tenant, site, operationId });
+        state = end.kind === 'completed' ? 'completed' : 'running';
+      }
+      return { kind: 'ok', operationId, changeId: row.change_id, state, final: state !== 'running',
         adminOrigin: enrolled.admin_origin };
     }),
   });
@@ -160,9 +185,10 @@ export function passkeyFlow({ store, origin, rpId }) {
 
 // A reply holds a fixed code and no detail. Every refusal of the flow is the same.
 const statuses = { invalid_request: 400, refused: 403, wrong_origin: 403, method_not_allowed: 405, too_large: 413,
-  unsupported_media_type: 415, unavailable: 503, unknown: 503 };
+  unsupported_media_type: 415, limited: 429, unavailable: 503, unknown: 503 };
 const reply = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
-const failure = kind => reply(statuses[kind], { error: { kind } });
+// retryAfter is absent unless the kind is limited.
+const failure = (kind, retryAfter) => reply(statuses[kind], { error: { kind, retryAfter } });
 
 const MAX_BODY = 16384;
 async function readBody(request) {
@@ -204,14 +230,13 @@ const route = (path, step, fields) => Object.freeze({
           !Object.values(input).every(value => typeof value === 'string')) return failure('invalid_request');
     } catch { return failure('invalid_request'); }
     const result = await flow[step]({ ...input, tenant, site });
-    if (result.kind !== 'ok') return failure(result.kind);
+    if (result.kind !== 'ok') return failure(result.kind, result.retryAfter);
     const { kind, ...body } = result;
     return reply(200, body);
   },
 });
 
-// Off: no host has these in its routes. Before one does, live challenges need a
-// limit and a cleanup.
+// Off: no host has these in its routes, whatever its switch says.
 export const passkeyRoutes = Object.freeze([
   route('registration/begin', 'beginRegistration', ['link']),
   route('registration/finish', 'finishRegistration', ['link', 'nonce', 'credentialId', 'clientDataJSON', 'attestationObject']),
