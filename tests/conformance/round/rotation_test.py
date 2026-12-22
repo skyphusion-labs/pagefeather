@@ -35,7 +35,11 @@ def keygen(d, name):
 
 
 def sign(path, key, ns=R.NAMESPACE):
-    subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", key, "-n", ns, path], check=True, capture_output=True)
+    try:
+        os.unlink(path + ".sig")
+    except FileNotFoundError:
+        pass
+    subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", key, "-n", ns, path], stdin=subprocess.DEVNULL, check=True, capture_output=True)
     return open(path + ".sig", "rb").read()
 
 
@@ -73,6 +77,13 @@ class Signed(unittest.TestCase):
         out = R.open_rotation(RUN, data, sig, self.signers)
         self.assertEqual(json.loads(out), GOOD)
         self.assertEqual(out, json.dumps(GOOD, sort_keys=True, separators=(",", ":")).encode())
+
+    def test_sign_again_uses_the_new_bytes(self):
+        data, first = self.payload(name="again.json")
+        changed, second = self.payload(dict(GOOD, new_policies_sha256="cd" * 32), name="again.json")
+        self.assertNotEqual(data, changed)
+        self.assertEqual(self.code(changed, first), "ROTATION_UNSIGNED")
+        self.assertIsNone(self.code(changed, second))
 
     def test_unsigned_is_refused(self):
         data, sig = self.payload()

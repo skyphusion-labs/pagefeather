@@ -42,3 +42,11 @@ Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `cla
 ## The rotation release input (pagefeather#3604)
 
 `rotation.py` reads `rotations/<run_id>.json` and its `.sig` (an `ssh-keygen -Y sign -n pf-conformance-rotation` signature by a key in `rotation_signers`) and hands the broker the verified bytes as the plan input `rotation.json`; `broker.apply_token_rotation` then accepts the one `{old_id, new_id}` pair of the `tokens` kind only against the live account. `rotation_guard.py` refuses a resident-token rotation while `run/LOCK` exists. The procedure and its limits are in `docs/runbooks/conformance.md`, "Rotating a resident conformance token". Tests: `rotation_test.py`, `broker/tests/test_3604.py`; the mutants run in CI only (`rotation_mutants_test.py`).
+
+### Repeat a signature test (#3859)
+
+Run `python3 -I tests/conformance/round/rotation_test.py`. The helper
+removes the previous signature before signing the same test path again.
+It closes standard input to the signer. The control changes the payload
+and checks that only the new signature verifies the new bytes.
+The keys and files belong to the temporary test directory.
