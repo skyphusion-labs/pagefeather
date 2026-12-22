@@ -521,14 +521,32 @@ test('#3875 PhpRuntime rebuild and a peer in the same module start with clean st
 		ctx.fault.sqlFailAt = 'fake';
 		old.purge.gatewayPurger = {};
 		old.runtimeAlarmContext.rt.bootPromise = Promise.resolve('old');
+		const oldRt = old.runtimeAlarmContext.rt;
+		const memory = new WebAssembly.Memory({ initial: 1 });
+		const offer = { on: true, current: false, guarded: true, inFlight: 0 };
+		oldRt.lastBootedPhp = {};
+		oldRt.memOf.set(oldRt.lastBootedPhp, memory);
+		assert.equal(oldRt.spare.offer(memory, { ...offer, inFlight: 1 }), 'in-flight');
 		const peer = await construct(fixture());
+		assert.equal(peer.runtimeAlarmContext.rt.spare.take(), null);
+		oldRt.lastBootedPhp = null;
+		assert.equal(oldRt.spare.offer(memory, offer), 'kept');
 		assert.equal(old.undo(), log);
 		assert.equal(old.undo().frameOpen(), true);
 		assert.equal(a.sql.exec('SELECT v FROM sample').one().v, 'partial');
 		const rebuilt = await construct(a);
+		assert.equal(rebuilt.runtimeAlarmContext.rt.spare.take(), memory);
+		assert.equal(peer.runtimeAlarmContext.rt.spare.take(), null);
 		assert.equal(a.sql.exec('SELECT count(*) AS n FROM sample').one().n, 0);
 		for (const current of [peer, rebuilt]) {
 			const live = current.objectRequestContext;
+			const rt = current.runtimeAlarmContext.rt;
+			assert.notEqual(rt, oldRt);
+			assert.equal(rt.lastBootedPhp, null);
+			assert.equal(rt.memoryPool, oldRt.memoryPool);
+			assert.equal(rt.gateClock, oldRt.gateClock);
+			assert.equal(rt.memOf, oldRt.memOf);
+			assert.notEqual(rt.retirer, oldRt.retirer);
 			for (const key of ['oc', 'fault', 'turnstileSlot', 'phpLock', 'mailState', 'dbState', 'packs', 'r2State', 'evictDrain']) {
 				assert.notEqual(live[key], ctx[key], key);
 			}
