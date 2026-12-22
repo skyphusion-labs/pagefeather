@@ -776,18 +776,18 @@ export function objectCacheAtUpdate(live, env = {}, { command, fail }) {
   const textOf = (name) => live.find((b) => b.type === 'plain_text' && b.name === name)?.text;
   // Read only: no deploy path writes this name (N9). A secret value cannot be read, so a secret counts as Redis.
   const redis = live.some((b) => b.name === 'OBJECT_CACHE_BACKEND' && (b.type === 'secret_text' || (b.type === 'plain_text' && b.text === 'redis')));
-  if (chosen === 'on' && !redis && !live.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV')) {
-    fail('OBJECT_CACHE_L2=on needs an OC_KV binding, and this site has none. Nothing was uploaded.');
-  }
+  // A site added with L2 off has no namespace: the caller makes it and sets namespace_id before the upload, as add does.
+  const needsKv = chosen === 'on' && !redis && !live.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
   const turnOff = chosen === undefined && !redis && textOf(OC_L2_RECORD) === undefined && textOf('OBJECT_CACHE_L2') === 'on';
   const to = chosen ?? (turnOff ? 'off' : undefined);
   if (to === undefined) return { bindings: live };
   const bindings = live.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE_L2' || (chosen && b.name === OC_L2_RECORD))));
   bindings.push({ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: to });
   if (chosen) bindings.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });
+  if (needsKv) bindings.push({ type: 'kv_namespace', name: 'OC_KV' });
   const line = chosen ? `OBJECT_CACHE_L2=${to} (from your environment).`
     : `This update turns the persistent object cache off (the new default). To keep it on, run: OBJECT_CACHE_L2=on ${command}`;
-  return { bindings, line };
+  return { bindings, line, needsKv };
 }
 
 // The OC_KV object-cache L2 namespace title for a site, the one name both the

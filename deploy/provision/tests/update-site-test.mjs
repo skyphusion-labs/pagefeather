@@ -62,6 +62,7 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
     // The key list, as the real API answers it (#1806: the remove read-back judges absence from the value GET and this list).
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
+    if (m === 'POST' && p.endsWith('/storage/kv/namespaces')) return okJ({ id: 'NEWKV' });
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => st.entry } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { st.entry = null; return okJ({}); }
@@ -188,6 +189,19 @@ for (const [label, extra, env, want, line] of [
   const said = errs.filter((x) => x.includes('OBJECT_CACHE_L2'));
   ok(`#2648 update of ${label}: L2 ${want}, OC_KV kept`, l2 === want && meta.bindings.some((b) => b.name === 'OC_KV'));
   ok(`#2648 update of ${label}: ${line ? 'one line says why' : 'no line'}`, line ? said.length === 1 && line.test(said[0]) : said.length === 0);
+}
+
+// 4c. pagefeather#2648: a site added with L2 off has no namespace. Update with OBJECT_CACHE_L2=on makes it and binds it.
+{
+  const dir = bundleDir();
+  const A = account({ bindings: LIVE.filter((b) => b.name !== 'OC_KV') });
+  let meta = null;
+  try {
+    await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, OBJECT_CACHE_L2: 'on', BDOSQL_BUNDLE_DIR: dir }, { out: () => {}, err: () => {} });
+    meta = JSON.parse(await A.uploaded().get('metadata').text());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  ok('#2648 update with L2=on and no OC_KV makes the namespace and binds it',
+    A.calls.includes('POST /accounts/ACCT/storage/kv/namespaces') && meta.bindings.find((b) => b.name === 'OC_KV')?.namespace_id === 'NEWKV');
 }
 
 // 5. update refuses when the live script is missing, before any upload.

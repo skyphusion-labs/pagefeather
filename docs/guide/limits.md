@@ -553,7 +553,7 @@ This is about the built-in database. The persistent object cache is the second l
 
 We measured it on 2026-12-22 on Workers Free. A cold page was slower with it on: the p50 was 436 ms higher for the front page, 362 ms for an admin page and 479 ms for a REST request. The store answered every read, but a request made 51 to 80 reads, and they took 388 to 644 ms (p50 for each arm). The full table is in [the run](../results/runs/2648-object-cache-l2.md). Limits: one site with 20 posts, one client, a KV lifetime floor raised to 3600 s. Workers Paid and Redis were not measured.
 
-An update turns it off for a site with no recorded choice, also where you chose `on` before the choice was recorded. See [start-here.md](start-here.md). The CLI cannot turn it on for a site that has no `OC_KV` namespace.
+An update turns it off for a site with no recorded choice, also where you chose `on` before the choice was recorded. See [start-here.md](start-here.md). To turn it on for a site that exists, run `worker update` or `site update` with `OBJECT_CACHE_L2=on`.
 
 ## The KV deletes that one request can use (#4081)
 

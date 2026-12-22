@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, objectCacheAtUpdate, OC_L2_RECORD, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
-import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
+import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
 import { updateSite, readSite, listSites } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
@@ -820,6 +820,12 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
     ? objectCacheAtUpdate(live, env, { command: `pagefeather site update ${parsed.name} --edge cloudflare-wfp`, fail: (m) => { throw refused(`site update: ${m}`); } })
     : { bindings: live };
   if (oc.line) err(`site update: ${oc.line}`);
+  if (oc.needsKv) { // #2648: the live script binds no namespace, so one under this title is a leftover, as at site add.
+    const title = ocKvNamespaceName(parsed.name);
+    const kv = await freshKVNamespace(ctx, title);
+    oc.bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
+    err(`site update: KV namespace ${title} (${kv.id}) for the object cache.`);
+  }
   const r = await updateNamespaceSite(ctx, {
     ns, name: parsed.name, mainModule, modules,
     compatibilityDate, compatibilityFlags,

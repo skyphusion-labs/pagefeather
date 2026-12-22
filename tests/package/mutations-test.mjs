@@ -144,7 +144,7 @@ mutant('worker status passes Cloudflare credentials to the homepage', SA, [[SF, 
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
 mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, false, retry);"]]);
-mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const retryTags", "\n  const retryTags"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
+mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const nonce", "\n  const nonce"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const live", "  const live"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
 mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
@@ -171,6 +171,8 @@ mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if
 mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)) refuse(`${name}', 'false) refuse(`${name}']]); // the OBJECT_CACHE guard, not the PACK_STORE one of packStoreDefault (the first match is mutated)
 mutant('worker preview wp: a default add still lists the KV namespace (pagefeather#2648)', SA, [[SF, "const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';", 'const kvWanted = true;']]);
 mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const kvWanted", 'const kvWanted']]);
+mutant('worker update: no namespace is made for L2=on (pagefeather#2648)', SA, [[SF, "if (needsKv) { // #2648", 'if (false) { // #2648']]);
+mutant('worker preview update: the namespace to create is not listed (pagefeather#2648)', SA, [[SF, "if (update.needsKv) resources.push(", 'if (false) resources.push(']]);
 mutant('worker update: a secret Redis backend setting is not seen (pagefeather#2648)', SA, [[WC, "b.type === 'secret_text' || ", '']]);
 mutant('worker update: an unrecorded on stays on (pagefeather#2648)', SA, [[WC, "const to = chosen ?? (turnOff ? 'off' : undefined);", 'const to = chosen;']]);
 mutant('worker update: the turn-off line does not say how to keep the cache on (pagefeather#2648)', SA, [[WC, 'To keep it on, run: OBJECT_CACHE_L2=on ${command}', '']]);

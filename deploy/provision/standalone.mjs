@@ -499,6 +499,11 @@ function readRetryRecord(path) {
 
 const retryNonce = /^[a-f0-9]{20}$/;
 const retryTagPrefix = 'pagefeather-add-';
+const retryNonceOf = (tags) => {
+  const found = tags.filter((tag) => tag.startsWith(retryTagPrefix));
+  const nonce = found.length === 1 ? found[0].slice(retryTagPrefix.length) : '';
+  return retryNonce.test(nonce) ? nonce : null;
+};
 const retryName = (name, nonce) => nonce ? `${name}-${nonce}` : name;
 
 function unlinkRetryFile(path) {
@@ -1048,11 +1053,11 @@ async function readUpdate(ctx, a, env, io) {
   const { bindings } = splitLiveBindings(oc.bindings);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
-  return { kind, placement, bindings, bundle, remote };
+  return { kind, placement, bindings, bundle, remote, needsKv: oc.needsKv === true };
 }
 
 async function updateCmd(ctx, a, env, io) {
-  const { kind, placement, bindings, bundle, remote } = await readUpdate(ctx, a, env, io);
+  const { kind, placement, bindings, bundle, remote, needsKv } = await readUpdate(ctx, a, env, io);
   const own1 = await ownership(ctx, a.name);
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
@@ -1063,6 +1068,12 @@ async function updateCmd(ctx, a, env, io) {
   };
   if (placement) metadata.placement = placement;
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
+  if (needsKv) { // #2648: the title is the one `worker remove` expects. A namespace left by a failed upload is used again.
+    const title = retryName(ocKvTitleFor(a.name), retryNonceOf(own1.tags));
+    const kv = await ensureKVNamespace(ctx, title);
+    bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
+    io.err(`worker update: KV namespace ${title} (${kv.id}) for the object cache.`);
+  }
   await applyPacks(ctx, a.name, remote, metadata, io, io.err);
   const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
   if (!up.ok) throw opError('worker update upload', a.name, up);
@@ -1382,9 +1393,7 @@ async function readRemoval(ctx, a) {
   const name = a.name;
   const own = await ownership(ctx, name);
   requireOurs(own, 'remove', name);
-  const retryTags = own.tags.filter((tag) => tag.startsWith(retryTagPrefix));
-  const nonce = retryTags.length === 1 && retryNonce.test(retryTags[0].slice(retryTagPrefix.length))
-    ? retryTags[0].slice(retryTagPrefix.length) : null;
+  const nonce = retryNonceOf(own.tags);
   const live = await activeVersionBindings(ctx, name, 'worker remove');
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
@@ -1665,7 +1674,9 @@ async function previewCmd(ctx, a, env, io) {
   } else if (a.verb === 'update') {
     const update = await readUpdate(ctx, a, env, io);
     const database = await previewDatabase(ctx, a.name, update.kind, liveHyperdrive(update.bindings, update.kind), 'retain');
-    plan = { ...update, database, resources: retainedStorage(update.bindings) };
+    const resources = retainedStorage(update.needsKv ? update.bindings.filter((b) => b.name !== 'OC_KV') : update.bindings);
+    if (update.needsKv) resources.push({ type: 'KV namespace', id: ocKvTitleFor(a.name), action: 'create' });
+    plan = { ...update, database, resources };
   } else {
     if (a.report) checkNewPath(resolve(a.report), '--report'); // remove refuses an existing report path before it deletes
     const { live, kind, items } = await readRemoval(ctx, a);

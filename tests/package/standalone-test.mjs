@@ -719,9 +719,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('#2648 update: a Redis site turns on from the environment with no OC_KV', val(at([txt('OBJECT_CACHE_L2', 'off'), txt('OBJECT_CACHE_BACKEND', 'redis')], { OBJECT_CACHE_L2: 'on' }), 'OBJECT_CACHE_L2') === 'on');
   const env = at([txt('OBJECT_CACHE_L2', 'off'), kv], { OBJECT_CACHE_L2: 'on' });
   ok('#2648 update: OBJECT_CACHE_L2 in the environment sets the switch and is recorded', val(env, 'OBJECT_CACHE_L2') === 'on' && val(env, OC_L2_RECORD) === 'on', JSON.stringify(env));
-  let why = '';
-  try { at([txt('OBJECT_CACHE_L2', 'off')], { OBJECT_CACHE_L2: 'on' }); } catch (e) { why = e.message; }
-  ok('#2648 update: on without an OC_KV binding is refused', /needs an OC_KV binding/.test(why), why);
+  const bare = at([txt('OBJECT_CACHE_L2', 'off')], { OBJECT_CACHE_L2: 'on' });
+  ok('#2648 update: on without an OC_KV binding asks for a namespace', bare.needsKv === true && bare.bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV'), JSON.stringify(bare));
 
   // an older site: added with on, and its record removed (add wrote `on` with no record before #2648)
   const old = makeCf({ plan: 'paid' });
@@ -742,6 +741,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
   const rec = () => st.scripts.get('blog').meta.bindings.find((b) => b.name === OC_L2_RECORD)?.text;
   ok('#2648 add records OBJECT_CACHE_L2 from the environment', rec() === 'on', rec());
+
+  // added with the default (no namespace), then turned on by update
+  const late = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], late);
+  const n = late.writes().length;
+  const look = await go(['preview', 'update', 'blog'], late, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  ok('#2648 preview update with L2=on lists the namespace to create, and writes nothing',
+    look.code === 0 && look.out.includes('pf-sa-blog-oc') && late.writes().length === n && late.kvs.size === 0, `${look.code} ${look.out} ${look.err}`);
+  const on = await go(['update', 'blog'], late, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  const bound = late.scripts.get('blog').meta.bindings.find((b) => b.name === 'OC_KV');
+  ok('#2648 update with L2=on makes the namespace and binds it', on.code === 0 && late.kvs.size === 1 && !!bound?.namespace_id, `${on.code} ${on.err} ${JSON.stringify(bound)}`);
+  const del = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], late);
+  ok('#2648 remove deletes the namespace that update made', del.code === 0 && late.kvs.size === 0, `${del.code} ${del.err} kvs=${late.kvs.size}`);
   const u = await go(['update', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
   ok('#2648 update uploads the new choice and records it', u.code === 0 && rec() === 'off' && st.scripts.get('blog').meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off', `${u.code} ${u.err}`);
   const st2 = makeCf({ plan: 'paid' });
