@@ -88,15 +88,20 @@ provider dashboard. If the resource is not there, add `--accept-unproven-delete 
 that this is not proven, and exits 3. It takes only a resource whose delete was sent with
 another key. Each later `remove` of this record also exits 3.
 
+On Bunny a key of another account also reads "absent". So the option takes a resource only when
+the same run shows that the key sees your account: a list shows another resource of the record,
+or the script of the record reads by its id. When the resource is the last one of the record,
+nothing can show that, and the option is refused. Then look in the dashboard of the account of
+the install, and delete the record file when nothing of it is left.
+
 A Bunny pull zone is deleted only when it is linked to the script of this install. If the
 script is not there and no link was kept, `remove` cannot show that the zone is yours. It does
 not delete it. When everything else in the record is removed, or the store is kept by your
 choice, it prints the id, the name and the host name by which you can tell. If the zone is
 yours, delete it in the Bunny dashboard, then run `remove --accept-unproven-delete pullzone`.
 This records the zone as removed by you, not proven, and `remove` exits 3. It takes a zone only
-when it reads absent, when the script of this install is not linked to it, and when the same run
-shows that the key sees your account: a list shows another resource of the record, or the script
-of the record reads by its id. A key of another account reads "absent" too. Do not delete the record file while `remove` says so: the record is the
+when it reads absent, when the script of this install is not linked to it, and, as above, when
+the same run shows that the key sees your account. Do not delete the record file while `remove` says so: the record is the
 only list of what can still be live.
 
 `status` does not read the store after `remove` ended its service tokens, because a read would
