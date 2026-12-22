@@ -5,6 +5,7 @@ import { sqliteDriver, sqliteStore } from '../sqlite.mjs';
 import { operationStore } from '../operations.mjs';
 import { managementHandler } from '../http.mjs';
 import { SCHEMA_VERSION, verifySchema } from '../schema.mjs';
+import { verifyStore } from './store.mjs';
 import { managementStore } from '../store.mjs';
 import { WRITES_VAR, guarded, parseOrigin, writesEnabled } from './guard.mjs';
 
@@ -62,6 +63,17 @@ export async function startLocal() {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
     const environment = Object.fromEntries(config.sites.map(site => [site.tokenEnv, Deno.env.get(site.tokenEnv)]));
     siteStatus = await siteStatusService({ ...config, environment });
+  }
+  // A service that is told its store does not start on another one.
+  // A launch that gives no access to the two variables names no store.
+  const read = name => { try { return Deno.env.get(name); } catch { return undefined; } };
+  const storeId = read('PF_MANAGEMENT_STORE_ID'), generation = read('PF_MANAGEMENT_GENERATION');
+  if (storeId || generation) {
+    try { await verifyStore(sqliteDriver(auth.db), { storeId, generation: Number(generation) }); }
+    catch (cause) {
+      auth.close();
+      throw new Error('The store is not the one of PF_MANAGEMENT_STORE_ID and PF_MANAGEMENT_GENERATION', { cause });
+    }
   }
   const operations = operationStore(auth.db);
   const writeStore = localWriteStore(auth.db);

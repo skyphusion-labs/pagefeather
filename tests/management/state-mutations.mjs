@@ -207,7 +207,7 @@ const switchMutants = [
   ['W03', 'install/cloudflare.mjs', 'writes: record.writes === true }', 'writes: false }', 'cloudflare: the deployed service gets the write switch'],
   ['W04', 'hosts/bunny-config.mjs', 'value: writes === true ? WRITES_ON', 'value: writes ? WRITES_ON', 'only true turns the switch on'],
   ['W05', 'install/record.mjs', 'write switch: ${record.writes === true', 'write switch: ${record.writes', 'only true turns the switch on'],
-  ['W06', 'install/local.mjs', 'const writes = record.writes === true', 'const writes = record.writes', 'only true turns the switch on'],
+  ['W06', 'install/local.mjs', '(record.writes === true ?', '(record.writes ?', 'only true turns the switch on'],
   ['W07', 'install/record.mjs', "record.writes !== undefined && typeof record.writes !== 'boolean'", 'false', 'local: a write switch in the record'],
   ['W08', 'install/engine.mjs', 'if (options.writes === undefined) await sameSwitch(record);', '', 'cloudflare: a repeat and an upgrade stop'],
   ['W09', 'install/engine.mjs', "await present(record);\n      await sameSwitch(record);", 'await present(record);', 'bunny: a repeat and an upgrade stop'],
@@ -216,10 +216,11 @@ const switchMutants = [
   ['W12', 'install/engine.mjs', 'if (same) await provider.publish(record);', '', 'bunny: --writes off works'],
   ['W13', 'install/bunny.mjs', 'if (!on) await set(gate);', 'await set(gate);', 'bunny: off is sent before all other'],
   ['W14', 'install/bunny.mjs', 'if (!writesEnabled(gate.value)) return;', 'return;', 'bunny: off is sent before all other'],
-  ['W15', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", "AND phase = 'active')", 'bunny: each mix of old and new variables'],
+  ['W15', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", "AND phase = 'active')", 'bunny: a running service writes nothing'],
   ['W16', 'install/engine.mjs', 'if (same) await provider.publish(record);', 'await provider.publish(record);', 'bunny: --writes off over other code'],
   ['W17', 'hosts/cloudflare-config.mjs', 'if (databaseId !== undefined && database.id !== databaseId) refuse();', '', 'cloudflare: a binding to another database'],
   ['W18', 'install/engine.mjs', "for (const problem of problems) out(`not confirmed: ${problem}`);\n    return live ||", 'return live ||', 'cloudflare: --writes off over other code'],
+  ['W20', 'hosts/store.mjs', "if (!await namesStore(driver, { storeId, generation })) throw new Error('wrong_store');", '', 'the service store refuses a read of another store'],
   ['W19', 'install/engine.mjs', 'await provider.writesOn?.(record);', '', 'bunny: off is sent before all other'],
 ];
 

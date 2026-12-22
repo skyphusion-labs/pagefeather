@@ -132,8 +132,12 @@ The portable store ([#3864](https://github.com/skyphusion-labs/pagefeather/issue
 reaches a hosted host through a driver with `atomic(statements)` and
 `read({sql, params})`. The Cloudflare host file opens the D1 driver on its
 binding. The Bunny host file opens the Bunny driver from two secrets. Before a
-protected route, the service checks the schema version and the digest of the
-store. Without a store identity, or with a changed store, it answers 503. Hosted
+protected route, the service checks the schema version, the schema digest and
+the writer row of the store: it must name the store ID and the generation of the
+configuration. Without a store identity, with a changed store or with another
+store, it answers 503. So while a store is paused at a new generation, a service
+that starts then also refuses reads. The local service makes the same check when
+it is given the two variables, and does not start on another store. Hosted
 writes are off (see [install.md](install.md)).
 
 ## Provider account keys

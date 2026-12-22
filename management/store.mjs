@@ -125,6 +125,13 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
+// For the start check of a host: whether the writer row of the store names this store and generation.
+// It answers yes or no, so a service never takes its generation from the store.
+export async function namesStore(driver, { storeId, generation }) {
+  const row = await managementStore(driver, { storeId, generation }).writers.get();
+  return row?.store_id === storeId && row.generation === generation;
+}
+
 export function managementStore(driver, { storeId, generation }) {
   check({ storeId, generation }, { storeId: 'id', generation: 'positive' });
   const writer = sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1

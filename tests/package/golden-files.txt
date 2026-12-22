@@ -79,6 +79,7 @@ management/hosts/cloudflare-config.mjs
 management/hosts/guard.mjs
 management/hosts/local.mjs
 management/hosts/store-vars.mjs
+management/hosts/store.mjs
 management/http.mjs
 management/install/api.mjs
 management/install/audit-lines.mjs

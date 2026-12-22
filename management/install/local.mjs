@@ -24,9 +24,9 @@ const quoted = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
 export function startCommand(record) {
   if (!existsSync(serve)) return 'To start the service, use a source checkout: this package does not hold it.';
   const port = new URL(record.origin).port || '80';
-  // The write routes also need the store that they write and its generation.
-  const writes = record.writes === true
-    ? ` PF_MANAGEMENT_WRITES=test-change ${STORE_ID_VAR}=${record.storeId} ${GENERATION_VAR}=${record.generation}` : '';
+  // The service checks that the file is this store. The write routes also write it under this generation.
+  const identity = ` ${STORE_ID_VAR}=${record.storeId} ${GENERATION_VAR}=${record.generation}`;
+  const writes = (record.writes === true ? ' PF_MANAGEMENT_WRITES=test-change' : '') + identity;
   return [`start: PF_MANAGEMENT_SQLITE=${quoted(record.storePath)} PF_MANAGEMENT_ORIGIN=${record.origin}${writes}`,
     `PF_MANAGEMENT_PORT=${port} deno run --allow-env --allow-read --allow-write=${quoted(dirname(record.storePath))}`,
     `--allow-net=127.0.0.1:${port} ${quoted(serve)}`].join(' ');

@@ -110,6 +110,7 @@
     "management/execution.mjs",
     "management/history.mjs",
     "management/hosts/local.mjs",
+    "management/hosts/store.mjs",
     "management/hosts/store-vars.mjs",
     "management/http.mjs",
     "management/install/audit-lines.mjs",

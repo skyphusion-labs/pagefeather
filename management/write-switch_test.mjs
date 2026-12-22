@@ -342,3 +342,34 @@ test('bunny: "on" is not sent when the code that is read back is not the code th
   assert.ok(!sends.includes(NAME), sends.join(' '));
   assert.equal([...state.scripts.values()][0].variables.get(NAME), 'off');
 }));
+
+// The start check of each hosted service (A5). A read route asks it through auth.lookup.
+test('the service store refuses a read of another store, another generation and a store with no writer', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));
+  const driver = writingBunnyDriver({ endpoint: 'https://a.lite.bunnydb.net/v2/pipeline', token: 't', fetcher: fakePipeline(db) });
+  const lookup = (storeId, generation) => serviceStore({ storeId, generation })(driver).auth.lookup('0'.repeat(64));
+  await assert.rejects(lookup('store-a', '1'), /wrong_store/, 'no writer row');
+  await managementStore(driver, { storeId: 'store-a', generation: 1 }).writers.initialize({ claimId: randomUUID(), actor: 'test' });
+  assert.equal(await lookup('store-a', '1') ?? null, null, 'the control');
+  await assert.rejects(lookup('store-b', '1'), /wrong_store/);
+  await assert.rejects(lookup('store-a', '2'), /wrong_store/);
+  db.close();
+});
+
+// The start check is kept once it passed. So the writer row in each write is what stops a running service.
+test('bunny: a running service writes nothing after the generation of its store moves', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));
+  const driver = writingBunnyDriver({ endpoint: 'https://a.lite.bunnydb.net/v2/pipeline', token: 't', fetcher: fakePipeline(db) });
+  const writers = managementStore(driver, { storeId: 'store-a', generation: 1 }).writers;
+  await writers.initialize({ claimId: randomUUID(), actor: 'test' });
+  db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO sites (tenant, id) VALUES ('t', 's')");
+  const service = serviceStore({ storeId: 'store-a', generation: '1' })(driver);
+  const enroll = () => service.enrollments.set({ claimId: randomUUID(), actor: 'op', tenant: 't', site: 's',
+    adminOrigin: 'https://wp.example', state: 'active', expectedRevision: 0 });
+  await service.auth.lookup('0'.repeat(64));
+  await writers.advance({ claimId: randomUUID(), actor: 'test', phase: 'active' });
+  assert.equal((await enroll()).kind, 'refused');
+  db.close();
+});

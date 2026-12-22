@@ -418,7 +418,8 @@ async function seeded() {
   const store = emptyStore();
   const { token, digest } = issueToken();
   store.db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
-    INSERT INTO sites (tenant, id) VALUES ('t', 's'); INSERT INTO grants VALUES ('t', 'p', 's', 'operations.read')`);
+    INSERT INTO sites (tenant, id) VALUES ('t', 's'); INSERT INTO grants VALUES ('t', 'p', 's', 'operations.read');
+    INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')`);
   store.db.prepare('INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES (?, ?, ?, ?)')
     .run(digest, 't', 'p', Date.now() + 60000);
   return { store, token };
@@ -453,7 +454,6 @@ for (const [name, make] of Object.entries(wired)) {
 
 Deno.test('the service store has the whole contract, and each call checks the store first', async () => {
   const { store } = await seeded(), driver = sqliteDriver(store.db);
-  store.db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
   const open = other => serviceStore({ storeId: 'store-1', generation: '1' })(other);
   const link = { claimId: crypto.randomUUID(), actor: 'op', tenant: 't', site: 's', principal: 'p',
     digest: issueToken().digest, ttl: 60000 };
@@ -474,6 +474,34 @@ Deno.test('the service store has the whole contract, and each call checks the st
     adminOrigin: 'https://wp.example', state: 'active', expectedRevision: 0 })).kind, 'won');
   assert.equal((await open(driver).passkeys.issueLink(link)).kind, 'won');
   store.close();
+});
+
+Deno.test('the local service does not start on a store that is not the configured one', async () => {
+  const dir = await Deno.makeTempDir(), path = dir + '/management.db';
+  const made = sqliteStore(path);
+  made.db.exec(await Deno.readTextFile(new URL('./schema.sql', import.meta.url)));
+  made.db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
+  made.close();
+  const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
+  const port = listener.addr.port;
+  listener.close();
+  const start = storeId => new Deno.Command(Deno.execPath(), {
+    args: ['run', '-A', new URL('./serve.mjs', import.meta.url).pathname], stdout: 'piped', stderr: 'piped',
+    env: { PF_MANAGEMENT_SQLITE: path, PF_MANAGEMENT_PORT: String(port), PF_MANAGEMENT_STORE_ID: storeId,
+      PF_MANAGEMENT_GENERATION: '1' } }).spawn();
+  const wrong = await start('store-2').output();
+  assert.notEqual(wrong.code, 0);
+  assert.match(new TextDecoder().decode(wrong.stderr), /The store is not the one of/);
+  const right = start('store-1');
+  let answer;
+  for (let tries = 0; !answer && tries < 200; tries++) {
+    try { answer = await fetch(`http://127.0.0.1:${port}/api/v1/health`); await answer.body?.cancel(); }
+    catch { await new Promise(done => setTimeout(done, 50)); }
+  }
+  right.kill();
+  await right.output();
+  await Deno.remove(dir, { recursive: true });
+  assert.equal(answer?.status, 200, 'the control');
 });
 
 Deno.test('simulated bunny: the driver gets the database host name in small letters', async () => {
