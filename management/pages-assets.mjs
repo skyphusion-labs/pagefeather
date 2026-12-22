@@ -1,0 +1,261 @@
+// The script and style of the two passkey pages (#3868). The shared handler
+// serves these strings, so each host serves the same bytes with no asset service
+// and no build step. String.raw keeps the text as written. Do not use a backtick
+// or a dollar sign with a brace inside it. pages_test.mjs parses each script.
+
+export const style = String.raw`:root { color-scheme: light dark; --line: #767676; --accent: #0b57d0; }
+@media (prefers-color-scheme: dark) { :root { --accent: #a8c7fa; } }
+body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 1rem; }
+h1, h2 { line-height: 1.2; }
+dt { font-weight: 600; margin-top: .75rem; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.stored { border: 1px solid var(--line); border-radius: .25rem; padding: .25rem .5rem;
+  font-family: ui-monospace, monospace; white-space: pre-wrap; direction: ltr; unicode-bidi: isolate; }
+.note { border-left: .25rem solid var(--accent); padding-left: .75rem; }
+.code { font: 700 1.5rem ui-monospace, monospace; }
+button { font: inherit; padding: .6rem 1rem; margin: .5rem .5rem 0 0; cursor: pointer; color: inherit; background: transparent;
+  border: 2px solid var(--accent); border-radius: .25rem; }
+button:disabled { cursor: progress; opacity: .6; }
+a { color: var(--accent); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+`;
+
+// Shared by both pages, and by a later console (#3237). It holds no session and
+// writes nothing to the browser. Stored text is set as text only (N24).
+export const ui = String.raw`export const TEXT_LIMIT = 200;
+
+// Control, format and direction characters become a visible mark.
+export function clean(value, limit = TEXT_LIMIT) {
+  const all = Array.from(String(value).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\uFFFD'));
+  return all.length > limit ? all.slice(0, limit).join('') + ' [cut]' : all.join('');
+}
+
+export const byId = id => document.getElementById(id);
+export const say = text => { byId('status').textContent = text; };
+
+export function fact(list, label, value, stored = false) {
+  const term = document.createElement('dt'), detail = document.createElement('dd');
+  term.textContent = label;
+  detail.textContent = value;
+  if (stored) detail.className = 'stored';
+  list.append(term, detail);
+}
+
+export const fromBase64 = text =>
+  Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), char => char.charCodeAt(0));
+export const toBase64 = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+  .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+
+// One POST to a passkey route of this origin. 'lost' means that no reply arrived.
+export async function post(api, step, body) {
+  try {
+    const response = await fetch(api + step, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body), credentials: 'omit', cache: 'no-store', redirect: 'error' });
+    const value = await response.json();
+    return response.ok ? { ...value, kind: 'ok' } : { kind: value.error.kind };
+  } catch { return { kind: 'lost' }; }
+}
+
+export const messages = Object.freeze({
+  waiting: 'Wait. Follow the passkey request of your browser.',
+  stopped: 'The passkey step did not finish. Nothing changed. You can try again.',
+  refused: 'The service refused this. Nothing changed.',
+  unavailable: 'The service did not answer. Nothing changed. You can try again.',
+  unknown: 'The result is not known. Do not send it again. Ask the operator to read the state.',
+});
+
+// The text for a failed step that writes. A lost reply can hide a change.
+export function failureText(kind) {
+  if (kind === 'lost' || kind === 'unknown') return messages.unknown;
+  return kind === 'unavailable' ? messages.unavailable : messages.refused;
+}
+`;
+
+export const register = String.raw`import { byId, failureText, fromBase64, messages, post, say, toBase64 } from './ui.js';
+
+const api = document.querySelector('main').dataset.api, button = byId('register');
+const noLink = 'Open the one-time link that the operator gave you.';
+let link = '';
+
+// The secret is in the fragment, so the browser does not send it with the page
+// request. Remove it from the address bar and the history at once.
+function readLink() {
+  const value = location.hash.slice(1);
+  if (value) history.replaceState(null, '', location.pathname);
+  link = /^[A-Za-z0-9_-]{43}$/.test(value) ? value : '';
+  button.hidden = !link;
+  button.disabled = false;
+  say(link ? '' : noLink);
+}
+addEventListener('hashchange', readLink);
+readLink();
+
+function stop(text, again) {
+  say(text);
+  button.hidden = !again;
+  button.disabled = false;
+}
+
+button.addEventListener('click', async () => {
+  button.disabled = true;
+  say(messages.waiting);
+  const begun = await post(api, 'registration/begin', { link });
+  // The begin step adds no passkey, so a lost reply is safe to repeat.
+  if (begun.kind !== 'ok') return stop(begun.kind === 'refused' ? messages.refused : messages.unavailable, true);
+  let made;
+  try {
+    const options = begun.options;
+    made = await navigator.credentials.create({ publicKey: { ...options, challenge: fromBase64(options.challenge),
+      user: { ...options.user, id: fromBase64(options.user.id) } } });
+  } catch { return stop(messages.stopped, true); }
+  const done = await post(api, 'registration/finish', { link, nonce: begun.nonce, credentialId: toBase64(made.rawId),
+    clientDataJSON: toBase64(made.response.clientDataJSON),
+    attestationObject: toBase64(made.response.attestationObject) });
+  if (done.kind !== 'ok') return stop(failureText(done.kind), done.kind !== 'lost' && done.kind !== 'unknown');
+  link = '';
+  button.hidden = true;
+  say('');
+  byId('code').textContent = done.shortCode;
+  byId('done').hidden = false;
+  byId('done-title').focus();
+});
+`;
+
+export const confirm = String.raw`import { byId, clean, fact, failureText, fromBase64, messages, post, say, toBase64 } from './ui.js';
+
+const { api, operation: operationId } = document.querySelector('main').dataset;
+const confirmButton = byId('confirm'), refuseButton = byId('refuse'), buttons = [confirmButton, refuseButton];
+const TEST_ACTION = 'packages.test_change';
+const MEMBER_LIMIT = 20;
+// Make a new challenge before the old one ends. The server decides expiry.
+const FRESH = 240000;
+const gone = 'This change cannot be shown. It may have expired or been decided already, or this link is for a different site. Nothing changed.';
+const changed = 'The stored change is not the same as the one shown. Read it again, then decide.';
+let ceremony = null, shown = '';
+
+const time = value => Number.isFinite(value) ? new Date(value).toISOString() : 'Unknown';
+const enable = on => { for (const button of buttons) button.disabled = !on; };
+const remove = () => { for (const button of buttons) button.hidden = true; };
+
+// The members of the stored request, one row each.
+function members(request) {
+  return request && typeof request === 'object' && !Array.isArray(request)
+    ? Object.entries(request) : [['value', request]];
+}
+
+function render(change) {
+  shown = JSON.stringify(change);
+  const test = change.action === TEST_ACTION, all = members(change.request);
+  byId('site-address').textContent = clean(change.adminOrigin, 300);
+  byId('items').textContent = test ? 'Packages in this change: 0' : 'Packages in this change: not shown';
+  byId('test-note').hidden = !test;
+  const request = byId('request');
+  request.replaceChildren();
+  for (const [name, value] of all.slice(0, MEMBER_LIMIT)) {
+    fact(request, clean(name, 64), clean(typeof value === 'string' ? value : JSON.stringify(value)), true);
+  }
+  const details = byId('details');
+  details.replaceChildren();
+  fact(details, 'Change ID', clean(change.changeId), true);
+  fact(details, 'Operation ID', clean(change.operationId), true);
+  fact(details, 'Action', clean(change.action), true);
+  fact(details, 'SHA-256 of the stored change', clean(change.digest), true);
+  fact(details, 'Created (UTC)', time(change.created));
+  fact(details, 'Expires (UTC)', time(change.expiresAt));
+  // Show no confirm button for a change that this page cannot show in full.
+  let blocked = '';
+  if (!test || all.length > MEMBER_LIMIT) {
+    blocked = 'This page cannot show all of this change, so you cannot confirm it here.';
+  } else if (!change.onePersonConfirms) {
+    blocked = 'This site needs a second person. This service cannot record two yet, so you cannot confirm this change.';
+  }
+  byId('blocked').textContent = blocked;
+  byId('blocked').hidden = !blocked;
+  confirmButton.hidden = Boolean(blocked);
+  refuseButton.hidden = false;
+  byId('change').hidden = false;
+}
+
+async function begin(purpose) {
+  const begun = await post(api, 'decision/begin', { operationId, purpose });
+  return { ...begun, purpose, at: performance.now() };
+}
+
+function closed(begun) {
+  if (begun.kind === 'refused') {
+    remove();
+    say(gone);
+  } else {
+    say(messages.unavailable);
+    enable(true);
+  }
+}
+
+function finished(purpose, done) {
+  remove();
+  say('');
+  byId('done-title').textContent = purpose === 'confirm' ? 'Confirmed' : 'Refused';
+  byId('done-text').textContent = purpose === 'confirm'
+    ? 'The service recorded your confirmation. This test change starts no work.'
+    : 'The service recorded your refusal. This change does not run.';
+  // The address comes from the enrollment in the store, never from the page URL.
+  let origin = '';
+  try {
+    const url = new URL(done.adminOrigin);
+    if (url.origin === done.adminOrigin && ['https:', 'http:'].includes(url.protocol)) origin = url.origin;
+  } catch { /* no link */ }
+  const back = byId('back');
+  back.hidden = !origin;
+  if (origin) back.href = origin + '/?pagefeather_change=' + encodeURIComponent(done.changeId);
+  byId('done').hidden = false;
+  byId('done-title').focus();
+}
+
+async function decide(purpose) {
+  enable(false);
+  say(messages.waiting);
+  const kept = ceremony;
+  ceremony = null;
+  const begun = kept?.purpose === purpose && performance.now() - kept.at < FRESH ? kept : await begin(purpose);
+  if (begun.kind !== 'ok') return closed(begun);
+  if (JSON.stringify(begun.change) !== shown) {
+    render(begun.change);
+    ceremony = begun;
+    say(changed);
+    return enable(true);
+  }
+  let assertion;
+  try {
+    const options = begun.options;
+    assertion = await navigator.credentials.get({ publicKey: { ...options, challenge: fromBase64(options.challenge) } });
+  } catch {
+    ceremony = begun;
+    say(messages.stopped);
+    return enable(true);
+  }
+  const done = await post(api, 'decision/finish', { operationId, purpose, nonce: begun.nonce,
+    credentialId: toBase64(assertion.rawId), clientDataJSON: toBase64(assertion.response.clientDataJSON),
+    authenticatorData: toBase64(assertion.response.authenticatorData),
+    signature: toBase64(assertion.response.signature) });
+  if (done.kind === 'ok') return finished(purpose, done);
+  if (done.kind === 'lost' || done.kind === 'unknown') remove();
+  else enable(true);
+  say(failureText(done.kind));
+}
+
+confirmButton.addEventListener('click', () => decide('confirm'));
+refuseButton.addEventListener('click', () => decide('refuse'));
+
+say('Reading the stored change.');
+const first = await begin('confirm');
+if (first.kind === 'ok') {
+  ceremony = first;
+  render(first.change);
+  say('');
+  enable(true);
+} else {
+  closed(first);
+}
+`;

@@ -95,13 +95,16 @@ function json(status, body, headers = {}) {
 
 // writeStore is the store contract of store.mjs. A host gives it only when its
 // switch is on. Without it the write routes do not exist.
-export function managementHandler({ auth, operations, siteStatus, writeStore }) {
+// pages is passkeyPages() from pages.mjs. It is off: no host file makes one.
+export function managementHandler({ auth, operations, siteStatus, writeStore, pages }) {
   const authorized = async (request, tenant, site, action) => {
     const token = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
     return authorize(auth, token, { tenant, site, action });
   };
   const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind } });
   return async request => {
+    const page = await pages?.(request);
+    if (page) return page;
     const path = new URL(request.url).pathname;
     if (request.method === 'GET' && path === '/api/v1/health') {
       return json(200, { version: '1', status: 'ok' });
