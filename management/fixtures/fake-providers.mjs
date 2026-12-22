@@ -4,7 +4,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ungatedBunnyDriver } from '../bunny-driver.mjs';
 import { ungatedD1Driver } from '../d1-driver.mjs';
+import { bunnyHost } from '../hosts/bunny.mjs';
+import { cloudflareHost } from '../hosts/cloudflare.mjs';
+import { serviceStore } from '../hosts/store.mjs';
 import { hostedStore } from '../install/store-ops.mjs';
+import { sqliteDriver } from '../sqlite.mjs';
+import * as storeDriver from '../store-driver.mjs';
 import { gated } from '../store-driver.mjs';
 
 // One statement, as both providers answer it: rows for a read, a count for a change.
@@ -65,7 +70,17 @@ const reply = (status, body) => new Response(body === undefined ? null : JSON.st
 // The Bunny driver with writes on, for a test that brings its own pipeline.
 export const writingBunnyDriver = config => gated(ungatedBunnyDriver(config), true);
 
-export function fakeCloud() {
+// The driver of the running service on a fake database: that of the local store, with the work limit
+// of a hosted one.
+function serviceDriver(db) {
+  const base = sqliteDriver(db);
+  // Where the store contract has a work limit, this is the limit of a hosted driver.
+  return { work: storeDriver.WORK?.testChange, read: statement => base.read(statement), atomic: statements => base.atomic(statements) };
+}
+
+// app: the published service is the real host code over the fake database, so that the end-to-end run
+// can go against it. Without it, the service is the few stub answers below.
+export function fakeCloud({ app = false } = {}) {
   const state = {
     // now and expiry: a token with expires_at is refused from that time and the grace of the provider.
     now: () => Date.now(), expiry: new Map(),
@@ -249,6 +264,51 @@ export function fakeCloud() {
     return reply(400);
   }
 
+  const hosts = new Map();
+  const linked = hostname => {
+    const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname));
+    return zone && { zone: zone[1], script: [...state.scripts.values()]
+      .find(item => item.linked?.some(link => String(link.Id) === zone[0])) };
+  };
+  const workerOf = hostname => [...state.scripts].find(([name, item]) => item.bindings && (
+    item.subdomain.enabled && hostname === `${name}.fake-team.workers.dev` ||
+    [...state.domains.values()].some(domain => domain.hostname === hostname && domain.service === name)))?.[1];
+
+  // The answer of the published service, or null when no service has this host name.
+  async function served(url, init) {
+    const { hostname } = new URL(url);
+    const request = () => new Request(url, { method: init.method, headers: init.headers, body: init.body });
+    const worker = workerOf(hostname);
+    if (worker) {
+      const env = Object.fromEntries(worker.bindings.map(item => [item.name, item.text ?? item.id]));
+      const found = state.databases.get(env.DB);
+      if (!found || state.serviceDown) return reply(503);
+      const key = JSON.stringify([env, worker.versions]);
+      if (!hosts.has(key)) hosts.set(key, cloudflareHost({ createDriver: () => serviceDriver(found.db) }));
+      return hosts.get(key).fetch(request(), env);
+    }
+    const { zone, script } = linked(hostname) ?? {};
+    if (!script?.published) return null;
+    const vars = Object.fromEntries([...script.liveVariables, ...script.live]);
+    const address = vars.PF_MANAGEMENT_DB_URL;
+    const found = [...state.databases].find(([key]) => address === `libsql://${hostOf(key)}/`)?.[1];
+    const token = vars.PF_MANAGEMENT_DB_TOKEN;
+    const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
+    const key = JSON.stringify([vars, script.release, reads]);
+    if (!hosts.has(key)) {
+      hosts.set(key, bunnyHost({ origin: vars.PF_MANAGEMENT_ORIGIN, writes: vars.PF_MANAGEMENT_WRITES,
+        environmentNames: Object.keys(vars), driver: reads ? serviceDriver(found.db) : undefined,
+        createStore: serviceStore({ storeId: vars.PF_MANAGEMENT_STORE_ID, generation: vars.PF_MANAGEMENT_GENERATION }) }));
+    }
+    const response = await hosts.get(key)(request());
+    // The pull zone writes its own header for the visitor over that of the service.
+    const age = zone.CacheControlPublicMaxAgeOverride;
+    if (!(age >= 0)) return response;
+    const headers = new Headers(response.headers);
+    headers.set('cache-control', `public, max-age=${age}`);
+    return new Response(response.body, { status: response.status, headers });
+  }
+
   // A rule is "METHOD path-part". lose: the provider acts and the reply does not arrive.
   const matches = (rules, method, path) => [...rules].some(rule => {
     const [verb, part] = rule.split(' ');
@@ -270,6 +330,8 @@ export function fakeCloud() {
         return reply(401);
       }
       const body = JSON.parse(init.body);
+      // The end-to-end run reads with one plain statement.
+      if (body.requests[0].type === 'execute') return reply(200, { results: [{ type: 'ok' }] });
       const writes = body.requests[0].batch.steps.some(step => /^\s*(INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)/i.test(step.stmt.sql));
       if (database.readOnly.has(token) && writes) return reply(403);
       return reply(200, pipeline(database.db, body));
@@ -284,6 +346,8 @@ export function fakeCloud() {
       return response;
     }
     if (state.answering === hostname) return reply(200, { version: '1', status: 'ok' });
+    const real = app ? await served(url, init) : null;
+    if (real) return real;
     // The published Bunny service, for a protected route: 401 when its token reads the store, else 503.
     const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname))?.[0];
     const script = zone && [...state.scripts.values()].find(item => item.linked.some(link => String(link.Id) === zone));
