@@ -62,6 +62,8 @@ const reply = (status, body) => new Response(body === undefined ? null : JSON.st
 
 export function fakeCloud() {
   const state = {
+    // now and expiry: a token with expires_at is refused from that time.
+    now: () => Date.now(), expiry: new Map(),
     databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
     calls: [], generated: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
   };
@@ -152,6 +154,7 @@ export function fakeCloud() {
         const token = 'tok-' + id();
         database.tokens.add(token);
         state.generated.push({ token, ...json });
+        if (json?.expires_at) state.expiry.set(token, Date.parse(json.expires_at));
         if (json?.authorization === 'read-only') database.readOnly.add(token);
         return reply(200, { token });
       }
@@ -218,7 +221,7 @@ export function fakeCloud() {
       const database = [...state.databases].find(([key]) => hostOf(key).toLowerCase() === hostname)?.[1];
       if (database?.down) return reply(database.down);
       const token = /^Bearer (.+)$/.exec(init.headers.authorization)?.[1];
-      if (!database?.tokens.has(token)) return reply(401);
+      if (!database?.tokens.has(token) || state.expiry.get(token) <= state.now()) return reply(401);
       // Ending tokens are taken for some reads of any of them, and then all of them are gone at once.
       const ending = database.ending;
       if (ending?.tokens.has(token) && ending.reads-- === 0) {
