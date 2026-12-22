@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -310,10 +311,10 @@ if (process.argv.includes('--check')) {
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
         if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(result.stdout)) {
-          throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-        }
-        console.log('Store rule ' + number + ' failed as expected');
+          survived('Store rule ' + number, name, result);
+        } else console.log('Store rule ' + number + ' failed as expected');
       } finally { rmSync(scratch, { recursive: true }); }
     }
   }
+  refuseSurvivors();
 }
