@@ -68,3 +68,15 @@ test('state mutants: a bad anchor stops the script before a mutant runs', () => 
   assert.match(result.stderr, /Invalid mutation anchor or test: S1/);
   assert.equal(result.stdout, '');
 });
+
+test('route mutants: each survivor is named, and the mutants after it run', () => {
+  const mutants = [['R1', 'store.mjs', ...change('a'), 'store_test.mjs', 'sees a'], ['R2', 'store.mjs', ...change('b'), 'store_test.mjs', 'blind'],
+    ['R3', 'store.mjs', ...change('c'), 'store_test.mjs', 'sees c'], ['R4', 'store.mjs', ...change('b'), 'store_test.mjs', 'blind']];
+  const result = run('route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {',
+    `const source = resolve(import.meta.dirname, '../../management');
+const read = file => readFileSync(join(source, file), 'utf8');
+const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]) });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Error: Survivors: 2\nRoute rule R2 did not fail its named test: blind\nRoute rule R4 did not fail its named test: blind\n/);
+  assert.deepEqual(result.stdout.trim().split('\n'), ['R1', 'R3'].map(id => `Route rule ${id} failed as expected`));
+});
