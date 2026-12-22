@@ -1,0 +1,516 @@
+// One end-to-end run of the management service, with the same steps on each pair:
+// local Deno with SQLite, Workers with D1, Bunny Edge Scripting with Bunny DB (#3927).
+// It uses the "manage" command and public HTTP only. A software authenticator is the passkey.
+//
+//   deno run -A tests/management/e2e.mjs --provider local|cloudflare|bunny --work DIR
+//     [--origin https://HOST]   a host name that you control (hosted only)
+//     [--teardown]              only remove what the record in DIR names, then stop
+//
+// A live hosted run is started by hand (N28). No workflow runs it.
+// Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run.
+import { readFileSync, unlinkSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
+import { runManage } from '../../management/install/command.mjs';
+import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
+
+const COMMAND = '{"command":"test-change"}';
+const CHALLENGE_LIFE = 300000;
+const root = new URL('../../', import.meta.url);
+
+// The steps in the order of the report. A step with no result is "not run", never a pass.
+export const STEPS = Object.freeze([
+  'install', 'a repeat install does not change the service token', 'write switch off: write routes answer 404',
+  'write switch off: passkey routes and pages answer 404', 'security headers and no caching, switch off',
+  'turn the write switch on', 'security headers and no caching, switch on', 'enroll and grant',
+  'register a passkey and accept it', 'refused: a pending passkey', 'refused: another command than the test change',
+  'submit the test change', 'refused: a bearer token approves its own request', 'refused: wrong origin',
+  'refused: wrong RP ID', 'refused: wrong digest', 'refused: no user verification', 'refused: a principal without the grant',
+  'confirm with the passkey and read the result', 'refused: a replayed challenge', 'refused: a revoked passkey',
+  'refused: an expired challenge', 'refused: one person, when the policy asks for a second approver',
+  'suspend the site', 'rotate and revoke the bearer token', 'seeded failure is reported red',
+  'move the state to another pair', 'a passkey is refused after the move until enabled again',
+  'remove', 'the store refuses the old service credential',
+]);
+
+// The steps that a provider cannot have. Each one is still printed as "not run", with its reason.
+export function notApplicable(provider) {
+  const move = 'the state move commands are not in this branch yet (#3543)';
+  const reasons = { 'move the state to another pair': move, 'a passkey is refused after the move until enabled again': move };
+  if (provider === 'local') {
+    reasons.remove = 'the local target has no "remove"';
+    reasons['the store refuses the old service credential'] = 'the local service has no store credential';
+  }
+  if (provider === 'cloudflare') {
+    reasons['the store refuses the old service credential'] = 'the Worker uses a D1 binding and holds no store credential';
+  }
+  return reasons;
+}
+
+const must = (condition, label) => { if (!condition) throw new Error(label); };
+const expect = (actual, wanted, label) => must(actual === wanted, `${label}: expected ${wanted}, got ${actual}`);
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+// Nothing that names an account, a host, a resource or a secret leaves this function.
+export function redact(text, known = []) {
+  let out = String(text).split('\n')[0];
+  for (const value of known) if (value) out = out.replaceAll(value, '<redacted>');
+  return out.replace(/\b[a-z]+:\/\/[^\s'"]+/gi, '<url>').replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>')
+    .replace(/\b([a-z0-9-]+\.)+[a-z]{2,}\b/gi, '<host>').slice(0, 300);
+}
+
+// Start the local service with the "start:" line that "manage install" printed.
+async function startShipped(command, origin) {
+  const child = new Deno.Command('bash', { args: ['-c', 'exec env ' + command], cwd: root,
+    stdout: 'null', stderr: 'null', stdin: 'null' }).spawn();
+  const stop = async () => { try { child.kill('SIGTERM'); } catch { /* it ended */ } await child.status; };
+  for (let left = 100; left; left--) {
+    try {
+      const response = await fetch(origin + '/api/v1/health');
+      await response.body?.cancel();
+      if (response.status === 200) return stop;
+    } catch { /* not listening yet */ }
+    await pause(100);
+  }
+  await stop();
+  throw new Error('the local service did not start');
+}
+
+export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.env.toObject(), fetchImpl = fetch,
+  extra = {}, serve = startShipped, expiryWait = CHALLENGE_LIFE + 5000, waits = pause, teardownOnly = false,
+  port = 18787, out = line => console.log(line) }) {
+  const hosted = provider !== 'local';
+  const recordPath = resolve(work, 'record.json');
+  const results = new Map(), commands = [];
+  const record = () => { try { return JSON.parse(readFileSync(recordPath, 'utf8')); } catch { return null; } };
+
+  // The service token and database address of Bunny, as install sends them. In memory only.
+  const credential = { url: null, token: null, sent: 0 };
+  const observed = async (url, init = {}) => {
+    if (provider === 'bunny' && String(url).endsWith('/secrets') && typeof init.body === 'string') {
+      const { Name, Secret } = JSON.parse(init.body);
+      if (Name === DB_URL_SECRET) credential.url = Secret;
+      if (Name === DB_TOKEN_SECRET) { credential.token = Secret; credential.sent++; }
+    }
+    return fetchImpl(url, init);
+  };
+  const known = () => {
+    const found = record();
+    return [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, env.BUNNYNET_API_KEY, credential.token, found?.account,
+      found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
+  };
+
+  // One "manage" command. The output stays in memory: it can hold a host name or a one-time secret.
+  async function manage(line, { allow = [0] } = {}) {
+    const argv = line.concat('--provider', provider, '--record', recordPath);
+    commands.push('manage ' + line.filter((word, i) => word.startsWith('--') || !line[i - 1]?.startsWith('--')).join(' '));
+    const lines = [];
+    let code;
+    try {
+      code = await runManage(argv, env, { out: text => lines.push(text) },
+        { ...extra, ...(hosted ? { fetchImpl: observed } : {}), terminal: false, actor: 'e2e' });
+    } catch (error) {
+      throw new Error(`manage ${line[0]} exit ${error.exitCode ?? 'error'}: ${error.message}`);
+    }
+    if (!allow.includes(code)) {
+      throw new Error(`manage ${line[0]} exit ${code}: ${lines.find(text => text.startsWith('not confirmed')) ?? ''}`);
+    }
+    return lines.join('\n');
+  }
+
+  async function step(name, body) {
+    try { await body(); results.set(name, { status: 'pass' }); return true; }
+    catch (error) { results.set(name, { status: 'FAIL', why: redact(error.message, known()) }); return false; }
+  }
+  // A step that the others need: without it the run goes to teardown.
+  async function needed(name, body) { if (!await step(name, body)) throw new Error('stopped'); }
+
+  let origin = null, stopServer = null;
+  const send = async (path, { method = 'GET', token, headers = {}, body } = {}) => {
+    const response = await fetchImpl(origin + path, { method, redirect: 'manual', body,
+      headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers },
+      signal: AbortSignal.timeout(30000) });
+    const text = await response.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* a page */ }
+    return { status: response.status, headers: response.headers, json };
+  };
+  const base = site => `/api/v1/tenants/e2e/sites/${site}`;
+  const post = (site, step, input, change = {}) => send(`${base(site)}/passkeys/${step}`, { method: 'POST',
+    headers: { origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...change },
+    body: JSON.stringify(input) });
+  const submit = (site, token, key, body = COMMAND) => send(`${base(site)}/operations`, { method: 'POST', token,
+    headers: { 'content-type': 'application/json', 'idempotency-key': key }, body });
+  async function queued(site, token, key) {
+    const reply = await submit(site, token, key);
+    expect(reply.status, 201, 'submit');
+    expect(reply.json.state, 'queued', 'state');
+    return reply.json.operationId;
+  }
+  const stateOf = async (site, token, id) => {
+    const reply = await send(`${base(site)}/operations/${id}`, { token });
+    expect(reply.status, 200, 'read');
+    return reply.json.state;
+  };
+
+  async function rotate(principal, old) {
+    const text = await manage(['rotate', '--tenant', 'e2e', '--principal', principal, '--print-secret',
+      ...(old ? ['--token-id', old] : [])]);
+    return { id: /^token id: (\S+)$/m.exec(text)[1], token: /^token \(shown once[^)]*\): (\S+)$/m.exec(text)[1] };
+  }
+
+  // Register from a one-time link. The operator accepts unless the caller says not yet.
+  async function register(site, principal) {
+    const link = (await manage(['passkey', 'link', '--tenant', 'e2e', '--site', site, '--principal', principal,
+      '--print-secret'])).split('\n').at(-1);
+    const url = new URL(link), secret = url.hash.slice(1);
+    expect(url.origin, origin, 'origin of the link');
+    expect((await send(url.pathname)).status, 200, 'the page of the printed link');
+    const begun = await post(site, 'registration/begin', { link: secret });
+    expect(begun.status, 200, 'registration begin');
+    const device = await authenticator({ rpId: new URL(origin).hostname, origin });
+    const made = await post(site, 'registration/finish', { link: secret, nonce: begun.json.nonce,
+      ...await device.create(begun.json.options) });
+    expect(made.status, 200, 'registration finish');
+    device.pending = made.json;
+    return device;
+  }
+  const accept = (site, device) => manage(['passkey', 'accept', '--tenant', 'e2e', '--site', site,
+    '--id', device.pending.pendingId, '--code', device.pending.shortCode]);
+
+  async function begin(site, operationId, purpose = 'confirm') {
+    const reply = await post(site, 'decision/begin', { operationId, purpose });
+    expect(reply.status, 200, 'decision begin');
+    return { site, operationId, purpose, ...reply.json };
+  }
+  const assertion = async (device, begun, spoil) => ({ operationId: begun.operationId, purpose: begun.purpose,
+    nonce: begun.nonce, ...await device.get(begun.options, spoil) });
+  const finish = (begun, input, headers) => post(begun.site, 'decision/finish', input, headers);
+  async function decide(device, site, operationId, purpose) {
+    const begun = await begin(site, operationId, purpose);
+    return finish(begun, await assertion(device, begun));
+  }
+  async function refusedFinish(begun, input, label, headers, status = 403) {
+    expect((await finish(begun, input, headers)).status, status, label);
+  }
+
+  function secured(reply, label) {
+    const header = name => reply.headers.get(name) ?? '';
+    must(/no-store/.test(header('cache-control')), label + ': cache-control has no no-store');
+    expect(header('x-content-type-options'), 'nosniff', label + ' x-content-type-options');
+    must(header('content-security-policy').includes("default-src 'none'"), label + ': no content security policy');
+    expect(header('referrer-policy'), 'no-referrer', label + ' referrer-policy');
+    expect(header('set-cookie'), '', label + ' set-cookie');
+  }
+  const probes = () => [`${base('main')}/operations`, `${base('main')}/passkeys/registration/begin`,
+    `${base('main')}/passkeys/decision/begin`];
+  const anOperation = '01234567-89ab-cdef-0123-456789abcdef';
+
+  async function install(writes) {
+    const flags = provider === 'local' ? ['--port', String(port), '--store', resolve(work, 'management.db')]
+      : wantedOrigin ? ['--origin', wantedOrigin] : [];
+    return manage(['install', ...flags, ...(writes ? ['--writes', writes] : [])]);
+  }
+  // Start or restart the local service. A hosted service is up when its health route answers.
+  async function up(printed) {
+    origin = record().origin;
+    if (!hosted) {
+      await stopServer?.();
+      stopServer = await serve(/^start: (.*)$/m.exec(printed)?.[1], origin, record());
+    }
+  }
+  async function until(ask, label) {
+    for (let left = 60; left; left--) {
+      try { if (await ask()) return; } catch { /* not yet */ }
+      await waits(2000);
+    }
+    throw new Error(label);
+  }
+
+  async function run() {
+    let printed;
+    await needed('install', async () => {
+      printed = await install();
+      origin = record().origin;
+      printed = await manage(['install', '--accept-host-name', new URL(origin).hostname,
+        ...(provider === 'local' ? ['--port', String(port)] : [])]);
+      await up(printed);
+      await until(async () => (await send('/api/v1/health')).status === 200, 'the service does not answer');
+    });
+    await step('a repeat install does not change the service token', async () => {
+      const before = credential.sent;
+      await install();
+      expect(credential.sent, before, 'service tokens sent');
+    });
+    // Independent reads of the live service with the switch off.
+    await Promise.all([
+      needed('write switch off: write routes answer 404', async () => {
+        expect((await submit('main', null, 'off')).status, 404, 'submit');
+        expect((await send(`${base('main')}/operations/${anOperation}/cancel`, { method: 'POST' })).status, 404, 'cancel');
+        const paths = (await send('/api/v1/openapi.json')).json.paths;
+        must(!Object.values(paths).some(route => route.post), 'the API description names a POST');
+      }),
+      step('write switch off: passkey routes and pages answer 404', async () => {
+        for (const path of probes().slice(1)) expect((await send(path, { method: 'POST', body: '{}' })).status, 404, path);
+        for (const path of ['/passkeys/register/e2e/main', `/changes/e2e/main/${anOperation}`, '/assets/pages/confirm.js']) {
+          expect((await send(path)).status, 404, path);
+        }
+      }),
+      step('security headers and no caching, switch off', async () => {
+        secured(await send('/api/v1/health'), 'health');
+        secured(await send('/no-such-path'), 'unknown path');
+      }),
+    ]);
+    await needed('turn the write switch on', async () => {
+      await up(await install('on'));
+      await until(async () => (await submit('main', null, 'on')).status === 401, 'the write route does not answer');
+    });
+    await step('security headers and no caching, switch on', async () => {
+      secured(await submit('main', null, 'headers'), 'write route');
+      secured(await send('/passkeys/register/e2e/main'), 'register page');
+      secured(await send(`/changes/e2e/main/${anOperation}`), 'confirm page');
+      secured(await post('main', 'decision/begin', {}), 'passkey route');
+    });
+
+    let dev, owner, second;
+    await needed('enroll and grant', async () => {
+      await manage(['tenant', 'add', '--tenant', 'e2e']);
+      await Promise.all(['dev', 'owner', 'outsider'].map(principal =>
+        manage(['principal', 'add', '--tenant', 'e2e', '--principal', principal])));
+      for (const site of ['main', 'other']) {
+        await manage(['site', 'add', '--tenant', 'e2e', '--site', site]);
+        await manage(['enroll', '--tenant', 'e2e', '--site', site, '--admin-origin', 'https://wp.invalid.example']);
+        await manage(['policy', '--tenant', 'e2e', '--site', site, '--self-confirm', 'yes']);
+        for (const principal of ['dev', 'owner']) {
+          await manage(['grant', 'add', '--tenant', 'e2e', '--site', site, '--principal', principal,
+            '--action', 'packages.test_change']);
+        }
+      }
+      dev = await rotate('dev');
+    });
+    await needed('register a passkey and accept it', async () => {
+      owner = await register('main', 'owner');
+      second = await register('other', 'owner');
+      await accept('other', second);
+    });
+    let first;
+    await step('refused: a pending passkey', async () => {
+      first = await queued('main', dev.token, 'first');
+      const begun = await begin('main', first);
+      await refusedFinish(begun, await assertion(owner, begun), 'pending passkey');
+      expect(await stateOf('main', dev.token, first), 'queued', 'state');
+    });
+    await needed('submit the test change', async () => {
+      await accept('main', owner);
+      first ??= await queued('main', dev.token, 'first');
+    });
+    await step('refused: another command than the test change', async () => {
+      for (const body of ['{"command":"write"}', '{"command":"test-change","extra":1}']) {
+        expect((await submit('main', dev.token, 'other-command', body)).status, 400, 'submit');
+      }
+      expect((await submit('main', dev.token, 'first')).status, 200, 'the control: the same request again');
+    });
+
+    // The expired challenge is made now and used after the other steps.
+    let expiring, late;
+    await step('refused: an expired challenge', async () => {
+      late = await queued('main', dev.token, 'late');
+      const begun = await begin('main', late);
+      expiring = { begun, input: await assertion(owner, begun), at: Date.now() };
+    });
+    results.delete('refused: an expired challenge'); // Its result comes at the end of the wait.
+
+    // One challenge for all spoiled replies: a refusal does not use it, and an operation can have 5 at most.
+    const outsider = await register('main', 'outsider');
+    await accept('main', outsider);
+    const target = await begin('main', first);
+    await step('refused: a bearer token approves its own request', async () => {
+      await refusedFinish(target, await assertion(owner, target), 'passkey route with a bearer token',
+        { authorization: 'Bearer ' + dev.token }, 400);
+      for (const verb of ['confirm', 'approve']) {
+        expect((await send(`${base('main')}/operations/${first}/${verb}`, { method: 'POST', token: dev.token })).status,
+          404, verb);
+      }
+      expect(await stateOf('main', dev.token, first), 'queued', 'state');
+    });
+    await step('refused: wrong origin', async () => {
+      await refusedFinish(target, await assertion(owner, target), 'request origin', { origin: 'https://evil.example' });
+      await refusedFinish(target, await assertion(owner, target, { clientData: { origin: 'https://evil.example' } }), 'signed origin');
+    });
+    await step('refused: wrong RP ID', async () =>
+      refusedFinish(target, await assertion(owner, target, { rpId: 'evil.example' }), 'RP ID'));
+    await step('refused: no user verification', async () =>
+      refusedFinish(target, await assertion(owner, target, { flags: UP }), 'no user verification'));
+    await step('refused: a principal without the grant', async () =>
+      refusedFinish(target, await assertion(outsider, target), 'passkey of another principal'));
+    let otherChange;
+    await step('refused: wrong digest', async () => {
+      otherChange = await queued('main', dev.token, 'digest');
+      const signedOther = await assertion(owner, await begin('main', otherChange));
+      await refusedFinish(target, { ...signedOther, operationId: first }, 'signature for another change');
+    });
+    let confirmed;
+    await needed('confirm with the passkey and read the result', async () => {
+      confirmed = await assertion(owner, target);
+      const reply = await finish(target, confirmed);
+      expect(reply.status, 200, 'confirm');
+      expect(reply.json.state, 'completed', 'state');
+      expect(await stateOf('main', dev.token, first), 'completed', 'result');
+    });
+    await step('refused: a replayed challenge', async () => {
+      otherChange ??= await queued('main', dev.token, 'digest');
+      const no = await begin('main', otherChange, 'refuse');
+      const input = await assertion(owner, no);
+      expect((await finish(no, input)).status, 200, 'the control: refuse the change');
+      await refusedFinish(no, input, 'the same reply again');
+      await refusedFinish(target, { ...confirmed, operationId: otherChange }, 'a used reply for another change');
+    });
+    await step('refused: a revoked passkey', async () => {
+      const spare = await register('main', 'owner');
+      await accept('main', spare);
+      const id = await queued('main', dev.token, 'revoked');
+      await manage(['passkey', 'revoke', '--tenant', 'e2e', '--site', 'main', '--credential', spare.credentialId]);
+      expect((await decide(spare, 'main', id)).status, 403, 'revoked passkey');
+      expect((await decide(owner, 'main', id)).status, 200, 'the control: the other passkey');
+    });
+
+    // The second site, at the same time as the wait for the expiry on the first one.
+    const policyAndSuspend = async () => {
+      await step('refused: one person, when the policy asks for a second approver', async () => {
+        await manage(['policy', '--tenant', 'e2e', '--site', 'other', '--self-confirm', 'no']);
+        const id = await queued('other', dev.token, 'alone');
+        expect((await decide(second, 'other', id)).status, 403, 'confirm alone');
+        await manage(['policy', '--tenant', 'e2e', '--site', 'other', '--self-confirm', 'yes']);
+        const after = await queued('other', dev.token, 'allowed');
+        expect((await decide(second, 'other', after)).status, 200, 'the control: the policy allows it');
+      });
+      await step('suspend the site', async () => {
+        const id = await queued('other', dev.token, 'suspended');
+        const begun = await begin('other', id);
+        await manage(['suspend', '--tenant', 'e2e', '--site', 'other']);
+        await refusedFinish(begun, await assertion(second, begun), 'confirm after suspend');
+        expect((await submit('other', dev.token, 'after-suspend')).status, 409, 'submit after suspend');
+        expect(await stateOf('other', dev.token, id), 'queued', 'state');
+      });
+    };
+    const expiry = async () => {
+      if (!expiring) return;
+      if (!expiryWait) return;
+      await waits(Math.max(0, expiring.at + expiryWait - Date.now()));
+      await step('refused: an expired challenge', async () => {
+        await refusedFinish(expiring.begun, expiring.input, 'expired challenge');
+        expect((await decide(owner, 'main', late)).status, 200, 'the control: a new challenge');
+      });
+    };
+    await Promise.all([policyAndSuspend(), expiry()]);
+
+    await step('rotate and revoke the bearer token', async () => {
+      const next = await rotate('dev', dev.id);
+      const read = token => send(`${base('main')}/operations/${first}`, { token });
+      expect((await read(next.token)).status, 200, 'the new token');
+      expect((await read(dev.token)).status, 401, 'the rotated token');
+      await manage(['revoke', '--tenant', 'e2e', '--token-id', next.id]);
+      expect((await read(next.token)).status, 401, 'the revoked token');
+    });
+
+    // The seeded failure: a check that is false on purpose goes through the same code as each step.
+    const seeded = 'seeded failure is reported red';
+    await step(seeded, async () => expect((await send('/api/v1/health')).status, 418, 'seeded'));
+    const red = results.get(seeded);
+    results.set(seeded, red.status === 'FAIL' && red.why.startsWith('seeded: expected 418, got 200')
+      ? { status: 'pass', why: 'reported red: ' + red.why } : { status: 'FAIL', why: 'the seeded failure was not reported' });
+  }
+
+  // Read the database with a token, straight at the public database address. 401 or 403 is a refusal.
+  const storeStatus = async () => (await fetchImpl(credential.url.replace(/^libsql:/, 'https:').replace(/\/$/, '') + '/v2/pipeline', {
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000),
+    headers: { authorization: 'Bearer ' + credential.token, 'content-type': 'application/json' },
+    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
+  })).status;
+
+  // Delete only what the record names. "remove" reads each resource back. It can run again.
+  async function teardown() {
+    await stopServer?.();
+    stopServer = null;
+    if (!record()) return true;
+    if (!hosted) {
+      const store = record().storePath;
+      for (const path of [store, store + '-wal', store + '-shm', recordPath]) {
+        try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') return false; }
+      }
+      return true;
+    }
+    let before = null;
+    if (credential.token) before = await storeStatus().catch(() => null);
+    // First without the database, so that the refusal is read while the store is alive.
+    const removed = await step('remove', () => manage(['remove']));
+    if (provider === 'bunny' && credential.token) {
+      await step('the store refuses the old service credential', async () => {
+        expect(before, 200, 'the control: the token read the store before remove');
+        const status = await storeStatus();
+        must(status === 401 || status === 403, `the store answered ${status}`);
+        // The operator credential still reads the store, so it is alive.
+        must(/store: schema /.test(await manage(['status'], { allow: [0, 3] })), 'the store is not alive');
+      });
+    }
+    const deleted = await step('remove', () => manage(['remove', '--delete-store']));
+    return removed && deleted;
+  }
+
+  let clean = false;
+  try {
+    if (!teardownOnly) {
+      if (record()) throw new Error('A record is in the work directory. Run with --teardown first.');
+      await run();
+    }
+  } catch (error) {
+    if (error.message !== 'stopped') out('the run stopped: ' + redact(error.message, known()));
+    results.set('the run', { status: 'FAIL', why: 'it stopped early' });
+  } finally {
+    clean = await teardown();
+  }
+
+  // The report: no secret, account id or test host name.
+  const version = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')).version;
+  out(`provider ${provider}; package ${version}; deno ${Deno.version.deno}`);
+  const allowed = notApplicable(provider);
+  let failed = 0, missing = 0;
+  for (const name of [...STEPS, ...(results.has('the run') ? ['the run'] : [])]) {
+    const result = results.get(name);
+    if (!result) {
+      if (!allowed[name]) missing++;
+      out(`not run  ${name}${allowed[name] ? ' (' + allowed[name] + ')' : ''}`);
+      continue;
+    }
+    if (result.status === 'FAIL') failed++;
+    out(`${result.status.padEnd(7)}  ${name}${result.why ? ' (' + result.why + ')' : ''}`);
+  }
+  out(`limits: a challenge lives ${CHALLENGE_LIFE / 1000} seconds, at most 5 open for one operation`);
+  out('commands:\n  ' + [...new Set(commands)].join('\n  '));
+  if (!clean) {
+    failed++;
+    out('teardown is NOT complete. Run again with --teardown and the same --work.');
+  }
+  out(`${failed} failed, ${missing} not run that had to run`);
+  return failed ? 1 : missing && !teardownOnly ? 3 : 0;
+}
+
+if (import.meta.main) {
+  const options = { teardownOnly: false };
+  const names = { '--provider': 'provider', '--work': 'work', '--origin': 'origin', '--port': 'port' };
+  for (let index = 0; index < Deno.args.length; index++) {
+    const flag = Deno.args[index];
+    if (flag === '--teardown') { options.teardownOnly = true; continue; }
+    const value = Deno.args[++index];
+    if (!Object.hasOwn(names, flag) || value === undefined) {
+      console.error('usage: e2e.mjs --provider local|cloudflare|bunny --work DIR [--origin URL] [--port N] [--teardown]');
+      Deno.exit(2);
+    }
+    options[names[flag]] = flag === '--port' ? Number(value) : value;
+  }
+  if (!['local', 'cloudflare', 'bunny'].includes(options.provider) || !options.work) {
+    console.error('--provider and --work are required');
+    Deno.exit(2);
+  }
+  Deno.exit(await runE2e(options));
+}
