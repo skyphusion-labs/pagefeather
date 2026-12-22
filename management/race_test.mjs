@@ -767,6 +767,8 @@ test('race: each added provider rule is red for a driver that breaks it', async 
   }
 });
 
+// The least number of rounds. With the whole plan, a run that does not stop took most of the 60 s that a mutant has.
+const TINY = { clients: 2, claimRounds: 1, challengeRounds: 1, revokeRounds: 1, staleRounds: 1, firstRounds: 1, copyRounds: 1, controlRounds: 1 };
 test('race: a transaction that is not whole stops the run before any race', async () => {
   const target = localSqlite(), lines = [];
   // Only the write that confirms is split, so the checks before it pass.
@@ -777,7 +779,7 @@ test('race: a transaction that is not whole stops the run before any race', asyn
     return results;
   } });
   try {
-    const report = await runRace(target.target, { adapt, log: line => lines.push(line) });
+    const report = await runRace(target.target, { adapt, plan: TINY, log: line => lines.push(line) });
     assert.equal(report.assumptions.filter(a => a.verdict === 'pass').length, 16, lines.join('\n'));
     assert.equal(report.stopped, 'A transaction is not whole');
     assert.deepEqual(report.work, { declared: 'test-change', used: 'any', liftedFor: ['operations.claim'] });
@@ -801,7 +803,6 @@ const dropping = (match, times, kind = 'unknown') => {
   } });
   return { seen, adapt };
 };
-const TINY = { clients: 2, claimRounds: 1, challengeRounds: 1, revokeRounds: 1, staleRounds: 1, firstRounds: 1, copyRounds: 1, controlRounds: 1 };
 async function raceWith(adapt) {
   const target = localSqlite(), lines = [];
   try { return { report: await runRace(target.target, { adapt, plan: TINY, againWait: 1, log: line => lines.push(line) }), lines }; } finally { await target.close(); }
