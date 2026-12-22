@@ -124,6 +124,59 @@ const storeMutants = [
   ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
 ];
 
+// The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
+const raceMutants = [
+  ['R01', 'd1-driver.mjs', 'D1_WRITES_ENABLED = false', 'D1_WRITES_ENABLED = true', 'hosted writes are off'],
+  ['R02', 'bunny-driver.mjs', 'BUNNY_WRITES_ENABLED = false', 'BUNNY_WRITES_ENABLED = true', 'hosted writes are off'],
+  ['R03', 'store-driver.mjs', '/constraint/i.test(message) ?', 'true ?', 'a driver says unavailable only'],
+  ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
+  ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
+  ['R06', 'race/race.mjs', 'stored.some(row => row.seq > revoked.seq)', 'false', 'the judge reads the stored rows'],
+  ['R07', 'race/race.mjs', "if (faults.length) throw new RunStopped('A transaction is not whole', { cause: error });", '', 'race: a transaction that is not whole'],
+  ['R08', 'race/record.mjs', "if (resource.state !== 'planned') throw", 'if (false) throw', 'a lost create reply stops'],
+  ['R09', 'race/record.mjs', "resource.lost ? 'unknown' : 'deleted'", "'deleted'", 'a lost reply to the Worker upload'],
+  ['R10', 'race/record.mjs', 'if (!found.owned) {', 'if (false) {', 'a resource with another name'],
+  ['R11', 'race/record.mjs', '.includes(r.state)) && witness.confirmed;', '.includes(r.state));', 'a delete without its proof'],
+  ['R12', 'race/record.mjs', "before[row.name] !== true ? 'unproven, not used'", "false ? 'unproven, not used'", 'live run: names and ids'],
+  ['R13', 'race/providers.mjs', "api('?page=1&per_page=100')", "api('')", 'live run: names and ids'],
+  ['R14', 'race/cli.mjs', 'if (control !== 200) throw', 'if (false) throw', 'the control call of the teardown must work'],
+  ['R15', 'race/providers.mjs', 'replicas: regionsOf(body.db.replicas_regions)', 'replicas: wanted.replicas_regions', 'the result shows only the regions'],
+  ['R16', 'race/race.mjs', "error.kind !== 'unknown' || ", '', 'a wrong answer or unavailable is never tried again'],
+  ['R17', 'race/race.mjs', "if (!lostBy(error)) return { verdict: 'fail', count, error };", '', 'a wrong answer or unavailable is never tried again'],
+  ['R18', 'race/race.mjs', 'count >= CHECK_AGAIN || ', '', 'a check with no reply stops the run'],
+  ['R19', 'race/race.mjs', ' || report.triedAgain >= RUN_AGAIN', '', 'a check with no reply stops the run'],
+  ['R20', 'race/noreply.mjs', "if (response.status >= 500) throw new NoReply('HTTP ' + response.status, ms());", '', 'the cause of a failure: a broken connection'],
+  ['R21', 'race/race.mjs', '(count ? again : run)', '(run)', 'a lost reply in a check, then a pass'],
+  ['R22', 'race/providers.mjs', 'url.hostname.toLowerCase()', 'url.hostname', 'live run: names and ids'],
+  ['R23', 'race/providers.mjs', ' || url.username || url.password', '', 'a database address of another form'],
+  ['R24', 'store-driver.mjs', 'driver.read(checkRead(statement))', 'driver.read(statement)', 'a hosted read refuses each statement'],
+  ['R25', 'store-driver.mjs', "replace(quoted, ' x ')", "replace(/$^/, '')", 'a hosted read refuses each statement'],
+  ['R26', 'd1-driver.mjs', "if (reply?.meta?.changed_db !== false || reply.meta.rows_written !== 0) {", 'if (false) {', 'D1 driver: a read whose reply shows a write'],
+  ['R27', 'bunny-driver.mjs', "[statement], 'ROLLBACK'", "[statement], 'COMMIT'", 'Bunny driver: a read that writes is rolled back'],
+  ['R28', 'race/worker.mjs', '!env.RACE_KEY || ', '', 'the test Worker answers only with its key'],
+  ['R29', 'race/worker.mjs', "request.headers.get('authorization') !== 'Bearer ' + env.RACE_KEY", 'false', 'the test Worker answers only with its key'],
+  ['R30', 'race/worker.mjs', '!(Date.now() < Number(env.RACE_END))', 'false', 'the test Worker answers only with its key'],
+  ['R31', 'race/providers.mjs', 'Date.now() + WORKER_LIFE', 'Date.now() + 99 * WORKER_LIFE', 'live D1 run: one database and one Worker'],
+  ['R32', 'serve.mjs', 'import { startLocal }', "import './race" + "/call.mjs';\nimport { startLocal }", 'only the race test uses the ungated drivers'],
+  ['R33', 'race/providers.mjs', 'status === 401 || status === 403', 'status >= 400 && status < 500 && status !== 404', 'a delete without its proof'],
+  ['R34', 'race/providers.mjs', 'status === 404 && gone', 'status === 404', 'the test secret: refused is 401 or 403'],
+  ['R35', 'race/providers.mjs', 'secrets.worked === digestOf(address, secret) && ', '', 'the test secret: refused is 401 or 403'],
+  ['R36', 'race/providers.mjs', ' && resource.provenInOneProcess === true', '', 'the test secret: refused is 401 or 403'],
+  ['R37', 'race/race.mjs', 'claims.some(f => /: \\d+ claims are stored$/.test(f))', 'claims.length', 'the control is red only for the two faults'],
+  ['R38', 'race/record.mjs', '!provider.credential || resource.readWith !== provider.credential', 'false', 'down trusts a 404 only with the same key'],
+  ['R39', 'race/record.mjs', 'if (proof.control !== 200) return', 'if (false) return', 'down trusts a 404 only with the same key'],
+  ['R40', 'race/record.mjs', "startsWith('..' + sep)", "startsWith('..')", 'down finishes a run that stopped'],
+  ['R41', 'race/providers.mjs', 'if (found !== 404) throw', 'if (false) throw', 'no Worker is uploaded if its name'],
+  ['R42', 'race/providers.mjs', ": 'no secret was recorded' }; },\n  };\n}\n\n// Only", ": 'no secret was made' }; },\n  };\n}\n\n// Only", 'a run that made no secret says'],
+  ['R44', 'd1-driver.mjs', 'inTime(prepare(statement).all(), timeout)', 'prepare(statement).all()', 'each hosted call has a time limit'],
+  ['R45', 'd1-driver.mjs', 'inTime(binding.batch(prepared), timeout)', 'binding.batch(prepared)', 'each hosted call has a time limit'],
+  ['R46', 'bunny-driver.mjs', ' signal: AbortSignal.timeout(timeout),', '', 'each hosted call has a time limit'],
+  ['R47', 'race/race.mjs', "if (stored !== 1) fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -139,8 +192,15 @@ for (const [number, file, from, , name] of storeMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+// The driver tests have a name for each provider, so the file holds only the end of it.
+const raceTests = read('race_test.mjs');
+for (const [number, file, from, , name] of raceMutants) {
+  if (read(file).split(from).length !== 2 || !(raceTests.includes("'" + name) || raceTests.includes("'" + name.replace(/^\w+/, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (mutants.length + storeMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (mutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
 } else {
   function run(directory, number) {
     const args = ['--test', '--test-reporter=tap'];
@@ -152,29 +212,31 @@ if (process.argv.includes('--check')) {
   if (baseline.status !== 0 || !/^ok \d+ - guard 15:/m.test(baseline.stdout)) {
     throw new Error('Unmodified guard tests failed: ' + baseline.stderr + baseline.stdout.slice(-1000));
   }
-  function runStore(directory, name) {
+  function runStore(directory, name, file = 'store_test.mjs') {
     const args = ['--test', '--test-reporter=tap'];
     if (name) args.push('--test-name-pattern=^(local SQLite: )?' + name);
-    args.push(join(directory, 'store_test.mjs'));
+    args.push(join(directory, file));
     return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
   }
-  const storeBaseline = runStore(source);
-  if (storeBaseline.status !== 0) throw new Error('Unmodified store tests failed: ' + storeBaseline.stdout.slice(-1000));
-  for (const [number, file, from, to, name] of storeMutants) {
-    if (!new RegExp('^ok \\d+ - (local SQLite: )?' + name, 'm').test(storeBaseline.stdout)) {
-      throw new Error('The store test for ' + number + ' did not run');
-    }
-    const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
-    try {
-      const directory = join(scratch, 'management');
-      cpSync(source, directory, { recursive: true });
-      writeFileSync(join(directory, file), read(file).split(from).join(to));
-      const result = runStore(directory, name);
-      if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
-        throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants]]) {
+    const storeBaseline = runStore(source, null, testFile);
+    if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
+    for (const [number, file, from, to, name] of list) {
+      if (!new RegExp('^ok \\d+ - (local SQLite: )?' + name, 'm').test(storeBaseline.stdout)) {
+        throw new Error('The store test for ' + number + ' did not run');
       }
-      console.log('Store rule ' + number + ' failed as expected');
-    } finally { rmSync(scratch, { recursive: true }); }
+      const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
+      try {
+        const directory = join(scratch, 'management');
+        cpSync(source, directory, { recursive: true });
+        writeFileSync(join(directory, file), read(file).split(from).join(to));
+        const result = runStore(directory, name, testFile);
+        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: )?' + name, 'm').test(result.stdout)) {
+          throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+        }
+        console.log('Store rule ' + number + ' failed as expected');
+      } finally { rmSync(scratch, { recursive: true }); }
+    }
   }
   for (const [number, file, from, to] of mutants) {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-state-mutant-'));

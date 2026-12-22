@@ -397,7 +397,7 @@ export const contractCases = {
       }
     } });
     let sent = 0;
-    await everyWrite({ ...f, store: twice }, async (name, send) => {
+    const each = async (name, send) => {
       sent++;
       double = true;
       const claimId = id(), result = await send({ claimId });
@@ -408,7 +408,11 @@ export const contractCases = {
       const stored = await f.store.resolve(claimId);
       assert.deepEqual([stored.kind, stored.event], ['won', name]);
       assert.equal((await rows(f, 'SELECT count(*) AS n FROM audit WHERE claim_id = ?', claimId))[0].n, 1, name);
-    });
+    };
+    await everyWrite({ ...f, store: twice }, each);
+    await each('writer.paused', c => twice.writers.advance({ ...c, actor: 'op', phase: 'paused' }));
+    await raw(f, 'DELETE FROM writer_authority');
+    await each('writer.initialize', c => twice.writers.initialize({ ...c, actor: 'op' }));
     assert.equal(copies, sent);
   },
 
@@ -470,6 +474,8 @@ export const contractCases = {
     const before = await everything(f);
     await kind(cancel(other.claimId), 'unavailable', 'the operation of another person');
     await kind(cancel(mine.claimId), 'unknown', 'the same work again');
+    // This change is valid, so the claim row itself fails and not the guard after it.
+    await kind(f.store.tenants.add({ claimId, actor: 'op', tenant: 'new' }), 'unavailable', 'other valid work');
     assert.equal(await everything(f), before);
   },
 
