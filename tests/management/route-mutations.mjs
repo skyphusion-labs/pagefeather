@@ -28,7 +28,7 @@ const mutants = [
   ['R10', routes, "return result.kind === 'unknown' ? store.resolve(result.claimId) : result;", 'return result;', own, retry],
   ['R11', routes, 'JSON.stringify([principal, key])', 'JSON.stringify([key])', own, retry],
   ['R12', routes, "if (result.kind === 'existing')", 'if (false)', own, retry],
-  ['R13', routes, 'limited: 429,', '', own, 'N22: a tenant at its limit'],
+  ['R13', routes, "refuse(429, 'limited')", "refuse(409, 'limited')", own, 'N22: a person at a limit'],
   ['R14', routes, 'row?.required_action === actions.testChange && row.principal', 'row?.principal', own, reads],
   ['R15', routes, ' && row.principal === caller.principal', '', own, reads],
   ['R16', routes, "if (!isOwnTestChange(row, caller)) return refuse(404, 'not_found');", "if (!row) return refuse(404, 'not_found');", own, cancels],
@@ -60,6 +60,7 @@ const mutants = [
   ['R42', 'status-limit.mjs', ' || held >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
+  ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

@@ -28,7 +28,8 @@ const writeRoutes = [
     enum: acceptedCommands.map(text => JSON.parse(text)) } } } },
   responses: { ...writeResponses, '200': accepted('The operation of an earlier request with this key'),
     '201': accepted('Queued. A passkey must confirm it'), '409': { description: 'Refused, or another request has this key' },
-    '415': { description: 'Content type is not application/json' }, '429': { description: 'The tenant is at its limit' } } },
+    '415': { description: 'Content type is not application/json' }, '429': { description: 'The person or the tenant is at a limit',
+      headers: { 'Retry-After': { description: 'Seconds until a place is free', schema: { type: 'integer' } } } } } },
   { path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}/cancel', parameters: [],
     responses: { ...writeResponses, '200': accepted('Cancelled'), '404': { description: 'No such operation of this person' },
       '409': { description: 'The operation is not queued' } } },
@@ -88,8 +89,8 @@ function publicOperation(row, includeResult = false) {
   return view;
 }
 
-function json(status, body) {
-  return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+function json(status, body, headers = {}) {
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } });
 }
 
 // writeStore is the store contract of store.mjs. A host gives it only when its

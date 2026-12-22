@@ -67,7 +67,10 @@ export async function submitTestChange(store, { tenant, site, caller, request })
     policyRevision: policy?.revision ?? 1 }));
   if (result.kind === 'won') return [201, { operationId: result.claimId, state: 'queued' }];
   if (result.kind === 'existing') return [200, { operationId: result.operation.id, state: result.operation.state }];
-  const status = { limited: 429, conflict: 409, refused: 409 }[result.kind];
+  if (result.kind === 'limited') {
+    return [...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }];
+  }
+  const status = { conflict: 409, refused: 409 }[result.kind];
   return status ? refuse(status, result.kind) : refuse(503, 'store_unavailable');
 }
 

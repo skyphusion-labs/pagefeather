@@ -15,9 +15,9 @@ import { managementHandler, openapi } from './http.mjs';
 import { operationStore } from './operations.mjs';
 import { sqliteDriver, sqliteStore } from './sqlite.mjs';
 import { StoreError } from './store-driver.mjs';
-import { MAX_QUEUED_OPERATIONS, managementStore, newClaimId } from './store.mjs';
+import { MAX_QUEUED_PER_PERSON, managementStore, newClaimId } from './store.mjs';
 import { completeTestChange } from './test-change.mjs';
-import { MAX_COMMAND_BYTES, acceptedCommands } from './write-routes.mjs';
+import { MAX_COMMAND_BYTES, TEST_CHANGE_TTL, acceptedCommands } from './write-routes.mjs';
 
 const identity = { storeId: 'test-store', generation: 1 };
 const command = '{"command":"test-change"}';
@@ -29,7 +29,7 @@ async function setup(run) {
   try {
     const { store, tokens } = await testStore(auth.db, { tenant: 't', sites: ['s', 's2', 'bare'], people: {
       dev: [['s', actions.testChange], ['s2', actions.testChange], ['bare', actions.testChange], ['s', actions.write]],
-      lead: [['s', actions.testChange]], reader: [['s', actions.operationsRead]],
+      lead: [['s', actions.testChange]], peer: [['s2', actions.testChange]], reader: [['s', actions.operationsRead]],
       writer: [['s', actions.write], ['s', actions.packagesWrite], ['s', actions.approve]],
     } });
     const set = async (kind, input) => assert.equal((await store[kind].set({ claimId: newClaimId(), actor: 'test', ...scope, ...input })).kind, 'won');
@@ -44,6 +44,7 @@ async function setup(run) {
       // What a confirmation by passkey leaves. The store contract tests that step.
       confirm(id) {
         const claim = newClaimId();
+        db.prepare("INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest) VALUES (?, 't', 's', 'operation.confirm', ?, 'passkey:x', 0, 'x')").run(claim, id);
         db.prepare("UPDATE operations SET state = 'running', run_claim = ? WHERE id = ?").run(claim, id);
         return claim;
       },
@@ -222,16 +223,32 @@ test('N22: a body without an end is stopped at the limit', () => setup(async f =
   assert.ok(cancelled && pulled <= MAX_COMMAND_BYTES / 256 + 3, String(pulled));
 }));
 
-test('N22: a tenant at its limit gets 429, and a retry still gets its operation', () => setup(async f => {
-  const handle = f.handler(), headers = { 'idempotency-key': 'first' };
+test('N22: a person at a limit gets 429, a retry gets its operation, and another person still gets 201', () => setup(async f => {
+  const handle = f.handler(), headers = { 'idempotency-key': 'first' }, elsewhere = base.replace('/s/', '/s2/');
   const [, first] = await result(await send(handle, f.tokens.dev, base, { headers }));
-  for (let i = 1; i < MAX_QUEUED_OPERATIONS; i++) await submitted(f);
-  const before = f.count();
-  assert.deepEqual(await refusal(await send(handle, f.tokens.dev)), [429, 'limited']);
+  for (let i = 1; i < MAX_QUEUED_PER_PERSON; i++) await submitted(f);
+  const before = f.count(), refused = await send(handle, f.tokens.dev, elsewhere);
+  const seconds = Number(refused.headers.get('retry-after'));
+  assert.ok(Number.isInteger(seconds) && seconds > TEST_CHANGE_TTL / 1000 - 60 && seconds <= TEST_CHANGE_TTL / 1000, String(seconds));
+  assert.equal(refused.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await refusal(refused), [429, 'limited']);
   assert.deepEqual(await result(await send(handle, f.tokens.dev, base, { headers })), [200, first]);
   assert.equal(f.count(), before);
+  assert.equal((await send(handle, f.tokens.peer, elsewhere)).status, 201);
   assert.equal((await send(handle, f.tokens.dev, base + '/' + first.operationId + '/cancel')).status, 200);
   await submitted(f);
+}));
+
+test('test change: a read leaves it running, and the next submission ends it', () => setup(async f => {
+  const id = await submitted(f), handle = f.handler();
+  f.confirm(id);
+  const state = () => f.db.prepare('SELECT state FROM operations WHERE id = ?').get(id).state, before = f.count();
+  for (const person of [f.tokens.dev, f.tokens.reader]) {
+    for (const path of [base, base + '/' + id, base.replace('operations', 'status')]) await send(handle, person, path, { method: 'GET' });
+  }
+  assert.deepEqual([state(), f.count()], ['running', before]);
+  await submitted(f);
+  assert.equal(state(), 'completed');
 }));
 
 test('N3: a retry with the same key gives the first operation, also after a lost reply', () => setup(async f => {

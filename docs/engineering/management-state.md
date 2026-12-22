@@ -74,10 +74,24 @@ used. The audit rows of those challenges stay.
 
 ## Limits on submissions
 
-One tenant can have at most 20 queued operations, and it can submit at most 60
-new operations in one hour. The statement that adds the operation counts both,
-so all instances of the service share the limits. At a limit `submit` adds
-nothing: no operation and no audit row. It gives `limited`.
+| Limit | One tenant | One person of that tenant |
+| --- | --- | --- |
+| Queued operations | 20 | 5 |
+| New operations in one hour | 60 | 15 |
+
+The limit of a person counts all their tokens, sites and actions. It is one
+quarter of the limit of the tenant. Thus one person cannot stop the others, and
+four persons together can still reach the limit of the tenant. A person confirms
+queued work one operation at a time, so five in the queue are enough. Fifteen in
+one hour is one operation each four minutes. These numbers are choices, not
+measurements. They are constants in `management/store.mjs`.
+
+The statement that adds the operation counts all four, so all instances of the
+service share the limits. At a limit `submit` adds no operation and no audit row
+of a submission. It gives `limited` and `retryAfter`: the milliseconds until each
+limit that refused has a free place. If more than one limit refused, it is the
+longest wait. A place can be free earlier, for example after a cancel. It can
+also be taken by another person first.
 
 A cancelled, refused, expired or started operation gives its place in the queue
 back. The limit for one hour counts each new operation, whatever became of it.
@@ -89,8 +103,17 @@ also at a limit.
 `operations.completeTest` ends a confirmed test change as `completed`. No
 executor runs, because the test change does nothing. The deciding statement
 checks that the operation runs, that the caller names the claim that started it,
+that the audit row of this claim is a confirmation of this operation by passkey,
 that the action is `packages.test_change`, and that the writer is current. It
 cannot end other work.
+
+A service can stop between the confirmation and the end. Then the test change
+stays `running`, and no other operation can start on its site.
+`operations.completeLeftTest({ tenant, site })` ends it, with the same checks.
+It gives `none` if no test change runs there. It is safe to call it again.
+`submit` calls it before it adds the operation, also if it then refuses the
+submission. If this step fails, `submit` continues. A confirmation must call it
+first, because it needs a free site. A read must never call it.
 
 ## Writer authority
 

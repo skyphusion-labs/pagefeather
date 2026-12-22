@@ -157,7 +157,7 @@ The read routes omit results from history. Each write through the
 [store contract](management-state.md#store-contract) adds an audit row in the
 same transaction. Retention limits for audit records remain pending in #3233.
 The write routes have fixed limits for the request size, the queued operations
-and the new operations of a tenant. A limit on the rate of reads and of refused
+and the new operations of a person and of a tenant. A limit on the rate of reads and of refused
 requests remains pending in #3234. Cookie-based sessions and CSRF protection remain pending for
 browser integration. No cookie authentication is currently exposed.
 

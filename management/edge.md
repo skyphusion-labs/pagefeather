@@ -60,8 +60,11 @@ the routes did not exist.
   on another site gets 409 `conflict`.
 - A site needs an active enrollment and a policy. If not, the reply is 409
   `refused`.
-- One tenant has 20 queued operations at most, and 60 new operations in one
-  hour. Above either limit the reply is 429 `limited`.
+- One person has 5 queued operations at most, and 15 new operations in one hour,
+  over all sites of the tenant. One tenant has 20 and 60. Above one of these
+  limits the reply is 429 `limited`. Its `Retry-After` header gives the seconds
+  until a place is free. See
+  [limits on submissions](../docs/engineering/management-state.md#limits-on-submissions).
 - A person with this grant can read the state of their own test changes, also
   without `operations.read`. An operation of another person and a missing
   operation both give 404.
