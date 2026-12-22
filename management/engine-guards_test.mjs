@@ -293,8 +293,45 @@ test('bunny: the database is not accepted when nothing shows that the key sees t
   const before = await world.read();
   const refused = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
   assert.equal(refused.code, 2, refused.text);
-  assert.match(refused.text, /nothing in this run shows that this key sees the account/);
+  assert.match(refused.text, /this key cannot be shown to be of the same account/);
   assert.deepEqual(await world.read(), before);
+}));
+
+const mark = key => createHash('sha256').update('pf-key-mark ' + key).digest('hex').slice(0, 16);
+
+// The owner deleted the last resource by hand. The key of the install is enough to record that.
+for (const provider of ['bunny', 'cloudflare']) {
+  test(`${provider}: a database that was deleted by hand is accepted, and the missing revoke is said`, () => fixture(provider, async world => {
+    await installed(world);
+    world.state.databases.clear();
+    const stuck = await world.run('remove', '--delete-store');
+    assert.equal(stuck.code, 3, stuck.text);
+    assert.match(stuck.text, /--accept-unproven-delete database/);
+    const accepted = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+    assert.equal(accepted.code, 3, accepted.text);
+    assert.match(accepted.text, /^recorded as removed, not proven: database /m);
+    if (provider === 'bunny') assert.match(accepted.text, /no revoke of the service store token was sent/);
+    assert.equal((await world.read()).steps.database.state, 'deleted');
+  }));
+}
+
+test('bunny: nothing is accepted with a key that the provider does not take', () => fixture('bunny', async world => {
+  await lostDelete(world);
+  const before = await world.read();
+  world.env = { BUNNYNET_API_KEY: 'another-account-key' };
+  world.answer = () => new Response('', { status: 401 });
+  const refused = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+  assert.equal(refused.code, 2, refused.text);
+  assert.match(refused.text, /the provider did not take a read with this key/);
+  assert.deepEqual(await world.read(), before);
+}));
+
+test('bunny: the record holds the digest of the last key that read the install', () => fixture('bunny', async world => {
+  await installed(world);
+  assert.equal((await world.read()).keyMark, mark('fixture-account-key'));
+  world.env = { BUNNYNET_API_KEY: 'a-replaced-key-of-the-account' };
+  assert.equal((await world.run('upgrade')).code, 0);
+  assert.equal((await world.read()).keyMark, mark('a-replaced-key-of-the-account'));
 }));
 
 // A record edited by hand: the script marked as deleted, and a kept link to a zone of someone else.
@@ -336,7 +373,7 @@ test('bunny: a pull zone that cannot be shown to be ours is named, then accepted
   assert.doesNotMatch(left.text, /delete the record/);
   const early = await world.run('remove', '--accept-unproven-delete', 'pullzone');
   assert.equal(early.code, 2, early.text);
-  assert.match(early.text, /pullzone is neither/);
+  assert.match(early.text, /it is there, or it was not read/);
   world.state.pullzones.delete(zone);
   const unsaid = await world.run('remove');
   assert.match(unsaid.text, /If you deleted it, see --accept-unproven-delete pullzone/);
@@ -352,11 +389,12 @@ test('bunny: a pull zone is not accepted when nothing shows that the key sees th
   const zone = await zoneLeft(world);
   world.state.pullzones.delete(zone);
   const before = await world.read();
-  // As a key of another account: each read of a recorded resource finds nothing, and each list is empty.
+  // A key of another account: each read of a recorded resource finds nothing, and each list is empty.
+  world.env = { BUNNYNET_API_KEY: 'another-account-key' };
   for (const kind of ['database', 'script', 'pullzone']) world.state.emptyLists.add(kind);
   const refused = await world.run('remove', '--accept-unproven-delete', 'pullzone');
   assert.equal(refused.code, 2, refused.text);
-  assert.match(refused.text, /nothing in this run shows that this key sees the account/);
+  assert.match(refused.text, /this key cannot be shown to be of the same account/);
   assert.deepEqual(await world.read(), before);
   world.state.emptyLists.delete('database');
   const taken = await world.run('remove', '--accept-unproven-delete', 'pullzone');

@@ -77,18 +77,28 @@ If a create call gets no reply, the command stops and does not send it again. `s
 ## A delete that is not proven
 
 `remove` counts a resource as gone only after some reads in a row do not find it, and no list
-shows its id or name. An empty list proves nothing. If a delete was sent and you then changed
-the account key, `remove` cannot prove that delete, and it exits 3 each time. First look in the
-provider dashboard. If the resource is not there, add `--accept-unproven-delete KIND` to
-`remove` (with `--delete-store` for the database). It records the resource as removed, says
-that this is not proven, and exits 3. It takes only a resource whose delete was sent with
-another key. Each later `remove` of this record also exits 3.
+shows its id or name. An empty list proves nothing. `remove` cannot prove a delete, and it exits
+3 each time, when:
 
-On Bunny a key of another account also reads "absent". So the option takes a resource only when
-the same run shows that the key sees your account: a list shows another resource of the record,
-or the script of the record reads by its id. When the resource is the last one of the record,
-nothing can show that, and the option is refused. Then look in the dashboard of the account of
-the install, and delete the record file when nothing of it is left.
+- a delete was sent and you then changed the account key; or
+- you deleted the resource by hand.
+
+First look in the dashboard of the provider. If the resource is not there, add
+`--accept-unproven-delete KIND` to `remove` (`database`, `script` or `pullzone`; with
+`--delete-store` for the database). It records the resource as removed, says that this is not
+proven, and exits 3. Each later `remove` of this record also exits 3. When it accepts the
+database, no revoke of the service store token can be sent, and it says so.
+
+A Bunny key of another account also reads "absent". So the option is taken only when the key
+works (the provider answers a read) and one of these is true:
+
+- it is the key that the record holds. The record keeps 16 characters of a digest of the last
+  key that made or read a resource of the install. A Cloudflare record names its account; or
+- it reads a resource of the record.
+
+When the key was replaced and nothing of the record is left, the option is refused: this key
+cannot be shown to be of the same account. Look in the dashboard of the provider, and if nothing
+of the install is there, delete the record file by hand.
 
 A Bunny pull zone is deleted only when it is linked to the script of this install. If the
 script is not there and no link was kept, `remove` cannot show that the zone is yours. It does
@@ -96,8 +106,8 @@ not delete it. When everything else in the record is removed, or the store is ke
 choice, it prints the id, the name and the host name by which you can tell. If the zone is
 yours, delete it in the Bunny dashboard, then run `remove --accept-unproven-delete pullzone`.
 This records the zone as removed by you, not proven, and `remove` exits 3. It takes a zone only
-when it reads absent, when the script of this install is not linked to it, and, as above, when
-the same run shows that the key sees your account. Do not delete the record file while `remove` says so: the record is the
+when it reads absent, when the script of this install is not linked to it, and when the key is
+taken as above. Do not delete the record file while `remove` says so: the record is the
 only list of what can still be live.
 
 `status` does not read the store after `remove` ended its service tokens, because a read would
