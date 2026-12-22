@@ -1147,7 +1147,7 @@ jobs:
           node --test runtime/tests/opcache-size.test.mjs
       - name: a read with a method override is not sent twice and gets no retry advice (pagefeather#4037)
         # object-error.mjs mayWrite: `_method` (as PHP reads the name) or X-HTTP-Method-Override. Compares with the host PHP.
-        # Then 16 mutants, each must make its NAMED test not ok.
+        # Then 17 mutants, each must make its NAMED test not ok.
         run: |
           node --test runtime/tests/method-override.test.mjs
           bash runtime/tests/method-override-mutations.sh

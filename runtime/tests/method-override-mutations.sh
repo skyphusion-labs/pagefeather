@@ -45,7 +45,8 @@ CORE=object-error.mjs
 
 mutant "the method alone" $CORE "$OVER" 'return mayHaveWritten(request.method) || overridesMethod(request);' 'return mayHaveWritten(request.method);'
 mutant "every read may write" $CORE "$PLAIN" 'return mayHaveWritten(request.method) || overridesMethod(request);' 'return true;'
-mutant "one header spelling" $CORE "$OVER" "name.replace(/-/g, '_') === 'x_http_method_override'" "name === 'x-http-method-override'"
+mutant "one header spelling" $CORE "$OVER" "phpHeaderKey(name) === 'HTTP_X_HTTP_METHOD_OVERRIDE'" "name === 'x-http-method-override'"
+mutant "a dot in a header name kept" $CORE "$OVER" "phpHeaderKey(name) === 'HTTP_X_HTTP_METHOD_OVERRIDE'" "'HTTP_' + name.toUpperCase().replace(/-/g, '_') === 'HTTP_X_HTTP_METHOD_OVERRIDE'"
 mutant "the raw query name" $CORE "$QUERY" 'if (isPhpMethodName(name)) return true;' "if (name === '_method') return true;"
 mutant "no NUL cut" $CORE "$TABLE" ".split('\\0')[0]" ''
 mutant "leading spaces kept" $CORE "$TABLE" ".replace(/^ +/, '')" ''

@@ -55,6 +55,7 @@ const OVERRIDES = [
 	['', { 'x-http-method-override': 'DELETE' }], ['', { 'X-HTTP-Method-Override': 'DELETE' }],
 	// PHP reads every one of these as HTTP_X_HTTP_METHOD_OVERRIDE.
 	['', { x_http_method_override: 'DELETE' }], ['', { 'x_http-method_override': 'DELETE' }],
+	['', { 'X.HTTP.Method.Override': 'DELETE' }], ['', { 'x-http-method.override': 'DELETE' }],
 ];
 
 test('#4037: an overridden read is not repeated and gets no retry advice', async () => {

@@ -14,6 +14,7 @@
 // Seen on tsv1113w (2026-11-13): 4 admin writes and a login died this way, and 2 of the writes WERE
 // saved. Before #398 it was not classified, so it was thrown and the WfP dispatcher answered 502.
 // The match is on the stable text only, never on the reference id.
+import { phpHeaderKey } from './php-header-key.mjs';
 export const MEMORY_RESET = /exceeded its memory limit/i;
 export const STORAGE_RESET = /Durable Object storage caused object to be reset/i;
 export const OVERLOADED = /Durable Object is overloaded/i;
@@ -81,10 +82,12 @@ export function isPhpMethodName(name) {
 
 /**
  * #4037: WordPress takes the REST method from $_GET['_method'] or HTTP_X_HTTP_METHOD_OVERRIDE, so the transport method does
- * not say what the request can do. PHP reads "-" and "_" in a header name as the same character.
+ * not say what the request can do. A header is compared by its PHP key, never by its spelling (php-header-key.mjs): PHP
+ * reads "-", "." and "_" in a header name as the same character. The key rule also counts other punctuation, which only
+ * withholds a retry.
  */
 export function overridesMethod(request) {
-	for (const [name] of request.headers) if (name.replace(/-/g, '_') === 'x_http_method_override') return true;
+	for (const [name] of request.headers) if (phpHeaderKey(name) === 'HTTP_X_HTTP_METHOD_OVERRIDE') return true;
 	for (const name of new URL(request.url).searchParams.keys()) if (isPhpMethodName(name)) return true;
 	return false;
 }
