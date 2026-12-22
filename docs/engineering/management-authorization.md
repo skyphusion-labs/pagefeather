@@ -306,8 +306,10 @@ import `pages.mjs`.
 - Only a test change has a confirm button. It has no package and starts no work.
 - Each load of either page makes one challenge. When the limit of open challenges
   is reached, the service answers 429 with `limited` and `retryAfter` in
-  milliseconds. The page says when to try again and does not retry by itself.
-  The routes do not send this answer yet (#3894), and the tests stub it.
+  milliseconds. The page says how long to wait and does not retry by itself.
+- A confirm reply with `final: false` makes the page send the same finish body
+  again, with no new passkey prompt. It waits 1, 2 and 4 seconds, then stops and
+  shows the last reported state, `running`.
 
 The tests run the pages in headless Google Chrome with a virtual authenticator
 (`management/pages_browser_test.mjs`). Set `PF_CHROME` if the browser is not in a

@@ -72,8 +72,10 @@ export const messages = Object.freeze({
 // The page says when to try again and never tries by itself.
 export function limitedText(retryAfter, action) {
   const wait = Number.isFinite(retryAfter) && retryAfter > 0 && retryAfter <= 300000 ? retryAfter : 300000;
-  const at = new Date(Date.now() + Math.ceil(wait / 1000) * 1000).toISOString().slice(11, 19);
-  return 'Too many passkey requests are open. Nothing changed. Wait until ' + at + ' UTC, then ' + action + '.';
+  const seconds = Math.ceil(wait / 1000);
+  const at = new Date(Date.now() + seconds * 1000).toISOString().slice(11, 19);
+  return 'Too many passkey requests are open. Nothing changed. Wait ' + seconds + ' seconds, until ' + at +
+    ' UTC, then ' + action + '.';
 }
 
 // The text for a failed step that writes. A lost reply can hide a change.
@@ -177,6 +179,8 @@ const { api, operation: operationId } = document.querySelector('main').dataset;
 const confirmButton = byId('confirm'), refuseButton = byId('refuse'), buttons = [confirmButton, refuseButton];
 const TEST_ACTION = 'packages.test_change';
 const MEMBER_LIMIT = 20;
+// The waits before each repeat of a finish step that is not final. Then it stops.
+const RETRY_WAITS = [1000, 2000, 4000];
 // Make a new challenge before the old one ends. The server decides expiry.
 const FRESH = 240000;
 const gone = 'This change cannot be shown. It may have expired or been decided already, or this link is for a different site. Nothing changed.';
@@ -248,9 +252,15 @@ function finished(purpose, done) {
   remove();
   say('');
   byId('done-title').textContent = purpose === 'confirm' ? 'Confirmed' : 'Refused';
-  byId('done-text').textContent = purpose === 'confirm'
-    ? 'The service recorded your confirmation. This test change starts no work.'
-    : 'The service recorded your refusal. This change does not run.';
+  // Say what the service reported, not what the person asked for.
+  let text = 'The service recorded your refusal. This change does not run.';
+  if (purpose === 'confirm') {
+    text = done.state === 'completed'
+      ? 'The service recorded your confirmation. The test change is completed. It started no work.'
+      : 'The service recorded your confirmation, but it did not report the end of the test change. ' +
+        'The last reported state is running. Do not confirm it again. The next confirmation on this site ends it first.';
+  }
+  byId('done-text').textContent = text;
   // The address comes from the enrollment in the store, never from the page URL.
   let origin = '';
   try {
@@ -262,6 +272,19 @@ function finished(purpose, done) {
   if (origin) back.href = origin + '/?pagefeather_change=' + encodeURIComponent(done.changeId);
   byId('done').hidden = false;
   byId('done-title').focus();
+}
+
+// Not final: the confirmation counts, but its end is not stored yet. The same body
+// sent again stores it, with no new passkey request. A failed repeat changes nothing.
+async function settle(body, done) {
+  say('Your confirmation is recorded. Wait. The service is ending the test change.');
+  for (const wait of RETRY_WAITS) {
+    if (done.final) break;
+    await new Promise(resolve => setTimeout(resolve, wait));
+    const again = await post(api, 'decision/finish', body);
+    if (again.kind === 'ok') done = again;
+  }
+  return done;
 }
 
 async function decide(purpose) {
@@ -286,11 +309,12 @@ async function decide(purpose) {
     say(messages.stopped);
     return enable(true);
   }
-  const done = await post(api, 'decision/finish', { operationId, purpose, nonce: begun.nonce,
+  const body = { operationId, purpose, nonce: begun.nonce,
     credentialId: toBase64(assertion.rawId), clientDataJSON: toBase64(assertion.response.clientDataJSON),
     authenticatorData: toBase64(assertion.response.authenticatorData),
-    signature: toBase64(assertion.response.signature) });
-  if (done.kind === 'ok') return finished(purpose, done);
+    signature: toBase64(assertion.response.signature) };
+  const done = await post(api, 'decision/finish', body);
+  if (done.kind === 'ok') return finished(purpose, done.final ? done : await settle(body, done));
   if (done.kind === 'lost' || done.kind === 'unknown') remove();
   else enable(true);
   say(failureText(done.kind));

@@ -23,7 +23,7 @@ async function won(promise) {
 }
 
 // A browser, the local host with the pages on, and a store with one enrolled site.
-async function world(run, { wrap = handler => handler } = {}) {
+async function world(run, { wrap = handler => handler, failedEnds = 0 } = {}) {
   const dir = await Deno.makeTempDir({ prefix: 'pf-pages-' });
   const db = new DatabaseSync(dir + '/store.sqlite');
   let server, browser;
@@ -35,7 +35,10 @@ async function world(run, { wrap = handler => handler } = {}) {
     let handler;
     server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, request => handler(request));
     const origin = localOrigin('http://localhost:' + server.addr.port, server.addr.port);
-    const flow = passkeyFlow({ store: f.store, origin: origin.origin, rpId: origin.rpId });
+    // The store does not take the end of a test change this many times.
+    const completeTest = input => failedEnds-- > 0 ? { kind: 'unavailable' } : f.store.operations.completeTest(input);
+    const store = { ...f.store, operations: { ...f.store.operations, completeTest } };
+    const flow = passkeyFlow({ store, origin: origin.origin, rpId: origin.rpId });
     handler = wrap(localHandler({ origin, auth: {}, pages: passkeyPages({ flow }) }));
     browser = await launch();
     const page = await browser.tab();
@@ -184,7 +187,8 @@ pages('confirm: the site and every item stand above the button, and the keyboard
   await page.until('!' + hidden('done'));
   assert.equal(await page.value(text('done-title')), 'Confirmed');
   assert.equal(await page.value('document.activeElement.id'), 'done-title');
-  assert.equal(await api.state(change), 'running');
+  assert.equal(await api.state(change), 'completed');
+  assert.match(await page.value(text('done-text')), /is completed. It started no work/);
   assert.equal(await page.value('document.getElementById("back").href'),
     'https://wp.example/?pagefeather_change=' + change.changeId);
   await api.noButtons();
@@ -304,7 +308,7 @@ pages('a cancelled passkey request changes nothing and can be tried again', asyn
   await page.value('navigator.credentials.get = window.real; true');
   await page.activate('confirm');
   await page.until('!' + hidden('done'));
-  assert.equal(await api.state(change), 'running');
+  assert.equal(await api.state(change), 'completed');
 });
 
 // The reply to a finish step is lost after the store did the work.
@@ -320,7 +324,7 @@ pages('a lost reply says that the result is not known and offers no second try',
   await page.activate('confirm');
   await api.status('The result is not known');
   await api.noButtons();
-  assert.equal(await api.state(change), 'running');
+  assert.equal(await api.state(change), 'completed');
 }, { wrap: lose('decision/finish') });
 
 pages('a lost reply to a registration says that the result is not known', async api => {
@@ -353,61 +357,137 @@ pages('a change that differs from the one shown is shown again before any passke
   assert.equal(await api.state(change), 'queued');
 }, { wrap: changeSecondRead });
 
-// The reply of the limit, as the passkey routes will send it (#3894). This is a
-// stub: the real path is not in this base.
-const limit = (step, when, retryAfter = 120000) => handler => {
-  let seen = 0;
-  return request => request.url.endsWith(step) && ++seen === when
-    ? Response.json({ error: { kind: 'limited', retryAfter } }, { status: 429 }) : handler(request);
-};
-// The stated time is now plus the wait, and the page sends nothing more by itself.
-async function limited(api, action, begins) {
-  await api.status('Too many passkey requests are open');
-  const message = await api.page.value(text('status'));
-  const stated = /Wait until (\d\d):(\d\d):(\d\d) UTC/.exec(message);
-  assert.ok(stated && message.endsWith(action + '.'), message);
-  const day = 86400, at = stated[1] * 3600 + +stated[2] * 60 + +stated[3];
-  const wait = (at - Math.floor(Date.now() / 1000) % day + day) % day;
-  assert.ok(wait > 100 && wait <= 121, message);
-  await new Promise(resolve => setTimeout(resolve, 1500));
-  assert.equal(api.page.requests.filter(request => request.url.endsWith('/begin')).length, begins);
+// Count the passkey requests of the page, and confirm one test change.
+async function confirmCounted(api) {
+  const { page } = api;
+  await api.enrolled();
+  const change = await api.change();
+  await api.open(change);
+  await page.value('window.asked = 0; window.real = navigator.credentials.get.bind(navigator.credentials); ' +
+    'navigator.credentials.get = options => { window.asked++; return window.real(options); }; true');
+  page.requests.length = 0;
+  await page.activate('confirm');
+  await page.until('!' + hidden('done'));
+  return change;
+}
+const finishes = page => page.requests.filter(request => request.url.endsWith('/decision/finish'));
+// The same body each time, and no second passkey request.
+async function sameReply(api, count) {
+  const sent = finishes(api.page);
+  assert.equal(sent.length, count);
+  assert.ok(sent[0].postData && sent.every(request => request.postData === sent[0].postData));
+  assert.equal(await api.page.value('window.asked'), 1);
 }
 
+pages('not final: the page sends the same reply again until the test change is completed', async api => {
+  const { page } = api, change = await confirmCounted(api);
+  await sameReply(api, 3);
+  assert.equal(await api.state(change), 'completed');
+  assert.match(await page.value(text('done-text')), /is completed. It started no work/);
+  await api.noButtons();
+}, { failedEnds: 2 });
+
+// The reply to one repeat is lost.
+const loseSecond = handler => {
+  let finished = 0;
+  return async request => request.url.endsWith('/decision/finish') && ++finished === 2
+    ? new Response('lost', { status: 502 }) : handler(request);
+};
+pages('not final: a repeat that gets no reply is followed by another one', async api => {
+  const { page } = api, change = await confirmCounted(api);
+  await sameReply(api, 3);
+  assert.equal(await api.state(change), 'completed');
+  assert.match(await page.value(text('done-text')), /is completed/);
+}, { failedEnds: 1, wrap: loseSecond });
+
+pages('not final: after a limit of tries the page stops and shows the real state', async api => {
+  const { page } = api, change = await confirmCounted(api);
+  await sameReply(api, 4);
+  assert.equal(await api.state(change), 'running');
+  assert.equal(await page.value(text('done-title')), 'Confirmed');
+  assert.match(await page.value(text('done-text')), /did not report the end.*last reported state is running/);
+  await api.noButtons();
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  assert.equal(finishes(page).length, 4);
+}, { failedEnds: Infinity });
+
+// The reply to each repeat is lost.
+const loseRepeats = handler => {
+  let finished = 0;
+  return async request => {
+    const response = await handler(request);
+    return request.url.endsWith('/decision/finish') && ++finished > 1 ? new Response('lost', { status: 502 }) : response;
+  };
+};
+pages('not final: with no reply to any repeat, the page keeps the last reported state and the return link', async api => {
+  const { page } = api, change = await confirmCounted(api);
+  await sameReply(api, 4);
+  assert.match(await page.value(text('done-text')), /last reported state is running/);
+  assert.equal(await page.value('document.getElementById("back").href'),
+    'https://wp.example/?pagefeather_change=' + change.changeId);
+}, { failedEnds: 1, wrap: loseRepeats });
+
+// Take every live challenge of one operation or one link, as other requests can.
+async function fill(begin, count) {
+  for (let i = 0; i < count; i++) assert.equal((await begin()).kind, 'ok');
+}
+// The stated time is now plus the wait, and the page sends nothing more by itself.
+async function limited(api, action, most = 300) {
+  await api.status('Too many passkey requests are open');
+  const message = await api.page.value(text('status'));
+  const stated = /Wait (\d+) seconds, until (\d\d):(\d\d):(\d\d) UTC/.exec(message);
+  assert.ok(stated && message.endsWith(action + '.'), message);
+  const seconds = +stated[1], day = 86400, at = stated[2] * 3600 + +stated[3] * 60 + +stated[4];
+  const wait = (at - Math.floor(Date.now() / 1000) % day + day) % day;
+  assert.ok(seconds > most - 30 && seconds <= most && Math.abs(wait - seconds) <= 5, message);
+  const begins = () => api.page.requests.filter(request => request.url.endsWith('/begin')).length;
+  assert.equal(begins(), 1);
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(begins(), 1);
+}
+const expireChallenges = api => api.sql('UPDATE challenges SET expires_at = 1');
+
 pages('limit at the registration page: it says when, and shows the address before any passkey', async api => {
-  const { page } = api;
-  await page.goto(api.registerPage(await api.link()));
-  await limited(api, 'press the button again', 1);
+  const { page, flow } = api, link = await api.link();
+  await fill(() => flow.beginRegistration({ ...site, link }), 5);
+  await page.goto(api.registerPage(link));
+  await limited(api, 'press the button again');
+  await expireChallenges(api);
   await page.activate('register');
   await api.status('Check the WordPress admin address');
   assert.equal(await page.value(text('site-address')), 'https://wp.example');
   assert.equal((await page.credentials()).length, 0);
   await page.activate('register');
   await page.until('!' + hidden('done'));
-}, { wrap: limit('registration/begin', 1) });
+});
 
 pages('limit at the load of a change: it says when and offers no button', async api => {
-  const { page } = api;
+  const { page, flow } = api;
   await api.enrolled();
   const change = await api.change();
+  await fill(() => flow.beginDecision({ ...site, operationId: change.operationId, purpose: 'confirm' }), 5);
   page.requests.length = 0;
   await page.goto(api.changePage(change));
-  await limited(api, 'load this page again', 1);
+  await limited(api, 'load this page again');
   await api.noButtons();
   assert.ok(await page.value(hidden('change')));
-}, { wrap: limit('decision/begin', 1) });
+});
 
 pages('limit at a second try on a change: it says when and keeps the buttons', async api => {
-  const { page } = api;
+  const { page, flow } = api;
   await api.enrolled();
   const change = await api.change();
   await api.open(change);
+  await fill(() => flow.beginDecision({ ...site, operationId: change.operationId, purpose: 'confirm' }), 4);
   await page.value('navigator.credentials.get = () => Promise.reject(new DOMException("no", "NotAllowedError")); true');
   await page.activate('confirm');
   await api.status('did not finish');
   page.requests.length = 0;
+  // The oldest request ends sooner, so the page must state the wait of the service.
+  await api.sql('UPDATE challenges SET expires_at = expires_at - 200000');
   // A cancelled request keeps its challenge. The other decision needs a new one.
   await page.activate('refuse');
-  await limited(api, 'press the button again', 1);
+  await limited(api, 'press the button again', 100);
   assert.ok(await page.value('[...document.querySelectorAll("#confirm, #refuse")].every(b => !b.hidden && !b.disabled)'));
   assert.equal(await api.state(change), 'queued');
-}, { wrap: limit('decision/begin', 2) });
+});
