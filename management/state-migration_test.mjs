@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initializeAuthority, sqliteAuthority } from './state-sqlite.mjs';
 import { previewMigration, pauseMigration, pausedSnapshot, activateMigration, resumeSource, rollbackMigration } from './state-migration.mjs';
-import { operationStore } from './operations.mjs';
+import { operationStore } from './fixtures/store-v1.mjs';
 
 const refused = code => e => e.code === code;
 const args = f => ({ authority: f.authority, source: f.source, destination: f.destination,
@@ -147,12 +147,13 @@ test('a version 2 store is refused as a snapshot source and as a destination', a
   const f = createStateFixture();
   const { readFileSync } = await import('node:fs');
   const { DatabaseSync } = await import('node:sqlite');
-  const { initializeStoreIdentity, sqliteStateAdapter } = await import('./state-sqlite.mjs');
+  const { sqliteStateAdapter } = await import('./state-sqlite.mjs');
   const { readSnapshot } = await import('./state-snapshot.mjs');
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-    initializeStoreIdentity(db, 'store-v2');
+    // The product code refuses to make this table in a version 2 store.
+    db.exec("CREATE TABLE controller_store_identity (singleton INTEGER PRIMARY KEY, store_id TEXT); INSERT INTO controller_store_identity VALUES (1, 'store-v2')");
     const adapter = sqliteStateAdapter(db, { storeId: 'store-v2', controllerId: 'controller-v2', authority: f.authority });
     await assert.rejects(async () => readSnapshot(adapter, { at: 1000 }), refused('incompatible'));
     pauseMigration(args(f));

@@ -20,6 +20,10 @@ export const MAX_TTL = Object.freeze({
   approval: 300000, challenge: 300000, link: 600000, registration: 86400000, operation: 86400000,
   token: 366 * 86400000,
 });
+// Live challenges for one operation, and for one registration link.
+export const MAX_LIVE_CHALLENGES = 5;
+// Expired challenges that one new challenge removes.
+export const EXPIRED_BATCH = 10;
 const allActions = Object.values(actions);
 const readActions = [actions.operationsRead, actions.siteRead, actions.preflight, actions.approve];
 const writeActions = allActions.filter(action => !readActions.includes(action));
@@ -68,6 +72,10 @@ export async function shortCode(publicKey) {
   return (await sha256(publicKey)).slice(0, 16).match(/.{4}/g).join('-');
 }
 
+// An audit row stores this digest. It has no secret key, so it finds a changed
+// row, but not a chain that was made again from that row to the end.
+const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+
 export const newClaimId = () => crypto.randomUUID();
 
 const all = (...conditions) => conditions.reduce((left, right) => sql`${left} AND ${right}`);
@@ -78,7 +86,6 @@ const authority = ({ token, tenant, principal, site, action }) => sql`EXISTS (
   WHERE t.digest = ${token} AND t.tenant = ${tenant} AND t.principal = ${principal}
     AND t.revoked_at IS NULL AND t.expires_at > ${NOW} AND g.site = ${site} AND g.action = ${action})`;
 const principalOf = digest => sql`(SELECT principal FROM tokens WHERE digest = ${digest})`;
-const byPrincipal = digest => sql`(SELECT 'principal:' || principal FROM tokens WHERE digest = ${digest})`;
 
 const requesterCurrent = authority({
   token: sql`o.requester_token`, tenant: sql`o.tenant`, principal: sql`o.principal`,
@@ -109,20 +116,24 @@ export function managementStore(driver, { storeId, generation }) {
   const read = async statement => (await driver.read(statement)).rows;
   const one = async statement => (await read(statement))[0] ?? null;
 
-  // effects is a function of the condition that the claim row exists.
+  // effects is a function of the condition that the claim row exists. actor is
+  // the name of an operator, or { kind, name }. The host must know all of it,
+  // because the digest of the audit row covers it.
   async function write({ claimId, event, tenant = null, site = null, subject, actor }, where, effects, fence = writer) {
     check({ claimId }, { claimId: 'uuid' });
     if (typeof actor === 'string') {
       check({ actor }, { actor: 'id' });
       actor = 'operator:' + actor;
-    }
-    const digest = await sha256(JSON.stringify([1, claimId, event, tenant, site, subject]));
+    } else actor = actor.kind + ':' + actor.name;
+    const digest = await auditDigest({ claim_id: claimId, event, tenant, site, subject, actor });
     const won = sql`EXISTS (SELECT 1 FROM audit WHERE claim_id = ${claimId})`;
     const statements = [sql`INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest, previous)
       SELECT ${claimId}, ${tenant}, ${site}, ${event}, ${subject}, ${actor}, ${NOW}, ${digest},
         (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)
       WHERE ${fence} AND ${where}`];
     for (const effect of effects(won, claimId)) {
+      // Removal of old rows can find nothing to remove.
+      if (effect.optional) { statements.push(effect.optional); continue; }
       // An effect that changes no row must cancel the claim too. The CHECK on
       // write_guard fails the transaction.
       statements.push(effect, sql`INSERT INTO write_guard (ok) SELECT 0 WHERE changes() = 0 AND ${won}`);
@@ -141,6 +152,33 @@ export function managementStore(driver, { storeId, generation }) {
   const scope = { tenant: 'id', site: 'id' };
   const operationRow = (tenant, site, id, conditions) => sql`EXISTS (SELECT 1 FROM operations o
     WHERE o.id = ${id} AND o.tenant = ${tenant} AND o.site = ${site} AND ${conditions})`;
+
+  const tenants = {
+    add({ claimId, actor, tenant }) {
+      check({ actor, tenant }, { actor: 'id', tenant: 'id' });
+      return write({ claimId, event: 'tenant.add', tenant, subject: tenant, actor },
+        sql`NOT EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`,
+        won => [sql`INSERT INTO tenants (id) SELECT ${tenant} WHERE ${won}`]);
+    },
+  };
+  const tenantExists = tenant => sql`EXISTS (SELECT 1 FROM tenants WHERE id = ${tenant})`;
+  const principals = {
+    add({ claimId, actor, tenant, principal }) {
+      check({ actor, tenant, principal }, { actor: 'id', tenant: 'id', principal: 'id' });
+      return write({ claimId, event: 'principal.add', tenant, subject: principal, actor },
+        sql`${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM principals WHERE tenant = ${tenant} AND id = ${principal})`,
+        won => [sql`INSERT INTO principals (tenant, id) SELECT ${tenant}, ${principal} WHERE ${won}`]);
+    },
+  };
+  const sites = {
+    add({ claimId, actor, tenant, site }) {
+      check({ actor, tenant, site }, { actor: 'id', ...scope });
+      return write({ claimId, event: 'site.add', tenant, site, subject: site, actor },
+        sql`${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})`,
+        won => [sql`INSERT INTO sites (tenant, id) SELECT ${tenant}, ${site} WHERE ${won}`]);
+    },
+    list: tenant => read(sql`SELECT tenant, id FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+  };
 
   const tokens = {
     // digest is the SHA-256 of the token. The store never sees the token.
@@ -174,6 +212,9 @@ export function managementStore(driver, { storeId, generation }) {
     };
   }
   const grants = {
+    // The grants of one site. site null gives the grants for the tenant only.
+    list: (tenant, site) => read(sql`SELECT tenant, principal, site, action FROM grants
+      WHERE tenant = ${tenant} AND site IS ${site} ORDER BY principal, action`),
     // site null is a grant for the tenant only. It never authorizes a site.
     add(input) {
       const { claimId, actor, tenant, principal, site, action } = input;
@@ -262,7 +303,7 @@ export function managementStore(driver, { storeId, generation }) {
           sql`EXISTS (SELECT 1 FROM policies WHERE tenant = ${tenant} AND site = ${site} AND revision = ${policyRevision})`);
       }
       const result = await write({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
-        actor: byPrincipal(requesterDigest) }, all(...conditions),
+        actor: { kind: 'token', name: requesterDigest } }, all(...conditions),
       won => [sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
           request, required_action, requester_token, expires_at, change_id, enrollment_revision, policy_revision)
         SELECT ${claimId}, ${tenant}, ${principal}, ${site}, ${key}, ${digest}, 'queued', ${NOW}, ${NOW},
@@ -282,7 +323,7 @@ export function managementStore(driver, { storeId, generation }) {
     cancel({ claimId, tenant, site, operationId, requesterDigest }) {
       check({ tenant, site, operationId, requesterDigest }, { ...scope, operationId: 'uuid', requesterDigest: 'digest' });
       const requester = authority({ token: requesterDigest, tenant, principal: sql`o.principal`, site, action: sql`o.required_action` });
-      return write({ claimId, event: 'operation.cancel', tenant, site, subject: operationId, actor: byPrincipal(requesterDigest) },
+      return write({ claimId, event: 'operation.cancel', tenant, site, subject: operationId, actor: { kind: 'token', name: requesterDigest } },
         operationRow(tenant, site, operationId, sql`o.state = 'queued' AND ${requester}`),
         won => [sql`UPDATE operations SET state = 'cancelled', updated = ${NOW} WHERE id = ${operationId} AND ${won}`]);
     },
@@ -300,7 +341,7 @@ export function managementStore(driver, { storeId, generation }) {
       const approver = authority({ token: sql`a.approver_token`, tenant: sql`a.tenant`,
         principal: sql`a.approver`, site: sql`a.site`, action: actions.approve });
       return write({ claimId, event: 'operation.claim', tenant, site, subject: operationId,
-        actor: sql`(SELECT 'principal:' || approver FROM approvals WHERE id = ${approvalId})` },
+        actor: { kind: 'approval', name: approvalId } },
       operationRow(tenant, site, operationId, all(tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
         sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id
           AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}
@@ -348,7 +389,7 @@ export function managementStore(driver, { storeId, generation }) {
         { ...scope, operationId: 'uuid', approverDigest: 'digest', configRevision: 'id' });
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
-      return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: byPrincipal(approverDigest) },
+      return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: { kind: 'token', name: approverDigest } },
         operationRow(tenant, site, operationId, all(queued, tokenApproves, requesterCurrent, revisionsCurrent,
           authority({ token: approverDigest, tenant, principal: approver, site, action: actions.approve }),
           sql`${approver} <> o.principal`)),
@@ -390,8 +431,7 @@ export function managementStore(driver, { storeId, generation }) {
       WHERE k.tenant = o.tenant AND k.site = o.site AND k.credential_id = ${credentialId} AND g.action = o.required_action)`;
     if (confirm) conditions.push(onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
-      actor: sql`(SELECT 'passkey:' || principal FROM passkeys WHERE tenant = ${tenant} AND site = ${site}
-        AND credential_id = ${credentialId})` },
+      actor: { kind: 'passkey', name: credentialId } },
     operationRow(tenant, site, operationId, all(...conditions)),
     won => [
       useChallenge(challengeDigest, claimId, won),
@@ -405,25 +445,33 @@ export function managementStore(driver, { storeId, generation }) {
     ]);
   }
 
+  // Any person can ask a page for a challenge, so the number is limited here.
+  const belowLimit = match => sql`(SELECT count(*) FROM challenges WHERE ${match} AND used_claim IS NULL
+    AND expires_at > ${NOW}) < ${MAX_LIVE_CHALLENGES}`;
+  const removeExpired = won => ({ optional: sql`DELETE FROM challenges WHERE ${won} AND digest IN (
+    SELECT digest FROM challenges WHERE used_claim IS NULL AND expires_at <= ${NOW} ORDER BY expires_at LIMIT ${EXPIRED_BATCH})` });
+
   const challenges = {
     // digest is the SHA-256 of the random challenge. The change digest and the
-    // revisions come from the stored operation, never from the caller.
+    // revisions come from the stored operation, never from the caller. actor is
+    // the page that asked. The person is not known yet.
     issue({ claimId, actor, tenant, site, purpose, digest, ttl, operationId = null, linkDigest = null }) {
       check({ actor, tenant, site, digest }, { actor: 'id', ...scope, digest: 'digest' });
       const expires = lifetime(ttl, MAX_TTL.challenge);
-      const row = { claimId, event: 'challenge.' + purpose, tenant, site, subject: digest, actor };
+      const row = { claimId, event: 'challenge.' + purpose, tenant, site, subject: digest, actor: { kind: 'page', name: actor } };
       if (purpose === 'register' && operationId === null) {
         check({ linkDigest }, { linkDigest: 'digest' });
-        return write(row, linkLive(tenant, site, linkDigest),
-          won => [sql`INSERT INTO challenges (digest, tenant, site, purpose, link_digest, enrollment_revision, expires_at)
+        return write(row, sql`${linkLive(tenant, site, linkDigest)} AND ${belowLimit(sql`link_digest = ${linkDigest}`)}`,
+          won => [removeExpired(won), sql`INSERT INTO challenges (digest, tenant, site, purpose, link_digest, enrollment_revision, expires_at)
             SELECT ${digest}, l.tenant, l.site, ${purpose}, l.digest, l.enrollment_revision, ${expires}
             FROM registration_links l WHERE l.digest = ${linkDigest} AND ${won}`]);
       }
       if (!['confirm', 'refuse'].includes(purpose) || linkDigest !== null) throw new Error('Invalid store input: purpose');
       check({ operationId }, { operationId: 'uuid' });
       return write(row,
-        operationRow(tenant, site, operationId, all(queued, revisionsCurrent, sql`o.enrollment_revision IS NOT NULL`)),
-        won => [sql`INSERT INTO challenges (digest, tenant, site, purpose, operation_id, change_digest,
+        operationRow(tenant, site, operationId, all(queued, revisionsCurrent, sql`o.enrollment_revision IS NOT NULL`,
+          belowLimit(sql`operation_id = ${operationId}`))),
+        won => [removeExpired(won), sql`INSERT INTO challenges (digest, tenant, site, purpose, operation_id, change_digest,
             enrollment_revision, policy_revision, expires_at)
           SELECT ${digest}, o.tenant, o.site, ${purpose}, o.id, o.digest, o.enrollment_revision, o.policy_revision, ${expires}
           FROM operations o WHERE o.id = ${operationId} AND ${won}`]);
@@ -462,7 +510,7 @@ export function managementStore(driver, { storeId, generation }) {
       const expires = lifetime(ttl, MAX_TTL.registration);
       const code = await shortCode(publicKey);
       return write({ claimId, event: 'passkey.register', tenant, site, subject: claimId,
-        actor: sql`(SELECT 'link:' || principal FROM registration_links WHERE digest = ${linkDigest})` },
+        actor: { kind: 'link', name: linkDigest } },
       all(linkLive(tenant, site, linkDigest), sql`EXISTS (SELECT 1 FROM challenges c WHERE c.digest = ${challengeDigest}
         AND c.purpose = 'register' AND c.link_digest = ${linkDigest} AND c.tenant = ${tenant} AND c.site = ${site}
         AND c.used_claim IS NULL AND c.expires_at > ${NOW})`),
@@ -540,10 +588,38 @@ export function managementStore(driver, { storeId, generation }) {
     } catch { return { kind: 'unknown', claimId }; }
   }
 
+  const audit = {
+    // principal is found from the token, link, approval or passkey that the row
+    // names. It is null for an operator and for a page.
+    list: tenant => read(sql`SELECT a.*, CASE substr(a.actor, 1, instr(a.actor, ':') - 1)
+        WHEN 'token' THEN (SELECT principal FROM tokens WHERE digest = substr(a.actor, 7))
+        WHEN 'link' THEN (SELECT principal FROM registration_links WHERE digest = substr(a.actor, 6))
+        WHEN 'approval' THEN (SELECT approver FROM approvals WHERE id = substr(a.actor, 10))
+        WHEN 'passkey' THEN (SELECT principal FROM passkeys WHERE tenant = a.tenant AND site = a.site
+          AND credential_id = substr(a.actor, 9)) END AS principal
+      FROM audit a WHERE a.tenant = ${tenant} ORDER BY a.seq`),
+    // Read all rows of the store in order and give the first bad row. Keep the
+    // count and the last digest in another place: only they show lost last rows.
+    async verify({ pageSize = 500 } = {}) {
+      check({ pageSize }, { pageSize: 'positive' });
+      let count = 0, seq = 0, last = null;
+      for (;;) {
+        const page = await read(sql`SELECT * FROM audit WHERE seq > ${seq} ORDER BY seq LIMIT ${pageSize}`);
+        for (const row of page) {
+          const reason = row.previous !== last ? 'previous' : row.digest !== await auditDigest(row) ? 'digest' : null;
+          if (reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason };
+          ({ seq, digest: last } = row);
+          count++;
+        }
+        if (page.length < pageSize) return { ok: true, count, last };
+      }
+    },
+  };
+
   return {
     // The database clock decides expiry here too, before the host sees the row.
     auth: authStore((text, params) => read({ sql: text, params }), ' AND expires_at > ' + NOW.sql),
-    tokens, grants, enrollments, policies, operations, approvals, challenges, passkeys, writers, resolve,
-    audit: { list: tenant => read(sql`SELECT * FROM audit WHERE tenant = ${tenant} ORDER BY seq`) },
+    tenants, principals, sites, tokens, grants, enrollments, policies, operations, approvals, challenges, passkeys,
+    writers, audit, resolve,
   };
 }

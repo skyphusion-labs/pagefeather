@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { sqliteAuthority, sqliteStateAdapter } from '../../../management/state-sqlite.mjs';
-import { approvalStore } from '../../../management/approvals.mjs';
+import { approvalStore } from '../../../management/fixtures/store-v1.mjs';
 
 const db = new DatabaseSync(workerData.store);
 const control = new DatabaseSync(workerData.control);

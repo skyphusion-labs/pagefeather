@@ -28,19 +28,72 @@ arrive. Never send the change again with a new claim ID.
 
 The database clock decides each expiry. The clock of the host does not.
 
+Only `management/store.mjs` and `management/schema.mjs` write to a version 2
+store. A test reads the other modules of `management/` and fails if one of them
+contains a write. `operationStore` in `management/operations.mjs` only reads.
+`management/state-sqlite.mjs` writes version 1 stores, and it refuses a version 2
+store.
+
+The operator methods `tenants.add`, `principals.add` and `sites.add` make the
+first rows of a tenant. `sites.list(tenant)` gives the sites of a tenant.
+`grants.list(tenant, site)` gives the grants of one site.
+
+The request, the digest and the action of an operation are permanent. A trigger
+refuses a change. It permits only that the request text becomes empty.
+
+## Limit on challenges
+
+Any person who can open a page can ask it for a challenge. Therefore one
+operation, and one registration link, can have at most 5 live challenges. The
+statement that adds the challenge counts them. At the limit it adds nothing: no
+challenge and no audit row. An expired or used challenge does not count.
+
+Each new challenge also removes at most 10 expired challenges that were not
+used. The audit rows of those challenges stay.
+
 ## Writer authority
 
 The table `writer_authority` has one row: the store ID, a generation and a
 phase. Each write checks all three. `writers.advance` moves the generation, and
 then each write of the old generation changes nothing.
 
+A service takes its store ID and its generation from its own configuration. It
+must never read the generation from the store. A service that does so would
+follow each move of the authority, and then no move could stop it.
+`managementStore` refuses to start without a generation. A test fails if a
+module of the service reads `writers.get` or the table `writer_authority`. The
+operator tool can read them, to compare the store with its own record.
+
 ## Audit record
 
-A trigger refuses an update or a delete of an audit row. Each row holds the
-digest of the row before it, so a lost or moved row is visible. The digest
-does not cover the time. A person who can write to the database can drop the
-triggers and make a new chain. The audit record does not protect against that
-person.
+A trigger refuses an update or a delete of an audit row. The digest of a row
+covers its claim ID, event, tenant, site, subject and actor. Each row also holds
+the digest of the row before it.
+
+The actor says who acted:
+
+| Actor | Meaning |
+| --- | --- |
+| `operator:<name>` | A person at the operator command |
+| `token:<digest>` | A bearer token |
+| `approval:<approval ID>` | The approval that started the work |
+| `passkey:<credential ID>` | A passkey that confirmed or refused |
+| `link:<digest>` | A registration link |
+| `page:<name>` | A page that asked for a challenge. The person is not known yet |
+
+`audit.verify()` reads all rows in order and reports the first bad row. The
+reason is `digest` if the row does not agree with its own digest, and `previous`
+if it does not follow the row before it. If all rows are good, it gives the
+number of rows and the last digest.
+
+`audit.verify()` has these limits:
+
+- The digest does not cover the time of the row.
+- If the last rows are lost, the other rows are still good. To find this, keep
+  the number of rows and the last digest in another place and compare them.
+- The digest has no secret key. A person who can write to the database can drop
+  the triggers and make a new chain. The audit record does not protect against
+  that person.
 
 ## Schema version 2
 

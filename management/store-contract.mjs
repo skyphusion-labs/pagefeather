@@ -9,7 +9,7 @@ import { actions } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
 import { StoreError } from './store-driver.mjs';
-import { managementStore, newClaimId, shortCode } from './store.mjs';
+import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, managementStore, newClaimId, shortCode } from './store.mjs';
 
 export const schemaText = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const digestOf = seed => issueToken(seed).digest;
@@ -40,14 +40,16 @@ export function beforeNextWrite(driver, fn) {
 
 export async function setup(host, create = managementStore) {
   const { driver } = host;
-  await driver.atomic([
-    "INSERT INTO tenants VALUES ('t'), ('u')",
-    "INSERT INTO principals VALUES ('t', 'dev'), ('t', 'lead'), ('u', 'dev'), ('u', 'lead')",
-    "INSERT INTO sites VALUES ('t', 's'), ('t', 's2'), ('u', 's')",
-  ].map(sql => ({ sql, params: [] })));
   const identity = { storeId: 'store-1', generation: 1 };
   const store = create(driver, identity);
   await kind(store.writers.initialize({ claimId: id(), actor: 'op' }), 'won');
+  for (const [tenant, sites] of [['t', ['s', 's2']], ['u', ['s']]]) {
+    await kind(store.tenants.add({ claimId: id(), actor: 'op', tenant }), 'won');
+    for (const principal of ['dev', 'lead']) {
+      await kind(store.principals.add({ claimId: id(), actor: 'op', tenant, principal }), 'won');
+    }
+    for (const site of sites) await kind(store.sites.add({ claimId: id(), actor: 'op', tenant, site }), 'won');
+  }
   const f = { ...host, store, create, identity, dev: issueToken(), lead: issueToken(), stranger: issueToken() };
   for (const [tenant, principal, token] of [['t', 'dev', f.dev], ['t', 'lead', f.lead], ['u', 'lead', f.stranger]]) {
     await kind(store.tokens.issue({ claimId: id(), actor: 'op', tenant, principal, digest: token.digest, ttl: 3600000 }), 'won');
@@ -183,6 +185,9 @@ async function withdrawnBeforeWrite(host, create, cases, prepare, send) {
 async function everyWrite(f, run) {
   const s = f.store, op = 'op';
   const write = (name, send) => run(name, send);
+  await write('tenant.add', c => s.tenants.add({ ...c, actor: op, tenant: 'v' }));
+  await write('principal.add', c => s.principals.add({ ...c, actor: op, tenant: 'v', principal: 'p' }));
+  await write('site.add', c => s.sites.add({ ...c, actor: op, tenant: 'v', site: 's' }));
   const token = digestOf();
   await write('token.issue', c => s.tokens.issue({ ...c, actor: op, tenant: 't', principal: 'dev', digest: token, ttl: TTL }));
   await write('token.revoke', c => s.tokens.revoke({ ...c, actor: op, tenant: 't', digest: token }));
@@ -377,7 +382,7 @@ export const contractCases = {
       await raise(1);
       await kind(send({ claimId: id() }), 'won', name + ' control');
     });
-    assert.equal(seen.size, 25, [...seen].join(' '));
+    assert.equal(seen.size, 28, [...seen].join(' '));
     await kind(f.store.writers.advance({ claimId: id(), actor: 'op', phase: 'paused' }), 'won');
     const next = f.using(f.driver, 2);
     const grant = f.grant('lead', actions.siteRead);
@@ -474,9 +479,10 @@ export const contractCases = {
       assert.ok(row.actor, name);
       events.add(name);
     });
-    assert.equal(events.size, 25);
+    assert.equal(events.size, 28);
     const chain = await rows(f, 'SELECT digest, previous FROM audit ORDER BY seq');
     chain.forEach((row, i) => assert.equal(row.previous, i ? chain[i - 1].digest : null));
+    assert.deepEqual(await f.store.audit.verify(), { ok: true, count: chain.length, last: chain.at(-1).digest });
   },
 
   async 'operations: retry, cancel, expiry and scope'(host, create) {
@@ -486,11 +492,17 @@ export const contractCases = {
     const { claimId: operationId } = await kind(submit(), 'won');
     assert.equal((await kind(submit(), 'existing')).operation.id, operationId);
     await kind(submit({ request: JSON.stringify({ command: 'write', value: 2 }) }), 'conflict');
+    const secondToken = digestOf();
+    await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 't', principal: 'dev', digest: secondToken, ttl: TTL }), 'won');
+    await kind(submit({ requesterDigest: secondToken }), 'conflict', 'a retry with another token');
     await kind(submit({ key: 'k2', requesterDigest: f.lead.digest }), 'refused', 'no grant');
+    await kind(submit({ key: 'k2', request: JSON.stringify({ command: 'restore' }), action: actions.restore }), 'refused',
+      'a write grant is not a restore grant');
     await kind(submit({ key: 'k2', site: 's2' }), 'refused', 'another site');
     await kind(submit({ key: 'k2', tenant: 'u' }), 'refused', 'another tenant');
     for (const change of [{ action: actions.packagesWrite }, { action: actions.restore }, { action: actions.siteRead },
-      { request: '{ "command": "write" }' }, { ttl: 0 }, { ttl: 86400001 }, { changeId: 'c' }]) {
+      { request: '{ "command": "write" }' }, { request: '{"command":"remove","command":"write"}' },
+      { request: '{"command":"\\u0077rite"}' }, { ttl: 0 }, { ttl: 86400001 }, { changeId: 'c' }]) {
       await assert.rejects(async () => submit({ key: 'k3', ...change }), /Invalid store input/, JSON.stringify(change));
     }
     await assert.rejects(async () => f.store.operations.submit(testChange(f, 'x', { request: writeRequest })), /Invalid store input/);
@@ -636,6 +648,232 @@ export const contractCases = {
     const control = await submitWrite(f);
     await kind(issue(control), 'won', 'control');
     await kind(forge(control), 'won', 'control');
+  },
+
+  async 'operations: a finish keeps only the public result, and ended work never starts again'(host, create) {
+    const f = await setup(host, create);
+    const input = await approved(f, 'k');
+    const { claimId: runClaimId } = await kind(f.store.operations.claim({ ...input, claimId: id() }), 'won');
+    const finish = { actor: 'op', ...site, operationId: input.operationId, runClaimId, state: 'partial',
+      result: { code: 1, ok: false, extra: 'private-extra', error: { kind: 'provider', message: 'private-message' } } };
+    await kind(f.store.operations.finish({ ...finish, claimId: id(), runClaimId: id() }), 'refused', 'another run');
+    await kind(f.store.operations.finish({ ...finish, claimId: id() }), 'won');
+    const row = await f.store.operations.get('t', 's', input.operationId);
+    assert.equal(row.state, 'partial');
+    assert.equal(JSON.parse(row.result).code, 1);
+    assert.doesNotMatch(row.result, /private/);
+    await raw(f, 'UPDATE approvals SET consumed_at = NULL, consumed_claim = NULL');
+    for (const state of ['partial', 'completed', 'failed', 'refused', 'cancelled', 'expired', 'unknown']) {
+      await raw(f, 'UPDATE operations SET state = ? WHERE id = ?', state, input.operationId);
+      await kind(f.store.operations.claim({ ...input, claimId: id() }), 'refused', state);
+    }
+    await raw(f, "UPDATE operations SET state = 'queued' WHERE id = ?", input.operationId);
+    await kind(f.store.operations.claim({ ...input, claimId: id() }), 'won', 'control');
+  },
+
+  async 'approvals: an approval needs queued work and current authority of two people'(host, create) {
+    const f = await setup(host, create);
+    const operationId = await submitWrite(f);
+    const issue = (change = {}) => f.store.approvals.issue({ claimId: id(), ...site, operationId,
+      approverDigest: f.lead.digest, configRevision: 'c1', ttl: 300000, ...change });
+    assert.throws(() => issue({ ttl: 300001 }), /Invalid store input: ttl/);
+    const grant = where => f.grant('lead', actions.approve, where);
+    await kind(f.store.grants.remove(grant()), 'won');
+    await kind(f.store.grants.add(grant({ tenant: 't', site: null })), 'won');
+    await kind(issue(), 'refused', 'a grant for the tenant only');
+    await kind(f.store.grants.add(grant()), 'won');
+    const change = async (name, sql, undo) => {
+      await raw(f, sql);
+      await kind(issue(), 'refused', name);
+      await raw(f, undo);
+    };
+    await change('approver token revoked', "UPDATE tokens SET revoked_at = 1 WHERE principal = 'lead'",
+      "UPDATE tokens SET revoked_at = NULL WHERE principal = 'lead'");
+    await change('approver token expired', 'UPDATE tokens SET expires_at = expires_at - 7200000 WHERE digest = \'' + f.lead.digest + "'",
+      'UPDATE tokens SET expires_at = expires_at + 7200000 WHERE digest = \'' + f.lead.digest + "'");
+    await change('requester grant removed', "UPDATE grants SET site = 's2' WHERE action = 'sites.write'",
+      "UPDATE grants SET site = 's' WHERE action = 'sites.write'");
+    await change('requester token of another person', "UPDATE operations SET requester_token = '" + f.lead.digest + "'",
+      "UPDATE operations SET requester_token = '" + f.dev.digest + "'");
+    await change('work is not queued', "UPDATE operations SET state = 'cancelled'", "UPDATE operations SET state = 'queued'");
+    await kind(issue(), 'won', 'control');
+    await raw(f, "UPDATE operations SET request = ''");
+    await kind(issue(), 'refused', 'the request was removed');
+  },
+
+  async 'approvals: a changed approval or a changed request never starts work'(host, create) {
+    const f = await setup(host, create);
+    const input = await approved(f, 'k');
+    const claim = () => f.store.operations.claim({ ...input, claimId: id() });
+    const [approval] = await rows(f, 'SELECT * FROM approvals');
+    for (const [column, value] of [['requester', 'lead'], ['approver', 'dev'], ['tenant', 'u'], ['site', 's2'],
+      ['operation_id', id()], ['digest', digestOf()], ['config_revision', 'c2'], ['action', actions.remove],
+      ['requester_token', f.lead.digest], ['approver_token', f.dev.digest]]) {
+      await raw(f, 'UPDATE approvals SET ' + column + ' = ?', value);
+      await kind(claim(), 'refused', column);
+      assert.equal((await rows(f, 'SELECT consumed_at FROM approvals'))[0].consumed_at, null, column);
+      assert.equal(await stateOf(f, input.operationId), 'queued', column);
+      await raw(f, 'UPDATE approvals SET ' + column + ' = ?', approval[column]);
+    }
+    // The approval and the challenge bind the digest, and the store keeps the
+    // request of that digest.
+    for (const [column, value] of [['request', '{"command":"remove"}'], ['digest', digestOf()], ['required_action', actions.remove]]) {
+      await assert.rejects(raw(f, 'UPDATE operations SET ' + column + ' = ?', value), StoreError, column);
+    }
+    await raw(f, "UPDATE operations SET request = ''");
+    await kind(claim(), 'refused', 'the request was removed');
+    const second = await approved(f, 'control');
+    await kind(f.store.operations.claim({ ...second, claimId: id() }), 'won', 'control');
+  },
+
+  async 'tenants: a tenant, a principal and a site are added once, and read by scope'(host, create) {
+    const f = await setup(host, create);
+    const add = (kindName, change) => f.store[kindName].add({ claimId: id(), actor: 'op', ...change });
+    await kind(add('tenants', { tenant: 't' }), 'refused', 'the tenant exists');
+    await kind(add('principals', { tenant: 't', principal: 'dev' }), 'refused', 'the principal exists');
+    await kind(add('sites', { tenant: 't', site: 's' }), 'refused', 'the site exists');
+    await kind(add('principals', { tenant: 'none', principal: 'dev' }), 'refused', 'a principal of no tenant');
+    await kind(add('sites', { tenant: 'none', site: 's' }), 'refused', 'a site of no tenant');
+    assert.throws(() => add('tenants', { tenant: '' }), /Invalid store input: tenant/);
+    assert.throws(() => add('sites', { tenant: 't', site: 'x'.repeat(257) }), /Invalid store input: site/);
+    await kind(add('sites', { tenant: 'u', site: 's0' }), 'won', 'control');
+    const list = async tenant => (await f.store.sites.list(tenant)).map(row => row.tenant + '/' + row.id);
+    assert.deepEqual(await list('t'), ['t/s', 't/s2']);
+    assert.deepEqual(await list('u'), ['u/s', 'u/s0']);
+    assert.deepEqual(await list('none'), []);
+    await kind(f.store.grants.add(f.grant('lead', actions.siteRead, { tenant: 't', site: null })), 'won');
+    await kind(f.store.grants.add(f.grant('lead', actions.siteRead, { tenant: 't', site: 's2' })), 'won');
+    const grants = async (tenant, site) => (await f.store.grants.list(tenant, site))
+      .map(row => [row.tenant, row.principal, row.site, row.action].join(' '));
+    assert.deepEqual(await grants('t', 's'), ['t dev s operations.read', 't dev s packages.test_change',
+      't dev s sites.write', 't lead s operations.approve']);
+    assert.deepEqual(await grants('t', 's2'), ['t lead s2 sites.read']);
+    assert.deepEqual(await grants('t', null), ['t lead  sites.read']);
+    assert.deepEqual(await grants('u', 's'), ['u lead s operations.approve']);
+  },
+
+  async 'audit: verify reports the first row that changed'(host, create) {
+    const f = await setup(host, create);
+    await kind(f.store.challenges.confirm({ ...await confirmable(f), claimId: id() }), 'won');
+    const before = await rows(f, 'SELECT * FROM audit ORDER BY seq');
+    const clean = { ok: true, count: before.length, last: before.at(-1).digest };
+    assert.deepEqual(await f.store.audit.verify(), clean);
+    assert.deepEqual(await f.store.audit.verify({ pageSize: 3 }), clean);
+    await raw(f, 'DROP TRIGGER audit_update');
+    await raw(f, 'DROP TRIGGER audit_delete');
+    // The last row is the confirmation. Its actor holds the credential ID.
+    for (const row of [before[0], before[7], before.at(-1)]) {
+      for (const column of ['actor', 'subject', 'previous', 'event', 'tenant', 'site', 'claim_id', 'digest']) {
+        await raw(f, 'UPDATE audit SET ' + column + " = 'changed' WHERE seq = ?", row.seq);
+        const claimId = column === 'claim_id' ? 'changed' : row.claim_id;
+        const found = { ok: false, seq: row.seq, claimId, reason: column === 'previous' ? 'previous' : 'digest' };
+        assert.deepEqual(await f.store.audit.verify(), found, column);
+        assert.deepEqual(await f.store.audit.verify({ pageSize: 3 }), found, column);
+        await raw(f, 'UPDATE audit SET ' + column + ' = ? WHERE seq = ?', row[column], row.seq);
+        assert.deepEqual(await f.store.audit.verify(), clean, column);
+      }
+    }
+    await raw(f, 'DELETE FROM audit WHERE seq = ?', before[4].seq);
+    assert.deepEqual(await f.store.audit.verify(),
+      { ok: false, seq: before[5].seq, claimId: before[5].claim_id, reason: 'previous' });
+  },
+
+  async 'audit: each row names who acted, and a page is not an operator'(host, create) {
+    const f = await setup(host, create);
+    const input = await confirmable(f);
+    await enabledPasskey(f, 'dev', 'second');
+    await kind(f.store.challenges.confirm({ ...input, claimId: id(), credentialId: 'second' }), 'won');
+    await kind(f.store.operations.recover({ claimId: id(), actor: 'op', ...site, operationId: input.operationId }), 'won');
+    await kind(f.store.operations.settle({ claimId: id(), actor: 'op', ...site, operationId: input.operationId, state: 'failed' }), 'won');
+    const work = await approved(f, 'k');
+    await kind(f.store.operations.claim({ ...work, claimId: id() }), 'won');
+    const [{ link_digest: link }] = await rows(f, "SELECT link_digest FROM pending_registrations WHERE credential_id = 'second'");
+    const list = await f.store.audit.list('t');
+    const last = event => { const row = list.findLast(row => row.event === event); return [row.actor, row.principal]; };
+    assert.deepEqual(last('operation.submit'), ['token:' + f.dev.digest, 'dev']);
+    assert.deepEqual(last('approval.issue'), ['token:' + f.lead.digest, 'lead']);
+    assert.deepEqual(last('operation.claim'), ['approval:' + work.approvalId, 'lead']);
+    assert.deepEqual(last('passkey.register'), ['link:' + link, 'dev']);
+    // Two passkeys of one person are not the same actor.
+    assert.deepEqual(last('operation.confirm'), ['passkey:second', 'dev']);
+    assert.deepEqual(last('challenge.register'), ['page:host', null]);
+    assert.deepEqual(last('challenge.confirm'), ['page:host', null]);
+    assert.deepEqual(last('grant.add'), ['operator:op', null], 'control');
+    assert.ok(!(await f.store.audit.list('u')).some(row => row.tenant !== 'u'));
+  },
+
+  async 'challenges: the number of live challenges for one operation and one link is fixed'(host, create) {
+    const f = await setup(host, create);
+    const count = async (where = '1 = 1') => (await rows(f, 'SELECT count(*) AS n FROM challenges WHERE ' + where))[0].n;
+    const audits = async () => (await rows(f, 'SELECT count(*) AS n FROM audit'))[0].n;
+    const operation = async changeId => {
+      const submission = testChange(f, changeId);
+      await kind(f.store.operations.submit(submission), 'won');
+      return { operationId: submission.claimId };
+    };
+    const link = async () => {
+      const linkDigest = digestOf();
+      await kind(f.store.passkeys.issueLink({ claimId: id(), actor: 'op', ...site, principal: 'dev', digest: linkDigest, ttl: TTL }), 'won');
+      return { linkDigest };
+    };
+    const second = f.using(await f.reopen());
+    for (const [target, other, purposes] of [[await operation('a'), await operation('b'), ['confirm', 'refuse']],
+      [await link(), await link(), ['register']]]) {
+      const issue = (i, where = target, store = f.store) => store.challenges.issue({ claimId: id(), actor: 'host', ...site,
+        purpose: purposes[i % purposes.length], digest: digestOf(), ttl: TTL, ...where });
+      const name = purposes[0];
+      const [before, start] = [await count(), await audits()];
+      for (let i = 0; i < MAX_LIVE_CHALLENGES - 1; i++) await kind(issue(i), 'won', name + ' ' + i);
+      // One place is left. Requests at the same time get only that one.
+      const race = await Promise.all(Array.from({ length: 6 }, (_, i) => issue(i, target, i % 2 ? f.store : second)));
+      assert.deepEqual(race.map(result => result.kind).sort(), [...Array(5).fill('refused'), 'won'], name);
+      assert.equal(await count(), before + MAX_LIVE_CHALLENGES, name);
+      assert.equal(await audits(), start + MAX_LIVE_CHALLENGES, name);
+      await kind(issue(0, other), 'won', name + ': another target has its own limit');
+      const one = 'digest = (SELECT min(digest) FROM challenges WHERE used_claim IS NULL AND ' +
+        (target.linkDigest ? 'link_digest' : 'operation_id') + " = '" + (target.linkDigest ?? target.operationId) + "')";
+      await raw(f, 'UPDATE challenges SET expires_at = ' + PAST + ' WHERE ' + one);
+      await kind(issue(0), 'won', name + ': an expired challenge does not count');
+      await kind(issue(0), 'refused', name + ': full again');
+      await raw(f, "UPDATE challenges SET used_claim = digest WHERE " + one);
+      await kind(issue(0), 'won', name + ': a used challenge does not count');
+    }
+  },
+
+  async 'challenges: a new challenge removes a fixed number of expired unused challenges'(host, create) {
+    const f = await setup(host, create);
+    const targets = [];
+    for (const changeId of ['a', 'b', 'c', 'd']) {
+      const submission = testChange(f, changeId);
+      await kind(f.store.operations.submit(submission), 'won');
+      targets.push(submission.claimId);
+    }
+    const issue = operationId => f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm',
+      digest: digestOf(), operationId, ttl: TTL });
+    for (const operationId of targets.slice(0, 3)) {
+      for (let i = 0; i < MAX_LIVE_CHALLENGES; i++) await kind(issue(operationId), 'won');
+    }
+    const [used] = await rows(f, 'SELECT digest FROM challenges WHERE operation_id = ? LIMIT 1', targets[0]);
+    await raw(f, "UPDATE challenges SET used_claim = 'done' WHERE digest = ?", used.digest);
+    await raw(f, 'UPDATE challenges SET expires_at = ' + PAST + ' WHERE operation_id IN (?, ?)', targets[0], targets[1]);
+    const left = async () => (await rows(f, `SELECT count(*) AS n FROM challenges WHERE used_claim IS NULL
+      AND operation_id IN (?, ?)`, targets[0], targets[1]))[0].n;
+    const expired = 2 * MAX_LIVE_CHALLENGES - 1;
+    // Make more expired rows than one request can remove.
+    for (let i = 0; i < 3; i++) {
+      await raw(f, `INSERT INTO challenges SELECT ?, tenant, site, purpose, link_digest, operation_id, change_digest,
+        enrollment_revision, policy_revision, expires_at, NULL FROM challenges WHERE digest = ?`, digestOf(), used.digest);
+    }
+    assert.ok(expired + 3 > EXPIRED_BATCH);
+    await kind(issue(targets[2]), 'refused', 'at the limit');
+    assert.equal(await left(), expired + 3, 'a refused request removed rows');
+    await kind(issue(targets[3]), 'won');
+    assert.equal(await left(), expired + 3 - EXPIRED_BATCH);
+    await kind(issue(targets[3]), 'won');
+    assert.equal(await left(), 0);
+    const live = (await rows(f, 'SELECT count(*) AS n FROM challenges WHERE operation_id IN (?, ?)', targets[2], targets[3]))[0].n;
+    assert.equal(live, MAX_LIVE_CHALLENGES + 2, 'a live challenge was removed');
+    assert.equal((await rows(f, 'SELECT count(*) AS n FROM challenges WHERE digest = ?', used.digest))[0].n, 1, 'a used challenge was removed');
   },
 };
 

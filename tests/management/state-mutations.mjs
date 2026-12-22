@@ -24,6 +24,9 @@ const mutants = [
   ['13', migration, 'source.revokeTokens(at);\n    return { ...state', 'return { ...state'],
   ['14', migration, 'previousStore.revokeTokens(at);', ''],
   ['15', sqlite, "if (!['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())", "if (false && !['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())"],
+  ['16', sqlite, "versionOne(db);\n    db.exec('CREATE TABLE", "db.exec('CREATE TABLE"],
+  ['17', sqlite, 'versionOne(db); return fn(db);', 'return fn(db);'],
+  ['18', sqlite, "versionOne(db);\n      return transaction(db, () => db.prepare('UPDATE tokens", "return transaction(db, () => db.prepare('UPDATE tokens"],
 ];
 
 // The store contract (#3864). Each edit removes one rule from the store, and the
@@ -57,6 +60,31 @@ const storeMutants = [
   ['S23', 'schema.mjs', "params: [] }, sameObjects(statements)]);", 'params: [] }]);', 'N7: a store without the rules'],
   ['S24', 'schema.mjs', 'await schemaDigest(driver) !== SCHEMA_DIGEST', 'false', 'N7: a store without the rules'],
   ['S25', store, 'passkeyGranted, requesterCurrent', 'requesterCurrent', 'N23: a passkey confirms only with a current grant'],
+  // The writes of #3887, the audit of #3888 and the limits of #3894.
+  ['S26', store, '${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM principals', 'NOT EXISTS (SELECT 1 FROM principals', 'tenants: a tenant'],
+  ['S27', store, '${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM sites', 'NOT EXISTS (SELECT 1 FROM sites', 'tenants: a tenant'],
+  ['S28', store, 'AND site IS ${site} ORDER BY principal', 'ORDER BY principal', 'tenants: a tenant'],
+  ['S29', store, 'row.subject, row.actor]', 'row.subject]', 'audit: verify reports'],
+  ['S30', store, "row.previous !== last ? 'previous' : ", '', 'audit: verify reports'],
+  ['S31', store, "row.digest !== await auditDigest(row) ? 'digest' : null", 'null', 'audit: verify reports'],
+  ['S32', store, 'if (page.length < pageSize) return', 'return', 'audit: verify reports'],
+  ['S33', store, "sql`o.enrollment_revision IS NOT NULL`,\n          belowLimit(sql`operation_id = ${operationId}`)", 'sql`o.enrollment_revision IS NOT NULL`', 'challenges: the number'],
+  ['S34', store, ' AND ${belowLimit(sql`link_digest = ${linkDigest}`)}', '', 'challenges: the number'],
+  ['S35', store, 'AND used_claim IS NULL\n    AND expires_at > ${NOW}) <', 'AND used_claim IS NULL) <', 'challenges: the number'],
+  ['S36', store, 'used_claim IS NULL AND expires_at <= ${NOW} ORDER', 'used_claim IS NULL ORDER', 'challenges: a new challenge removes'],
+  ['S37', store, 'DELETE FROM challenges WHERE ${won} AND digest', 'DELETE FROM challenges WHERE digest', 'challenges: a new challenge removes'],
+  ['S38', store, 'ORDER BY expires_at LIMIT ${EXPIRED_BATCH})', 'ORDER BY expires_at)', 'challenges: a new challenge removes'],
+  ['S39', store, "{ kind: 'page', name: actor }", 'actor', 'audit: each row names'],
+  ['S40', store, "{ kind: 'passkey', name: credentialId }", "{ kind: 'passkey', name: 'any' }", 'audit: each row names'],
+  ['S41', 'schema.sql', "\n  OR (NEW.request IS NOT OLD.request AND NEW.request <> '')", '', 'approvals: a changed approval'],
+  ['S42', store, 'JSON.stringify(publicResult(result))', 'JSON.stringify(result)', 'operations: a finish keeps only'],
+  ['S43', store, 'row.requester_token === requesterDigest && ', '', 'operations: retry, cancel'],
+  ['S44', store, 'AND a.digest = o.digest AND', 'AND', 'approvals: a changed approval'],
+  ['S45', store, 'a.requester = o.principal AND ', '', 'approvals: a changed approval'],
+  ['S46', store, ' AND a.requester_token = o.requester_token', '', 'approvals: a changed approval'],
+  ['S47', store, 'AND g.site = ${site} AND', 'AND (g.site = ${site} OR g.site IS NULL) AND', 'approvals: an approval needs'],
+  ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],
+  ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');

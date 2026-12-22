@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createStateFixture, FIXTURE_AT, FIXTURE_BINDINGS } from './state-fixture.mjs';
 import { canonical, readSnapshot, validateSnapshot, stageSnapshot, stagingTables } from './state-snapshot.mjs';
 import { pauseMigration, pausedSnapshot, activateMigration, resumeSource, rollbackMigration } from './state-migration.mjs';
-import { initializeAuthority, sqliteAuthority } from './state-sqlite.mjs';
+import { initializeAuthority, initializeStoreIdentity, sqliteAuthority, sqliteStateAdapter } from './state-sqlite.mjs';
+import { testStore } from './fixtures/store-v2.mjs';
 
 const refused = code => e => e.code === code;
 const args = f => ({ authority: f.authority, source: f.source, destination: f.destination,
@@ -180,6 +181,37 @@ test('direct authority changes require fixture activation and valid transitions'
     }
   } finally { db.close(); }
 });
+
+// This code writes version 1 stores only. Each guard has a control: the same call
+// is accepted after the version marker changes.
+async function versionTwo(call) {
+  const db = new DatabaseSync(':memory:');
+  try {
+    await testStore(db, { tenant: 't', sites: ['s'], people: { p: [['s', 'operations.read']] } });
+    const rows = () => JSON.stringify([db.prepare('SELECT name FROM sqlite_master').all(), db.prepare('SELECT * FROM tokens').all()]);
+    db.exec("CREATE TABLE controller_store_identity (singleton INTEGER PRIMARY KEY, store_id TEXT); INSERT INTO controller_store_identity VALUES (1, 'v2')");
+    const authority = { assertChanging() {}, withWriter: (lease, fn) => fn() };
+    const adapter = sqliteStateAdapter(db, { storeId: 'v2', controllerId: 'c', authority });
+    const before = rows();
+    assert.throws(() => call(db, adapter), refused('incompatible'));
+    assert.equal(rows(), before);
+    db.exec('UPDATE schema_version SET version = 1');
+    call(db, adapter);
+    assert.notEqual(rows(), before, 'control');
+  } finally { db.close(); }
+}
+test('guard 16: a version 2 store gets no version 1 identity', () => versionTwo(db => {
+  db.exec('DROP TABLE controller_store_identity');
+  try { initializeStoreIdentity(db, 'v2'); db.exec('CREATE TABLE made (n)'); }
+  finally {
+    db.exec("CREATE TABLE IF NOT EXISTS controller_store_identity (singleton INTEGER PRIMARY KEY, store_id TEXT)");
+    db.exec("INSERT OR IGNORE INTO controller_store_identity VALUES (1, 'v2')");
+  }
+}));
+test('guard 17: a version 1 writer never changes a version 2 store', () => versionTwo((db, adapter) =>
+  adapter.runWrite({ storeId: 'v2', controllerId: 'c' }, store => store.exec('DELETE FROM tokens'))));
+test('guard 18: a transfer never revokes the tokens of a version 2 store', () => versionTwo((db, adapter) =>
+  adapter.revokeTokens(1)));
 
 test('core refuses live or occupied destinations before calling stageTables', () => fixture(async f => {
   const snapshot = await readSnapshot(f.source);

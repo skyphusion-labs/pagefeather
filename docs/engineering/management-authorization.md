@@ -87,7 +87,7 @@ process and credential boundaries and resource limits are verified.
 
 ## Independent approval
 
-The internal SQLite approval store implements independent approval.
+The [store contract](management-state.md#store-contract) implements independent approval.
 There is no HTTP approval or submission route. An approver must be a
 different principal from the requester and hold operations.approve on the
 same site. A separate authenticated request supplies the approver token.
@@ -118,23 +118,27 @@ An enabled passkey can always refuse the work, with or without a grant.
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
 Approval expires within five minutes of issuance. Both the requester and
-approver credentials and site grants must remain valid at claim. At submission the store maps the validated request command to the required write action. The transport must authenticate the requester and supply its digest. Approval reads the action and digest from the operation. It rechecks the command mapping. The record
+approver credentials and site grants must remain valid at claim. The transport
+must authenticate the requester and supply its digest. At submission the store
+refuses a request whose command does not agree with the action. The approval
+copies the action and the digest of the request from the operation. The record
 stores credential digests, never bearer tokens. Revocation or expiry of
 either credential blocks claim. Legacy approvals without these bindings
 are refused.
 
 The digest is lowercase SHA-256 hex of the UTF-8 JSON encoding of
-`[2, tenant, requester, site, operationId, expiresAt, request, configRevision, action]`.
-The request is the exact validated canonical JSON string stored with the
-operation. The server supplies the configuration revision at approval
-and dispatch. It must change when execution configuration changes.
+`[site, request]`. The request is the exact validated canonical JSON string
+stored with the operation. It cannot change after submission. The approval stores
+the tenant, requester, operation ID, expiry, action and configuration revision in
+their own columns, and the claim compares each one. The server supplies the
+configuration revision at approval and dispatch. It must change when the
+execution configuration changes.
 
-The SQLite transaction checks the binding, expiry and current approver
-site grant, consumes the approval and changes the queued operation to
-running. A failed check changes neither record. A failed update rolls
-back both changes. Only a successful claim permits execution. The
-unconditional operation claim helper has been removed. CLI confirmation
-remains required. Submission and execution integration remain disabled.
+One transaction checks the binding, the expiry and the two authorities,
+consumes the approval and changes the queued operation to running. A failed
+check changes neither record. A failed update cancels both changes. Only a
+claim that won permits execution. CLI confirmation remains required. Submission
+and execution integration remain disabled.
 
 ## Evidence and recovery
 

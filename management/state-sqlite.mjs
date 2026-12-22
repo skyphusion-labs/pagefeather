@@ -107,10 +107,17 @@ export function sqliteAuthority(db, { fixtureActivation = false } = {}) {
   };
 }
 
+// This file reads and writes version 1 stores only. A version 2 store changes
+// only through store.mjs.
+function versionOne(db) {
+  if (db.prepare('SELECT 1 FROM schema_version WHERE version <> 1').get()) transferError('incompatible');
+}
+
 // Provision a distinct identity for each physical store before registering it with the authority.
 export function initializeStoreIdentity(db, storeId) {
   if (!validId(storeId)) transferError('authority');
   return transaction(db, () => {
+    versionOne(db);
     db.exec('CREATE TABLE IF NOT EXISTS controller_store_identity (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), store_id TEXT NOT NULL)');
     if (db.prepare('SELECT 1 FROM controller_store_identity').get()) transferError('authority');
     db.prepare('INSERT INTO controller_store_identity VALUES (1, ?)').run(storeId);
@@ -155,7 +162,7 @@ export function sqliteStateAdapter(db, { storeId, controllerId, authority }) {
     readTables,
     runWrite(lease, fn) {
       if (lease?.storeId !== storeId || lease.controllerId !== controllerId || typeof fn !== 'function' || fn.constructor?.name === 'AsyncFunction') transferError('authority');
-      return authority.withWriter(lease, () => { checkIdentity(); return fn(db); });
+      return authority.withWriter(lease, () => { checkIdentity(); versionOne(db); return fn(db); });
     },
     stageTables(data, { expectedStoreId }) {
       if (expectedStoreId !== storeId) transferError('authority');
@@ -183,6 +190,7 @@ export function sqliteStateAdapter(db, { storeId, controllerId, authority }) {
       authority.assertChanging();
       checkIdentity();
       if (!Number.isSafeInteger(at) || at < 0) transferError('authority');
+      versionOne(db);
       return transaction(db, () => db.prepare('UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL').run(at).changes);
     },
   };

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -163,6 +163,41 @@ test('the operator command migrates one existing store', () => {
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /The store was not changed/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// The product modules of this directory. The rest are tests and test tools. No
+// product module may import one of those, because they can write.
+const testCode = /_test\.mjs$|^(fixtures|race)\/|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
+const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
+  .filter(name => name.endsWith('.mjs') && !testCode.test(name)).sort()
+  .map(name => ({ name, text: readFileSync(new URL(name, import.meta.url), 'utf8') }));
+const having = pattern => product.filter(({ text }) => pattern.test(text)).map(({ name }) => name);
+const writesRows = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b|(?:insert|replace)\s+into\s|(?:delete|update)\s+[\w\s]*(?:from|set)\s|\.atomic\(/;
+
+test('only the store contract and the schema module write to a version 2 store', () => {
+  for (const text of ['db.exec("UPDATE tokens SET revoked_at = 1")', 'db.exec(`delete from tokens where 1`)',
+    'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
+  // state-sqlite.mjs writes version 1 only. state-guards_test.mjs proves that
+  // it refuses version 2.
+  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-sqlite.mjs', 'store.mjs']);
+  assert.deepEqual(having(/from '[^']*(?:fixtures\/|-fixture\.mjs|store-contract|packed-status-smoke)/), []);
+});
+
+test('the service takes its generation from its configuration, never from the store', () => {
+  // The operator tool in install/ compares the store with its own record.
+  const reads = /\.writers\b|\{[^}]*\bwriters\b[^}]*\}\s*=|writer_authority/;
+  for (const text of ['await store.writers.get()', 'const { writers } = store', 'SELECT generation FROM writer_authority']) {
+    assert.match(text, reads, 'control');
+  }
+  const readers = having(reads).filter(name => !name.startsWith('install/'));
+  assert.deepEqual(readers, ['store.mjs']);
+  const { db, driver } = memory(schemaText);
+  try {
+    for (const generation of [undefined, null, 0, '1']) {
+      assert.throws(() => managementStore(driver, { storeId: 'store-1', generation }), /Invalid store input: generation/);
+    }
+    assert.ok(managementStore(driver, { storeId: 'store-1', generation: 1 }), 'control');
+  } finally { db.close(); }
 });
 
 test('caller text is always a parameter, never SQL', () => {

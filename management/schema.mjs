@@ -3,7 +3,7 @@ import { StoreError } from './store-driver.mjs';
 // The version that schema.sql creates and that the service accepts.
 export const SCHEMA_VERSION = 2;
 // schemaDigest of a store that schema.sql made. A test compares the two.
-export const SCHEMA_DIGEST = 'f9569afd9e38bcb9b6fea3f35be5f02fa3daf69e900b1c753d135bd4c537ea73';
+export const SCHEMA_DIGEST = '9561d26f68085c7d195f18af006b63f17b17d8d5cf204f851d461bd675e18e10';
 
 // Each table, index and trigger, with one space for each run of white space. The
 // filter looks at the table, so a trigger with any name on our tables is seen.
