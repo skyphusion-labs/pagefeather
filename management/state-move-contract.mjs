@@ -61,7 +61,7 @@ export async function stagedMove(source, destination, generation = 1) {
   await stageSnapshot(destination, snapshot, { expectedStoreId: destination.storeId, claimId: id() });
   return snapshot;
 }
-const claims = () => ({ retire: id(), open: id(), abandon: id(), reclaim: id() });
+export const claims = () => ({ retire: id(), open: id(), abandon: id(), reclaim: id() });
 export const activation = (source, destination, snapshot, claimIds = claims()) =>
   ({ source, destination, snapshot, bindings, claimIds, actor: 'op' });
 const begin = async open => {
@@ -117,7 +117,7 @@ export async function oldWriterWins(f, storeId, generation, create) {
 
 // A driver that loses one request. With arrived, the store has it, and only the
 // answer is lost.
-const losing = (driver, method, at, arrived) => {
+export const losing = (driver, method, at, arrived) => {
   let n = 0;
   const next = (name, run) => async input => {
     if (name !== method || ++n !== at) return run(input);
@@ -126,7 +126,7 @@ const losing = (driver, method, at, arrived) => {
   };
   return { read: next('read', s => driver.read(s)), atomic: next('atomic', s => driver.atomic(s)), calls: () => n };
 };
-const activeCount = async sides => (await Promise.all(sides.map(writerOf))).filter(row => row?.phase === 'active').length;
+export const activeCount = async sides => (await Promise.all(sides.map(writerOf))).filter(row => row?.phase === 'active').length;
 
 export const moveCases = {
   async 'the copy keeps the history, and repeats nothing'(open) {

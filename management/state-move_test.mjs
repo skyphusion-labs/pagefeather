@@ -5,10 +5,10 @@ import { enablePasskey } from './install/passkey-enable.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { migrateStore } from './schema.mjs';
 import { schemaText } from './store-contract.mjs';
-import { WRITE_KINDS, moveCases, oldWriterChangesNothing, oldWriterWins, sideOf, usedStore, stagedMove, activation, freshNames } from './state-move-contract.mjs';
-import { CHUNK_ROWS, readSnapshot, stageSnapshot } from './state-snapshot.mjs';
-import { LOSS_WINDOW, activateMove } from './state-move.mjs';
-import { managementStore, newClaimId } from './store.mjs';
+import { WRITE_KINDS, activeCount, claims, losing, moveCases, oldWriterChangesNothing, oldWriterWins, sideOf, usedStore, stagedMove, activation, freshNames } from './state-move-contract.mjs';
+import { CHUNK_ROWS, StateTransferError, readSnapshot, stageSnapshot } from './state-snapshot.mjs';
+import { LOSS_WINDOW, activateMove, cancelMove } from './state-move.mjs';
+import { MOVE_EVENTS, managementStore, newClaimId } from './store.mjs';
 import { gated } from './store-driver.mjs';
 
 async function local(run) {
@@ -44,6 +44,73 @@ test('the check of the old writer is red for a store that does not look at the w
   await f.driver.atomic([{ sql: "UPDATE writer_authority SET generation = 1, phase = 'active'", params: [] }]);
   await assert.rejects(oldWriterWins(f, 'store-1', 1, managementStore), /this is the current writer/);
 }));
+
+// Lose each request of a step in turn: a read one time, a write before and after
+// it reached the store. After each write of each side, at most one store is
+// active or can become active with resumeSource. Then the operator repeats the
+// step, and it ends as if nothing was lost.
+const canWrite = async ({ driver }) => {
+  const { rows } = await driver.read({ sql: `SELECT event FROM audit WHERE event IN (${Object.keys(MOVE_EVENTS).map(() => '?').join()})
+    ORDER BY seq DESC LIMIT 1`, params: Object.keys(MOVE_EVENTS) });
+  return !MOVE_EVENTS[rows[0]?.event];
+};
+async function loseEachRequest(prepare, step, end) {
+  const run = (loss, check) => local(async open => {
+    const start = await prepare(open), sides = [start.source, start.destination], count = {};
+    const input = { ...start };
+    let two = false;
+    for (const name of ['source', 'destination']) {
+      const { driver } = start[name];
+      const checked = { read: s => driver.read(s), async atomic(statements) {
+        try { return await driver.atomic(statements); } finally {
+          if ((await Promise.all(sides.map(canWrite))).every(Boolean)) two = true;
+        }
+      } };
+      const lossy = loss?.name === name ? losing(checked, loss.method, loss.at, loss.arrived) : checked;
+      input[name] = { ...start[name], driver: Object.fromEntries(['read', 'atomic'].map(method => [method, s => {
+        count[name + ' ' + method] = (count[name + ' ' + method] ?? 0) + 1;
+        return lossy[method](s);
+      }])) };
+    }
+    await check(() => step(input), () => step(start), count, sides);
+    assert.equal(two, false, 'two stores can write: ' + JSON.stringify(loss));
+  });
+  const active = async sides => (await Promise.all(sides.map(side => activeCount([side])))).join();
+  let requests, stops = 0, cases = 0;
+  await run(null, async (first, _, count, sides) => { await first(); requests = count; assert.equal(await active(sides), end); });
+  for (const [key, total] of Object.entries(requests)) {
+    const [name, method] = key.split(' ');
+    for (let at = 1; at <= total; at++) for (const arrived of method === 'read' ? [false] : [false, true]) {
+      const text = `${key} ${at} of ${total}, ${arrived ? 'stored' : 'not stored'}`;
+      await run({ name, method, at, arrived }, async (first, again, _, sides) => {
+        cases++;
+        const error = await first().then(() => null, e => e);
+        if (error) { assert.ok(error instanceof StateTransferError, text + ': ' + error); stops++; }
+        await again().catch(e => assert.fail(text + ': the second call failed: ' + e.message));
+        assert.equal(await active(sides), end, text);
+      });
+    }
+  }
+  return { cases, stops };
+}
+const staged = async open => {
+  const f = await usedStore(await open()), source = sideOf(f, 'store-1'), destination = sideOf(await open(), 'store-2');
+  return activation(source, destination, await stagedMove(source, destination), claims());
+};
+const opened = async open => { const start = await staged(open); await activateMove(start); return start; };
+const retired = async open => {
+  const start = await staged(open), { destination } = start;
+  await assert.rejects(activateMove({ ...start, destination: { ...destination, driver: losing(destination.driver, 'atomic', 1, false) } }), StateTransferError);
+  return start;
+};
+for (const [name, ...input] of [['each lost request, one at a time: activateMove', staged, activateMove, '0,1'],
+  ['each lost request, one at a time: cancelMove after the copy took over', opened, cancelMove, '1,0'],
+  ['each lost request, one at a time: cancelMove before the copy took over', retired, cancelMove, '1,0']]) {
+  test(name, async () => {
+    const { cases, stops } = await loseEachRequest(...input);
+    assert.ok(stops > 5 && cases > stops, 'control: ' + stops + ' of ' + cases);
+  });
+}
 
 test('passkey enable: the operator sees the time first, and one passkey is turned on', () => local(async open => {
   const f = await usedStore(await open()), copy = await open();
