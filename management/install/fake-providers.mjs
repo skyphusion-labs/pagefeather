@@ -65,8 +65,10 @@ export function fakeCloud() {
   function bunny(method, path, init) {
     const json = typeof init.body === 'string' ? JSON.parse(init.body) : null;
     let match;
-    if ((match = /^\/database\/v2\/databases(?:\/([^/]+))?(\/auth\/[a-z]+)?$/.exec(path))) {
-      const [, key, action] = match;
+    if ((match = /^\/database\/v2\/databases(?:\/([^/?]+))?(\/auth\/[a-z]+)?(\?.*)?$/.exec(path))) {
+      const [, key, action, query = ''] = match;
+      // The provider refuses a list that names no page.
+      if (!key && method === 'GET' && !/^\?page=\d+&per_page=\d+$/.test(query)) return reply(400);
       if (!key && method === 'POST') { const made = 'db_' + id(); addDatabase(made, json.name); return reply(201, { db_id: made }); }
       if (!key) return reply(200, { databases: list('database', [...state.databases].map(([db, item]) => ({ id: db, name: item.name }))) });
       const database = state.databases.get(key);

@@ -26,7 +26,8 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'DE', storageReg
         return found && { name: found.db?.name };
       },
       destroy: value => call('DELETE', `${databases}/${id(value)}`, { absent: true }),
-      list: async () => named((await call('GET', databases)).databases),
+      // The provider refuses a list that names no page.
+      list: async () => named((await call('GET', `${databases}?page=1&per_page=100`)).databases),
     },
     script: {
       read: async value => { const found = await readScript(value); return found && { name: found.Name }; },

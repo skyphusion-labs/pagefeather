@@ -4,6 +4,7 @@ import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from './bundle/build.mjs';
+import { bunnyProvider } from './install/bunny.mjs';
 import { manageUsage, parseManage, providerFor, runManage } from './install/command.mjs';
 import { fakeCloud } from './install/fake-providers.mjs';
 import { requireAcceptedHost } from './install/record.mjs';
@@ -258,4 +259,15 @@ Deno.test('without a store driver, install stops before each provider call', asy
   await assert.rejects(runManage(['install', '--provider', 'bunny'], providers.bunny.env, { out() {} },
     { fetchImpl: async url => { calls.push(url); throw new Error('no'); } }), /store_not_wired/);
   assert.deepEqual(calls, []);
+});
+
+Deno.test('the Bunny database list names a page, which the provider demands (simulated)', async () => {
+  const cloud = fakeCloud();
+  const provider = bunnyProvider({ key: 'fake-operator-credential', fetchImpl: cloud.fetchImpl, sleep: async () => {} });
+  const made = await provider.kinds.database.create('pf-mgmt-00000000');
+  assert.deepEqual(await provider.kinds.database.list(), [{ id: made, name: 'pf-mgmt-00000000' }]);
+  // Control: the same simulated provider refuses a list with no page.
+  const bare = await cloud.fetchImpl('https://api.bunny.net/database/v2/databases',
+    { method: 'GET', headers: { AccessKey: 'fake-operator-credential' } });
+  assert.equal(bare.status, 400);
 });
