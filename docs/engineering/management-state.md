@@ -114,7 +114,9 @@ version 1 store has more, the migration fails. Decide the result of that work
 first. The migration also fails if a table, index or trigger is not one that
 version 1 made. It compares them before it commits, so the store stays version 1.
 This includes the table `controller_store_identity`, which the transfer code
-below can add. Queued work from version 1 has no expiry time, so it can be cancelled or
+below can add. The check does not see a table whose name starts with `_`,
+`sqlite_` or `libsql_`, so a version 1 store with such an extra table still
+migrates. Queued work from version 1 has no expiry time, so it can be cancelled or
 expired, but it cannot start.
 
 A store that the migration made has the same tables, indexes and triggers as a
