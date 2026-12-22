@@ -10,13 +10,16 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/onboard-mut.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 node "$HERE/onboard-test.mjs" > "$T/before" 2>&1 || { echo "FAIL the original is not green before the mutations"; tail -3 "$T/before"; exit 1; }
 echo "PASS the original is green before the mutations"
-# The copy holds every tracked file the suite reads: the package files, the onboard tests, and the repository files the
-# tests open by path (.gitignore, tests/conformance/box-job.sh, deploy/azure-mysql with the deploy/wfp/grants_check.py it imports, tests/package/lib.mjs).
+# The copy holds the package, as package.json `files` names it (copyPackage, the same list the package tests copy), and every
+# tracked file the suite reads besides it: the onboard tests, and the repository files the tests open by path (.gitignore,
+# tests/conformance/box-job.sh, deploy/azure-mysql with the deploy/wfp/grants_check.py it imports, tests/package/lib.mjs).
 copy_source() {
   mkdir -p "$1" || return 1
   (cd "$ROOT" && git ls-files -z -- bin deploy/onboard deploy/provision deploy/release deploy/azure-mysql deploy/azion deploy/bunny \
     deploy/fastedge deploy/wasmer deploy/wfp/dispatcher deploy/wfp/outbound deploy/wfp/grants_check.py tests/package tests/conformance/box-job.sh \
-    package.json VERSION LICENSE README.md .gitignore | tar --null -T - -cf -) | (cd "$1" && tar -xf -)
+    .gitignore | tar --null -T - -cf -) | (cd "$1" && tar -xf -) || return 1
+  node --input-type=module -e 'const { copyPackage } = await import(process.argv[1]); copyPackage(process.argv[2], process.argv[3]);' \
+    "$ROOT/tests/package/lib.mjs" "$ROOT" "$1"
 }
 control=$T/control
 copy_source "$control" || { echo "FAIL the copy could not be made"; exit 1; }
