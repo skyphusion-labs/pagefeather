@@ -3,13 +3,44 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { refuseSurvivors, survived } from './survivors.mjs';
+import { refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
 const store = 'store.mjs';
 // The state move (#3543). Each edit removes one rule, and the named case of
 // state-move_test.mjs must fail. Each edit must occur exactly once.
+// "manage move-store". The named case of move-store_test.mjs must fail.
+const verb = 'install/move-store.mjs';
+const verbMutants = [
+  ['V01', verb, 'if (!move.pointed) await activate(move);', 'if (!move.digest) await activate(move);', 'simulated \\w+: a repeat ends a move that stopped at writer.open'],
+  ['V02', verb, "if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {", 'if (false) {', 'simulated \\w+: a cancel after the old store is retired'],
+  ['V03', verb, 'const left = made ? await close(move) : null;', 'const left = null;', 'simulated \\w+: a cancel before the old store is retired'],
+  ['V05', 'install/local.mjs', "which === 'new' && !", 'false && !', 'simulated \\w+: remove after a cancel deletes the new store'],
+  ['V06', 'install/local.mjs', '(other.open || other.copy)', 'other.open', 'simulated \\w+: remove after a cancel deletes the new store'],
+  ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V26', 'install/engine.mjs', 'const seen = await lasting(', 'const seen = await until(', 'simulated \\w+: a late reply of an old copy'],
+  ['V27', 'install/engine.mjs', 'headers: { ...NEW_CONNECTION, authorization: `Bearer ${token}` } });', 'headers: { authorization: `Bearer ${token}` } });', 'simulated \\w+: a late reply of an old copy'],
+  ['V07', verb, 'if (move.pointed) {', 'if (false) {', 'simulated \\w+: a move is not confirmed while an old copy answers'],
+  ['V08', verb, 'if (record.move.cancelling) refuse(', 'if (false) refuse(', 'simulated \\w+: a cancel does not say that a new store that is open'],
+  ['V09', verb, 'move.digest = read.digest;\n        save();', 'move.digest = read.digest;', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V10', verb, "constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);", "constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);", 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V11', verb, 'if (snapshotLeft(recordPath)) bad();', '', 'simulated \\w+: a link at the snapshot name'],
+  ['V12', verb, '(stat.mode & 0o077) !== 0 ||', 'false ||', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V13', verb, 'stat.uid !== process.getuid()', 'false', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V14', verb, 'await settle();\n      let row', 'let row', 'simulated \\w+: a cancel waits out the loss window'],
+  ['V15', verb, 'newStoreMayBeGone: true', 'newStoreMayBeGone: false', 'simulated \\w+: a cancel goes on when the new database is gone'],
+  ['V16', verb, 'if (!made && !remake) {', 'if (false) {', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V17', verb, 'const line = target.stale?.(record);', 'const line = null;', 'simulated \\w+: a move with a store token that may be valid'],
+  ['V18', 'install/engine.mjs', "|| !(await isGone('database', step));", ';', 'simulated \\w+: one read that does not show the new database'],
+  ['V19', verb, "const left = await target.end(record, 'old');", 'const left = null;', 'simulated \\w+: a move ends the service token of the old database'],
+  ['V20', verb, 'record.generation === move.source.generation ? [] : await target.publish(record)', '[]', 'simulated \\w+: a late reply of an old copy starts the proof after a cancel'],
+  ['V21', verb, 'await target.again(record, { ...options, newStoreMayBeGone: true });', 'going();\n      await target.again(record, { ...options, newStoreMayBeGone: true });', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V22', verb, 'out(`Keep ${snapshotPath(recordPath)} and the new database until this move ends.`);', '', 'simulated \\w+: the command says what to keep'],
+  ['V23', verb, 'target.remakes ? NEW_STORE_REMADE : NEW_STORE_GONE', 'NEW_STORE_GONE', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V24', verb, 'const remake = target.remakes && move.cancelling;', 'const remake = false;', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
+  ['V25', verb, 'if (remake && (!staged', 'if (false && (!staged', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
+];
 const moveMutants = [
   ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
   ['M02', snapshot, 'revoked_at: row.revoked_at ?? at', 'revoked_at: row.revoked_at', 'the copy keeps the history'],
@@ -162,6 +193,10 @@ const storeMutants = [
   ['S88', 'store.mjs', 'writers, audit, resolve,', 'writers: { ...writers, ...steps }, audit, resolve,', 'only state-move.mjs can use the steps'],
   ['S89', 'operations.mjs', 'return get.get(', "'moveSteps'; return get.get(", 'only state-move.mjs can use the steps'],
   ['S90', 'state-snapshot.mjs', "nextLink } from './store.mjs';", "nextLink } from './store.mjs';\nexport * as all from './store.mjs';", 'only state-move.mjs can use the steps'],
+  ['S97', store, "AND state = 'suspended' AND admin_origin = ${adminOrigin})", ')', 'operator: a resume needs'],
+  ['S98', store, "AND state = 'suspended' AND admin_origin", 'AND admin_origin', 'operator: a resume needs'],
+  ['S99', store, 'tokens WHERE tenant = t.id AND revoked_at IS NULL AND', 'tokens WHERE tenant = t.id AND', 'operator: the tenant list counts'],
+  ['S100', 'hosts/cloudflare.mjs', "import { edgeHandler } from '../edge.mjs';\n", "import { edgeHandler } from '../edge.mjs';\nimport { passkeyFlow } from '../passkeys.mjs';\nexport const wider = store => passkeyFlow({ store, origin: 'https://a.example', rpId: 'a.example', accepts: [] });\n", 'only the passkey module says'],
 ];
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
@@ -259,10 +294,205 @@ const raceMutants = [
   ['R85', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'Bunny limit: confirm refuses other work'],
 ];
 
+// The hosts. The named case of bunny-names_test.mjs must fail.
+const hostMutants = [
+  ['H01', 'hosts/bunny.mjs', '!Array.isArray(environmentNames)', 'environmentNames === null', 'the Bunny host serves only'],
+];
+
+// The install command. The named case of new-key_test.mjs must fail.
+const installMutants = [
+  ['I01', 'install/api.mjs', 'read && newKey && waits', 'newKey && waits', 'a write that gets 401 is sent once'],
+  ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();\n      if (!record) {', 'if (!record) {', 'install waits for a new API token'],
+];
+// The pull zone of the Bunny install. The named case of pull-zone_test.mjs must fail.
+const zoneMutants = [
+  ['Z01', 'install/bunny.mjs', 'if (!ruleProblem(found)) return;', '', 'simulated bunny: install gives the zone one header rule'],
+  ['Z02', 'install/bunny.mjs', '...(mine && { Guid: mine.Guid }), ', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z03', 'install/bunny.mjs', 'rule.Enabled === true && ', '', 'simulated bunny: status names a zone'],
+  ['Z04', 'install/bunny.mjs', 'rule.ActionParameter2 === NO_CACHE && ', '', 'simulated bunny: status names a zone'],
+  ['Z05', 'install/bunny.mjs', "rule.Triggers[0].PatternMatches?.join() === '*'", 'true', 'simulated bunny: status names a zone'],
+  ['Z06', 'install/bunny.mjs', 'if (rule) problems.push', 'if (false) problems.push', 'simulated bunny: status names a zone'],
+  ['Z07', 'install/bunny.mjs', 'if (!await visitorHeader(record, status ? 1 : HEADER_READS)) problems.push', 'if (false) problems.push', 'simulated bunny: install is not done while'],
+  ['Z08', 'install/engine.mjs', 'await provider.keepHeaders?.(record);', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z09', 'install/bunny.mjs', "zone, { json: { CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0 } });", "zone, { json: {} });", 'simulated bunny: install sets both overrides'],
+  ['Z10', 'install/bunny.mjs', 'status ? otherRules(zone) : []', '[]', 'simulated bunny: status names each enabled rule'],
+  ['Z11', 'install/bunny.mjs', '!rule.ExtraActions?.length && ', '', 'simulated bunny: a header rule with one more action'],
+  ['Z12', 'install/bunny.mjs', '!rule.ActionParameter3 && ', '', 'simulated bunny: a header rule with one more action'],
+  ['Z13', 'install/bunny.mjs', '!rule.Triggers?.[0]?.Parameter1 &&', '', 'simulated bunny: a header rule with one more action'],
+  ['Z14', 'install/bunny.mjs', 'response.status === 200 && fromService', 'fromService', 'simulated bunny: only the 200 health reply'],
+  ['Z15', 'install/bunny.mjs', 'fromService(response, null) &&', '', 'simulated bunny: only the 200 health reply'],
+  ['Z16', 'install/bunny.mjs', 'status ? 1 : HEADER_READS', 'HEADER_READS', 'simulated bunny: a failing status reads'],
+];
+const revokeMutants = [
+  ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
+  ['B02', 'install/bunny.mjs', "storageRegion = 'us-east-1'", "storageRegion = 'eu-central-1'", 'install makes the database in the default regions'],
+  ['B03', 'install/api.mjs', ".split(value.replace(/^Bearer /, '')).join('[redacted]')", '', 'a refusal text is shown only when asked'],
+  ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return unproven;', 'if (!await store.refuses(access, probe)) return unproven;', 'remove revokes and reads the refusal'],
+  ['B05', 'install/engine.mjs', "if (attempt > 1) await sleep(1000);\n      try { if", "try { if", 'remove revokes and reads the refusal'],
+  ['B06', 'install/engine.mjs', 'else if (ended) await drop', "else if (true) await drop", 'a database that '],
+  ['B08', 'install/engine.mjs', 'response.status === 401 && fromService(response, body);', 'response.status === 401;', 'a rotation is not confirmed by a 401'],
+  ['B07', 'install/engine.mjs', 'return response.status === 401 && fromService(response, body);', 'return true;', 'a rotation is not confirmed when the service'],
+];
+
+// The quiet wait after a change of the service. The named case of quiet_test.mjs must fail.
+const quietMutants = [
+  ['Q01', 'install/quiet.mjs', 'QUIET_READS = 20', 'QUIET_READS = 2', 'quiet wait: 30 s with too few'],
+  ['Q02', 'install/quiet.mjs', '&& span >= QUIET_MS', '', 'quiet wait: slow reads end good'],
+  ['Q03', 'install/quiet.mjs', 'Math.max(at - last, QUIET_GAP_MS)', 'QUIET_GAP_MS', 'quiet wait: slow reads end good'],
+  ['Q04', 'install/quiet.mjs', 'QUIET_GAP_MS) : 0;', 'QUIET_GAP_MS) : span;', 'quiet wait: an old reply at 14 s'],
+];
+
+// The write switch of the install command. The named case of write-switch_test.mjs must fail.
+const switchMutants = [
+  ['W90', 'install/engine.mjs', "if (!fromService(response, body)) return 'unknown';", '', 'cloudflare: a reply that the service did not send'],
+  ['W91', 'install/api.mjs', "response.headers.get('x-content-type-options') === 'nosniff' &&", '', 'bunny: a reply that the service did not send'],
+  ['W01', 'install/local.mjs', "record.writes = options.writes === 'on';", 'record.writes = false;', 'local: the write switch adds'],
+  ['W02', 'install/cloudflare.mjs', 'if (switchOn(settings) !== (record.writes === true)) problems.push', 'if (false) problems.push', 'cloudflare: the deployed service gets the write switch'],
+  ['W03', 'install/cloudflare.mjs', 'writes: record.writes === true }', 'writes: false }', 'cloudflare: the deployed service gets the write switch'],
+  ['W04', 'hosts/bunny-config.mjs', 'value: writes === true ? WRITES_ON', 'value: writes ? WRITES_ON', 'only true turns the switch on'],
+  ['W05', 'install/record.mjs', 'write switch: ${record.writes === true', 'write switch: ${record.writes', 'only true turns the switch on'],
+  ['W06', 'install/local.mjs', '(record.writes === true ?', '(record.writes ?', 'only true turns the switch on'],
+  ['W07', 'install/record.mjs', "record.writes !== undefined && typeof record.writes !== 'boolean'", 'false', 'local: a write switch in the record'],
+  ['W08', 'install/engine.mjs', 'if (options.writes === undefined) await sameSwitch(record);', '', 'cloudflare: a repeat and an upgrade stop'],
+  ['W09', 'install/engine.mjs', "await present(record);\n      await sameSwitch(record);", 'await present(record);', 'bunny: a repeat and an upgrade stop'],
+  ['W10', 'install/engine.mjs', 'if (record.writes === true) {\n        try', 'if (false) {\n        try', 'bunny: upgrade does not send'],
+  ['W11', 'install/engine.mjs', "if (options.writes === 'off' && record", "if (options.writes === 'never' && record", 'cloudflare: --writes off works'],
+  ['W12', 'install/engine.mjs', 'if (publish) await provider.publish(record);', 'if (false) await provider.publish(record);', 'bunny: --writes off works'],
+  ['W13', 'install/bunny.mjs', 'await set({ name: gate.name, value: WRITES_OFF });', 'if (!writesEnabled(gate.value)) await set(gate);', 'bunny: off is sent before all other'],
+  ['W14', 'install/bunny.mjs', 'if (!writesEnabled(gate.value)) return;', 'return;', 'bunny: off is sent before all other'],
+  ['W15', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", "AND phase = 'active')", 'bunny: a running service writes nothing'],
+  ['W16', 'install/engine.mjs', 'if (publish) await provider.publish(record);', 'if (true) await provider.publish(record);', 'bunny: --writes off over other code'],
+  ['W17', 'hosts/cloudflare-config.mjs', 'if (databaseId !== undefined && database.id !== databaseId) refuse();', '', 'cloudflare: a binding to another database'],
+  ['W18', 'install/engine.mjs', "for (const problem of problems) out(`not confirmed: ${problem}`);\n    return !stopped ||", 'return !stopped ||', 'cloudflare: --writes off over other code'],
+  ['W20', 'hosts/store.mjs', "if (!await namesStore(driver, { storeId, generation })) throw new Error('wrong_store');", '', 'the service store refuses a read of another store'],
+  ['W19', 'install/engine.mjs', 'await provider.writesOn(record, draft);', '', 'bunny: off is sent before all other'],
+  ['W21', 'install/bunny.mjs', "deployed: record => codeAt(record, 'releases/active'),", "deployed: record => codeAt(record, 'code'),", 'bunny: a publish that takes nothing'],
+  ['W22', 'install/engine.mjs', 'if (publish && !await isRecorded(provider.draft)) {', 'if (false) {', 'bunny: a changed draft is not published'],
+  ['W23', 'install/engine.mjs', 'published = await isRecorded(provider.deployed);', 'published = true;', 'bunny: a draft that changes between'],
+  ['W24', 'install/quiet.mjs', 'QUIET_MS = 30_000', 'QUIET_MS = 2_000', 'cloudflare: an old copy that answers late'],
+  ['W92', 'install/quiet.mjs', 'QUIET_GAP_MS = 500', 'QUIET_GAP_MS = 100', 'cloudflare: an old copy that answers late'],
+  ['W25', 'install/quiet.mjs', 'row = seen ? row + 1 : 0;', 'row = seen ? row + 1 : row;', 'bunny: an old copy that answers late'],
+  ['W93', 'install/engine.mjs', 'headers: NEW_CONNECTION, ', '', 'bunny: an old copy that answers late'],
+  ['W26', 'install/engine.mjs', "if (published && !live && (publish || !provider.publish)) stopped = await serves(record, 'off');", 'stopped = !live;', 'cloudflare: a service that goes on taking writes'],
+  ['W27', 'install/engine.mjs', "record.writes === true && !await serves(record, 'on')", 'false', 'bunny: a service that does not show'],
+  ['W28', 'install/engine.mjs', 'await draft();\n      try {', 'try {', 'bunny: "on" is not sent over a draft'],
+  ['W29', 'install/engine.mjs', "if (seen !== (record.writes === true ? 'on' : 'off')) {", 'if (false) {', 'cloudflare: a service that goes on taking writes'],
+  ['W30', 'install/engine.mjs', 'if (published && !live', 'if (!live', 'bunny: a draft that changes between'],
+  ['W31', 'install/engine.mjs', "if (!publish) out('Only", "out('Only", 'bunny: --writes off says'],
+  ['W32', 'install/bunny.mjs', 'await checkDraft();', '', 'bunny: a draft that changes while'],
+  ['W33', 'install/engine.mjs', 'await backToOff(record, draft);', '', 'bunny: a last read of the published code that fails'],
+  ['W34', 'install/engine.mjs', 'inTime: () => clock() < end, clock', 'clock', 'bunny: the wait for the running service ends'],
+  ['W35', 'install/engine.mjs', 'const end = clock() + SWITCH_WAIT_MS;', 'clock = () => Date.parse(now()); const end = clock() + SWITCH_WAIT_MS;', 'bunny: a wall clock that jumps'],
+];
+
+// The operator commands. The named case of operator-commands_test.mjs must fail.
+const commands = 'install/command.mjs';
+const operator = 'install/operator.mjs';
+const operatorMutants = [
+  ['O01', commands, 'if (writesStore(options)) store.ready(options.provider);', '', 'writes off refuses a write before any provider call'],
+  ['O02', commands, "['status', 'list', 'site list', 'tenant list', 'passkey pending']", "['status', 'list', 'tenant list', 'passkey pending']", 'commands that only read work with writes off'],
+  ['O03', commands, 'auditCount === undefined && auditFull === undefined', 'auditCount === undefined || auditFull === undefined', 'a kept pair needs both values'],
+  ['O04', operator, 'return lines.every(line => line.good) ? 0 : 3;', 'return 0;', 'local status is red for a changed pair'],
+  ['O05', operator, 'const rows = await store.sites.list(tenant);', 'const rows = [];', 'the add commands add'],
+  ['O06', operator, ', ...await store.grants.list(tenant, site)]) {', ']) {', 'list shows the grants of the site'],
+  ['O07', operator, 'row.principal === principal && row.action === options.action', 'false', 'grant remove is not confirmed while the grant is there'],
+  ['O08', commands, 'readOnly: !writesStore(options)', 'readOnly: false', 'an operator command that only reads'],
+  ['O09', operator, 'out(`pending ${row.id}: ${row.principal}, ` +', 'out(`pending ${row.id}: ${row.principal}, ${row.short_code} ` +', 'passkey pending does not print'],
+  ['O10', operator, '!isLinkName(options[made])', 'false', 'a tenant or a site with an id'],
+  ['O11', operator, "try { registerLink(record.origin, options.tenant, options.site, ''); }", 'try {}', 'passkey link writes nothing'],
+  ['O12', operator, "if (current?.state === 'suspended') refuse", 'if (false) refuse', 'a suspended site takes no enroll'],
+  ['O13', 'store.mjs', "(resume ? 'resumed' : state)", 'state', 'a suspended site takes no enroll'],
+  ['O14', operator, 'const out = line => print(line.replace(', 'const out = line => print(line || line.replace(', 'a value from the store cannot'],
+  ['O15', commands, "(target === 'local' ? userInfo().username : 'operator')", 'userInfo().username', 'the audit chain of a hosted store'],
+  ['O16', operator, 'const rows = await store.tenants.list();', 'const rows = [];', 'tenant list and status show'],
+  ['O17', 'install/engine.mjs', 'of await store.tenants(access, record))', 'of [])', 'tenant list and status show'],
+  ['O18', commands, 'actor.search(HIDDEN) >= 0', 'false', 'the audit chain of a hosted store'],
+  ['O19', 'install/engine.mjs', "out(tenantLine(row).replace(HIDDEN, '?'));", 'out(tenantLine(row));', 'a value from the store cannot'],
+  ['LR1', 'install/local.mjs', "if (open) refuse(", "if (false) refuse(", 'local remove refuses while a program answers'],
+  ['LR2', 'install/local.mjs', "db.exec('BEGIN EXCLUSIVE');", "db.exec('BEGIN');", 'local remove refuses a store that another program'],
+  ['LR3', 'install/local.mjs', 'if (!stat.isFile() ||', 'if (false &&', 'local remove refuses a link and a directory'],
+  ['LR4', 'install/local.mjs', 'if (await storeIn(path) !== record.storeId)', 'if (await storeIn(path) === undefined)', 'local remove refuses a store of another install'],
+  ['LR5', 'install/local.mjs', 'if (mark?.storeId !== record.storeId || !Array.isArray(mark.files)) {', 'if (false) {', 'local remove refuses a missing store'],
+  ['LR6', 'install/local.mjs', 'if (!options.deleteStore) {', 'if (false) {', 'local remove keeps the store'],
+  ['LR7', 'install/local.mjs', 'if (other) refuse(', 'if (false) refuse(', 'local remove refuses a missing store'],
+  ['LR8', 'install/local.mjs', 'const files = [path, `${path}-wal`, `${path}-shm`];', 'const files = [`${path}-wal`, `${path}-shm`, path];', 'local remove says what a failed delete left'],
+  ['LR9', 'install/local.mjs', "if (!gone(file)) stopped(file, 'is still there');", '', 'local remove says what a failed delete left'],
+  ['LR10', 'install/local.mjs', 'catch (error) { stopped(file,', 'catch (error) { throw error; stopped(file,', 'local remove says what a failed delete left'],
+  ['LR11', 'install/local.mjs', 'if (!done.length && !gone(path)) {', 'if (false) {', 'local remove says what a failed delete left'],
+  ['LR12', 'install/local.mjs', 'ownFile(file, why => stopped(file, why))', 'ownFile(file)', 'local remove says what was deleted when a side file changes'],
+  ['P01', 'install/provider-reason.mjs', 'for (const value of [...secrets, ...ids.filter(id => String(id).length >= 12)]) {', 'for (const value of []) {', 'a refused store read shows the reason of the provider'],
+  ['P02', 'install/provider-reason.mjs', "if (provider === 'cloudflare' && /daily [a-z ]*limit/i.test(text)) {", 'if (false) {', 'a refused store read shows the reason of the provider'],
+  ['P03', commands, "{ exitCode: known ? (done.length || unread ? 3 : 2) : error.exitCode }", '{ exitCode: error.exitCode }', 'a refused read in install names the steps'],
+  ['P04', operator, '{ exitCode: 2, cause });', '{ exitCode: 2 });', 'a refused store read shows the reason of the provider'],
+  ['P05', 'install/engine.mjs', "bad(why ? `store: not read; ${why.text}` : 'store: not read');", "bad('store: not read');", 'a refused store read shows the reason of the provider'],
+  ['P06', 'http.mjs', 'const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind } });', "const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind, reason: 'D1' } });", 'the running service gives no text of the provider'],
+  ['P07', 'install/store-ops.mjs', 'ids: [access.databaseId, new URL(endpoint).hostname] }) });', 'ids: [access.databaseId] }) });', 'a host name of the store database is not printed'],
+  ['P08', 'install/provider-reason.mjs', ".replace(/[A-Za-z0-9_+/=%-]{24,}/g, long)", '', 'a long run that can be a part of a secret'],
+  ['P09', commands, '} catch { unread = true; }', '} catch (broken) { throw broken; }', 'a damaged record does not hide the store error'],
+];
+
+// The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
+const engine = 'install/engine.mjs';
+const engineMutants = [
+  ['E01', 'install/record.mjs', '!/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)', 'false', 'a record with a name that install'],
+  ['E02', engine, '(provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]);', 'true;', 'cloudflare: a changed record'],
+  ['E03', 'install/cloudflare.mjs', 'found.service === record.name', 'true', 'cloudflare: a custom domain'],
+  ['E04', 'install/bunny.mjs', 'if (live) return (live.LinkedPullZones', 'if (live) return true || (live.LinkedPullZones', 'bunny: a changed pull zone id is refused'],
+  ['E17', 'install/bunny.mjs', 'return record.steps.pullzone?.link === `${script.id}/${value}`;', 'return true;', 'bunny: after the script is gone'],
+  ['E18', 'install/bunny.mjs', '[a-z0-9]{1,16}$', '.*$', 'bunny: a lost create reply takes only'],
+  ['E19', 'install/bunny.mjs', "kind === 'pullzone'\n      ? new RegExp", "kind !== 'none'\n      ? new RegExp", 'bunny: the looser name rule'],
+  ['E20', engine, "const why = kind === 'script' &&", 'const why = false &&', 'bunny: the script stays while'],
+  ['E21', engine, 'zone.link = provider.linkMark(record);', '', 'bunny: after the script is gone'],
+  ['E22', engine, 'absent = await api.read(step.id) ? 0 : absent + 1;', 'absent = await api.read(step.id) ? 0 : DELETE_READS;', 'bunny: two false 404 reads'],
+  ['E23', engine, 'return !(await api.list()).some(item => item.id === step.id || item.name === step.name);', 'return true;', 'bunny: a resource that a list shows'],
+  ['E24', engine, 'record.steps[key] = step;\n          save(record);', '', 'bunny: two false 404 reads'],
+  ['E25', engine, "if (key === 'database' && record.store.rotation) {", 'if (false) {', 'bunny: a removed database with an unproven'],
+  ['E26', engine, 'if (other && !accepted) {', 'if (false) {', 'bunny: a delete that was sent with another key'],
+  ['E27', 'install/bunny.mjs', 'const live = await readScript(script.id);', "const live = script.state === 'created' ? await readScript(script.id) : null;", 'bunny: a hand-written link'],
+  ['E28', engine, 'confirmed = false;\n          out(`removed by your choice', 'out(`removed by your choice', 'bunny: a delete that was sent with another key'],
+  ['E29', engine, "unproven ? 'recorded as removed, not proven' : 'removed'", "'removed'", 'bunny: a delete that was sent with another key'],
+  ['E30', engine, 'if (!onlyZone) return [', 'if (false) return [', 'bunny: the record is not to be deleted while'],
+  ['E31', engine, "if (record.store.revoked && !record.store.rotation) {", 'if (false) {', 'bunny: after a revoke, status and remove'],
+  ['E32', engine, 'const there = await stillThere(kindOf(kind), step);\n        if (!there) continue;', 'const there = null;\n        if (!there) continue;', 'bunny: a script that is there and that the record'],
+  ['E33', engine, "return seen.script ? 'unlinked' : 'no-script';", "return 'no-script';", 'bunny: status says which pull zone'],
+  ['E34', engine, 'try { neverSent = await isGone(kindOf(kind), step); }', 'try { neverSent = true; }', 'bunny: a pull zone that cannot be shown to be ours'],
+  ['E35', 'install/record.mjs', 'if (!record.store.revoked) return;', 'return;', 'bunny: a store used after a revoke'],
+  ['E36', 'install/command.mjs', 'issuing: () => reopen(recordPath, record) },', 'issuing: () => {} },', 'bunny: after a revoke, each operator command'],
+  ['E37', 'install/command.mjs', 'checkArguments(verb, options, { record, terminal });', '', 'bunny: a command with a missing or wrong argument'],
+  ['E38', engine, '&& !await seesAccount(record)) {', '&& false) {', 'bunny: a pull zone is not accepted when nothing'],
+  ['E40', engine, '(record.keyMark ?? record.account) !== provider.keyMark && ', '', 'bunny: a database that was deleted by hand is accepted'],
+  ['E41', engine, "if (gone && accept.has('database') &&", 'if (false &&', 'bunny: a database that was deleted by hand is accepted'],
+  ['E42', engine, 'try { await provider.kinds[kindOf(kind)].list(); }', 'try {}', 'bunny: nothing is accepted with a key'],
+  ['E43', engine, 'another name. Nothing was changed.`);\n      // The key reads a resource of this record. A replaced key of the same account is kept this way.\n      record.keyMark = provider.keyMark;', 'another name. Nothing was changed.`);', 'bunny: the record holds the digest'],
+  ['E44', 'install/store-ops.mjs', 'access.issuing();\n', '', 'bunny: a store used after a revoke'],
+  ['E45', engine, 'reopen(recordPath, record);\n      probe =', 'probe =', 'bunny: the mark of a revoke is off'],
+  ['E39', engine, 'await linkedScript(record, step)) {', 'false) {', 'bunny: a pull zone is not accepted while the script'],
+  ['E05', engine, "refuse(UNFINISHED);\n      if (unknownSteps(record).length)", "refuse(UNFINISHED);\n      if (false)", 'an unknown step stops'],
+  ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],
+  ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],
+  ['E08', engine, 'store.ready(provider.name);\n      if (options.origin', 'if (!record?.store.setUp) store.ready(provider.name);\n      if (options.origin', 'with hosted writes off, a record'],
+  ['E09', engine, 'if (!earlier) delete record.store.rotation;', 'delete record.store.rotation;', 'a rotation that stops after the revoke'],
+  ['E10', engine, 'record.store.rotation ??= { started: now() };\n    save(record);\n    await', 'save(record);\n    await', 'a token that was made and not placed'],
+  ['E11', engine, 'record, { expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() }', 'record, {}', 'the token that tests a revoke'],
+  ['E12', engine, '} catch { return NOT_SENT; }', "} catch { return 'the database did not refuse the token'; }", 'a revoke that was not sent'],
+  ['E13', 'install/store-ops.mjs', "readOnly ? 'read-only' : 'full-access'", "'full-access'", 'a command that only reads'],
+  ['E14', engine, 'if (step.deleteSent === undefined)', 'if (true)', 'cloudflare: a delete whose last read'],
+  ['E15', engine, 'const other = step.deleteSent !== provider.keyMark;', 'const other = false;', 'bunny: a lost delete'],
+  ['E16', 'install/record.mjs', '(stat.mode & 0o077) !== 0 ||', '', 'a record that is a link'],
+];
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
+refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,
+  ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants]);
 const read = file => readFileSync(join(source, file), 'utf8');
 const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
+const verbTests = read('move-store_test.mjs');
+for (const [number, file, from, , name] of verbMutants) {
+  if (read(file).split(from).length !== 2 || !verbTests.includes(name.replace('simulated \\w+: ', '').split(' at writer.')[0])) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 for (const [number, file, from, , name] of moveMutants) {
   if (read(file).split(from).length !== 2 || !moveTests.includes("'" + name)) {
     throw new Error('Invalid mutation anchor or test: ' + number);
@@ -281,8 +511,59 @@ for (const [number, file, from, , name] of raceMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+const hostTests = read('bunny-names_test.mjs');
+for (const [number, file, from, , name] of hostMutants) {
+  if (read(file).split(from).length !== 2 || !hostTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const installTests = read('new-key_test.mjs');
+for (const [number, file, from, , name] of installMutants) {
+  if (read(file).split(from).length !== 2 || !installTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const zoneTests = read('pull-zone_test.mjs');
+for (const [number, file, from, , name] of zoneMutants) {
+  if (read(file).split(from).length !== 2 || !zoneTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const revokeTests = read('revoke_test.mjs');
+for (const [number, file, from, , name] of revokeMutants) {
+  if (read(file).split(from).length !== 2 || !(revokeTests.includes("'" + name) || revokeTests.includes('`' + name))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const quietTests = read('quiet_test.mjs');
+for (const [number, file, from, , name] of quietMutants) {
+  if (read(file).split(from).length !== 2 || !quietTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const switchTests = read('write-switch_test.mjs');
+for (const [number, file, from, , name] of switchMutants) {
+  if (read(file).split(from).length !== 2 || !(switchTests.includes("'" + name) || switchTests.includes('`' + name) ||
+    switchTests.includes('`${host}: ' + name.replace(/^\w+: /, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const operatorTests = read('operator-commands_test.mjs');
+for (const [number, file, from, , name] of operatorMutants) {
+  if (read(file).split(from).length !== 2 || !(operatorTests.includes("'" + name) || operatorTests.includes('`' + name))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const engineTests = read('engine-guards_test.mjs');
+for (const [number, file, from, , name] of engineMutants) {
+  if (read(file).split(from).length !== 2 || !(engineTests.includes("'" + name) || engineTests.includes('`' + name) ||
+    engineTests.includes('`${provider}: ' + name.replace(/^\w+: /, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + (moveMutants.length + storeMutants.length + raceMutants.length) + ' unique mutation anchors and named tests');
+  console.log('Verified ' + (moveMutants.length + verbMutants.length + storeMutants.length + raceMutants.length + hostMutants.length
+    + installMutants.length + zoneMutants.length + revokeMutants.length + operatorMutants.length + engineMutants.length + switchMutants.length + quietMutants.length) + ' unique mutation anchors and named tests');
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
@@ -297,7 +578,10 @@ if (process.argv.includes('--check')) {
     if (result.error || result.signal) throw new Error(`${file}, ${name ?? 'the unmodified file'}: did not end by itself: ${result.error?.code ?? result.signal}`);
     return result;
   }
-  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants]]) {
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants], ['move-store_test.mjs', verbMutants],
+    ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
+    ['quiet_test.mjs', quietMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
+    ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants]]) {
     const storeBaseline = runStore(source, null, testFile);
     if (storeBaseline.status !== 0) throw new Error('Unmodified ' + testFile + ' failed: ' + storeBaseline.stdout.slice(-1000));
     for (const [number, file, from, to, name] of list) {
@@ -308,6 +592,9 @@ if (process.argv.includes('--check')) {
       try {
         const directory = join(scratch, 'management');
         cpSync(source, directory, { recursive: true });
+        // The install command also reads these, outside the management folder.
+        cpSync(join(root, 'deploy'), join(scratch, 'deploy'), { recursive: true });
+        cpSync(join(root, 'package.json'), join(scratch, 'package.json'));
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
         if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(result.stdout)) {

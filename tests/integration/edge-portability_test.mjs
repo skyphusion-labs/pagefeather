@@ -34,7 +34,7 @@ Deno.test('portable read routes agree across four simulated controller hosts', a
     managementHandler({ auth, operations, siteStatus }),
     managementHandler({ auth, operations, siteStatus }),
     req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
-    serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin }),
+    serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin, environmentNames: [] }),
   ];
   const request = (path, bearer = token, method = 'GET') => new Request(origin + path, {
     method, headers: bearer ? { authorization: 'Bearer ' + bearer } : {},
@@ -70,7 +70,7 @@ Deno.test('edge adapters refuse missing executor and unavailable stores without 
     headers: { authorization: 'Bearer ' + token },
   });
   for (const make of [config => edgeHandler(config), config => req => worker.fetch(req, { CONTROLLER: config, PF_MANAGEMENT_ORIGIN: origin }),
-    config => serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin })]) {
+    config => serveBunny({ net: { http: { serve: handler => handler } } }, { ...config, origin, environmentNames: [] })]) {
     const missing = await make({ auth })(request());
     assert.equal(missing.status, 503);
     assert.deepEqual(await missing.json(), { error: { kind: 'unavailable' } });

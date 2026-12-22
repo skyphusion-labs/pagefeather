@@ -5,6 +5,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseRepeatedIds } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -72,6 +73,7 @@ const mutants = [
 
 const files = ['pages_test.mjs', 'pages_browser_test.mjs'];
 const tests = files.map(read).join('');
+refuseRepeatedIds(mutants);
 for (const [id, file, from, , name] of mutants) {
   const written = name === headers ? "'headers: ' + name" : name;
   if (read(file).split(from).length !== 2 || !tests.includes(written)) {

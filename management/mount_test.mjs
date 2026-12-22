@@ -1,12 +1,18 @@
 // The write routes, the passkey routes and the pages behind one switch (#3926).
 // The same cases run on the three host adapters. The two provider hosts are
-// simulated with an injected driver on SQLite. No case here uses a provider.
+// simulated on SQLite, with the store that they use in production. No case here
+// uses a provider.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { bunnyDriver } from './bunny-driver.mjs';
+import { d1Driver } from './d1-driver.mjs';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { guarded, parseOrigin } from './hosts/guard.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
+import { serviceStore } from './hosts/store.mjs';
+import { gated } from './store-driver.mjs';
+import { fakeD1, fakePipeline } from './fixtures/hosted-databases.mjs';
 import { ON, identity, mountCases, mountWorld, pagePaths } from './fixtures/mount.mjs';
 
 const hosted = 'https://manage.example', loopback = 'http://localhost:8787';
@@ -16,15 +22,16 @@ const local = (w, value, driver, origin = loopback) => {
   return { origin, handle: localHandler({ origin: parseOrigin(origin, { localPort: 8787 }), auth: w.auth,
     operations: w.store.operations, writeStore: store && driver ? w.using(driver) : store }) };
 };
+const createStore = serviceStore({ storeId: identity.storeId, generation: '1' });
 const hosts = {
   local,
   cloudflare(w, value, driver = w.driver) {
-    const host = cloudflareHost({ createDriver: binding => binding, createStore: w.using });
+    const host = cloudflareHost({ createDriver: binding => binding, createStore });
     const env = { DB: driver, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: value };
     return { origin: hosted, handle: request => host.fetch(request, env) };
   },
   bunny: (w, value, driver = w.driver) => ({ origin: hosted,
-    handle: bunnyHost({ origin: hosted, environmentNames: [], driver, createStore: w.using, writes: value }) }),
+    handle: bunnyHost({ origin: hosted, environmentNames: [], driver, createStore, writes: value }) }),
 };
 for (const [name, make] of Object.entries(hosts)) {
   for (const [title, run] of Object.entries(mountCases)) {
@@ -33,6 +40,29 @@ for (const [name, make] of Object.entries(hosts)) {
       try { await run(w, (value, driver) => make(w, value, driver)); } finally { w.close(); }
     });
   }
+}
+
+// The shipped drivers, each behind one more gate that this test keeps closed. So the
+// case stays the same when the write constant of a driver becomes true.
+const drivers = {
+  cloudflare: (db, calls) => d1Driver(fakeD1(db, calls)),
+  bunny: (db, calls) => bunnyDriver({ endpoint: 'https://test.lite.bunnydb.net/v2/pipeline', token: 'database-token',
+    fetcher: fakePipeline(db, calls) }),
+};
+const takesNone = 'on, a store adapter that takes no write stays without writes';
+for (const [name, driver] of Object.entries(drivers)) {
+  Deno.test('simulated ' + name + ', shipped driver with writes off: each write gets 503, and no write is sent', async () => {
+    const w = await mountWorld(), calls = [];
+    // A read is one all() on D1. On Bunny it is one transaction that ends with ROLLBACK.
+    const isRead = call => call === 'all' || call.body?.requests[0].batch.steps.at(-1).stmt.sql === 'ROLLBACK' &&
+      !call.body.requests[0].batch.steps.some(step => step.stmt.sql === 'COMMIT');
+    try {
+      await mountCases[takesNone]({ ...w, readOnly: gated(driver(w.db, calls), false) },
+        (value, given) => hosts[name](w, value, given));
+      assert.ok(calls.length > 0);
+      assert.ok(calls.every(isRead));
+    } finally { w.close(); }
+  });
 }
 
 const status = async ({ origin, handle }, path = pagePaths[0]) =>
@@ -50,7 +80,7 @@ const refusals = {
       [worker({ ...env, DB: {} }, cloudflareHost({ createDriver() { throw Error('private'); }, createStore: w.using })), pagePaths[0], 503]];
   },
   bunny(w) {
-    const script = config => ({ origin: hosted, handle: bunnyHost({ origin: hosted, ...config }) });
+    const script = config => ({ origin: hosted, handle: bunnyHost({ origin: hosted, environmentNames: [], ...config }) });
     return [[script(), '/no-such-path', 404], [script({ origin: 'https://other.example' }), pagePaths[0], 421],
       [script({ origin: undefined }), pagePaths[0], 503], [script({ environmentNames: null }), pagePaths[0], 503],
       [script({ environmentNames: ['BUNNYNET_API_KEY'] }), pagePaths[0], 503]];

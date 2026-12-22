@@ -1,11 +1,15 @@
 // Cloudflare Workers host: configuration and wiring only.
 import { edgeHandler } from '../edge.mjs';
-import { WRITES_VAR, guarded, parseOrigin, refusal, storeFrom, writesEnabled } from './guard.mjs';
+import { WRITES_VAR, guarded, hostedDriver, parseOrigin, refusal, storeFrom, writesEnabled } from './guard.mjs';
 import { D1_BINDING, ORIGIN_VAR, holdsApiToken } from './cloudflare-config.mjs';
+import { serviceStore } from './store.mjs';
+import { GENERATION_VAR, STORE_ID_VAR } from './store-vars.mjs';
+import { d1Driver } from '../d1-driver.mjs';
 
-// createDriver(binding) and createStore(driver) come from the portable store (#3864).
-export function cloudflareHost({ createDriver, createStore } = {}) {
+// createDriver(binding) and createStore(driver) are the portable store (#3864). A test gives its own.
+export function cloudflareHost({ createDriver = d1Driver, createStore } = {}) {
   const cache = new WeakMap();
+  const unconfigured = edgeHandler();
   // A wrapping host module can give private adapters in env.CONTROLLER. Build once for each set,
   // switch and origin.
   const inner = (env, origin) => {
@@ -16,9 +20,11 @@ export function cloudflareHost({ createDriver, createStore } = {}) {
     if (!handlers.has(setting)) {
       const binding = env[D1_BINDING];
       const adapters = key === env.CONTROLLER ? key
-        : storeFrom(binding && createDriver?.(binding), createStore);
+        : storeFrom(hostedDriver(binding && createDriver(binding), env[WRITES_VAR]),
+          createStore ?? serviceStore({ storeId: env[STORE_ID_VAR], generation: env[GENERATION_VAR] }));
       // The switch decides, not an adapter that has its own writeStore.
-      handlers.set(setting, edgeHandler({ ...adapters, origin, writeStore: writes ? adapters : undefined }));
+      handlers.set(setting, writes || adapters.auth || adapters.executor
+        ? edgeHandler({ ...adapters, origin, writeStore: writes ? adapters : undefined }) : unconfigured);
     }
     return handlers.get(setting);
   };
