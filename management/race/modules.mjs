@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 
 export const MAIN_MODULE = 'race/worker.mjs';
 export const COMPATIBILITY_DATE = '2026-07-01';
+// The test Worker refuses each request after this time, in milliseconds.
+export const WORKER_LIFE = 3600000;
 const root = new URL('../', import.meta.url);
 
 export function workerModules() {

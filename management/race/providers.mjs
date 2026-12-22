@@ -1,9 +1,9 @@
 // The provider calls of the live race run. Each provider has a fetcher argument,
 // so the tests use a fake one. No key is ever printed.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { errorType } from './noreply.mjs';
 import { create, PREFIX, Stop } from './record.mjs';
-import { COMPATIBILITY_DATE, MAIN_MODULE, workerModules } from './modules.mjs';
+import { COMPATIBILITY_DATE, MAIN_MODULE, WORKER_LIFE, workerModules } from './modules.mjs';
 
 const TIMEOUT = 30000;
 const READY_TRIES = 30;
@@ -30,16 +30,25 @@ const caller = (fetcher, lost) => async (url, headers, method = 'GET', body) => 
     return { status: 0, body: null };
   }
 };
-// A reply with a 4xx status is a refusal. No reply or a 5xx reply proves nothing.
-const refusal = async (count, wait, attempt) => {
+// The record shows which key read a resource, and which secret worked at which
+// address. It holds this digest for that.
+const digestOf = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+// What became of the test secret after the teardown. 'refused' is 401 or 403
+// only. 'address gone' is a 404. It shows that the secret has no use, not that
+// the provider checked it. It counts only if the same address gave 200 for the
+// same secret before, and one process proved the delete of the resource.
+// 408, 429, a 5xx status or no reply shows nothing.
+async function secretAfter({ secrets }, resource, address, secret, wait, attempt) {
+  const gone = secrets.worked === digestOf(address, secret) && resource.provenInOneProcess === true;
   let status = 0;
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < READY_TRIES; i++) {
     status = await attempt();
-    if (status >= 400 && status < 500) return { refused: true, status };
+    if (status === 401 || status === 403) return { confirmed: true, outcome: 'refused', status };
+    if (status === 404 && gone) return { confirmed: true, outcome: 'address gone', status };
     await wait(READY_WAIT);
   }
-  return { refused: false, status };
-};
+  return { confirmed: false, outcome: 'NOT confirmed', status };
+}
 
 export function cloudflare({ account, token, fetcher = fetch, wait = pause, expected = { d1: 0, worker: 0 } }) {
   if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token) throw new Stop('Set RACE_CF_ACCOUNT_ID and RACE_CF_API_TOKEN');
@@ -58,7 +67,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
   let record;
   const query = () => call(record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key }, 'POST', { op: 'info' });
   return {
-    name: 'cloudflare-d1', lost,
+    name: 'cloudflare-d1', lost, credential: digestOf('cloudflare', account, token),
     plan: () => { const end = suffix(); // The name of a Worker is its id, so a lost create reply can be looked up.
       const worker = PREFIX + 'w-' + end;
       return [{ type: 'd1', name: PREFIX + end }, { type: 'worker', name: worker, id: worker }]; },
@@ -77,6 +86,9 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
     },
     async up() {
       const [d1, worker] = record.data.resources;
+      // The upload would replace a Worker that has this name, so the name must be free.
+      const { status: found } = await api(workerPath(worker.name) + '/settings');
+      if (found !== 404) throw new Stop('The name of the test Worker is not shown to be free, status ' + found + '. Nothing was created');
       await create(record, d1, async () => {
         const { status, body } = await api('/d1/database', 'POST', { name: d1.name, primary_location_hint: 'weur' });
         return { status, id: body?.result?.uuid };
@@ -85,7 +97,8 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       record.save();
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify({ main_module: MAIN_MODULE, compatibility_date: COMPATIBILITY_DATE,
-        bindings: [{ type: 'd1', name: 'DB', id: d1.id }, { type: 'secret_text', name: 'RACE_KEY', text: record.data.secrets.key }] })], { type: 'application/json' }));
+        bindings: [{ type: 'd1', name: 'DB', id: d1.id }, { type: 'secret_text', name: 'RACE_KEY', text: record.data.secrets.key },
+          { type: 'plain_text', name: 'RACE_END', text: String(Date.now() + WORKER_LIFE) }] })], { type: 'application/json' }));
       for (const [name, source] of Object.entries(workerModules())) {
         form.append(name, new Blob([source], { type: 'application/javascript+module' }), name);
       }
@@ -108,6 +121,8 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
         if (good) info = reply.body.value; else await wait(READY_WAIT);
       }
       if (good < 3) throw new Stop('The test Worker gave no good reply');
+      record.data.secrets.worked = digestOf(record.data.secrets.url, record.data.secrets.key);
+      record.save();
       return { target, regions: { worker: info.colo, database: info.database } };
     },
     async read(resource) {
@@ -128,8 +143,9 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       catch { return {}; }
     },
     // The key of the test Worker must be of no use after the teardown.
-    witness: async () => record.data.secrets.url ? refusal(READY_TRIES, wait, async () => (await query()).status)
-      : { refused: true, note: record.data.secrets.key ? 'the secret had no address' : 'no secret was made' },
+    witness: async () => { const { secrets, resources } = record.data;
+      return secrets.url ? secretAfter(record.data, resources[1], secrets.url, secrets.key, wait, async () => (await query()).status)
+        : { confirmed: true, outcome: secrets.key ? 'the secret had no address' : 'no secret was recorded' }; },
   };
 }
 
@@ -151,7 +167,7 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
   const query = () => call(record.data.secrets.endpoint, { authorization: 'Bearer ' + record.data.secrets.token }, 'POST',
     { baton: null, requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] });
   return {
-    name: 'bunny-database', lost,
+    name: 'bunny-database', lost, credential: digestOf('bunny', key),
     // The provider takes at most 16 characters.
     plan: () => [{ type: 'database', name: PREFIX + suffix() }],
     use(value) { record = value; },
@@ -180,6 +196,8 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
       for (let i = 0; i < READY_TRIES; i++) {
         const reply = await query();
         if (reply.status === 200 && reply.body?.results?.[0]?.type === 'ok') {
+          record.data.secrets.worked = digestOf(record.data.secrets.endpoint, record.data.secrets.token);
+          record.save();
           return { target: { kind: 'bunny', endpoint: record.data.secrets.endpoint, token: record.data.secrets.token },
             regions, tokenEndShown };
         }
@@ -198,7 +216,8 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
       const rows = (await list()).body?.databases;
       return { database: Array.isArray(rows) ? rows.map(row => row.id) : [] };
     },
-    witness: async () => record.data.secrets.token ? refusal(READY_TRIES, wait, async () => (await query()).status)
-      : { refused: true, note: 'no secret was made' },
+    witness: async () => { const { secrets, resources } = record.data;
+      return secrets.token ? secretAfter(record.data, resources[0], secrets.endpoint, secrets.token, wait, async () => (await query()).status)
+        : { confirmed: true, outcome: 'no secret was recorded' }; },
   };
 }

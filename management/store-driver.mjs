@@ -5,10 +5,13 @@
 //                       transaction in one request, and resolves to one
 //                       { rows, changes } for each statement.
 //   read({ sql, params })  reads from the primary and resolves to
-//                       { rows, changes: 0 }.
+//                       { rows, changes: 0 }. Give it only a statement that
+//                       reads. A hosted driver refuses each other statement.
 // A parameter is a string, a safe integer or null. A row is a plain object.
-// A driver rejects with StoreError. Use 'unavailable' only when the change is
-// known not to be committed. Use 'unknown' for each other failure.
+// A driver rejects with StoreError. Use 'unavailable' only when this request is
+// known to have stored nothing. Use 'unknown' for each other failure. A driver
+// sees one request. If the network delivered it twice, 'unavailable' can be the
+// answer to the second copy while the first one is stored.
 export class StoreError extends Error {
   constructor(kind, options) {
     if (!['unavailable', 'unknown'].includes(kind)) throw new Error('Invalid store error kind');
@@ -51,10 +54,25 @@ export function sql(strings, ...values) {
 // Unix milliseconds from the clock of the database, never from a host.
 export const NOW = sql`CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)`;
 
-// A hosted driver takes writes only if the constant of its adapter is true.
+// Refuse a statement that is not one plain read. This is a check of the text:
+// SELECT, WITH or PRAGMA table_info, with no word that writes, no second
+// statement and no comment. A quoted text is not SQL, so it is left out first.
+const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g;
+export function checkRead(statement) {
+  const text = checkStatement(statement).sql.replace(quoted, ' x ');
+  if (!/^\s*(?:SELECT\b|WITH\b|PRAGMA\s+table_info\s*\()/i.test(text) || /;|--|\/\*|['"`[]/.test(text) ||
+      /\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO)\b/i.test(text)) {
+    throw new StoreError('unavailable', { cause: new Error('This statement is not a read') });
+  }
+  return statement;
+}
+
+// The gate of each hosted driver. atomic takes writes only if the constant of
+// the adapter is true. read takes only reads, whatever the constant is. Both
+// refuse before the provider gets a request.
 export function gated(driver, enabled) {
   return Object.freeze({
-    read: statement => driver.read(statement),
+    read: async statement => driver.read(checkRead(statement)),
     atomic: async statements => {
       if (enabled !== true) throw new StoreError('unavailable', { cause: new Error('Hosted writes are off') });
       return driver.atomic(statements);

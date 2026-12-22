@@ -89,6 +89,11 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
     ...(rounds[0]?.expected === 'before' ? { claimFirst, revokeFirst } : {}), faults };
 }
 
+// The control is red only for the two faults that the broken store must have. A
+// different fault, for example a missing row, does not show that the judge works.
+export const controlVerdict = (claims, revoked) => claims.some(f => /: \d+ claims are stored$/.test(f)) &&
+  revoked.some(f => f.includes('after the revocation')) ? 'red, as expected' : 'NOT RED';
+
 export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT } = {}) {
   const started = Date.now();
   const main = connect(target);
@@ -346,7 +351,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         async r => ({ expected: 1, replies: await ask(everyClient(() => claimBody(r, extra))) })));
       const revoked = await revokeRace(plan.controlRounds, extra);
       report.control = {
-        verdict: claims.faults.length && revoked.faults.some(f => f.includes('after the revocation')) ? 'red, as expected' : 'NOT RED',
+        verdict: controlVerdict(claims.faults, revoked.faults),
         claims: { rounds: claims.rounds, storedClaims: claims.winners, faults: claims.faults.length },
         revocation: { rounds: revoked.rounds, claimsAfterRevocation: count(revoked.faults, f => f.includes('after the revocation')) },
         examples: [...claims.faults.slice(0, 2), ...revoked.faults.filter(f => f.includes('after the revocation')).slice(0, 1)],

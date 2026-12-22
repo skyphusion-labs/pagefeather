@@ -3,7 +3,7 @@
 // the test Worker and the token of the test database, so it has mode 600 and
 // stays outside the repository.
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, writeSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const PREFIX = 'ms1221-race-';
@@ -17,7 +17,7 @@ export class Stop extends Error {}
 export function outside(path) {
   const full = join(realpathSync(dirname(resolve(path))), basename(path));
   const from = relative(repository, full);
-  if (!from.startsWith('..') && !isAbsolute(from)) throw new Stop('This file must be outside the repository');
+  if (from !== '..' && !from.startsWith('..' + sep) && !isAbsolute(from)) throw new Stop('This file must be outside the repository');
   return full;
 }
 
@@ -65,7 +65,7 @@ export async function create(record, resource, send) {
 }
 
 // provider: { read(resource) -> { status, owned }, remove(resource) -> status,
-//   control() -> status of a call that needs the key }
+//   control() -> status of a call that needs the key, credential: a digest of the key }
 export async function remove(record, resource, provider, wait = ms => new Promise(done => setTimeout(done, ms))) {
   const { type, name } = resource;
   const proof = resource.proof ??= {};
@@ -73,17 +73,22 @@ export async function remove(record, resource, provider, wait = ms => new Promis
   if (['planned', 'refused', 'deleted'].includes(resource.state)) return { type, name, state: resource.state, proof };
   // A lost create reply can leave a resource with no id. No command can find it.
   if (!resource.id) return save('unknown');
-  const found = await provider.read(resource);
-  if (found.status === 200) {
+  const found = await provider.read(resource), seen = found.status === 200;
+  if (seen) {
     if (!found.owned) { proof.owned = false; return save('created'); }
     proof.owned = true;
     proof.before = 200;
+    resource.readWith = provider.credential;
     save('deleting');
     await provider.remove(resource);
-  } else if (proof.before !== 200) {
-    // Nothing showed that this read can find the resource, so a 404 is no proof.
-    proof.before = found.status;
-    return save(resource.state);
+  } else {
+    // This process did not see the resource. An earlier 200 in the record counts
+    // only for the same key, because another account gives 404 for each ID. And
+    // the key must work now, before the read below.
+    if (proof.before !== 200) { proof.before = found.status; return save(resource.state); }
+    if (!provider.credential || resource.readWith !== provider.credential) return save(resource.state);
+    proof.control = await provider.control();
+    if (proof.control !== 200) return save(resource.state);
   }
   for (let i = 0; i < PROOF_TRIES; i++) {
     proof.after = (await provider.read(resource)).status;
@@ -92,6 +97,7 @@ export async function remove(record, resource, provider, wait = ms => new Promis
   }
   proof.control = await provider.control();
   if (proof.after !== 404 || proof.control !== 200) return save('deleting');
+  if (seen) resource.provenInOneProcess = true;
   // A lost create can still arrive after this delete. Only a person can close it (A5).
   return save(resource.lost ? 'unknown' : 'deleted');
 }
@@ -116,10 +122,10 @@ export async function teardown(record, provider, wait) {
       : after[row.name] === false ? 'proven, and it no longer shows the resource' : 'still shows the resource';
     if (row.list === 'still shows the resource' && row.state === 'deleted') row.state = 'deleting';
   }
-  const witness = resources.some(r => !['planned', 'refused'].includes(r.state)) ? await provider.witness() : { refused: true, note: 'no secret was made' };
+  const witness = resources.some(r => !['planned', 'refused'].includes(r.state)) ? await provider.witness() : { confirmed: true, outcome: 'no secret was recorded' };
   record.data.witness = witness;
   record.save();
-  const gone = result.every(r => ['planned', 'refused', 'deleted'].includes(r.state)) && witness.refused;
+  const gone = result.every(r => ['planned', 'refused', 'deleted'].includes(r.state)) && witness.confirmed;
   const unknown = result.filter(r => r.state === 'unknown').map(r => r.name);
   return { result, witness, gone, unknown };
 }

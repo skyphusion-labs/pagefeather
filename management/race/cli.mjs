@@ -38,7 +38,7 @@ export function printTeardown(down, log) {
     log(`${type} ${name}: ${state}. Read by id: ${proof.before ?? '-'} before, ${proof.after ?? '-'} after, ${proof.control ?? '-'} with the same key. List: ${list}`);
     if (state === 'unknown') log('Possible leftover, not confirmed. A person must look for this name in the dashboard: ' + name);
   }
-  log('The test secret after the teardown: ' + (down.witness.note ?? (down.witness.refused ? 'refused' : 'NOT confirmed as refused')));
+  log('The test secret after the teardown: ' + down.witness.outcome + (down.witness.status === undefined ? '' : ', status ' + down.witness.status));
   log(down.gone ? 'Everything in the record is gone. Resources outside the record are not visible to this command.'
     : down.unknown.length ? 'NOT everything in the record is confirmed as gone. Read the dashboard for each possible leftover.'
       : 'NOT everything in the record is gone. Run down again.');
@@ -74,7 +74,7 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   const down = await teardown(record, provider, wait);
   printTeardown(down, log);
   result.teardown = { method: 'Each resource was read by its recorded id before and after its delete, and then the same key was used again. No unproven list was used.',
-    resources: down.result.map(shown), testSecretRefused: down.witness.note ?? down.witness.refused, everythingInTheRecordIsGone: down.gone, notConfirmed: down.unknown.length };
+    resources: down.result.map(shown), testSecret: down.witness.outcome, testSecretStatus: down.witness.status ?? null, everythingInTheRecordIsGone: down.gone, notConfirmed: down.unknown.length };
   // The lost replies of the provider calls. result.race has those of the database calls.
   result.providerNoReplies = { count: provider.lost.length, list: provider.lost.slice(0, 50).map(({ cause, when }) => ({ cause, sinceStart: when - started })) };
   for (const row of result.providerNoReplies.list) log('no reply of a provider call: ' + JSON.stringify(row));

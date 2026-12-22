@@ -5,7 +5,10 @@ import { callStore } from './call.mjs';
 
 export default {
   async fetch(request, env) {
-    if (!env.RACE_KEY || request.headers.get('authorization') !== 'Bearer ' + env.RACE_KEY) {
+    // RACE_END is a time in milliseconds that the harness sends at upload. After
+    // it, or without it, this Worker is of no use, also if its delete failed.
+    if (!env.RACE_KEY || request.headers.get('authorization') !== 'Bearer ' + env.RACE_KEY ||
+        !(Date.now() < Number(env.RACE_END))) {
       return new Response('Forbidden', { status: 403 });
     }
     const { op, body } = await request.json();
