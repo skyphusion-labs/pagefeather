@@ -342,6 +342,7 @@ test('move test: local SQLite passes and the store without the writer row is red
   assert.ok(['pass', 'not valid'].includes(report.verdict), lines.join('\n'));
   assert.ok(Object.values(report.cases).every(c => c.verdict !== 'fail'), lines.join('\n'));
   assert.equal(Object.keys(report.cases).length, LIVE_CASES.length + 2);
+  assert.ok(lines.includes('work limit: ' + JSON.stringify(report.work)));
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.writesAfterThePause > 0 && report.usage.written < 20000);
@@ -361,7 +362,9 @@ test('move test: a provider on which the old writer can write fails, and a contr
   assert.deepEqual([green.control.redKinds, green.control.notRed], [27, ['passkey.disable']]);
   assert.deepEqual([green.control.verdict, green.verdict], ['NOT RED', 'fail']);
   assert.ok(Object.values(green.cases).every(c => c.verdict === 'pass'));
-  const none = await movePart(undefined, { controlPauses: 0 });
+  const none = await movePart(driver => ({ ...driver, work: 'test-change' }), { controlPauses: 0 });
+  assert.deepEqual([none.work.declared, none.work.used], ['test-change', 'any'], 'the result does not show the lifted limit');
+  assert.match(none.work.liftedFor, /each store method/);
   assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 28]);
 });
 

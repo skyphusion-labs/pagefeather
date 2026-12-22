@@ -83,7 +83,10 @@ export async function runMove(target, { plan = MOVE_PLAN, maxRows = MAX_ROWS, lo
     if (report.noReplies.list.length < 50) report.noReplies.list.push(row);
     log('no reply: ' + JSON.stringify(row));
   };
-  const hosted = lifted(watched(adapt(main.driver), note));
+  const given = adapt(main.driver), hosted = lifted(watched(given, note));
+  // A reader of a result must see that the limit of the provider was not on (#3945).
+  report.work = { declared: given.work ?? 'no limit is declared', used: hosted.work, liftedFor: 'each store method that the test process calls' };
+  log('work limit: ' + JSON.stringify(report.work));
   const usage = () => {
     const a = main.usage(), b = pool?.usage() ?? { written: 0, requests: 0 };
     return { written: a.written + b.written, requests: a.requests + b.requests };
