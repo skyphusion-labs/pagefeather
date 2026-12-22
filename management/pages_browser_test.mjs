@@ -264,12 +264,12 @@ pages('hostile package text is shown as marked text, cut and with no control or 
     '<b>key</b>': 'a\u202Egpj.exe\u0000\u200B\u2028b', long: 'x'.repeat(5000), nested: { deep: '<i>no</i>' } }) });
   await page.goto(api.changePage(change) + '?return=https://evil.example&site=s2');
   await page.until('!' + hidden('change'));
-  const rows = await page.value('[...document.querySelectorAll("#request dd")].map(node => node.textContent)');
+  const rows = await page.value('[...document.querySelectorAll("#request dd.stored")].map(node => node.textContent)');
   assert.equal(rows[1], markup);
-  assert.equal(rows[2], 'a\uFFFDgpj.exe\uFFFD\uFFFD\uFFFDb');
-  assert.equal(rows[3], 'x'.repeat(200) + ' [cut]');
+  assert.equal(rows[2], 'a\\u202Egpj.exe\\u0000\\u200B\\u2028b');
+  assert.equal(rows[3], 'x'.repeat(200));
   assert.equal(rows[4], '{"deep":"<i>no</i>"}');
-  assert.ok(await page.value('[...document.querySelectorAll("#request dd")].every(node => node.className === "stored")'));
+  assert.ok(await page.value('[...document.querySelectorAll("#request dd.stored")].every(node => node.className === "stored")'));
   assert.ok(await page.value('document.querySelector("#request dt:nth-of-type(3)").textContent === "<b>key</b>"'));
   assert.equal(await page.value('document.querySelectorAll("main img, main script, main b, main i, main a[href]").length'), 0);
   assert.ok(!(await page.value('document.body.innerHTML')).includes('\u202E'));
@@ -356,6 +356,75 @@ pages('a change that differs from the one shown is shown again before any passke
   assert.match(await page.value(text('details')), /f{64}/);
   assert.equal(await api.state(change), 'queued');
 }, { wrap: changeSecondRead });
+
+// Open one test change with this request, and read what the page shows.
+async function shownRequest(api, request) {
+  // One person has a limit of queued changes, so end the earlier ones.
+  await api.sql("UPDATE operations SET state = 'refused' WHERE state = 'queued'");
+  await api.open(await api.change({ request: JSON.stringify(request) }));
+  const all = selector => api.page.value('[...document.querySelectorAll("#request ' + selector +
+    '")].map(node => node.textContent)');
+  return { names: await all('dt'), values: await all('dd.stored'), marks: await all('dd.mark'),
+    confirm: !await api.page.value(hidden('confirm')), refuse: !await api.page.value(hidden('refuse')),
+    blocked: await api.page.value(text('blocked')) };
+}
+function noConfirm(view, mark) {
+  assert.ok(!view.confirm && view.refuse, 'no confirm button, and refuse stays');
+  assert.match(view.blocked, /cannot show this change exactly/);
+  assert.match(view.marks.join(), mark);
+}
+
+pages('not exact: a cut value, name or nested value has no confirm button', async api => {
+  await api.enrolled();
+  const long = await shownRequest(api, { label: 'a'.repeat(250) });
+  noConfirm(long, /Cut\./);
+  assert.deepEqual(long.values, ['a'.repeat(200)]);
+  noConfirm(await shownRequest(api, { ['n'.repeat(100)]: 'v' }), /Cut\./);
+  noConfirm(await shownRequest(api, { nested: { deep: 'd'.repeat(400) } }), /Cut\./);
+  // Refuse stays possible.
+  await api.page.activate('refuse');
+  await api.page.until('!' + hidden('done'));
+  assert.equal(await api.page.value(text('done-title')), 'Refused');
+});
+
+pages('not exact: two hidden characters look different, and neither change can be confirmed', async api => {
+  const first = await shownRequest(api, { label: 'a\u200Bb' }), second = await shownRequest(api, { label: 'a\u200Cb' });
+  assert.deepEqual([first.values, second.values], [['a\\u200Bb'], ['a\\u200Cb']]);
+  noConfirm(first, /shown as codes/);
+  noConfirm(second, /shown as codes/);
+  for (const request of [{ label: 'a\u00A0b' }, { label: 'a\u034Fb' }, { ['a\u200Bb']: 'v' },
+    { nested: { deep: 'a\u200Bb' } }]) noConfirm(await shownRequest(api, request), /shown as codes/);
+});
+
+pages('a value that ends in the cut words, and text that reads as data, do not look like the real thing', async api => {
+  const plain = await shownRequest(api, { label: 'short [cut]' });
+  assert.deepEqual([plain.values, plain.marks, plain.confirm], [['short [cut]'], [], true]);
+  const words = await shownRequest(api, { label: '{"a":1}' }), data = await shownRequest(api, { label: { a: 1 } });
+  assert.deepEqual(words.values, data.values);
+  assert.deepEqual([words.marks, data.marks], [[], ['Data, not text.']]);
+});
+
+// Change one member of the reply of one route.
+const rewrite = (step, change) => handler => async request => {
+  const response = await handler(request);
+  if (!request.url.endsWith(step)) return response;
+  const body = await response.json();
+  change(body);
+  return Response.json(body);
+};
+pages('return link: an http address gets no link', async api => {
+  const change = await confirmCounted(api);
+  assert.equal(await api.state(change), 'completed');
+  assert.ok(await api.page.value(hidden('back') + ' && !document.getElementById("back").hasAttribute("href")'));
+}, { wrap: rewrite('decision/finish', body => body.adminOrigin = 'http://wp.example') });
+
+pages('a reply with no change shows a plain error and no button', async api => {
+  await api.enrolled();
+  await api.page.goto(api.changePage(await api.change()));
+  await api.status('cannot read the reply');
+  await api.noButtons();
+  assert.ok(await api.page.value(hidden('change')));
+}, { wrap: rewrite('decision/begin', body => delete body.change) });
 
 // Count the passkey requests of the page, and confirm one test change.
 async function confirmCounted(api) {

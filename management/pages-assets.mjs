@@ -12,6 +12,7 @@ dt { font-weight: 600; margin-top: .75rem; }
 dd { margin: 0; overflow-wrap: anywhere; }
 /* A stored value is read only, so it has no box that looks like an input. */
 .stored { padding-left: .75rem; white-space: pre-wrap; direction: ltr; unicode-bidi: isolate; }
+.mark { padding-left: .75rem; font-size: .875rem; font-style: italic; }
 .site { font-size: 1.75rem; font-weight: 700; line-height: 1.3; }
 .note { border-left: .25rem solid var(--accent); padding-left: .75rem; }
 .code { font: 700 1.5rem ui-monospace, monospace; }
@@ -28,21 +29,48 @@ a { color: var(--accent); }
 // writes nothing to the browser. Stored text is set as text only (N24).
 export const ui = String.raw`export const TEXT_LIMIT = 200;
 
-// Control, format and direction characters become a visible mark.
+// A character that a person cannot see, or cannot tell from a space.
+const HIDDEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/gu;
+
+function codePoint(char) {
+  const hex = char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+  return hex.length > 4 ? '\\u{' + hex + '}' : '\\u' + hex;
+}
+
+// The text to show for a value. Each hidden character becomes its code point.
+// cut and replaced say that the text is not exactly the value.
 export function clean(value, limit = TEXT_LIMIT) {
-  const all = Array.from(String(value).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\uFFFD'));
-  return all.length > limit ? all.slice(0, limit).join('') + ' [cut]' : all.join('');
+  let replaced = false;
+  const all = Array.from(String(value).replace(HIDDEN, char => {
+    replaced = true;
+    return codePoint(char);
+  }));
+  const cut = all.length > limit;
+  return { text: all.slice(0, limit).join(''), cut, replaced };
 }
 
 export const byId = id => document.getElementById(id);
 export const say = text => { byId('status').textContent = text; };
 
-export function fact(list, label, value, stored = false) {
+// One row of a list. The marks stand outside the value, so no stored text can
+// look like a mark. The result is false if the row does not show all of it exactly.
+export function fact(list, label, value, stored = false, kind = '') {
+  const name = clean(label, 64), shown = clean(value);
   const term = document.createElement('dt'), detail = document.createElement('dd');
-  term.textContent = label;
-  detail.textContent = value;
+  term.textContent = name.text;
+  detail.textContent = shown.text;
   if (stored) detail.className = 'stored';
   list.append(term, detail);
+  const cut = name.cut || shown.cut, replaced = name.replaced || shown.replaced;
+  const marks = [kind, cut && 'Cut. Not all of it is shown.', replaced && 'Hidden characters are shown as codes.']
+    .filter(Boolean).join(' ');
+  if (marks) {
+    const mark = document.createElement('dd');
+    mark.className = 'mark';
+    mark.textContent = marks;
+    list.append(mark);
+  }
+  return !(cut || replaced);
 }
 
 export const fromBase64 = text =>
@@ -65,6 +93,7 @@ export const messages = Object.freeze({
   stopped: 'The passkey step did not finish. Nothing changed. You can try again.',
   refused: 'The service refused this. Nothing changed.',
   unavailable: 'The service did not answer. Nothing changed. You can try again.',
+  unreadable: 'This page cannot read the reply of the service. Nothing changed. Load this page again.',
   unknown: 'The result is not known. Do not send it again. Ask the operator to read the state.',
 });
 
@@ -113,7 +142,7 @@ function closed(begun) {
 
 function show(begun) {
   shown = begun.adminOrigin;
-  byId('site-address').textContent = clean(shown, 300);
+  byId('site-address').textContent = clean(shown, 300).text;
   byId('address').hidden = false;
   kept = begun;
 }
@@ -200,26 +229,32 @@ function members(request) {
 function render(change) {
   shown = JSON.stringify(change);
   const test = change.action === TEST_ACTION, all = members(change.request);
-  byId('site-address').textContent = clean(change.adminOrigin, 300);
+  const address = clean(change.adminOrigin, 300);
+  byId('site-address').textContent = address.text;
+  let exact = !(address.cut || address.replaced);
   byId('items').textContent = test ? 'Packages in this change: 0' : 'Packages in this change: not shown';
   byId('test-note').hidden = !test;
   const request = byId('request');
   request.replaceChildren();
   for (const [name, value] of all.slice(0, MEMBER_LIMIT)) {
-    fact(request, clean(name, 64), clean(typeof value === 'string' ? value : JSON.stringify(value)), true);
+    // Text and data can read the same, so data has a mark.
+    const data = typeof value !== 'string';
+    exact = fact(request, name, data ? JSON.stringify(value) : value, true, data ? 'Data, not text.' : '') && exact;
   }
   const details = byId('details');
   details.replaceChildren();
-  fact(details, 'Change ID', clean(change.changeId), true);
-  fact(details, 'Operation ID', clean(change.operationId), true);
-  fact(details, 'Action', clean(change.action), true);
-  fact(details, 'SHA-256 of the stored change', clean(change.digest), true);
+  for (const [label, value] of [['Change ID', change.changeId], ['Operation ID', change.operationId],
+    ['Action', change.action], ['SHA-256 of the stored change', change.digest]]) {
+    exact = fact(details, label, value, true) && exact;
+  }
   fact(details, 'Created (UTC)', time(change.created));
   fact(details, 'Expires (UTC)', time(change.expiresAt));
   // Show no confirm button for a change that this page cannot show in full.
   let blocked = '';
   if (!test || all.length > MEMBER_LIMIT) {
     blocked = 'This page cannot show all of this change, so you cannot confirm it here.';
+  } else if (!exact) {
+    blocked = 'This page cannot show this change exactly, so you cannot confirm it here.';
   } else if (!change.onePersonConfirms) {
     blocked = 'This site needs a second person. This service cannot record two yet, so you cannot confirm this change.';
   }
@@ -231,7 +266,8 @@ function render(change) {
 }
 
 async function begin(purpose) {
-  const begun = await post(api, 'decision/begin', { operationId, purpose });
+  let begun = await post(api, 'decision/begin', { operationId, purpose });
+  if (begun.kind === 'ok' && !(begun.change && begun.options)) begun = { kind: 'unreadable' };
   return { ...begun, purpose, at: performance.now() };
 }
 
@@ -239,6 +275,9 @@ function closed(begun) {
   if (begun.kind === 'limited') {
     say(limitedText(begun.retryAfter, shown ? 'press the button again' : 'load this page again'));
     enable(true);
+  } else if (begun.kind === 'unreadable') {
+    remove();
+    say(messages.unreadable);
   } else if (begun.kind === 'refused') {
     remove();
     say(gone);
@@ -265,7 +304,7 @@ function finished(purpose, done) {
   let origin = '';
   try {
     const url = new URL(done.adminOrigin);
-    if (url.origin === done.adminOrigin && ['https:', 'http:'].includes(url.protocol)) origin = url.origin;
+    if (url.origin === done.adminOrigin && url.protocol === 'https:') origin = url.origin;
   } catch { /* no link */ }
   const back = byId('back');
   back.hidden = !origin;
