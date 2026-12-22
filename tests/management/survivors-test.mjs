@@ -1,0 +1,99 @@
+// Run the runner part of each mutation script on a small store with seeded
+// survivors. The list of real mutants is replaced, the rest is the real script.
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+
+const here = import.meta.dirname;
+const store = `export const a = 1;\nexport const b = 1;\nexport const c = 1;\n`;
+const checks = names => `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ${names.map(([name]) => name).join(', ')} } from './store.mjs';
+${names.map(([name, title]) => `test('${title}', () => assert.equal(${name}, 1));`).join('\n')}
+test('blind', () => {});
+`;
+
+function run(script, start, mutants, files) {
+  const scratch = mkdtempSync(join(tmpdir(), 'pf-survivors-'));
+  try {
+    const scripts = join(scratch, 'tests/management'), source = join(scratch, 'management');
+    mkdirSync(scripts, { recursive: true });
+    mkdirSync(join(source, 'fixtures'), { recursive: true });
+    cpSync(join(here, 'survivors.mjs'), join(scripts, 'survivors.mjs'));
+    const text = readFileSync(join(here, script), 'utf8');
+    const imports = text.match(/^import .*$/gm).join('\n');
+    assert.equal(text.split(start).length, 2, 'the start of the runner part');
+    writeFileSync(join(scripts, script), imports + '\n' + mutants + '\n' + text.slice(text.indexOf(start)));
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(source, name), content);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT; // Without this, the inner test runs report to the outer one.
+    return spawnSync(process.execPath, [join(scripts, script)], { encoding: 'utf8', env });
+  } finally { rmSync(scratch, { recursive: true }); }
+}
+
+const change = name => [`${name} = 1`, `${name} = 2`];
+const state = (storeMutants, moveMutants, raceMutants = []) => run('state-mutations.mjs', "const root = resolve(",
+  `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
+const raceMutants = ${JSON.stringify(raceMutants)};`, {
+    'store.mjs': store, 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
+    'race_test.mjs': checks([['b', 'race sees b']]), 'state-move_test.mjs': checks([['b', 'move: sees b']]),
+    'state-move-contract.mjs': "// 'sees b'",
+  });
+const red = [['S1', 'store.mjs', ...change('a'), 'sees a'], ['S3', 'store.mjs', ...change('c'), 'sees c']];
+const move = ['M1', 'store.mjs', ...change('b'), 'sees b'];
+
+test('state mutants: each survivor is named, and the mutants after it run', () => {
+  const result = state([red[0], ['S2', 'store.mjs', ...change('b'), 'blind'], red[1]], [['M2', 'store.mjs', ...change('b'), 'blind'], move],
+    [['R1', 'store.mjs', ...change('a'), 'blind'], ['R2', 'store.mjs', ...change('b'), 'race sees b']]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Error: Survivors: 3\nStore rule S2 did not fail its named test: blind\nStore rule R1 did not fail its named test: blind\nStore rule M2 did not fail its named test: blind\n/);
+  assert.deepEqual(result.stdout.trim().split('\n'), ['S1', 'S3', 'R2', 'M1'].map(id => `Store rule ${id} failed as expected`));
+});
+
+test('state mutants: with no survivor the exit status is 0', () => {
+  const result = state(red, [move]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+});
+
+test('state mutants: a bad anchor stops the script before a mutant runs', () => {
+  const result = state([['S1', 'store.mjs', 'not there', '', 'sees a']], [move]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid mutation anchor or test: S1/);
+  assert.equal(result.stdout, '');
+});
+
+// The other two scripts run their tests in Deno.
+const deno = (script, start, label, mutants, files) => {
+  const result = run(script, start, `const source = resolve(import.meta.dirname, '../../management');
+const read = file => readFileSync(join(source, file), 'utf8');
+const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, new RegExp(`Error: Survivors: 2\n${label} rule X2 did not fail its named test: blind\n${label} rule X4 did not fail its named test: blind\n`));
+  assert.deepEqual(result.stdout.trim().split('\n'), ['X1', 'X3'].map(id => `${label} rule ${id} failed as expected`));
+};
+const four = [['X1', 'a', 'sees a'], ['X2', 'b', 'blind'], ['X3', 'c', 'sees c'], ['X4', 'b', 'blind']];
+const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
+
+test('route mutants: each survivor is named, and the mutants after it run', () => {
+  deno('route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {', 'Route',
+    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), 'store_test.mjs', title]), { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' });
+});
+
+test('passkey mutants: each survivor is named, and the mutants after it run', () => {
+  deno('passkey-mutations.mjs', 'const tests = ', 'Passkey',
+    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), title]), { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' });
+});
+
+test('a mutant that timed out is a survivor, and its line says so', () => {
+  const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
+import { spawnSync } from 'node:child_process';
+survived('Route rule X1', 'slow', spawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { encoding: 'utf8', timeout: 300 }));
+refuseSurvivors();`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Error: Survivors: 1\nRoute rule X1 timed out in its named test: slow\n/);
+});

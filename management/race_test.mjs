@@ -10,8 +10,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
-import { withoutWriterRow } from './race/call.mjs';
-import { live, localCheck, localMoveCheck, main } from './race/cli.mjs';
+import { callStore, withoutWriterRow } from './race/call.mjs';
+import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contract.mjs';
+import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
+import { DEFECTS, runFlow } from './race/flow.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
 import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
@@ -23,9 +25,11 @@ import { create, loadRecord, newRecord, outside, remove, teardown } from './race
 import { localSqlite } from './race/rehearse.mjs';
 import testWorker from './race/worker.mjs';
 import { sqliteDriver } from './sqlite.mjs';
+import { actions } from './actions.mjs';
 import { managementStore } from './store.mjs';
-import { contractCases, schemaText } from './store-contract.mjs';
-import { checkRead, failureKind, gated, StoreError } from './store-driver.mjs';
+import { migrateStore } from './schema.mjs';
+import { approved, confirmable, contractCases, digestOf, everything, id, kind, rows, schemaText, setup, site, submitWrite, TTL } from './store-contract.mjs';
+import { checkRead, failureKind, gated, StoreError, WORK } from './store-driver.mjs';
 
 const test = globalThis.Deno ? Deno.test : (await import('node:test')).test;
 const s = (sql, ...params) => ({ sql, params });
@@ -100,20 +104,194 @@ for (const [name, make] of Object.entries(adapters)) {
   });
 }
 
-test('hosted writes are off, and one constant turns them on', async () => {
-  assert.equal(D1_WRITES_ENABLED, false);
-  assert.equal(BUNNY_WRITES_ENABLED, false);
-  for (const [name, shipped] of [['D1', (db, calls) => d1Driver(fakeD1(db, calls))],
-    ['Bunny', (db, calls) => bunnyDriver({ ...config, fetcher: fakePipeline(db, calls) })]]) {
+const shippedDrivers = {
+  D1: (db, calls) => d1Driver(fakeD1(db, calls)),
+  Bunny: (db, calls) => bunnyDriver({ ...config, fetcher: fakePipeline(db, calls) }),
+};
+test('hosted writes: a gate that is not exactly true refuses each write', async () => {
+  assert.deepEqual([D1_WRITES_ENABLED, BUNNY_WRITES_ENABLED], [true, true]);
+  for (const [name, make] of Object.entries(adapters)) {
     const db = new DatabaseSync(':memory:'), calls = [];
     db.exec('CREATE TABLE a (id INTEGER)');
-    assert.equal(await kindOf(shipped(db, calls).atomic([s('INSERT INTO a VALUES (1)')])), 'unavailable', name);
-    assert.equal(calls.length, 0, name + ' sent a write');
-    assert.deepEqual((await shipped(db, calls).read(s('SELECT count(*) AS n FROM a'))).rows, [{ n: 0 }]);
-    const on = gated(adapters[name](db, calls), true);
-    assert.equal((await on.atomic([s('INSERT INTO a VALUES (1)')]))[0].changes, 1);
+    const write = [s('INSERT INTO a VALUES (1)')];
+    const refuses = async (driver, value) => {
+      assert.deepEqual(Object.keys(driver).sort(), ['atomic', 'read', 'work'], 'a new method needs a case here');
+      assert.equal(await kindOf(driver.atomic(write)), 'unavailable', name + ' atomic: ' + value);
+      assert.equal(await kindOf(driver.read(write[0])), 'unavailable', name + ' read: ' + value);
+      assert.equal(calls.length, 0, name + ' sent a write: ' + value);
+    };
+    await refuses(gated(make(db, calls), false), 'false');
+    await refuses(gated(make(db, calls)), 'no value');
+    for (const value of [undefined, null, 0, 1, '', 'true', 'false', {}, [true], new Boolean(true), () => true]) {
+      await refuses(gated(make(db, calls), value), typeof value + ' ' + String(value));
+    }
+    // The controls: the same gate reads, and the shipped driver writes.
+    assert.deepEqual((await gated(make(db, calls), false).read(s('SELECT count(*) AS n FROM a'))).rows, [{ n: 0 }]);
+    assert.equal((await shippedDrivers[name](db, calls).atomic(write))[0].changes, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM a').get().n, 1);
     db.close();
   }
+});
+
+test('hosted writes: Bunny Database permits only the test change, and a host cannot widen it', async () => {
+  const id = () => crypto.randomUUID(), site = { tenant: 't', site: 's' }, digest = 'a'.repeat(64);
+  const other = { ...site, key: 'k', request: '{"command":"write"}', action: 'sites.write', requesterDigest: digest, ttl: 60000 };
+  const change = { ...other, request: '{"command":"test-change"}', action: 'packages.test_change', changeId: 'c', enrollmentRevision: 1, policyRevision: 1 };
+  const results = {};
+  for (const [name, shipped] of Object.entries(shippedDrivers)) {
+    const db = new DatabaseSync(':memory:'), calls = [];
+    db.exec(schemaText);
+    const driver = shipped(db, calls);
+    assert.throws(() => { driver.work = WORK.any; }, TypeError, name);
+    const store = managementStore(driver, { storeId: 'store-1', generation: 1 });
+    results[name] = [driver.work];
+    for (const input of [other, change]) {
+      calls.length = 0;
+      results[name].push((await store.operations.submit({ claimId: id(), ...input })).kind, calls.length > 0);
+    }
+    db.close();
+  }
+  // 'refused' is the answer of the empty database, so the request arrived there.
+  assert.deepEqual(results, { D1: [WORK.any, 'refused', true, 'refused', true], Bunny: [WORK.testChange, 'unsupported', false, 'refused', true] });
+  assert.equal(gated({ read() {}, atomic() {} }, true).work, undefined, 'a driver that does not say');
+});
+
+// The shipped Bunny driver, with work in the store that its limit does not permit.
+// The full store has no limit, on the same database. It puts the work there, and
+// at the end it takes the same input, so only the limit refused it.
+async function otherWorkOnBunny(prepare) {
+  const db = new DatabaseSync(':memory:'), calls = [];
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(schemaText);
+  try {
+    const f = await setup({ driver: shippedDrivers.Bunny(db, calls) });
+    assert.equal(f.driver.work, WORK.testChange);
+    const full = { ...f, store: f.using({ ...f.driver, work: WORK.any }) };
+    const control = await confirmable(f, 'control');
+    const { operationId, send, testChangeIs } = await prepare(f, full, control);
+    const before = await everything(f), claimId = id();
+    calls.length = 0;
+    await kind(send(f.store, { claimId }), 'refused');
+    assert.equal(calls.length, 1, 'the database gets the request and refuses it');
+    const [found] = await rows(f, `SELECT (SELECT count(*) FROM audit WHERE claim_id = ?) AS attempts,
+      (SELECT count(*) FROM approvals WHERE operation_id = o.id AND id = ?) AS approvals,
+      (SELECT count(*) FROM approvals WHERE operation_id = o.id AND consumed_at IS NOT NULL) AS used_approvals,
+      (SELECT count(*) FROM challenges WHERE operation_id = o.id AND used_claim IS NOT NULL) AS used_challenges,
+      o.state, o.run_claim FROM operations o WHERE o.id = ?`, claimId, claimId, operationId);
+    assert.deepEqual({ ...found }, { attempts: 0, approvals: 0, used_approvals: 0, used_challenges: 0, state: 'queued', run_claim: null });
+    assert.equal(await everything(f), before, 'the refusal changed a row');
+    // The control: the test change beside it, with the same store.
+    if (testChangeIs) await kind(send(f.store, { claimId: id(), operationId: control.operationId }), testChangeIs);
+    const run = await kind(f.store.challenges.confirm({ claimId: id(), ...control }), 'won', 'the test change');
+    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId: control.operationId, runClaimId: run.claimId,
+      state: 'completed', result: { code: 0, ok: true } }), 'won');
+    await kind(send(full.store, { claimId: id() }), 'won', 'the same input with no limit');
+  } finally { db.close(); }
+}
+// Only a passkey starts a test change (N23), so a bearer token cannot approve it.
+test('Bunny limit: approve refuses other work that is in the store', () => otherWorkOnBunny(async (f, full) => {
+  const operationId = await submitWrite(full);
+  return { operationId, testChangeIs: 'refused', send: (store, input) => store.approvals.issue({ ...site, operationId,
+    approverDigest: f.lead.digest, configRevision: 'c1', ttl: TTL, ...input }) };
+}));
+test('Bunny limit: claim refuses other work that is in the store', () => otherWorkOnBunny(async (f, full) => {
+  const approval = await approved(full);
+  return { operationId: approval.operationId, testChangeIs: 'refused', send: (store, input) => store.operations.claim({ ...approval, ...input }) };
+}));
+test('Bunny limit: confirm refuses other work that is in the store', () => otherWorkOnBunny(async (f, full, control) => {
+  await kind(f.store.grants.add(f.grant('dev', actions.packagesWrite)), 'won');
+  const operationId = await submitWrite(full, 'install', { request: '{"command":"install"}', action: actions.packagesWrite,
+    changeId: 'install', enrollmentRevision: 1, policyRevision: 1 });
+  const challengeDigest = digestOf();
+  await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm', digest: challengeDigest, operationId, ttl: TTL }), 'won');
+  // The same person and passkey as the control, with a later count.
+  return { operationId, send: (store, input) => store.challenges.confirm({ ...control, operationId, challengeDigest, signCount: 2, ...input }) };
+}));
+
+// Each file of the service that has a driver of its own. The local one needs no
+// gate. A hosted one is on only through its own constant, with a live result.
+const driverFaults = files => {
+  const faults = [];
+  for (const [path, text] of Object.entries(files)) {
+    if (path === 'sqlite.mjs') continue;
+    // The gate is made in this file, and nothing there uses it.
+    if (path === 'store-driver.mjs') {
+      const code = text.replace(/^\s*\/\/.*$/gm, '');
+      const named = code.split('\n').filter(line => /(?<![\w.])gated\b/.test(line));
+      // A helper that opens writes needs no "gated". So the exports and each use of "atomic" are fixed.
+      const exported = [...code.matchAll(/^export\b\s*(?:async\s+)?(?:const|function|class)?\s*(\w*)/gm)].map(match => match[1]);
+      if (named.join('\n') !== 'export function gated(driver, enabled) {' ||
+          exported.join() !== 'WORK,StoreError,checkStatement,sql,NOW,checkRead,gated,failureKind' ||
+          code.match(/\batomic\b/g).length !== 2) {
+        faults.push(path + ': the gate is used in another way');
+      }
+      continue;
+    }
+    // The scan stops mistakes, not intent: a computed name, a dynamic import or an "export" after other
+    // text on its line still passes.
+    // Under another name, a call of the gate is not counted below.
+    const rest = text.replace(/^\s*\/\/.*$/gm, '')
+      .replace(/^import\s*\{[^}]*\}\s*from\s*'[^']*';/gm, line => /\bgated\s+as\b/.test(line) ? line : '');
+    if (/\bgated\b/.test(rest.replace(/(?<![\w.])gated\(/g, ''))) {
+      faults.push(path + ': the gate is used under another name');
+      continue;
+    }
+    // Only a driver file names its ungated driver, in its definition and in its gate.
+    const open = text.replace(/^\s*\/\/.*$/gm, '').match(/\bungated(D1|Bunny)Driver\b/g)?.length ?? 0;
+    if (open > (path === 'd1-driver.mjs' || path === 'bunny-driver.mjs' ? 2 : 0)) {
+      faults.push(path + ': the driver without the gate is used');
+      continue;
+    }
+    const gates = [...text.matchAll(/(?<![\w.])gated\(/g)].length;
+    if (!gates && !/(?<![\w.])atomic\s*(?:\(|:|=)/.test(text.replace(/^\s*\/\/.*$/gm, ''))) {
+      // Only a driver declares the work that it permits, and only the store reads it.
+      if (path !== 'store.mjs' && /\bWORK\b|(?<![\w.])work['"]?\s*:|\.work\b/.test(text)) faults.push(path + ': a limit outside its driver');
+      continue;
+    }
+    const id = { 'd1-driver.mjs': 'D1', 'bunny-driver.mjs': 'BUNNY' }[path];
+    if (!id) { faults.push(path + ': no live result'); continue; }
+    const constant = id + '_WRITES_ENABLED';
+    const wired = new RegExp('^export const \\w+ = (\\w+) => gated\\(ungated\\w+Driver\\(\\1\\), ' + constant + '\\);$', 'm').test(text);
+    if (gates !== 1 || !wired) faults.push(path + ': the gate does not use its constant');
+    const [, comment, value] = new RegExp('((?:^//.*\\n)+)^export const ' + constant + ' = (\\w+);$', 'm').exec(text) ?? [];
+    if (value !== 'false' && !(value === 'true' && /^\/\/ https:\/\/github\.com\/skyphusion-labs\/pagefeather\/(?:pull|issues)\/\d+#issuecomment-\d+$/m.test(comment))) {
+      faults.push(path + ': writes are on with no live result');
+    }
+  }
+  return faults;
+};
+test('hosted writes: a driver with no live result cannot be on', () => {
+  const directory = new URL('./', import.meta.url);
+  const files = Object.fromEntries(readdirSync(directory, { recursive: true })
+    .filter(path => path.endsWith('.mjs') && !/(^|\/)(race|bundle|fixtures|node_modules)\/|_test\.mjs$|^(store|state-move)-contract\.mjs$/.test(path))
+    .map(path => [path, readFileSync(new URL(path, directory), 'utf8')]));
+  assert.ok(files['d1-driver.mjs'] && files['bunny-driver.mjs'] && files['hosts/bunny.mjs']);
+  assert.deepEqual(driverFaults(files), []);
+  // The controls: each of these must be found.
+  const d1 = files['d1-driver.mjs'], third = d1.replaceAll('D1', 'Third');
+  const gate = files['store-driver.mjs'];
+  for (const text of [gate + 'export const opened = driver => gated(driver, true);\n', gate + 'export const other = gated;\n',
+    gate + 'export const opened = driver => ({ ...driver });\n',
+    gate + 'export function opened(driver) { return { write: list => driver.atomic(list) }; }\n',
+    gate + 'const opened = driver => driver;\nexport { opened };\n']) {
+    assert.deepEqual(driverFaults({ 'store-driver.mjs': text }), ['store-driver.mjs: the gate is used in another way']);
+  }
+  for (const [path, text, fault] of [
+    ['third-driver.mjs', third, 'no live result'],
+    ['hosts/third.mjs', 'export const third = db => ({ read: db.read, atomic: list => db.batch(list) });', 'no live result'],
+    ['hosts/third.mjs', "export const third = db => gated(db, true);", 'no live result'],
+    ['hosts/third.mjs', "import { gated as g } from '../store-driver.mjs';\nexport const third = db => g(db, true);", 'the gate is used under another name'],
+    ['hosts/third.mjs', "import * as seam from '../store-driver.mjs';\nexport const third = db => seam.gated(db, true);", 'the gate is used under another name'],
+    ['hosts/third.mjs', "export { gated as g } from '../store-driver.mjs';", 'the gate is used under another name'],
+    ['hosts/third.mjs', "import { ungatedD1Driver } from '../d1-driver.mjs';\nexport const third = ungatedD1Driver;", 'the driver without the gate is used'],
+    ['hosts/third.mjs', "import { ungatedBunnyDriver as u } from '../bunny-driver.mjs';\nexport const third = u;", 'the driver without the gate is used'],
+    ['d1-driver.mjs', d1 + 'export const opened = ungatedD1Driver;\n', 'the driver without the gate is used'],
+    ['hosts/third.mjs', "export const wide = driver => ({ ...driver, work: 'any' });", 'a limit outside its driver'],
+    ['d1-driver.mjs', d1.replace(/^\/\/ https:.*\n/m, ''), 'writes are on with no live result'],
+    ['d1-driver.mjs', d1.replace(', D1_WRITES_ENABLED)', ', true)'), 'the gate does not use its constant'],
+    ['d1-driver.mjs', d1.replace('gated(ungatedD1Driver(binding), D1_WRITES_ENABLED)', 'ungatedD1Driver(binding)'), 'the gate does not use its constant'],
+  ]) assert.deepEqual(driverFaults({ [path]: text }), [path + ': ' + fault]);
+  assert.deepEqual(driverFaults({ 'd1-driver.mjs': d1.replace('D1_WRITES_ENABLED = true', 'D1_WRITES_ENABLED = false') }), [], 'control: off needs no result');
 });
 
 // The whole contract through each hosted driver and its gate, so checkRead sees
@@ -136,8 +314,7 @@ const WRITES = ['INSERT INTO a VALUES (1)', 'INSERT INTO a VALUES (1) RETURNING 
   // SQLite reads each of these as one parameter name up to the ), with the quote mark in it.
   ...['$', '@', '#', ':'].flatMap(mark => ["'", '"'].map(quote => `WITH x AS (SELECT ${mark}a(${quote})) DELETE FROM a WHERE ${mark}a(${quote}) IS NULL`))];
 test('a hosted read refuses each statement that is not a read, before any request', async () => {
-  for (const [name, shipped] of [['D1', (db, calls) => d1Driver(fakeD1(db, calls))],
-    ['Bunny', (db, calls) => bunnyDriver({ ...config, fetcher: fakePipeline(db, calls) })]]) {
+  for (const [name, shipped] of Object.entries(shippedDrivers)) {
     const db = new DatabaseSync(':memory:'), calls = [];
     db.exec('CREATE TABLE a (id INTEGER); INSERT INTO a VALUES (5)');
     const driver = shipped(db, calls);
@@ -243,7 +420,7 @@ test('the judge of two copies allows one effect and one winner', () => {
 
 test('two store calls with one claim ID send the same statements', async () => {
   const sent = [];
-  const store = managementStore({ read: async () => ({ rows: [], changes: 0 }), async atomic(list) {
+  const store = managementStore({ work: WORK.any, read: async () => ({ rows: [], changes: 0 }), async atomic(list) {
     sent.push(JSON.stringify(list)); return list.map(() => ({ rows: [], changes: 1 }));
   } }, { storeId: 'race', generation: 1 });
   const claimId = crypto.randomUUID(), site = { tenant: 't', site: 's' };
@@ -448,8 +625,114 @@ test('move test: the judge reads the stored rows', () => {
   assert.deepEqual(faults([row('grant.add', '1')], [{ claimId: '1', kind: 'refused' }]), ['a refused write is stored']);
 });
 
-test('move test: the command knows only its two tests', async () => {
-  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race or --test move/);
+test('move test: the command knows only its three tests', async () => {
+  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race, --test move or --test passkeys/);
+});
+
+const flowPart = async (adapt, options) => {
+  const { target, close } = localSqlite();
+  try { return await runFlow(target, { adapt, maxRows: Infinity, ...options }); } finally { await close(); }
+};
+const testChangeOnly = driver => ({ ...driver, work: WORK.testChange });
+
+test('passkey test: local SQLite passes, and a store without one rule is red', async () => {
+  const lines = [];
+  const report = await localFlowCheck(line => lines.push(line));
+  assert.equal(report.verdict, 'pass', lines.join('\n'));
+  assert.deepEqual(Object.keys(report.cases), Object.keys(passkeyCases));
+  assert.deepEqual([report.passed, report.failed], [Object.keys(passkeyCases).length, 0]);
+  assert.deepEqual([report.control.red, report.control.notRed], [DEFECTS.map(([rule]) => rule), []]);
+  assert.deepEqual([report.work, report.tablesNotRead], [{ declared: 'any', liftedFor: [] }, []]);
+  assert.ok(Object.values(report.cases).every(c => c.requests > 0 && c.written > 0 && !c.limitLifted));
+});
+
+test('race: only the claim runs without the limit of the driver', async () => {
+  // A connection keeps the limit that its driver declares.
+  for (const [target, work] of [[{ kind: 'bunny', endpoint: 'https://01ABC-made.lite.bunnydb.net/v2/pipeline', token: 't' }, WORK.testChange], [{ kind: 'sqlite', path: ':memory:' }, WORK.any]]) {
+    const connection = connect(target);
+    assert.equal(connection.driver.work, work, target.kind);
+    connection.close();
+  }
+  // The statements show the limit that the store used.
+  const identity = { storeId: 'store-1', generation: 1 };
+  const sent = async (work, call) => {
+    const list = [];
+    await call({ work, read: async s => { list.push(s); return { rows: [], changes: 0 }; }, atomic: async all => { list.push(...all); throw new StoreError('unknown'); } }).catch(() => {});
+    assert.ok(list.length, 'the store sent nothing');
+    return JSON.stringify(list);
+  };
+  const same = { claimId: id(), tenant: 't', site: 's', operationId: id() };
+  for (const [method, input, lifted] of [
+    ['operations.claim', { ...same, approvalId: id(), configRevision: 'c1' }, true],
+    ['challenges.confirm', { ...same, challengeDigest: 'a'.repeat(64), credentialId: 'cred', signCount: 1, backupState: false }, false]]) {
+    const [group, name] = method.split('.'), direct = driver => managementStore(driver, identity)[group][name](input);
+    const race = await sent(WORK.testChange, driver => callStore(driver, { method, input, identity }));
+    const limited = await sent(WORK.testChange, direct), open = await sent(WORK.any, direct);
+    assert.notEqual(limited, open, 'control: the limit is in the statements of ' + method);
+    assert.equal(race, lifted ? open : limited, method);
+  }
+});
+
+test('passkey test: only the named cases run without the limit of the driver', async () => {
+  const report = await flowPart(testChangeOnly);
+  assert.equal(report.verdict, 'pass', JSON.stringify(report.cases));
+  assert.deepEqual(report.work, { declared: WORK.testChange, liftedFor: liftedCases });
+  assert.deepEqual(Object.keys(report.cases), [...Object.keys(passkeyCases), ...Object.keys(limitCases)]);
+  assert.deepEqual(Object.keys(report.cases).filter(name => report.cases[name].limitLifted).sort(), [...liftedCases].sort());
+  // The list is exact: with the limit, each case on it fails and each other case passes.
+  const failed = [];
+  for (const [name, run] of Object.entries(passkeyCases)) {
+    const db = new DatabaseSync(':memory:'), driver = testChangeOnly(sqliteDriver(db));
+    await migrateStore(driver, schemaText);
+    try { await run({ driver, reopen: async () => driver }); } catch { failed.push(name); }
+    db.close();
+  }
+  assert.deepEqual(failed.sort(), [...liftedCases].sort());
+  // Its control: without a limit, the case that needs the refusal fails.
+  const db = new DatabaseSync(':memory:'), driver = sqliteDriver(db);
+  await migrateStore(driver, schemaText);
+  for (const run of Object.values(limitCases)) await assert.rejects(run({ driver, reopen: async () => driver }), /unsupported/);
+  db.close();
+});
+
+test('passkey test: a broken provider fails, and a control that is not red fails', async () => {
+  const bad = await flowPart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
+    ({ sql: sql.replaceAll(' AND k.enabled = 1', ''), params }))) }));
+  assert.equal(bad.cases['a passkey, grant or policy that ends before the last write stops the work'].verdict, 'fail');
+  assert.deepEqual([bad.verdict, bad.control.verdict], ['fail', 'red, as expected']);
+  // This driver puts one rule back, so its defect does not show.
+  const green = await flowPart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
+    ({ sql: sql.replaceAll('p.site = o.site)', 'p.site = o.site AND p.self_confirm = 1)'), params }))) }));
+  assert.equal(green.failed, 0);
+  assert.deepEqual([green.control.verdict, green.control.notRed, green.verdict], ['NOT RED', ['the policy decides if one person confirms'], 'fail']);
+});
+
+test('passkey test: a lost reply starts the case again, and the row limit stops the run', async () => {
+  let lost = 1;
+  const adapt = driver => ({ ...driver, async atomic(list) {
+    if (lost > 0 && list.some(({ params }) => params.includes('passkey.accept'))) { lost--; throw new StoreError('unknown', { cause: new NoReply('HTTP 503') }); }
+    return driver.atomic(list);
+  } });
+  const once = await flowPart(adapt);
+  assert.deepEqual([once.verdict, once.cases[Object.keys(passkeyCases)[0]].triedAgain, once.noReplies.count], ['pass', 1, 1]);
+  lost = Infinity;
+  const never = await flowPart(adapt);
+  assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
+  const full = await flowPart(undefined, { maxRows: 100 });
+  assert.deepEqual([full.verdict, full.usage.written], ['stopped', 0]);
+});
+
+test('passkey test: the dump leaves out only the tables of the provider, and names them', async () => {
+  const db = new DatabaseSync(':memory:'), inner = sqliteDriver(db), read = [];
+  const driver = { ...inner, read: statement => { read.push(statement.sql); return inner.read(statement); } };
+  await migrateStore(driver, schemaText);
+  for (const name of ['_cf_KV', '_cfKV', 'a_cf_b', 'ours']) db.exec('CREATE TABLE "' + name + '" (a)');
+  let names;
+  await passkeyCases['N11: a dump of the store holds no link, challenge or signature']({ driver, reopen: async () => driver, leftOut: list => { names = list; } });
+  assert.deepEqual(names, ['_cf_KV']);
+  const wasRead = name => read.includes('SELECT * FROM "' + name + '"');
+  assert.deepEqual(['_cf_KV', '_cfKV', 'a_cf_b', 'ours'].map(wasRead), [false, true, true, true]);
+  db.close();
 });
 
 // One fault for each of the checks 11 to 16. The checks before it get a good driver.
@@ -487,7 +770,7 @@ test('race: each added provider rule is red for a driver that breaks it', async 
 test('race: a transaction that is not whole stops the run before any race', async () => {
   const target = localSqlite(), lines = [];
   // Only the write that confirms is split, so the checks before it pass.
-  const adapt = d => ({ ...d, async atomic(list) {
+  const adapt = d => ({ ...d, work: 'test-change', async atomic(list) {
     if (!list.some(({ sql }) => /UPDATE challenges/.test(sql))) return d.atomic(list);
     const results = [];
     for (const statement of list) results.push(...await d.atomic([statement]));
@@ -497,6 +780,8 @@ test('race: a transaction that is not whole stops the run before any race', asyn
     const report = await runRace(target.target, { adapt, log: line => lines.push(line) });
     assert.equal(report.assumptions.filter(a => a.verdict === 'pass').length, 16, lines.join('\n'));
     assert.equal(report.stopped, 'A transaction is not whole');
+    assert.deepEqual(report.work, { declared: 'test-change', used: 'any', liftedFor: ['operations.claim'] });
+    assert.ok(lines.includes('work limit: ' + JSON.stringify(report.work)));
     assert.equal(report.verdict, 'stopped');
     assert.deepEqual(Object.values(report.cases).map(c => c.verdict), ['fail']);
     assert.equal(report.processes, undefined);

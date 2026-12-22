@@ -60,8 +60,9 @@ the [pages](../docs/engineering/management-authorization.md#passkey-pages).
 
 The local host also needs the ID and the generation of its store. It does not
 start with the switch on if one of them is missing or invalid. On a hosted host
-the switch does not turn on store writes: each hosted driver has its own
-constant, and today it is false. The hosts of this revision have no store driver.
+the switch does not turn on store writes: the hosts of this revision have no
+store driver. Each hosted driver also has its own constant. It is true for D1 and
+for Bunny Database: see [the race test](../docs/engineering/management-race.md).
 
 Limits of this revision, with the switch on:
 

@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -76,7 +77,7 @@ const storeMutants = [
   ['S10', 'schema.sql', 'CREATE UNIQUE INDEX IF NOT EXISTS operations_active', 'CREATE INDEX IF NOT EXISTS operations_active', 'N7: constraints refuse'],
   ['S11', store, '(await sha256(publicKey))', "(await sha256('key'))", 'N11: a dump of the store'],
   ['S12', store, '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)\n', 'NULL\n', 'N12: each kind of write'],
-  ['S13', store, 'conditions.push(onePersonConfirms, ', 'conditions.push(', 'N23: without a policy for one person'],
+  ['S13', store, 'startPermitted, onePersonConfirms, ', 'startPermitted, ', 'N23: without a policy for one person'],
   ['S14', store, '(${signCount} > k.sign_count OR', '(1 = 1 OR', 'passkeys: policy, counter and purpose'],
   ['S15', store, 'sql`${approver} <> o.principal`', 'sql`1 = 1`', 'N1: an approval binds'],
   ['S16', store, 'r.short_code = ${code} AND ', '', 'passkeys: a link and challenge work once'],
@@ -84,8 +85,8 @@ const storeMutants = [
   ['S18', store, "sql`o.state = 'queued' AND ${requester}`", "sql`o.state = 'queued'`", 'operations: retry, cancel'],
   ['S19', 'schema.mjs', 'versions.length !== 1 || versions[0] !== 1', 'false', 'migration refuses a store'],
   ['S20', 'sqlite.mjs', "db.exec('BEGIN IMMEDIATE');", '', 'driver: a transaction is whole'],
-  ['S21', store, 'all(queued, tokenApproves, ', 'all(queued, ', 'N23: two bearer tokens'],
-  ['S22', store, 'all(tokenApproves, queued, ', 'all(queued, ', 'N23: two bearer tokens'],
+  ['S21', store, 'queued, tokenApproves, requesterCurrent', 'queued, requesterCurrent', 'N23: two bearer tokens'],
+  ['S22', store, 'startPermitted, tokenApproves, queued, ', 'startPermitted, queued, ', 'N23: two bearer tokens'],
   ['S23', 'schema.mjs', "params: [] }, sameObjects(statements)]);", 'params: [] }]);', 'N7: a store without the rules'],
   ['S24', 'schema.mjs', 'await schemaDigest(driver) !== SCHEMA_DIGEST', 'false', 'N7: a store without the rules'],
   ['S25', store, 'passkeyGranted, requesterCurrent', 'requesterCurrent', 'N23: a passkey confirms only with a current grant'],
@@ -148,6 +149,16 @@ const storeMutants = [
   ['S60', store, '\n        AND o.required_action = ${actions.testChange}', '', 'test change: the service'],
   ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],
   ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
+  ['S91', store, 'work === WORK.any ||\n', 'work !== WORK.testChange ||\n', 'N9: a driver with a limit'],
+  ['S92', store, 'action === actions.testChange && request', 'request', 'N9: a driver with a limit'],
+  ['S93', store, ' && request === testChangeRequest)', ')', 'N9: a driver with a limit'],
+  ['S94', store, "      if (!permits(action, request)) return { kind: 'unsupported' };\n", '', 'N9: a driver with a limit'],
+  ['S95', store, 'o.required_action = ${actions.testChange} AND o.request', 'o.request', 'N9: a driver with a limit'],
+  ['S96', store, ' AND o.request = ${testChangeRequest}', '', 'N9: a driver with a limit'],
+  ['S84', store, ': sql`1 = 0`;', ': sql`1 = 1`;', 'N9: a driver with a limit'],
+  ['S85', store, 'all(startPermitted, queued, tokenApproves', 'all(queued, tokenApproves', 'N9: a driver with a limit'],
+  ['S86', store, 'all(startPermitted, tokenApproves', 'all(tokenApproves', 'N9: a driver with a limit'],
+  ['S87', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'N9: a driver with a limit'],
   ['S88', 'store.mjs', 'writers, audit, resolve,', 'writers: { ...writers, ...steps }, audit, resolve,', 'only state-move.mjs can use the steps'],
   ['S89', 'operations.mjs', 'return get.get(', "'moveSteps'; return get.get(", 'only state-move.mjs can use the steps'],
   ['S90', 'state-snapshot.mjs', "nextLink } from './store.mjs';", "nextLink } from './store.mjs';\nexport * as all from './store.mjs';", 'only state-move.mjs can use the steps'],
@@ -155,8 +166,16 @@ const storeMutants = [
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
 const raceMutants = [
-  ['R01', 'd1-driver.mjs', 'D1_WRITES_ENABLED = false', 'D1_WRITES_ENABLED = true', 'hosted writes are off'],
-  ['R02', 'bunny-driver.mjs', 'BUNNY_WRITES_ENABLED = false', 'BUNNY_WRITES_ENABLED = true', 'hosted writes are off'],
+  ['R01', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', 'hosted writes: a gate that is not'],
+  ['R02', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (!enabled) throw', 'hosted writes: a gate that is not'],
+  ['R50', 'store-driver.mjs', 'gated(driver, enabled)', 'gated(driver, enabled = true)', 'hosted writes: a gate that is not'],
+  ['R51', 'd1-driver.mjs', ', D1_WRITES_ENABLED);', ', true);', 'hosted writes: a driver with no live result'],
+  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715\n', '', 'hosted writes: a driver with no live result'],
+  ['R53', 'sql-store.mjs', 'export function authStore(', "import { gated } from './store-driver.mjs';\nexport const third = driver => gated(driver, true);\nexport function authStore(", 'hosted writes: a driver with no live result'],
+  ['R54', 'bunny-driver.mjs', 'work: WORK.testChange,', 'work: WORK.any,', 'hosted writes: Bunny Database permits only the test change'],
+  ['R55', 'store-driver.mjs', 'return Object.freeze({\n    work: driver.work,', 'return ({\n    work: driver.work,', 'hosted writes: Bunny Database permits only the test change'],
+  ['R56', 'store-driver.mjs', 'work: driver.work,', 'work: driver.work ?? WORK.any,', 'hosted writes: Bunny Database permits only the test change'],
+  ['R57', 'sql-store.mjs', 'export function authStore(', "export const wide = driver => ({ ...driver, work: 'any' });\nexport function authStore(", 'hosted writes: a driver with no live result'],
   ['R03', 'store-driver.mjs', '/constraint/i.test(message) ?', 'true ?', 'a driver says unavailable only'],
   ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
   ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
@@ -217,11 +236,27 @@ const raceMutants = [
   ['R67', 'race/move.mjs', 'result.bothOrders >= Math.ceil(plan.pauses * MIN_BOTH)', 'true', 'move test: a pause that no write meets'],
   ['R68', 'race/move.mjs', 'usage().written + rows > maxRows', 'false', 'move test: a pause that no write meets'],
   ['R69', 'race/move.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'move test: a case with a lost reply'],
+  ['R86', 'race/race.mjs', "declared: main.driver.work ?? 'no limit is declared', used", 'declared: WORK.any, used', 'race: a transaction that is not whole'],
   ['R73', 'race/move.mjs', "declared: given.work ?? 'no limit is declared'", 'declared: hosted.work', 'move test: a provider on which'],
   ['R74', 'race/rehearse.mjs', 'SQLD_CHECKPOINT_INTERVAL_S: CHECKPOINT_INTERVAL,', '', 'the local libSQL server does no automatic checkpoint'],
   ['R75', 'race/cli.mjs', "if (report.verdict !== 'pass') showLog(first);", '', 'the local libSQL server does no automatic checkpoint'],
   ['R76', 'race/cli.mjs', "report.verdict = 'fail'; showLog(second);", "report.verdict = 'fail';", 'the local libSQL server does no automatic checkpoint'],
   ['R77', 'race/cli.mjs', " + (first.setting ? ' ' + first.setting : '')", '', 'the local libSQL server does no automatic checkpoint'],
+  ['R87', 'race/flow.mjs', "notRed.length ? 'NOT RED'", "false ? 'NOT RED'", 'passkey test: a broken provider fails'],
+  ['R88', 'race/flow.mjs', "report.failed ? 'fail' :", "false ? 'fail' :", 'passkey test: a broken provider fails'],
+  ['R89', 'race/flow.mjs', 'main.usage().written + CASE_ROWS > maxRows', 'false', 'passkey test: a lost reply'],
+  ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
+  ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
+  ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],
+  ['R81', 'race/flow.mjs', '...(limited ? Object.entries(limitCases) : [])', '', 'passkey test: only the named cases'],
+  ['R82', 'fixtures/passkeys-contract.mjs', "name.startsWith('_cf_')", "name.includes('_cf')", 'passkey test: the dump leaves out'],
+  // S85 to S87 are the same edits on the local store.
+  ['R93', 'race/call.mjs', 'LIFTED_FOR.includes(method) ? {', 'true ? {', 'race: only the claim runs'],
+  ['R94', 'race/call.mjs', 'LIFTED_FOR.includes(method) ? {', 'false ? {', 'race: only the claim runs'],
+  ['R95', 'race/connect.mjs', '({ work: driver.work, ...Object', '({ work: WORK.any, ...Object', 'race: only the claim runs'],
+  ['R83', store, 'all(startPermitted, queued, tokenApproves', 'all(queued, tokenApproves', 'Bunny limit: approve refuses other work'],
+  ['R84', store, 'all(startPermitted, tokenApproves', 'all(tokenApproves', 'Bunny limit: claim refuses other work'],
+  ['R85', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'Bunny limit: confirm refuses other work'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');
@@ -276,10 +311,10 @@ if (process.argv.includes('--check')) {
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
         if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(result.stdout)) {
-          throw new Error('Store rule ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
-        }
-        console.log('Store rule ' + number + ' failed as expected');
+          survived('Store rule ' + number, name, result);
+        } else console.log('Store rule ' + number + ' failed as expected');
       } finally { rmSync(scratch, { recursive: true }); }
     }
   }
+  refuseSurvivors();
 }
