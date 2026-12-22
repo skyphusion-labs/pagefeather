@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bundleFiles, distDirectory } from './bundle/verify.mjs';
+import { build } from './bundle/build.mjs';
 import { manageUsage, parseManage, providerFor, runManage } from './install/command.mjs';
 import { fakeCloud } from './install/fake-providers.mjs';
 import { requireAcceptedHost } from './install/record.mjs';
 
-// The pinned bundle. run-tests.sh builds it before the tests.
-await Promise.all(['cloudflare', 'bunny'].flatMap(host =>
-  bundleFiles[host].map(name => stat(join(distDirectory, host, name)))));
+// Build the pinned bundle from source, as a release does. dist/ is not in git.
+const dist = await mkdtemp(join(tmpdir(), 'pf-dist-'));
+await build(dist);
+globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
 
 const providers = {
   cloudflare: { env: { CLOUDFLARE_API_TOKEN: 'fake-operator-credential', CLOUDFLARE_ACCOUNT_ID: 'fake-account' } },
@@ -28,7 +29,7 @@ async function fixture(host, body) {
     try {
       const code = await runManage([verb, '--provider', host, '--record', record, ...args], providers[host].env,
         { out: line => { text += line + '\n'; } },
-        { store: cloud.store, fetchImpl: cloud.fetchImpl, sleep: async () => {} });
+        { store: cloud.store, fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist });
       return { code, text };
     } catch (error) {
       return { code: error.exitCode ?? 1, text: text + error.message };
@@ -106,7 +107,7 @@ for (const host of ['cloudflare', 'bunny']) {
 
   test('a changed bundle stops install before each provider call', async ({ cloud, state, record, directory }) => {
     const copy = join(directory, 'dist');
-    await cp(distDirectory, copy, { recursive: true });
+    await cp(dist, copy, { recursive: true });
     await Deno.writeTextFile(join(copy, host, 'service.mjs'), 'changed', { append: true });
     await assert.rejects(runManage(['install', '--provider', host, '--record', record], providers[host].env,
       { out() {} }, { store: cloud.store, fetchImpl: cloud.fetchImpl, bundleDirectory: copy }), /bundle_digest_mismatch/);
