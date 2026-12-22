@@ -157,8 +157,11 @@ for label, mut, want in (
     ("the query regaining the status filter", chk.replace("&per_page=10", "&status=completed&per_page=10", 1), "sha256"),
     ("the jq dropping the event and branch select", chk.replace(" and .event == \"schedule\" and .head_branch == \"main\"", "", 1), "sha256"),
     ("the jq no longer selecting a completed run", chk.replace("select(.status == \"completed\" and", "select(true and", 1), "sha256"),
+    ("a different nightly issue owner", chk.replace("--assignee skyphusion-mackaye", "--assignee someone-else", 1), "sha256"),
+    ("a human issue with the same title", chk.replace("--author app/github-actions", "--author someone-else", 1), "sha256"),
     ("the issue lookup losing the author filter", chk.replace(" --author app/github-actions", "", 1), "sha256"),
 ):
+    check("%s changes the nightly workflow" % label, mut != chk)
     check("%s -> red (%s)" % (label, want), any(want in e for e in cs.nightly_errs(mut)))
 # ---- #2635: more parts, the Terraform zip cache, a step in one part only (ernst TM-CT1216-13, TM-CT1216-18)
 def part_text(name):
