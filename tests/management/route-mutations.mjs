@@ -99,11 +99,13 @@ const mutants = [
   ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
   ['R115', local, 'siteStatus, writeStore, origin, ready }),', 'siteStatus, writeStore, origin }),', writer, 'local: ' + coldCopy],
   // A host with a store and no check of it is not built (#4076).
-  ['R116', guard, "if (adapters.auth && typeof adapters.ready !== 'function') throw new TypeError('store_check_missing');", '', writer, notBuilt],
+  ['R116', guard, "adapters.auth && typeof adapters.ready !== 'function'", 'false', writer, notBuilt],
   ['R117', guard, '? checked(createStore(driver)) : {}', '? createStore(driver) : {}', writer, notBuilt],
   ['R118', guard, ': checked({ ...adapters, ready });', ': { ...adapters, ready };', writer, notBuilt],
   ['R119', worker, 'privateAdapters(key)', 'key', writer, notBuilt],
   ['R120', bunny, 'privateAdapters(adapters)', 'adapters', writer, notBuilt],
+  ['R124', guard, "console.error('pagefeather management: store_check_missing');", '', writer, notBuilt],
+  ['R125', bunny, 'adapters.auth && (driver || createStore)', 'false', writer, 'bunny: private adapters with auth do not go together'],
   // What a move does to the requests of an old copy (#4076).
   ['R121', 'hosts/store.mjs', 'checked = verify()', 'checked = (ready.now ??= verify().finally(() => { ready.now = undefined; }))', writer, 'two requests at one time in one copy'],
   ['R122', 'store.mjs', 'row?.store_id === storeId && row.generation === generation', 'row?.store_id === storeId', writer, 'cloudflare: after a cancelled move'],

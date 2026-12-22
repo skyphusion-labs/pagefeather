@@ -10,6 +10,7 @@ import { testStore } from './fixtures/store-v2.mjs';
 import { serveBunny } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { SELF_CHECKED, parseOrigin } from './hosts/guard.mjs';
+import { serviceStore } from './hosts/store.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { managementHandler, openapi } from './http.mjs';
 import { operationStore } from './operations.mjs';
@@ -119,26 +120,26 @@ test('N20: no executor is reachable from the write routes', () => setup(async f 
 
 const sdk = { net: { http: { serve: handler => handler } } };
 const loopback = 'http://127.0.0.1:8080', hosted = 'https://management.example';
-const withCheck = f => driver => ({ ...f.using(driver), async ready() {} });
+const checkedStore = serviceStore({ storeId: identity.storeId, generation: '1' });
 const hosts = {
   local: (f, value) => [loopback, localHandler({ origin: parseOrigin(loopback, { localPort: 8080 }), auth: f.auth,
     operations: operationStore(f.db), writeStore: localWriteStore(f.db, name => ({ PF_MANAGEMENT_WRITES: value,
       PF_MANAGEMENT_STORE_ID: identity.storeId, PF_MANAGEMENT_GENERATION: '1' })[name]) })],
   cloudflare(f, value) {
-    const host = cloudflareHost({ createDriver: binding => binding, createStore: withCheck(f) });
+    const host = cloudflareHost({ createDriver: binding => binding, createStore: checkedStore });
     return [hosted, request => host.fetch(request, { DB: f.driver, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: value })];
   },
   'cloudflare with private adapters'(f, value) {
-    const host = cloudflareHost(), CONTROLLER = { ...f.store, writeStore: f.store, ready: SELF_CHECKED };
+    const host = cloudflareHost(), CONTROLLER = { ...checkedStore(f.driver), writeStore: f.store };
     return [hosted, async request => {
       // The same adapters with the switch on must not leave the routes on.
       await host.fetch(new Request(hosted + '/api/v1/health'), { CONTROLLER, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: 'test-change' });
       return host.fetch(request, { CONTROLLER, PF_MANAGEMENT_ORIGIN: hosted, PF_MANAGEMENT_WRITES: value });
     }];
   },
-  bunny: (f, value) => [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], driver: f.driver, createStore: withCheck(f), writes: value })],
+  bunny: (f, value) => [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], driver: f.driver, createStore: checkedStore, writes: value })],
   'bunny with private adapters': (f, value) =>
-    [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], ...f.store, writeStore: f.store, ready: SELF_CHECKED, writes: value })],
+    [hosted, serveBunny(sdk, { origin: hosted, environmentNames: [], ...checkedStore(f.driver), writeStore: f.store, writes: value })],
 };
 for (const [name, make] of Object.entries(hosts)) {
   test('simulated ' + name + ': N21 only the exact word turns the write routes on', () => setup(async f => {

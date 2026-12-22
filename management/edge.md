@@ -238,7 +238,9 @@ script answers 503 `environment_unreadable`. The bundle pins
 - `ready()` is the check of the store for each protected request. It throws when
   the store is not, or is no longer, the store of this service, and the route
   then answers 503. A host with `auth` and no `ready` is not built: a Worker
-  answers 503 on each path, and `serveBunny` throws `store_check_missing`.
+  answers 503 on each path, and `serveBunny` throws. Each of them writes
+  `store_check_missing` to the log. `serveBunny` also throws, with `two_stores`,
+  for `auth` together with `driver` or `createStore`.
   Adapters that check their store in `auth.lookup` say so with the exact value
   `ready: 'self-checked'`. The service then makes no check of its own, so
   `auth.lookup` must refuse a store that moved. A store from `createStore`

@@ -8,7 +8,7 @@ import { bunnyDriver } from './bunny-driver.mjs';
 import { d1Driver } from './d1-driver.mjs';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { SELF_CHECKED, guarded, parseOrigin } from './hosts/guard.mjs';
+import { guarded, parseOrigin } from './hosts/guard.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { serviceStore } from './hosts/store.mjs';
 import { gated } from './store-driver.mjs';
@@ -102,7 +102,7 @@ for (const [name, list] of Object.entries(refusals)) {
 Deno.test('the switch decides, not an adapter that brings its own pages or store', async () => {
   const w = await mountWorld();
   try {
-    const own = { ...w.store, ready: SELF_CHECKED, writeStore: w.store, pages: () => new Response('own'), origin: parseOrigin('https://evil.example') };
+    const own = { ...createStore(w.driver), writeStore: w.store, pages: () => new Response('own'), origin: parseOrigin('https://evil.example') };
     const worker = cloudflareHost();
     const call = (origin, value) => status({ origin, handle: request => worker.fetch(request,
       { CONTROLLER: own, PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value }) });

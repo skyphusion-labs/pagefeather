@@ -11,6 +11,8 @@ export function bunnyHost({ origin, driver, createStore, writes, environmentName
   // N10: a script that can read an account key name serves nothing.
   if (!Array.isArray(environmentNames)) return () => Promise.resolve(refusal(503, 'environment_unreadable'));
   if (holdsAccountKey(environmentNames)) return () => Promise.resolve(refusal(503, 'forbidden_credential'));
+  // One of the two brings the store. With both, auth of the one could run with no check of the other.
+  if (adapters.auth && (driver || createStore)) throw new TypeError('two_stores');
   const all = { ...privateAdapters(adapters), ...storeFrom(hostedDriver(driver, writes), createStore) };
   // The switch decides, not an adapter that has its own writeStore.
   const target = parseOrigin(origin);

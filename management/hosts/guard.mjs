@@ -84,7 +84,11 @@ export function guarded({ origin, handler, accepts = () => true }) {
 // A state move can end the authority of a store while copies of its service still run. So a store that can
 // authorize brings ready, the check for each protected request. Without it a host builds no handler (#4076).
 function checked(adapters) {
-  if (adapters.auth && typeof adapters.ready !== 'function') throw new TypeError('store_check_missing');
+  if (adapters.auth && typeof adapters.ready !== 'function') {
+    // The reply says "unavailable" only. This fixed text is for the log of the owner.
+    console.error('pagefeather management: store_check_missing');
+    throw new TypeError('store_check_missing');
+  }
   return adapters;
 }
 

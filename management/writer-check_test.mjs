@@ -343,10 +343,16 @@ Deno.test('a hosted service with a store and no check of it is not built', async
     for (const own of [true, false]) {
       for (const ready of [undefined, null, true, 'none', '', ...own ? [] : [SELF_CHECKED]]) {
         const adapters = { ...bare, ready }, message = `${own ? 'private adapters' : 'createStore'}, ready: ${ready}`;
-        for (const path of [health, base + 'operations']) {
-          assert.deepEqual(await send(workerOf(adapters, own), path), { status: 503, body: { error: { kind: 'unavailable' } } }, message);
-        }
-        assert.throws(() => bunnyOf(adapters, own), /store_check_missing/, message);
+        // The reply names no cause. The log has one line for each refusal, always the same text.
+        const lines = [], { error } = console;
+        console.error = (...input) => { lines.push(input); };
+        try {
+          for (const path of [health, base + 'operations']) {
+            assert.deepEqual(await send(workerOf(adapters, own), path), { status: 503, body: { error: { kind: 'unavailable' } } }, message);
+          }
+          assert.throws(() => bunnyOf(adapters, own), /store_check_missing/, message);
+        } finally { console.error = error; }
+        assert.deepEqual(lines, Array(3).fill(['pagefeather management: store_check_missing']), message);
       }
       for (const of of [workerOf, bunnyOf]) {
         await good(of({ ...bare, async ready() {} }, own));
@@ -357,6 +363,24 @@ Deno.test('a hosted service with a store and no check of it is not built', async
     }
     // Private adapters say in one word that they check their store themselves.
     for (const of of [workerOf, bunnyOf]) await good(of({ ...bare, ready: SELF_CHECKED }, true));
+  } finally { w.close(); }
+});
+
+Deno.test('bunny: private adapters with auth do not go together with a store of the service', async () => {
+  const w = await mountWorld();
+  try {
+    const store = serviceStore({ storeId: identity.storeId, generation: '1' }), { ready, ...bare } = store(w.driver);
+    const make = config => bunnyHost({ origin: hosted, writes: ON, environmentNames: [], ...config });
+    for (const own of [{ ...bare, ready: SELF_CHECKED }, { ...bare, ready }]) {
+      for (const more of [{ driver: w.driver }, { createStore: () => ({}) }, { driver: w.driver, createStore: () => ({}) },
+        { driver: w.driver, createStore: store }]) {
+        assert.throws(() => make({ ...own, ...more }), /two_stores/, String(own.ready) + ' ' + Object.keys(more));
+      }
+      // The control: each one alone answers.
+      for (const config of [own, { driver: w.driver, createStore: store }]) {
+        assert.equal((await send({ origin: hosted, handle: make(config) }, base + 'operations', { headers: bearer(w) })).status, 200);
+      }
+    }
   } finally { w.close(); }
 });
 

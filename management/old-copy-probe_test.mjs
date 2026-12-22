@@ -15,11 +15,17 @@ globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: t
 const env = { CLOUDFLARE_API_TOKEN: 'fixture', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' };
 
 // old: 'warm' or 'cold' gives some requests of the watch to a copy with the settings from before the move.
-async function probe({ old = null, wrong, rounds = 1, cancelFirst } = {}) {
+// wait can throw, with the tokens and the change that the probe sent so far.
+async function probe({ old = null, wrong, wait = () => {}, rounds = 1, cancelFirst } = {}) {
   const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+  const sent = { tokens: new Set(), changes: new Set() };
   let time = 0, copy = null, uploads = 0, after = 0;
   const fetchImpl = async (url, init = {}) => {
     const { pathname, hostname } = new URL(url);
+    const token = pathname.includes('/probe/sites/main/') && /^Bearer (.+)$/.exec(new Headers(init.headers).get('authorization') ?? '')?.[1];
+    if (token) sent.tokens.add(token);
+    const change = /\/operations\/([^/]+)$/.exec(pathname)?.[1];
+    if (change) sent.changes.add(change);
     const reply = await wrong?.({ url, init, cloud });
     if (reply) return reply;
     const upload = init.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(pathname);
@@ -42,13 +48,15 @@ async function probe({ old = null, wrong, rounds = 1, cancelFirst } = {}) {
   };
   try {
     const code = await runProbe({ work, env, minutes: 1, rounds, cancelFirst, readers: 2, fetchImpl, freshImpl: freshOf(fetchImpl), clock: () => time,
-      waits: async ms => { time += ms; }, out: line => lines.push(line),
+      waits: async ms => { wait(sent); time += ms; }, out: line => lines.push(line),
       extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist } });
-    return { code, report: lines.join('\n'), cloud };
+    return { code, report: lines.join('\n'), cloud, sent };
   } finally { await Deno.remove(work, { recursive: true }); }
 }
 
-const clean = ({ report, cloud }) => {
+const clean = ({ report, cloud, sent }) => {
+  assert.ok(sent.tokens.size > 0 && sent.changes.size > 0);
+  for (const value of [...sent.tokens, ...sent.changes]) assert.ok(!report.includes(value), 'the report holds a token or a change');
   assert.match(report, /teardown: [34] resources were there, 0 are there now/);
   assert.equal(cloud.state.databases.size + cloud.state.scripts.size, 0);
   assert.doesNotMatch(report, /workers\.dev|fixture|https?:|[0-9a-f]{8}-[0-9a-f]{4}|d1-\d/);
@@ -95,6 +103,18 @@ Deno.test('a seeded failure that is not reported makes the measurement not count
     ? new Response('{}', { headers: { 'x-content-type-options': 'nosniff' } }) : null });
   assert.equal(result.code, 3, result.report);
   assert.match(result.report, /the measurement does not count: the seeded failure was not reported/);
+  clean(result);
+});
+
+Deno.test('an error that names each token and the change puts none of them in the report', async () => {
+  // Three tokens: before the move, for the seeded failure and after the move. The mark around each value shows
+  // that the list of known values hides it, and not only the rule for long text.
+  const wait = ({ tokens, changes }) => {
+    if (tokens.size === 3) throw new Error([...tokens, ...changes].map(value => `a-${value}-z`).join(' '));
+  };
+  const result = await probe({ wait });
+  assert.equal(result.code, 3, result.report);
+  assert.match(result.report, /^the measurement does not count: a-<redacted>-z a-<redacted>-z a-<redacted>-z a-<redacted>-z$/m);
   clean(result);
 });
 

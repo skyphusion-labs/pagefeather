@@ -47,10 +47,13 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
     return 2;
   }
   const from = revision(fileURLToPath(new URL('../../', import.meta.url)));
+  // Each token that the service gave, and the change that the probe reads.
+  let operationId = null, token = null;
+  const tokens = [];
   const known = () => {
     const found = record();
     return [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, found?.account, resolve(work), homedir(), userInfo().username,
-      found?.name, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(step => step.id)];
+      ...tokens, operationId, found?.name, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(step => step.id)];
   };
 
   // The time at which the provider took the last upload of the Worker.
@@ -69,7 +72,7 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
     return lines.join('\n');
   }
 
-  let origin = null, operationId = null, token = null;
+  let origin = null;
   const base = '/api/v1/tenants/probe/sites/main';
   const places = [];
   // One request. No reply, or a reply of something in front of the service, is a result too.
@@ -119,8 +122,11 @@ export async function runProbe({ work, origin: wantedOrigin, minutes = 12, round
     }
     for (const [line, count] of counts) out(`  ${count} x ${line}`);
   };
-  const issue = async () => /^token \(shown once[^)]*\): (\S+)$/m.exec(
-    await manage(['rotate', '--tenant', 'probe', '--principal', 'reader', '--print-secret']))[1];
+  const issue = async () => {
+    const printed = await manage(['rotate', '--tenant', 'probe', '--principal', 'reader', '--print-secret']);
+    tokens.push(/^token \(shown once[^)]*\): (\S+)$/m.exec(printed)[1]);
+    return tokens.at(-1);
+  };
 
   async function setUp() {
     await manage(['install', ...(wantedOrigin ? ['--origin', wantedOrigin] : [])]);
