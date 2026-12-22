@@ -266,6 +266,7 @@ const engineMutants = [
   ['E32', engine, 'const there = await stillThere(kind, step);\n        if (!there) continue;', 'const there = null;\n        if (!there) continue;', 'bunny: a script that is there and that the record'],
   ['E33', engine, "return seen.script ? 'unlinked' : 'no-script';", "return 'no-script';", 'bunny: status says which pull zone'],
   ['E34', engine, 'try { neverSent = await isGone(kind, step); }', 'try { neverSent = true; }', 'bunny: a pull zone that cannot be shown to be ours'],
+  ['E35', engine, 'if (!record.store.revoked) return;', 'return;', 'bunny: a store used after a revoke'],
   ['E05', engine, "refuse('There is no record. Run \"install\".');\n      if (unknownSteps(record).length)", "refuse('There is no record. Run \"install\".');\n      if (false)", 'an unknown step stops'],
   ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],
   ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],

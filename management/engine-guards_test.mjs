@@ -355,6 +355,24 @@ test('bunny: after a revoke, status and remove make no new store token', () => f
   assert.ok((await world.read()).store.revoked);
 }));
 
+test('bunny: a store used after a revoke is revoked again', () => fixture('bunny', async world => {
+  await installed(world);
+  // The token is revoked and the script and its zone stay.
+  const [script] = world.state.scripts.keys(), [zone] = world.state.pullzones.keys();
+  world.state.refuseWrite.add(`DELETE /compute/script/${script}?deleteLinkedPullZones=false`).add(`DELETE /pullzone/${zone}`);
+  assert.equal((await world.run('remove')).code, 3);
+  world.state.refuseWrite.clear();
+  assert.ok((await world.read()).store.revoked);
+  // This install reads the store, with a new token, and stops before it makes a service token.
+  await world.edit(record => { record.storeId = '00000000-0000-4000-8000-000000000001'; });
+  const stopped = await world.run('install');
+  assert.notEqual(stopped.code, 0, stopped.text);
+  assert.equal((await world.read()).store.revoked, undefined, stopped.text);
+  world.state.calls.length = 0;
+  await world.run('remove');
+  assert.ok(world.state.calls.some(call => call.endsWith('/auth/revoke')), world.state.calls.join('\n'));
+}));
+
 test('bunny: a script that is there and that the record holds as removed is said', () => fixture('bunny', async world => {
   await installed(world);
   await world.edit(record => { record.steps.script.state = 'deleted'; });
