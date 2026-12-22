@@ -121,8 +121,8 @@ test('remove revokes and reads the refusal before it deletes the database', () =
   assert.equal(removed.code, 0, removed.text);
   assert.equal(sent('/auth/revoke'), 1);
   assert.match(removed.text, /ended, and the database refused it/);
-  // More than one read, one second apart, then the delete.
-  assert.deepEqual(sleeps.filter(ms => ms === 1000).slice(0, REVOKE_DELAY_READS), Array(REVOKE_DELAY_READS).fill(1000));
+  // The reads of the token are one second apart, as are the two reads that prove each of the three deletes.
+  assert.equal(sleeps.filter(ms => ms === 1000).length, REVOKE_DELAY_READS + 3 * 2);
   // The database had refused the token before the delete was sent.
   assert.equal(atDelete.length, 1);
   assert.ok(!atDelete[0].includes(token));

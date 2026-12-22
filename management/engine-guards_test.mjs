@@ -273,6 +273,11 @@ test('bunny: a delete that was sent with another key ends only by the named opti
   world.env = { BUNNYNET_API_KEY: 'another-account-key' };
   const refused = await world.run('remove', '--accept-unproven-delete', 'database');
   assert.equal(refused.code, 2, refused.text);
+  // With no word of the operator, this key takes nothing as gone: it did not send the delete.
+  const bare = await world.run('remove');
+  assert.equal(bare.code, 3, bare.text);
+  assert.match(bare.text, /^not confirmed: script \S+ is not found, with another key than the one that sent the delete/m);
+  assert.equal((await world.read()).steps.script.state, 'created');
   const accepted = await world.run('remove', '--accept-unproven-delete', 'script');
   assert.equal(accepted.code, 3, accepted.text);
   assert.match(accepted.text, /is recorded as removed because you accepted it/);
@@ -283,6 +288,15 @@ test('bunny: a delete that was sent with another key ends only by the named opti
   assert.equal(after.code, 3, after.text);
   assert.match(after.text, /removed by your choice, not proven: script/);
   assert.doesNotMatch(after.text, /Everything in the record/);
+  // The pull zone, which no run can show to be of this install without the script, goes too. Then the
+  // accepted delete is the only thing that is not proven, and it alone keeps the run from "gone".
+  world.state.pullzones.clear();
+  await world.edit(record => { record.steps.pullzone.state = 'deleted'; });
+  const last = await world.run('remove', '--delete-store');
+  assert.doesNotMatch(last.text, /^not confirmed:/m);
+  assert.match(last.text, /removed by your choice, not proven: script/);
+  assert.equal(last.code, 3, last.text);
+  assert.doesNotMatch(last.text, /Everything in the record/);
 }));
 
 test('bunny: the database is not accepted when nothing shows that the key sees the account', () => fixture('bunny', async world => {

@@ -180,10 +180,15 @@ for (const host of ['cloudflare', 'bunny']) {
     fixture(host, async ({ state, run }) => {
       assert.equal((await run('install', '--writes', 'on')).code, 0);
       state.tamper = 'other code';
+      // A changed setting beside the changed code. It is named too.
+      const script = [...state.scripts.values()][0];
+      if (host === 'cloudflare') script.subdomain = { ...script.subdomain, previews_enabled: true };
       state.calls.length = 0;
       const off = await run('install', '--writes', 'off');
       assert.equal(off.code, 3, off.text);
       assert.match(off.text, /^not confirmed: the published code is not the recorded code/m);
+      assert.match(off.text, host === 'cloudflare' ? /^not confirmed: version URLs are on$/m
+        : /^not confirmed: the draft of the script is not the recorded code/m);
       assert.equal(service(state).on(), false);
       assert.deepEqual(state.calls.filter(call => /\/publish$/.test(call)), []);
     }));
