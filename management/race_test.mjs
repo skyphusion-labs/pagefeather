@@ -197,8 +197,11 @@ test('the test Worker answers only with its key and before its end time', async 
 // The ungated drivers and the race files are for this test only, and no
 // workflow holds a hosted credential (N28).
 const mayUse = path => /^management\/(race\/[^/]+|race_test|d1-driver|bunny-driver)(\.mjs)?$/.test(path);
+// One more file may use the ungated drivers, and only this one: the simulated providers of the tests.
+// Nothing shipped imports it (install_test.mjs).
+const simulator = 'management/fixtures/fake-providers.mjs';
 const wrongUses = files => Object.entries(files).filter(([path, text]) =>
-  !mayUse(path) && (/\bungated(D1|Bunny)Driver\b/.test(text) || /(\bfrom|\bimport)\s*\(?\s*['"`][^'"`\n]*\brace\/[^'"`\n]*\.mjs['"`]/.test(text)) ||
+  !mayUse(path) && (path !== simulator && /\bungated(D1|Bunny)Driver\b/.test(text) || /(\bfrom|\bimport)\s*\(?\s*['"`][^'"`\n]*\brace\/[^'"`\n]*\.mjs['"`]/.test(text)) ||
   path.startsWith('.github/workflows/') && /\bRACE_[A-Z]/.test(text)).map(([path]) => path);
 test('only the race test uses the ungated drivers, and no workflow holds a race key', () => {
   const root = new URL('../', import.meta.url), management = new URL('./', import.meta.url);
@@ -213,7 +216,8 @@ test('only the race test uses the ungated drivers, and no workflow holds a race 
   if (whole) assert.ok(files['.github/workflows/ci.yml']);
   assert.deepEqual(wrongUses(files), []);
   // The controls: each of these must be found.
-  const bad = { 'management/worker.mjs': "import { ungatedD1Driver as d } from './d1-driver.mjs'", 'management/a.mjs': "import x from './race/call.mjs'",
+  const bad = { 'management/fixtures/other.mjs': "import { ungatedBunnyDriver } from '../bunny-driver.mjs'",
+    'management/install/store-ops.mjs': "import { ungatedD1Driver } from '../d1-driver.mjs'", 'management/worker.mjs': "import { ungatedD1Driver as d } from './d1-driver.mjs'", 'management/a.mjs': "import x from './race/call.mjs'",
     'management/b.mjs': 'await import("../management/race/cli.mjs")', '.github/workflows/x.yml': 'env:\n  RACE_BUNNY_API_KEY: ${{ secrets.X }}' };
   assert.deepEqual(wrongUses({ ...bad, 'management/ok.mjs': "import { d1Driver } from './d1-driver.mjs'", '.github/workflows/ok.yml': 'PF_TRACE_PHP_RUNS: 1' }), Object.keys(bad));
 });
