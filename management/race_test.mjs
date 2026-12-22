@@ -14,7 +14,7 @@ import { connect } from './race/connect.mjs';
 import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
 import { assumptions } from './race/assumptions.mjs';
-import { controlVerdict, judge, runRace } from './race/race.mjs';
+import { controlVerdict, judge, judgeCopies, runRace } from './race/race.mjs';
 import { create, loadRecord, newRecord, outside, remove, teardown } from './race/record.mjs';
 import { localSqlite } from './race/rehearse.mjs';
 import testWorker from './race/worker.mjs';
@@ -218,6 +218,55 @@ test('only the race test uses the ungated drivers, and no workflow holds a race 
   assert.deepEqual(wrongUses({ ...bad, 'management/ok.mjs': "import { d1Driver } from './d1-driver.mjs'", '.github/workflows/ok.yml': 'PF_TRACE_PHP_RUNS: 1' }), Object.keys(bad));
 });
 
+test('the judge of two copies allows one effect and one winner', () => {
+  const pair = (first, second, stored = 1) => ({ stored, replies: [first, second].map((kind, i) => ({ value: { kind }, start: i, end: 5 })) });
+  const faults = (after, ...rounds) => judgeCopies(rounds, after).faults.map(text => text.replace(/^round \d+: /, ''));
+  assert.deepEqual(judgeCopies([pair('won', 'unknown'), pair('unavailable', 'won'), pair('unknown', 'won')], false),
+    { rounds: 3, contested: 3, secondCopy: { unknown: 2, unavailable: 1 }, faults: [] });
+  assert.deepEqual(judgeCopies([pair('won', 'unknown')], true), { rounds: 1, contested: 1, secondCopy: { unknown: 1, unavailable: 0 }, faults: [] });
+  assert.deepEqual(faults(false, pair('won', 'won')), ['both copies were told that they won']);
+  assert.deepEqual(faults(false, pair('won', 'unknown', 2), pair('won', 'unknown', 0)), ['the change is stored 2 times', 'the change is stored 0 times']);
+  assert.deepEqual(faults(false, pair('won', 'refused')), ['a copy got refused']);
+  assert.deepEqual(faults(true, pair('won', 'unavailable')), ['the second copy got unavailable']);
+});
+
+test('two store calls with one claim ID send the same statements', async () => {
+  const sent = [];
+  const store = managementStore({ read: async () => ({ rows: [], changes: 0 }), async atomic(list) {
+    sent.push(JSON.stringify(list)); return list.map(() => ({ rows: [], changes: 1 }));
+  } }, { storeId: 'race', generation: 1 });
+  const claimId = crypto.randomUUID(), site = { tenant: 't', site: 's' };
+  for (const send of [id => store.operations.claim({ claimId: id, ...site, operationId: claimId, approvalId: claimId, configRevision: 'c1' }),
+    id => store.grants.add({ claimId: id, actor: 'race', ...site, principal: 'dev', action: 'sites.read' })]) {
+    sent.length = 0;
+    await send(claimId); await send(claimId); await send(crypto.randomUUID());
+    assert.equal(sent[0], sent[1]);
+    assert.notEqual(sent[1], sent[2], 'control');
+  }
+});
+
+test('each hosted call has a time limit, also a read', async () => {
+  const never = () => new Promise(() => {});
+  // Without a limit in the driver, this test must fail and not wait for ever.
+  const limited = async call => {
+    let timer;
+    const end = new Promise(done => { timer = setTimeout(done, 3000, 'no time limit'); });
+    try { return await Promise.race([kindOf(call), end]); } finally { clearTimeout(timer); }
+  };
+  const d1 = ungatedD1Driver({ prepare: () => ({ bind: () => ({ all: never }) }), batch: never }, 20);
+  assert.equal(await limited(d1.atomic([s('SELECT 1')])), 'unknown');
+  assert.equal(await limited(d1.read(s('SELECT 1'))), 'unavailable');
+  // The server sends the start of a reply and never the end.
+  const server = createServer((request, response) => { response.writeHead(200); response.write('{'); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const local = 'http://127.0.0.1:' + server.address().port;
+  try {
+    const pipeline = ungatedBunnyDriver({ ...config, timeout: 50, fetcher: (url, options) => fetch(local, options) });
+    assert.equal(await limited(pipeline.atomic([s('SELECT 1')])), 'unknown');
+    assert.equal(await limited(pipeline.read(s('SELECT 1'))), 'unavailable');
+  } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
+});
+
 test('the control is red only for the two faults of the broken store', () => {
   const two = 'claim 1: 2 claims are stored', late = 'revocation 1: a claim is stored after the revocation';
   assert.equal(controlVerdict([two], [late]), 'red, as expected');
@@ -242,7 +291,7 @@ test('Bunny driver: a read is in a transaction, and integers are strings in the 
 
 test('a driver says unavailable only if nothing can be stored', async () => {
   assert.equal(failureKind('D1_ERROR: UNIQUE constraint failed: operations.id'), 'unavailable');
-  assert.equal(failureKind('D1_ERROR: UNIQUE constraint failed: audit.claim_id'), 'unknown');
+  assert.equal(failureKind('D1_ERROR: UNIQUE constraint failed: audit.claim_id'), 'unavailable');
   assert.equal(failureKind('Network connection lost'), 'unknown');
   const one = [s('SELECT 1')];
   const d1 = error => ungatedD1Driver({ prepare: () => ({ bind: () => ({}) }), batch: error });
@@ -257,7 +306,7 @@ test('a driver says unavailable only if nothing can be stored', async () => {
     [() => new Response('', { status: 401 }), 'unavailable'], [() => new Response('{}'), 'unknown'],
     [steps([null, null, null, null], [{ message: 'database is locked' }, null, null, null]), 'unavailable'],
     [steps([done, done, null, done], [null, null, { message: 'disk' }, null]), 'unknown'],
-    [steps([done, null, null, done], [null, { message: 'UNIQUE constraint failed: audit.claim_id' }, null, null]), 'unknown'],
+    [steps([done, null, null, done], [null, { message: 'UNIQUE constraint failed: audit.claim_id' }, null, null]), 'unavailable'],
   ]) assert.equal(await kindOf(pipeline(reply).atomic(one)), kind);
 });
 
@@ -273,7 +322,7 @@ test('race: local SQLite passes and the broken store is red with the same judge'
   assert.ok(['pass', 'not valid'].includes(report.verdict), lines.join('\n'));
   assert.equal(report.assumptions.length, 16);
   assert.ok(Object.values(report.cases).every(c => c.verdict !== 'fail'), lines.join('\n'));
-  assert.equal(Object.keys(report.cases).length, 10);
+  assert.equal(Object.keys(report.cases).length, 12);
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.claims.storedClaims > report.control.claims.rounds);
@@ -287,8 +336,7 @@ const faulty = {
     for (const statement of list) { results.push(...await d.atomic([statement])); await new Promise(setImmediate); }
     return results;
   } }),
-  // A hosted driver must not say 'nothing stored' for a claim ID that exists. The local one does.
-  'an error reply has the right meaning': d => d,
+  'an error reply has the right meaning': d => ({ ...d, atomic: list => d.atomic(list).catch(cause => { throw new StoreError('unknown', { cause }); }) }),
   'counts and integers in a reply are numbers': d => ({ ...d, atomic: async list => (await d.atomic(list)).map(r => ({ ...r, changes: String(r.changes) })) }),
   'a transaction can be larger than any that the store sends': d => ({ ...d, async atomic(list) {
     if (list.some(({ params }) => params.some(value => String(value).length > 1000))) throw new StoreError('unavailable');
@@ -303,11 +351,11 @@ const faulty = {
 };
 test('race: each added provider rule is red for a driver that breaks it', async () => {
   for (const [name, fault] of Object.entries(faulty)) {
-    const db = new DatabaseSync(':memory:'), good = sqliteDriver(db), checks = assumptions(schemaText, false);
+    const db = new DatabaseSync(':memory:'), good = sqliteDriver(db), checks = assumptions(schemaText);
     const at = checks.findIndex(([n]) => n === name);
     assert.ok(at >= 10, name);
     for (const [, run] of checks.slice(0, at)) await run(good);
-    await assert.rejects(assumptions(schemaText, name.startsWith('an error'))[at][1](fault(good)),
+    await assert.rejects(checks[at][1](fault(good)),
       error => ['AssertionError', 'StoreError'].includes(error.name), name);
     db.close();
   }
@@ -345,7 +393,7 @@ const dropping = (match, times, kind = 'unknown') => {
   } });
   return { seen, adapt };
 };
-const TINY = { clients: 2, claimRounds: 1, challengeRounds: 1, revokeRounds: 1, staleRounds: 1, firstRounds: 1, controlRounds: 1 };
+const TINY = { clients: 2, claimRounds: 1, challengeRounds: 1, revokeRounds: 1, staleRounds: 1, firstRounds: 1, copyRounds: 1, controlRounds: 1 };
 async function raceWith(adapt) {
   const target = localSqlite(), lines = [];
   try { return { report: await runRace(target.target, { adapt, plan: TINY, againWait: 1, log: line => lines.push(line) }), lines }; } finally { await target.close(); }

@@ -13,6 +13,8 @@ defines it:
   network delivered it twice, the first copy can be stored.
   `StoreError('unknown')` means that nobody knows, for example because the reply
   was lost.
+- Each call of a hosted driver, also a read, ends after 15 seconds. Without a
+  reply a write is `unknown` and a read is `unavailable`.
 
 The drivers for D1 and Bunny DB refuse a read that is not one plain SELECT, WITH
 or `PRAGMA table_info` before they send a request. This is a check of the text.

@@ -44,7 +44,16 @@ links a live result with the verdict `pass` for that provider.
 | A new generation commits first | 5 | The old one stores no claim, the new one stores one |
 | A revoked token | 20 | Each check after the revocation refuses it |
 | A lost reply | 1 | The claim ID finds the stored claim |
+| Two copies of one request at the same time | 10 | One change is stored, and at most one copy gets `won` |
+| A second copy after the first one is stored | 10 | The same, and the second copy gets `unknown` |
 | The control | 10 and 10 | Red |
+
+The two copies are two store calls with the same claim ID. They send the same
+statements, so the database sees one request that arrived twice. Half of the
+rounds claim an operation and half add a grant. If the second copy fails before
+the first one is stored, it can find no row and get `unavailable`. So that is
+not a fault in the first of these two cases. `secondCopy` in the result counts
+the answers.
 
 With no fault in 60 rounds, a fault that shows in more than 5 percent of the
 rounds is excluded with 95 percent confidence. For 40 rounds the value is 7

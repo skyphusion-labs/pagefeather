@@ -2,8 +2,9 @@
 // written down. The drivers never use this file.
 
 // These D1 messages say that the connection to the database broke. They are the
-// ones that the D1 documentation gives for a retry. Any other text is an answer.
-const BROKEN = ['Network connection lost', 'storage caused object to be reset', 'reset because its code was updated'];
+// ones that the D1 documentation gives for a retry. The last one is the time
+// limit of our driver. Any other text is an answer.
+const BROKEN = ['Network connection lost', 'storage caused object to be reset', 'reset because its code was updated', 'D1 gave no reply in time'];
 
 export class NoReply extends Error {
   constructor(why, ms = null) {

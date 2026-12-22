@@ -81,8 +81,6 @@ export function gated(driver, enabled) {
 }
 
 // The kind for an error text that the database gave for a statement. A failed
-// constraint cancels the whole transaction, so nothing is stored. There is one
-// exception: if a provider sends a request twice, the second one can fail on
-// the claim ID that the first one stored.
-export const failureKind = message => /constraint/i.test(message) && !/audit\.claim_id/.test(message)
-  ? 'unavailable' : 'unknown';
+// constraint cancels the whole transaction, so this request stored nothing. The
+// store finds out if an earlier copy of the request did.
+export const failureKind = message => /constraint/i.test(message) ? 'unavailable' : 'unknown';

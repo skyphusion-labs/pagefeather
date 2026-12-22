@@ -18,7 +18,7 @@ import { openPool } from './pool.mjs';
 // 7 percent for 40. More rounds cost time and find only rarer faults.
 export const PLAN = Object.freeze({
   clients: 8, claimRounds: 60, challengeRounds: 40, revokeRounds: 40, staleRounds: 20,
-  firstRounds: 5, controlRounds: 10,
+  firstRounds: 5, copyRounds: 5, controlRounds: 10,
 });
 // The least part of the rounds in which the requests of at least two clients were
 // open at the same time as the request that won. With less, the case is not valid.
@@ -87,6 +87,29 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
   });
   return { rounds: rounds.length, winners, contested, otherReplies: unavailable, clientsThatWon: Object.keys(perClient).length,
     ...(rounds[0]?.expected === 'before' ? { claimFirst, revokeFirst } : {}), faults };
+}
+
+// Judge two copies of one request. Both send the same statements with the same
+// claim ID, so a provider cannot tell them from one request that arrived twice.
+// Each round: { replies, stored }. stored counts the rows that the change made.
+// after: the second copy started when the first one was stored.
+export function judgeCopies(rounds, after) {
+  const faults = [], secondCopy = { unknown: 0, unavailable: 0 };
+  let contested = 0;
+  rounds.forEach(({ replies, stored }, n) => {
+    const fault = text => faults.push('round ' + (n + 1) + ': ' + text);
+    const kinds = replies.map(reply => reply.value.kind);
+    if (stored !== 1) fault('the change is stored ' + stored + ' times');
+    if (count(kinds, kind => kind === 'won') > 1) fault('both copies were told that they won');
+    for (const kind of kinds) if (!['won', 'unknown', 'unavailable'].includes(kind)) fault('a copy got ' + kind);
+    // If the second copy fails before the first one is stored, it finds no row.
+    // Then 'unavailable' is allowed. After the first one is stored, it is not.
+    if (after && kinds[1] !== 'unknown') fault('the second copy got ' + kinds[1]);
+    const second = after || kinds[0] === 'won' ? kinds[1] : kinds[0];
+    if (second in secondCopy) secondCopy[second]++;
+    if (overlap(...replies)) contested++;
+  });
+  return { rounds: rounds.length, contested, secondCopy, faults };
 }
 
 // The control is red only for the two faults that the broken store must have. A
@@ -240,7 +263,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
 
   const lead = issueToken();
   try {
-    const checks = assumptions(schemaText, target.kind !== 'sqlite');
+    const checks = assumptions(schemaText);
     for (const [n, [name, run]] of checks.entries()) {
       phase = 'rule ' + (n + 1);
       const { verdict, count, text, error } = await check(run, async driver => {
@@ -342,6 +365,27 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
       if ((await store.resolve(id())).kind !== 'unknown') faults.push('a missing claim was not unknown');
       const result = await verdict([{ ...r, expected: 1, replies: [] }]);
       finish('a lost reply is found by its claim ID', true, { winners: result.winners, faults: [...faults, ...result.faults] });
+    }
+
+    // A network can deliver one request twice (N3). One change is stored, and no
+    // more than one copy is told that it won.
+    const grantBody = r => ({ method: 'grants.add', identity,
+      input: { claimId: id(), actor: 'race', ...scope(r.site), principal: 'dev', action: actions.siteRead } });
+    for (const [name, after] of [['two copies of one request at the same time', false], ['a second copy after the first one is stored', true]]) {
+      const pairs = async (purpose, make) => each(await seed(plan.copyRounds, purpose), async r => {
+        const body = make(r), copy = client => ({ client, body });
+        return { expected: 1, claimId: body.input.claimId,
+          replies: after ? [...await ask([copy(0)]), ...await ask([copy(1)])] : await ask([copy(0), copy(1)]) };
+      });
+      const claims = await pairs('claim', claimBody), grants = await pairs('token', grantBody);
+      const claimed = await verdict(claims);
+      const rows = await read("SELECT site, count(*) AS n FROM grants WHERE action = '" + actions.siteRead + "' GROUP BY site");
+      for (const r of claims) r.stored = (await store.resolve(r.claimId)).kind === 'won' ? 1 : 0;
+      for (const r of grants) r.stored = rows.find(row => row.site === r.site)?.n ?? 0;
+      const result = judgeCopies([...claims, ...grants], after);
+      result.faults.push(...claimed.faults);
+      const least = 2 * plan.copyRounds * LEAST_ROUNDS;
+      finish(name, result.rounds >= least && (after || result.contested >= Math.ceil(result.rounds * MIN_OVERLAP)), result);
     }
 
     // The control: the broken store must be red in the same run and by the same judge.

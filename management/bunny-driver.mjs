@@ -30,7 +30,7 @@ function decodeResult(result) {
 }
 
 // For the race test only. A host must use bunnyDriver.
-export function ungatedBunnyDriver({ endpoint, token, fetcher = fetch }) {
+export function ungatedBunnyDriver({ endpoint, token, fetcher = fetch, timeout = TIMEOUT }) {
   const url = new URL(endpoint);
   if (url.protocol !== 'https:' || url.port || url.username || url.password ||
       url.search || url.hash || url.pathname !== '/v2/pipeline' ||
@@ -49,7 +49,7 @@ export function ungatedBunnyDriver({ endpoint, token, fetcher = fetch }) {
       steps.push({ condition: { type: 'and', conds: [ok(0), { type: 'not', cond: ok(last) }] }, stmt: { sql: 'ROLLBACK' } });
     }
     const response = await fetcher(url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(TIMEOUT),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
       body: JSON.stringify({ baton: null, requests: [{ type: 'batch', batch: { steps } }, { type: 'close' }] }),
     });

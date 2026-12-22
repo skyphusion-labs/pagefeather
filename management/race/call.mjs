@@ -3,7 +3,7 @@
 import { authorize } from '../authorize.mjs';
 import { managementStore } from '../store.mjs';
 
-const methods = ['operations.claim', 'challenges.confirm', 'tokens.revoke', 'auth.check'];
+const methods = ['operations.claim', 'challenges.confirm', 'tokens.revoke', 'grants.add', 'auth.check'];
 
 // racy selects the control below. The connection handles lose, which drops the
 // reply of the write after the database stored it.
