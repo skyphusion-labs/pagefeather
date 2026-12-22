@@ -599,10 +599,13 @@ test('#1619 sqlShape: no table list, or a provider that throws, names no table',
 });
 test('#1619 sqlShape is bounded: a huge statement costs no scan beyond 400 characters', () => {
 	const big = 'SELECT a FROM wp_x WHERE id IN (' + '1,'.repeat(1000000) + '1)';
-	const t = process.hrtime.bigint();
 	assert.equal(sqlShape(big), 'SELECT wp_x');
-	assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 20, 'under 20 ms');
 	assert.equal(sqlShape('SELECT ' + '('.repeat(2000000)), 'SELECT ?');
+	// pagefeather#4059: no clock (a loaded host is slow). The answer shows what was read: a FROM past the 400th
+	// character is not seen, and neither is a quote escape or a double minus, which would leave the table unnamed.
+	assert.equal(sqlShape('SELECT ' + ' '.repeat(400) + 'FROM wp_x'), 'SELECT ?');
+	assert.equal(sqlShape('SELECT a FROM wp_x' + ' '.repeat(400) + "WHERE b = 'a\\'b'"), 'SELECT wp_x');
+	assert.equal(sqlShape('SELECT a FROM wp_x' + ' '.repeat(400) + 'WHERE n = 10--5'), 'SELECT wp_x');
 });
 
 test('#1619 index.js registers the table-name provider and reads it once before any failure needs it', () => {
