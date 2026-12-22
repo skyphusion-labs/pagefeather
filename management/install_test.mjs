@@ -348,11 +348,27 @@ Deno.test('the Bunny database list names a page, which the provider demands (sim
   assert.equal(bare.status, 400);
 });
 
-// The real drivers, with their constants: nothing is injected here.
+// A copy of the package with both write constants false. Nothing is injected into the drivers.
+async function writesOffCommand() {
+  const copy = await Deno.makeTempDir();
+  const root = new URL('..', import.meta.url).pathname;
+  const parts = ['management', 'deploy', 'package.json'].map(name => root + name);
+  assert.ok((await new Deno.Command('cp', { args: ['-R', ...parts, copy] }).output()).success);
+  for (const [file, name] of [['d1-driver.mjs', 'D1_WRITES_ENABLED'], ['bunny-driver.mjs', 'BUNNY_WRITES_ENABLED']]) {
+    const path = `${copy}/management/${file}`, text = await Deno.readTextFile(path);
+    const off = text.replace(new RegExp(`${name} = (true|false);`), `${name} = false;`);
+    assert.ok(off.includes(`export const ${name} = false;`), file);
+    await Deno.writeTextFile(path, off);
+  }
+  const { runManage } = await import(`file://${copy}/management/install/command.mjs`);
+  return { runManage, remove: () => Deno.remove(copy, { recursive: true }) };
+}
+
 const planted = { drivers: 'x', writes: true };
 for (const host of ['cloudflare', 'bunny']) {
   Deno.test(`simulated ${host}: a false write constant refuses install before each provider call, and no input changes that`,
     () => fixture(host, async ({ cloud, state, record }) => {
+      const { runManage, remove } = await writesOffCommand();
       const env = { ...providers[host].env, D1_WRITES_ENABLED: 'true', BUNNY_WRITES_ENABLED: 'true', PF_MANAGEMENT_WRITES: '1' };
       const install = () => assert.rejects(runManage(['install', '--provider', host, '--record', record], env, { out() {} },
         { fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist }), /hosted_writes_off/);
@@ -370,6 +386,7 @@ for (const host of ['cloudflare', 'bunny']) {
       for (const flag of ['--drivers', '--writes', '--enable-writes']) {
         assert.throws(() => parseManage(['install', '--provider', host, flag, 'x']), error => error.exitCode === 2);
       }
+      await remove();
     }));
 }
 

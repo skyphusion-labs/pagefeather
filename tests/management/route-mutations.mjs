@@ -81,9 +81,15 @@ const mutants = [
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R58', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
   // The end-to-end run itself. These are outside the management folder.
-  ['R60', harness, "'--action', 'operations.read'", "'--action', 'sites.read'", 'e2e_test.mjs', 'simulated local: e2e runs the whole order'],
-  ['R61', harness, "after.served === JSON.stringify([[after.newest, 100]])", "after.served.includes(after.newest)", 'e2e_test.mjs', 'simulated cloudflare: e2e reads that only the switch changed'],
-  ['R62', harness, "'<path>');", "'$&');", 'e2e_test.mjs', 'e2e: the report keeps no file path'],
+  ['R70', harness, "'--action', 'operations.read'", "'--action', 'sites.read'", 'e2e_test.mjs', 'simulated local: e2e runs the whole order'],
+  ['R71', harness, "after.served === JSON.stringify([[after.newest, 100]])", "after.served.includes(after.newest)", 'e2e_test.mjs', 'simulated cloudflare: e2e reads that only the switch changed'],
+  ['R72', harness, "'<path>');", "'$&');", 'e2e_test.mjs', 'e2e: the report keeps no file path'],
+  ['R73', harness, 'if (!teardownOnly && held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
+  ['R74', harness, 'if (teardownOnly && !held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
+  ['R75', harness, 'clearEnv: true, env,', '', 'e2e_test.mjs', 'e2e: the local service gets no variable of the run'],
+  ['R76', harness, 'resolve(work), work, homedir(), userInfo().username,', '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
+  ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
+  ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

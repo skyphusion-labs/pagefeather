@@ -7,11 +7,14 @@
 //     [--teardown]              only remove what the record in DIR names, then stop
 //
 // A live hosted run is started by hand (N28). No workflow runs it.
-// Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run.
-import { existsSync, readFileSync } from 'node:fs';
+// Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run,
+// 2 it did not start and touched nothing.
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { runManage } from '../../management/install/command.mjs';
+import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
 
 const COMMAND = '{"command":"test-change"}';
@@ -58,9 +61,13 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 // Nothing that names an account, a host, a resource or a secret leaves this function.
 export function redact(text, known = []) {
   let out = String(text).split('\n')[0];
-  for (const value of known) if (value) out = out.replaceAll(value, '<redacted>');
+  // In each case of letters: a file system can take "/users/name" for "/Users/Name".
+  for (const value of known) {
+    if (String(value ?? '').length < 3) continue;
+    out = out.replace(new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '<redacted>');
+  }
   // A path can hold the name of a home folder, and that name can hold spaces: all up to a quote or ": " goes.
-  out = out.replace(/(?:file:\/\/)?(?<![\w.<>-])(?:~(?=[\/\\])|[A-Za-z]:\\|\/(?:Users|home|root|private|var|tmp|opt|Volumes|mnt|srv|usr|etc|workspaces?)(?=\/))(?:(?!: )[^'"\n])*/g,
+  out = out.replace(/(?:file:\/\/)?(?<![\w.<>-])(?:~(?=[\/\\])|[A-Za-z]:\\|\/(?:Users|home|root|private|var|tmp|opt|Volumes|System|Library|mnt|srv|usr|etc|workspaces?)(?=\/))(?:(?!: )[^'"\n])*/gi,
     '<path>');
   return out.replace(/\b[a-z]+:\/\/[^\s'"]+/gi, '<url>').replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>')
     .replace(/\b([a-z0-9-]+\.)+[a-z]{2,}\b/gi, '<host>').slice(0, 300);
@@ -81,7 +88,11 @@ export async function startShipped(command, origin, tries = 100) {
   const failed = why => new Error('the local service did not start: ' + why);
   try { Deno.listen({ hostname: '127.0.0.1', port }).close(); }
   catch { throw failed(`the port ${port} is in use`); }
+  // The service gets no variable of this run, so no provider key.
+  const env = Object.fromEntries(['PATH', 'HOME', 'DENO_DIR'].map(name => [name, Deno.env.get(name)])
+    .filter(([, value]) => value !== undefined));
   const child = new Deno.Command('bash', { args: ['-c', 'exec env NO_COLOR=1 ' + command], cwd: root,
+    clearEnv: true, env,
     stdout: 'piped', stderr: 'piped', stdin: 'null' }).spawn();
   let ended = false, text = '';
   // Both pipes are read to the end, so that the service never waits on a full pipe.
@@ -182,6 +193,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   const known = () => {
     const found = record();
     return [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, env.BUNNYNET_API_KEY, credential.token, found?.account,
+      resolve(work), work, homedir(), userInfo().username,
       found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
   };
 
@@ -613,12 +625,20 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     return removed && deleted;
   }
 
+  // Before the "try": its "finally" removes what the record names.
+  const held = () => { try { lstatSync(recordPath); return true; } catch (error) { return error.code !== 'ENOENT'; } };
+  if (!teardownOnly && held()) {
+    out('A record is in the work directory. Run with --teardown first. Nothing was touched.');
+    return 2;
+  }
+  if (teardownOnly && !held()) {
+    out('There is no record in the work directory. Nothing was removed.');
+    return 2;
+  }
+
   let clean = false;
   try {
-    if (!teardownOnly) {
-      if (record()) throw new Error('A record is in the work directory. Run with --teardown first.');
-      await run();
-    }
+    if (!teardownOnly) await run();
   } catch (error) {
     if (error.message !== 'stopped') out('the run stopped: ' + redact(error.message, known()));
     results.set('the run', { status: 'FAIL', why: 'it stopped early' });
@@ -646,6 +666,12 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   if (!clean) {
     failed++;
     out('teardown is NOT complete. Run again with --teardown and the same --work.');
+    // Only a person can say what became of a create that got no answer.
+    for (const { kind } of unknownSteps(record() ?? { steps: {} })) {
+      out(`The step "${kind}" was sent and has no id, and this harness cannot answer it. Look in the provider dashboard, ` +
+        `then run by hand, where DIR is the --work folder: node bin/pagefeather.mjs manage remove --provider ${provider} ` +
+        `--record DIR/record.json --resolve-step ${kind}=ID (it was made) or --abandon-step ${kind} (it was not).`);
+    }
   }
   out(`${failed} failed, ${missing} not run that had to run`);
   return failed ? 1 : missing && !teardownOnly ? 3 : 0;

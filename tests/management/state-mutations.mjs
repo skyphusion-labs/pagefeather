@@ -347,8 +347,13 @@ const operatorMutants = [
   ['LR2', 'install/local.mjs', "db.exec('BEGIN EXCLUSIVE');", "db.exec('BEGIN');", 'local remove refuses a store that another program'],
   ['LR3', 'install/local.mjs', 'if (!stat.isFile() ||', 'if (false &&', 'local remove refuses a link and a directory'],
   ['LR4', 'install/local.mjs', 'if (await storeIn(path) !== record.storeId)', 'if (await storeIn(path) === undefined)', 'local remove refuses a store of another install'],
-  ['LR5', 'install/local.mjs', '} else if (!record.store.deleting) {', '} else if (false) {', 'local remove refuses a missing store'],
+  ['LR5', 'install/local.mjs', 'if (mark?.storeId !== record.storeId || !Array.isArray(mark.files)) {', 'if (false) {', 'local remove refuses a missing store'],
   ['LR6', 'install/local.mjs', 'if (!options.deleteStore) {', 'if (false) {', 'local remove keeps the store'],
+  ['LR7', 'install/local.mjs', 'if (other) refuse(', 'if (false) refuse(', 'local remove refuses a missing store'],
+  ['LR8', 'install/local.mjs', 'const files = [path, `${path}-wal`, `${path}-shm`];', 'const files = [`${path}-wal`, `${path}-shm`, path];', 'local remove says what a failed delete left'],
+  ['LR9', 'install/local.mjs', "if (!gone(file)) stopped(file, 'is still there');", '', 'local remove says what a failed delete left'],
+  ['LR10', 'install/local.mjs', 'catch (error) { stopped(file,', 'catch (error) { throw error; stopped(file,', 'local remove says what a failed delete left'],
+  ['LR11', 'install/local.mjs', 'if (!done.length && !gone(path)) {', 'if (false) {', 'local remove says what a failed delete left'],
 ];
 
 // The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
