@@ -25,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from kinds import Refused  # noqa: E402
 import record as R  # noqa: E402
+from r2 import GetRetry  # noqa: E402
 
 ENDPOINT_RE = re.compile(r"^https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com$")
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,62}$")
@@ -78,7 +79,7 @@ def sign_headers(method, url, headers, payload_sha, key_id, secret, now, region=
 class RecordStore:
     """get / put / put_if_absent / delete / exists / list_keys over `run/` keys only. The two methods acquire_lock and release_lock need (put_if_absent, delete, exists) are here."""
 
-    def __init__(self, endpoint, bucket, key_id, secret, transport=urllib_transport, clock=None):
+    def __init__(self, endpoint, bucket, key_id, secret, transport=urllib_transport, clock=None, retry=None):
         if not isinstance(endpoint, str) or ENDPOINT_RE.fullmatch(endpoint) is None:
             raise Refused("STORE_ENDPOINT_BAD", "the results endpoint is not https://<32 hex>.r2.cloudflarestorage.com")
         if not isinstance(bucket, str) or BUCKET_RE.fullmatch(bucket) is None:
@@ -87,6 +88,7 @@ class RecordStore:
             raise Refused("STORE_KEY_ABSENT", "the R2 key pair is absent")
         self.endpoint, self.bucket, self._kid, self._sec = endpoint, bucket, key_id, secret
         self.transport = transport
+        self.retry = retry or GetRetry()
         self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
 
     def _key_ok(self, key):
@@ -107,7 +109,8 @@ class RecordStore:
 
     def get(self, key):
         """(status, bytes). 200 body; 404 absent (b""); anything else is an error the caller treats as "could not read", never as absent."""
-        return self._call("GET", self._key_ok(key))
+        k = self._key_ok(key)
+        return self.retry(lambda: self._call("GET", k))   # pagefeather#3843: repeats only on 0, 429 and 5xx; each attempt is signed anew
 
     def put(self, key, body):
         c, _ = self._call("PUT", self._key_ok(key), bytes(body))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutants of the COLLECT member read (pagefeather#3009, #3010, #3011). Each mutant is a copy of tests/conformance with ONE edit to round/collect_io.py; the named tests of main_test.py must go red there.
+"""Mutants of the COLLECT member read (pagefeather#3009, #3010, #3011). Each mutant is a copy of tests/conformance with ONE edit to round/collect_io.py (or to the file a third field of an edit names); the named tests of main_test.py must go red there.
 The read has two layers, the held check and the repeated-name refusal, so the fetch_scan hold tests (a clean alias of a held name) go red only when BOTH are off: that mutant is the 'held check off' of ernst's review.
 Run: python3 -I tests/conformance/round/collect_io_mutants_test.py. It runs in GitHub CI; it is slow-ish on a laptop (one copy and one run per mutant)."""
 import ast
@@ -22,6 +22,13 @@ NORM_OFF = ("                n = _norm(m.name)\n", "                n = m.name[2
 BASELINE_RED = {"test_lock_recovery_does_not_publish_the_rows_twice", "test_the_pr_job_opens_the_issue_then_the_pr"}   # red in a copy of tests/conformance alone: ValueError README_GENERATOR (the generator lives outside the copy)
 FETCH_OFF = ("                if _held_reads(held):\n                    raise Refused(\"MEMBER_HELD\"", "                if False:\n                    raise Refused(\"MEMBER_HELD\"")
 
+# pagefeather#3843: the retry of a record GET (round/r2.py) and the status that collect_io.py carries into a refusal
+RETRY_GONE = ("        return self.retry(lambda: self._call(\"GET\", key))   # each attempt is signed anew\n", "        return self._call(\"GET\", key)\n", "r2.py")
+RETRY_ANY = ("    return status in (0, 429) or 500 <= status <= 599\n", "    return status != 200\n", "r2.py")
+LATCH_OFF = ("            self.gave_up = True\n", "            pass\n", "r2.py")
+BUDGET_OFF = (" or self.added + wait >= GET_BUDGET_S:\n", ":\n", "r2.py")
+STATUS_DROPPED = ("raise CO.RecordBad(e.code, getattr(e, \"status\", None))", "raise CO.RecordBad(e.code)")
+
 FETCH_HOLDS = ["test_a_clean_job_log_then_a_nul_job_log_is_a_hold", "test_a_nul_job_log_then_a_clean_job_log_is_a_hold", "test_a_dot_slash_nul_job_log_with_a_clean_job_log_is_a_hold",
                "test_a_clean_double_slash_job_log_with_a_nul_job_log_is_a_hold", "test_a_backslash_nul_job_log_with_a_clean_job_log_is_a_hold"]
 STUBS = ["test_a_job_log_named_in_held_back_cap_is_a_hold_even_when_the_stub_releases", "test_a_stop_txt_named_held_is_a_hold_even_when_the_stub_releases"]
@@ -34,6 +41,11 @@ MUTANTS = [   # (name, [edits], tests that must go red)
     ("held check off AND repeated-name refusal off: a clean alias releases the held name", [HELD_OFF, DUP_OFF], FETCH_HOLDS + STUBS + DIRECT_HELD + DIRECT_DUP),
     ("name normalisation back to the old ./ strip: the .//job.log pair is no longer one name", [NORM_OFF], DIRECT_DUP),
     ("fetch_scan held check off alone: _read_members still refuses (defense in depth), nothing goes red", [FETCH_OFF], []),
+    ("no retry of a record GET", [RETRY_GONE], ["test_one_transient_failure_of_a_history_read_passes", "test_a_failure_that_stays_refuses_with_the_status"]),
+    ("a final status is retried too", [RETRY_ANY], ["test_a_final_status_is_read_once"]),
+    ("no stop after the first object that stays unread", [LATCH_OFF], ["test_after_one_object_stays_unread_no_later_read_is_repeated"]),
+    ("no time budget for a pass", [BUDGET_OFF], ["test_the_time_a_pass_may_add_is_bounded"]),
+    ("the status is not carried into the refusal", [STATUS_DROPPED], ["test_a_failure_that_stays_refuses_with_the_status", "test_a_pass_that_cannot_read_prints_the_status_and_puts_it_in_the_issue"]),
 ]
 
 
@@ -149,14 +161,16 @@ def main():
         check(rc == 0 and not red and n is not None, "baseline tree: rc=%d red=%d count=%s" % (rc, len(red), n))
         for i, (name, edits, want) in enumerate(MUTANTS):
             tree = copy_tree(os.path.join(tmp, "m%d" % i))
-            f = os.path.join(tree, "round", "collect_io.py")
-            s = open(f).read()
-            for old, new in edits:
+            texts = {}
+            for old, new, *target in edits:
+                f = os.path.join(tree, "round", target[0] if target else "collect_io.py")
+                s = texts[f] if f in texts else open(f).read()
                 if old not in s:
                     break
-                s = s.replace(old, new)
+                texts[f] = s.replace(old, new)
             else:
-                open(f, "w").write(s)
+                for f, s in texts.items():
+                    open(f, "w").write(s)
                 rc, red, cnt, _ = run(tree)
                 extra = red - BASELINE_RED
                 # the real rc must agree with the reds read (a run that died reads rc!=0 with no red), and the count line must be the real tree's: "stayed green" can never be "did not run"

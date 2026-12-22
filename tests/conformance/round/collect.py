@@ -45,12 +45,19 @@ RERUN_PER_BOX = K.RERUNS_PER_BOX
 ERROR_TYPE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
 
 
-class RecordBad(Exception):
-    """A record or state whose HMAC, schema or advance rule fails. `code` is fixed text; nothing is acted on (MUST 15)."""
+def http_status(value):
+    """`value` when it is an HTTP status (0 is "no answer"), else None. Only this number may join a refusal text: never a url or an answer body."""
+    return value if type(value) is int and 0 <= value <= 999 else None
 
-    def __init__(self, code):
+
+class RecordBad(Exception):
+    """A record or state whose HMAC, schema or advance rule fails, or that could not be read. `code` is fixed text; nothing is acted on (MUST 15). `status` is the HTTP status of the
+    read that failed (pagefeather#3843), a number or None."""
+
+    def __init__(self, code, status=None):
         Exception.__init__(self, code)
         self.code = code
+        self.status = http_status(status)
 
 
 class _StepError(Exception):
@@ -120,10 +127,11 @@ def _kept_details(stem, result):
 def _release_lock(store, run_id, out):
     try:
         store.release_lock(run_id)
-    except Exception:
+    except Exception as e:
+        status = http_status(getattr(e, "status", None))
         out["codes"].append("LOCK_RELEASE_FAILED")
         out["issues"].append({"title": "conformance COLLECT release_lock failed", "code": "LOCK_RELEASE_FAILED",
-                              "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n"})
+                              "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n" + ("" if status is None else "HTTP status %d.\n" % status)})
 
 
 def run_collect(store, ops, now, *, log_kept=None):
@@ -134,6 +142,10 @@ def run_collect(store, ops, now, *, log_kept=None):
         out.update(status="record_bad", codes=[e.code])
         _issue(out, "?", "conformance COLLECT refused a run record or state", e.code)
         out["issues"][-1]["body"] += "\nA round may be open. Nothing was acted on. The token end dates (24 h at most) and the deadline alert still hold.\n"
+        if e.status is not None:
+            out["issues"][-1]["body"] += "HTTP status %d.\n" % e.status
+            if log_kept is not None:
+                log_kept("COLLECT read refused %s http_status=%d" % (e.code, e.status))
         return out
     if loaded is None:
         return out   # SHOULD 4: in seconds, no cloud call
