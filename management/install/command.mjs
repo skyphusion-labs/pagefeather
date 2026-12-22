@@ -67,8 +67,8 @@ upgrade:
                                   service is down until the new code is published
 remove:
   --delete-store                  delete the database too (default: keep it)
-  --accept-unproven-delete KIND   the delete of KIND was sent with another key and cannot be proven:
-                                  record it as removed. Exits 3
+  --accept-unproven-delete KIND   KIND is not there and its delete cannot be proven (another key
+                                  sent it, or you deleted it): record it as removed. Exits 3
 
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 

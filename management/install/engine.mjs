@@ -6,6 +6,8 @@ import { parseOrigin } from '../hosts/guard.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { loadRecord, locked, newRecord, refuse, reopen, saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 
+// The kinds that the operator can record as removed by their own choice.
+const ACCEPTABLE = ['database', 'script', 'pullzone'];
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
 export const TOKEN_READS = 60;
@@ -107,6 +109,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       out(unknownSteps(record).map(unknownLine).join('\n'));
       throw error;
     }
+    // The key that made a resource is one of the account of this install.
+    record.keyMark = provider.keyMark;
     for (const kind of list) {
       record.steps[kind] = { state: 'created', name: made.names?.[kind] ?? names[kind], id: made[kind] };
     }
@@ -121,6 +125,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const found = await provider.kinds[kind].read(step.id);
       if (!found) refuse(`The recorded ${kind} ${step.name} is not there. It is not made again. Run "status".`);
       if (!await owned(record, kind, step, found)) refuse(`The recorded ${kind} has another name. Nothing was changed.`);
+      // The key reads a resource of this record. A replaced key of the same account is kept this way.
+      record.keyMark = provider.keyMark;
     }
   }
 
@@ -502,11 +508,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   // A Bunny key of another account also reads 404 and an empty list. So before a resource is taken as gone
-  // on the word of the operator, something else of this record must show that the key sees its account.
-  // A Cloudflare record names its account, so a key of another one gets 403 there.
+  // on the word of the operator, the key must be the one that the record holds (a Cloudflare record names
+  // its account), or it must read a recorded resource.
   async function seesAccount(record) {
     for (const [kind, step] of Object.entries(record.steps)) {
-      if (kind === 'pullzone' || step.state !== 'created') continue;
+      if (step.state !== 'created') continue;
       try {
         if (kind === 'script' && await provider.kinds.script.read(step.id)) return true;
         if ((await provider.kinds[kind].list()).some(item => item.id === step.id)) return true;
@@ -548,11 +554,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (!before) {
         // An earlier run checked the resource, sent the delete and did not get its proof.
         if (step.deleteSent === undefined) {
-          // Only a pull zone can be accepted here: the owner can have to delete it by hand.
-          if (kind !== 'pullzone') return fail('was not there before the delete, so this run proves nothing');
+          // The owner can have deleted it by hand, so it can be accepted.
+          if (!ACCEPTABLE.includes(kind)) return fail('was not there before the delete, so this run proves nothing');
           if (!accepted) {
             return fail('was not there before the delete, so this run proves nothing. If you deleted it, see ' +
-              '--accept-unproven-delete pullzone.');
+              `--accept-unproven-delete ${kind}.`);
           }
           if (!await isGone(kind, step)) return fail('is still there, or a list shows it. Run "remove" again.');
           return gone('This command sent no delete, and only a read says that it is absent.');
@@ -568,6 +574,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const why = await stranger(record, kind, step, before);
       if (why) return { confirmed: false, text: `not confirmed: ${kind} ${step.name}${strangerText[why]} It was not deleted.` };
       // Written before the call, for a stop or a lost reply. A refused delete was not accepted.
+      record.keyMark = provider.keyMark;
       record.steps[kind] = { ...step, deleteSent: provider.keyMark };
       save(record);
       try { await api.destroy(step.id); }
@@ -659,24 +666,28 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const accept = new Set(options.acceptUnproven);
       for (const kind of accept) {
         const step = record.steps[kind];
-        const sent = step?.state === 'created' && step.deleteSent !== undefined && step.deleteSent !== provider.keyMark;
-        let neverSent = false;
-        if (kind === 'pullzone' && step?.state === 'created' && step.deleteSent === undefined) {
-          try { neverSent = await isGone(kind, step); } catch { /* not read, so not taken */ }
+        const flag = `--accept-unproven-delete ${kind}`;
+        if (!ACCEPTABLE.includes(kind) || step?.state !== 'created' || step.deleteSent === provider.keyMark) {
+          refuse(`${flag}: this option is for a resource that is not there, after a delete with another key or ` +
+            `with no delete. ${kind} is neither. Nothing was changed.`);
         }
-        if (!sent && !neverSent) {
-          refuse('--accept-unproven-delete is for a delete that was sent with another key, or for a pull zone that ' +
-            `is not there. ${kind} is neither. Nothing was changed.`);
+        try { await provider.kinds[kind].list(); }
+        catch { refuse(`${flag}: the provider did not take a read with this key. Nothing was changed.`); }
+        const unsent = step.deleteSent === undefined;
+        if (unsent) {
+          let neverSent = false;
+          try { neverSent = await isGone(kind, step); } catch { /* not read, so not taken */ }
+          if (!neverSent) refuse(`${flag}: it is there, or it was not read. Run "remove" with no option. Nothing was changed.`);
         }
         if (kind === 'pullzone' && await linkedScript(record, step)) {
-          refuse('--accept-unproven-delete pullzone: the script of this install is there and is linked to that pull ' +
-            'zone, or it was not read. Delete the zone in the Bunny dashboard through that link, or delete the ' +
-            'script first. Nothing was changed.');
+          refuse(`${flag}: the script of this install is there and is linked to that pull zone, or it was not ` +
+            'read. Delete the zone in the Bunny dashboard through that link, or delete the script first. Nothing ' +
+            'was changed.');
         }
-        if (provider.name === 'bunny' && !await seesAccount(record)) {
-          refuse(`--accept-unproven-delete ${kind}: nothing in this run shows that this key sees the account of ` +
-            'this install. If the Bunny dashboard of that account shows that nothing of this record is left, ' +
-            'delete the record file. Nothing was changed.');
+        if ((record.keyMark ?? record.account) !== provider.keyMark && !await seesAccount(record)) {
+          refuse(`${flag}: this key cannot be shown to be of the same account as the install: the record holds ` +
+            'another key, and this key reads nothing of the record. Look in the dashboard of the provider. If ' +
+            'nothing of this install is there, delete the record file by hand. Nothing was changed.');
         }
       }
       // Check every recorded resource before the first delete, while the links between them are there.
@@ -729,8 +740,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       // A database that is gone after an earlier delete takes no token. There is nothing to revoke.
       let gone = false;
       const sent = record.steps.database?.deleteSent;
-      if (absent.has('database') && sent !== undefined && (sent === provider.keyMark || accept.has('database'))) {
+      if (absent.has('database') && (sent === provider.keyMark || accept.has('database'))) {
         try { gone = await isGone('database', record.steps.database); } catch { /* revoke, and so keep it */ }
+      }
+      // Accepted as gone: no revoke can be sent to it, and nothing shows that the token is ended.
+      if (gone && accept.has('database') && provider.serviceCredential &&
+        (!record.store.revoked || record.store.rotation)) {
+        confirmed = false;
+        out('not confirmed: no revoke of the service store token was sent, because the database is not there');
       }
       if (provider.serviceCredential && created('database') && !gone && (!record.store.revoked || record.store.rotation)) {
         const why = await revoke(record);
@@ -739,6 +756,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         else {
           confirmed = false;
           out(`not confirmed: ${why}. Treat the token as valid, and run "remove" again.`);
+          if (absent.has('database')) out('If the database is not in the dashboard, see --accept-unproven-delete database.');
         }
       }
       if (created('database')) {
