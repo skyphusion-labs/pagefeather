@@ -9,10 +9,10 @@ services. `management/race/cli.mjs` is the command.
 
 | Driver | Constant | Writes | Live result |
 | --- | --- | --- | --- |
-| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514) |
-| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514) |
+| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715) |
+| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715) |
 
-Both runs used commit `4522f008429a7e461742520f2fdd753055fce78d`. Their limits:
+Both runs used commit `c7018efbb769be423889f4fd01659d3187b2cb0b`. Their limits:
 
 - It is one run for each provider at that commit, from one place. A rare fault can
   stay hidden; see the numbers below.
@@ -25,8 +25,13 @@ Both runs used commit `4522f008429a7e461742520f2fdd753055fce78d`. Their limits:
   [test of the passkey flow](#the-test-of-the-passkey-flow) showed one refusal of
   other work live.
 - No run tested a failover of a provider, or the clock of the database after one.
+- The D1 result is from the third try at that commit. The first try was refused
+  before it created anything, because another test used the account. In the second,
+  the new test Worker answered 404 in the checks before the race, so the race did not
+  start ([#3958](https://github.com/skyphusion-labs/pagefeather/issues/3958)).
 - Each provider also passed before, with earlier code: on 2026-12-22
-  ([D1](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804),
+  ([both, at `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514),
+  [D1](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804),
   [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500) and
   [both, older code](https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139)),
   and on 2026-12-21
@@ -237,7 +242,7 @@ failed and the control was red.
 
 Add `--test move` to `check`, `rehearse` or `run`. It tests the
 [move of a store](management-state.md#move-the-state-to-another-store) with the
-provider on one side and SQLite in memory on the other side. It passed live two
+provider on one side and SQLite in memory on the other side. It passed live three
 times on each provider, on 2026-12-22:
 
 - [At `c501ec6b`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041).
@@ -245,10 +250,8 @@ times on each provider, on 2026-12-22:
 - [At `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940),
   a local merge of this code with later work. That store had both, and also the
   limit on the work of Bunny Database.
-
-Neither run used this exact version. The modules of the move,
-`management/state-move.mjs` and `management/state-snapshot.mjs`, are the same
-files as in both runs.
+- [At `c7018efb`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715),
+  the same code as this version.
 
 The test lifts the limit on the work, on its own copy of the driver, because the
 cases use each kind of work. A host cannot.
@@ -292,11 +295,11 @@ resources, limits, record and teardown as the race.
 Add `--test passkeys` to `check`, `rehearse` or `run`. It runs each case of
 `management/fixtures/passkeys-contract.mjs` with the store in the provider: the
 registration, the confirmation, the refusals, the lifetime of a challenge, a lost
-reply, and the search for secrets in all tables. It passed one time on each provider,
-at commit `32c97d31554c3ad2573cb8e58c54b913997a4672`: 18 cases on D1 and 19 on Bunny
-Database, with the control red for all five rules. See the
-[live result](https://github.com/skyphusion-labs/pagefeather/issues/3865#issuecomment-7939649616)
-and its limits. Only the store was hosted.
+reply, and the search for secrets in all tables. It passed two times on each provider:
+[at `32c97d31`](https://github.com/skyphusion-labs/pagefeather/issues/3865#issuecomment-7939649616)
+and [at `c7018efb`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715).
+Each time 18 cases passed on D1 and 19 on Bunny Database, and the control was red. See the
+limits in the results. Only the store was hosted.
 
 - The flow and a software authenticator run in the process of the test, not in a
   Worker. The clients do not run at the same time. The race test does that.
