@@ -39,7 +39,9 @@ export async function launch() {
       ...(Deno.build.os === 'linux' ? ['--no-sandbox'] : []), 'about:blank'],
     stdin: 'null', stdout: 'null', stderr: 'piped',
   }).spawn();
-  const { url, rest } = await endpoint(child.stderr);
+  // A Chrome that hangs at its start must fail the test, not stop the whole suite.
+  const late = setTimeout(() => child.kill('SIGKILL'), 60000);
+  const { url, rest } = await endpoint(child.stderr).finally(() => clearTimeout(late));
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const waiting = new Map(), listeners = [];

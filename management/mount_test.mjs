@@ -4,8 +4,8 @@
 // uses a provider.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ungatedBunnyDriver } from './bunny-driver.mjs';
-import { ungatedD1Driver } from './d1-driver.mjs';
+import { bunnyDriver } from './bunny-driver.mjs';
+import { d1Driver } from './d1-driver.mjs';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { parseOrigin } from './hosts/guard.mjs';
@@ -42,25 +42,25 @@ for (const [name, make] of Object.entries(hosts)) {
   }
 }
 
-// The shipped drivers, with the write constant as a value of this test. So the case
-// stays the same when the constant of a driver becomes true.
+// The shipped drivers, each behind one more gate that this test keeps closed. So the
+// case stays the same when the write constant of a driver becomes true.
 const drivers = {
-  cloudflare: (db, calls) => ungatedD1Driver(fakeD1(db, calls)),
-  bunny: (db, calls) => ungatedBunnyDriver({ endpoint: 'https://test.lite.bunnydb.net/v2/pipeline', token: 'database-token',
+  cloudflare: (db, calls) => d1Driver(fakeD1(db, calls)),
+  bunny: (db, calls) => bunnyDriver({ endpoint: 'https://test.lite.bunnydb.net/v2/pipeline', token: 'database-token',
     fetcher: fakePipeline(db, calls) }),
 };
 const takesNone = 'on, a store adapter that takes no write stays without writes';
 for (const [name, driver] of Object.entries(drivers)) {
   Deno.test('simulated ' + name + ', shipped driver with writes off: each write gets 503, and no write is sent', async () => {
-    const w = await mountWorld(), on = [], off = [];
-    // One request with a write: a D1 batch, or a Bunny batch that ends with COMMIT.
-    const writes = calls => calls.filter(call => Array.isArray(call) ? call[0] === 'batch' : /COMMIT/.test(call.init?.body)).length;
+    const w = await mountWorld(), calls = [];
+    // A read is one all() on D1. On Bunny it is one transaction that ends with ROLLBACK.
+    const isRead = call => call === 'all' || call.body?.requests[0].batch.steps.at(-1).stmt.sql === 'ROLLBACK' &&
+      !call.body.requests[0].batch.steps.some(step => step.stmt.sql === 'COMMIT');
     try {
-      const open = gated(driver(w.db, on), true), closed = gated(driver(w.db, off), false);
-      await mountCases[takesNone]({ ...w, readOnly: closed }, (value, given = open) => hosts[name](w, value, given));
-      // Both drivers had requests, and the open one shows that a write is seen.
-      assert.ok(writes(on) > 0 && off.length > 0);
-      assert.equal(writes(off), 0);
+      await mountCases[takesNone]({ ...w, readOnly: gated(driver(w.db, calls), false) },
+        (value, given) => hosts[name](w, value, given));
+      assert.ok(calls.length > 0);
+      assert.ok(calls.every(isRead));
     } finally { w.close(); }
   });
 }
