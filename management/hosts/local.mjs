@@ -19,9 +19,9 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus, writeStore }) {
+export function localHandler({ origin, auth, operations, siteStatus, writeStore, pages }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore, pages }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 

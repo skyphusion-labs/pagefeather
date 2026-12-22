@@ -154,5 +154,7 @@ test('the routes are off: every host answers 404 and no other file imports them'
   const directory = new URL('./', import.meta.url);
   const files = readdirSync(directory, { recursive: true }).filter(file => /\.(mjs|js|ts)$/.test(file));
   const users = files.filter(file => /['"/]passkeys\.mjs['"]/.test(readFileSync(new URL(file, directory), 'utf8')));
-  assert.deepEqual(users.sort(), ['fixtures/passkeys-contract.mjs', 'passkeys_test.mjs']);
+  // pages.mjs serves the routes. It is off too: see pages_test.mjs.
+  assert.deepEqual(users.sort(), ['fixtures/passkeys-contract.mjs', 'pages.mjs', 'pages_browser_test.mjs', 'pages_test.mjs',
+    'passkeys_test.mjs']);
 });

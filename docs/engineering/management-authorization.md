@@ -157,6 +157,7 @@ end, because that end changes only the record. It has no effect on the site.
 `management/webauthn.mjs` verifies WebAuthn replies. `management/passkeys.mjs`
 holds the registration and confirmation flow and its four route handlers.
 Both use Web Crypto only, with no dependency and no host API.
+[Two pages](#passkey-pages) use the routes.
 
 **The routes are off.** No host imports them, and a test proves that each host
 answers 404 for them. The switch of the write routes does not turn them on.
@@ -264,8 +265,47 @@ its WordPress admin host equals the RP ID or is below it.
   defence against a different program of the same user. A service at `127.0.0.1` has
   no RP ID, so it has no passkeys.
 - The tests use a software authenticator and fixed vectors from the W3C. No
-  physical authenticator or browser is tested yet (#3868). The store cases run on local
+  physical authenticator is tested. The store cases run on local
   SQLite only until the D1 and Bunny Database adapters exist.
+
+## Passkey pages
+
+`management/pages.mjs` serves the two pages and their routes, and
+`management/pages-assets.mjs` holds the style and the scripts. The shared handler
+serves them, so each host serves the same bytes. No host asset service is used.
+
+**The pages are off**, as the routes are. A host gets them only if it passes
+`pages` to the handler, and no host file does. A test proves that only tests
+import `pages.mjs`.
+
+| GET | Page |
+| --- | --- |
+| `/passkeys/register/{tenant}/{site}#{link}` | Register a passkey with the one-time link |
+| `/changes/{tenant}/{site}/{operationId}` | Read one change, then confirm or refuse it |
+| `/assets/pages/` | `style.css`, `ui.js`, `register.js`, `confirm.js` |
+
+- The link secret is in the fragment, so a browser does not send it in the address
+  or in a `Referer`. The page removes it from the address bar at once.
+- Each page has a policy with no inline script or style, no other origin and no
+  frame, and `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+- The pages use no cookie, no browser storage and no login.
+- A stored value is shown as text only, in a marked box. Each control character and
+  direction character is replaced, and a value is cut at 200 characters.
+- The site and each item stand above the buttons. A change that the page cannot
+  show in full, and a site that needs a second person, have no confirm button.
+- The page compares the record again before it asks for the passkey. If the record
+  differs, the page shows the new one and asks nothing.
+- The return link uses the stored admin origin and adds `pagefeather_change` with the
+  change ID. No value of the request can change it.
+- A refusal does not say why. An expired change and a change of another site look
+  the same.
+- Only a test change has a confirm button. It has no package and starts no work.
+- Each load of the page of a change makes one challenge.
+
+The tests run the pages in headless Google Chrome with a virtual authenticator
+(`management/pages_browser_test.mjs`). Set `PF_CHROME` if the browser is not in a
+usual place. They do not test Safari, Firefox, a physical authenticator or a real
+screen reader. The screen reader test reads the accessibility tree of Chrome.
 
 ## Evidence and recovery
 
