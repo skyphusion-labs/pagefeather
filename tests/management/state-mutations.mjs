@@ -102,6 +102,7 @@ const storeMutants = [
   ['S56', store, 'FROM operations WHERE tenant = ${tenant} AND state', 'FROM operations WHERE state', 'submissions: the number'],
   ['S57', store, 'AND created > ${NOW} - ${SUBMISSION_WINDOW}', '', 'submissions: the number'],
   ['S58', store, "SELECT 1 AS n WHERE ${all(...conditions)} AND NOT", 'SELECT 1 AS n WHERE NOT', 'submissions: the number'],
+  ['S62', 'actions.mjs', 'JSON.parse(request)?.command', 'JSON.parse(request.toLowerCase())?.command', 'operations: the action of a row'],
   ['S59', store, "o.run_claim = ${runClaimId}\n        AND", "${runClaimId} <> ''\n        AND", 'test change: the service'],
   ['S60', store, '\n        AND o.required_action = ${actions.testChange}', '', 'test change: the service'],
   ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],

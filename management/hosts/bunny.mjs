@@ -1,16 +1,19 @@
 // Bunny Edge Scripting host: configuration and wiring only.
 import { edgeHandler } from '../edge.mjs';
-import { guarded, parseOrigin, refusal, storeFrom } from './guard.mjs';
+import { guarded, parseOrigin, refusal, storeFrom, writesEnabled } from './guard.mjs';
 import { holdsAccountKey } from './bunny-config.mjs';
 
 // config: { origin, driver, createStore } or { origin, auth, operations, executor, revision }.
+// writes is the value of the switch of the write routes.
 // environmentNames are the names of the script variables and secrets, or null when unreadable.
-export function bunnyHost({ origin, driver, createStore, environmentNames = [], ...adapters } = {}) {
+export function bunnyHost({ origin, driver, createStore, writes, environmentNames = [], ...adapters } = {}) {
   // N10: a script that can read an account key name serves nothing.
   if (!environmentNames) return () => Promise.resolve(refusal(503, 'environment_unreadable'));
   if (holdsAccountKey(environmentNames)) return () => Promise.resolve(refusal(503, 'forbidden_credential'));
+  const all = { ...adapters, ...storeFrom(driver, createStore) };
+  // The switch decides, not an adapter that has its own writeStore.
   return guarded({ origin: parseOrigin(origin),
-    handler: edgeHandler({ ...adapters, ...storeFrom(driver, createStore) }) });
+    handler: edgeHandler({ ...all, writeStore: writesEnabled(writes) ? all : undefined }) });
 }
 
 // Supply the standalone SDK and private runtime adapters at startup.

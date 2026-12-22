@@ -1,14 +1,14 @@
 # Management hosts
 
 One shared handler serves three hosts. The files in [hosts/](hosts/) hold
-configuration and wiring only. All three serve the same five GET routes and
-OpenAPI document.
+configuration and wiring only. All three serve the same five GET routes, the
+same two write routes if you turn them on, and the same OpenAPI document.
 
 | Host | File | Configuration |
 | --- | --- | --- |
-| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG` |
-| Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB` |
-| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN` |
+| Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STATUS_CONFIG`; for the write routes `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION` |
+| Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
+| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, optional `PF_MANAGEMENT_WRITES` |
 
 The local host listens on loopback only. Do not publish it under a public
 name, through a proxy or a tunnel. A rewrite of the Host header would accept
@@ -34,6 +34,55 @@ The passkey RP ID is the full host name. An IP address cannot be an RP ID, so
 local passkeys need the `localhost` origin. A passkey on `localhost` gives no
 protection against another program of the same user.
 
+## Write routes
+
+The write routes are off by default. They exist only if `PF_MANAGEMENT_WRITES`
+is exactly `test-change`. Any other value, an empty value or no value means off.
+While they are off, each request that is not a GET gets 404 `not_found`, as if
+the routes did not exist.
+
+| Route | Result |
+| --- | --- |
+| `POST /api/v1/tenants/{tenant}/sites/{site}/operations` | 201 for a new operation, 200 for the same key again |
+| `POST /api/v1/tenants/{tenant}/sites/{site}/operations/{id}/cancel` | 200 if the operation is cancelled |
+
+- Both routes need a bearer token with the `packages.test_change` grant on that
+  site.
+- The submit body is exactly `{"command":"test-change"}`. The service compares
+  the text. Another letter case, a space, a second key or another command gets
+  400 `invalid_request` and stores nothing. The test change does nothing on the
+  site.
+- The submit request needs `Content-Type: application/json` and an
+  `Idempotency-Key` header of 1 to 128 letters, digits, `_` or `-`. The cancel
+  request has no body. A body above 1024 bytes gets 413 `too_large`.
+- The same person can send the same key again. The reply names the first
+  operation. If a reply is lost or is 503, send the same key again. The same key
+  on another site gets 409 `conflict`.
+- A site needs an active enrollment and a policy. If not, the reply is 409
+  `refused`.
+- One tenant has 20 queued operations at most, and 60 new operations in one
+  hour. Above either limit the reply is 429 `limited`.
+- A person with this grant can read the state of their own test changes, also
+  without `operations.read`. An operation of another person and a missing
+  operation both give 404.
+- Only the person who asked can cancel, and only while the operation is queued.
+- No route here confirms an operation. A bearer token cannot confirm. The
+  confirmation needs a passkey, and its page does not exist yet
+  ([#3865](https://github.com/skyphusion-labs/pagefeather/issues/3865)). A queued
+  test change expires after one hour.
+- There is no limit on the rate of reads or of refused requests.
+
+The local host also needs the ID and the generation of its store. It does not
+start with the switch on if one of them is missing or invalid. The hosted hosts
+have no store driver yet, so with the switch on they reply 503
+`store_unavailable`.
+
+## Security headers
+
+Every response from the three hosts has `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none';
+frame-ancestors 'none'`. A page can set its own policy for the last two.
+
 ## No caching
 
 Every response from the three hosts has `Cache-Control: private, no-store,
@@ -54,11 +103,12 @@ and refuses the others with 503.
 
 A hosted service never holds a provider account key.
 
-The Worker has one D1 binding and one plain variable. It has no secret. If the
+The Worker has one D1 binding, the origin variable and, if you turn the write
+routes on, the switch variable. It has no secret. If the
 Worker environment has a variable with a Cloudflare API token name, every
 request gets 503 `forbidden_credential`.
 
-The Bunny script has the origin variable only. A later store needs one database
+The Bunny script has the origin variable and the optional switch only. A later store needs one database
 URL and one database token. If the script environment has a Cloudflare API
 token name or a `BUNNY...KEY` name, every request gets 503
 `forbidden_credential`. If the script cannot list its environment, every
@@ -136,8 +186,8 @@ and 65536 bytes. Busy, unavailable and unknown results return 503. Never
 retry a dispatch automatically. CLI refusals retain HTTP 200 and code 2.
 Only the public status projection crosses the HTTP boundary.
 
-No submission, activation, ownership transfer or approval route is added.
-Future writes require independent review, a fenced single writer and an
+No activation, ownership transfer or approval route exists. No write route
+starts an executor. Writes that change a site require independent review, a fenced single writer and an
 atomic claim bound to the approved inputs, operation ID and revision.
 Preserve retry records and reconcile unknown outcomes before any replay.
 
