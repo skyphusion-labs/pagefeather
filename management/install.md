@@ -40,6 +40,11 @@ The switch is off on a first install. A repeat install without `--writes` keeps 
 
 A local service reads the switch when it starts, so restart it with the printed command.
 
+`--writes off` sends the value. The running service can take the old value for a short time
+after the command ends. The switch is off when a submit gets the answer of an unknown path. On
+Bunny a variable is in force before a publish (measured 2026-12-22), so an install sends "off"
+before all other variables and "on" after all of them.
+
 ## Status and the audit chain
 
 `status` prints the `count` and `full` value of the audit chain in the store. Keep the pair

@@ -214,6 +214,9 @@ const switchMutants = [
   ['W10', 'install/engine.mjs', 'if (record.writes === true) {\n        try', 'if (false) {\n        try', 'bunny: upgrade does not send'],
   ['W11', 'install/engine.mjs', "if (options.writes === 'off' && record", "if (options.writes === 'never' && record", 'cloudflare: --writes off works'],
   ['W12', 'install/bunny.mjs', "await call('POST', `${script}/publish`, { json: {} });\n    },\n    serviceCredential", '},\n    serviceCredential', 'bunny: --writes off works'],
+  ['W13', 'install/bunny.mjs', 'if (!on) await set(gate);', 'await set(gate);', 'bunny: off is sent before all other'],
+  ['W14', 'install/bunny.mjs', 'if (!on) return;', 'return;', 'bunny: off is sent before all other'],
+  ['W15', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", "AND phase = 'active')", 'bunny: each mix of old and new variables'],
 ];
 
 // The operator commands. The named case of operator-commands_test.mjs must fail.

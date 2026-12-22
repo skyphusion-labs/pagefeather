@@ -1,16 +1,22 @@
 // The write switch of the owner, "manage install --writes on|off" (#3927). The providers are
 // simulated. Plain node:test, so the mutation runner can run it too.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { ungatedBunnyDriver } from './bunny-driver.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { fakePipeline } from './fixtures/hosted-databases.mjs';
 import { bunnyEnvironment } from './hosts/bunny-config.mjs';
+import { serviceStore } from './hosts/store.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
 import { runManage } from './install/command.mjs';
 import { startCommand } from './install/local.mjs';
 import { switchText } from './install/record.mjs';
+import { managementStore } from './store.mjs';
 
 const environments = {
   cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
@@ -23,18 +29,28 @@ async function fixture(provider, body) {
   const cloud = fakeCloud();
   const path = join(directory, 'record.json');
   let store = cloud.store;
+  // What each command sends to a Bunny script, in order.
+  const sends = [];
+  const fetchImpl = (url, init) => {
+    const found = /\/compute\/script\/\d+\/(variables|secrets|code|publish)$/.exec(String(url));
+    if (found && init?.method && init.method !== 'GET') {
+      const body = found[1] === 'variables' || found[1] === 'secrets' ? JSON.parse(init.body) : null;
+      sends.push(body ? body.Name : found[1]);
+    }
+    return cloud.fetchImpl(url, init);
+  };
   const run = async (verb, ...args) => {
     let text = '';
     try {
       const code = await runManage([verb, '--provider', provider, '--record', path, ...args], environments[provider] ?? {},
-        { out: line => { text += line + '\n'; } }, { store, fetchImpl: cloud.fetchImpl, sleep: async () => {} });
+        { out: line => { text += line + '\n'; } }, { store, fetchImpl, sleep: async () => {} });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
   const hostedWrites = on => { store = cloud.storeWith({ cloudflare: on, bunny: on }); };
   const edit = async change => { const record = await read(); change(record); await writeFile(path, JSON.stringify(record), { mode: 0o600 }); };
-  try { await body({ state: cloud.state, run, read, edit, directory, hostedWrites }); }
+  try { await body({ state: cloud.state, run, read, edit, directory, hostedWrites, sends }); }
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -229,4 +245,67 @@ test('only true turns the switch on in each writer of it', () => {
   assert.equal(switchText({ writes: true }), 'write switch: on');
   assert.match(startCommand({ ...base, writes: true }), /PF_MANAGEMENT_WRITES=test-change/);
   assert.equal(bunnyEnvironment({ ...base, writes: true }).at(-1).value, 'test-change');
+});
+
+const ORDER = ['PF_MANAGEMENT_ORIGIN', 'PF_MANAGEMENT_STORE_ID', 'PF_MANAGEMENT_GENERATION'];
+
+test('bunny: off is sent before all other variables, and on after all of them', () => fixture('bunny', async ({ run, sends }) => {
+  const variables = () => sends.filter(name => !name.startsWith('PF_MANAGEMENT_DB_'));
+  assert.equal((await run('install')).code, 0);
+  assert.deepEqual(variables(), [NAME, ...ORDER, 'code', 'publish']);
+  sends.length = 0;
+  assert.equal((await run('install', '--writes', 'on')).code, 0);
+  assert.deepEqual(variables(), [...ORDER, 'code', 'publish', NAME, 'publish']);
+  sends.length = 0;
+  const off = await run('install', '--writes', 'off');
+  assert.deepEqual(variables(), [NAME, 'publish']);
+  assert.match(off.text, /can take the old value for a short time/);
+}));
+
+// The variables of a Bunny script are live one by one, so a stop leaves old code with a mix of old and
+// new values. Two stores and two configurations that differ in each value, stopped after each send.
+// The driver is the one without the gate of this package, so that only the writer row can refuse.
+test('bunny: each mix of old and new variables writes the matching store or refuses', async () => {
+  const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+  const make = async (host, storeId, generation) => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(schema);
+    const fetcher = fakePipeline(db);
+    const driver = ungatedBunnyDriver({ endpoint: `https://${host}/v2/pipeline`, token: 'token-' + host, fetcher });
+    const writers = managementStore(driver, { storeId, generation: 1 }).writers;
+    await writers.initialize({ claimId: randomUUID(), actor: 'test' });
+    if (generation === 2) await writers.advance({ claimId: randomUUID(), actor: 'test', phase: 'active' });
+    return { host, db, fetcher, storeId, generation };
+  };
+  const names = ['PF_MANAGEMENT_DB_URL', 'PF_MANAGEMENT_DB_TOKEN', ...ORDER.slice(1)];
+  // One store of another install, and one of the same install at the next generation.
+  for (const [storeId, generation] of [['store-b', 1], ['store-a', 2]]) {
+    const stores = [await make('old.lite.bunnydb.net', 'store-a', 1), await make('new.lite.bunnydb.net', storeId, generation)];
+    const config = ({ host, storeId, generation }) => ({ PF_MANAGEMENT_DB_URL: `libsql://${host}`,
+      PF_MANAGEMENT_DB_TOKEN: 'token-' + host, PF_MANAGEMENT_STORE_ID: storeId, PF_MANAGEMENT_GENERATION: String(generation) });
+    const [before, after] = stores.map(config);
+    const fetcher = (url, init) => {
+      const target = stores.find(item => item.host === new URL(url).hostname);
+      if (init.headers.authorization !== 'Bearer token-' + target.host) return Promise.resolve(new Response('no', { status: 401 }));
+      return target.fetcher(url, init);
+    };
+    const written = [];
+    for (let stop = 0; stop <= names.length; stop++) {
+      const values = { ...before };
+      for (const name of names.slice(0, stop)) values[name] = after[name];
+      const rows = () => stores.map(item => item.db.prepare('SELECT count(*) AS n FROM tenants').get().n);
+      const had = rows();
+      const driver = ungatedBunnyDriver({ endpoint: `${values.PF_MANAGEMENT_DB_URL.replace('libsql:', 'https:')}/v2/pipeline`,
+        token: values.PF_MANAGEMENT_DB_TOKEN, fetcher });
+      const createStore = serviceStore({ storeId: values.PF_MANAGEMENT_STORE_ID, generation: values.PF_MANAGEMENT_GENERATION });
+      try { await createStore(driver).tenants.add({ claimId: randomUUID(), actor: 'test', tenant: 't' + stop }); }
+      catch { /* refused */ }
+      const changed = rows().map((n, index) => n - had[index]);
+      // Only a complete configuration writes, and only the store that it names.
+      const wanted = stores.map(item => Number(Object.entries(config(item)).every(([name, value]) => values[name] === value)));
+      assert.deepEqual(changed, wanted, `stop after ${stop} sends`);
+      written.push(changed.join());
+    }
+    assert.ok(written.includes('1,0') && written.includes('0,1') && written.includes('0,0'), written.join(' '));
+  }
 });

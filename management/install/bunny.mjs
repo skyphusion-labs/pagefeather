@@ -124,11 +124,21 @@ export function bunnyProvider({ key, fetchImpl, sleep, region = 'NY', storageReg
     },
     async provision(record, bundle) {
       const script = `${scripts}/${id(record.steps.script.id)}`;
-      for (const { name, value } of checkBunnyEnvironment(bunnyEnvironment(record))) {
-        await call('PUT', `${script}/variables`, { json: { Name: name, DefaultValue: value, Required: true } });
-      }
+      // A variable is live when it is set, before the publish (measured 2026-12-22). So "off" is sent
+      // first, and "on" last, after the other variables and the code.
+      const variables = checkBunnyEnvironment(bunnyEnvironment(record));
+      const gate = variables.find(item => item.name === WRITES_VAR), on = writesEnabled(gate.value);
+      const set = ({ name, value }) =>
+        call('PUT', `${script}/variables`, { json: { Name: name, DefaultValue: value, Required: true } });
+      const publish = () => call('POST', `${script}/publish`, { json: {} });
+      if (!on) await set(gate);
+      for (const item of variables) if (item !== gate) await set(item);
       await call('POST', `${script}/code`, { json: { Code: new TextDecoder().decode(bundle['service.mjs']) } });
-      await call('POST', `${script}/publish`, { json: {} });
+      await publish();
+      if (!on) return;
+      await set(gate);
+      // So that the running release has the same value as the variable.
+      await publish();
     },
     async deployed(record) {
       const found = await call('GET', `${scripts}/${id(record.steps.script.id)}/code`);

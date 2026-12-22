@@ -12,6 +12,9 @@ export const TOKEN_READS = 60;
 // The token that a revoke is tested with ends by itself. It lives far longer than the reads take, so
 // a refusal inside them comes from the revoke and not from this end.
 export const PROBE_TOKEN_MS = 30 * 60000;
+// A value that was sent is not yet in force everywhere.
+const SWITCH_DELAY = 'The running service can take the old value for a short time. It is off when a submit gets ' +
+  'the answer of an unknown path.';
 export const STALE_TOKEN = 'not confirmed: a service store token of this install may still be valid. ' +
   'Run "upgrade --rotate-store-credential" until this line is gone.';
 const PREFIX = 'pf-mgmt-';
@@ -153,6 +156,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     }
     out(switchText(record));
     out('Only the write switch was sent.');
+    out(SWITCH_DELAY);
     if (live) out(`not confirmed: ${switchDiffers(live, record)}. Run "install --writes off" again.`);
     return live || record.store.rotation ? 3 : 0;
   }
