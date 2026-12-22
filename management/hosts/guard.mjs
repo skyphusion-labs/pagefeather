@@ -7,6 +7,19 @@ const noCache = {
   'surrogate-control': 'no-store',
 };
 
+// No reply is a page unless its handler says so. A handler that serves a page
+// sets its own policy, and these values do not replace it.
+const pageDefaults = {
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+  'referrer-policy': 'no-referrer',
+};
+
+// The switch of the write routes (N21). Only this exact word turns them on, and
+// it names the one command that they take.
+export const WRITES_VAR = 'PF_MANAGEMENT_WRITES';
+export const WRITES_ON = 'test-change';
+export const writesEnabled = value => value === WRITES_ON;
+
 // A public DNS name: at least two labels, a last label that starts with a letter, no final dot.
 // This also refuses IP addresses and "localhost".
 const dnsName = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -28,14 +41,16 @@ export function parseOrigin(value, { localPort } = {}) {
   return Object.freeze({ origin: value, host: url.host, rpId: url.hostname === '127.0.0.1' ? null : url.hostname });
 }
 
-function uncached(response) {
+function secured(response) {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(noCache)) headers.set(name, value);
+  headers.set('x-content-type-options', 'nosniff');
+  for (const [name, value] of Object.entries(pageDefaults)) if (!headers.has(name)) headers.set(name, value);
   return new Response(response.body, { status: response.status, headers });
 }
 
 export function refusal(status, kind) {
-  return uncached(Response.json({ error: { kind } }, { status }));
+  return secured(Response.json({ error: { kind } }, { status }));
 }
 
 // origin is the result of parseOrigin. accepts is an extra host rule that can only refuse.
@@ -46,7 +61,7 @@ export function guarded({ origin, handler, accepts = () => true }) {
     try { target = new URL(request.url).origin; } catch { /* refused below */ }
     if (target !== origin.origin || !accepts(request)) return refusal(421, 'wrong_origin');
     try {
-      return uncached(await handler(request));
+      return secured(await handler(request));
     } catch {
       return refusal(503, 'unavailable');
     }
@@ -55,6 +70,7 @@ export function guarded({ origin, handler, accepts = () => true }) {
 
 // The store seam. A provider driver has atomic(statements) and read({sql, params}).
 // createStore(driver) returns { auth, operations }. Without both, every protected route refuses.
+// The write routes need the whole contract of store.mjs, and refuse without it.
 export function storeFrom(driver, createStore) {
   return driver && createStore ? createStore(driver) : {};
 }

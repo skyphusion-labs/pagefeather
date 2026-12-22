@@ -5,7 +5,8 @@ import { sqliteDriver, sqliteStore } from '../sqlite.mjs';
 import { operationStore } from '../operations.mjs';
 import { managementHandler } from '../http.mjs';
 import { SCHEMA_VERSION, verifySchema } from '../schema.mjs';
-import { guarded, parseOrigin } from './guard.mjs';
+import { managementStore } from '../store.mjs';
+import { WRITES_VAR, guarded, parseOrigin, writesEnabled } from './guard.mjs';
 
 export const LOCAL_ADDRESS = '127.0.0.1';
 
@@ -18,10 +19,24 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus }) {
+export function localHandler({ origin, auth, operations, siteStatus, writeStore }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore }),
     accepts: request => request.headers.get('host') === origin?.host });
+}
+
+// The store contract for the write routes, or undefined when the switch is off.
+// The store ID and the generation come from the configuration only (N4).
+export function localWriteStore(db, read = name => Deno.env.get(name)) {
+  let value;
+  // A launch that does not give access to the variable keeps the routes off.
+  try { value = read(WRITES_VAR); } catch { return undefined; }
+  if (!writesEnabled(value)) return undefined;
+  const storeId = read('PF_MANAGEMENT_STORE_ID'), generation = read('PF_MANAGEMENT_GENERATION');
+  if (!storeId || !/^[1-9][0-9]{0,14}$/.test(generation ?? '')) {
+    throw new Error('The write routes need PF_MANAGEMENT_STORE_ID and PF_MANAGEMENT_GENERATION');
+  }
+  return managementStore(sqliteDriver(db), { storeId, generation: Number(generation) });
 }
 
 export async function startLocal() {
@@ -49,5 +64,6 @@ export async function startLocal() {
     siteStatus = await siteStatusService({ ...config, environment });
   }
   const operations = operationStore(auth.db);
-  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus }));
+  const writeStore = localWriteStore(auth.db);
+  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, writeStore }));
 }

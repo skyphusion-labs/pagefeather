@@ -168,7 +168,7 @@ test('TM-PQ1210-3/4 wiring: the clock is set per request after the lock, cleared
 	// cleared in the finally that already clears heapOk
 	assert.match(src, /finally \{\n\t+workerState\.heapOk = false;[^\n]*\n\t+workerState\.dbClockCur = null;/);
 	// the in-flight counter goes down in a finally
-	assert.match(src, /fetchesInFlight\+\+;\n\t+try \{ r = await site\.fetch\(req, env, ctx\); \} finally \{ fetchesInFlight--; \}/);
+	assert.match(src, /worker\.fetchesInFlight\+\+;\n\t+try \{ r = await site\.fetch\(req, env, ctx\); \} finally \{ worker\.fetchesInFlight--; \}/);
 	assert.equal(lines.filter((l) => /fetchesInFlight\+\+/.test(l)).length, 1, 'one increment, one decrement');
 	assert.equal(lines.filter((l) => /fetchesInFlight--/.test(l)).length, 1);
 	// the var form makes no qtrace: the qtrace gate is untouched (token AND x-pf-qtrace: 1) and nothing else assigns it

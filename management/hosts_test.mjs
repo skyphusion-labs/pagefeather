@@ -7,7 +7,7 @@ import { sqliteStore } from './sqlite.mjs';
 import { operationStore } from './operations.mjs';
 import { openapi } from './http.mjs';
 import { guarded, parseOrigin } from './hosts/guard.mjs';
-import { localHandler, localOrigin } from './hosts/local.mjs';
+import { localHandler, localOrigin, localWriteStore } from './hosts/local.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { serveBunny } from './hosts/bunny.mjs';
 import { checkWorkerBindings, workerBindings } from './hosts/cloudflare-config.mjs';
@@ -41,23 +41,25 @@ function emptyStore() {
 
 // Each adapter takes a configured origin value and returns { handle, request, reads }.
 const adapters = {
-  local(store, value) {
+  local(store, value, writes) {
     let reads = 0;
     const auth = { lookup(digest) { reads++; return store.lookup(digest); } };
     const origin = value === undefined ? null : parseOrigin(value, { localPort: 8080 });
-    const handle = localHandler({ origin, auth, operations: operationStore(store.db) });
+    const handle = localHandler({ origin, auth, operations: operationStore(store.db),
+      writeStore: localWriteStore(store.db, name => ({ PF_MANAGEMENT_WRITES: writes, PF_MANAGEMENT_STORE_ID: 'store',
+        PF_MANAGEMENT_GENERATION: '1' })[name]) });
     return { handle, reads: () => reads };
   },
-  cloudflare(store, value) {
+  cloudflare(store, value, writes) {
     const driver = fakeDriver(store.db);
     const host = cloudflareHost({ createDriver: binding => binding, createStore });
-    const env = { DB: driver, ...(value === undefined ? {} : { PF_MANAGEMENT_ORIGIN: value }) };
+    const env = { DB: driver, PF_MANAGEMENT_WRITES: writes, ...(value === undefined ? {} : { PF_MANAGEMENT_ORIGIN: value }) };
     return { handle: request => host.fetch(request, env), reads: () => driver.calls.read, driver };
   },
-  bunny(store, value) {
+  bunny(store, value, writes) {
     const driver = fakeDriver(store.db);
     const handle = serveBunny({ net: { http: { serve: handler => handler } } },
-      { origin: value, driver, createStore });
+      { origin: value, driver, createStore, writes });
     return { handle, reads: () => driver.calls.read, driver };
   },
 };
@@ -92,6 +94,9 @@ function assertUncached(response) {
   assert.equal(response.headers.get('cdn-cache-control'), 'no-store');
   assert.equal(response.headers.get('surrogate-control'), 'no-store');
   assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
 }
 
 async function outcome(handle, value) {
@@ -146,17 +151,17 @@ for (const [name, adapter] of Object.entries(adapters)) {
     } finally { store.close(); }
   });
 
-  Deno.test('simulated ' + name + ': N13 an empty store answers only the two public reads', async () => {
+  for (const writes of [undefined, 'test-change']) Deno.test('simulated ' + name + ': N13 an empty store answers only the two public reads, writes ' + (writes ?? 'off'), async () => {
     const store = emptyStore();
     try {
       const origin = originOf(name);
-      const { handle, driver } = adapter(store, origin);
+      const { handle, driver } = adapter(store, origin, writes);
       const tables = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'");
       const count = () => Object.fromEntries(tables.all().map(({ name }) =>
         [name, store.db.prepare('SELECT count(*) AS n FROM ' + name).get().n]));
       const before = count();
       const bootstrap = ['/', '/setup', '/register', '/api/v1/register', '/api/v1/tenants', '/api/v1/tokens',
-        '/api/v1/tenants/t', '/api/v1/tenants/t/sites', site + 'operations', site + 'approvals'];
+        '/api/v1/tenants/t', '/api/v1/tenants/t/sites', site + 'operations', site + 'operations/one/cancel', site + 'approvals'];
       const answered = [];
       for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
         for (const path of new Set([...routes, ...bootstrap])) {
@@ -172,7 +177,7 @@ for (const [name, adapter] of Object.entries(adapters)) {
       assert.deepEqual(count(), before);
       assert.equal(driver?.calls.atomic ?? 0, 0);
       const spec = await (await handle(request(origin + '/api/v1/openapi.json'))).json();
-      assert.deepEqual(spec, openapi());
+      assert.deepEqual(spec, openapi({ writes: Boolean(writes) }));
     } finally { store.close(); }
   });
 }
@@ -180,6 +185,16 @@ for (const [name, adapter] of Object.entries(adapters)) {
 Deno.test('simulated: a handler that throws still gives an uncached fixed refusal', async () => {
   const handle = guarded({ origin: parseOrigin(hosted), handler: () => { throw Error('private'); } });
   assert.deepEqual(await outcome(handle, request(hosted + '/api/v1/health')), [503, 'unavailable']);
+});
+
+Deno.test('simulated: a page keeps its own policy, and no handler can allow a cache or another type', async () => {
+  const policy = "default-src 'none'; script-src 'self'; frame-ancestors 'none'";
+  const handle = guarded({ origin: parseOrigin(hosted), handler: () => new Response('', { headers: {
+    'content-security-policy': policy, 'cache-control': 'public', 'x-content-type-options': 'other' } }) });
+  const { headers } = await handle(request(hosted + '/'));
+  assert.equal(headers.get('content-security-policy'), policy);
+  assert.equal(headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(headers.get('cache-control'), 'private, no-store, no-cache, max-age=0');
 });
 
 Deno.test('simulated: hosted hosts without a store driver refuse protected routes', async () => {
@@ -230,6 +245,9 @@ Deno.test('N19 a real local listener binds loopback and checks the exact Host he
   }).spawn();
   try {
     await listening(child, port);
+    // This launch gives no access to the switch, so the write routes are off.
+    const off = await fetch('http://127.0.0.1:' + port + site + 'operations', { method: 'POST' });
+    assert.deepEqual([off.status, (await off.json()).error.kind], [404, 'not_found']);
     const send = async (hostLine, target = '/api/v1/health') => {
       const connection = await Deno.connect({ hostname: '127.0.0.1', port });
       await connection.write(new TextEncoder().encode(
@@ -252,6 +270,7 @@ Deno.test('N19 a real local listener binds loopback and checks the exact Host he
 
 Deno.test('N10 the Worker configuration is one D1 binding and one plain variable', () => {
   const good = workerBindings({ origin: hosted, databaseId: 'database' });
+  assert.equal(good.length, 2);
   assert.equal(checkWorkerBindings(good), good);
   for (const extra of [{ type: 'secret_text', name: 'CLOUDFLARE_API_TOKEN' }, { type: 'plain_text', name: 'CF_D1_TOKEN' },
     { type: 'secret_text', name: 'OTHER' }, { type: 'plain_text', name: 'MY_API_TOKEN' }]) {
@@ -286,6 +305,22 @@ Deno.test('N10 the Worker binding check compares each name and value', () => {
     assert.throws(() => checkWorkerBindings(list), { message: 'forbidden_worker_binding' }, name);
   }
   assert.ok(checkWorkerBindings([origin, database]));
+});
+
+Deno.test('N21 an install list has the write switch once, with the exact word, or not at all', () => {
+  for (const [list, check, text] of [
+    [workerBindings({ origin: hosted, databaseId: 'database', writes: true }), checkWorkerBindings, 'text'],
+    [bunnyEnvironment({ origin: hosted, writes: true }), checkBunnyEnvironment, 'value'],
+  ]) {
+    const on = list.at(-1), rest = list.slice(0, -1);
+    assert.deepEqual([on.name, on[text]], ['PF_MANAGEMENT_WRITES', 'test-change']);
+    assert.equal(check(list), list);
+    assert.equal(check(rest), rest);
+    for (const wrong of [[...rest, on, on], [on, on], [...rest, { ...on, [text]: 'true' }], [...rest, { ...on, [text]: '' }],
+      [...rest, { ...on, type: 'secret_text' }], [...rest, { ...on, name: 'PF_MANAGEMENT_WRITE' }], [on]]) {
+      assert.throws(() => check(wrong), /^Error: forbidden_/, JSON.stringify(wrong));
+    }
+  }
 });
 
 Deno.test('N10 the Bunny environment is exactly the origin variable', () => {

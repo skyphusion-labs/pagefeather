@@ -152,7 +152,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 			// #394: the write that hits the isolate limit. One snapshot per request, before PHP goes on.
 			if (reply && reply.ok === false && MEMORY_RESET.test(String(reply.error || '')) && !workerState.ledgerFailLogged) {
 				workerState.ledgerFailLogged = true;
-				ledgerLog('sql-memory-fail', { sql1: sqlShape(String(m.sql || '')) });
+				ledgerLog('sql-memory-fail', { sql1: sqlShape(String(m.sql || ''), workerState.tableNames) });
 			}
 		}
 		return out;
