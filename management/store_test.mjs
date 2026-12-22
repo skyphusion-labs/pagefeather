@@ -135,6 +135,8 @@ test('N7: a store without the rules of version 2 is refused, and a migration lea
 });
 
 // The last statement of a migration names each object of the schema file with its type and its table.
+// This case tests which objects are read. Its time limit is not a proof for CodeQL alert 95: the pattern
+// before this one passes it too, and no measurement showed that pattern to be slow.
 test('the objects that a migration expects, also for long hostile text', async () => {
   const expected = async text => {
     let sent;

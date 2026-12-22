@@ -34,6 +34,16 @@ Correction, 2026-12-22 (#4045). The measurements of this run do not change. The 
 
 A later run of the harness with the new reader, on 2026-12-22 at commit `ab857892e92131495550d5f4af0f0ba74a449780` (tree `9f362c1217bf9e1ab49a29d9b904da5c0dd12459`, a local state that is not on GitHub under this id), had 0 failed on the three hosts. It printed 531 reads on 531 connections on Cloudflare and 478 on 478 on Bunny. The local host had no such wait. The two numbers of each pair are not proof of new connections: the reader opens a connection for each call, so they must be equal. They show only which reader ran. The proof is the test `management/fresh-read_test.mjs`, in which the server counts the connections. [Record of that run](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7959311160).
 
+A run at commit `11ec151b58f7464147351fadf9797af6d00e6b36` (tree `6a7f1cd52aca8e830241bf9d3be0b5ff444e22d1`), on 2026-12-22, passed on two hosts and failed on one:
+
+| Host | Result |
+| --- | --- |
+| Local SQLite | 39 passed, 0 failed, 3 not run |
+| Bunny | 41 passed, 0 failed, 1 not run |
+| Workers with D1 | Failed two checks after the store move |
+
+On Workers, after the quiet waits had ended as good, the passkey check after `passkey enable` got 403 and not 200, and the read of the completed change with the new token got 401 `unauthenticated` and not 200. Each unexpected reply was a refusal. The cause is not yet known: [#4076](https://github.com/skyphusion-labs/pagefeather/issues/4076). So Workers did not pass at this commit.
+
 Run at the head of the pull request for #4045: not yet recorded.
 
 ### Commands
