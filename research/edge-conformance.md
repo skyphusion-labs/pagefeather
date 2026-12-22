@@ -20,8 +20,11 @@ pagefeather account password.
 ## Gcore FastEdge
 
 Use research/wasi-edge/wordpress.py stage ARCHIVE FIXTURE --binary-seed
---sqlite-checkout SQLITE --wp-rehearsal-theme ZIP. This stripped PHP fixture
-does not contain the full upstream browser assets. For both builds use the
+--sqlite-checkout SQLITE --wp-rehearsal-theme ZIP. Use this stripped tree for PHP.
+For the browser fixture, repeat the stage command with a new output directory
+and --browser-site. With --wp-rehearsal-theme, this produces a static-only
+tree of gzip-encoded assets. Use the same 12-digit hexadecimal WASI_BUILD_ID,
+WordPress archive, SQLite checkout and theme ZIP for both components. Use the
 matching PHP sources for WASI_COMPACT_FILEINFO_SOURCE and WASI_OPCACHE_SOURCE.
 Follow the WASI build instructions with these additions.
 
@@ -29,15 +32,27 @@ Follow the WASI build instructions with these additions.
    prime-woo-opcache.py --wp --wasmtime WASMTIME --artifact PRIME_COMPONENT
    --sdk PHP_SDK --fixture FIXTURE --cache CACHE to seal the local file cache.
 2. Unset WASI_OPCACHE_PRIME. Build the same fixture with WASI_OPCACHE_CACHE=CACHE
-   and the normal FastEdge secrets and cache imports. Validate the component.
+   and the normal FastEdge secrets and cache imports. Build the separate
+   asset tree with those imports and neither OPcache cache nor prime flags.
+   Validate both components with wasm-tools validate.
 3. Provision a dedicated empty SQLite snapshot relay with durable-worker.mjs,
    fixture and asset tables and site-login-budget.sql. This path uses D1.
    Wait for authenticated GET /fixture to return 204 with ETag "0".
 4. Run site-deploy.py add RUN --kind sqlite --bridge-config CONFIG
    --artifact COMPONENT --build BUILD_ID --wordpress FIXTURE/wordpress
-   --wp-rehearsal --gcore-token-file TOKEN_FILE. Use the generated HTTPS
+   --wp-rehearsal --assets-artifact ASSETS --gcore-token-file TOKEN_FILE.
+   Terraform creates two apps in separate state directories. The asset origin
+   must refuse anonymous direct reads. Check the binding, matching build and
+   public theme, admin CSS and editor JS through site-deploy.py check.
+   Recreate both components together to change the build. Use the generated HTTPS
    origin with /site appended. Read login_password from private owner.json
    for the fixture account. The setup password changes during seeding.
+
+FastEdge setup presets the permalink structure and activates Twenty Twenty-One.
+Two seed checks confirm those values. They do not prove that saving permalinks
+or activating a theme through wp-admin works. The permalink redirect and
+activation query route still need hosted verification with changed values
+and separate readback (#3877). Keep both cases in the upstream suite.
 
 ## Provider job
 
@@ -49,8 +64,23 @@ The last line reports edge, suite, seed, prepare and upstream (null).
 On failure, stop the job. Preserve only sanitized diagnostics. NEW/seed and
 NEW/env contain credentials and must never be published.
 
+## Cache-off browser rehearsal
+
+Run `node research/edge-browser.cjs` with Playwright available through
+NODE_PATH from the WordPress test checkout. Use its Chromium installation
+or specify the matching executable in PF_CHROMIUM. Keep the throwaway flags,
+pass B as the exact job URL, and supply WP_USERNAME and WP_PASSWORD from
+the private seed output. Use a separate process without provider credentials.
+The browser blocks other origins and disables its cache. It checks the marker,
+theme, login, dashboard and editor. It saves a draft and reads it back over
+REST. Exit zero requires a successful read and no recorded HTTP errors.
+This is a preparation check. It does not create an upstream result.
+
+## Teardown
+
 Always run provider cleanup, including after a partial failure. For Wasmer use
 deploy-example.py remove RUN --confirm OWNER/NAME --discard-uploads
 --discard-database. For FastEdge use site-deploy.py remove RUN with the token
-file, then remove the dedicated relay and database. Verify absence against
+file. This removes the PHP app, then the asset app and the shared secrets.
+Then remove the dedicated relay and database. Verify absence against
 the provider APIs. The shared workflow owns START, COLLECT and formal results.

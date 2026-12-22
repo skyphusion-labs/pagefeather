@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import closing
+import gzip
 import hashlib
 from pathlib import Path
 import re
@@ -151,6 +152,18 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
         sys.path.insert(0, str(HERE.parent))
         from conformance_content import stage_content
         stage_content(content, rehearsal_theme)
+    if rehearsal_theme and browser_site:
+        # This component only serves static files. Keep both debug and minified
+        # versions, including the editor and image processing worker.
+        for path in list(output.rglob('*')):
+            if not path.is_file():
+                continue
+            if path.suffix in {'.js', '.css', '.svg', '.png', '.jpg', '.gif', '.webp', '.woff', '.woff2'}:
+                path.write_bytes(gzip.compress(path.read_bytes(), compresslevel=6, mtime=0))
+            else:
+                path.unlink()
+        (output / 'wp-assets-only').touch()
+        return
     if not browser_site:
         subprocess.run(['bash', str(RUNTIME / 'prune-php-tree.sh'), str(site)], check=True)
     if woo_archive and not browser_site:

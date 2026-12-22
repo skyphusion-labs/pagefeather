@@ -11,7 +11,10 @@ $pf_site_cron = $pf_site_path === '/site/wp-cron.php';
 $pf_site_job = PF_WASI_SITE_JOBS && $pf_site_path === '/site/fixture-job';
 $pf_site_upload = str_starts_with($pf_site_path, '/site/wp-content/uploads/');
 $pf_site_login = $pf_site_path === '/site/wp-login.php';
-$pf_site_admin = in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
+$rehearsal = is_file(__DIR__ . '/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php');
+$ajax = $rehearsal && $pf_site_path === '/site/wp-admin/admin-ajax.php';
+$editor = $rehearsal && in_array($pf_site_path, ['/site/wp-admin/post-new.php', '/site/wp-admin/post.php'], true);
+$pf_site_admin = $editor || $ajax || in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
 $pf_site_host = parse_url(PF_WASI_ORIGIN, PHP_URL_HOST);
 $_SERVER['REQUEST_METHOD'] = PF_WASI_SITE_METHOD;
 $_SERVER['REQUEST_URI'] = PF_WASI_SITE_URI;
@@ -19,12 +22,11 @@ $_SERVER['HTTP_HOST'] = $pf_site_host;
 $_SERVER['SERVER_NAME'] = $pf_site_host;
 $_SERVER['SERVER_PORT'] = '443';
 $_SERVER['HTTPS'] = 'on';
-$_SERVER['SCRIPT_NAME'] = $pf_site_admin ? '/site/wp-admin/index.php' : ($pf_site_login ? '/site/wp-login.php' : '/site/index.php');
+$_SERVER['SCRIPT_NAME'] = $pf_site_admin ? (($editor || $ajax) ? $pf_site_path : '/site/wp-admin/index.php') : ($pf_site_login ? '/site/wp-login.php' : '/site/index.php');
 $_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
 $_SERVER['QUERY_STRING'] = $pf_site_query ?? '';
 parse_str($_SERVER['QUERY_STRING'], $_GET);
 // The router admits the supported REST paths explicitly.
-$rehearsal = is_file(__DIR__ . '/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php');
 if ($rehearsal) {
     if (str_starts_with(PF_WASI_SITE_URI, '/site/?rest_route=/') && is_string($_GET['rest_route'] ?? null)) {
         $pf_site_path = '/site/wp-json' . $_GET['rest_route'];
@@ -43,7 +45,7 @@ foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
         $_COOKIE[$pf_cookie_name] = rawurldecode($pf_cookie_value);
     }
 }
-if (($pf_site_login || ($rehearsal && $pf_site_path === '/site/wp-admin/options-permalink.php')) && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
+if (($pf_site_login || $ajax || ($rehearsal && $pf_site_path === '/site/wp-admin/options-permalink.php')) && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
     parse_str(PF_WASI_UPLOAD, $_POST);
 }
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
@@ -66,6 +68,9 @@ if ($pf_site_rest) {
     }
 }
 
+if ($ajax) {
+    define('DOING_AJAX', true);
+}
 require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');
 if (PF_WASI_SITE_JOBS) {
@@ -193,13 +198,48 @@ if ($pf_site_login) {
     return;
 }
 
-if ($rehearsal && $pf_site_path === '/site/wp-admin/admin-ajax.php' && ($_GET['action'] ?? '') === 'rest-nonce') {
+if ($ajax) {
     if (!is_user_logged_in()) {
         http_response_code(403);
         echo 'Forbidden';
         return;
     }
-    echo wp_create_nonce('wp_rest');
+    $is_post = PF_WASI_SITE_METHOD === 'POST';
+    $action = $is_post ? ($_POST['action'] ?? '') : ($_GET['action'] ?? '');
+    if (!$is_post && $action === 'rest-nonce') {
+        echo wp_create_nonce('wp_rest');
+        return;
+    }
+    $allowed = $is_post ? ['get-community-events', 'heartbeat'] : ['dashboard-widgets'];
+    if (!in_array($action, $allowed, true) || ($is_post && isset($_GET['action']))) {
+        http_response_code(400);
+        echo 'Unsupported action';
+        return;
+    }
+    require_once ABSPATH . 'wp-admin/includes/admin.php';
+    require_once ABSPATH . 'wp-admin/includes/ajax-actions.php';
+    do_action('admin_init');
+    // PHP embed treats exit as a failed evaluation. Let core emit its normal
+    // status, headers and body, then return control for snapshot persistence.
+    final class PF_Ajax_Complete extends Exception {}
+    add_filter('wp_die_ajax_handler', static function () {
+        return static function ($message, $title, $args) {
+            $exit = $args['exit'] ?? true;
+            $args['exit'] = false;
+            _ajax_wp_die_handler($message, $title, $args);
+            if ($exit) {
+                throw new PF_Ajax_Complete();
+            }
+        };
+    });
+    add_action('wp_ajax_' . $action, 'wp_ajax_' . str_replace('-', '_', $action), 1);
+    try {
+        do_action('wp_ajax_' . $action);
+    } catch (PF_Ajax_Complete $done) {
+        if ($is_post && http_response_code() < 300) {
+            pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+        }
+    }
     return;
 }
 if ($rehearsal && in_array($pf_site_path, ['/site/wp-admin/options-permalink.php', '/site/wp-admin/themes.php'], true)) {
@@ -215,6 +255,14 @@ if ($pf_site_admin) {
     if (!is_user_logged_in()) {
         wp_safe_redirect(wp_login_url(admin_url()));
         echo 'Sign in to WordPress.';
+        return;
+    }
+    if ($editor) {
+        chdir(ABSPATH . 'wp-admin');
+        require ABSPATH . 'wp-admin/' . basename($pf_site_path);
+        if ($pf_site_path === '/site/wp-admin/post-new.php') {
+            pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+        }
         return;
     }
     require ABSPATH . 'wp-admin/index.php';

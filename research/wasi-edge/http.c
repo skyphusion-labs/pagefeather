@@ -14,9 +14,16 @@
 #define REVISION_SIZE 12
 
 struct response_body {
+#ifdef PF_WASI_CONFORMANCE
+    // The block editor loads scripts larger than the default 256 KiB response.
+    uint8_t bytes[1024 * 1024];
+#else
     uint8_t bytes[256 * 1024];
+#endif
     size_t length;
     bool overflow;
+    uint8_t *asset_bytes;
+    size_t asset_limit;
 };
 
 /* The embed writer is called synchronously on this guest instance. */
@@ -570,7 +577,7 @@ static bool read_http_body(pf_http_types_own_incoming_body_t body, struct respon
             break;
         }
         if (chunk.len != 0) {
-            memcpy(output->bytes + output->length, chunk.ptr, chunk.len);
+            memcpy((output->asset_bytes ? output->asset_bytes : output->bytes) + output->length, chunk.ptr, chunk.len);
             output->length += chunk.len;
         }
         proxy_list_u8_free(&chunk);
@@ -584,7 +591,7 @@ static bool read_bridge_body(pf_http_types_borrow_incoming_response_t response, 
 {
     pf_http_types_own_incoming_body_t body;
     return pf_http_types_method_incoming_response_consume(response, &body)
-        && read_http_body(body, output, sizeof(output->bytes));
+        && read_http_body(body, output, output->asset_bytes ? output->asset_limit : sizeof(output->bytes));
 }
 
 static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct upload_context *upload, bool write, size_t limit)
@@ -1368,9 +1375,14 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
     if (uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) return NULL;
 
 #ifdef PF_WASI_CONFORMANCE
+    if (method == PF_HTTP_TYPES_METHOD_GET
+        && (matches_route(uri, "/site/wp-admin/post-new.php")
+            || has_path_prefix(uri, "/site/wp-admin/post-new.php?")
+            || has_path_prefix(uri, "/site/wp-admin/post.php?"))) return "GET";
     if (method == PF_HTTP_TYPES_METHOD_DELETE
         && has_path_prefix(uri, "/site/?rest_route=/wp/v2/users/1/application-passwords/")) return "DELETE";
-    if (matches_route(uri, "/site/wp-admin/admin-ajax.php?action=rest-nonce")
+    if (matches_route(uri, "/site/wp-admin/admin-ajax.php")
+        || has_path_prefix(uri, "/site/wp-admin/admin-ajax.php?")
         || matches_route(uri, "/site/wp-admin/options-permalink.php")
         || matches_route(uri, "/site/wp-admin/themes.php")
         || has_path_prefix(uri, "/site/?rest_route=/") || has_path_prefix(uri, "/site/wp-json/")) {
@@ -1477,23 +1489,46 @@ static void send_site_asset(pf_http_types_borrow_incoming_request_t request, con
     if (getenv("PF_WASI_ASSET_ORIGIN")) {
         const char *authority = site_asset_authority();
         struct response_body *proxy_body = calloc(1, sizeof(*proxy_body));
+#ifdef PF_WASI_CONFORMANCE
+        if (proxy_body) {
+            proxy_body->asset_limit = 8 * 1024 * 1024 + 1;
+            proxy_body->asset_bytes = malloc(proxy_body->asset_limit);
+            if (!proxy_body->asset_bytes) proxy_body->asset_limit = 0;
+        }
+#endif
         char route[2048];
         int written = snprintf(route, sizeof(route), "/site%s", path + sizeof("/pf-site/wordpress") - 1);
         uint16_t status = authority && proxy_body && written > 0 && (size_t) written < sizeof(route)
             ? fetch_bridge(authority, key, route, PF_HTTP_TYPES_METHOD_GET, NULL, proxy_body, NULL) : 0;
         if (status == 200) {
-            send_response(out, 200, type, proxy_body->bytes, proxy_body->length);
+            uint8_t *data = proxy_body->asset_bytes ? proxy_body->asset_bytes : proxy_body->bytes;
+            pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
+            append_header(fields, "content-type", type);
+            append_uncached_headers(fields);
+            append_header(fields, "x-content-type-options", "nosniff");
+#ifdef PF_WASI_CONFORMANCE
+            if (proxy_body->length >= 2 && data[0] == 0x1f && data[1] == 0x8b) {
+                append_header(fields, "content-encoding", "gzip");
+            }
+#endif
+            send_http_response(out, 200, fields, data, proxy_body->length);
         } else {
             uint8_t message[] = "Asset origin unavailable\n";
             send_response(out, status == 404 ? 404 : 502, "text/plain", message, sizeof(message) - 1);
         }
+        if (proxy_body) free(proxy_body->asset_bytes);
         free(proxy_body);
         return;
     }
 
     FILE *file = fopen(path, "rb");
     long length = file && fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    if (length < 0 || length > 2 * 1024 * 1024 || fseek(file, 0, SEEK_SET) != 0) {
+#ifdef PF_WASI_CONFORMANCE
+    const long asset_max = 8 * 1024 * 1024;
+#else
+    const long asset_max = 2 * 1024 * 1024;
+#endif
+    if (length < 0 || length > asset_max || fseek(file, 0, SEEK_SET) != 0) {
         if (file) fclose(file);
         uint8_t message[] = "Asset unavailable\n";
         send_response(out, 404, "text/plain", message, sizeof(message) - 1);
@@ -1578,6 +1613,11 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     uint8_t *bytes = failed;
     size_t length = sizeof(failed) - 1;
     bool write = strcmp(method, "GET") != 0;
+#ifdef PF_WASI_CONFORMANCE
+    // Opening the editor creates an auto-draft used by later REST requests.
+    if (matches_route(uri, "/site/wp-admin/post-new.php")
+        || has_path_prefix(uri, "/site/wp-admin/post-new.php?")) write = true;
+#endif
     struct response_body *snapshot = calloc(1, sizeof(*snapshot));
     struct response_body *body = calloc(1, sizeof(*body));
     struct response_body *changed = write ? calloc(1, sizeof(*changed)) : NULL;
@@ -1649,6 +1689,15 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     active_site_request = NULL;
     if (!rendered || site.header_overflow || site.status < 200 || site.status > 599) goto finish;
 
+#ifdef PF_WASI_CONFORMANCE
+    // A dashboard lookup uses POST even when it changes no rows. Advancing
+    // the revision would invalidate a concurrent editor auto-draft commit.
+    if (write && current == 200 && matches_route(uri, "/site/wp-admin/admin-ajax.php")
+        && changed->length && snapshot->length == changed->length
+        && memcmp(snapshot->bytes, changed->bytes, snapshot->length) == 0) {
+        write = false;
+    }
+#endif
     bool login_redirect = matches_route(uri, "/site/wp-login.php") && site.status == 302;
     if (write && (site.status < 300 || login_redirect) && !(cron && site.status == 204)) {
         if (!changed->length) goto finish;
