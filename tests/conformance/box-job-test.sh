@@ -2898,10 +2898,20 @@ ok "ALC9: an empty log, a whitespace-only log and a missing log are empty" "$([ 
 ok "ALC10: anything else is other (the LAST non-empty line decides; trailing blank lines are skipped)" "$([ "$(alc "$here/box-job.sh" "mysql ok\nterraform apply FAILED\n\n\n")" = other ] && echo 0 || echo 1)"
 SEC=https://secret-host.example.net/p?tok=SECRETcanary_q7Wm2
 for body in "$GG 404 after 6 tries (body: $SEC)" "x $SEC SECRETcanary_q7Wm2" "wrangler failed at $SEC" "ERROR 1045 using SECRETcanary_q7Wm2"; do
-  r=$(alc "$here/box-job.sh" "$body\n"); echo "$r" | grep -Eqx 'grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other' && ! echo "$r" | grep -q 'SECRET\|secret-host\|http' || r=BAD
+  r=$(alc "$here/box-job.sh" "$body\n"); echo "$r" | grep -Eqx 'grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other' && ! echo "$r" | grep -q 'SECRET\|secret-host\|http' || r=BAD
   [ "$r" != BAD ] || break
 done
 ok "ALC11: a line holding a fake URL and secret (in each class) yields ONLY a class word, never the text" "$([ "$r" != BAD ] && echo 0 || echo 1)"
+GEN="site s: WordPress install or WooCommerce activation failed at $SEC (deploy/install.sh); stopping"
+ocv_cls() {  # ocv_cls <script>: the class of each a_ocv_install stop line, with site.sh's general line after it
+  echo "$(alc "$1" "versions table: the status read failed; x\n$GEN\n") $(alc "$1" "versions table: the install failed; x\n$GEN\n") $(alc "$1" "versions table: installed, but the read-back is not complete\n$GEN\n")"
+}
+ok "ALC12 (pagefeather#4070): each stop line of the versions table step has its own class, also with site.sh's general line after it" "$([ "$(ocv_cls "$here/box-job.sh")" = 'ocv-status ocv-install ocv-readback' ] && echo 0 || echo 1)"
+ok "ALC13 (pagefeather#4070): a retried versions table call that then passed is NOT an ocv class" "$([ "$(alc "$here/box-job.sh" "versions table: status answered HTTP 404, not 200\nversions table: status: trying again in 5s\n  versions table: installed, complete\nterraform apply FAILED\n")" = other ] && echo 0 || echo 1)"
+for m in 'the status ' 'the install failed' 'installed, but the read-back'; do
+  mutate "$here/box-job.sh" "$BM/alc12.sh" "'^versions table: $m'" "'^no such line'"
+  ok "MUTANT the stop line '$m' is not read: ALC12 goes red" "$([ "$(ocv_cls "$BM/alc12.sh")" = 'ocv-status ocv-install ocv-readback' ] && echo 1 || echo 0)"
+done
 mutate "$here/box-job.sh" "$BM/alc1.sh" "    case \${BASH_REMATCH[1]} in 404) echo grants-404;;" "    case \${BASH_REMATCH[1]} in 404) echo grants-other;;"
 ok "MUTANT the 404 branch answers grants-other: ALC1 goes red" "$([ "$(alc "$BM/alc1.sh" "$GG 404 after 3 tries\n")" = grants-404 ] && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$BM/alc2.sh" "[ -n \"\$l\" ] || { echo empty; return 0; }" "[ -n \"\$l\" ] || { echo \"\$l\"; return 0; }"
@@ -2921,7 +2931,7 @@ ok "#3054: the retry leaves no ADD_CLASS1 behind (local held): the name is unset
 mutate "$here/box-job.sh" "$BM/c3054a.sh" ' pre_stop=0 jl ADD_CLASS1 ' ' pre_stop=0 jl '
 A=$T/c3054-mut; uoar "$A" "$BM/c3054a.sh" approach-a "404 404" 0
 ok "MUTANT local ADD_CLASS1 removed: the local test goes red (the first attempt's class stays set for every later add)" "$([ "$(cat "$A/cls1")" = unset ] && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$BM/c3054b.sh" 'case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac' 'c1=${ADD_CLASS1:+ class1=$ADD_CLASS1}'
+mutate "$here/box-job.sh" "$BM/c3054b.sh" 'case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac' 'c1=${ADD_CLASS1:+ class1=$ADD_CLASS1}'
 A=$T/c3054-mutb; ADD_CLASS1='INJECTED https://h.example/?t=S' addrun "$BM/c3054b.sh" "$A" approach-a "$GOODG" 200 200 1
 ok "MUTANT the class1 case replaced by the raw value: the environment test goes red (the value reaches the line)" "$(grep -q 'INJECTED' "$A/jobfail.txt" && echo 0 || echo 1)"
 A=$T/c3055; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 404
