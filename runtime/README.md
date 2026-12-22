@@ -147,4 +147,5 @@ The `options` group goes to L2 only under a versioned key (approach A with `OBJE
 **Limits.**
 - One Redis database may serve several sites, but the token is not per site: a holder of the token can read and write every site's cache. A cache write is code-execution grade in WordPress (a cached value can be a serialised object). Give each trust domain its own database.
 - A site name that is reused (a deleted site, then a new site with the same name and origin host) can read the old site's entries until the TTL ceiling passes.
+- One request starts at most 32 store writes. A set past that stays in memory only, and its key is deleted from the store, so no older value stays (#4048). No delete is sent when this request read the key and it was not there. Past 200 deletes in a request (8 with Redis), a site with a key token (`DB_IN_DO=on`) drops the token instead and logs `oc-l2-capped-token`: every entry of the site is then left behind.
 - After one Redis failure in a request, no more Redis reads are made in that request. Sets and deletes are still sent.

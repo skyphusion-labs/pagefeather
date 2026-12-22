@@ -154,8 +154,48 @@ mutant "a cron leg keeps the last request's state" index/cron.mjs tests/cron-are
 # pagefeather#4056: in a Worker the request does not stay open for a write that waitUntil never got.
 mutant "a store write is not given to waitUntil" index/object-cache.mjs $NS 'a store write is given to the request waitUntil' \
   "try { oc.ocCtx?.waitUntil(write); } catch { /* that request is over; the write has started and is held here */ }" ""
-mutant "a waitUntil that throws breaks the write" index/object-cache.mjs $NS 'a waitUntil that throws leaves the store write held' \
-  "try { oc.ocCtx?.waitUntil(write); } catch { /* that request is over; the write has started and is held here */ }" "oc.ocCtx?.waitUntil(write);"
+# Every caller has its own try, so a throw only shows when it comes before the write is held.
+mutant "a waitUntil that throws leaves the write unheld" index/object-cache.mjs $NS 'a waitUntil that throws leaves the store write held' \
+  "held.add(write);" "oc.ocCtx?.waitUntil(write); held.add(write);"
+# pagefeather#4048: a set past the write cap must not leave an older value in the store.
+mutant "a capped set leaves the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a set past the cap deletes the older value from the store' \
+  'counts.capped++; return drop(k);' 'counts.capped++; return null;'
+mutant "a capped set of a key the store did not hold deletes" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'deletes nothing when the store did not hold the key' \
+  '!had && missed.has(k)' 'false'
+mutant "a capped set trusts the last value this isolate knows" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'another instance wrote after this writer did' \
+  '!had && missed.has(k)) return null;' '!had && (missed.has(k) || last.has(k))) return null;'
+mutant "a failed PUT keeps its value as written" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'after a failed PUT the same value is written again' \
+  'if (last.get(k)?.v === v) forget(k); });' '});'
+mutant "a failed PUT forgets a newer value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'does not forget a newer value' \
+  'if (last.get(k)?.v === v) forget(k); });' 'forget(k); });'
+mutant "a read keeps the older value" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a set of an older value after a read of another value is written' \
+  'if (seen && seen.v === v) touch(k);' 'if (seen) touch(k);'
+mutant "a late read after an own write is taken as stored" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'just after an own write is not taken as stored' \
+  '< 60_000) forget(k);' '< 0) forget(k);'
+mutant "a second late read after an own write is taken as stored" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a second late read just after an own write' \
+  'else if (now() - (lastPut.get(k)' 'else if (seen && now() - (lastPut.get(k)'
+mutant "a read does not end a miss" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a value read after a miss ends the miss' \
+  'missed.delete(k);
+			const seen' 'const seen'
+mutant "a waiting delete is counted again" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'use the drop limit once' \
+  'if (had && pending.get(k).drop) return null;' ''
+mutant "a miss of an earlier request still counts" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a miss does not count after this writer wrote the key' \
+  'missed.clear(); ' ''
+mutant "a miss still counts after this writer wrote the key" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'a miss does not count after this writer wrote the key' \
+  'missed.delete(k);
+		remember(k, v);' 'remember(k, v);'
+mutant "a drop does not wait for the gap" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'deletes when the gap ends' \
+  'if (!had && since >= minGapMs) {' 'if (!had) {'
+mutant "no drop limit" oc-l2-writer.mjs tests/oc-l2-writer.test.mjs 'past the drop limit the writer asks once' \
+  'drops >= maxDrops()' 'false'
+mutant "the token does not move past the drop limit" index/object-cache.mjs $NS 'with a token, a request with many capped sets' \
+  'return oc.token.change();' 'return null;'
+mutant "a miss is not noted" index/object-cache.mjs $NS 'a cold request that reads misses' \
+  'ocL2Writer(oc, getEnv).noteMiss(l2key); // #4048' ''
+mutant "a failed read is a miss" index/object-cache.mjs $NS 'a store read that failed is not a miss' \
+  'catch { kv = undefined; }' 'catch { kv = null; }'
+mutant "a Redis read that was not made is a miss" index/object-cache.mjs $NS 'a Redis read that was not made is not a miss' \
+  'r === undefined ? undefined : ' ''
 # pagefeather#4027: under x-oc-off a write drops the stored entry. These tests are PHP: the file is run, not node.
 mutant "a set under x-oc-off keeps the old entry" php/object-cache-js.php $PHP 'a set under x-oc-off drops the stored entry' \
   "		\$this->drop_stored( \$key, \$group );

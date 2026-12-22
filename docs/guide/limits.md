@@ -529,7 +529,7 @@ These limits apply to recovery:
 
 ### A rollback cannot undo a remote action (#3852)
 
-An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin that uses GET to reserve stock can leave a reservation at another service even if the order disappears from the site database. The checkout POST can return HTTP 500 with `x-write-loss: rolled-back` and `rolledBack: true`. These describe the site database only. The gateway can also retry an incoming GET after a reset and send the outbound call again.
+An outbound GET, HEAD or OPTIONS call does not create a commit point. A plugin that uses GET to reserve stock can leave a reservation at another service even if the order disappears from the site database. The checkout POST can return HTTP 500 with `x-write-loss: rolled-back` and `rolledBack: true`. These describe the site database only. The gateway can also retry an incoming GET after a reset and send the outbound call again (not a GET with a method override, see below).
 
 Use a read-only operation for GET. If an integration changes remote state, use a method such as POST and a unique key that the remote service uses to reject duplicates. Check the remote result before you retry a failed checkout. A commit point cannot guarantee that the remote call succeeded.
 
@@ -541,13 +541,24 @@ An isolate memory reset follows the lost write rules above (#4020). The statemen
 
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
 
-A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine withholds retry advice when either override is present. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
+A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine treats a request with either override as one that can write (#4037). This covers every query name that PHP reads as `_method`, such as `.method` or `_method[]`, and every header spelling that PHP reads as `HTTP_X_HTTP_METHOD_OVERRIDE`. An override that names GET counts too.
+
+For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
 ## A rolled-back transaction can leave a value in the persistent object cache (#3966)
 
 This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
+
+## A set past the write cap can leave an older object cache entry (#4048)
+
+One request starts at most 32 writes to the persistent object cache. For a set past that, the site deletes the key. Some cases stay, with KV or Redis. We read them in the code. We did not test them on the platform.
+
+- A request reads a key, finds nothing, and then sets it past the cap. No delete is sent. If another instance wrote the key in between, or KV still answered an earlier "not found", that value stays until it expires.
+- A site without the built-in database has no key token, so it deletes every such key. A request that does this for very many keys can pass the platform limit for one invocation (1,000 KV operations; with Redis on Workers Free, 50 external subrequests). The deletes past the limit fail, and those values stay until they expire.
+- A delete that the store refuses (for example the daily KV delete limit on Workers Free) leaves the value.
+- Past the delete limit on the built-in database, the site drops the key token and sends no more deletes in that request. If storage refuses the token change, the keys past the limit are not deleted. This instance does not use the old token again. If it ends before the new token is stored, the next one reads those values until they expire.
 
 ## A failed token change can bring old object cache entries back (#3851, #4016)
 

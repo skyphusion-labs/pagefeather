@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { __private__dont__use } from '@php-wasm/universal';
 import { handleInner } from '../index/php-request.mjs';
 import { fileURLToPath } from 'node:url';
-import { ocSettle, OBJECT_CACHE_BYTES, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
+import { ocSettle, OBJECT_CACHE_BYTES, OC_TOKEN_STORAGE_KEY, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
 import { dropOptionsGroup } from '../index/db-bridge.mjs';
 import { runSiteWpCli } from '../index/runtime-life.mjs';
 import { OC_L2_TTL_CEILING_S, ocL2Key, ocNamespace } from '../index/pure.mjs';
@@ -742,6 +742,81 @@ test('a waitUntil that throws leaves the store write held (#4056)', async () => 
 		store.release();
 		await settled;
 	}
+});
+
+// pagefeather#4048: one request may start 32 store writes. A set past that must not leave the older value readable.
+const set = (k, v) => ({ op: 'set', k, v, ttl: 3600 });
+const get = (k) => ({ op: 'get', k: [k] });
+const key = (i) => 'posts:' + i;
+const BACKENDS = [['kv', KV], ['redis', RD]];
+
+for (const [name, backend] of BACKENDS) {
+	test(`${name}: a set past the write cap does not leave the older value for another instance (#4048)`, async () => {
+		const store = kvStore();
+		const env = envOn(backend, { kv: store }, siteVars('alpha'));
+		const A = isolate(env);
+		await A.op(set(key('x'), 'OLD'));
+		await A.settle();
+		ocReqBegin(A.oc);
+		A.oc.ocL2W.beginRequest();
+		for (let i = 0; i < 32; i++) await A.op(set(key(i), 'v'));
+		await A.op(set(key('x'), 'NEW'));
+		await A.settle();
+		assert.notDeepEqual((await isolate(env).op(get(key('x')))).v, ['OLD']);
+	});
+
+	test(`${name}: with a token, a request with many capped sets leaves every older value behind (#4048)`, async () => {
+		const store = kvStore(), storage = doStorage(), N = 300;
+		const env = envOn(backend, { kv: store }, { ...siteVars('alpha'), ...BUILT_IN_DB });
+		const first = await instance(env, storage);
+		for (let i = 0; i < N; i += 30) {
+			ocReqBegin(first.oc);
+			first.oc.ocL2W?.beginRequest();
+			for (let j = i; j < i + 30; j++) await first.op(set(key(j), 'OLD'));
+			await first.settle();
+		}
+		const A = await instance(env, storage); // another instance: it knows nothing of what the store holds
+		const before = storage.m.get(OC_TOKEN_STORAGE_KEY);
+		const lines = await withLogs(async () => { for (let i = N - 1; i >= 0; i--) await A.op(set(key(i), 'NEW')); });
+		await A.settle();
+		const B = await instance(env, storage);
+		for (let i = 0; i < N; i++) assert.notDeepEqual((await B.op(get(key(i)))).v, ['OLD'], key(i));
+		assert.notEqual(storage.m.get(OC_TOKEN_STORAGE_KEY), before);
+		assert.equal(lines.filter((l) => l.includes('oc-l2-capped-token')).length, 1);
+	});
+
+	test(`${name}: a cold request that reads misses and sets many keys deletes nothing (#4048)`, async () => {
+		const store = kvStore();
+		const env = envOn(backend, { kv: store }, siteVars('alpha'));
+		const A = isolate(env);
+		for (let i = 0; i < 32; i++) await A.op(set(key(i), 'v')); // the write cap is spent
+		for (let i = 32; i < 40; i++) { await A.op(get(key(i))); await A.op(set(key(i), 'v')); }
+		await A.settle();
+		assert.equal(A.oc.ocL2W.counts.capped, 8);
+		assert.equal(A.oc.ocL2W.counts.dropped, 0);
+	});
+}
+
+test('a store read that failed is not a miss: the capped set still deletes (#4048)', async () => {
+	const store = kvStore();
+	const env = envOn(KV, { kv: { ...store, get: async () => { throw new Error('KV GET failed'); } } }, siteVars('alpha'));
+	const A = isolate(env);
+	for (let i = 0; i < 32; i++) await A.op(set(key(i), 'v'));
+	await A.op(get(key('x')));
+	await A.op(set(key('x'), 'NEW'));
+	await A.settle();
+	assert.equal(A.oc.ocL2W.counts.dropped, 1);
+});
+
+test('a Redis read that was not made is not a miss: the capped set still deletes (#4048)', async () => {
+	const env = envOn(RD, { kv: kvStore() }, siteVars('alpha'));
+	const A = isolate(env);
+	for (let i = 0; i < 32; i++) await A.op(set(key(i), 'v'));
+	A.oc.redisDown = true;
+	await A.op(get(key('x')));
+	await A.op(set(key('x'), 'NEW'));
+	await A.settle();
+	assert.equal(A.oc.ocL2W.counts.dropped, 1);
 });
 
 test('wp_cache_flush and wp_cache_flush_group return false when the bridge says not ok (#4016)', () => {

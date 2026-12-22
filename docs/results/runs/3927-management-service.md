@@ -1,0 +1,59 @@
+## Management service end-to-end run on local SQLite, Cloudflare and Bunny (#3927)
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #3927 local | none | 2026-12-22 | n/a, CLI | `deno run -A tests/management/e2e.mjs --provider local --work DIR` | 39 passed, 0 failed, 3 not run (does not apply). |
+| #3927 Cloudflare | not recorded | 2026-12-22 | n/a, CLI | `deno run -A tests/management/e2e.mjs --provider cloudflare --work DIR` | 40 passed, 0 failed, 2 not run (does not apply). |
+| #3927 Bunny | not recorded | 2026-12-22 | n/a, CLI | `deno run -A tests/management/e2e.mjs --provider bunny --work DIR` | 41 passed, 0 failed, 1 not run (does not apply). |
+
+The source of this record is the [run report on #3927](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7952550903), which holds the full output of each run.
+
+### What ran
+
+The run was started by hand at `3c60e43bd0cfb4bf4417d70f8cf798e744372075`, on the branch `issue-3943-move-store`. Versions: package 0.7.2, Deno 2.9.9.
+
+The merged commit is not the commit of this run. In `management/`, the pull request changes after this run only two code comments in `management/install/cloudflare.mjs` and the text of `management/install.md`. The harness (`tests/management/e2e.mjs`, `tests/management/e2e-move.mjs`), the service bundle, `package.json` and `bin/` are equal to the commit of this run.
+
+| | Local Deno + SQLite | Workers + D1 | Bunny Edge Scripting + Bunny Database |
+| --- | --- | --- | --- |
+| Passed | 39 | 40 | 41 |
+| Failed | 0 | 0 | 0 |
+| Not run (does not apply) | 3 | 2 | 1 |
+| `--writes off`, whole command | 1 s | 65 s | 65 s |
+| Seeded failures reported red | 2 of 2 | 2 of 2 | 2 of 2 |
+
+The steps that did not run:
+
+- Local: the read of the Worker settings, and the two refusals of an old store credential (the local service has none).
+- Cloudflare: the two refusals of an old store credential (the Worker uses a D1 binding and holds no store credential).
+- Bunny: the read of the Worker settings.
+
+During a wait, the Bunny run got 3 replies that the service did not send. Neither hosted run got a reply of the version from before a change. Deno does not show if a read used a new connection.
+
+### Commands
+
+The harness runs the shipped `manage` commands:
+
+```text
+install (also --accept-host-name, --writes)
+tenant add, principal add, site add, enroll, policy, grant add
+rotate (--print-secret, --token-id), revoke
+passkey link, passkey accept, passkey revoke, passkey enable (also --created)
+suspend, status (also --audit-count, --audit-full)
+move-store (also --cancel)
+remove (also --delete-store)
+```
+
+The local run also gave `--port` and `--store`. The Bunny run also gave `tenant list`.
+
+### Limits
+
+- A challenge lives 300 seconds, and at most 5 are open for one operation.
+- D1 and local have no store credential, so "the store refuses the old service credential" is shown on Bunny Database only, with the store still alive.
+- A decision from before the move is refused after it. This shows that a replay is refused, not that the move is the reason: its operation is already completed or cancelled.
+- The passkey is made by the harness in software. No physical authenticator was used.
+- There was one run on each pair at this commit. No run did `upgrade`.
+
+### Resources removed
+
+All were removed. Each recorded Bunny id gave HTTP 404, with a control at 200. The Cloudflare test account had 0 Workers and 0 databases. The run token gave HTTP 401.

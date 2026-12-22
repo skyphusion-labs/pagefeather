@@ -1,5 +1,5 @@
 // Static inspection only. Apply each edit in memory and parse the resulting
-// JavaScript. No package copy, test command or mutated module is executed.
+// JavaScript or JSON. The report names a mutant of another file type. No package copy, test command or mutated module is executed.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -11,8 +11,12 @@ function parseJavaScript(source) {
   return { ok: result.status === 0, detail: result.stderr || result.error?.message || '' };
 }
 
+function parseJson(source) {
+  try { JSON.parse(source); return { ok: true }; } catch (error) { return { ok: false, detail: error.message }; }
+}
+
 export function checkAnchors(mutants, root, parse = parseJavaScript) {
-  const result = { matched: 0, missed: 0, total: 0, loads: 0, failed: 0, problems: [] };
+  const result = { matched: 0, missed: 0, total: 0, loads: 0, failed: 0, unchecked: [], problems: [] };
   const originals = new Map();
   for (const mutant of mutants) {
     const files = new Map();
@@ -35,8 +39,8 @@ export function checkAnchors(mutants, root, parse = parseJavaScript) {
     }
     if (!complete) continue;
     for (const [file, source] of files) {
-      if (!/\.[cm]?js$/.test(file)) continue;
-      const checked = parse(source);
+      if (!/\.(?:[cm]?js|json)$/.test(file)) { result.unchecked.push(`${mutant.label} | ${file}`); continue; }
+      const checked = file.endsWith('.json') ? parseJson(source) : parse(source);
       if (checked.ok) result.loads++;
       else {
         result.failed++;
@@ -53,6 +57,7 @@ export function anchorsPassed(result) {
 
 export function reportAnchors(result) {
   for (const problem of result.problems) console.log(problem);
+  for (const name of result.unchecked) console.log(`NOT PARSED, unknown file type: ${name}`);
   console.log(`anchors: matched=${result.matched} missed=${result.missed} total=${result.total}`);
   console.log(`loads: ok=${result.loads} failed=${result.failed}`);
 }

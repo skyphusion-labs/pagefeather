@@ -67,7 +67,7 @@ const handlers = {
   local,
   container: local,
   worker: () => hosted(request => worker.fetch(request, { CONTROLLER: controller, PF_MANAGEMENT_ORIGIN: origin })),
-  bunny: () => hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin })),
+  bunny: () => hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin, environmentNames: [] })),
 };
 if (!Object.hasOwn(handlers, host)) throw new Error('Unknown controller fixture host');
 handler = handlers[host]();

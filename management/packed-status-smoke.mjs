@@ -63,7 +63,7 @@ let handler;
 const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, request => handler(request));
 handler = runtime === 'worker'
   ? hosted(request => worker.fetch(request, { CONTROLLER: controller, PF_MANAGEMENT_ORIGIN: origin }))
-  : runtime === 'bunny' ? hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin }))
+  : runtime === 'bunny' ? hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin, environmentNames: [] }))
   : localHandler({ origin: localOrigin(undefined, server.addr.port), auth, operations, siteStatus });
 try {
   const port = server.addr.port;

@@ -6,6 +6,7 @@
 // Off by default. http.mjs calls this only when the switch of the host is on, for
 // the pages and the passkey routes together (#3926).
 import { confirm, register, style, ui } from './pages-assets.mjs';
+import { registerPagePath } from './page-paths.mjs';
 import { passkeyRoutes } from './passkeys.mjs';
 
 // Sent with each page and asset. No cookie and no CORS header is ever added.
@@ -108,7 +109,6 @@ ${siteFacts(tenant, site)}
 
 const name = '([A-Za-z0-9_-]{1,256})';
 const uuid = '([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})';
-const registerPath = new RegExp('^/passkeys/register/' + name + '/' + name + '$');
 const confirmPath = new RegExp('^/changes/' + name + '/' + name + '/' + uuid + '$');
 const apiRoutes = passkeyRoutes.map(route => ({ route,
   pattern: new RegExp('^' + route.path.replace('{tenant}', name).replace('{site}', name) + '$') }));
@@ -129,7 +129,7 @@ export function passkeyPages({ flow }) {
     if (request.method !== 'GET') return null;
     const asset = assets.get(path);
     if (asset) return respond(...asset);
-    let match = registerPath.exec(path);
+    let match = registerPagePath.exec(path);
     if (match) return html(registerPage(flow, match[1], match[2]));
     match = confirmPath.exec(path);
     return match ? html(confirmPage(match[1], match[2], match[3])) : null;

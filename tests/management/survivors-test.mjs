@@ -1,7 +1,8 @@
 // Run the runner part of each mutation script on a small store with seeded
-// survivors. The list of real mutants is replaced, the rest is the real script.
+// survivors and with seeded mutants that do not parse. The list of real mutants
+// is replaced, the rest is the real script.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -16,13 +17,16 @@ ${names.map(([name, title]) => `test('${title}', () => assert.equal(${name}, 1))
 test('blind', () => {});
 `;
 
-function run(script, start, mutants, files) {
+function run(script, start, mutants, files, args = [], extra = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'pf-survivors-'));
   try {
     const scripts = join(scratch, 'tests/management'), source = join(scratch, 'management');
     mkdirSync(scripts, { recursive: true });
     mkdirSync(join(source, 'fixtures'), { recursive: true });
-    cpSync(join(here, 'survivors.mjs'), join(scripts, 'survivors.mjs'));
+    // The state script copies these two beside the management folder of each mutant.
+    mkdirSync(join(scratch, 'deploy'));
+    writeFileSync(join(scratch, 'package.json'), '{}');
+    for (const name of ['survivors.mjs', 'parses.mjs']) cpSync(join(here, name), join(scripts, name));
     const text = readFileSync(join(here, script), 'utf8');
     const imports = text.match(/^import .*$/gm).join('\n');
     assert.equal(text.split(start).length, 2, 'the start of the runner part');
@@ -30,18 +34,25 @@ function run(script, start, mutants, files) {
     for (const [name, content] of Object.entries(files)) writeFileSync(join(source, name), content);
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT; // Without this, the inner test runs report to the outer one.
-    return spawnSync(process.execPath, [join(scripts, script)], { encoding: 'utf8', env });
+    delete env.GITHUB_ACTIONS; // In CI a script refuses --only.
+    Object.assign(env, extra);
+    return spawnSync(process.execPath, [join(scripts, script), ...args], { encoding: 'utf8', env });
   } finally { rmSync(scratch, { recursive: true }); }
 }
 
 const change = name => [`${name} = 1`, `${name} = 2`];
-const state = (storeMutants, moveMutants, raceMutants = []) => run('state-mutations.mjs', "const root = resolve(",
+// The lists of the script that these cases give no mutant, and the test file that each one reads.
+const unused = { verb: 'move-store', host: 'bunny-names', install: 'new-key', zone: 'pull-zone', revoke: 'revoke',
+  quiet: 'quiet', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards' };
+const state = (storeMutants, moveMutants, raceMutants = [], args = [], extra = {}) => run('state-mutations.mjs', "const root = resolve(",
   `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
-const raceMutants = ${JSON.stringify(raceMutants)};`, {
-    'store.mjs': store, 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
+const raceMutants = ${JSON.stringify(raceMutants)};
+${Object.keys(unused).map(list => `const ${list}Mutants = [];`).join('\n')}`, {
+    ...Object.fromEntries(Object.values(unused).map(name => [name + '_test.mjs', ''])),
+    'store.mjs': store, 'schema.sql': 'CREATE TABLE t (id INTEGER);', 'notes.txt': 'note', 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
     'race_test.mjs': checks([['b', 'race sees b']]), 'state-move_test.mjs': checks([['b', 'move: sees b']]),
     'state-move-contract.mjs': "// 'sees b'",
-  });
+  }, args, extra);
 const red = [['S1', 'store.mjs', ...change('a'), 'sees a'], ['S3', 'store.mjs', ...change('c'), 'sees c']];
 const move = ['M1', 'store.mjs', ...change('b'), 'sees b'];
 
@@ -50,7 +61,7 @@ test('state mutants: each survivor is named, and the mutants after it run', () =
     [['R1', 'store.mjs', ...change('a'), 'blind'], ['R2', 'store.mjs', ...change('b'), 'race sees b']]);
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /Error: Survivors: 3\nStore rule S2 did not fail its named test: blind\nStore rule R1 did not fail its named test: blind\nStore rule M2 did not fail its named test: blind\n/);
-  assert.deepEqual(result.stdout.trim().split('\n'), ['S1', 'S3', 'R2', 'M1'].map(id => `Store rule ${id} failed as expected`));
+  assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 7 mutants', ...['S1', 'S3', 'R2', 'M1'].map(id => `Store rule ${id} failed as expected`)]);
 });
 
 test('state mutants: with no survivor the exit status is 0', () => {
@@ -66,27 +77,88 @@ test('state mutants: a bad anchor stops the script before a mutant runs', () => 
   assert.equal(result.stdout, '');
 });
 
-// The other two scripts run their tests in Deno.
-const deno = (script, start, label, mutants, files) => {
-  const result = run(script, start, `const source = resolve(import.meta.dirname, '../../management');
-const read = file => readFileSync(join(source, file), 'utf8');
-const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, new RegExp(`Error: Survivors: 2\n${label} rule X2 did not fail its named test: blind\n${label} rule X4 did not fail its named test: blind\n`));
-  assert.deepEqual(result.stdout.trim().split('\n'), ['X1', 'X3'].map(id => `${label} rule ${id} failed as expected`));
-};
-const four = [['X1', 'a', 'sees a'], ['X2', 'b', 'blind'], ['X3', 'c', 'sees c'], ['X4', 'b', 'blind']];
+test('state mutants: a mutant that does not parse is named, and no test runs', () => {
+  const broken = [['S2', 'store.mjs', 'a = 1', 'a = (1', 'sees a'], ['S4', 'schema.sql', 'INTEGER)', 'INTEGER', 'sees a'],
+    ['S5', 'store.mjs', 'const c', 'const a', 'sees c']];
+  for (const args of [['--check'], []]) {
+    const result = state([red[0], ...broken], [move, ['M2', 'store.mjs', 'b = 1;', 'b = ;', 'sees b']], [], args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, new RegExp('Error: Mutants that do not parse: 4\nStore rule S2 does not parse: store.mjs: SyntaxError: .*\n' +
+      'Store rule S4 does not parse: schema.sql: .*\nStore rule S5 does not parse: store.mjs: SyntaxError: .*\nStore rule M2 does not parse: store.mjs: SyntaxError: '));
+    assert.equal(result.stdout, '');
+  }
+});
+
+test('the output names the mutants that have no full check', () => {
+  const result = state([...red, ['S6', 'notes.txt', 'note', 'word', 'sees a'], ['S7', 'store.mjs', 'b = 1', "b = 'DELETE FROM t'", 'sees a']], [move], [], ['--check']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 4 mutants', 'Not checked, unknown file type: S6',
+    'Parsed as JavaScript only, the SQL text in the file is not checked: S7', 'Verified 5 unique mutation anchors and named tests']);
+});
+
+// #4062. The second mutant is a survivor, so a run of the full list does not pass.
+function refusesOtherArguments(part, [red, survivor], line) {
+  const one = part(['--only=' + red]);
+  assert.equal(one.status, 0, one.stderr);
+  assert.deepEqual(one.stdout.trim().split('\n'), ['Parsed 1 mutants', `${line} ${red} failed as expected`]);
+  assert.match(part(['--only=' + survivor]).stderr, new RegExp(`Error: Survivors: 1\n${line} ${survivor} did not fail`));
+  for (const [args, message, extra] of [[['--only=Z9'], 'No mutant has the ID Z9'], [['--only='], 'No mutant has the ID '],
+    [['--only', red], 'Give one argument at most'], [['--check', '--only=' + red], 'Give one argument at most'],
+    [[''], 'Unknown argument: '], [['--onyl=' + red], 'Unknown argument: --onyl=' + red], [[red], 'Unknown argument: ' + red],
+    [['--only=' + red], '--only is not a full run, so CI refuses it', { GITHUB_ACTIONS: 'true' }]]) {
+    const result = part(args, extra);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.ok(result.stderr.includes('Error: ' + message), result.stderr);
+    assert.equal(result.stdout, '');
+  }
+}
+
+test('state mutants: --only runs one mutant, and each other argument is refused', () => {
+  refusesOtherArguments((args, extra) => state(red, [move], [['R1', 'store.mjs', ...change('a'), 'blind']], args, extra), ['M1', 'R1'], 'Store rule');
+});
+
+test('CI runs the full list of each script', () => {
+  const lines = readFileSync(join(here, '../../.github/workflows/ci.yml'), 'utf8').split('\n').map(line => line.trim())
+    .filter(line => /tests\/management\/\w+-mutations\.mjs/.test(line));
+  assert.deepEqual(lines, ['state', 'route', 'passkey', 'page'].flatMap(name =>
+    [`node tests/management/${name}-mutations.mjs --check`, `node tests/management/${name}-mutations.mjs`]));
+});
+
+// The other three scripts run their tests in Deno. Each entry gives the start of the
+// runner part, the form of one mutant and the test files that the script reads.
 const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
+const byName = (id, edit, name) => [id, 'store.mjs', ...edit, name];
+const scripts = {
+  Route: ['route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {', (id, edit, name) => [id, 'store.mjs', ...edit, 'store_test.mjs', name],
+    { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' }],
+  Passkey: ['passkey-mutations.mjs', 'const tests = ', byName, { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' }],
+  Page: ['page-mutations.mjs', 'const files = ', byName, { 'pages_test.mjs': seen, 'pages_browser_test.mjs': '' }],
+};
+for (const [label, [script, start, form, files]] of Object.entries(scripts)) {
+  const part = (mutants, args, extra) => run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
+const read = file => readFileSync(join(source, file), 'utf8');
+const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, args, extra);
 
-test('route mutants: each survivor is named, and the mutants after it run', () => {
-  deno('route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {', 'Route',
-    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), 'store_test.mjs', title]), { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' });
-});
+  test(label + ' mutants: each survivor is named, and the mutants after it run', () => {
+    const result = part([form('X1', change('a'), 'sees a'), form('X2', change('b'), 'blind'), form('X3', change('c'), 'sees c'), form('X4', change('b'), 'blind')]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(`Error: Survivors: 2\n${label} rule X2 did not fail its named test: blind\n${label} rule X4 did not fail its named test: blind\n`));
+    assert.deepEqual(result.stdout.trim().split('\n'), ['Parsed 4 mutants', ...['X1', 'X3'].map(id => `${label} rule ${id} failed as expected`)]);
+  });
 
-test('passkey mutants: each survivor is named, and the mutants after it run', () => {
-  deno('passkey-mutations.mjs', 'const tests = ', 'Passkey',
-    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), title]), { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' });
-});
+  test(label + ' mutants: a mutant that does not parse is named, and no test runs', () => {
+    for (const args of [['--check'], []]) {
+      const result = part([form('X1', ['a = 1', 'a = (1'], 'sees a'), form('X3', change('c'), 'sees c')], args);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(`Error: Mutants that do not parse: 1\n${label} rule X1 does not parse: store\\.mjs: SyntaxError: `));
+      assert.equal(result.stdout, '');
+    }
+  });
+
+  test(label + ' mutants: --only runs one mutant, and each other argument is refused', () => {
+    refusesOtherArguments((args, extra) => part([form('X1', change('a'), 'sees a'), form('X2', change('b'), 'blind')], args, extra), ['X1', 'X2'], label + ' rule');
+  });
+}
 
 test('a mutant that timed out is a survivor, and its line says so', () => {
   const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
@@ -97,3 +169,32 @@ refuseSurvivors();`;
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /Error: Survivors: 1\nRoute rule X1 timed out in its named test: slow\n/);
 });
+
+// The real lists, read with --check. In the changed copy the last mutant takes the id of the first one. In the
+// state script these two are in different lists.
+for (const script of ['state', 'route', 'passkey', 'page'].map(name => name + '-mutations.mjs')) {
+  test(`${script}: --check refuses a repeated id`, () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'pf-ids-'));
+    try {
+      const scripts = join(scratch, 'tests/management');
+      // The route list also reads the harness files beside it.
+      cpSync(here, scripts, { recursive: true });
+      symlinkSync(join(here, '../../management'), join(scratch, 'management'));
+      const text = readFileSync(join(here, script), 'utf8');
+      const check = source => {
+        writeFileSync(join(scripts, script), source);
+        return spawnSync(process.execPath, [join(scripts, script), '--check'], { encoding: 'utf8' });
+      };
+      // The control: the list as it is.
+      const whole = check(text);
+      assert.equal(whole.status, 0, whole.stderr);
+      const rows = [...text.matchAll(/^  \['([A-Z]+\d+)', /gm)];
+      const first = rows[0][1], last = rows.at(-1);
+      assert.notEqual(last[1], first);
+      const changed = check(text.slice(0, last.index) + `  ['${first}', ` + text.slice(last.index + last[0].length));
+      assert.equal(changed.status, 1, changed.stdout);
+      assert.match(changed.stderr, new RegExp(`Error: Repeated mutant id: ${first}\n`));
+      assert.equal(changed.stdout, '');
+    } finally { rmSync(scratch, { recursive: true }); }
+  });
+}

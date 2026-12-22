@@ -10,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
-import { callStore, withoutWriterRow } from './race/call.mjs';
+import { fakeD1, fakePipeline } from './fixtures/hosted-databases.mjs';
+import { callStore, MARK, withoutWriterRow } from './race/call.mjs';
 import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contract.mjs';
 import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
 import { DEFECTS, runFlow } from './race/flow.mjs';
@@ -36,48 +37,6 @@ const s = (sql, ...params) => ({ sql, params });
 const kindOf = async promise => (await promise.then(() => null, error => { assert.ok(error instanceof StoreError, error); return error; }))?.kind;
 const now = () => Promise.resolve();
 
-// A D1 binding on SQLite. It has no withSession, so a driver that calls it fails.
-function fakeD1(db, calls = []) {
-  const statement = (sql, params = []) => ({ sql, params, bind: (...params) => statement(sql, params), all: async () => { calls.push('all'); return run(sql, params); } });
-  const total = () => db.prepare('SELECT total_changes() AS n').get().n;
-  const run = (sql, params) => {
-    const prepared = db.prepare(sql), before = total();
-    const results = prepared.columns().length ? prepared.all(...params) : [], changes = results.length ? 0 : Number(prepared.columns().length ? 0 : prepared.run(...params).changes);
-    return { success: true, results, meta: { changes, changed_db: total() !== before, rows_written: total() - before } };
-  };
-  return { prepare: sql => statement(sql), async batch(list) {
-    calls.push(['batch', list.map(({ sql, params }) => ({ sql, params }))]);
-    db.exec('BEGIN');
-    try { const replies = list.map(({ sql, params }) => run(sql, params)); db.exec('COMMIT'); return replies; }
-    catch (error) { db.exec('ROLLBACK'); throw new Error('D1_ERROR: ' + error.message + ((error.errcode & 255) === 19 ? ': SQLITE_CONSTRAINT' : '')); }
-  } };
-}
-// A database that runs the batch of the libSQL protocol, with its conditions.
-function fakePipeline(db, calls = []) {
-  const holds = (condition, state) => !condition ? true : condition.type === 'ok' ? state.results[condition.step] !== null
-    : condition.type === 'not' ? !holds(condition.cond, state) : condition.conds.every(c => holds(c, state));
-  const value = arg => arg.type === 'null' ? null : arg.type === 'integer' ? BigInt(arg.value) : arg.value;
-  const cell = v => v === null ? { type: 'null' } : typeof v === 'string' ? { type: 'text', value: v } : { type: 'integer', value: String(v) };
-  return async (url, init) => {
-    const body = JSON.parse(init.body);
-    calls.push({ url: String(url), init, body });
-    const state = { results: [], errors: [] };
-    for (const { condition, stmt } of body.requests[0].batch.steps) {
-      let result = null, error = null;
-      if (holds(condition, state)) {
-        try {
-          const prepared = db.prepare(stmt.sql), args = (stmt.args ?? []).map(value), cols = prepared.columns();
-          result = cols.length ? { cols: cols.map(({ name }) => ({ name })), affected_row_count: 0,
-            rows: prepared.all(...args).map(row => cols.map(({ name }) => cell(row[name]))) }
-            : { cols: [], rows: [], affected_row_count: Number(prepared.run(...args).changes) };
-        } catch (e) { error = { message: e.message }; }
-      }
-      state.results.push(result); state.errors.push(error);
-    }
-    return Response.json({ baton: null, results: [{ type: 'ok', response: { type: 'batch', result: { step_results: state.results, step_errors: state.errors } } },
-      { type: 'ok', response: { type: 'close' } }] });
-  };
-}
 const config = { endpoint: 'https://test.lite.bunnydb.net/v2/pipeline', token: 'database-token' };
 const adapters = {
   D1: (db, calls) => ungatedD1Driver(fakeD1(db, calls)),
@@ -214,14 +173,14 @@ const driverFaults = files => {
   const faults = [];
   for (const [path, text] of Object.entries(files)) {
     if (path === 'sqlite.mjs') continue;
-    // The gate is made in this file, and nothing there uses it.
+    // The gate is made in this file. Its one use there can only close it.
     if (path === 'store-driver.mjs') {
       const code = text.replace(/^\s*\/\/.*$/gm, '');
       const named = code.split('\n').filter(line => /(?<![\w.])gated\b/.test(line));
       // A helper that opens writes needs no "gated". So the exports and each use of "atomic" are fixed.
       const exported = [...code.matchAll(/^export\b\s*(?:async\s+)?(?:const|function|class)?\s*(\w*)/gm)].map(match => match[1]);
-      if (named.join('\n') !== 'export function gated(driver, enabled) {' ||
-          exported.join() !== 'WORK,StoreError,checkStatement,sql,NOW,checkRead,gated,failureKind' ||
+      if (named.join('\n') !== 'export function gated(driver, enabled) {\nexport const closed = driver => gated(driver, false);' ||
+          exported.join() !== 'WORK,StoreError,checkStatement,sql,NOW,checkRead,gated,closed,failureKind' ||
           code.match(/\batomic\b/g).length !== 2) {
         faults.push(path + ': the gate is used in another way');
       }
@@ -271,6 +230,7 @@ test('hosted writes: a driver with no live result cannot be on', () => {
   const d1 = files['d1-driver.mjs'], third = d1.replaceAll('D1', 'Third');
   const gate = files['store-driver.mjs'];
   for (const text of [gate + 'export const opened = driver => gated(driver, true);\n', gate + 'export const other = gated;\n',
+    gate.replace('gated(driver, false)', 'gated(driver, true)'),
     gate + 'export const opened = driver => ({ ...driver });\n',
     gate + 'export function opened(driver) { return { write: list => driver.atomic(list) }; }\n',
     gate + 'const opened = driver => driver;\nexport { opened };\n']) {
@@ -328,6 +288,13 @@ test('a hosted read refuses each statement that is not a read, before any reques
     db.close();
   }
   assert.throws(() => checkRead(s('DELETE FROM a')), StoreError);
+  // A name in brackets is left out, and one with a bracket in it is refused.
+  checkRead(s('SELECT [a b] FROM t'));
+  assert.throws(() => checkRead(s('SELECT [a[b] FROM t')), StoreError);
+  // Many open brackets and no close. A pattern that looks to the end from each one takes many seconds here.
+  const started = performance.now();
+  assert.throws(() => checkRead(s('SELECT ' + '['.repeat(1_000_000))), StoreError);
+  assert.ok(performance.now() - started < 2000);
 });
 
 test('D1 driver: a read whose reply shows a write is an error', async () => {
@@ -364,8 +331,12 @@ test('Bunny driver: the token goes only to a database address of the exact form'
 
 test('the test Worker answers only with its key and before its end time', async () => {
   const calls = [], db = new DatabaseSync(':memory:');
-  const ask = async (env, header) => (await testWorker.fetch(new Request('https://w.example/', { method: 'POST', body: '{"op":"info"}',
-    headers: header ? { authorization: header } : {} }), { DB: fakeD1(db, calls), ...env })).status;
+  const ask = async (env, header, body = '{"op":"info"}') => {
+    const reply = await testWorker.fetch(new Request('https://w.example/', { method: 'POST', body,
+      headers: header ? { authorization: header } : {} }), { DB: fakeD1(db, calls), ...env });
+    assert.equal(reply.headers.get(MARK), '1', 'a reply of the Worker has no mark');
+    return reply.status;
+  };
   const later = String(Date.now() + 60000);
   for (const [env, header] of [[{ RACE_KEY: 'k', RACE_END: later }], [{ RACE_KEY: 'k', RACE_END: later }, 'Bearer wrong'], [{ RACE_END: later }, 'Bearer undefined'],
     [{ RACE_KEY: '', RACE_END: later }, 'Bearer '], [{ RACE_KEY: 'k', RACE_END: String(Date.now() - 1) }, 'Bearer k'], [{ RACE_KEY: 'k' }, 'Bearer k'],
@@ -373,6 +344,8 @@ test('the test Worker answers only with its key and before its end time', async 
   assert.equal(calls.length, 0, 'a refused request reached the database');
   assert.equal(await ask({ RACE_KEY: 'k', RACE_END: later }, 'Bearer k'), 200);
   assert.equal(calls.length, 1);
+  // A failure in the database is a marked reply too.
+  assert.equal(await ask({ RACE_KEY: 'k', RACE_END: later }, 'Bearer k', '{"op":"read","body":{"sql":"SELECT * FROM none","params":[]}}'), 200);
   assert.ok(WORKER_LIFE <= 7200000);
   db.close();
 });
@@ -380,8 +353,11 @@ test('the test Worker answers only with its key and before its end time', async 
 // The ungated drivers and the race files are for this test only, and no
 // workflow holds a hosted credential (N28).
 const mayUse = path => /^management\/(race\/[^/]+|race_test|d1-driver|bunny-driver)(\.mjs)?$/.test(path);
+// One more file may use the ungated drivers, and only this one: the simulated providers of the tests.
+// Nothing shipped imports it (install_test.mjs).
+const simulator = 'management/fixtures/fake-providers.mjs';
 const wrongUses = files => Object.entries(files).filter(([path, text]) =>
-  !mayUse(path) && (/\bungated(D1|Bunny)Driver\b/.test(text) || /(\bfrom|\bimport)\s*\(?\s*['"`][^'"`\n]*\brace\/[^'"`\n]*\.mjs['"`]/.test(text)) ||
+  !mayUse(path) && (path !== simulator && /\bungated(D1|Bunny)Driver\b/.test(text) || /(\bfrom|\bimport)\s*\(?\s*['"`][^'"`\n]*\brace\/[^'"`\n]*\.mjs['"`]/.test(text)) ||
   path.startsWith('.github/workflows/') && /\bRACE_[A-Z]/.test(text)).map(([path]) => path);
 test('only the race test uses the ungated drivers, and no workflow holds a race key', () => {
   const root = new URL('../', import.meta.url), management = new URL('./', import.meta.url);
@@ -396,7 +372,8 @@ test('only the race test uses the ungated drivers, and no workflow holds a race 
   if (whole) assert.ok(files['.github/workflows/ci.yml']);
   assert.deepEqual(wrongUses(files), []);
   // The controls: each of these must be found.
-  const bad = { 'management/worker.mjs': "import { ungatedD1Driver as d } from './d1-driver.mjs'", 'management/a.mjs': "import x from './race/call.mjs'",
+  const bad = { 'management/fixtures/other.mjs': "import { ungatedBunnyDriver } from '../bunny-driver.mjs'",
+    'management/install/store-ops.mjs': "import { ungatedD1Driver } from '../d1-driver.mjs'", 'management/worker.mjs': "import { ungatedD1Driver as d } from './d1-driver.mjs'", 'management/a.mjs': "import x from './race/call.mjs'",
     'management/b.mjs': 'await import("../management/race/cli.mjs")', '.github/workflows/x.yml': 'env:\n  RACE_BUNNY_API_KEY: ${{ secrets.X }}' };
   assert.deepEqual(wrongUses({ ...bad, 'management/ok.mjs': "import { d1Driver } from './d1-driver.mjs'", '.github/workflows/ok.yml': 'PF_TRACE_PHP_RUNS: 1' }), Object.keys(bad));
 });
@@ -532,7 +509,7 @@ test('move test: local SQLite passes and the store without the writer row is red
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.writesAfterThePause > 0 && report.usage.written < 20000);
-  assert.deepEqual([report.control.redKinds, report.control.notRed], [28, []]);
+  assert.deepEqual([report.control.redKinds, report.control.notRed], [29, []]);
 });
 
 test('move test: a provider on which the old writer can write fails, and a control that is not red fails', async () => {
@@ -541,17 +518,17 @@ test('move test: a provider on which the old writer can write fails, and a contr
   assert.deepEqual([verdict, faults.length], ['fail', 1]);
   assert.match(faults[0], /tenant\.add 'won' !== 'refused'/);
   assert.equal(bad.verdict, 'fail');
-  // This driver repairs one kind of write of the control. So only 27 kinds are red.
+  // This driver repairs one kind of write of the control. So only 28 kinds are red.
   const green = await movePart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
     ({ sql: list[0].params.includes('passkey.disable') ? sql.replaceAll(' OR 1 = 1)', ')') : sql, params }))) }));
   assert.ok(green.control.writesAfterThePause > 0);
-  assert.deepEqual([green.control.redKinds, green.control.notRed], [27, ['passkey.disable']]);
+  assert.deepEqual([green.control.redKinds, green.control.notRed], [28, ['passkey.disable']]);
   assert.deepEqual([green.control.verdict, green.verdict], ['NOT RED', 'fail']);
   assert.ok(Object.values(green.cases).every(c => c.verdict === 'pass'));
   const none = await movePart(driver => ({ ...driver, work: 'test-change' }), { controlPauses: 0 });
   assert.deepEqual([none.work.declared, none.work.used], ['test-change', 'any'], 'the result does not show the lifted limit');
   assert.match(none.work.liftedFor, /each store method/);
-  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 28]);
+  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 29]);
 });
 
 test('move test: a pause that no write meets is not valid, and the row limit stops the run', async () => {
@@ -582,35 +559,53 @@ test('move test: a case with a lost reply runs again, and a case with no reply s
     }
     return value;
   } }));
-  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 28]);
+  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 29]);
   lost = Infinity;
   const never = await movePart(adapt);
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
 });
 
-test('the local libSQL server does no automatic checkpoint, and a run that does not pass shows the end of its log', async () => {
-  // This server refuses each request, so the run and the contract do not pass.
-  const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')), sqld = join(dir, 'sqld');
+// Rehearse with a local server that refuses each request, so no part can pass.
+// starts is the number of servers that this command started. A server that nobody
+// closes stops by itself, so a fault does not leave a process behind.
+function rehearseRefused(...args) {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-race-test-')), sqld = join(dir, 'sqld'), list = join(dir, 'starts');
   const flags = globalThis.Deno ? ['run', '-A', '--quiet'] : [];
-  writeFileSync(join(dir, 'server.mjs'), `import { createServer } from 'node:http';
+  writeFileSync(join(dir, 'server.mjs'), `import { appendFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import process from 'node:process';
 const port = process.argv[process.argv.indexOf('--http-listen-addr') + 1].split(':')[1];
+appendFileSync(${JSON.stringify(list)}, 'start\\n');
+setTimeout(() => process.exit(), 20000);
 console.log('too old '.repeat(2000) + 'interval ' + process.env.SQLD_CHECKPOINT_INTERVAL_S);
 createServer((q, r) => { r.statusCode = q.url === '/health' ? 200 : 401; r.end(); }).listen(port, '127.0.0.1');
 `);
   writeFileSync(sqld, `#!/bin/sh\nexec "${process.execPath}" ${flags.join(' ')} "${join(dir, 'server.mjs')}" "$@"\n`, { mode: 0o700 });
   try {
-    const { status, stdout } = spawnSync(process.execPath, [...flags, fileURLToPath(new URL('./race/cli.mjs', import.meta.url)), 'rehearse', 'bunny', '--sqld', sqld],
+    const result = spawnSync(process.execPath, [...flags, fileURLToPath(new URL('./race/cli.mjs', import.meta.url)), 'rehearse', 'bunny', '--sqld', sqld, ...args],
       { encoding: 'utf8', timeout: 30000 });
-    assert.equal(status, 1, stdout);
-    const ends = stdout.split('the end of the server log:\n').slice(1);
-    assert.equal(ends.length, 2, 'the race and the contract each show their server log');
-    for (const end of ends) {
-      assert.match(end, /^[^\n]*interval 3600\n/);
-      assert.ok(end.split('\n')[0].length < 8001, 'the log has a limit');
-    }
-    assert.match(stdout, /not a live result\. The local libSQL server ran with SQLD_CHECKPOINT_INTERVAL_S=3600, so it did no automatic checkpoint/);
+    return { ...result, starts: readFileSync(list, 'utf8').split('\n').length - 1 };
   } finally { rmSync(dir, { recursive: true }); }
+}
+
+test('the local libSQL server does no automatic checkpoint, and a run that does not pass shows the end of its log', () => {
+  const { status, stdout, starts } = rehearseRefused();
+  assert.equal(status, 1, stdout);
+  assert.equal(starts, 2, 'one server for the race and one for the contract');
+  const ends = stdout.split('the end of the server log:\n').slice(1);
+  assert.equal(ends.length, 2, 'the race and the contract each show their server log');
+  for (const end of ends) {
+    assert.match(end, /^[^\n]*interval 3600\n/);
+    assert.ok(end.split('\n')[0].length < 8001, 'the log has a limit');
+  }
+  assert.match(stdout, /not a live result\. The local libSQL server ran with SQLD_CHECKPOINT_INTERVAL_S=3600, so it did no automatic checkpoint/);
+});
+
+// The passkey test has no contract. A server that nothing closes keeps the command open (#3959).
+test('a rehearsal with no contract starts one server and stops after its result', () => {
+  const { status, stdout, starts } = rehearseRefused('--test', 'passkeys');
+  assert.match(stdout, /^offline /m);
+  assert.deepEqual({ status, starts }, { status: 1, starts: 1 });
 });
 
 test('move test: the judge reads the stored rows', () => {
@@ -720,6 +715,108 @@ test('passkey test: a lost reply starts the case again, and the row limit stops 
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
   const full = await flowPart(undefined, { maxRows: 100 });
   assert.deepEqual([full.verdict, full.usage.written], ['stopped', 0]);
+});
+
+// The store turns a failure into 'unknown'. The result must still name its cause, under its case. The verdict stays red.
+const failing = (match, times = 1) => driver => ({ ...driver, async atomic(list) {
+  if (times > 0 && list.some(({ sql, params }) => match(sql, params))) {
+    times--;
+    throw new StoreError('unknown', { cause: new Error('Status 418 at https://a.example/x') });
+  }
+  return driver.atomic(list);
+} });
+const named = ({ count, list }) => [count, list.map(row => [row.lost, /Status 418 at <address>/.test(row.cause), row.sinceStart >= 0])];
+const hiddenCause = [1, [[false, true, true]]], noFailure = { count: 0, list: [] };
+
+test('passkey test: a failed case names the failure that the store hides', async () => {
+  const report = await flowPart(failing((sql, params) => params.includes('passkey.accept')));
+  const [first, second] = Object.values(report.cases);
+  assert.deepEqual([first.verdict, first.triedAgain, report.verdict, report.failed], ['fail', 0, 'fail', 1]);
+  assert.match(first.faults[0], /unknown/);
+  assert.deepEqual([named(first.failures), second.failures, report.noReplies.count], [hiddenCause, noFailure, 0]);
+  assert.equal(report.control.verdict, 'red, as expected');
+});
+
+test('move test: a failed case names the failure that the store hides', async () => {
+  const report = await movePart(failing((sql, params) => params.includes('store.restore')));
+  const [first, second] = Object.values(report.cases);
+  assert.deepEqual([first.verdict, first.triedAgain, report.verdict], ['fail', 0, 'fail']);
+  assert.deepEqual([named(first.failures), second.failures, report.noReplies.count], [hiddenCause, noFailure, 0]);
+});
+
+test('race: a failed case and a run that stopped name the failure that the store hides', async () => {
+  const whole = (await raceWith(failing(sql => /CREATE TRIGGER fail_run/.test(sql)))).report;
+  const { verdict, failures } = whole.cases['a later statement that fails leaves nothing behind'];
+  assert.deepEqual([verdict, whole.verdict, named(failures)], ['fail', 'stopped', hiddenCause]);
+  // The first revocation of this process. The clients do not use this driver.
+  const { report } = await raceWith(failing((sql, params) => params.includes('token.revoke')));
+  assert.deepEqual([report.verdict, report.cause.what, named(report.cause.failures)], ['stopped', 'A change of authority was not stored', hiddenCause]);
+});
+
+// The real test Worker on SQLite, behind a network that can answer for it. network(body) gives a reply, or null
+// if the request reaches the Worker.
+async function behindNetwork(network, run) {
+  const db = new DatabaseSync(':memory:'), env = { RACE_KEY: 'k', RACE_END: String(Date.now() + 600000), DB: fakeD1(db) };
+  const real = globalThis.fetch, seen = { requests: 0 };
+  globalThis.fetch = async (url, init) => {
+    seen.requests++;
+    return network(String(init.body), seen.requests) ?? testWorker.fetch(new Request(url, init), env);
+  };
+  try { return { report: await run({ kind: 'worker', url: 'https://w.example/', key: 'k' }), seen }; }
+  finally { globalThis.fetch = real; db.close(); }
+}
+const notFound = marked => new Response('not found', { status: 404, headers: marked ? { [MARK]: '1' } : {} });
+// Each run gets a clock that does not wait. It writes down each wait in milliseconds.
+const onFlow = waits => target => runFlow(target, { maxRows: Infinity, pause: async ms => { waits.push(ms); } });
+const onMove = waits => target => runMove(target, { pause: async ms => { waits.push(ms); } });
+const onRace = waits => target => runRace(target, { plan: TINY, againWait: 1, pause: async ms => { waits.push(ms); } });
+
+test('a new address: only a 404 without the mark of the Worker is a lost reply', async () => {
+  for (const [status, marked, lost] of [[404, false, true], [404, true, false], [403, false, false], [403, true, false], [429, false, false]]) {
+    await behindNetwork(() => new Response('', { status, headers: marked ? { [MARK]: '1' } : {} }), async target => {
+      const error = await connect(target).driver.atomic([s('SELECT 1')]).then(() => null, e => e);
+      assert.deepEqual([error.kind, !!lostBy(error)], ['unknown', lost], status + ' ' + marked);
+      assert.match(reason(error), new RegExp(status + (marked ? '$' : ', not from the test Worker$')));
+    });
+  }
+});
+
+test('a new address: a 404 without the mark starts the case again, and the result shows it', async () => {
+  let sent = 0;
+  const waits = [];
+  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(false) : null, onFlow(waits));
+  assert.deepEqual(waits, [10000]);
+  const [first] = Object.values(report.cases);
+  assert.deepEqual([report.verdict, report.failed, first.verdict, first.triedAgain, report.noReplies.count], ['pass', 0, 'pass', 1, 1]);
+  assert.deepEqual(first.failures.list.map(row => [row.lost, row.cause]), [[true, 'HTTP 404, not from the test Worker']]);
+});
+
+test('a new address: a 404 with the mark is an answer and fails the case', async () => {
+  let sent = 0;
+  const waits = [];
+  const { report } = await behindNetwork(body => body.includes('passkey.accept') && !sent++ ? notFound(true) : null, onFlow(waits));
+  assert.deepEqual(waits, []);
+  const [first] = Object.values(report.cases);
+  assert.deepEqual([report.verdict, report.failed, first.verdict, first.triedAgain, report.noReplies.count], ['fail', 1, 'fail', 0, 0]);
+  assert.match(first.failures.list[0].cause, /Worker status 404$/);
+});
+
+test('a new address: a constant 404 stops each of the three runs and is never a pass', async () => {
+  for (const [name, run, stopped] of [['passkeys', onFlow, 'A case got no reply'], ['move', onMove, 'A case got no reply'],
+    ['race', onRace, 'A check got no reply']]) {
+    const waits = [], { report, seen } = await behindNetwork(() => notFound(false), run(waits));
+    assert.deepEqual(waits, [10000, 10000], name);
+    assert.deepEqual([report.verdict, report.stopped, report.cause.what, seen.requests], ['stopped', stopped, 'HTTP 404, not from the test Worker', 3], name);
+    assert.ok(Object.values(report.cases).every(c => c.verdict !== 'pass'), name);
+  }
+});
+
+test('a new address: only a 404 without the mark waits before the next try', async () => {
+  // A 503 is a lost reply too. It has no such wait. The start checks of the race keep their own short one.
+  for (const [name, run, expected] of [['passkeys', onFlow, []], ['move', onMove, []], ['race', onRace, [1, 1]]]) {
+    const waits = [], { report, seen } = await behindNetwork(() => new Response('', { status: 503 }), run(waits));
+    assert.deepEqual([report.verdict, report.cause.what, seen.requests, waits], ['stopped', 'HTTP 503', 3, expected], name);
+  }
 });
 
 test('passkey test: the dump leaves out only the tables of the provider, and names them', async () => {
@@ -1138,12 +1235,13 @@ test('the result shows only the regions that the provider shows', async () => {
   }
 });
 
-function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404 } = {}) {
+function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404, answers = [] } = {}) {
   const d1 = new Map(), scripts = new Map(workers.map(name => [name, []])), log = [];
   const fetcher = async (input, { method, body, headers }) => {
     const url = new URL(input), path = url.pathname.replace('/client/v4/accounts/' + ACCOUNT, '');
     log.push([method, path, body]);
     const reply = (result, status = 200) => Response.json({ success: status === 200, result }, { status });
+    if (url.hostname.endsWith('.workers.dev') && (answers.shift() ?? 200) !== 200) return new Response('', { status: 404 });
     if (url.hostname.endsWith('.workers.dev')) return scripts.has(url.hostname.split('.')[0]) ? Response.json({ ok: true, value: { colo: 'EWR', database: 'WEUR' } }) : new Response('', { status: 404 });
     assert.equal(headers.authorization, 'Bearer ' + KEY);
     if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
@@ -1185,6 +1283,27 @@ test('live D1 run: one database and one Worker, both with their own proof', work
   const left = Number(bindings[2].text) - Date.now();
   assert.ok(left > 0 && left <= 7200000, 'the Worker has no near end');
   for (const text of [JSON.stringify(result), lines.join('\n')]) for (const secret of [KEY, ACCOUNT, 'uuid-1', 'workers.dev', record.secrets.key]) assert.ok(!text.includes(secret));
+}));
+
+test('a new Worker is ready only after 5 good replies in sequence, with a wait between them', workspace(async dir => {
+  const fake = fakeCloudflare({ answers: [200, 200, 200, 404] }), events = [];
+  const provider = fetcher => cloudflare({ account: ACCOUNT, token: KEY, wait: async ms => { events.push(ms); },
+    fetcher: (url, options) => { if (new URL(url).hostname.endsWith('.workers.dev')) events.push(options.headers.connection ?? 'later'); return fetcher(url, options); } });
+  const { result, lines } = await run(dir, fake, { ...onCloudflare, provider });
+  assert.equal(result.verdict, 'pass', lines.join('\n'));
+  // 3 good replies, a 404 and 5 good replies.
+  assert.deepEqual(events.slice(0, 17), Array.from({ length: 17 }, (_, i) => i % 2 ? 2000 : 'close'));
+  assert.ok(!events.slice(17).includes('close'), 'more replies than necessary');
+}));
+
+test('a new Worker that never gives 5 good replies in sequence stops the run', workspace(async dir => {
+  const fake = fakeCloudflare({ answers: Array.from({ length: 30 }, (_, i) => i % 5 === 4 ? 404 : 200) });
+  const { result } = await run(dir, fake, onCloudflare);
+  assert.match(result.cause.what, /gave no good reply/);
+  assert.equal(result.verdict, 'fail');
+  assert.equal(fake.d1.size + fake.scripts.size, 0);
+  // The address never counted as good, so its 404 after the delete proves nothing about the secret.
+  assert.equal(result.teardown.testSecret, 'NOT confirmed');
 }));
 
 test('no Worker is uploaded if its name is not shown to be free', async () => {

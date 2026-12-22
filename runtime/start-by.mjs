@@ -1,3 +1,4 @@
+import { mayWrite } from './object-error.mjs';
 import { noStoreAnywhere } from './perf-headers.mjs';
 import { secondsMs, objectCallExempt } from './object-deadline.mjs';
 // #708: a request still QUEUED in a PHP object when its caller has given up must never run. A checkout would commit
@@ -121,8 +122,8 @@ export function disconnectSignal(env, signal) {
 // reads this; it exists so the Worker answers instead of throwing an AbortError (an exception outcome, which doctor
 // counts as a failure). An object run that started is never cancelled (measured on the edge, #721), so a method that
 // may write says unknown.
-export function disconnectAnswer(method) {
-	const safe = ['GET', 'HEAD', 'OPTIONS'].includes(String(method || '').toUpperCase());
+export function disconnectAnswer(request) {
+	const safe = !mayWrite(request);
 	const headers = new Headers({ 'content-type': 'text/plain; charset=utf-8', 'x-write-loss': safe ? 'none' : 'unknown' });
 	noStoreAnywhere(headers);
 	return new Response('The connection closed before the answer.\n', { status: 499, headers });
