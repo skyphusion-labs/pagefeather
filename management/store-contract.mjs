@@ -4,6 +4,7 @@
 // schema.sql. reopen() gives a second driver on the same database, or the same
 // driver if the provider has no connection. The cases use only the driver.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { actions } from './actions.mjs';
 import { issueToken } from './auth.mjs';
@@ -482,7 +483,8 @@ export const contractCases = {
     assert.equal(events.size, 28);
     const chain = await rows(f, 'SELECT digest, previous FROM audit ORDER BY seq');
     chain.forEach((row, i) => assert.equal(row.previous, i ? chain[i - 1].digest : null));
-    assert.deepEqual(await f.store.audit.verify(), { ok: true, count: chain.length, last: chain.at(-1).digest });
+    const { full, ...checked } = await f.store.audit.verify();
+    assert.deepEqual(checked, { ok: true, count: chain.length, last: chain.at(-1).digest });
   },
 
   async 'operations: retry, cancel, expiry and scope'(host, create) {
@@ -756,7 +758,9 @@ export const contractCases = {
     const f = await setup(host, create);
     await kind(f.store.challenges.confirm({ ...await confirmable(f), claimId: id() }), 'won');
     const before = await rows(f, 'SELECT * FROM audit ORDER BY seq');
-    const clean = { ok: true, count: before.length, last: before.at(-1).digest };
+    const { full } = await f.store.audit.verify();
+    assert.match(full, /^[a-f0-9]{64}$/);
+    const clean = { ok: true, count: before.length, last: before.at(-1).digest, full };
     assert.deepEqual(await f.store.audit.verify(), clean);
     assert.deepEqual(await f.store.audit.verify({ pageSize: 3 }), clean);
     await raw(f, 'DROP TRIGGER audit_update');
@@ -776,6 +780,42 @@ export const contractCases = {
     await raw(f, 'DELETE FROM audit WHERE seq = ?', before[4].seq);
     assert.deepEqual(await f.store.audit.verify(),
       { ok: false, seq: before[5].seq, claimId: before[5].claim_id, reason: 'previous' });
+  },
+
+  async 'audit: a digest kept outside the store shows each change'(host, create) {
+    const f = await setup(host, create);
+    const kept = await f.store.audit.verify();
+    const list = await rows(f, 'SELECT * FROM audit ORDER BY seq');
+    await raw(f, 'DROP TRIGGER audit_update');
+    await raw(f, 'DROP TRIGGER audit_delete');
+    // A party who can write to the database changes a row and repairs the chain.
+    // The rule for the digest of a row is public, so take it from a real row.
+    const other = (await rows(f, 'SELECT * FROM audit WHERE seq = ?', list[3].seq))[0];
+    const digest = createHash('sha256').update(JSON.stringify([1, other.claim_id, other.event, other.tenant, other.site,
+      other.subject, 'operator:other'])).digest('hex');
+    await raw(f, "UPDATE audit SET actor = 'operator:other', digest = ? WHERE seq = ?", digest, list[3].seq);
+    await raw(f, 'UPDATE audit SET previous = ? WHERE seq = ?', digest, list[4].seq);
+    const repaired = await f.store.audit.verify();
+    assert.deepEqual({ ...repaired, full: kept.full }, kept, 'verify alone does not show it');
+    assert.notEqual(repaired.full, kept.full);
+    await raw(f, 'UPDATE audit SET actor = ?, digest = ? WHERE seq = ?', other.actor, other.digest, other.seq);
+    await raw(f, 'UPDATE audit SET previous = ? WHERE seq = ?', other.digest, list[4].seq);
+    assert.deepEqual(await f.store.audit.verify(), kept, 'control');
+    await raw(f, 'UPDATE audit SET at = at + 1 WHERE seq = ?', other.seq);
+    const moved = await f.store.audit.verify();
+    assert.deepEqual({ ...moved, full: kept.full }, kept);
+    assert.notEqual(moved.full, kept.full, 'at');
+    await raw(f, 'UPDATE audit SET at = at - 1 WHERE seq = ?', other.seq);
+    // More rows later do not stop a check of the old part.
+    await kind(f.store.tenants.add({ claimId: id(), actor: 'op', tenant: 'later' }), 'won');
+    assert.notEqual((await f.store.audit.verify()).full, kept.full);
+    for (const pageSize of [2, kept.count, 500]) {
+      assert.deepEqual(await f.store.audit.verify({ count: kept.count, pageSize }), kept);
+    }
+    await raw(f, 'DELETE FROM audit WHERE seq >= ?', list.at(-1).seq);
+    assert.equal((await f.store.audit.verify()).ok, true, 'control: lost last rows look good');
+    assert.deepEqual(await f.store.audit.verify({ count: kept.count }), { ok: false, seq: null, claimId: null, reason: 'count' });
+    await assert.rejects(f.store.audit.verify({ count: 0 }), /Invalid store input: count/);
   },
 
   async 'audit: each row names who acted, and a page is not an operator'(host, create) {

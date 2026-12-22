@@ -72,9 +72,14 @@ export async function shortCode(publicKey) {
   return (await sha256(publicKey)).slice(0, 16).match(/.{4}/g).join('-');
 }
 
-// An audit row stores this digest. It has no secret key, so it finds a changed
-// row, but not a chain that was made again from that row to the end.
+// An audit row stores this digest. The host makes it before the write, so it
+// cannot cover seq, at and previous. It has no secret key, so it finds damage,
+// but not a change by a party who can write to the database.
 const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+// The digest of all rows up to this one, with each column. The store never
+// holds it, so a value that the operator keeps outside shows each change.
+const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,
+  row.event, row.subject, row.actor, row.at, row.digest, row.previous]));
 
 export const newClaimId = () => crypto.randomUUID();
 
@@ -598,20 +603,30 @@ export function managementStore(driver, { storeId, generation }) {
         WHEN 'passkey' THEN (SELECT principal FROM passkeys WHERE tenant = a.tenant AND site = a.site
           AND credential_id = substr(a.actor, 9)) END AS principal
       FROM audit a WHERE a.tenant = ${tenant} ORDER BY a.seq`),
-    // Read all rows of the store in order and give the first bad row. Keep the
-    // count and the last digest in another place: only they show lost last rows.
-    async verify({ pageSize = 500 } = {}) {
+    // Read the rows of the store in order and give the first bad row. Keep count
+    // and full outside the store. Give that count again to stop at the same row
+    // later, and compare full. verify alone cannot show a change by a party who
+    // can write to the database.
+    async verify({ pageSize = 500, count: end = null } = {}) {
       check({ pageSize }, { pageSize: 'positive' });
-      let count = 0, seq = 0, last = null;
+      if (end !== null) check({ count: end }, { count: 'positive' });
+      let count = 0, seq = 0, last = null, full = null;
       for (;;) {
-        const page = await read(sql`SELECT * FROM audit WHERE seq > ${seq} ORDER BY seq LIMIT ${pageSize}`);
+        const limit = end === null ? pageSize : Math.min(pageSize, end - count);
+        const page = await read(sql`SELECT * FROM audit WHERE seq > ${seq} ORDER BY seq LIMIT ${limit}`);
         for (const row of page) {
           const reason = row.previous !== last ? 'previous' : row.digest !== await auditDigest(row) ? 'digest' : null;
           if (reason) return { ok: false, seq: row.seq, claimId: row.claim_id, reason };
           ({ seq, digest: last } = row);
+          full = await fullDigest(full, row);
           count++;
         }
-        if (page.length < pageSize) return { ok: true, count, last };
+        if (count === end) return { ok: true, count, last, full };
+        if (page.length < limit) {
+          // Fewer rows than the operator counted before.
+          if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };
+          return { ok: true, count, last, full };
+        }
       }
     },
   };

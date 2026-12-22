@@ -184,7 +184,7 @@ test('direct authority changes require fixture activation and valid transitions'
 
 // This code writes version 1 stores only. Each guard has a control: the same call
 // is accepted after the version marker changes.
-async function versionTwo(call) {
+async function versionTwo(call, marker = 'SELECT 1') {
   const db = new DatabaseSync(':memory:');
   try {
     await testStore(db, { tenant: 't', sites: ['s'], people: { p: [['s', 'operations.read']] } });
@@ -192,10 +192,11 @@ async function versionTwo(call) {
     db.exec("CREATE TABLE controller_store_identity (singleton INTEGER PRIMARY KEY, store_id TEXT); INSERT INTO controller_store_identity VALUES (1, 'v2')");
     const authority = { assertChanging() {}, withWriter: (lease, fn) => fn() };
     const adapter = sqliteStateAdapter(db, { storeId: 'v2', controllerId: 'c', authority });
+    db.exec(marker);
     const before = rows();
     assert.throws(() => call(db, adapter), refused('incompatible'));
     assert.equal(rows(), before);
-    db.exec('UPDATE schema_version SET version = 1');
+    db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER); DELETE FROM schema_version; INSERT INTO schema_version VALUES (1)');
     call(db, adapter);
     assert.notEqual(rows(), before, 'control');
   } finally { db.close(); }
@@ -212,6 +213,27 @@ test('guard 17: a version 1 writer never changes a version 2 store', () => versi
   adapter.runWrite({ storeId: 'v2', controllerId: 'c' }, store => store.exec('DELETE FROM tokens'))));
 test('guard 18: a transfer never revokes the tokens of a version 2 store', () => versionTwo((db, adapter) =>
   adapter.revokeTokens(1)));
+test('guard 19: the version is read inside the transaction that revokes', () => fixture(async f => {
+  // Another connection moves the store to version 2 just before the write lock.
+  const moved = { prepare: text => f.sourceDb.prepare(text), exec(text) {
+    if (text === 'BEGIN IMMEDIATE') f.sourceDb.exec('UPDATE schema_version SET version = 2');
+    return f.sourceDb.exec(text);
+  } };
+  const live = liveTokens(f.sourceDb);
+  assert.ok(live > 0);
+  const make = db => sqliteStateAdapter(db, { storeId: 'store-a', controllerId: 'c', authority: { assertChanging() {} } });
+  assert.throws(() => make(moved).revokeTokens(1), refused('incompatible'));
+  assert.equal(liveTokens(f.sourceDb), live);
+  f.sourceDb.exec('UPDATE schema_version SET version = 1');
+  assert.equal(make(f.sourceDb).revokeTokens(1), live, 'control');
+}));
+test('guard 20: a version 2 store gets no version 1 authority', () => versionTwo(db =>
+  initializeAuthority(db, { storeId: 'v2', controllerId: 'c' })));
+test('guard 21: a store with no version, an empty marker or two versions is refused', async () => {
+  for (const marker of ['DROP TABLE schema_version', 'DELETE FROM schema_version', 'INSERT INTO schema_version VALUES (1)']) {
+    await versionTwo((db, adapter) => adapter.revokeTokens(1), marker);
+  }
+});
 
 test('core refuses live or occupied destinations before calling stageTables', () => fixture(async f => {
   const snapshot = await readSnapshot(f.source);

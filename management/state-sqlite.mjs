@@ -21,9 +21,19 @@ const leaseMatches = (state, lease, phase) => state && lease &&
   state.storeId === lease.storeId && state.controllerId === lease.controllerId &&
   state.generation === lease.generation && state.phase === phase;
 
+// This file reads and writes version 1 stores only. A version 2 store changes
+// only through store.mjs.
+const hasMarker = db => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").get();
+function versionOne(db) {
+  const versions = hasMarker(db) ? db.prepare('SELECT version FROM schema_version').all() : [];
+  if (versions.length !== 1 || versions[0].version !== 1) transferError('incompatible');
+}
+
 export function initializeAuthority(db, { storeId, controllerId }) {
   if (!validId(storeId) || !validId(controllerId)) transferError('authority');
   return transaction(db, () => {
+    // The authority has its own database, without a version marker.
+    if (hasMarker(db)) versionOne(db);
     db.exec(`CREATE TABLE IF NOT EXISTS controller_authority (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), state TEXT NOT NULL
     )`);
@@ -107,12 +117,6 @@ export function sqliteAuthority(db, { fixtureActivation = false } = {}) {
   };
 }
 
-// This file reads and writes version 1 stores only. A version 2 store changes
-// only through store.mjs.
-function versionOne(db) {
-  if (db.prepare('SELECT 1 FROM schema_version WHERE version <> 1').get()) transferError('incompatible');
-}
-
 // Provision a distinct identity for each physical store before registering it with the authority.
 export function initializeStoreIdentity(db, storeId) {
   if (!validId(storeId)) transferError('authority');
@@ -190,8 +194,10 @@ export function sqliteStateAdapter(db, { storeId, controllerId, authority }) {
       authority.assertChanging();
       checkIdentity();
       if (!Number.isSafeInteger(at) || at < 0) transferError('authority');
-      versionOne(db);
-      return transaction(db, () => db.prepare('UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL').run(at).changes);
+      return transaction(db, () => {
+        versionOne(db);
+        return db.prepare('UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL').run(at).changes;
+      });
     },
   };
   storeHandles.set(adapter, { db, storeId, authority });

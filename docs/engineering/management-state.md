@@ -81,25 +81,43 @@ The actor says who acted:
 | `link:<digest>` | A registration link |
 | `page:<name>` | A page that asked for a challenge. The person is not known yet |
 
-`audit.verify()` reads all rows in order and reports the first bad row. The
+`audit.verify()` reads the rows in order and reports the first bad row. The
 reason is `digest` if the row does not agree with its own digest, and `previous`
-if it does not follow the row before it. If all rows are good, it gives the
-number of rows and the last digest.
+if it does not follow the row before it. If all rows are good, it gives:
 
-`audit.verify()` has these limits:
+- `count`: the number of rows
+- `last`: the digest that the last row holds
+- `full`: one digest of all these rows in order, with each column, also the time
 
-- The digest does not cover the time of the row.
-- If the last rows are lost, the other rows are still good. To find this, keep
-  the number of rows and the last digest in another place and compare them.
-- The digest has no secret key. A person who can write to the database can drop
-  the triggers and make a new chain. The audit record does not protect against
-  that person.
+The store never holds `full`. Write down `count` and `full` in a place outside
+the store. Later, run `audit.verify({ count })` with the count that you kept. It
+stops at that row, so new rows do not matter. If `full` is not the value that you
+kept, an old row changed. If the store has fewer rows than that, the reason is
+`count`.
+
+`audit.verify()` alone has these limits. The kept `count` and `full` are
+necessary to find these changes:
+
+- A party who can write to the database can drop the triggers, change a row and
+  repair the digests. `verify()` then says that all rows are good. The digests
+  have no secret key, and `last` can stay the same.
+- The digest that a row holds does not cover the time of the row or the digest
+  of the row before it.
+- If the last rows are lost, the other rows are still good.
+
+A kept value protects only the rows that it counted. It does not show a change
+that was made before you wrote it down.
 
 ## Schema version 2
 
 `management/schema.sql` creates version 2. The service does not create or
 change tables. At startup it refuses each other version, and a store whose
 tables, indexes or triggers are not those of version 2.
+
+Version 2 is in no release yet, so it can still change without a new number. The
+service refuses a version 2 store that an earlier commit made, because its
+tables, indexes or triggers are different. No migration exists for such a store.
+Make it again.
 
 To move a version 1 store:
 

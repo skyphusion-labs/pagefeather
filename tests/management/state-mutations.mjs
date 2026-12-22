@@ -26,7 +26,10 @@ const mutants = [
   ['15', sqlite, "if (!['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())", "if (false && !['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())"],
   ['16', sqlite, "versionOne(db);\n    db.exec('CREATE TABLE", "db.exec('CREATE TABLE"],
   ['17', sqlite, 'versionOne(db); return fn(db);', 'return fn(db);'],
-  ['18', sqlite, "versionOne(db);\n      return transaction(db, () => db.prepare('UPDATE tokens", "return transaction(db, () => db.prepare('UPDATE tokens"],
+  ['18', sqlite, "versionOne(db);\n        return db.prepare('UPDATE tokens", "return db.prepare('UPDATE tokens"],
+  ['19', sqlite, "return transaction(db, () => {\n        versionOne(db);\n        return db", 'versionOne(db);\n      return transaction(db, () => {\n        return db'],
+  ['20', sqlite, 'if (hasMarker(db)) versionOne(db);', ''],
+  ['21', sqlite, 'versions.length !== 1 || versions[0].version !== 1', 'versions.some(row => row.version !== 1)'],
 ];
 
 // The store contract (#3864). Each edit removes one rule from the store, and the
@@ -67,7 +70,10 @@ const storeMutants = [
   ['S29', store, 'row.subject, row.actor]', 'row.subject]', 'audit: verify reports'],
   ['S30', store, "row.previous !== last ? 'previous' : ", '', 'audit: verify reports'],
   ['S31', store, "row.digest !== await auditDigest(row) ? 'digest' : null", 'null', 'audit: verify reports'],
-  ['S32', store, 'if (page.length < pageSize) return', 'return', 'audit: verify reports'],
+  ['S32', store, 'if (page.length < limit) {', 'if (true) {', 'audit: verify reports'],
+  ['S50', store, 'row.at, row.digest, row.previous]', 'row.digest, row.previous]', 'audit: a digest kept outside'],
+  ['S51', store, "if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };", '', 'audit: a digest kept outside'],
+  ['S52', store, 'Math.min(pageSize, end - count)', 'pageSize', 'audit: a digest kept outside'],
   ['S33', store, "sql`o.enrollment_revision IS NOT NULL`,\n          belowLimit(sql`operation_id = ${operationId}`)", 'sql`o.enrollment_revision IS NOT NULL`', 'challenges: the number'],
   ['S34', store, ' AND ${belowLimit(sql`link_digest = ${linkDigest}`)}', '', 'challenges: the number'],
   ['S35', store, 'AND used_claim IS NULL\n    AND expires_at > ${NOW}) <', 'AND used_claim IS NULL) <', 'challenges: the number'],
