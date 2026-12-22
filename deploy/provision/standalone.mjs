@@ -660,6 +660,11 @@ export function packStoreDefault(state, env = {}) {
     ? 'PACK_STORE defaults on (the pack store lets WooCommerce activate under the Free fetch cap of 50; PACK_STORE=off turns it off)'
     : 'PACK_STORE defaults on because the plan could not be read (the Free side, which can bill a Paid account for the stored packs; PACK_STORE=off turns it off)' };
 }
+// pagefeather#2648: the L2 default on Workers Paid. OC_L2_RECORD keeps what the operator set, so a later change of the default
+// leaves that site alone. A live OBJECT_CACHE_L2 alone proves nothing: add writes it for every b-dosql site.
+export const OC_L2_PAID_DEFAULT = 'on';
+export const OC_L2_RECORD = 'OBJECT_CACHE_L2_SET';
+
 export function objectCacheDefaults(state, env = {}) {
   for (const name of ['OBJECT_CACHE', 'OBJECT_CACHE_L2']) {
     const v = env[name];
@@ -668,26 +673,44 @@ export function objectCacheDefaults(state, env = {}) {
   const set = (name) => (env[name] === 'on' || env[name] === 'off' ? env[name] : undefined);
   const paid = state === 'paid';
   const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off'); // undefined: the var is not sent, as today
-  const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');
+  const l2 = set('OBJECT_CACHE_L2') ?? (paid ? OC_L2_PAID_DEFAULT : 'off');
   const chose = (name, value, fromEnv) => (fromEnv ? `${name}=${value} (from your environment)` : `${name}=${value}`);
   const line = `worker add: object cache ${chose('OBJECT_CACHE', cache ?? 'on', set('OBJECT_CACHE') !== undefined)}, ${chose('OBJECT_CACHE_L2', l2, set('OBJECT_CACHE_L2') !== undefined)}. `
     + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
       : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
         : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
   const ps = packStoreDefault(state, env);
-  return { cache, l2, packStore: ps.value, line: `${line} ${ps.note}.` };
+  return { cache, l2, l2Set: set('OBJECT_CACHE_L2'), packStore: ps.value, line: `${line} ${ps.note}.` };
 }
 
 // Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
-export function applyObjectCache(bindings, { cache, l2, packStore }) {
-  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === 'PACK_STORE')));
+export function applyObjectCache(bindings, { cache, l2, l2Set, packStore }) {
+  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === OC_L2_RECORD || b.name === 'PACK_STORE')));
   if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
   const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
   if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
+  if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });
   if (packStore) vars.push({ type: 'plain_text', name: 'PACK_STORE', text: packStore }); // #3212
   const at = out.findIndex((b) => b.type !== 'plain_text');
   out.splice(at < 0 ? out.length : at, 0, ...vars);
   return out;
+}
+
+// pagefeather#2648: what `worker update` does with a b-dosql site's L2 switch. OBJECT_CACHE_L2 in the environment sets it and is
+// recorded. Else a recorded choice stays as it is live. Else a live `on` takes the default; a live `off` never turns on by itself.
+// The OC_KV binding is kept when L2 goes off: `worker remove` finds the namespace by it.
+export function objectCacheAtUpdate(bindings, env = {}, paidDefault = OC_L2_PAID_DEFAULT) {
+  const v = env.OBJECT_CACHE_L2;
+  if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`OBJECT_CACHE_L2 must be on or off, not ${v}. Nothing was uploaded.`);
+  const chosen = v === 'on' || v === 'off' ? v : undefined;
+  if (chosen === 'on' && !bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV')) refuse('worker update: OBJECT_CACHE_L2=on needs an OC_KV binding, and this site has none. Nothing was uploaded.');
+  const textOf = (name) => bindings.find((b) => b.type === 'plain_text' && b.name === name)?.text;
+  const to = chosen ?? (textOf(OC_L2_RECORD) === undefined && textOf('OBJECT_CACHE_L2') === 'on' && paidDefault === 'off' ? 'off' : undefined);
+  if (to === undefined) return { bindings };
+  const out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE_L2' || (chosen && b.name === OC_L2_RECORD))));
+  out.push({ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: to });
+  if (chosen) out.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });
+  return { bindings: out, line: `worker update: OBJECT_CACHE_L2=${to} (${chosen ? 'from your environment' : 'the default; no choice of yours is recorded'})` };
 }
 
 async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
@@ -1040,7 +1063,12 @@ async function readUpdate(ctx, a, env, io) {
     if (!a.placement) refuse('worker update of an approach A site needs --placement <aws|gcp|azure>:<region> or none: an upload without it would drop the placement. Nothing was uploaded.');
     placement = placementOf(a.placement, 'update');
   } else if (a.placement) refuse('--placement is for an approach A site only.');
-  const { bindings } = splitLiveBindings(live);
+  let { bindings } = splitLiveBindings(live);
+  if (kind === 'wp') { // pagefeather#2648
+    const oc = objectCacheAtUpdate(bindings, env);
+    bindings = oc.bindings;
+    if (oc.line) io.err(oc.line);
+  }
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
   return { kind, placement, bindings, bundle, remote };

@@ -697,6 +697,33 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('a Free site (no OC_KV) is removed whole: Worker and bucket deleted, exit 0', rem.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !/LEFT BEHIND/.test(rem.err), `${rem.code} ${rem.err}`);
 }
 
+// ---- pagefeather#2648: the operator's L2 choice is recorded, and only an unrecorded `on` takes a changed default
+{
+  const txt = (name, text) => ({ type: 'plain_text', name, text });
+  const kv = { type: 'kv_namespace', name: 'OC_KV', namespace_id: 'id' };
+  const val = (r, name) => r.bindings.find((b) => b.name === name)?.text;
+  const at = (binds, env = {}, def = 'off') => sa.objectCacheAtUpdate(binds, env, def);
+  const unrec = at([txt('OBJECT_CACHE_L2', 'on'), kv]);
+  ok('#2648 update: an unrecorded on takes the default off, and OC_KV stays', val(unrec, 'OBJECT_CACHE_L2') === 'off' && val(unrec, sa.OC_L2_RECORD) === undefined && unrec.bindings.includes(kv), JSON.stringify(unrec));
+  ok('#2648 update: a recorded on stays on', val(at([txt('OBJECT_CACHE_L2', 'on'), txt(sa.OC_L2_RECORD, 'on'), kv]), 'OBJECT_CACHE_L2') === 'on');
+  ok('#2648 update: an off never turns on by itself', val(at([txt('OBJECT_CACHE_L2', 'off')], {}, 'on'), 'OBJECT_CACHE_L2') === 'off');
+  ok('#2648 update: the default on changes nothing', val(at([txt('OBJECT_CACHE_L2', 'on'), kv], {}, 'on'), 'OBJECT_CACHE_L2') === 'on');
+  const env = at([txt('OBJECT_CACHE_L2', 'off'), kv], { OBJECT_CACHE_L2: 'on' });
+  ok('#2648 update: OBJECT_CACHE_L2 in the environment sets the switch and is recorded', val(env, 'OBJECT_CACHE_L2') === 'on' && val(env, sa.OC_L2_RECORD) === 'on', JSON.stringify(env));
+  let why = '';
+  try { at([txt('OBJECT_CACHE_L2', 'off')], { OBJECT_CACHE_L2: 'on' }); } catch (e) { why = e.message; }
+  ok('#2648 update: on without an OC_KV binding is refused', /needs an OC_KV binding/.test(why), why);
+  const st = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  const rec = () => st.scripts.get('blog').meta.bindings.find((b) => b.name === sa.OC_L2_RECORD)?.text;
+  ok('#2648 add records OBJECT_CACHE_L2 from the environment', rec() === 'on', rec());
+  const u = await go(['update', 'blog'], st, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
+  ok('#2648 update uploads the new choice and records it', u.code === 0 && rec() === 'off' && st.scripts.get('blog').meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text === 'off', `${u.code} ${u.err}`);
+  const st2 = makeCf({ plan: 'paid' });
+  await go(['add', '--kind', 'wp', 'blog'], st2);
+  ok('#2648 add records nothing when the operator set nothing', !st2.scripts.get('blog').meta.bindings.some((b) => b.name === sa.OC_L2_RECORD));
+}
+
 // ---- pagefeather#3212: PACK_STORE defaults on for Free or an unknown plan, unchanged on Paid; the environment wins; a bad value is refused before a write
 {
   const packOf = (st) => st.scripts.get('blog')?.meta.bindings.find((b) => b.type === 'plain_text' && b.name === 'PACK_STORE')?.text;
