@@ -145,7 +145,7 @@ test('bunny: after the script is gone, only the link that was kept before its de
   await world.edit(record => { Object.assign(record.steps.pullzone, { id, name: world.state.pullzones.get(id).Name }); });
   const changed = await world.run('remove');
   assert.equal(changed.code, 3, changed.text);
-  assert.match(changed.text, /has another name at its id\. It was not deleted/);
+  assert.match(changed.text, /cannot be shown to be of this install/);
   assert.ok(world.state.pullzones.has(id));
   await world.edit(record => { record.steps.pullzone = { ...kept.steps.pullzone, link: undefined }; });
   assert.equal((await world.run('remove')).code, 3, 'no kept link');
@@ -273,10 +273,52 @@ test('bunny: a delete that was sent with another key ends only by the named opti
   const accepted = await world.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
   assert.equal(accepted.code, 3, accepted.text);
   assert.match(accepted.text, /is recorded as removed because you accepted it/);
+  assert.match(accepted.text, /^recorded as removed, not proven: database /m);
+  assert.doesNotMatch(accepted.text, /^removed: database/m);
   assert.ok((await world.read()).steps.database.unproven);
   const after = await world.run('remove');
-  assert.equal(after.code, 0, after.text);
+  assert.equal(after.code, 3, after.text);
   assert.match(after.text, /removed by your choice, not proven: database/);
+  assert.doesNotMatch(after.text, /Everything in the record/);
+}));
+
+// A record edited by hand: the script marked as deleted, and a kept link to a zone of someone else.
+test('bunny: a hand-written link is not believed while the script is there', () => fixture('bunny', async world => {
+  await installed(world);
+  const other = await otherZone(world);
+  await world.edit(record => {
+    record.steps.script.state = 'deleted';
+    record.steps.pullzone = { ...record.steps.pullzone, id: other, name: world.state.pullzones.get(other).Name,
+      link: `${record.steps.script.id}/${other}` };
+  });
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.ok(world.state.pullzones.has(other), removed.text);
+  assert.equal(world.state.scripts.size, 1);
+  assert.match(removed.text, /because the script is gone|has another name at its id/);
+}));
+
+test('bunny: a pull zone that cannot be shown to be ours tells the owner what to do', () => fixture('bunny', async world => {
+  await installed(world);
+  const [id] = world.state.scripts.keys();
+  world.state.scripts.delete(id);
+  await world.edit(record => { record.steps.script.state = 'deleted'; });
+  const removed = await world.run('remove');
+  assert.equal(removed.code, 3, removed.text);
+  assert.match(removed.text, /delete it in the Bunny dashboard\. Then delete the record file/);
+}));
+
+test('the simulated bunny refuses a token from its expires_at', () => fixture('bunny', async world => {
+  await installed(world);
+  const [database] = world.state.databases.keys();
+  const made = await (await world.cloud.fetchImpl(`https://api.bunny.net/database/v2/databases/${database}/auth/generate`,
+    { method: 'PUT', body: JSON.stringify({ authorization: 'full-access', expires_at: new Date(Date.now() + 60000).toISOString() }) })).json();
+  const read = async () => (await world.cloud.fetchImpl(`https://${database.replace("_", "-")}-fake.lite.bunnydb.net/v2/pipeline`, { method: 'POST',
+    headers: { authorization: 'Bearer ' + made.token },
+    body: JSON.stringify({ requests: [{ type: 'batch', batch: { steps: [{ stmt: { sql: 'SELECT 1 AS n' } }] } }] }) })).status;
+  assert.equal(await read(), 200);
+  world.state.now = () => Date.now() + 120000;
+  assert.equal(await read(), 401);
 }));
 
 test('an unknown step stops install and upgrade, and nothing is sent again', () => fixture('cloudflare', async world => {

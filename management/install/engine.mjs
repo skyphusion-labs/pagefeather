@@ -399,7 +399,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const api = provider.kinds[kind];
     const fail = why => ({ confirmed: false, text: `not confirmed: ${kind} ${step.name} ${why}` });
     const gone = unproven => {
-      const lines = [`removed: ${kind} ${step.name}`];
+      const lines = [`${unproven ? 'recorded as removed, not proven' : 'removed'}: ${kind} ${step.name}`];
       if (unproven) {
         lines.push(`not confirmed: ${kind} ${step.name} is recorded as removed because you accepted it. ` +
           'The delete was sent with another key, and only this key read that it is absent.');
@@ -519,7 +519,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       let confirmed = true;
       for (const kind of foreign) {
         confirmed = false;
-        out(`not confirmed: ${kind} ${record.steps[kind].name} has another name at its id. It was not deleted.`);
+        const { name } = record.steps[kind];
+        if (kind === 'pullzone' && record.steps.script?.state !== 'created') {
+          out(`not confirmed: ${kind} ${name} cannot be shown to be of this install, because the script is gone. ` +
+            'It was not deleted. If it is yours, delete it in the Bunny dashboard. Then delete the record file: ' +
+            '"remove" cannot prove that delete.');
+        } else out(`not confirmed: ${kind} ${name} has another name at its id. It was not deleted.`);
       }
       for (const step of unknownSteps(record)) { confirmed = false; out(unknownLine(step)); }
       const created = kind => record.steps[kind]?.state === 'created' && !foreign.has(kind);
@@ -562,7 +567,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       for (const [kind, step] of Object.entries(record.steps)) {
         if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);
-        if (step.unproven) out(`removed by your choice, not proven: ${kind} ${step.name}`);
+        if (step.unproven) {
+          confirmed = false;
+          out(`removed by your choice, not proven: ${kind} ${step.name}`);
+        }
       }
       for (const kind of provider.order) {
         if (record.steps[kind]?.state === 'deleted') for (const line of await listHints(kind, record.steps[kind])) out(line);

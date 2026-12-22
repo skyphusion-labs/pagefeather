@@ -86,7 +86,12 @@ the account key, `remove` cannot prove that delete, and it exits 3 each time. Fi
 provider dashboard. If the resource is not there, add `--accept-unproven-delete KIND` to
 `remove` (with `--delete-store` for the database). It records the resource as removed, says
 that this is not proven, and exits 3. It takes only a resource whose delete was sent with
-another key.
+another key. Each later `remove` of this record also exits 3.
+
+A Bunny pull zone is deleted only when it is linked to the script of this install. If the script
+is gone and no link was kept, `remove` cannot show that the zone is yours, and it says so. If it
+is yours, delete it in the Bunny dashboard. Then delete the record file, because `remove` cannot
+prove a delete that it did not send.
 
 ## The host name
 
