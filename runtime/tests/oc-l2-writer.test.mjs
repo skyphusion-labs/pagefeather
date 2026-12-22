@@ -124,8 +124,8 @@ test('index.js: every KV put and delete goes through the writer; reads are noted
 	assert.match(src, /const doSet = \(\) => \{\s*if \(req0 && req0\.poisoned\) return;\s*try \{\s*const write = ocL2Writer\(oc, getEnv\)\.set\(kvKey, value, ttl\);\s*if \(write\) ctx\.waitUntil\(write\);/);
 	// #954: an options set during a plugin hold is deferred until the request end.
 	assert.match(src, /const hold = !!\(undo && undo\.pluginStatusHeld\(\) && ocGroupOf\(key\) === 'options'\);\s*if \(!\(undo && undo\.defer\(doSet, hold, key\)\)\) doSet\(\);/);
-	assert.match(src, /ocL2Writer\(oc, getEnv\)\.noteRead\(ocL2Key\(env0, k\), kv\);/);
-	assert.match(src, /oc\.ocCtx\.waitUntil\(ocL2Writer\(oc, getEnv\)\.del\(ocL2Key\(env0, k\)\)\)/);
+	assert.match(src, /ocL2Writer\(oc, getEnv\)\.noteRead\(l2key, kv\);/);
+	assert.match(src, /const l2key = await ocL2KeyNow\(oc, env0, k\); if \(l2key !== null\) \{ try \{ oc\.ocCtx\.waitUntil\(ocL2Writer\(oc, getEnv\)\.del\(l2key\)\)/);
 	assert.match(src, /if \(oc\.ocL2W\) oc\.ocL2W\.beginRequest\(\);/);
 	assert.match(src, /l2w: \{ \.\.\.oc\.ocL2W\.counts \}/);
 });

@@ -541,6 +541,10 @@ If the site database kept no write, the engine returns HTTP 503 with `x-sql-fail
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
+## A rolled-back transaction can leave a value in the persistent object cache (#3966)
+
+This needs the built-in database, `OBJECT_CACHE_L2=on` and `REQUEST_FRAMES=off`. Code that caches a value in an SQL transaction and then runs `ROLLBACK` clears the value from memory, but not from KV or Redis. Another instance of the site can read it until it expires: 60 seconds when the code set no expiry, at most 24 hours. The `options` group and the identity groups (`users`, `user_meta` and the others) never go to that store. We read this in the code. We did not test it.
+
 ## Database move checks row counts (#2374)
 
 The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.

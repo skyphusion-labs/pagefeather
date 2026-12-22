@@ -18,7 +18,7 @@ import { writeLossResponse, statementFailureResponse, wantsJson } from '../write
 import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
-import { objectCacheClear } from './object-cache.mjs';
+import { objectCacheBulkChange } from './object-cache.mjs';
 import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto } from './db-bridge.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
@@ -374,8 +374,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 		return operator(async () => {
 			// Even replace=1 must preserve an unresolved rollback.
 			await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
-			objectCacheClear(oc); // the database changes outside WordPress's cache
 			try {
+				// the database changes outside WordPress's cache (#3851)
+				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
 				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
 				// Replacement removes the old undo schema and trigger generation.
 				if (url.searchParams.get('replace') === '1') dbState.undoLog = null;

@@ -138,6 +138,8 @@ Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key,
 
 Every persistent write has a TTL of at most `OC_L2_TTL_CEILING_S` (86400 s, a constant in `index/pure.mjs`) and at least 60 s (the KV minimum).
 
+With `DB_IN_DO=on` every L2 key also holds a random site token that the object keeps in its storage (#3851): `oc:<site>@<host>:<token>:<key>`. A database import, a WP-CLI run, the install, a flush and a group flush drop the token, so no older entry is read again. An instance that starts with L2 off drops it too. If the token cannot be read, the instance makes no L2 call.
+
 The `options` group goes to L2 only under a versioned key (approach A with `OBJECT_CACHE_VERSIONS=on`), where an options write renames every options key. On b-dosql it stays in the in-memory cache and the database (#3369): the group holds the role table, and a set from an older instance that lands after a change would stay readable until its TTL.
 
 **Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. `worker add` on Workers Paid turns L2 on by default (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.

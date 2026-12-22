@@ -56,7 +56,9 @@ export function ocNamespace(env) {
 	nsMemo = { n, o, ns };
 	return ns;
 }
-export function ocL2Key(env, k) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(k); }
+// token (pagefeather#3851): the site token of an object with its own database, part of the key so that a bulk change leaves
+// every old entry unread. Without one (no object storage: approach A) the key has none.
+export function ocL2Key(env, k, token) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + (token ? token + ':' : '') + encodeURIComponent(k); }
 // Redis layout: one hash per group. hash = oc:<ns>:<encoded group>, field = the encoded pkey. Both are read from the L2 key.
 export function ocL2HashOf(l2key) { const i = l2key.indexOf('%00'); return i < 0 ? l2key : l2key.slice(0, i); }
 export function ocL2FieldOf(l2key) { return l2key.slice(l2key.indexOf(':', 3) + 1); }

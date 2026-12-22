@@ -51,7 +51,7 @@ NS=tests/object-cache-namespace.test.mjs
 
 # #3357: the namespace is dropped from the key (the defect itself).
 mutant "the key has no namespace" index/pure.mjs $NS 'two sites on one store see none of each other' \
-  "'oc:' + ns + ':' + encodeURIComponent(k); }" "'oc:' + encodeURIComponent(k); }"
+  "'oc:' + ns + ':' + (token" "'oc:' + (token"
 # N4: the origin host is left out of the namespace.
 mutant "the namespace is the name alone" index/pure.mjs $NS 'the same SITE_NAME on a different SITE_ORIGIN host shares nothing' \
   "ns = n + '@' + host;" "ns = n;"
@@ -93,7 +93,20 @@ mutant "L2 off is silent" index/object-cache.mjs $NS 'a bad or absent SITE_NAME 
   "if (ocNamespace(env) === null) { l2OffLog('namespace'); return none; }" "if (ocNamespace(env) === null) { return none; }"
 # N3: a literal oc: key built outside the key function.
 mutant "a key is built by hand" index/object-cache.mjs $NS 'no oc: key literal' \
-  "kvKey = ocL2Key(env0, key)" "kvKey = 'oc:' + encodeURIComponent(key)"
+  "return t === null ? null : ocL2Key(env, k, t);" "return t === null ? null : 'oc:' + t + encodeURIComponent(k);"
+# #3851: the site token in the L2 key.
+mutant "the token is not in the key" index/pure.mjs $NS 'an entry is read by the next instance until a bulk change' \
+  "(token ? token + ':' : '') + " ""
+mutant "a bulk change keeps the token" index/object-cache.mjs $NS 'an entry is read by the next instance until a bulk change' \
+  "return oc.token ? oc.token.change() : true;" "return true;"
+mutant "an L2-off start keeps the token" index/object-cache.mjs $NS 'on, write, off, change, on, read gives nothing' \
+  "if (!ocL2On(env)) await oc.token.change();" ""
+mutant "an unreadable token still reaches the store" index/object-cache.mjs $NS 'an unreadable token makes no store call' \
+  "return t === null ? null : ocL2Key(env, k, t);" "return ocL2Key(env, k, t);"
+mutant "a failed change trusts the stored token" index/object-cache.mjs $NS 'a failed token change reports false' \
+  "let t = mustMint ? undefined : await storage.get(OC_TOKEN_STORAGE_KEY);" "let t = await storage.get(OC_TOKEN_STORAGE_KEY);"
+mutant "wp-cli keeps the token after the run" index/runtime-life.mjs $NS 'wp-cli moves the token before and after' \
+  "			await objectCacheBulkChange(oc);" ""
 # #3369: options reach the store without a version in the key (the defect itself).
 mutant "unversioned options reach L2" index/pure.mjs $NS 'a late options set after an options drop' \
   "return g !== 'options' || isVersionedKey(k);" "return true;"

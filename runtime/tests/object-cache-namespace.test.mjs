@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OBJECT_CACHE_BYTES, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
+import { OBJECT_CACHE_BYTES, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
 import { dropOptionsGroup } from '../index/db-bridge.mjs';
+import { runSiteWpCli } from '../index/runtime-life.mjs';
 import { OC_L2_TTL_CEILING_S, ocL2Key, ocNamespace } from '../index/pure.mjs';
 import { REDIS_MAX_BODY_BYTES, REDIS_MAX_REPLY_CHARS, REDIS_READ_BUDGET_MS, REDIS_READ_WORST_CASE_MS, REDIS_READS_PER_REQUEST, REDIS_TIMEOUT_MS } from '../index/redis-object-cache.mjs';
 
@@ -454,3 +455,154 @@ for (const what of ['get', 'set', 'del']) {
 		});
 	}
 }
+
+// pagefeather#3851: a site token in the object's storage is part of every L2 key. A bulk change of the database moves it.
+const doStorage = () => {
+	const m = new Map();
+	const s = { m, fail: {} };
+	for (const n of ['get', 'put', 'delete']) s[n] = async (k, v) => {
+		if (s.fail[n]) throw new Error('storage ' + n + ' failed');
+		if (n === 'get') return m.get(k);
+		if (n === 'put') m.set(k, v); else m.delete(k);
+	};
+	return s;
+};
+// One object instance: the same storage, a new oc (empty memory).
+const instance = async (env, storage) => {
+	const i = isolate(env);
+	await attachOcToken(i.oc, storage, env);
+	return i;
+};
+const G = 'posts\0wp_1';
+const readNew = async (env, storage, k = G) => (await (await instance(env, storage)).op({ op: 'get', k: [k] })).v[0];
+const write = async (i, v, k = G) => { await i.op({ op: 'set', k, v, ttl: 120 }); await i.settle(); };
+
+for (const backend of ['kv', 'redis']) {
+	const setup = () => ({ shared: { kv: kvStore() }, storage: doStorage() });
+	const on = (shared) => envOn(backend, shared, siteVars('alpha'));
+	const off = (shared) => envOn(backend, shared, { ...siteVars('alpha'), OBJECT_CACHE_L2: 'off' });
+
+	test(`${backend}: an entry is read by the next instance until a bulk change, and not after it (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		await write(A, 'OLD');
+		assert.equal(await readNew(on(shared), storage), 'OLD', 'the token is kept in storage');
+		assert.equal(await objectCacheBulkChange(A.oc), true);
+		assert.deepEqual(await A.op({ op: 'get', k: [G] }), { v: [null] }, 'same instance, L1 cleared');
+		assert.equal(await readNew(on(shared), storage), null, 'new instance');
+	});
+
+	test(`${backend}: flush and flush_group move the token (#3851)`, async () => {
+		for (const op of [{ op: 'flush' }, { op: 'flush_group', g: 'posts\0' }]) {
+			const { shared, storage } = setup();
+			const A = await instance(on(shared), storage);
+			await write(A, 'OLD');
+			await A.op(op);
+			assert.equal(await readNew(on(shared), storage), null, op.op);
+		}
+	});
+
+	test(`${backend}: on, write, off, change, on, read gives nothing (#3851)`, async () => {
+		const { shared, storage } = setup();
+		await write(await instance(on(shared), storage), 'OLD');
+		const B = await instance(off(shared), storage);
+		assert.equal(storage.m.size, 0, 'a start with L2 off deletes the token');
+		await objectCacheBulkChange(B.oc);
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: a bulk change with L2 off deletes a stored token (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const B = await instance(off(shared), storage);
+		storage.m.set('oc-token', 'a'.repeat(16)); // any well-formed stored value
+		assert.equal(await objectCacheBulkChange(B.oc), true);
+		assert.equal(storage.m.size, 0);
+	});
+
+	test(`${backend}: a failed token delete at an L2-off start is logged and does not throw (#3851)`, async () => {
+		const { shared, storage } = setup();
+		storage.fail.delete = true;
+		const logs = await withLogs(async () => { await instance(off(shared), storage); });
+		assert.deepEqual(logs, ['{"m":"oc-token-failed","op":"delete"}']);
+	});
+
+	test(`${backend}: an unreadable token makes no store call, and the next good access mints a new one (#3851)`, async () => {
+		const { shared, storage } = setup();
+		await write(await instance(on(shared), storage), 'OLD');
+		const before = l2Calls(backend, shared);
+		storage.fail.get = storage.fail.put = true;
+		const B = await instance(on(shared), storage);
+		await withLogs(async () => {
+			assert.deepEqual(await B.op({ op: 'get', k: [G] }), { v: [null] });
+			await write(B, 'NEW', 'posts\0wp_2');
+			await B.op({ op: 'del', k: [G] }); await B.settle(); // this delete reaches no store, so OLD must never be read again
+		});
+		assert.equal(l2Calls(backend, shared), before);
+		storage.fail = {};
+		assert.deepEqual(await B.op({ op: 'get', k: ['posts\0wp_3'] }), { v: [null] });
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: a failed token change reports false and the old entry is not read (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		await write(A, 'OLD');
+		storage.fail.delete = true;
+		await withLogs(async () => { assert.equal(await objectCacheBulkChange(A.oc), false); });
+		storage.fail = {};
+		assert.deepEqual(await A.op({ op: 'get', k: [G] }), { v: [null] });
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: a set that is held over a bulk change stays under the old token (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		let held = null;
+		const undoLog = { touch() {}, pluginStatusHeld: () => false, cancelDeferred() {}, defer: (fn) => { held = fn; return true; } };
+		await objectCacheOp({ op: 'set', k: G, v: 'OLD', ttl: 120 }, A.getEnv, A.oc, newStats(), () => undoLog, 'iso');
+		await objectCacheBulkChange(A.oc);
+		await write(A, 'OTHER', 'posts\0wp_2'); // the new token is in use
+		held(); await A.settle();
+		assert.equal(await readNew(on(shared), storage), null);
+	});
+
+	test(`${backend}: wp-cli moves the token before and after the run and clears the memory cache (#3851, #3965)`, async () => {
+		const { shared, storage } = setup();
+		const env = on(shared);
+		const A = await instance(env, storage);
+		await write(A, 'OLD');
+		const seen = [];
+		const php = { run: async () => {} };
+		const deps = {
+			oc: A.oc, dropRuntime() {}, dropRuntimeIdle() {},
+			withPhp: (fn) => fn(),
+			boot: async () => {
+				seen.push((await A.op({ op: 'get', k: [G] })).v[0]); // the command's own PHP
+				await write(A, 'DURING');
+				return { php };
+			},
+		};
+		await runSiteWpCli(['option', 'get', 'x'], {}, 'https://alpha.example.com', deps).catch(() => {}); // the fake PHP cannot run it
+		assert.deepEqual(seen, [null], 'moved before the run');
+		assert.deepEqual(await A.op({ op: 'get', k: [G] }), { v: [null] }, 'memory cleared after the run');
+		assert.equal(await readNew(env, storage), null, 'moved after the run');
+	});
+
+	test(`${backend}: wp-cli does not run when the token cannot move (#3851)`, async () => {
+		const { shared, storage } = setup();
+		const A = await instance(on(shared), storage);
+		storage.fail.delete = true;
+		let booted = 0, out;
+		await withLogs(async () => { out = await runSiteWpCli(['option', 'get', 'x'], {}, 'https://alpha.example.com', { oc: A.oc, dropRuntime() {}, dropRuntimeIdle() {}, withPhp: (fn) => fn(), boot: async () => { booted++; return {}; } }); });
+		assert.equal(booted, 0);
+		assert.equal(out.exit, 1);
+	});
+}
+
+test('the object attaches its storage, and import and install move the token (#3851)', () => {
+	const read = (f) => readFileSync(join(HERE, '..', f), 'utf8');
+	assert.match(read('index.js'), /if \(env\.DB_IN_DO === 'on'\) this\.#engine\.attachStorage\(ctx\.storage, env\);/);
+	assert.match(read('index.js'), /const wpCliRuntime = \{[^}]*\boc\b[^}]*\};/);
+	assert.match(read('index/object-request.mjs'), /if \(!\(await objectCacheBulkChange\(oc\)\)\) throw [^\n]*\n\s*const done = importInto\(/);
+	assert.equal(read('index/php-request.mjs').split('await objectCacheBulkChange(oc);').length - 1, 2, 'before and after INSTALL');
+});
