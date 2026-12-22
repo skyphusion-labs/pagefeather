@@ -25,9 +25,10 @@ import { create, loadRecord, newRecord, outside, remove, teardown } from './race
 import { localSqlite } from './race/rehearse.mjs';
 import testWorker from './race/worker.mjs';
 import { sqliteDriver } from './sqlite.mjs';
+import { actions } from './actions.mjs';
 import { managementStore } from './store.mjs';
 import { migrateStore } from './schema.mjs';
-import { contractCases, schemaText } from './store-contract.mjs';
+import { approved, confirmable, contractCases, digestOf, everything, id, kind, rows, schemaText, setup, site, submitWrite, TTL } from './store-contract.mjs';
 import { checkRead, failureKind, gated, StoreError, WORK } from './store-driver.mjs';
 
 const test = globalThis.Deno ? Deno.test : (await import('node:test')).test;
@@ -154,6 +155,58 @@ test('hosted writes: Bunny Database permits only the test change, and a host can
   assert.deepEqual(results, { D1: [WORK.any, 'refused', true, 'refused', true], Bunny: [WORK.testChange, 'unsupported', false, 'refused', true] });
   assert.equal(gated({ read() {}, atomic() {} }, true).work, undefined, 'a driver that does not say');
 });
+
+// The shipped Bunny driver, with work in the store that its limit does not permit.
+// The full store has no limit, on the same database. It puts the work there, and
+// at the end it takes the same input, so only the limit refused it.
+async function otherWorkOnBunny(prepare) {
+  const db = new DatabaseSync(':memory:'), calls = [];
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(schemaText);
+  try {
+    const f = await setup({ driver: shippedDrivers.Bunny(db, calls) });
+    assert.equal(f.driver.work, WORK.testChange);
+    const full = { ...f, store: f.using({ ...f.driver, work: WORK.any }) };
+    const control = await confirmable(f, 'control');
+    const { operationId, send, testChangeIs } = await prepare(f, full, control);
+    const before = await everything(f), claimId = id();
+    calls.length = 0;
+    await kind(send(f.store, { claimId }), 'refused');
+    assert.equal(calls.length, 1, 'the database gets the request and refuses it');
+    const [found] = await rows(f, `SELECT (SELECT count(*) FROM audit WHERE claim_id = ?) AS attempts,
+      (SELECT count(*) FROM approvals WHERE operation_id = o.id AND id = ?) AS approvals,
+      (SELECT count(*) FROM approvals WHERE operation_id = o.id AND consumed_at IS NOT NULL) AS used_approvals,
+      (SELECT count(*) FROM challenges WHERE operation_id = o.id AND used_claim IS NOT NULL) AS used_challenges,
+      o.state, o.run_claim FROM operations o WHERE o.id = ?`, claimId, claimId, operationId);
+    assert.deepEqual({ ...found }, { attempts: 0, approvals: 0, used_approvals: 0, used_challenges: 0, state: 'queued', run_claim: null });
+    assert.equal(await everything(f), before, 'the refusal changed a row');
+    // The control: the test change beside it, with the same store.
+    if (testChangeIs) await kind(send(f.store, { claimId: id(), operationId: control.operationId }), testChangeIs);
+    const run = await kind(f.store.challenges.confirm({ claimId: id(), ...control }), 'won', 'the test change');
+    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId: control.operationId, runClaimId: run.claimId,
+      state: 'completed', result: { code: 0, ok: true } }), 'won');
+    await kind(send(full.store, { claimId: id() }), 'won', 'the same input with no limit');
+  } finally { db.close(); }
+}
+// Only a passkey starts a test change (N23), so a bearer token cannot approve it.
+test('Bunny limit: approve refuses other work that is in the store', () => otherWorkOnBunny(async (f, full) => {
+  const operationId = await submitWrite(full);
+  return { operationId, testChangeIs: 'refused', send: (store, input) => store.approvals.issue({ ...site, operationId,
+    approverDigest: f.lead.digest, configRevision: 'c1', ttl: TTL, ...input }) };
+}));
+test('Bunny limit: claim refuses other work that is in the store', () => otherWorkOnBunny(async (f, full) => {
+  const approval = await approved(full);
+  return { operationId: approval.operationId, testChangeIs: 'refused', send: (store, input) => store.operations.claim({ ...approval, ...input }) };
+}));
+test('Bunny limit: confirm refuses other work that is in the store', () => otherWorkOnBunny(async (f, full, control) => {
+  await kind(f.store.grants.add(f.grant('dev', actions.packagesWrite)), 'won');
+  const operationId = await submitWrite(full, 'install', { request: '{"command":"install"}', action: actions.packagesWrite,
+    changeId: 'install', enrollmentRevision: 1, policyRevision: 1 });
+  const challengeDigest = digestOf();
+  await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm', digest: challengeDigest, operationId, ttl: TTL }), 'won');
+  // The same person and passkey as the control, with a later count.
+  return { operationId, send: (store, input) => store.challenges.confirm({ ...control, operationId, challengeDigest, signCount: 2, ...input }) };
+}));
 
 // Each file of the service that has a driver of its own. The local one needs no
 // gate. A hosted one is on only through its own constant, with a live result.

@@ -63,8 +63,12 @@ So the driver declares a limit, `work`, and the store enforces it. `WORK` in
 
 - `operations.submit` gives `unsupported` for other work. It sends no request to
   the database, so no row is stored.
-- Work can be in the store already, for example after a move from another
-  provider. The SQL that approves, claims or confirms work then gives `refused`.
+- Other work can be in the store already, for example from a service version
+  that had no limit. A state move cancels queued work, so it brings none that
+  can start. The SQL that approves, claims or confirms work refuses it: the
+  answer is `refused`, and no row changes. This request does reach the database,
+  because the action is in the stored row. A check in a separate read could be
+  old at the time of the write.
 - A host cannot change the limit: the shipped driver is frozen, no input of the
   store changes it, and the store reads it one time. A copy of the driver with
   another limit would be possible in code, so a test refuses that in each file of

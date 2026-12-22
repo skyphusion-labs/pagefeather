@@ -247,6 +247,10 @@ const raceMutants = [
   ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],
   ['R81', 'race/flow.mjs', '...(limited ? Object.entries(limitCases) : [])', '', 'passkey test: only the named cases'],
   ['R82', 'fixtures/passkeys-contract.mjs', "name.startsWith('_cf_')", "name.includes('_cf')", 'passkey test: the dump leaves out'],
+  // S85 to S87 are the same edits on the local store.
+  ['R83', store, 'all(startPermitted, queued, tokenApproves', 'all(queued, tokenApproves', 'Bunny limit: approve refuses other work'],
+  ['R84', store, 'all(startPermitted, tokenApproves', 'all(tokenApproves', 'Bunny limit: claim refuses other work'],
+  ['R85', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'Bunny limit: confirm refuses other work'],
 ];
 
 const root = resolve(import.meta.dirname, '../..');
