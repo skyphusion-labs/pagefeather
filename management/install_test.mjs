@@ -349,7 +349,7 @@ Deno.test('the Bunny database list names a page, which the provider demands (sim
 });
 
 // The real drivers, with their constants: nothing is injected here.
-const planted = { drivers: 'x', writes: { cloudflare: true, bunny: true } };
+const planted = { drivers: 'x', writes: true };
 for (const host of ['cloudflare', 'bunny']) {
   Deno.test(`simulated ${host}: a false write constant refuses install before each provider call, and no input changes that`,
     () => fixture(host, async ({ cloud, state, record }) => {
@@ -361,6 +361,11 @@ for (const host of ['cloudflare', 'bunny']) {
       await Deno.writeTextFile(record, JSON.stringify({ record: 1, provider: host, account: 'fake-account',
         name: 'pf-mgmt-aaaaaaaa', origin: null, storeId: 's', generation: 1, steps: {}, store: {}, ...planted }), { mode: 0o600 });
       await install();
+      // A value that is not true or false stops the command before the gate.
+      const saved = JSON.parse(await Deno.readTextFile(record));
+      await Deno.writeTextFile(record, JSON.stringify({ ...saved, writes: { cloudflare: true, bunny: true } }), { mode: 0o600 });
+      await assert.rejects(runManage(['install', '--provider', host, '--record', record], env, { out() {} },
+        { fetchImpl: cloud.fetchImpl, sleep: async () => {}, bundleDirectory: dist }), /not true or false/);
       assert.deepEqual(state.calls, []);
       for (const flag of ['--drivers', '--writes', '--enable-writes']) {
         assert.throws(() => parseManage(['install', '--provider', host, flag, 'x']), error => error.exitCode === 2);
