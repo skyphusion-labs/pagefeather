@@ -8,6 +8,32 @@ This page is a map. It changes no code. It is step 1 of the plan in #1320 (track
 
 **It supersedes the 2026-12-06 map** (`index-js-map.md`, deleted in this PR; measured 2026-12-06 at `df2e6586`, 5,945 lines, before #1812, #1841 and #1902). That page has the full import list and a longer method note. This page adds what the move PRs need: the state each function takes as a parameter, the order forced by calls between areas, the tests each move hits (file:line), and the security surface. The older page described `spikes/b2-wordpress` paths and the deleted `WooCheckout` class. Its links now point here.
 
+## SQLite object lifetime after an abort (#3874, #3875)
+
+With `DB_IN_DO=on`, Cloudflare can rebuild a durable object in the same module after `ctx.abort()`. The constructor creates a new engine even for the same object ID. Its `blockConcurrencyWhile` callback, alarm, fetch and PHP callbacks close over that engine. A late callback from the old object still references the old state. Keep the current actor out of module variables. The gateway, Pages and non-SQLite paths retain their existing shared Worker engine. This inventory covers SQLite objects and does not qualify a multi-writer or replica topology.
+
+### State rebuilt by createEngine in runtime/index.js
+
+| State | Why the next object must start fresh |
+| --- | --- |
+| `ENV`, `lastOrigin`, `siteOriginWarned`, `dbState`, `tableNames` | The constructor binds the new environment first. SQL handles and storage, shape tables, undo fault, undo log, recovery latch, stranded flag and open frames cannot carry over. SQL diagnostics use this object's catalog. The durable journal decides rollback. |
+| `fault` | Reset pending and held faults, request ID, SQL failure needle and message, cron and end faults, stall position, timer and resumes, and kill message. A rehearsal cannot arm the replacement. |
+| `rt`, runtime life helpers, `boot`, `bootContext`, `lfs`, `packs`, `remoteOn` | Drop the reference to the previous boot promise, generation, PHP instance, retired and spare memory, counters, filesystem nodes and loaded packs. Never join a previous boot. |
+| `phpLock`, `phpPending`, `liveRuns`, `runRelease`, `runEpoch`, `evictDrain`, `runCallId`, `runLockWaitMs`, `lastSpikeEndAt`, `turnstileSlot`, `ovHeld`, `ovPicker` | A replacement starts at epoch zero with a new queue, drain, slot and overflow accounting. It cannot wait on or release an old run. |
+| `oc`, `versionsGuard` | Empty L1 including bytes, cap overrides, request keys, context, writer and log flags. A rolled-back value cannot survive in the new L1. Durable cache invalidation still belongs to recovery. |
+| `purge`, `r2State`, `mailState`, `cron`, `cronCtx` | No gateway purger, purge request, reservation readiness, upload run, sweep clock, mail buffers, storage handle or cron leg survives. Durable retry records, holds, alarms and bucket objects have separate lifetimes. |
+| `stats`, `resetFailTotal`, `failureSeq`, `lastMemTrace`, `lastR2Trace`, `ledger`, `ledgerActive`, `ledgerId`, `ledgerFailLogged`, `ledgerInfl0`, `sqlMeter`, `qtrace`, `dbClockCur`, `dbClockOff`, `fetchesInFlight`, `heapReaders`, `heapOk`, `isolateStart`, `runtimeDrops`, `phpShedRefusedLogged`, `recycleRefusedLogged` | Counters and age restart. No prior trace, heap reader, refusal, timing or diagnostic opt-in is inherited. |
+| `wpCliRuntime`, `httpContext`, `objectTransport`, `site`, `phpRequestContext`, `objectRequestContext`, `runtimeAlarmContext`, `phpMessageContext` | These callback bundles and their accessors are created with the same engine. They cannot switch to a peer between awaits. |
+
+### State retained by the module
+
+* `ISOLATE_ID` identifies the module and may repeat across objects. It cannot establish object identity. `selfTickKicked` belongs to the gateway's cron kick. `worker`, its `site` and `siteOrigin` serve the shared Worker path. `dbHandler` registers the approach A bridge at entry and is null for the SQLite entry.
+* `BUNDLE_BUFFERS`, generated code, Wasm, build ID and pack indexes are build inputs. The `trees` WeakMap in `index/packs.mjs` keys read-only directory templates by the build's file index. Lazy mounts copy directory maps before changes.
+* `nsMemo` in `index/pure.mjs` caches a derived namespace only when both site name and origin match. `l2OffLogged` and `redisLogged` in `index/object-cache.mjs` can suppress a repeated diagnostic code. They store no cache entries or decisions.
+* `INI_DEFAULTS` in `index/boot.mjs` and `CROSS_ORIGIN_KEEP` in `index/http-op.mjs` are read-only inputs. The remaining declarations in `index/*.mjs` are functions, fixed limits, names, serialized replies, query text, patterns without a mutable match cursor and read-only lists. Per-call state comes from arguments or the engine.
+
+Run `node --test runtime/tests/db-bridge.test.mjs` after installing runtime dependencies. The constructor test uses two SQLite databases, a peer and a rebuild in the same module. It replaces platform imports and generated assets and exposes the private engine only in the test loader. A hosted reset must also check a changed object identity independently of module identity.
+
 ## Result in short
 
 The counts and plans below describe the original map. The R2 and Cloudflare service sections describe the modules after #2141 and #2132.
