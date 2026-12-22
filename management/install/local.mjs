@@ -1,7 +1,10 @@
 // The local target (#3867): a SQLite store file with mode 600 on this machine. It never replaces a store.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// The address that the local service listens on (hosts/local.mjs).
+const LOCAL_ADDRESS = '127.0.0.1';
 import { migrateStore } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { loadRecord, locked, newRecord, refuse, saveRecord, switchText } from './record.mjs';
@@ -83,6 +86,90 @@ export async function installLocal({ options, recordPath, out, actor }) {
     out(switchText(record));
     if (options.writes !== undefined) out('A running service reads the switch when it starts. Restart it.');
     out(startCommand(record));
+    return 0;
+  });
+}
+
+// True when a program takes a connection on the port. A result that is neither is refused.
+const answers = port => new Promise((resolve, reject) => {
+  const socket = connect({ host: LOCAL_ADDRESS, port });
+  const done = (act, value) => { socket.destroy(); act(value); };
+  socket.setTimeout(3000, () => done(reject, new Error('timeout')));
+  socket.on('connect', () => done(resolve, true));
+  socket.on('error', error => done(error.code === 'ECONNREFUSED' ? resolve : reject,
+    error.code === 'ECONNREFUSED' ? false : error));
+});
+
+// The store id in the file, read while no other program has a transaction on it.
+async function storeIn(path) {
+  let sqlite;
+  try { sqlite = await import('node:sqlite'); }
+  catch { refuse('This command needs node:sqlite: use Node 22.13 or later.'); }
+  let db;
+  try {
+    db = new sqlite.DatabaseSync(path);
+    db.exec('PRAGMA busy_timeout = 0');
+    db.exec('BEGIN EXCLUSIVE');
+    const rows = db.prepare('SELECT store_id FROM writer_authority LIMIT 2').all();
+    db.exec('COMMIT');
+    return rows.length === 1 ? rows[0].store_id : null;
+  } catch (error) {
+    // Deno gives no errcode, so the text is read.
+    refuse(/database is (locked|busy)/.test(error.message) ? 'Another program uses the store. Stop the local service first. Nothing was deleted.'
+      : `The store ${path} was not read. Nothing was deleted.`);
+  } finally { db?.close(); }
+}
+
+// A file of this user, or nothing. A link, a directory and each other thing are refused.
+function ownFile(path) {
+  let stat;
+  try { stat = lstatSync(path); }
+  catch (error) {
+    if (error.code === 'ENOENT') return false;
+    refuse(`${path} was not read. Nothing was deleted.`);
+  }
+  if (!stat.isFile() || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+    refuse(`${path} is not a regular file of this user. Nothing was deleted.`);
+  }
+  return true;
+}
+
+// The record is the only inventory: this deletes the store file that it names, and the record.
+export async function removeLocal({ options, recordPath, out }) {
+  if (options.tokenFile !== undefined || options.account !== undefined || options.abandon.length ||
+    options.acceptUnproven.length || Object.keys(options.resolve).length) {
+    refuse('A local remove takes --delete-store and --record only. Nothing was changed.');
+  }
+  return locked(recordPath, async () => {
+    const record = loadRecord(recordPath) ?? refuse('There is no record. This command deletes only what a record names.');
+    if (record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
+    const path = record.storePath;
+    if (!options.deleteStore) {
+      out(`kept: the store database ${path}. To delete it, add --delete-store.`);
+      out('Everything in the record except the store is gone.');
+      return 0;
+    }
+    const port = Number(new URL(record.origin).port || 80);
+    let open;
+    try { open = await answers(port); }
+    catch { refuse(`It was not read if a program answers on ${LOCAL_ADDRESS}:${port}. Nothing was deleted.`); }
+    if (open) refuse(`A program answers on ${LOCAL_ADDRESS}:${port}. Stop the local service first. Nothing was deleted.`);
+    // The side files first, so that no file of another database stays beside a new one.
+    const files = [`${path}-wal`, `${path}-shm`, path];
+    const main = files.map(ownFile)[2];
+    if (main) {
+      if (await storeIn(path) !== record.storeId) refuse(`The file ${path} is not the store of this record. Nothing was deleted.`);
+      // So that a later run can end a delete that stopped here.
+      record.store.deleting = true;
+      saveRecord(recordPath, record);
+    } else if (!record.store.deleting) {
+      refuse(`The store ${path} is not there, so it cannot be shown to be the one of this record. Nothing was deleted.`);
+    }
+    // The open of the store can end a side file.
+    for (const file of files) if (ownFile(file)) unlinkSync(file);
+    unlinkSync(recordPath);
+    out(`removed: the store database ${path}`);
+    out('Everything in the record is gone.');
     return 0;
   });
 }

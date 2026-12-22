@@ -6,7 +6,7 @@ Hosted writes are off, so `install` stops before it calls a provider. See
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
-pagefeather manage install|status|upgrade --provider local
+pagefeather manage install|status|upgrade|remove --provider local
 ```
 
 Run `pagefeather manage --help` for the options.
@@ -185,6 +185,16 @@ replaces a store. `--port` and `--store` set the port and the file. A new port i
 and it is refused. To move a store to a new schema, stop the service, make a backup, and run
 `upgrade --provider local`.
 
+`remove --provider local` keeps the store file and prints its path. With `--delete-store` it
+deletes the store file, its `-wal` and `-shm` files and then the record. It deletes only a
+regular file that the record names and that holds the store id of the record. It deletes nothing
+for a link, a directory, another store or a missing store.
+
+It refuses while the local service runs. It checks two things: a program that answers on the
+port of the record, and a transaction on the store file. It does not see a service that was
+started on another port, or another program that has the file open and does nothing with it.
+Stop each of those yourself first.
+
 ## Operator commands
 
 These commands change who can do what. No HTTP route does this work. Each one checks the schema
@@ -303,7 +313,6 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- No local `remove` command: delete the store file and the record by hand.
 - No `manage` command has run on a real account. On 2026-12-22 UTC a probe ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and

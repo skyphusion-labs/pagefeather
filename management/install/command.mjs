@@ -8,7 +8,7 @@ import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
 import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
-import { installLocal, sqliteAt, upgradeLocal } from './local.mjs';
+import { installLocal, removeLocal, sqliteAt, upgradeLocal } from './local.mjs';
 import { checkArguments, operate } from './operator.mjs';
 import { loadRecord, locked, refuse, reopen } from './record.mjs';
 import { hostedStore } from './store-ops.mjs';
@@ -215,6 +215,7 @@ export async function runManage(argv, env, io, { store, openDriver, terminal = B
   if (target === 'local') {
     if (verb === 'install') return installLocal({ options, recordPath, out, actor });
     if (verb === 'upgrade') return upgradeLocal({ recordPath, out });
+    if (verb === 'remove') return removeLocal({ options, recordPath, out });
     refuse(`manage ${verb} is not built for the local target. The record names the store file.`);
   }
   if (options.port !== undefined || options.store !== undefined) refuse('--port and --store are for the local target.');

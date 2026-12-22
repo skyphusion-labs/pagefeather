@@ -1,7 +1,9 @@
 // The commands that add a tenant, a principal and a site, local status, and the operator commands on a
 // hosted install (#3867). The providers are simulated; each has a real SQLite database behind it.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -201,4 +203,99 @@ test('passkey pending does not print the short code', () => withSite('bunny', as
   const text = ok(await w.run(['passkey', 'pending', ...where]));
   assert.match(text, /^pending one: p, /);
   assert.doesNotMatch(text, /SHORTC0DE|short code/);
+}));
+
+const there = path => lstat(path).then(() => true, () => false);
+const freePort = () => new Promise(resolve => {
+  const server = createServer().listen(0, '127.0.0.1', () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+
+async function withLocal(body) {
+  const w = await world('local');
+  try {
+    const port = await freePort();
+    ok(await w.run(['install', '--port', String(port)]));
+    const read = async () => JSON.parse(await readFile(w.record, 'utf8'));
+    const { storePath: store, storeId } = await read();
+    const remove = () => w.run(['remove', '--delete-store']);
+    // A refused remove deletes nothing.
+    const kept = async (pattern, what = store) => {
+      refused(await remove(), pattern);
+      assert.equal(await there(what), true);
+      assert.equal(await there(w.record), true);
+    };
+    await body({ ...w, port, store, storeId, read, remove, kept });
+  } finally { await w.done(); }
+}
+
+test('local remove keeps the store and names it, and deletes it only when asked', () => withLocal(async w => {
+  const kept = ok(await w.run(['remove']));
+  assert.ok(kept.includes(`kept: the store database ${w.store}. To delete it, add --delete-store.`), kept);
+  assert.equal(await there(w.store), true);
+  assert.equal(await there(w.record), true);
+  await writeFile(w.store + '-wal', '');
+  await writeFile(w.store + '-shm', '');
+  const removed = ok(await w.remove());
+  assert.match(removed, /^Everything in the record is gone\.$/m);
+  for (const file of [w.store, w.store + '-wal', w.store + '-shm', w.record]) assert.equal(await there(file), false, file);
+  const status = await w.run(['status']);
+  assert.match(status.message, /There is no record/);
+}));
+
+test('local remove refuses while a program answers on the port of the service', () => withLocal(async w => {
+  const server = createServer(socket => socket.destroy());
+  await new Promise(done => server.listen(w.port, '127.0.0.1', done));
+  try { await w.kept(/Stop the local service first/); }
+  finally { await new Promise(done => server.close(done)); }
+  ok(await w.remove());
+}));
+
+test('local remove refuses a store that another program has a transaction on', () => withLocal(async w => {
+  const other = new DatabaseSync(w.store);
+  other.exec('BEGIN IMMEDIATE');
+  try { await w.kept(/Another program uses the store/); }
+  finally { other.close(); }
+  ok(await w.remove());
+}));
+
+test('local remove refuses a link and a directory', () => withLocal(async w => {
+  const away = w.store + '.away';
+  await rename(w.store, away);
+  await symlink(away, w.store);
+  await w.kept(/not a regular file/);
+  assert.equal(await there(away), true);
+  await rm(w.store);
+  await mkdir(w.store);
+  await w.kept(/not a regular file/);
+  await rm(w.store, { recursive: true });
+  await rename(away, w.store);
+  await mkdir(w.store + '-wal');
+  await w.kept(/not a regular file/);
+}));
+
+test('local remove refuses a store of another install and a file that is no store', () => withLocal(async w => {
+  const db = new DatabaseSync(w.store);
+  db.prepare('UPDATE writer_authority SET store_id = ?').run('another-store');
+  db.close();
+  await w.kept(/not the store of this record/);
+  await writeFile(w.store, 'some other file of the person, which is not a database');
+  await w.kept(/was not read/);
+}));
+
+test('local remove refuses a missing store, and ends a delete that stopped', () => withLocal(async w => {
+  await rm(w.store);
+  await w.kept(/is not there/, w.record);
+  const record = await w.read();
+  record.store.deleting = true;
+  await writeFile(w.record, JSON.stringify(record));
+  ok(await w.remove());
+  assert.equal(await there(w.record), false);
+}));
+
+test('local remove takes no option of a hosted remove', () => withLocal(async w => {
+  refused(await w.run(['remove', '--delete-store', '--abandon-step', 'database']), /takes --delete-store/);
+  assert.equal(await there(w.store), true);
 }));
