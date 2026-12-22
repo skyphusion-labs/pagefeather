@@ -61,8 +61,9 @@ export function failure(error) {
   if (!lost && /constraint/i.test(String(error?.cause?.message ?? error?.message))) return null;
   return { lost: !!lost, why: reason(error), ms: lost?.ms ?? null, when: lost?.when ?? Date.now() };
 }
-// The failures under the part of a run that runs now. The store turns a failure into 'unknown', so without this
-// list a result cannot say why a case failed. It never changes a verdict.
+// The failures under the part of a run that runs now. The store turns a failure into 'unknown'. One live case
+// failed with a single 'unknown' that has no known cause. This list is here so that the next one names itself.
+// It never changes a verdict.
 const MOST_FAILURES = 20;
 export function failureList(started) {
   let count = 0, list = [];

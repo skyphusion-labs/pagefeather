@@ -294,6 +294,7 @@ const raceMutants = [
   ['R111', 'race/connect.mjs', 'response.status === 404 && !ours', '!response.ok && !ours', 'a new address: only a 404 without the mark'],
   ['R112', 'race/worker.mjs', "reply.headers.set(MARK, '1');", '', 'the test Worker answers only with its key'],
   ['R113', 'race/flow.mjs', "if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: caught });", 'if (count >= CHECK_AGAIN) break;', 'a new address: a constant 404 stops'],
+  ['R114', 'race/flow.mjs', 'if (!lostBy(caught)) {', 'if (count) {', 'passkey test: a failed case names'],
   ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
   ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
   ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],

@@ -466,9 +466,10 @@ the race. A lost reply is a request with no complete reply, a status of 500 or
 more, or a D1 message that says the connection to the database broke.
 
 The test Worker sets the header `x-race-worker` on each of its replies. A 404
-without this header did not come from the Worker, because not every part of the
-network knows a new address yet. Nothing was stored, so it counts as a lost reply
-with the cause `HTTP 404, not from the test Worker`. A 404 with the header, and
+without this header did not come from the Worker. Late 404s without our Worker
+were seen in live runs, after the readiness check had passed. Nothing was stored,
+so such a 404 counts as a lost reply with the cause
+`HTTP 404, not from the test Worker`. A 404 with the header, and
 each other 4xx status with or without it, is an answer.
 
 `race.otherErrors` has the other errors of the races, and `providerNoReplies` has
@@ -479,7 +480,9 @@ The store does not tell its caller why a request failed. So each case has
 cause, the time since the start, and `lost`, which is true for a lost reply. The
 control has this list too, and so does `cause` if a run stopped. A database that
 refuses a row by a constraint gave a normal answer, so that is not in the list.
-The list never changes a verdict.
+The list never changes a verdict: an `unknown` whose hidden cause is not a lost
+reply still fails the case. One live case failed with a single `unknown` that has
+no known cause. This list is there so that the next one names itself.
 
 ## What the test does not show
 

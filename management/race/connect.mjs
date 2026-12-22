@@ -67,8 +67,8 @@ export function connect(target) {
           headers: { authorization: 'Bearer ' + target.key, 'content-type': 'application/json' },
           body: JSON.stringify({ op, body }) });
         const ours = response.headers.get(MARK) === '1';
-        // Not every part of the network knows a new address yet. A 404 without the mark did not come from
-        // the Worker, so nothing was stored, and no rule was tested.
+        // Late 404s without our Worker were seen in live runs, after the readiness check had passed. Such a
+        // request did not reach the Worker, so nothing was stored, and no rule was tested.
         if (response.status === 404 && !ours) throw new NoReply('HTTP 404, not from the test Worker', response.ms);
         if (!response.ok) throw new Error('Worker status ' + response.status + (ours ? '' : ', not from the test Worker'));
         reply = JSON.parse(response.text);
