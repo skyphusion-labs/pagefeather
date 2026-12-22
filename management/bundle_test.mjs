@@ -14,6 +14,23 @@ Deno.test('N14 the committed digests match a rebuild', () => {
     'A bundled file changed. Run: deno run -A management/bundle/build.mjs and commit manifest.json');
 });
 
+Deno.test('the first file is built alone, so one process installs esbuild', async () => {
+  const events = [];
+  const made = await build(directory, async entry => {
+    events.push('start ' + entry);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    events.push('end ' + entry);
+    return entry;
+  });
+  const first = 'management/serve.mjs';
+  assert.deepEqual(events.slice(0, 2), ['start ' + first, 'end ' + first]);
+  // The others still start together.
+  assert.equal(events.slice(2, 5).filter(event => event.startsWith('start ')).length, 3);
+  assert.equal(events.length, 8);
+  assert.deepEqual(made.hosts, { local: { 'service.mjs': first, 'node-runner.mjs': 'management/node-runner.mjs' },
+    cloudflare: { 'service.mjs': 'management/hosts/cloudflare.mjs' }, bunny: { 'service.mjs': 'management/hosts/bunny-main.mjs' } });
+});
+
 Deno.test('N14 one changed byte, a missing file or an unknown host is refused', async () => {
   for (const host of Object.keys(bundleFiles)) {
     const files = await verifyBundle(host, { directory });

@@ -26,15 +26,18 @@ async function bundle(entry, platform, out) {
   return sha256(await readFile(out));
 }
 
-// Builds every file at the same time and returns the manifest.
-export async function build(directory) {
+// Builds every file and returns the manifest. With an empty Deno cache, deno bundle
+// installs esbuild, and processes that do this at the same time disturb each other
+// (#3942). So the first file is built alone, and the others at the same time after it.
+export async function build(directory, bundleOne = bundle) {
   if (Deno.version.deno !== DENO_VERSION) throw new Error('Build the bundles with Deno ' + DENO_VERSION);
-  const hosts = await Promise.all(Object.entries(bundleFiles).map(async ([host, names]) => {
-    const files = await Promise.all(names.map(async name => [name,
-      await bundle(entries[host][name], entries[host].platform, resolve(directory, host, name))]));
-    return [host, Object.fromEntries(files)];
-  }));
-  return { schema: 1, bundler: 'deno ' + DENO_VERSION, hosts: Object.fromEntries(hosts) };
+  const files = Object.entries(bundleFiles).flatMap(([host, names]) => names.map(name => [host, name]));
+  const one = ([host, name]) => bundleOne(entries[host][name], entries[host].platform, resolve(directory, host, name));
+  const digests = [await one(files[0])];
+  digests.push(...await Promise.all(files.slice(1).map(one)));
+  const hosts = {};
+  files.forEach(([host, name], i) => { (hosts[host] ??= {})[name] = digests[i]; });
+  return { schema: 1, bundler: 'deno ' + DENO_VERSION, hosts };
 }
 
 if (import.meta.main) {
