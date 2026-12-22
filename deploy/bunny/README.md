@@ -190,12 +190,20 @@ WordPress database schema version or backend require a separate migration.
 Keep the private run directory and release artifacts for rollback.
 Back up the database and media before releases that may change data.
 
+An older release stored your QStash API token on the site. `update` removes
+it and then tells you to rotate the token. See
+[background jobs](../../research/bunny-edge/BACKGROUND-JOBS.md#a-site-that-an-older-release-installed).
+`rollback` does not put the token back. A rolled-back older release then runs
+due work only on the scheduled tick.
+
 The check reports HTTP, database, and jobs in JSON. It exits nonzero
 when a check fails. Its authenticated database probe reads the site's
 WordPress options table. MySQL connection failures report the failed
 phase and any numeric MySQL error. For an installer-managed QStash
 schedule, pass `--qstash-token-file` to check provider delivery as well
-as the site's heartbeat. The operator token stays in the run directory.
+as the site's heartbeat. The installer reads the
+QStash token from your file. It does not copy the token into the run
+directory or to the site.
 
 Check Azure reachability from each region that will serve the site,
 including the QStash delivery region. Check the QStash result separately

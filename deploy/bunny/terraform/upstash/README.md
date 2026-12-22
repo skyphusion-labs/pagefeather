@@ -30,7 +30,7 @@ manage schedules by themselves.
 The pinned provider uses the default QStash hostname for schedules. Upstash
 routes that hostname to EU Central. Configure the Edge Script with
 `QSTASH_REGION=eu-central-1` and the matching signing keys before adding the
-schedules. The optional wake token must be from the same region.
+schedules. The site does not get the QStash API token.
 [QStash regional URLs](https://upstash.com/docs/workflow/howto/multi-region)
 
 To configure Redis and the QStash receiver, use the Upstash options on the

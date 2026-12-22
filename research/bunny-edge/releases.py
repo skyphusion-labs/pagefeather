@@ -105,6 +105,8 @@ class SiteReleases:
         current_site = self.directory(self.current) / 'site.zip'
         new_site = directory / 'site.zip'
         compatible_database(current_site, new_site)
+        # Before the switch: every release runs without this secret, so a later failure leaves a working site.
+        self.site.retire_wake_token()
         prefix = f'/releases/{release}'
         public_prefix = prefix
         if existing_public and public_assets is None:
