@@ -33,7 +33,7 @@ export async function mountWorld(path = ':memory:') {
   return { auth, db, driver, store, person: tokens.dev, by, close: () => auth.close(),
     using: other => managementStore(other, identity),
     // A driver as one with a write constant that is false: it reads, and it takes no write.
-    readOnly: { read: statement => driver.read(statement), async atomic() { throw new StoreError('unavailable'); } },
+    readOnly: { work: driver.work, read: statement => driver.read(statement), async atomic() { throw new StoreError('unavailable'); } },
     count: () => ['operations', 'audit', 'challenges', 'passkeys'].map(name =>
       db.prepare('SELECT count(*) AS n FROM ' + name).get().n).join() };
 }
@@ -93,7 +93,7 @@ export const mountCases = {
     };
     for (const value of wrongValues) {
       const host = await make(value);
-      for (const method of ['GET', 'POST', 'PUT', 'OPTIONS']) {
+      for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
         const unknown = await whole(host, '/no-such-path', method);
         assert.equal(unknown[0], 404);
         // A GET of the operations is a read route, on and off.
@@ -155,16 +155,31 @@ export const mountCases = {
   },
 
   async 'on, a store adapter that takes no write stays without writes'(w, make) {
-    const secret = await link(w), control = await json(await submit(w, await make(ON), 'control'), 201);
+    // Each write starts on a host that takes writes, so only the driver can refuse its end.
+    const open = await make(ON), device = await registered(w, open), secret = await link(w);
+    const control = await json(await submit(w, open, 'control'), 201);
+    const registration = await json(await passkey(open, 'registration/begin', { link: secret }), 200);
+    const created = await device.create(registration.options), signed = {};
+    for (const purpose of ['confirm', 'refuse']) {
+      const { nonce, options } = await json(await passkey(open, 'decision/begin', { operationId: control.operationId, purpose }), 200);
+      signed[purpose] = { nonce, ...await device.get(options) };
+    }
     const before = w.count(), host = await make(ON, w.readOnly);
     assert.equal((await send(host, pagePaths[0], { method: 'GET' })).status, 200);
     await refusedKind(await submit(w, host, 'new'), 503, 'store_unavailable');
     await refusedKind(await send(host, base + 'operations/' + control.operationId + '/cancel',
       { headers: { authorization: 'Bearer ' + w.person.token } }), 503, 'store_unavailable');
     await refusedKind(await passkey(host, 'registration/begin', { link: secret }), 503, 'unavailable');
+    await refusedKind(await passkey(host, 'registration/finish', { link: secret, nonce: registration.nonce, ...created }), 503, 'unavailable');
     for (const purpose of ['confirm', 'refuse']) {
-      await refusedKind(await passkey(host, 'decision/begin', { operationId: control.operationId, purpose }), 503, 'unavailable');
+      const input = { operationId: control.operationId, purpose };
+      await refusedKind(await passkey(host, 'decision/begin', input), 503, 'unavailable');
+      await refusedKind(await passkey(host, 'decision/finish', { ...input, ...signed[purpose] }), 503, 'unavailable');
     }
     assert.equal(w.count(), before);
+    assert.equal((await w.store.operations.get('t', 's', control.operationId)).state, 'queued');
+    // The same replies are good where the driver takes writes.
+    assert.equal((await json(await passkey(open, 'decision/finish', { operationId: control.operationId, purpose: 'confirm',
+      ...signed.confirm }), 200)).state, 'completed');
   },
 };

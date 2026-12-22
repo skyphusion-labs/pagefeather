@@ -67,6 +67,7 @@ const mutants = [
   ['R48', bunnyConfig, "export const WRITES_OFF = 'off';", "export const WRITES_OFF = '';", hostTests, offSent],
   ['R49', 'hosts/store.mjs', 'await check(); return owner', 'return owner', hostTests, 'the service store has the whole contract'],
   ['R50', http, 'const pages = writeStore && origin?.rpId', 'const pages = origin?.rpId', mount, 'local: off or a wrong value'],
+  ['R59', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', mount, 'shipped driver with writes off'],
   ['R51', http, 'if (page) return page;', '', mount, 'local: on, one test change'],
   ['R52', worker, "setting = writes + ' ' + origin.origin", 'setting = String(writes)', mount, 'the switch decides, not an adapter'],
   ['R53', worker, '{ ...adapters, origin, writeStore: writes ? adapters : undefined }', '{ origin, ...adapters, writeStore: writes ? adapters : undefined }', mount, 'the switch decides, not an adapter'],

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
+import { fakeD1, fakePipeline } from './fixtures/hosted-databases.mjs';
 import { live, localCheck } from './race/cli.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
@@ -28,48 +29,6 @@ const s = (sql, ...params) => ({ sql, params });
 const kindOf = async promise => (await promise.then(() => null, error => { assert.ok(error instanceof StoreError, error); return error; }))?.kind;
 const now = () => Promise.resolve();
 
-// A D1 binding on SQLite. It has no withSession, so a driver that calls it fails.
-function fakeD1(db, calls = []) {
-  const statement = (sql, params = []) => ({ sql, params, bind: (...params) => statement(sql, params), all: async () => { calls.push('all'); return run(sql, params); } });
-  const total = () => db.prepare('SELECT total_changes() AS n').get().n;
-  const run = (sql, params) => {
-    const prepared = db.prepare(sql), before = total();
-    const results = prepared.columns().length ? prepared.all(...params) : [], changes = results.length ? 0 : Number(prepared.columns().length ? 0 : prepared.run(...params).changes);
-    return { success: true, results, meta: { changes, changed_db: total() !== before, rows_written: total() - before } };
-  };
-  return { prepare: sql => statement(sql), async batch(list) {
-    calls.push(['batch', list.map(({ sql, params }) => ({ sql, params }))]);
-    db.exec('BEGIN');
-    try { const replies = list.map(({ sql, params }) => run(sql, params)); db.exec('COMMIT'); return replies; }
-    catch (error) { db.exec('ROLLBACK'); throw new Error('D1_ERROR: ' + error.message + ((error.errcode & 255) === 19 ? ': SQLITE_CONSTRAINT' : '')); }
-  } };
-}
-// A database that runs the batch of the libSQL protocol, with its conditions.
-function fakePipeline(db, calls = []) {
-  const holds = (condition, state) => !condition ? true : condition.type === 'ok' ? state.results[condition.step] !== null
-    : condition.type === 'not' ? !holds(condition.cond, state) : condition.conds.every(c => holds(c, state));
-  const value = arg => arg.type === 'null' ? null : arg.type === 'integer' ? BigInt(arg.value) : arg.value;
-  const cell = v => v === null ? { type: 'null' } : typeof v === 'string' ? { type: 'text', value: v } : { type: 'integer', value: String(v) };
-  return async (url, init) => {
-    const body = JSON.parse(init.body);
-    calls.push({ url: String(url), init, body });
-    const state = { results: [], errors: [] };
-    for (const { condition, stmt } of body.requests[0].batch.steps) {
-      let result = null, error = null;
-      if (holds(condition, state)) {
-        try {
-          const prepared = db.prepare(stmt.sql), args = (stmt.args ?? []).map(value), cols = prepared.columns();
-          result = cols.length ? { cols: cols.map(({ name }) => ({ name })), affected_row_count: 0,
-            rows: prepared.all(...args).map(row => cols.map(({ name }) => cell(row[name]))) }
-            : { cols: [], rows: [], affected_row_count: Number(prepared.run(...args).changes) };
-        } catch (e) { error = { message: e.message }; }
-      }
-      state.results.push(result); state.errors.push(error);
-    }
-    return Response.json({ baton: null, results: [{ type: 'ok', response: { type: 'batch', result: { step_results: state.results, step_errors: state.errors } } },
-      { type: 'ok', response: { type: 'close' } }] });
-  };
-}
 const config = { endpoint: 'https://test.lite.bunnydb.net/v2/pipeline', token: 'database-token' };
 const adapters = {
   D1: (db, calls) => ungatedD1Driver(fakeD1(db, calls)),
