@@ -91,7 +91,7 @@ const mutants = [
   ['R73', harness, 'if (!teardownOnly && held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
   ['R74', harness, 'if (teardownOnly && !held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
   ['R75', harness, 'clearEnv: true, env,', '', 'e2e_test.mjs', 'e2e: the local service gets no variable of the run'],
-  ['R76', harness, 'resolve(work), work, homedir(), userInfo().username,', '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
+  ['R76', harness, '...[resolve(work), work, homedir()].flatMap(path => [path, path.slice(1)]), userInfo().username,', '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
   ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
   ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
   // The state move in the end-to-end run: each edit takes one check away.
