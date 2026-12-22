@@ -621,6 +621,29 @@ export const contractCases = {
     assert.equal(await f.store.operations.get('u', 's', late), null);
   },
 
+  async 'operations: a suspended site stops its queued work for good'(host, create) {
+    const f = await setup(host, create);
+    const [stopped, control] = [await confirmable(f, 'c1'), await confirmable(f, 'c2')];
+    const enrollment = (state, expectedRevision) => f.store.enrollments.set({ claimId: id(), actor: 'op', ...site,
+      adminOrigin: 'https://wp.example', state, expectedRevision });
+    const confirm = input => f.store.challenges.confirm({ ...input, claimId: id() });
+    const challenge = operationId => f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'confirm',
+      digest: digestOf(), operationId, ttl: TTL });
+    await kind(confirm(control), 'won', 'an active site');
+    await kind(f.store.operations.completeTest({ claimId: id(), ...site, operationId: control.operationId,
+      runClaimId: (await f.store.operations.get('t', 's', control.operationId)).run_claim }), 'won');
+    for (const [state, revision] of [['suspended', 1], ['active', 2]]) {
+      await kind(enrollment(state, revision), 'won');
+      await kind(confirm(stopped), 'refused', state);
+      await kind(challenge(stopped.operationId), 'refused', state);
+    }
+    assert.equal(await stateOf(f, stopped.operationId), 'queued');
+    // New work of the active site is not stopped.
+    const fresh = testChange(f, 'c3', { enrollmentRevision: 3 });
+    await kind(f.store.operations.submit(fresh), 'won');
+    await kind(challenge(fresh.claimId), 'won');
+  },
+
   async 'operations: the action of a row decides, also when another parser reads a different command'(host, create) {
     const f = await setup(host, create);
     await kind(f.store.grants.add(f.grant('dev', actions.remove)), 'won');
