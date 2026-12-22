@@ -271,6 +271,15 @@ with tempfile.TemporaryDirectory() as tmp_:
     for what_, body_ in (("no PART_PLAN line", "x = 1\n"), ("a PART_PLAN that is not a literal", "PART_PLAN = {k: 1 for k in range(3)}\n"), ("a PART_PLAN over two lines", "PART_PLAN = {\n'1': ()}\n")):
         open(os.path.join(tmp_, cs.BOX_TEST), "w").write(body_)
         check("PLANTED %s: the plan reads as no parts (so ci_split is red)" % what_, cs.box_plan_parts(tmp_) == [])
+# Coverage inherits these settings even when its job text is unchanged (#2843).
+for key in ("BASE_SHA", "NODE_OPTIONS", "GIT_CONFIG_GLOBAL"):
+    red("workflow env sets " + key, ci.replace("\nenv:\n", "\nenv:\n  " + key + ": override\n", 1),
+        want="workflow env")
+red("inline workflow env", re.sub(r"(?ms)^env:.*?^jobs:", "env: {NODE_OPTIONS: override}\njobs:", ci, count=1),
+    want="workflow env")
+red("checkout loses read permission", ci.replace("  contents: read", "  contents: none", 1),
+    want="workflow permissions")
+
 # ---- #2636: the coverage job is under the gate (ernst TM-CT1216-16); each defect is planted in the coverage job only
 cov_at = ci.index("\n  coverage:\n")
 def cov_red(label, old, new, want):

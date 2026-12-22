@@ -550,6 +550,15 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
     errs.extend(ascii_errs(ci_text))
     if nightly is not None:
         errs.extend(nightly_errs(nightly))
+    # Coverage inherits both blocks (#2843). Its job pin alone cannot see a
+    # runtime override here. Allow a driver revision bump without a gate edit.
+    lines = ci_text.split("\n")
+    for key, pattern in (("env", r"env:\n  SQLITE_DI_REF: [0-9a-f]{7,40}"),
+                         ("permissions", r"permissions:\n  contents: read")):
+        blocks = ["\n".join(code_lines("\n".join([lines[n]] + block_span(lines, n))))
+                  for k, n in top_level_keys(ci_text) if k == key]
+        if len(blocks) != 1 or not re.fullmatch(pattern, blocks[0]):
+            errs.append("workflow %s must match %s so coverage inherits only the reviewed settings" % (key, pattern))
     if not triggers_ok(ci_text):
         errs.append("ci.yml triggers are not exactly pull_request, merge_group, one nightly schedule and workflow_dispatch; "
                     "a pull_request_target, a push, a workflow_run or a filter is refused")
