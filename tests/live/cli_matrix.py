@@ -16,7 +16,7 @@ about itself (`writes`, `verb`), and it never finds a delete by a list of spelli
       command, a Cloudflare variable, or any write needs an account. A case with no account gets no CLOUDFLARE_ variable.
   N2  classify() reads argv as the CLI does, from closed tables. A command or flag that no table lists refuses the file.
       Only the READ table is read-only. A write that is not in the ADD table is delete-class. A write needs an ls1220-
-      site, and the parsed target, --confirm and --name must equal that site exactly. A delete-class write runs only on a
+      site and a matching target. Provider confirmations can name a recorded resource. A delete-class write runs only on a
       site that an earlier case of the same run added, or that a --record file lists as an add. One function
       (execute_delete) runs every delete-class write.
   N7  Render reads a closed set of fields and refuses a 32-hex string. Scan looks for staged secret values, their
@@ -166,6 +166,7 @@ AZION_FLAGS = ("--azion-token-file", "--wordpress-archive", "--woocommerce-archi
 # delete-class (they change, restore or read back a deployed site); status and check are reads.
 AZION_VERBS = {"setup": "add", "restore": "add", "build": "add", "add": "add", "update": "delete", "rollback": "delete",
                "backup": "delete", "remove": "delete", "status": "read", "check": "read"}
+AZION_NAME_RE = re.compile(r"pf-azion-[a-z0-9-]{3,34}")
 SRC_SHA_RE = re.compile(r"[0-9a-f]{40}")
 TARBALL_RE = re.compile(r"[0-9a-f]{64}")
 ZONE_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
@@ -1356,8 +1357,44 @@ def site_confirm_probe(case, p):
             and set(p.flags) <= {"--edge", "--delete-data", "--confirm"})
 
 
+def azion_run(p):
+    if p.cmd == "azion" and len(p.pos) == 3:
+        return p.pos[2]
+    if p.cmd == "site":
+        return p.first("--state")
+    return None
+
+
+def azion_delete(p):
+    return p.edge == "azion" and p.pos[1:2] == ["remove"] and "--delete-data" in p.flags
+
+
+def azion_identity(case, p, accounts):
+    """Bind a private run directory and its exact SQLite spec without logging either (#3854)."""
+    directory = azion_run(p)
+    if not directory or not os.path.isabs(directory) or directory.rstrip("/") != _real(directory) or base_of(directory) != case["site"]:
+        raise CaseRefused("refused: wrong or linked Azion run directory")
+    try:
+        path = os.path.join(directory, "site.json")
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise ValueError
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW)) as f:
+            data = f.read()
+        spec = json.loads(data.decode("utf-8"))
+        if not isinstance(spec, dict) or spec.get("account_id") != accounts[case["account"]] or spec.get("backend") != "sqlite":
+            raise ValueError
+        name = spec.get("name")
+        if not isinstance(name, str) or not AZION_NAME_RE.fullmatch(name):
+            raise ValueError
+    except (OSError, ValueError, RecursionError):
+        raise CaseRefused("refused: missing or invalid Azion site.json") from None
+    if azion_delete(p) and name != p.first("--confirm"):
+        raise CaseRefused("refused: --confirm differs from the Azion site.json name")
+    return hashlib.sha256(os.fsencode(_real(directory)) + b"\0" + data).hexdigest()
+
+
 def check_write(case, p, raw_argv, header=None):
-    """N2: a write names an account and an ls1220 site, and the parsed target, --confirm and --name equal it."""
+    """N2: check the site, target and provider-specific confirmation rules."""
     cid = case["id"]
     site = case.get("site")
     if not isinstance(site, str) or not SITE_RE.fullmatch(site):
@@ -1367,6 +1404,14 @@ def check_write(case, p, raw_argv, header=None):
     owner = (header or {}).get("wasmer_owner")
     for flag in ("--confirm", "--name"):
         v = p.first(flag)
+        if flag == "--confirm" and azion_delete(p):
+            if "--keep-data" in p.flags or not v or not AZION_NAME_RE.fullmatch(v):
+                raise CaseRefused("case %s: Azion --delete-data requires --confirm pf-azion-<name> alone" % cid)
+            if base_of(azion_run(p)) != site:
+                raise CaseRefused("case %s: Azion removal needs the site's explicit run directory" % cid)
+            continue
+        if flag == "--confirm" and p.edge == "azion" and v is not None:
+            raise CaseRefused("case %s: Azion --confirm requires remove --delete-data" % cid)
         if flag == "--confirm" and p.edge == "bunny" and v is not None:
             bn = ((header or {}).get("bunny_names") or {}).get(site)
             if not (v == bn if bn else BUNNY_NAME_RE.fullmatch(v) is not None):
@@ -1581,6 +1626,7 @@ class Run:
         self.checked = set()
         self.header = header or {}
         self.bunny_names = {}
+        self.azion_specs = {}
         self.tarball = None
         self.cr_issue = None
         self.databases = set()
@@ -1720,6 +1766,9 @@ class Run:
         want = self.rundirs.get(case["site"])
         if rd is not None and want is not None and os.path.realpath(os.path.expanduser(rd)) != want:
             raise CaseRefused("refused: the Wasmer run directory is not the one the add of this site used (#3614)")
+        if azion_delete(p):
+            if azion_identity(case, p, self.accounts) != self.azion_specs.get(case["site"]):
+                raise CaseRefused("refused: no matching Azion add for this run directory and site.json")
         if step:
             del self.wasmer_steps[case["site"]]  # Consume before dispatch, including on timeout or failure.
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
@@ -1890,6 +1939,7 @@ def write_log(logdir, cid, suffix, text):
 
 def run_case(case, run, cf_api, vantage, logdir, emit):
     defer = False
+    azion_spec = None
     row = base_row(case, vantage, run.version)
     row["driver_sha"] = run.driver_sha
     row["tarball"] = run.tarball
@@ -1937,6 +1987,8 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if p.kind != READ:
             if p.kind == DELETE and not step and case["site"] not in run.added:
                 raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
+            if p.edge == "azion" and p.kind == ADD and p.pos[1:2] == ["add"] and azion_run(p):
+                azion_spec = azion_identity(case, p, accounts)
             row["database"] = created_database(p)
             if p.kind == ADD and p.edge == "bunny":
                 row["bunny_pending"] = True  # Intent alone cannot authorize cleanup.
@@ -2073,6 +2125,9 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     good = row["exit_ok"] and row["envelope_ok"] is not False and row["readback"] in ("pass", "none")
     row["status"] = "pass" if good else "fail"
     if good and rc == 0 and not err:
+        if azion_spec is not None:
+            row["azion_spec"] = azion_spec
+            run.azion_specs[case["site"]] = azion_spec
         if fresh and _real(wasmer_rundir(p)) == fresh:
             directory = run.wasmer_directory(fresh)
             if directory:
@@ -2083,7 +2138,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
     return row
 
 
-def load_record(path, bunny_names=None):
+def load_record(path, bunny_names=None, azion_specs=None):
     """Sites from rows of an ADD (by the driver own `kind`), with status started, pass or fail."""
     sites = set()
     with open(path, "r", encoding="utf-8") as f:
@@ -2093,6 +2148,11 @@ def load_record(path, bunny_names=None):
                 if r.get("kind") == ADD and not r.get("prepared_only") and not r.get("bunny_pending") and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("site"), str) \
                         and SITE_RE.fullmatch(r["site"]):
                     sites.add(r["site"])
+                    if azion_specs is not None and "azion_spec" in r:
+                        digest = r["azion_spec"]
+                        if (r["status"] != "pass" or r.get("exit") != 0 or not isinstance(digest, str)
+                                or not TARBALL_RE.fullmatch(digest) or azion_specs.setdefault(r["site"], digest) != digest):
+                            raise ValueError("invalid or conflicting Azion identity")
                     if bunny_names is not None and r["status"] != "started" and "bunny_name" in r:
                         name = r["bunny_name"]
                         if (not isinstance(name, str) or not BUNNY_NAME_RE.fullmatch(name)
@@ -2309,6 +2369,7 @@ def cmd_run(a):
 
 def execute_cases(a, accounts, cases, header, private_env, candidate=None):
     bunny_names = {}
+    azion_specs = {}
     record_sites = set()
     record_dbs = set()
     wasmer_dirs = {}
@@ -2327,7 +2388,7 @@ def execute_cases(a, accounts, cases, header, private_env, candidate=None):
                                 CANDIDATE_SHA256 if candidate else PINNED_TARBALL_SHA256):
                             raise FileRefused("record does not match the selected CLI version and tarball")
                         dst.write(line)
-                record_sites = load_record(snapshot, bunny_names)
+                record_sites = load_record(snapshot, bunny_names, azion_specs)
                 record_dbs = record_databases(snapshot)
                 wasmer_dirs = record_wasmer_dirs(snapshot)
         except FileRefused as error:
@@ -2379,6 +2440,7 @@ def execute_cases(a, accounts, cases, header, private_env, candidate=None):
     run = Run(npx, scrub, record_sites, a.version, accounts, header)
     run.private_env = private_env
     run.bunny_names = bunny_names
+    run.azion_specs = azion_specs
     run.tarball = tarball
     run.cr_issue = cr_issue
     run.databases = record_dbs
