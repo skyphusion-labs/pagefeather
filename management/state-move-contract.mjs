@@ -8,7 +8,7 @@ import { approved, confirmable, everyWrite, everything, id, kind, raw, registerP
   submitWrite, digestOf, TTL, writeRequest } from './store-contract.mjs';
 import { STATE_TABLES, StateTransferError, canonical, readSnapshot, stageSnapshot, validateSnapshot, verifyStaged } from './state-snapshot.mjs';
 import { activateMove, cancelMove, pauseSource, previewMove, resumeSource } from './state-move.mjs';
-import { managementStore } from './store.mjs';
+import { HOST_CHANGE_MARGIN, managementStore } from './store.mjs';
 import { StoreError } from './store-driver.mjs';
 
 export const HOST = 'manage.example';
@@ -187,7 +187,7 @@ export const moveCases = {
     await kind(storeAt(copy, 'store-2', 4).tenants.add({ ...op(), tenant: 'x' }), 'won', 'control');
   },
 
-  async 'a passkey of the source is refused after the move'(open) {
+  async 'a passkey of the source is refused after the move, until the operator enables it'(open) {
     const { f, source, copy, destination } = await begin(open);
     const snapshot = await stagedMove(source, destination);
     const { generation } = await activateMove(activation(source, destination, snapshot));
@@ -195,8 +195,43 @@ export const moveCases = {
     await settle(g, f);
     const input = await freshChange(g, f.open.confirm.credentialId);
     await kind(g.store.challenges.confirm({ claimId: id(), ...input }), 'refused');
-    await raw(g, 'UPDATE passkeys SET enabled = 1 WHERE credential_id = ?', input.credentialId);
-    await kind(g.store.challenges.confirm({ claimId: id(), ...input }), 'won', 'control');
+    const enable = (more, store = g.store) => store.passkeys.enable({ ...op(), ...site, credentialId: input.credentialId, host: HOST, ...more });
+    await kind(enable({ host: 'other.example' }), 'refused', 'another host name');
+    await kind(enable({ site: 's2' }), 'refused', 'another site');
+    await kind(enable({ credentialId: 'two' }), 'refused', 'an operator disabled it before the move');
+    await kind(enable({}, storeAt(copy, 'store-2', generation - 1)), 'refused', 'an old generation');
+    await kind(enable({}, storeAt(f, 'store-1', 1)), 'refused', 'the old writer');
+    for (const host of [undefined, '', 'Manage.example', 'https://manage.example']) assert.throws(() => enable({ host }), /Invalid store input: host/);
+    await kind(g.store.challenges.confirm({ claimId: id(), ...input }), 'refused', 'after the refusals');
+    await kind(enable(), 'won');
+    const on = await rows(g, 'SELECT credential_id FROM passkeys WHERE enabled = 1');
+    assert.deepEqual(on, [{ credential_id: input.credentialId }], 'only the passkey that the operator named');
+    await kind(enable(), 'refused', 'it is on');
+    await kind(g.store.challenges.confirm({ claimId: id(), ...input }), 'won');
+    await kind(g.store.passkeys.disable({ ...op(), ...site, credentialId: input.credentialId }), 'won');
+    await kind(enable(), 'refused', 'an operator disabled it after the move');
+    assert.equal((await g.store.audit.verify()).ok, true);
+  },
+
+  async 'a passkey stays off after a move from another host name'(open) {
+    const { f, source, copy, destination } = await begin(open);
+    const first = await stagedMove(source, destination);
+    const { generation } = await activateMove(activation(source, destination, first));
+    // The copy works under another name. One passkey is registered there.
+    const renamed = { ...destination, host: 'other.example' };
+    const middle = { ...f, driver: copy.driver, store: storeAt(copy, 'store-2', generation) };
+    const { pendingId, code } = await registerPasskey(middle, 'dev', 'cred_new');
+    await kind(middle.store.passkeys.accept({ ...op(), ...site, pendingId, code }), 'won');
+    const back = await open('third'), third = { ...sideOf(back, 'store-3'), host: 'other.example' };
+    const second = await stagedMove(renamed, third, generation);
+    const { generation: last } = await activateMove(activation(renamed, third, second));
+    const enable = (credentialId, host) => storeAt(back, 'store-3', last).passkeys.enable({ ...op(), ...site, credentialId, host });
+    for (const host of ['other.example', HOST]) await kind(enable(f.open.confirm.credentialId, host), 'refused', host);
+    // Two databases can have different clocks, so a passkey of the first day stays off.
+    await kind(enable('cred_new', 'other.example'), 'refused', 'near the change of the name');
+    await raw(back, "UPDATE passkeys SET created = created + ? WHERE credential_id = 'cred_new'", HOST_CHANGE_MARGIN + 3600000);
+    await kind(enable('cred_new', HOST), 'refused');
+    await kind(enable('cred_new', 'other.example'), 'won', 'control');
   },
 
   async 'the snapshot has no secret, and a changed or cut one is refused'(open) {

@@ -4,7 +4,7 @@
 // An archive of a snapshot must give confidentiality and authenticity itself.
 import { publicResult } from './public-result.mjs';
 import { SCHEMA_VERSION, verifySchema } from './schema.mjs';
-import { EMPTY_CHAIN, MOVE_EVENTS, auditDigest, newClaimId, nextLink } from './store.mjs';
+import { EMPTY_CHAIN, MOVE_EVENTS, auditDigest, hostName, newClaimId, nextLink } from './store.mjs';
 import { NOW, StoreError, sql } from './store-driver.mjs';
 
 export const SNAPSHOT_VERSION = 2;
@@ -73,9 +73,6 @@ async function digest(value) {
 const exact = (o, keys) => o !== null && typeof o === 'object' && !Array.isArray(o) &&
   Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
 const storeName = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
-// The host name of the management service. A passkey belongs to it.
-export const hostName = v => typeof v === 'string' && v.length <= 253 &&
-  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(v);
 const hex = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const integer = v => Number.isSafeInteger(v) && v >= 0;
 const validValue = (v, type) => (type.endsWith('?') && v === null) ||
@@ -271,6 +268,7 @@ export function stagingTables({ tables, cutoff: { at } }) {
 // The generation of the copy while it is staged. The source has the same one
 // after it gave up its authority. The open copy has the next one.
 export const stagedGeneration = snapshot => snapshot.cutoff.generation + 1;
+// passkeys.enable reads the host name from this text.
 const restoreSubject = snapshot => JSON.stringify([snapshot.storeId, snapshot.cutoff.generation, snapshot.host, snapshot.digest]);
 
 // The staging of one snapshot in the store expectedStoreId: which audit row

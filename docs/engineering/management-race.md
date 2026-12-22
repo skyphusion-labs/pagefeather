@@ -90,7 +90,7 @@ result for it yet.
 | Case | The provider is | Must be true |
 | --- | --- | --- |
 | The copy keeps the history, and repeats nothing | the copy | The rows and the audit record are equal. No token, challenge, approval or queued work of the source works |
-| A passkey of the source is refused | the copy | It is off after the move |
+| A passkey of the source is refused | the copy | It is off after the move. The operator can enable it only with the same host name. After that it works |
 | After a write of the copy | the copy | Only a move into a new store goes back |
 | No kind of write from the old writer changes a store | the source | 28 kinds of write are refused, and no row changes. Each kind wins with the current writer |
 | A pause while clients write | the source | In 12 rounds, eight client processes write while the operator pauses the store. No write is stored after the pause. One client keeps generation 1 and stores nothing |

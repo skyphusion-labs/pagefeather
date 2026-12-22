@@ -35,6 +35,13 @@ export const MAX_SUBMISSIONS_PER_PERSON = 15;
 export const SUBMISSION_WINDOW = 3600000;
 // Expired challenges that one new challenge removes.
 export const EXPIRED_BATCH = 10;
+// A move into a store with another host name ends each passkey that is older than
+// the move. The two times can come from two databases, so a passkey counts as
+// older up to this time after the move.
+export const HOST_CHANGE_MARGIN = 86400000;
+// The host name of the management service. A passkey belongs to it.
+export const hostName = v => typeof v === 'string' && v.length <= 253 &&
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(v);
 const allActions = Object.values(actions);
 const readActions = [actions.operationsRead, actions.siteRead, actions.preflight, actions.approve];
 const writeActions = allActions.filter(action => !readActions.includes(action));
@@ -49,6 +56,7 @@ const checks = {
   count: value => Number.isSafeInteger(value) && value >= 0,
   positive: value => Number.isSafeInteger(value) && value > 0,
   flag: value => typeof value === 'boolean',
+  host: hostName,
   action: value => allActions.includes(value),
   writeAction: value => writeActions.includes(value),
   outcome: value => outcomes.includes(value),
@@ -672,6 +680,24 @@ export function managementStore(driver, { storeId, generation }) {
       return write({ claimId, event: 'passkey.disable', tenant, site, subject: credentialId, actor },
         sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND enabled = 1)`,
         won => [sql`UPDATE passkeys SET enabled = 0 WHERE ${match} AND ${won}`]);
+    },
+    // Turn on one passkey that a state move turned off. host is the host name of
+    // this service, from its configuration. Each move of this passkey must have
+    // recorded the same host name. A passkey that an operator disabled stays off,
+    // and its person must register a new one. Show the operator the created time
+    // first: a copy does not know what happened after its snapshot.
+    enable({ claimId, actor, tenant, site, credentialId, host }) {
+      check({ actor, tenant, site, credentialId, host }, { actor: 'id', ...scope, credentialId: 'blob', host: 'host' });
+      const match = sql`k.tenant = ${tenant} AND k.site = ${site} AND k.credential_id = ${credentialId}`;
+      const from = sql`json_extract(r.subject, '$[2]')`;
+      return write({ claimId, event: 'passkey.enable', tenant, site, subject: credentialId, actor },
+        sql`EXISTS (SELECT 1 FROM passkeys k WHERE ${match} AND k.enabled = 0
+          AND (SELECT ${from} FROM audit r WHERE r.event = 'store.restore' ORDER BY r.seq DESC LIMIT 1) = ${host}
+          AND NOT EXISTS (SELECT 1 FROM audit r WHERE r.event = 'store.restore' AND ${from} <> ${host}
+            AND r.at > k.created - ${HOST_CHANGE_MARGIN})
+          AND NOT EXISTS (SELECT 1 FROM audit d WHERE d.event = 'passkey.disable' AND d.tenant = k.tenant
+            AND d.site = k.site AND d.subject = k.credential_id))`,
+        won => [sql`UPDATE passkeys AS k SET enabled = 1 WHERE ${match} AND ${won}`]);
     },
   };
 
