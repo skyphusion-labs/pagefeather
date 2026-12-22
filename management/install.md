@@ -119,6 +119,10 @@ and it is refused. To move a store to a new schema, stop the service, make a bac
 These commands change who can do what. No HTTP route does this work. Each one checks the schema
 version and digest of the store first, and writes its audit row in the same transaction.
 
+Each command checks all its arguments before it opens the store. On Bunny, to open the store makes
+a database token. After a `remove` that kept the store, a command makes a new token, so run `remove`
+again to end it. While another command holds the record, a command does not open a hosted store.
+
 | Command | What it does |
 | --- | --- |
 | `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. A tenant or site id has 1 to 256 of `A-Z a-z 0-9 _ -`, so that it fits in a link. |

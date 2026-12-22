@@ -59,6 +59,8 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     if (access.provider === 'cloudflare') {
       driver = drivers.cloudflare.open(d1Api({ ...access, fetchImpl }));
     } else {
+      // Required: a caller that does not say it cannot get a token.
+      access.issuing();
       const made = await bunnyApi(access.key)('PUT',
         `/database/v2/databases/${encodeURIComponent(access.databaseId)}/auth/generate`,
         { json: { authorization: readOnly ? 'read-only' : 'full-access', expires_at: new Date(now() + OPERATOR_TOKEN_MS).toISOString() } });

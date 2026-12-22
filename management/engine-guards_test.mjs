@@ -310,6 +310,8 @@ async function zoneLeft(world) {
   return zone;
 }
 const tokens = world => world.state.generated.length;
+// The tokens that the databases still take.
+const live = world => [...world.state.databases.values()].reduce((sum, database) => sum + database.tokens.size, 0);
 
 test('bunny: a pull zone that cannot be shown to be ours is named, then accepted when it is gone', () => fixture('bunny', async world => {
   const zone = await zoneLeft(world);
@@ -371,6 +373,71 @@ test('bunny: a store used after a revoke is revoked again', () => fixture('bunny
   world.state.calls.length = 0;
   await world.run('remove');
   assert.ok(world.state.calls.some(call => call.endsWith('/auth/revoke')), world.state.calls.join('\n'));
+}));
+
+// Each operator command with all its arguments. Some are refused by the store: they open it first.
+const AT = ['--tenant', 't', '--site', 's'];
+const PERSON = [...AT, '--principal', 'p'];
+const OPERATOR = [
+  ['tenant list'], ['tenant add', '--tenant', 't2'], ['principal add', '--tenant', 't', '--principal', 'p2'],
+  ['site add', '--tenant', 't', '--site', 's2'], ['site list', '--tenant', 't'], ['grant add', ...PERSON, '--action', 'sites.read'],
+  ['grant remove', ...PERSON, '--action', 'sites.read'], ['enroll', ...AT, '--admin-origin', 'https://wp.example.com'],
+  ['suspend', ...AT], ['resume', ...AT], ['policy', ...AT], ['list', ...AT], ['rotate', '--tenant', 't', '--principal', 'p', '--print-secret'],
+  ['revoke', '--tenant', 't', '--token-id', 'a'.repeat(64)], ['passkey link', ...PERSON, '--print-secret'], ['passkey pending', ...AT],
+  ['passkey accept', ...AT, '--id', '00000000-0000-4000-8000-000000000001', '--code', 'c'],
+  ['passkey refuse', ...AT, '--id', '00000000-0000-4000-8000-000000000001'], ['passkey revoke', ...AT, '--credential', 'abc'],
+];
+const manage = async (world, verb, ...args) => {
+  let text = '';
+  try {
+    const code = await runManage([...verb.split(' '), '--provider', 'bunny', '--record', world.path, ...args], world.env,
+      { out: line => { text += line + '\n'; } }, { store: world.store, fetchImpl: world.cloud.fetchImpl, sleep: async () => {} });
+    return { code, text };
+  } catch (error) { return { code: error.exitCode ?? 1, text: error.message }; }
+};
+
+test('bunny: after a revoke, each operator command clears the mark, and remove revokes again', () => fixture('bunny', async world => {
+  await installed(world);
+  const [name] = [(await world.read()).origin];
+  await world.run('install', '--accept-host-name', new URL(name).hostname);
+  assert.equal((await world.run('remove')).code, 0);
+  for (const [verb, ...args] of OPERATOR) {
+    assert.ok((await world.read()).store.revoked, verb);
+    const result = await manage(world, verb, ...args);
+    assert.equal((await world.read()).store.revoked, undefined, `${verb}: ${result.text}`);
+    assert.ok(live(world) > 0, `${verb}: ${result.text}`);
+    world.state.calls.length = 0;
+    await world.run('remove');
+    assert.ok(world.state.calls.some(call => call.endsWith('/auth/revoke')), verb);
+    assert.equal(live(world), 0, verb);
+  }
+}));
+
+test('bunny: a command with a missing or wrong argument makes no store token', () => fixture('bunny', async world => {
+  await installed(world);
+  assert.equal((await world.run('remove')).code, 0);
+  const before = tokens(world);
+  for (const [verb, ...args] of OPERATOR) {
+    if (verb === 'tenant list') continue;
+    const none = await manage(world, verb);
+    assert.match(none.text, /^This command needs --/, verb);
+    const wrong = await manage(world, verb, ...args.map(arg => arg === 't' || arg === 't2' ? 'x'.repeat(300) : arg));
+    assert.equal(wrong.code, 2, `${verb}: ${wrong.text}`);
+  }
+  assert.match((await manage(world, 'rotate', '--tenant', 't', '--principal', 'p')).text, /Add --print-secret/);
+  assert.match((await manage(world, 'passkey link', ...PERSON, '--print-secret')).text, /Accept the host name first/);
+  assert.equal(tokens(world), before);
+  assert.ok((await world.read()).store.revoked);
+}));
+
+test('bunny: an operator command makes no token while another command holds the record', () => fixture('bunny', async world => {
+  await installed(world);
+  assert.equal((await world.run('remove')).code, 0);
+  const before = tokens(world);
+  await writeFile(world.path + '.lock', '');
+  const result = await manage(world, 'tenant list');
+  assert.match(result.text, /Another command uses this record/);
+  assert.equal(tokens(world), before);
 }));
 
 test('bunny: a script that is there and that the record holds as removed is said', () => fixture('bunny', async world => {

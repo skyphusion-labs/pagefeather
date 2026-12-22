@@ -31,7 +31,7 @@ const readActions = [actions.operationsRead, actions.siteRead, actions.preflight
 const writeActions = allActions.filter(action => !readActions.includes(action));
 const outcomes = ['completed', 'refused', 'failed', 'partial'];
 
-const checks = {
+export const checks = {
   id: value => typeof value === 'string' && value.length > 0 && value.length <= 256,
   uuid: value => typeof value === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value),
   digest: value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value),

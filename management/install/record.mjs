@@ -64,6 +64,14 @@ export async function locked(path, body) {
   finally { unlinkSync(lock); }
 }
 
+// A store token is about to be made, so an earlier revoke no longer covers every token. The mark goes
+// first, and "remove" then sends the revoke again. Each path to a token calls this (access.issuing).
+export function reopen(path, record) {
+  if (!record.store.revoked) return;
+  delete record.store.revoked;
+  saveRecord(path, record);
+}
+
 // A step that was sent and has no id is unknown: the provider may or may not hold it.
 export const unknownSteps = record => Object.entries(record.steps)
   .filter(([, step]) => step.state === 'sent').map(([kind, step]) => ({ kind, name: step.name }));
