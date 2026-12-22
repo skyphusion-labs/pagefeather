@@ -14,18 +14,18 @@ import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, MAX_QUEUED_OPERATIONS, MAX_QUEUED_P
   MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode } from './store.mjs';
 
 export const schemaText = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-const digestOf = seed => issueToken(seed).digest;
-const id = newClaimId;
-const TTL = 60000;
-const site = { tenant: 't', site: 's' };
-const writeRequest = JSON.stringify({ command: 'write', value: 1 });
+export const digestOf = seed => issueToken(seed).digest;
+export const id = newClaimId;
+export const TTL = 60000;
+export const site = { tenant: 't', site: 's' };
+export const writeRequest = JSON.stringify({ command: 'write', value: 1 });
 const testRequest = JSON.stringify({ command: 'test-change' });
 
 // Change stored rows directly, for example to move an expiry time.
-const raw = (f, sql, ...params) => f.driver.atomic([{ sql, params }]);
-const rows = async (f, sql, ...params) => (await f.driver.read({ sql, params })).rows;
+export const raw = (f, sql, ...params) => f.driver.atomic([{ sql, params }]);
+export const rows = async (f, sql, ...params) => (await f.driver.read({ sql, params })).rows;
 const PAST = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1000";
-const kind = async (promise, expected, message = 'expected ' + expected) => {
+export const kind = async (promise, expected, message = 'expected ' + expected) => {
   const result = await promise;
   assert.equal(result.kind, expected, message);
   return result;
@@ -69,7 +69,7 @@ export async function setup(host, create = managementStore) {
   return f;
 }
 
-async function submitWrite(f, key = 'k', extra = {}) {
+export async function submitWrite(f, key = 'k', extra = {}) {
   const claimId = id();
   await kind(f.store.operations.submit({ claimId, ...site, key, request: writeRequest, action: actions.write,
     requesterDigest: f.dev.digest, ttl: TTL, ...extra }), 'won');
@@ -83,7 +83,7 @@ async function writer(f, principal, where = site) {
   await kind(f.store.grants.add(f.grant(principal, actions.write, where)), 'won');
   return token;
 }
-async function approved(f, key, extra) {
+export async function approved(f, key, extra) {
   const operationId = await submitWrite(f, key, extra);
   const approvalId = id();
   await kind(f.store.approvals.issue({ claimId: approvalId, ...site, operationId, approverDigest: f.lead.digest,
@@ -94,7 +94,7 @@ const testChange = (f, changeId, extra = {}) => ({ claimId: id(), ...site, key: 
   action: actions.testChange, requesterDigest: f.dev.digest, ttl: TTL, changeId, enrollmentRevision: 1,
   policyRevision: 1, ...extra });
 
-async function registerPasskey(f, principal, credentialId, publicKey = 'key_' + credentialId) {
+export async function registerPasskey(f, principal, credentialId, publicKey = 'key_' + credentialId) {
   const linkDigest = digestOf(), challengeDigest = digestOf(), pendingId = id();
   await kind(f.store.passkeys.issueLink({ claimId: id(), actor: 'op', ...site, principal, digest: linkDigest, ttl: TTL }), 'won');
   await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'register', digest: challengeDigest,
@@ -110,7 +110,7 @@ async function enabledPasskey(f, principal, credentialId) {
   return credentialId;
 }
 // A queued test change with a passkey and a challenge that can confirm it.
-async function confirmable(f, changeId = 'c1', purpose = 'confirm', principal = 'dev') {
+export async function confirmable(f, changeId = 'c1', purpose = 'confirm', principal = 'dev') {
   const credentialId = 'cred_' + changeId;
   await enabledPasskey(f, principal, credentialId);
   const submission = testChange(f, changeId);
@@ -192,21 +192,29 @@ async function withdrawnBeforeWrite(host, create, cases, prepare, send) {
 }
 
 // Each kind of write once, in an order in which each one is valid.
-async function everyWrite(f, run) {
+export async function everyWrite(f, run, { together = false } = {}) {
   const s = f.store, op = 'op';
   const write = (name, send) => run(name, send);
-  await write('tenant.add', c => s.tenants.add({ ...c, actor: op, tenant: 'v' }));
-  await write('principal.add', c => s.principals.add({ ...c, actor: op, tenant: 'v', principal: 'p' }));
-  await write('site.add', c => s.sites.add({ ...c, actor: op, tenant: 'v', site: 's' }));
-  const token = digestOf();
-  await write('token.issue', c => s.tokens.issue({ ...c, actor: op, tenant: 't', principal: 'dev', digest: token, ttl: TTL }));
-  await write('token.revoke', c => s.tokens.revoke({ ...c, actor: op, tenant: 't', digest: token }));
-  await write('grant.add', c => s.grants.add({ ...f.grant('lead', actions.siteRead), ...c }));
-  await write('grant.remove', c => s.grants.remove({ ...f.grant('lead', actions.siteRead), ...c }));
-  const other = { tenant: 't', site: 's2' };
-  await write('enrollment.active', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'active', expectedRevision: 0 }));
-  await write('enrollment.suspended', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'suspended', expectedRevision: 1 }));
-  await write('policy.set', c => s.policies.set({ ...c, actor: op, ...other, selfConfirm: false, expectedRevision: 0 }));
+  const people = async () => {
+    await write('tenant.add', c => s.tenants.add({ ...c, actor: op, tenant: 'v' }));
+    await write('principal.add', c => s.principals.add({ ...c, actor: op, tenant: 'v', principal: 'p' }));
+    await write('site.add', c => s.sites.add({ ...c, actor: op, tenant: 'v', site: 's' }));
+  };
+  const tokens = async () => {
+    const token = digestOf();
+    await write('token.issue', c => s.tokens.issue({ ...c, actor: op, tenant: 't', principal: 'dev', digest: token, ttl: TTL }));
+    await write('token.revoke', c => s.tokens.revoke({ ...c, actor: op, tenant: 't', digest: token }));
+  };
+  const grants = async () => {
+    await write('grant.add', c => s.grants.add({ ...f.grant('lead', actions.siteRead), ...c }));
+    await write('grant.remove', c => s.grants.remove({ ...f.grant('lead', actions.siteRead), ...c }));
+  };
+  const secondSite = async () => {
+    const other = { tenant: 't', site: 's2' };
+    await write('enrollment.active', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'active', expectedRevision: 0 }));
+    await write('enrollment.suspended', c => s.enrollments.set({ ...c, actor: op, ...other, adminOrigin: 'https://two.example', state: 'suspended', expectedRevision: 1 }));
+    await write('policy.set', c => s.policies.set({ ...c, actor: op, ...other, selfConfirm: false, expectedRevision: 0 }));
+  };
 
   const submit = async key => {
     let operationId;
@@ -223,16 +231,22 @@ async function everyWrite(f, run) {
       approvalId, configRevision: 'c1' }); });
     return { actor: op, ...site, operationId, runClaimId, ...extra };
   };
-  const cancelled = await submit('cancel');
-  await write('operation.cancel', c => s.operations.cancel({ ...c, ...site, operationId: cancelled, requesterDigest: f.dev.digest }));
-  const expired = await submit('expire');
-  await raw(f, 'UPDATE operations SET expires_at = ' + PAST + ' WHERE id = ?', expired);
-  await write('operation.expire', c => s.operations.expire({ ...c, actor: op, ...site, operationId: expired }));
-  const finished = await start('finish');
-  await write('operation.completed', c => s.operations.finish({ ...finished, ...c, state: 'completed', result: { code: 0, ok: true } }));
-  const lost = await start('recover');
-  await write('operation.recover', c => s.operations.recover({ ...lost, ...c }));
-  await write('operation.settle', c => s.operations.settle({ ...lost, ...c, state: 'failed' }));
+  const cancel = async () => {
+    const cancelled = await submit('cancel');
+    await write('operation.cancel', c => s.operations.cancel({ ...c, ...site, operationId: cancelled, requesterDigest: f.dev.digest }));
+  };
+  const expire = async () => {
+    const expired = await submit('expire');
+    await raw(f, 'UPDATE operations SET expires_at = ' + PAST + ' WHERE id = ?', expired);
+    await write('operation.expire', c => s.operations.expire({ ...c, actor: op, ...site, operationId: expired }));
+  };
+  const runs = async () => {
+    const finished = await start('finish');
+    await write('operation.completed', c => s.operations.finish({ ...finished, ...c, state: 'completed', result: { code: 0, ok: true } }));
+    const lost = await start('recover');
+    await write('operation.recover', c => s.operations.recover({ ...lost, ...c }));
+    await write('operation.settle', c => s.operations.settle({ ...lost, ...c, state: 'failed' }));
+  };
 
   const register = async credentialId => {
     const linkDigest = digestOf(), challengeDigest = digestOf();
@@ -245,10 +259,21 @@ async function everyWrite(f, run) {
     return pendingId;
   };
   const code = await shortCode('pk');
-  const refusedKey = await register('one');
-  await write('passkey.refuse', c => s.passkeys.refuse({ ...c, actor: op, ...site, pendingId: refusedKey }));
-  const acceptedKey = await register('two');
-  await write('passkey.accept', c => s.passkeys.accept({ ...c, actor: op, ...site, pendingId: acceptedKey, code }));
+  const refusedKey = async () => {
+    const pendingId = await register('one');
+    await write('passkey.refuse', c => s.passkeys.refuse({ ...c, actor: op, ...site, pendingId }));
+  };
+  const acceptedKey = async () => {
+    const pendingId = await register('two');
+    await write('passkey.accept', c => s.passkeys.accept({ ...c, actor: op, ...site, pendingId, code }));
+  };
+  // No lane needs a row of another lane. The confirmations below need the
+  // passkey, and a site where nothing runs.
+  const lanes = [people, tokens, grants, secondSite, cancel, expire, runs, refusedKey, acceptedKey];
+  if (together) {
+    const failed = (await Promise.allSettled(lanes.map(lane => lane()))).find(({ status }) => status === 'rejected');
+    if (failed) throw failed.reason;
+  } else for (const lane of lanes) await lane();
   let signCount = 0;
   for (const purpose of ['confirm', 'refuse']) {
     let operationId;
@@ -266,10 +291,11 @@ async function everyWrite(f, run) {
   }
   await write('passkey.disable', c => s.passkeys.disable({ ...c, actor: op, ...site, credentialId: 'two' }));
 }
-const everything = async f => {
+export const everything = async f => {
   const state = {};
   const tables = await rows(f, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name");
-  for (const { name } of tables) state[name] = await rows(f, 'SELECT * FROM ' + name);
+  const all = await Promise.all(tables.map(({ name }) => rows(f, 'SELECT * FROM ' + name)));
+  tables.forEach(({ name }, i) => { state[name] = all[i]; });
   return JSON.stringify(state);
 };
 

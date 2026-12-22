@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -168,7 +168,7 @@ test('the operator command migrates one existing store', () => {
 // The product modules of this directory. The rest are tests and test tools. No
 // product module may import one of those, because they can write.
 // bundle/dist is ignored by git. build.mjs makes it from the files that are scanned.
-const testCode = /_test\.mjs$|^(fixtures|race|bundle\/dist)\/|^(store-contract|state-fixture|execution-fixture|packed-status-smoke)\.mjs$/;
+const testCode = /_test\.mjs$|^(fixtures|race|bundle\/dist)\/|^(store-contract|state-move-contract|execution-fixture|packed-status-smoke)\.mjs$/;
 const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
   .filter(name => name.endsWith('.mjs') && !testCode.test(name)).sort()
   .map(name => ({ name, text: readFileSync(new URL(name, import.meta.url), 'utf8') }));
@@ -187,13 +187,13 @@ const withoutGate = text => gateTexts.reduce((rest, part) => {
 test('only the store contract and the schema module write to a version 2 store', () => {
   for (const text of ['db.exec("UPDATE tokens SET revoked_at = 1")', 'db.exec(`delete from tokens where 1`)',
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
-  // state-sqlite.mjs writes version 1 only. state-guards_test.mjs proves that
-  // it refuses version 2.
-  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-sqlite.mjs', 'store-driver.mjs', 'store.mjs']);
+  // state-snapshot.mjs fills an empty store with a copy. Its writes need a store
+  // that is empty, or the paused writer row that the first of them made.
+  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
   const { text } = product.find(({ name }) => name === 'store-driver.mjs');
   assert.doesNotMatch(withoutGate(text), writesRows);
   assert.match(withoutGate(text + '\ndriver.atomic(statements);'), writesRows, 'control: a second write in that file');
-  assert.deepEqual(having(/from '[^']*(?:fixtures\/|-fixture\.mjs|store-contract|packed-status-smoke)/), []);
+  assert.deepEqual(having(/from '[^']*(?:fixtures\/|-fixture\.mjs|store-contract|state-move-contract|packed-status-smoke)/), []);
 });
 
 test('the service takes its generation from its configuration, never from the store', () => {
@@ -202,8 +202,11 @@ test('the service takes its generation from its configuration, never from the st
   for (const text of ['await store.writers.get()', 'const { writers } = store', 'SELECT generation FROM writer_authority']) {
     assert.match(text, reads, 'control');
   }
+  // The two modules of a state move also do. Only an operator uses them, and no
+  // module of the service imports them.
   const readers = having(reads).filter(name => !name.startsWith('install/'));
-  assert.deepEqual(readers, ['store.mjs']);
+  assert.deepEqual(readers, ['state-move.mjs', 'state-snapshot.mjs', 'store.mjs']);
+  assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['state-move.mjs']);
   const { db, driver } = memory(schemaText);
   try {
     for (const generation of [undefined, null, 0, '1']) {
@@ -211,6 +214,24 @@ test('the service takes its generation from its configuration, never from the st
     }
     assert.ok(managementStore(driver, { storeId: 'store-1', generation: 1 }), 'control');
   } finally { db.close(); }
+});
+
+test('only state-move.mjs can use the steps that move the authority to another store', () => {
+  const { db, driver } = memory(schemaText);
+  try {
+    assert.deepEqual(Object.keys(managementStore(driver, { storeId: 'store-1', generation: 1 }).writers), ['get', 'initialize', 'advance']);
+  } finally { db.close(); }
+  // Also the files outside this directory that the npm package holds. A copy of
+  // this directory alone, as in the mutation suite, has no package.json.
+  const root = new URL('../', import.meta.url), list = new URL('package.json', root);
+  const files = existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')).files.filter(name => /\.m?js$/.test(name)) : [];
+  const shipped = [...product, ...files.map(name => ({ name, text: readFileSync(new URL(name, root), 'utf8') }))];
+  const using = pattern => shipped.filter(({ text }) => pattern.test(text)).map(({ name }) => name.replace(/^management\//, ''));
+  assert.deepEqual([...new Set(using(/\bmoveSteps\b/))].sort(), ['state-move.mjs', 'store.mjs']);
+  // An import of the whole module would hide the name.
+  const whole = /(?:\*(?:\s+as\s+\w+)?\s+from\s*|\bimport\s*\(\s*)['"`][^'"`]*\/store\.mjs/;
+  for (const text of ["import * as s from './store.mjs'", "export * from '../store.mjs'", "await import('./store.mjs')"]) assert.match(text, whole, 'control');
+  assert.deepEqual(using(whole), []);
 });
 
 test('caller text is always a parameter, never SQL', () => {

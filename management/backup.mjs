@@ -2,6 +2,8 @@
 // staged import. This layer owns authenticated publication and retention.
 import { BackupError } from './backup-storage.mjs';
 
+// The format of the archived rows. An archive of version 1 is not restorable.
+const SNAPSHOT_VERSION = 2;
 const encode = value => new TextEncoder().encode(JSON.stringify(value));
 const decode = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
@@ -29,7 +31,7 @@ export function controllerBackups({ storage, storeId, recoveryKey, snapshots, so
   if (typeof storeId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(storeId) || !(recoveryKey instanceof Uint8Array) ||
       recoveryKey.length !== 32 || !Number.isSafeInteger(keep) || keep < 1 ||
       !Number.isSafeInteger(intervalMs) || intervalMs < 0 || !storage?.forStore ||
-      snapshots?.SNAPSHOT_VERSION !== 1) throw new BackupError('configuration');
+      snapshots?.SNAPSHOT_VERSION !== SNAPSHOT_VERSION) throw new BackupError('configuration');
 
   const key = crypto.subtle.importKey('raw', recoveryKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
   const namespace = hash(encode(storeId)).then(id => storage.forStore(id));
@@ -56,7 +58,7 @@ export function controllerBackups({ storage, storeId, recoveryKey, snapshots, so
   }
 
   async function validate(snapshot) {
-    if (snapshot?.storeId !== storeId || snapshot.version !== 1 ||
+    if (snapshot?.storeId !== storeId || snapshot.version !== SNAPSHOT_VERSION ||
         snapshot.format !== 'pagefeather.management.snapshot') throw new BackupError('incompatible');
     await guarded('snapshot', async () => {
       const result = await snapshots.validateSnapshot(snapshot);
@@ -96,7 +98,7 @@ export function controllerBackups({ storage, storeId, recoveryKey, snapshots, so
     if (!source || typeof revision !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(revision)) {
       throw new BackupError('configuration');
     }
-    const snapshot = await guarded('snapshot', async () => decode(encode(await snapshots.readSnapshot(source, { at: now() }))));
+    const snapshot = await guarded('snapshot', async () => decode(encode(await snapshots.readSnapshot(source))));
     await validate(snapshot);
     const id = crypto.randomUUID();
     const info = metadata(snapshot, id, now(), revision);

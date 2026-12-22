@@ -57,10 +57,13 @@ export const NOW = sql`CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS 
 // Refuse a statement that is not one plain read. This is a check of the text:
 // SELECT, WITH or PRAGMA table_info, with no word that writes, no second
 // statement and no comment. A quoted text is not SQL, so it is left out first.
+// SQLite reads $a(...) as one parameter name, also with a quote mark in it, and
+// then this check and SQLite do not agree where a text starts. So a named
+// parameter ($, @, # or :) is refused. The store uses only ? parameters.
 const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g;
 export function checkRead(statement) {
   const text = checkStatement(statement).sql.replace(quoted, ' x ');
-  if (!/^\s*(?:SELECT\b|WITH\b|PRAGMA\s+table_info\s*\()/i.test(text) || /;|--|\/\*|['"`[]/.test(text) ||
+  if (!/^\s*(?:SELECT\b|WITH\b|PRAGMA\s+table_info\s*\()/i.test(text) || /;|--|\/\*|['"`[]/.test(text) || /[$@#:]/.test(text) ||
       /\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO)\b/i.test(text)) {
     throw new StoreError('unavailable', { cause: new Error('This statement is not a read') });
   }
