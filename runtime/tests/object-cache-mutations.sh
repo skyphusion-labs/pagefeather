@@ -23,10 +23,16 @@ copy() {
   cp -R "$ROOT/deploy" "$T/repo/deploy"
 }
 # TAP on purpose: the default reporter is not TAP on every Node, and a mutant is judged by its `not ok <n> - <title>` line.
-run() { (cd "$T/repo/runtime" && node --test --test-reporter=tap "$1") > "$T/out" 2>&1; }
+# A .php test file is run with php; its `FAIL <label>` lines are written as TAP `not ok` lines, so one match serves both.
+run() {
+  case "$1" in
+    *.php) (cd "$T/repo/runtime" && php "$1") 2>&1 | sed 's/^FAIL /not ok 0 - /' > "$T/out"; return "${PIPESTATUS[0]}" ;;
+    *) (cd "$T/repo/runtime" && node --test --test-reporter=tap "$1") > "$T/out" 2>&1 ;;
+  esac
+}
 
 copy
-for f in tests/object-cache-namespace.test.mjs tests/object-cache.test.mjs tests/oc-l2-writer.test.mjs tests/perf-line.test.mjs tests/pure.test.mjs; do
+for f in tests/object-cache-namespace.test.mjs tests/object-cache.test.mjs tests/oc-l2-writer.test.mjs tests/perf-line.test.mjs tests/pure.test.mjs tests/entrypoints.test.mjs tests/cron-area.test.mjs tests/object-cache-isolated-test.php tests/object-cache-options-versions-test.php; do
   if run "$f" && ! grep -q '^ *not ok' "$T/out"; then echo "PASS base $f: green"; else echo "FAIL base $f: red before any mutant"; grep -E '^ *not ok|Error' "$T/out" | head -5; fails=$((fails + 1)); fi
 done
 
@@ -48,6 +54,7 @@ PY
   fi
 }
 NS=tests/object-cache-namespace.test.mjs
+PHP=tests/object-cache-isolated-test.php
 
 # #3357: the namespace is dropped from the key (the defect itself).
 mutant "the key has no namespace" index/pure.mjs $NS 'two sites on one store see none of each other' \
@@ -130,6 +137,30 @@ mutant "the install hides a kept token" index/php-request.mjs $NS 'says so when 
 # #3369: options reach the store without a version in the key (the defect itself).
 mutant "unversioned options reach L2" index/pure.mjs $NS 'a late options set after an options drop' \
   "return g !== 'options' || isVersionedKey(k);" "return true;"
+
+# pagefeather#4026: a write with no request context (an object that woke for its alarm) must reach the store.
+mutant "a delete needs a request context" index/object-cache.mjs $NS 'a delete with no request context reaches the store' \
+  "if (l2all) { const l2key" "if (l2all && oc.ocCtx) { const l2key"
+mutant "a set needs a request context" index/object-cache.mjs $NS 'a set with no request context replaces the stored value' \
+  "ocL2Allowed(op.k) ? await" "ocL2Allowed(op.k) && oc.ocCtx ? await"
+mutant "an oversize set needs a request context" index/object-cache.mjs $NS 'a refused oversize set with no request context' \
+  "			if (l2all) {" "			if (l2all && oc.ocCtx) {"
+mutant "a failed leg's keys need a request context" index/object-cache.mjs $NS 'what a failed cron leg cached is dropped' \
+  "if (l2 && t !== null)" "if (l2 && oc.ocCtx && t !== null)"
+mutant "the alarm does not wait for the store" index/alarm-driver.mjs tests/entrypoints.test.mjs 'the alarm does not end while a write' \
+  "await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);" ""
+mutant "a cron leg keeps the last request's state" index/cron.mjs tests/cron-area.test.mjs 'the leg starts its own object-cache request state' \
+  "ocReqBegin(x.oc);" ""
+# pagefeather#4027: under x-oc-off a write drops the stored entry. These tests are PHP: the file is run, not node.
+mutant "a set under x-oc-off keeps the old entry" php/object-cache-js.php $PHP 'a set under x-oc-off drops the stored entry' \
+  "		\$this->drop_stored( \$key, \$group );
+		return \$this->put(" "		return \$this->put("
+mutant "a delete under x-oc-off keeps the old entry" php/object-cache-js.php $PHP 'a delete under x-oc-off reaches the store' \
+  "if ( \$this->stores( \$group ) ) { // #4027" "if ( \$this->persistent( \$group ) ) { // #4027"
+mutant "a delete under x-oc-off misses the versioned key" php/object-cache-js.php tests/object-cache-options-versions-test.php 'a delete of a versioned group under x-oc-off' \
+  "\$this->version_gate( \$group, true );
+		\$had" "\$this->version_gate( \$group );
+		\$had"
 
 # SM-22: the number of Redis reads in one request is not bounded (PHP sets the key count).
 mutant "Redis reads have no call bound" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \

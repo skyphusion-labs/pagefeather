@@ -645,6 +645,60 @@ for (const op of [{ op: 'flush' }, { op: 'flush_group', g: 'posts\0' }]) {
 		assert.deepEqual(reply, { ok: false });
 	});
 }
+// pagefeather#4026: an object that wakes for its cron alarm has served no request, so there is no request context.
+const quietTick = () => new Promise((ok) => setImmediate(ok));
+const alarmInstance = async (env, storage) => { const i = await instance(env, storage); i.oc.ocCtx = null; i.oc.ocReq = null; return i; };
+for (const backend of ['kv', 'redis']) {
+	const setup = async () => {
+		const shared = { kv: kvStore() }, storage = doStorage();
+		const env = envOn(backend, shared, { ...siteVars('alpha'), ...BUILT_IN_DB });
+		const A = await instance(env, storage);
+		await write(A, 'OLD');
+		assert.equal(await readNew(env, storage), 'OLD');
+		return { env, storage, cron: await alarmInstance(env, storage) };
+	};
+
+	test(`${backend}: a delete with no request context reaches the store (#4026)`, async () => {
+		const { env, storage, cron } = await setup();
+		await cron.op({ op: 'del', k: [G] });
+		await quietTick();
+		assert.equal(await readNew(env, storage), null);
+	});
+
+	test(`${backend}: a set with no request context replaces the stored value (#4026)`, async () => {
+		const { env, storage, cron } = await setup();
+		await cron.op({ op: 'set', k: G, v: 'NEW', ttl: 120 });
+		await quietTick();
+		assert.equal(await readNew(env, storage), 'NEW');
+	});
+
+	test(`${backend}: a refused oversize set with no request context drops the stored value (#4026)`, async () => {
+		const { env, storage, cron } = await setup();
+		cron.oc.objectCacheCap = 64;
+		assert.deepEqual(await cron.op({ op: 'set', k: G, v: 'B'.repeat(100), ttl: 120 }), { ok: false });
+		await quietTick();
+		assert.equal(await readNew(env, storage), null);
+	});
+
+	test(`${backend}: what a failed cron leg cached is dropped from the store with no request context (#4026)`, async () => {
+		const { env, storage, cron } = await setup();
+		ocReqBegin(cron.oc);
+		await cron.op({ op: 'set', k: G, v: 'FROM-FAILED-LEG', ttl: 120 });
+		await quietTick();
+		ocReqForget(cron.oc, cron.getEnv);
+		await quietTick();
+		assert.equal(await readNew(env, storage), null);
+	});
+
+	test(`${backend}: a flush and a group flush with no request context move the token (#4026)`, async () => {
+		for (const op of [{ op: 'flush' }, { op: 'flush_group', g: 'posts\0' }]) {
+			const { env, storage, cron } = await setup();
+			assert.deepEqual(await cron.op(op), { ok: true });
+			assert.equal(await readNew(env, storage), null, op.op);
+		}
+	});
+}
+
 test('wp_cache_flush and wp_cache_flush_group return false when the bridge says not ok (#4016)', () => {
 	const code = `function post_message_to_js($j) { return json_encode(array('ok' => (bool) $GLOBALS['ok'])); }
 		function is_multisite() { return false; } function get_current_blog_id() { return 1; } function wp_suspend_cache_addition() { return false; }
