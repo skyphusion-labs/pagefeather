@@ -17,10 +17,11 @@ const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'sit
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
 const offSent = 'N21 off is absent on a Worker';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
+const limit = 'N9: a store with a limit';
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
   ['R01', routes, 'return accepted.includes(text) ?', 'return accepted.includes(text.trim()) ?', own, one],
-  ['R02', routes, `['{"command":"test-change"}']`, `['{"command":"test-change"}', '{"command":"write"}']`, own, one],
+  ['R02', routes, '[testChangeRequest]', `[testChangeRequest, '{"command":"write"}']`, own, one],
   ['R03', routes, 'fatal: true, ignoreBOM: true', 'fatal: true', own, one],
   ['R04', routes, "import { newClaimId } from './store.mjs';", "import { newClaimId } from './store.mjs';\nimport './execution.mjs';", own, 'N20: no executor is reachable'],
   ['R05', routes, "if (request.headers.get('content-type') !== 'application/json') return refuse(415, 'unsupported_media_type');", '', own, refusals],
@@ -51,9 +52,9 @@ const mutants = [
   ['R30', local, "!storeId || ", '', own, 'N4: the local host takes'],
   ['R31', local, "!/^[1-9][0-9]{0,14}$/.test(generation ?? '')", '!generation', own, 'N4: the local host takes'],
   ['R32', local, 'generation: Number(generation) }', 'generation: 1 }', own, 'N4: the local host takes'],
-  ['R60', local, 'try { named = storeIdentity(read); }', "try { named = storeIdentity(name => read(name) || '1'); }", hostTests, 'the local service does not start'],
-  ['R61', local, 'try { await verifyStore(sqliteDriver(auth.db), named); }', 'try { named; }', hostTests, 'the local service does not start'],
-  ['R62', guard, '!driver || writesEnabled(writes) ? driver : closed(driver)', 'driver', hostTests, 'with the write switch off the store gets a driver'],
+  ['R68', local, 'try { named = storeIdentity(read); }', "try { named = storeIdentity(name => read(name) || '1'); }", hostTests, 'the local service does not start'],
+  ['R69', local, 'try { await verifyStore(sqliteDriver(auth.db), named); }', 'try { named; }', hostTests, 'the local service does not start'],
+  ['R102', guard, '!driver || writesEnabled(writes) ? driver : closed(driver)', 'driver', hostTests, 'with the write switch off the store gets a driver'],
   ['R33', helper, 'if (row?.required_action !== actions.testChange)', 'if (!row)', own, 'test change: the helper'],
   ['R34', helper, "if (row.state === 'completed') return { kind: 'completed' };", '', own, end],
   ['R35', helper, "now.state === 'completed' ? 'completed' : kind", 'kind', own, 'test change: a completion with a stored'],
@@ -67,12 +68,14 @@ const mutants = [
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
   ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],
-  ['R46', bunnyConfig, 'value: writes === true ? WRITES_ON : WRITES_OFF }', 'value: writes ? WRITES_ON : WRITES_OFF }', hostTests, offSent],
-  ['R47', workerConfig, 'writes === true ? [{', 'writes ? [{', hostTests, offSent],
-  ['R48', bunnyConfig, "export const WRITES_OFF = 'off';", "export const WRITES_OFF = '';", hostTests, offSent],
-  ['R49', 'hosts/store.mjs', 'await check(); return owner', 'return owner', hostTests, 'the service store has the whole contract'],
+  ['R46', routes, '    request: acceptedCommands[0],', `    request: '{"command": "test-change"}',`, own, limit],
+  ['R47', routes, ', unsupported: 409 }', ' }', own, limit],
   ['R50', http, 'const pages = writeStore && origin?.rpId', 'const pages = origin?.rpId', mount, 'local: off or a wrong value'],
-  ['R59', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', mount, 'shipped driver with writes off'],
+  ['R63', bunnyConfig, 'value: writes === true ? WRITES_ON : WRITES_OFF }', 'value: writes ? WRITES_ON : WRITES_OFF }', hostTests, offSent],
+  ['R64', workerConfig, 'writes === true ? [{', 'writes ? [{', hostTests, offSent],
+  ['R65', bunnyConfig, "export const WRITES_OFF = 'off';", "export const WRITES_OFF = '';", hostTests, offSent],
+  ['R66', 'hosts/store.mjs', 'await check(); return owner', 'return owner', hostTests, 'the service store has the whole contract'],
+  ['R67', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', mount, 'shipped driver with writes off'],
   ['R51', http, 'if (page) return page;', '', mount, 'local: on, one test change'],
   ['R52', worker, "setting = writes + ' ' + origin.origin", 'setting = String(writes)', mount, 'the switch decides, not an adapter'],
   ['R53', worker, '{ ...adapters, origin, writeStore: writes ? adapters : undefined }', '{ origin, ...adapters, writeStore: writes ? adapters : undefined }', mount, 'the switch decides, not an adapter'],
@@ -80,7 +83,7 @@ const mutants = [
   ['R55', 'passkeys.mjs', 'accepts = [actions.testChange]', 'accepts = Object.values(actions)', mount, 'local: on, a command other than'],
   ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
-  ['R58', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
+  ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
   // The end-to-end run itself. These are outside the management folder.
   ['R70', harness, "'--action', 'operations.read'", "'--action', 'sites.read'", 'e2e_test.mjs', 'simulated local: e2e runs the whole order'],
   ['R71', harness, "after.served === JSON.stringify([[after.newest, 100]])", "after.served.includes(after.newest)", 'e2e_test.mjs', 'simulated cloudflare: e2e reads that only the switch changed'],
@@ -114,6 +117,9 @@ const mutants = [
   ['R99', moveSteps, 'expect((await finish(first, used.input)).status, 200, \'confirm\');\n    // After the last confirm, so that its audit rows are in the pair.\n    pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));', 'pair = auditPair(await manage([\'status\'], { allow: [0, 3] }));\n    expect((await finish(first, used.input)).status, 200, \'confirm\');', 'e2e-move_test.mjs', 'an audit row of the last confirm is not the row from before the move'],
   ['R100', moveSteps, '    await servesNew();\n', '', 'e2e-move_test.mjs', 'the service still reads the old store after the move'],
   ['R101', moveSteps, 'expect(await status(next, done), 200, \'the control: the new bearer token\');', '', 'e2e-move_test.mjs', 'an old copy answers late after the move'],
+  ['R58', guard, "if (!plain) headers.set('strict-transport-security', HSTS);", '', mount, 'cloudflare: off or a wrong value'],
+  ['R59', guard, "refusal(503, 'unavailable', plain)", "refusal(503, 'unavailable')", mount, 'HTTPS only is '],
+  ['R60', guard, 'if (!plain) headers', 'headers', mount, 'local: off or a wrong value'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {

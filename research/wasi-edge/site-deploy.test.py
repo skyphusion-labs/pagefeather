@@ -366,3 +366,29 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     assert http.call_args_list[1].args[0].get_header("Authorization").startswith("Basic ")
 
 print("Stable build IDs, private tokens, lost responses and destroy ownership passed")
+
+# Terraform can report a numeric binary ID while the app inventory
+# represents the same ID as a string. Both forms must block deletion.
+lifecycle = import_module("terraform-lifecycle")
+with tempfile.TemporaryDirectory() as tmp:
+    receipt = Path(tmp) / "fastedge-binary-ownership.json"
+    previous = {"app_id": 7, "binary_id": 9}
+    actions = {"gcore_fastedge_binary.runtime": ["delete"]}
+    api = Mock()
+    api.call.return_value = {"count": 1, "apps": [{"id": 7, "binary": 9}]}
+    try:
+        lifecycle.verify_binary_ownership(api, receipt, previous, actions, None)
+    except ValueError as error:
+        assert "no ownership receipt" in str(error)
+    else:
+        raise AssertionError("delete without an ownership receipt")
+    receipt.write_text(json.dumps(previous))
+    assert lifecycle.verify_binary_ownership(api, receipt, previous, actions, None) is None
+    for shared in (9, "9"):
+        api.call.return_value = {"count": 2, "apps": [{"id": 7, "binary": 9}, {"id": 8, "binary": shared}]}
+        try:
+            lifecycle.verify_binary_ownership(api, receipt, previous, actions, None)
+        except ValueError as error:
+            assert "in use" in str(error)
+        else:
+            raise AssertionError("a shared binary was eligible for deletion")

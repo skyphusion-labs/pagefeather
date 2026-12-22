@@ -14,6 +14,13 @@ services. `management/race/cli.mjs` is the command.
 
 Both runs used commit `c7018efbb769be423889f4fd01659d3187b2cb0b`. Their limits:
 
+- The runs used 38 files, and 35 of them have not changed. The two drivers differ only
+  in the comment line with the link to the result. `management/passkeys.mjs` has new
+  code (#3926): a passkey can now decide only the test change, and before it could
+  decide each package action. The other changes in that file are comments and an
+  import. So it can only refuse more, and the race test was not run again. That
+  version has not run live yet. The end-to-end run on D1 and Bunny Database (#3927)
+  must use it.
 - It is one run for each provider at that commit, from one place. A rare fault can
   stay hidden; see the numbers below.
 - The Bunny run asked for a primary in NY and a replica in DE. The published
@@ -139,12 +146,38 @@ the ones that matter for security:
 | The use of a registration link or a challenge | It can be used again, until it expires |
 | The refusal, cancel or expiry of a queued test change | It is queued again. After its expiry time it cannot start |
 | The refusal of a pending registration | It is pending again, until it expires |
+| The new sign counter of a passkey | The old, lower counter. A copy of the passkey with a counter above that value can be accepted |
 
-The store cannot show this loss, because the audit row of the write is lost with
-it. So keep your own record of these changes outside the database.
+The store alone cannot show this loss, because the audit row of the write is lost
+with it. So keep your own record outside the database:
+
+- Record each of these changes, except the sign counters.
+- After each change, also record `seq` and `digest` of the last audit row.
+
+No command, page or API route of the service gives these two values yet; see
+[#3976](https://github.com/skyphusion-labs/pagefeather/issues/3976). You need SQL
+access to the database:
+
+```sql
+SELECT seq, digest FROM audit ORDER BY seq DESC LIMIT 1;
+```
+
+After a failure, read them again. A lower `seq` than the one in your record shows
+the loss. If the `seq` is equal or higher, new rows can have taken the numbers of
+the lost ones. So also read the row that you recorded. A missing row or another
+`digest` shows the loss:
+
+```sql
+SELECT digest FROM audit WHERE seq = <the recorded seq>;
+```
+
+This does not show the loss of a write that came after your last record.
+`audit.verify({ count })` compares the full history, but no command runs it yet
+either; see [Audit record](management-state.md#audit-record).
 
 Do these steps after a failure that the provider reports, or if the store does not
-agree with your own record:
+agree with your own record. No step brings a sign counter back: if you are not sure
+that a passkey has no copy, disable it and register a new one.
 
 1. Compare the writer generation and its phase, in the table `writer_authority`,
    with your own record. If they are not the same, or if you are not sure, stop

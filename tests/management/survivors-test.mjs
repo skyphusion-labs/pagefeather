@@ -22,6 +22,9 @@ function run(script, start, mutants, files) {
     const scripts = join(scratch, 'tests/management'), source = join(scratch, 'management');
     mkdirSync(scripts, { recursive: true });
     mkdirSync(join(source, 'fixtures'), { recursive: true });
+    // The state script copies these two beside the management folder of each mutant.
+    mkdirSync(join(scratch, 'deploy'));
+    writeFileSync(join(scratch, 'package.json'), '{}');
     cpSync(join(here, 'survivors.mjs'), join(scripts, 'survivors.mjs'));
     const text = readFileSync(join(here, script), 'utf8');
     const imports = text.match(/^import .*$/gm).join('\n');
@@ -35,9 +38,14 @@ function run(script, start, mutants, files) {
 }
 
 const change = name => [`${name} = 1`, `${name} = 2`];
+// The lists of the script that these cases give no mutant, and the test file that each one reads.
+const unused = { verb: 'move-store', host: 'bunny-names', install: 'new-key', zone: 'pull-zone', revoke: 'revoke',
+  quiet: 'quiet', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards' };
 const state = (storeMutants, moveMutants, raceMutants = []) => run('state-mutations.mjs', "const root = resolve(",
   `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
-const raceMutants = ${JSON.stringify(raceMutants)};`, {
+const raceMutants = ${JSON.stringify(raceMutants)};
+${Object.keys(unused).map(list => `const ${list}Mutants = [];`).join('\n')}`, {
+    ...Object.fromEntries(Object.values(unused).map(name => [name + '_test.mjs', ''])),
     'store.mjs': store, 'store-contract.mjs': '', 'store_test.mjs': checks([['a', 'sees a'], ['c', 'sees c']]),
     'race_test.mjs': checks([['b', 'race sees b']]), 'state-move_test.mjs': checks([['b', 'move: sees b']]),
     'state-move-contract.mjs': "// 'sees b'",
@@ -80,10 +88,20 @@ const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
 
 test('route mutants: each survivor is named, and the mutants after it run', () => {
   deno('route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {', 'Route',
-    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), 'store_test.mjs', title]), { 'store_test.mjs': seen });
+    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), 'store_test.mjs', title]), { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' });
 });
 
 test('passkey mutants: each survivor is named, and the mutants after it run', () => {
   deno('passkey-mutations.mjs', 'const tests = ', 'Passkey',
     four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), title]), { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' });
+});
+
+test('a mutant that timed out is a survivor, and its line says so', () => {
+  const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
+import { spawnSync } from 'node:child_process';
+survived('Route rule X1', 'slow', spawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { encoding: 'utf8', timeout: 300 }));
+refuseSurvivors();`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Error: Survivors: 1\nRoute rule X1 timed out in its named test: slow\n/);
 });

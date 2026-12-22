@@ -123,6 +123,8 @@ The numbers come from one test box in one region at one time. The run file: [`do
 Latency is being worked on, and it is one reason Pagefeather is alpha.
 <!-- latency:end -->
 
+Each site runs one PHP request at a time on the built-in database. Uncached requests can queue or fail. See [the queue and reader limits](limits.md#uncached-requests-can-queue-or-fail-on-the-built-in-database-3668-3815).
+
 ## 1. How do I install it?
 
 ### What you need

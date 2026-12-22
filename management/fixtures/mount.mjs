@@ -39,8 +39,9 @@ export async function mountWorld(path = ':memory:') {
 }
 
 // Each reply of a management path has these, on each host.
-function secured(response, message) {
+function secured(response, message, origin) {
   const header = name => response.headers.get(name);
+  assert.equal(header('strict-transport-security'), origin.startsWith('https:') ? 'max-age=31536000' : null, message);
   assert.equal(header('cache-control'), 'private, no-store, no-cache, max-age=0', message);
   assert.equal(header('cdn-cache-control'), 'no-store', message);
   assert.equal(header('surrogate-control'), 'no-store', message);
@@ -52,7 +53,7 @@ function secured(response, message) {
 async function send({ origin, handle }, path, { method = 'POST', headers = {}, body } = {}) {
   const response = await handle(new Request(origin + path, { method, body,
     headers: { host: new URL(origin).host, ...headers } }));
-  secured(response, method + ' ' + path);
+  secured(response, method + ' ' + path, origin);
   return response;
 }
 async function json(response, status) {

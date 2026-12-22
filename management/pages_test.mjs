@@ -113,6 +113,17 @@ const get = async path => {
   return response && await response.text();
 };
 
+// The host gate sets some of these headers too, so a test of a host cannot see that a page lost one.
+Deno.test('pages: the page function itself sets each security header', async () => {
+  for (const path of [...pagePaths, ...assetPaths]) {
+    const { headers } = await pages(new Request(edge + path));
+    for (const [name, value] of [['x-content-type-options', 'nosniff'], ['referrer-policy', 'no-referrer'],
+      ['cache-control', 'no-store'], ['x-frame-options', 'DENY'], ['cross-origin-opener-policy', 'same-origin'],
+      ['cross-origin-resource-policy', 'same-origin']]) assert.equal(headers.get(name), value, path + ' ' + name);
+    assert.match(headers.get('content-security-policy'), /^default-src 'none'; .*frame-ancestors 'none'/, path);
+  }
+});
+
 Deno.test('pages: a query is not read, a wrong path is not a page and only GET serves one', async () => {
   for (const path of pagePaths) {
     const plain = await get(path);
@@ -134,11 +145,15 @@ Deno.test('pages: the markup escapes text, has no inline script and names the co
   const hostile = passkeyPages({ flow: flowFor('https://manage.example') });
   for (const path of pagePaths) {
     const body = await (await hostile(new Request(edge + path))).text();
-    for (const [, attributes, inner] of body.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
-      assert.match(attributes, /src="\/assets\/pages\/(register|confirm)\.js"/);
-      assert.equal(inner, '');
-    }
-    assert.doesNotMatch(body, /<style|\sstyle=|\son[a-z]+=|<form/i, path);
+    // A browser reads a tag in any letter case, and an end tag with white space or attributes.
+    const scripts = [...body.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)];
+    assert.equal(scripts.length, 1, path);
+    // A script with no end tag is in this count too.
+    assert.equal(body.match(/<script/gi).length, 1, path);
+    const [[, attributes, inner]] = scripts;
+    assert.match(attributes, /^ type="module" src="\/assets\/pages\/(register|confirm)\.js"$/);
+    assert.equal(inner, '');
+    assert.doesNotMatch(body, /<(style|form)\b|[\s"'\/](style|on[a-z]+)\s*=/i, path);
   }
   assert.match(await get(pagePaths[0]), /<strong id="host">manage\.example<\/strong>/);
 });

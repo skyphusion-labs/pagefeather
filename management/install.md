@@ -1,8 +1,8 @@
 # Install the hosted management service
 
-Status: tested with simulated providers only. No install has run on a real account.
-Hosted writes are off, so `install` stops before it calls a provider. See
-[Hosted writes](#hosted-writes).
+Status: one end-to-end run (#3927) passed on Cloudflare, Bunny and local SQLite on
+2026-12-22. It ran `install`, the operator commands, `move-store` and `remove`. It did
+not run `upgrade`. See [Limits](#limits).
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
@@ -13,8 +13,8 @@ Run `pagefeather manage --help` for the options.
 
 ## Hosted writes
 
-This package does not write to a D1 or Bunny store yet. The switch is one constant in each
-driver, and no option or variable turns it on.
+The store drivers for D1 and Bunny Database write. Each driver has one constant for this,
+and no option or variable changes it. If a release sets a constant to false:
 
 - `install` stops with `hosted_writes_off` and makes nothing.
 - `upgrade` stops the same way only when the store needs a change of its schema.
@@ -22,6 +22,9 @@ driver, and no option or variable turns it on.
 - The operator commands that only read work: `list`, `site list`, `passkey pending`, and
   `policy` without `--self-confirm`. Every other operator command stops with
   `hosted_writes_off` before it calls a provider.
+
+This is not the [write switch](#the-write-switch). The switch of the service is off on a
+first install.
 
 ## The write switch
 
@@ -396,7 +399,8 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- No `manage` command has run on a real account. On 2026-12-22 UTC a probe ran the provider
+- One end-to-end run on real accounts is the only live test of the `manage` commands. It
+  did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
@@ -404,7 +408,8 @@ region, the command shows the refusal text of the provider and nothing is made.
   run on a real account.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
-- `move-store` was tested with simulated providers only.
+- `move-store` ran live once, in the end-to-end run. The failure cases were tested with
+  simulated providers only.
 - No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

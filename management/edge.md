@@ -8,8 +8,8 @@ serve the same write routes, passkey routes and pages.
 | Host | File | Configuration |
 | --- | --- | --- |
 | Local Deno | `hosts/local.mjs`, started by `serve.mjs` | `PF_MANAGEMENT_SQLITE`, `PF_MANAGEMENT_PORT`, `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION`, `PF_MANAGEMENT_STATUS_CONFIG`; for the switch `PF_MANAGEMENT_WRITES` |
-| Cloudflare Workers | `hosts/cloudflare.mjs` | variable `PF_MANAGEMENT_ORIGIN`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
-| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, optional `PF_MANAGEMENT_WRITES` |
+| Cloudflare Workers | `hosts/cloudflare.mjs` | variables `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID` and `PF_MANAGEMENT_GENERATION`, D1 binding `DB`, optional variable `PF_MANAGEMENT_WRITES` |
+| Bunny Edge Scripting | `hosts/bunny.mjs`, started by `hosts/bunny-main.mjs` | `PF_MANAGEMENT_ORIGIN`, `PF_MANAGEMENT_STORE_ID`, `PF_MANAGEMENT_GENERATION`, the database URL and token, optional `PF_MANAGEMENT_WRITES` |
 
 The local host listens on loopback only. Do not publish it under a public
 name, through a proxy or a tunnel. A rewrite of the Host header would accept
@@ -59,10 +59,15 @@ the [pages](../docs/engineering/management-authorization.md#passkey-pages).
   the OpenAPI document.
 
 The local host also needs the ID and the generation of its store. It does not
-start with the switch on if one of them is missing or invalid. On a hosted host
-the switch does not turn on store writes: each hosted driver has its own
-constant, and today it is false. With the switch on, the pages open, and a write
-gets 503 `store_unavailable` or `unavailable`.
+start with the switch on if one of them is missing or invalid.
+
+A hosted host also needs the ID and the generation of its store. If one of them
+is missing or invalid, or the store is not that one, a request that needs the
+store gets 503. With the switch off, a hosted service gives its store a driver
+that refuses each write. With the switch on, the shipped D1 and Bunny Database
+drivers can write: see [the race test](../docs/engineering/management-race.md).
+`manage install` leaves the switch off unless you give `--writes on`; see
+[the write switch](install.md#the-write-switch).
 
 ## Write routes
 
@@ -118,6 +123,12 @@ Every response from the three hosts has `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none';
 frame-ancestors 'none'`. A page can set its own policy for the last two.
 
+Every response from Cloudflare and Bunny also has `Strict-Transport-Security:
+max-age=31536000`, on refusals and unknown paths too. A browser then uses only
+HTTPS for this host name for one year after its last visit. The header has no
+`includeSubDomains` and no `preload`, so it does not change your other hosts. The
+local host uses HTTP and does not send it.
+
 ## No caching
 
 Every response from the three hosts has `Cache-Control: private, no-store,
@@ -145,8 +156,7 @@ the writer row of the store: it must name the store ID and the generation of the
 configuration. Without a store identity, with a changed store or with another
 store, it answers 503. So while a store is paused at a new generation, a service
 that starts then also refuses reads. The local service makes the same check when
-it is given the two variables, and does not start on another store. Hosted
-writes are off (see [install.md](install.md)).
+it is given the two variables, and does not start on another store.
 
 ## Provider account keys
 
@@ -210,7 +220,9 @@ A wrapping Worker module can give private adapters in `env.CONTROLLER` and call
 once per environment. A JSON binding alone cannot supply functions.
 
 A Bunny wrapper calls `serveBunny(BunnySDK, config)` from `hosts/bunny.mjs`.
-`config` holds `origin` and the adapters. The bundle pins
+`config` holds `origin`, `environmentNames` and the adapters. `environmentNames`
+is the list of the names of the script variables and secrets. Without a list, the
+script answers 503 `environment_unreadable`. The bundle pins
 `@bunny.net/edgescript-sdk` 0.13.0 and includes it.
 
 - `auth.lookup(digest)` reads the current record and grants by SHA-256 hex.

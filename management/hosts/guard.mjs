@@ -17,6 +17,9 @@ const pageDefaults = {
   'referrer-policy': 'no-referrer',
 };
 
+// For this one host only: the other hosts of the owner below the same name are not ours.
+const HSTS = 'max-age=31536000';
+
 // The one switch of the owner (N21, #3926). It controls the write routes, the
 // passkey routes and the pages. Only this exact word turns them on, and it names
 // the one command that they take.
@@ -48,29 +51,32 @@ export function parseOrigin(value, { localPort } = {}) {
   return Object.freeze({ origin: value, host: url.host, rpId: url.hostname === '127.0.0.1' ? null : url.hostname });
 }
 
-function secured(response) {
+// plain is true only for the http origin of the local host.
+function secured(response, plain = false) {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(noCache)) headers.set(name, value);
   headers.set('x-content-type-options', 'nosniff');
+  if (!plain) headers.set('strict-transport-security', HSTS);
   for (const [name, value] of Object.entries(pageDefaults)) if (!headers.has(name)) headers.set(name, value);
   return new Response(response.body, { status: response.status, headers });
 }
 
-export function refusal(status, kind) {
-  return secured(Response.json({ error: { kind } }, { status }));
+export function refusal(status, kind, plain) {
+  return secured(Response.json({ error: { kind } }, { status }), plain);
 }
 
 // origin is the result of parseOrigin. accepts is an extra host rule that can only refuse.
 export function guarded({ origin, handler, accepts = () => true }) {
+  const plain = origin?.origin.startsWith('http:');
   return async request => {
     if (!origin) return refusal(503, 'origin_not_configured');
     let target = null;
     try { target = new URL(request.url).origin; } catch { /* refused below */ }
-    if (target !== origin.origin || !accepts(request)) return refusal(421, 'wrong_origin');
+    if (target !== origin.origin || !accepts(request)) return refusal(421, 'wrong_origin', plain);
     try {
-      return secured(await handler(request));
+      return secured(await handler(request), plain);
     } catch {
-      return refusal(503, 'unavailable');
+      return refusal(503, 'unavailable', plain);
     }
   };
 }

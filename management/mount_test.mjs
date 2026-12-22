@@ -8,7 +8,7 @@ import { bunnyDriver } from './bunny-driver.mjs';
 import { d1Driver } from './d1-driver.mjs';
 import { bunnyHost } from './hosts/bunny.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { parseOrigin } from './hosts/guard.mjs';
+import { guarded, parseOrigin } from './hosts/guard.mjs';
 import { localHandler, localWriteStore } from './hosts/local.mjs';
 import { serviceStore } from './hosts/store.mjs';
 import { gated } from './store-driver.mjs';
@@ -67,6 +67,37 @@ for (const [name, driver] of Object.entries(drivers)) {
 
 const status = async ({ origin, handle }, path = pagePaths[0]) =>
   (await handle(new Request(origin + path, { headers: { host: new URL(origin).host } }))).status;
+
+// The replies that a host makes itself, and one for an unknown path. The shared cases check every other reply.
+const refusals = {
+  local: w => [[local(w), '/no-such-path', 404], [{ ...local(w), host: 'evil.example' }, pagePaths[0], 421],
+    [{ origin: loopback, handle: guarded({ origin: parseOrigin(loopback, { localPort: 8787 }), handler() { throw Error('private'); } }) }, pagePaths[0], 503]],
+  cloudflare(w) {
+    const worker = (env, host = cloudflareHost()) => ({ origin: hosted, handle: request => host.fetch(request, env) });
+    const env = { PF_MANAGEMENT_ORIGIN: hosted };
+    return [[worker(env), '/no-such-path', 404], [worker({ ...env, PF_MANAGEMENT_ORIGIN: 'https://other.example' }), pagePaths[0], 421],
+      [worker({}), pagePaths[0], 503], [worker({ ...env, CLOUDFLARE_API_TOKEN: 'fixture' }), pagePaths[0], 503],
+      [worker({ ...env, DB: {} }, cloudflareHost({ createDriver() { throw Error('private'); }, createStore: w.using })), pagePaths[0], 503]];
+  },
+  bunny(w) {
+    const script = config => ({ origin: hosted, handle: bunnyHost({ origin: hosted, environmentNames: [], ...config }) });
+    return [[script(), '/no-such-path', 404], [script({ origin: 'https://other.example' }), pagePaths[0], 421],
+      [script({ origin: undefined }), pagePaths[0], 503], [script({ environmentNames: null }), pagePaths[0], 503],
+      [script({ environmentNames: ['BUNNYNET_API_KEY'] }), pagePaths[0], 503]];
+  },
+};
+for (const [name, list] of Object.entries(refusals)) {
+  Deno.test('simulated ' + name + ': HTTPS only is ' + (name === 'local' ? 'never sent on http' : 'on every refusal, for this host only'), async () => {
+    const w = await mountWorld();
+    try {
+      for (const [{ origin, handle, host = new URL(origin).host }, path, status] of list(w)) {
+        const reply = await handle(new Request(origin + path, { headers: { host } }));
+        assert.equal(reply.status, status);
+        assert.equal(reply.headers.get('strict-transport-security'), name === 'local' ? null : 'max-age=31536000', await reply.text());
+      }
+    } finally { w.close(); }
+  });
+}
 
 Deno.test('the switch decides, not an adapter that brings its own pages or store', async () => {
   const w = await mountWorld();

@@ -175,6 +175,28 @@ const product = readdirSync(new URL('.', import.meta.url), { recursive: true })
 // An HTTP method in a call to a provider API is not SQL.
 const noMethods = text => text.replace(/call\('DELETE'/g, '');
 const having = pattern => product.filter(({ text }) => pattern.test(noMethods(text))).map(({ name }) => name);
+// passkeyFlow takes the actions that a passkey can decide as accepts, and only the
+// default is allowed (#4014). So outside its own module a product file can import it
+// and call it with exactly these three values. No other form or use passes.
+// A namespace, star or dynamic import of the module can also reach it.
+const widens = text => /\bpasskeyFlow\b|(\*|\bimport\()[^;\n]*passkeys\.mjs/.test(text
+  .replace(/^\s*\/\/.*$/gm, '')
+  .replace(/^import \{ passkeyFlow \} from '(?:\.\.?\/)+passkeys\.mjs';$/gm, '')
+  .replace(/\bpasskeyFlow\(\{ store: \w+, origin: [\w.]+, rpId: [\w.]+ \}\)/g, ''));
+
+test('only the passkey module says which actions a passkey can decide', () => {
+  const good = "import { passkeyFlow } from './passkeys.mjs';\nconst flow = passkeyFlow({ store: writeStore, origin: at.origin, rpId: at.rpId });";
+  assert.equal(widens(good), false, 'control');
+  assert.equal(widens("import { passkeyRoutes } from './passkeys.mjs';"), false, 'another export of the module');
+  for (const bad of [good.replace('rpId: at.rpId', 'rpId: at.rpId, accepts: wider'), good.replace('rpId: at.rpId', 'rpId: at.rpId, ...rest'),
+    good.replace('passkeyFlow({', 'passkeyFlow(options ?? {'), "import { passkeyFlow as open } from '../passkeys.mjs';",
+    "import * as keys from './passkeys.mjs';", "export * from './passkeys.mjs';",
+    "const keys = await import('./passkeys.mjs');"]) assert.equal(widens(bad), true, bad);
+  const others = product.filter(({ name }) => name !== 'passkeys.mjs');
+  assert.ok(others.some(({ text }) => text.includes('passkeyFlow(')), 'the scan reads the one caller');
+  assert.deepEqual(others.filter(({ text }) => widens(text)).map(({ name }) => name), []);
+});
+
 const writesRows = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b|(?:insert|replace)\s+into\s|(?:delete|update)\s+[\w\s]*(?:from|set)\s|\.atomic\(/;
 
 // The gate of the hosted drivers names the words that write, and passes a write
