@@ -98,6 +98,9 @@ pages('register: the page names the host, and the keyboard makes a pending passk
   // The secret leaves the address bar and the history at once.
   assert.equal(await page.value('location.href'), api.origin + '/passkeys/register/t/s');
   assert.equal(await page.value(text('host')), 'localhost');
+  assert.equal(await page.value(text('site-address')), 'https://wp.example');
+  assert.ok(await page.value('document.getElementById("site-address").getBoundingClientRect().bottom <= ' +
+    'document.getElementById("register").getBoundingClientRect().top'));
   assert.ok(await page.value('Boolean(document.getElementById("host").compareDocumentPosition(' +
     'document.getElementById("register")) & Node.DOCUMENT_POSITION_FOLLOWING)'));
   await page.activate('register', 'Space');
@@ -128,8 +131,8 @@ pages('register: with no link there is no button, and a used link is refused', a
   await page.activate('register');
   await page.until('!' + hidden('done'));
   await page.goto(api.registerPage(link));
-  await page.activate('register');
   await api.status('The service refused this');
+  assert.ok(await page.value(hidden('register') + ' && ' + hidden('address')));
   assert.equal((await page.credentials()).length, 1);
 });
 
@@ -138,8 +141,8 @@ pages('wrong site: a link and a change of one site are refused on another', asyn
   await won(f.store.enrollments.set({ claimId: id(), actor: 'op', ...other, adminOrigin: 'https://other.example',
     state: 'active', expectedRevision: 0 }));
   await page.goto(api.registerPage(await api.link(), other));
-  await page.activate('register');
   await api.status('The service refused this');
+  assert.ok(await page.value(hidden('register')));
   assert.equal((await page.credentials()).length, 0);
   const change = await api.change();
   await page.goto(api.changePage(change, other));
@@ -168,6 +171,15 @@ pages('confirm: the site and every item stand above the button, and the keyboard
     }
   }
   assert.equal(await api.state(change), 'queued');
+  // Stored values are plain text, the site address is the largest, and only the
+  // main action is filled.
+  const look = (selector, property) => page.value('[...document.querySelectorAll("' + selector +
+    '")].map(node => getComputedStyle(node).' + property + ')');
+  assert.ok((await look('.stored', 'borderTopWidth')).every(width => width === '0px'));
+  const sizes = (await look('#change dd:not(#site-address)', 'fontSize')).map(parseFloat);
+  assert.ok(parseFloat((await look('#site-address', 'fontSize'))[0]) > Math.max(...sizes));
+  assert.notEqual((await look('#confirm', 'backgroundColor'))[0], 'rgba(0, 0, 0, 0)');
+  assert.equal((await look('#refuse', 'backgroundColor'))[0], 'rgba(0, 0, 0, 0)');
   await page.activate('confirm');
   await page.until('!' + hidden('done'));
   assert.equal(await page.value(text('done-title')), 'Confirmed');
@@ -340,3 +352,62 @@ pages('a change that differs from the one shown is shown again before any passke
   assert.match(await page.value(text('details')), /f{64}/);
   assert.equal(await api.state(change), 'queued');
 }, { wrap: changeSecondRead });
+
+// The reply of the limit, as the passkey routes will send it (#3894). This is a
+// stub: the real path is not in this base.
+const limit = (step, when, retryAfter = 120000) => handler => {
+  let seen = 0;
+  return request => request.url.endsWith(step) && ++seen === when
+    ? Response.json({ error: { kind: 'limited', retryAfter } }, { status: 429 }) : handler(request);
+};
+// The stated time is now plus the wait, and the page sends nothing more by itself.
+async function limited(api, action, begins) {
+  await api.status('Too many passkey requests are open');
+  const message = await api.page.value(text('status'));
+  const stated = /Wait until (\d\d):(\d\d):(\d\d) UTC/.exec(message);
+  assert.ok(stated && message.endsWith(action + '.'), message);
+  const day = 86400, at = stated[1] * 3600 + +stated[2] * 60 + +stated[3];
+  const wait = (at - Math.floor(Date.now() / 1000) % day + day) % day;
+  assert.ok(wait > 100 && wait <= 121, message);
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(api.page.requests.filter(request => request.url.endsWith('/begin')).length, begins);
+}
+
+pages('limit at the registration page: it says when, and shows the address before any passkey', async api => {
+  const { page } = api;
+  await page.goto(api.registerPage(await api.link()));
+  await limited(api, 'press the button again', 1);
+  await page.activate('register');
+  await api.status('Check the WordPress admin address');
+  assert.equal(await page.value(text('site-address')), 'https://wp.example');
+  assert.equal((await page.credentials()).length, 0);
+  await page.activate('register');
+  await page.until('!' + hidden('done'));
+}, { wrap: limit('registration/begin', 1) });
+
+pages('limit at the load of a change: it says when and offers no button', async api => {
+  const { page } = api;
+  await api.enrolled();
+  const change = await api.change();
+  page.requests.length = 0;
+  await page.goto(api.changePage(change));
+  await limited(api, 'load this page again', 1);
+  await api.noButtons();
+  assert.ok(await page.value(hidden('change')));
+}, { wrap: limit('decision/begin', 1) });
+
+pages('limit at a second try on a change: it says when and keeps the buttons', async api => {
+  const { page } = api;
+  await api.enrolled();
+  const change = await api.change();
+  await api.open(change);
+  await page.value('navigator.credentials.get = () => Promise.reject(new DOMException("no", "NotAllowedError")); true');
+  await page.activate('confirm');
+  await api.status('did not finish');
+  page.requests.length = 0;
+  // A cancelled request keeps its challenge. The other decision needs a new one.
+  await page.activate('refuse');
+  await limited(api, 'press the button again', 1);
+  assert.ok(await page.value('[...document.querySelectorAll("#confirm, #refuse")].every(b => !b.hidden && !b.disabled)'));
+  assert.equal(await api.state(change), 'queued');
+}, { wrap: limit('decision/begin', 2) });
