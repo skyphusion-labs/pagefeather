@@ -272,6 +272,7 @@ const operatorMutants = [
   ['LR9', 'install/local.mjs', "if (!gone(file)) stopped(file, 'is still there');", '', 'local remove says what a failed delete left'],
   ['LR10', 'install/local.mjs', 'catch (error) { stopped(file,', 'catch (error) { throw error; stopped(file,', 'local remove says what a failed delete left'],
   ['LR11', 'install/local.mjs', 'if (!done.length && !gone(path)) {', 'if (false) {', 'local remove says what a failed delete left'],
+  ['LR12', 'install/local.mjs', 'ownFile(file, why => stopped(file, why))', 'ownFile(file)', 'local remove says what was deleted when a side file changes'],
 ];
 
 // The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
