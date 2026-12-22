@@ -1,12 +1,11 @@
 // The Bunny Database driver. Each method is one HTTP request with one batch of
 // the libSQL remote protocol: BEGIN, the statements, then COMMIT or ROLLBACK.
 // A step runs only if the step before it succeeded.
-import { StoreError, checkStatement, failureKind, gated } from './store-driver.mjs';
+import { StoreError, WORK, checkStatement, failureKind, gated } from './store-driver.mjs';
 
 // On, because the live race test passed on Bunny Database (N8):
 // https://github.com/skyphusion-labs/pagefeather/pull/3905#issuecomment-7936490139
-// If that result no longer holds for this driver, set it to false. A primary that
-// fails can lose a confirmed write, so use this store for the test change only (N9).
+// If that result no longer holds for this driver, set it to false.
 export const BUNNY_WRITES_ENABLED = true;
 
 export const bunnyDriver = config => gated(ungatedBunnyDriver(config), BUNNY_WRITES_ENABLED);
@@ -67,6 +66,9 @@ export function ungatedBunnyDriver({ endpoint, token, fetcher = fetch, timeout =
     return { results, errors, last };
   }
   return {
+    // A primary that fails can lose a confirmed write, so the store takes only the
+    // test change here. Another value needs a new threat model (N9).
+    work: WORK.testChange,
     async atomic(statements) {
       if (!Array.isArray(statements) || !statements.length) throw new StoreError('unavailable');
       statements.forEach(checkStatement);

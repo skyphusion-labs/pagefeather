@@ -9,6 +9,8 @@ defines it:
 - `driver.atomic([{ sql, params }])` runs the statements in order, as one
   transaction in one request. It gives one `{ rows, changes }` for each.
 - `driver.read({ sql, params })` reads from the primary.
+- `driver.work` is the work that the store can queue and start there. With no
+  value the store takes none.
 - `StoreError('unavailable')` means that this request stored nothing. If the
   network delivered it twice, the first copy can be stored.
   `StoreError('unknown')` means that nobody knows, for example because the reply
@@ -26,7 +28,7 @@ The service uses only the local driver, `sqliteDriver` in
 `management/sqlite.mjs`. `management/d1-driver.mjs` and
 `management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Both can write,
 because both passed the live [race test](management-race.md). No host uses them
-yet. On Bunny DB, use only the test change
+yet. On Bunny DB the store takes only the test change
 ([why](management-race.md#only-the-test-change-on-bunny-database)).
 
 The first statement of each write decides. It adds the audit row, and its

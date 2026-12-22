@@ -12,11 +12,13 @@
 //   { kind: 'unknown', claimId }  the reply was lost, or this same change is
 //                                 already stored. Call resolve(claimId).
 //                                 Never send the change again with a new claim.
-import { actions, approvalActions, packageActions, requiredAction } from './actions.mjs';
+// operations.submit can also give { kind: 'unsupported' }: the driver does not
+// permit this work, and nothing was sent.
+import { actions, approvalActions, packageActions, requiredAction, testChangeRequest } from './actions.mjs';
 import { historyQuery } from './history.mjs';
 import { publicResult } from './public-result.mjs';
 import { authStore } from './sql-store.mjs';
-import { NOW, StoreError, sql } from './store-driver.mjs';
+import { NOW, StoreError, WORK, sql } from './store-driver.mjs';
 
 export const MAX_TTL = Object.freeze({
   approval: 300000, challenge: 300000, link: 600000, registration: 86400000, operation: 86400000,
@@ -120,6 +122,14 @@ export function managementStore(driver, { storeId, generation }) {
   check({ storeId, generation }, { storeId: 'id', generation: 'positive' });
   const writer = sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
     AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')`;
+  // The work that this driver permits, read one time. A driver that does not say
+  // gets none. The SQL refuses to start work that is in the store already, for
+  // example after a move from another provider.
+  const { work } = driver;
+  const permits = (action, request) => work === WORK.any ||
+    (work === WORK.testChange && action === actions.testChange && request === testChangeRequest);
+  const startPermitted = work === WORK.any ? sql`1 = 1` : work === WORK.testChange
+    ? sql`o.required_action = ${actions.testChange} AND o.request = ${testChangeRequest}` : sql`1 = 0`;
   const read = async statement => (await driver.read(statement)).rows;
   const one = async statement => (await read(statement))[0] ?? null;
 
@@ -318,6 +328,7 @@ export function managementStore(driver, { storeId, generation }) {
         throw new Error('Invalid store input: changeId');
       }
       const expires = lifetime(ttl, MAX_TTL.operation);
+      if (!permits(action, request)) return { kind: 'unsupported' };
       const digest = await sha256(JSON.stringify([site, request]));
       const principal = principalOf(requesterDigest);
       const requester = authority({ token: requesterDigest, tenant, principal, site, action });
@@ -371,7 +382,7 @@ export function managementStore(driver, { storeId, generation }) {
         principal: sql`a.approver`, site: sql`a.site`, action: actions.approve });
       return write({ claimId, event: 'operation.claim', tenant, site, subject: operationId,
         actor: { kind: 'approval', name: approvalId } },
-      operationRow(tenant, site, operationId, all(tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
+      operationRow(tenant, site, operationId, all(startPermitted, tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
         sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id
           AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}
           AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token
@@ -419,7 +430,7 @@ export function managementStore(driver, { storeId, generation }) {
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
       return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: { kind: 'token', name: approverDigest } },
-        operationRow(tenant, site, operationId, all(queued, tokenApproves, requesterCurrent, revisionsCurrent,
+        operationRow(tenant, site, operationId, all(startPermitted, queued, tokenApproves, requesterCurrent, revisionsCurrent,
           authority({ token: approverDigest, tenant, principal: approver, site, action: actions.approve }),
           sql`${approver} <> o.principal`)),
         won => [sql`INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at,
@@ -458,7 +469,7 @@ export function managementStore(driver, { storeId, generation }) {
     const passkeyGranted = sql`EXISTS (SELECT 1 FROM passkeys k JOIN grants g ON g.tenant = k.tenant AND g.site = k.site
         AND g.principal = k.principal
       WHERE k.tenant = o.tenant AND k.site = o.site AND k.credential_id = ${credentialId} AND g.action = o.required_action)`;
-    if (confirm) conditions.push(onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
+    if (confirm) conditions.push(startPermitted, onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
       actor: { kind: 'passkey', name: credentialId } },
     operationRow(tenant, site, operationId, all(...conditions)),

@@ -21,7 +21,7 @@ import testWorker from './race/worker.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore } from './store.mjs';
 import { contractCases, schemaText } from './store-contract.mjs';
-import { checkRead, failureKind, gated, StoreError } from './store-driver.mjs';
+import { checkRead, failureKind, gated, StoreError, WORK } from './store-driver.mjs';
 
 const test = globalThis.Deno ? Deno.test : (await import('node:test')).test;
 const s = (sql, ...params) => ({ sql, params });
@@ -107,7 +107,7 @@ test('hosted writes: a gate that is not exactly true refuses each write', async 
     db.exec('CREATE TABLE a (id INTEGER)');
     const write = [s('INSERT INTO a VALUES (1)')];
     const refuses = async (driver, value) => {
-      assert.deepEqual(Object.keys(driver).sort(), ['atomic', 'read'], 'a new method needs a case here');
+      assert.deepEqual(Object.keys(driver).sort(), ['atomic', 'read', 'work'], 'a new method needs a case here');
       assert.equal(await kindOf(driver.atomic(write)), 'unavailable', name + ' atomic: ' + value);
       assert.equal(await kindOf(driver.read(write[0])), 'unavailable', name + ' read: ' + value);
       assert.equal(calls.length, 0, name + ' sent a write: ' + value);
@@ -125,6 +125,29 @@ test('hosted writes: a gate that is not exactly true refuses each write', async 
   }
 });
 
+test('hosted writes: Bunny Database permits only the test change, and a host cannot widen it', async () => {
+  const id = () => crypto.randomUUID(), site = { tenant: 't', site: 's' }, digest = 'a'.repeat(64);
+  const other = { ...site, key: 'k', request: '{"command":"write"}', action: 'sites.write', requesterDigest: digest, ttl: 60000 };
+  const change = { ...other, request: '{"command":"test-change"}', action: 'packages.test_change', changeId: 'c', enrollmentRevision: 1, policyRevision: 1 };
+  const results = {};
+  for (const [name, shipped] of Object.entries(shippedDrivers)) {
+    const db = new DatabaseSync(':memory:'), calls = [];
+    db.exec(schemaText);
+    const driver = shipped(db, calls);
+    assert.throws(() => { driver.work = WORK.any; }, TypeError, name);
+    const store = managementStore(driver, { storeId: 'store-1', generation: 1 });
+    results[name] = [driver.work];
+    for (const input of [other, change]) {
+      calls.length = 0;
+      results[name].push((await store.operations.submit({ claimId: id(), ...input })).kind, calls.length > 0);
+    }
+    db.close();
+  }
+  // 'refused' is the answer of the empty database, so the request arrived there.
+  assert.deepEqual(results, { D1: [WORK.any, 'refused', true, 'refused', true], Bunny: [WORK.testChange, 'unsupported', false, 'refused', true] });
+  assert.equal(gated({ read() {}, atomic() {} }, true).work, undefined, 'a driver that does not say');
+});
+
 // Each file of the service that has a driver of its own. The local one needs no
 // gate. A hosted one is on only through its own constant, with a live result.
 const driverFaults = files => {
@@ -132,7 +155,11 @@ const driverFaults = files => {
   for (const [path, text] of Object.entries(files)) {
     if (['sqlite.mjs', 'store-driver.mjs'].includes(path)) continue;
     const gates = [...text.matchAll(/(?<![\w.])gated\(/g)].length;
-    if (!gates && !/(?<![\w.])atomic\s*(?:\(|:|=)/.test(text.replace(/^\s*\/\/.*$/gm, ''))) continue;
+    if (!gates && !/(?<![\w.])atomic\s*(?:\(|:|=)/.test(text.replace(/^\s*\/\/.*$/gm, ''))) {
+      // Only a driver declares the work that it permits, and only the store reads it.
+      if (path !== 'store.mjs' && /\bWORK\b|(?<![\w.])work['"]?\s*:|\.work\b/.test(text)) faults.push(path + ': a limit outside its driver');
+      continue;
+    }
     const id = { 'd1-driver.mjs': 'D1', 'bunny-driver.mjs': 'BUNNY' }[path];
     if (!id) { faults.push(path + ': no live result'); continue; }
     const constant = id + '_WRITES_ENABLED';
@@ -158,6 +185,7 @@ test('hosted writes: a driver with no live result cannot be on', () => {
     ['third-driver.mjs', third, 'no live result'],
     ['hosts/third.mjs', 'export const third = db => ({ read: db.read, atomic: list => db.batch(list) });', 'no live result'],
     ['hosts/third.mjs', "export const third = db => gated(db, true);", 'no live result'],
+    ['hosts/third.mjs', "export const wide = driver => ({ ...driver, work: 'any' });", 'a limit outside its driver'],
     ['d1-driver.mjs', d1.replace(/^\/\/ https:.*\n/m, ''), 'writes are on with no live result'],
     ['d1-driver.mjs', d1.replace(', D1_WRITES_ENABLED)', ', true)'), 'the gate does not use its constant'],
     ['d1-driver.mjs', d1.replace('gated(ungatedD1Driver(binding), D1_WRITES_ENABLED)', 'ungatedD1Driver(binding)'), 'the gate does not use its constant'],
@@ -291,7 +319,7 @@ test('the judge of two copies allows one effect and one winner', () => {
 
 test('two store calls with one claim ID send the same statements', async () => {
   const sent = [];
-  const store = managementStore({ read: async () => ({ rows: [], changes: 0 }), async atomic(list) {
+  const store = managementStore({ work: WORK.any, read: async () => ({ rows: [], changes: 0 }), async atomic(list) {
     sent.push(JSON.stringify(list)); return list.map(() => ({ rows: [], changes: 1 }));
   } }, { storeId: 'race', generation: 1 });
   const claimId = crypto.randomUUID(), site = { tenant: 't', site: 's' };

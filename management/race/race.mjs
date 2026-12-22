@@ -2,7 +2,7 @@
 // SQLite, on the offline copies and on a live provider. A verdict comes from
 // the stored rows. A reply can only make a verdict worse.
 import { readFileSync } from 'node:fs';
-import { actions } from '../actions.mjs';
+import { actions, testChangeRequest } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { migrateStore } from '../schema.mjs';
 import { contractCases } from '../store-contract.mjs';
@@ -200,7 +200,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     if (purpose !== 'token') {
       statements.push(`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, required_action,
         requester_token, expires_at, change_id, enrollment_revision, policy_revision) VALUES ` +
-        values(list.map(r => [r.operationId, 't', 'dev', r.site, r.site, DIGEST, 'queued', 1, 1, '{}', action, r.token.digest, hour,
+        values(list.map(r => [r.operationId, 't', 'dev', r.site, r.site, DIGEST, 'queued', 1, 1, packaged ? testChangeRequest : '{}', action, r.token.digest, hour,
           packaged ? 'change' : null, packaged ? 1 : null, packaged ? 1 : null])));
     }
     if (purpose === 'claim') {

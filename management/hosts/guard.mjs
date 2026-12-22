@@ -53,7 +53,7 @@ export function guarded({ origin, handler, accepts = () => true }) {
   };
 }
 
-// The store seam. A provider driver has atomic(statements) and read({sql, params}).
+// The store seam. A provider driver is described in store-driver.mjs.
 // createStore(driver) returns { auth, operations }. Without both, every protected route refuses.
 export function storeFrom(driver, createStore) {
   return driver && createStore ? createStore(driver) : {};

@@ -37,13 +37,48 @@ has no constant, or if its constant is on with no link to a result.
 Bunny Database can lose a write that it confirmed, if its primary fails. The time
 limit is 10 seconds or 4096 frames. A revocation or a used challenge can then come
 back. That does no harm for the test change, because it has no effect on the site.
-It is not safe for other work. So do not use Bunny Database for any other action
-until a later threat model permits it.
+It is not safe for other work.
 
-The driver and the store do not check this. They take each action of the store on
-each provider. The limit depends on the callers: the service has no route that
-submits other work. Before a route or a command submits other work, it must
-refuse a store on Bunny Database.
+So the driver declares a limit, `work`, and the store enforces it. `WORK` in
+`management/store-driver.mjs` has the values:
+
+| Driver | `work` | The store can queue and start |
+| --- | --- | --- |
+| Local SQLite, D1 | `WORK.any` | Each action that the store knows |
+| Bunny Database | `WORK.testChange` | Only the action `packages.test_change` with the exact request `{"command":"test-change"}` |
+| A driver that gives no value, or another one | | Nothing |
+
+- `operations.submit` gives `unsupported` for other work. It sends no request to
+  the database, so no row is stored.
+- Work can be in the store already, for example after a move from another
+  provider. The SQL that approves, claims or confirms work then gives `refused`.
+- A host cannot change the limit: the shipped driver is frozen, no input of the
+  store changes it, and the store reads it one time. A copy of the driver with
+  another limit would be possible in code, so a test refuses that in each file of
+  the service. To permit more on Bunny
+  Database, change its driver after a later threat model permits it.
+
+On Bunny Database the store still writes these rows, because the test change
+needs them, or because they start no work:
+
+- the audit row and the claim ID of each write;
+- tenants, principals, sites, tokens and grants. A grant can name each action,
+  but it starts nothing by itself;
+- enrollments and policies;
+- registration links, pending registrations, passkeys and challenges;
+- the operation of a test change: submit, confirm and finish;
+- the end of any operation in the store: cancel, expire, refuse, finish, recover
+  and settle. These record or stop work and start none;
+- the writer generation, and the schema.
+
+The limit is a rule of the store contract. Code that sends its own SQL to a driver
+does not pass it. A test permits writes only in the store contract and in the
+schema module.
+
+The race test claims work that has an approval, which is never the test change. So
+for that one method it lifts the limit, on its own copy of the driver, to test the
+transactions of the database. It confirms the test change under the limit. A
+test refuses each import of the race files outside the race test.
 
 ## What the test does
 
@@ -85,6 +120,10 @@ the first one is stored, it can find no row and get `unavailable`. So that is
 not a fault in the first of these two cases. But if a change is stored, one of
 the two copies must get `won` or `unknown`. In the second case this must be the
 first copy. `secondCopy` in the result counts the answers.
+
+The judge of the first case has a limit. If one copy gets `unknown`, the other one
+gets a wrong `unavailable`, and one change is stored, it reports no fault. It
+cannot know which copy stored the row.
 
 With no fault in 60 rounds, a fault that shows in more than 5 percent of the
 rounds is excluded with 95 percent confidence. For 40 rounds the value is 7
