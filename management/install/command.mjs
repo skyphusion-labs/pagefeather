@@ -13,6 +13,7 @@ import { moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { checkArguments, operate } from './operator.mjs';
 import { loadRecord, locked, refuse, reopen } from './record.mjs';
 import { hostedStore } from './store-ops.mjs';
+import { decodeBase64url } from '../webauthn.mjs';
 
 export const manageUsage = `usage: pagefeather manage <command> --provider cloudflare|bunny|local [options]
 
@@ -123,6 +124,14 @@ for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) f
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
   '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret' };
 
+// A passkey id is base64url of random bytes, so 1 in 4096 starts with "--" (#4088). It is a value when the
+// service accepts it as an id and no command has a flag of this name.
+const flags = new Set([valued, ...Object.values(only)].flatMap(Object.keys));
+function isPasskeyId(value) {
+  try { decodeBase64url(value); } catch { return false; }
+  return !flags.has(value);
+}
+
 // No message here repeats a value that the person typed.
 export function parseManage(argv) {
   let [verb, ...rest] = argv;
@@ -136,7 +145,8 @@ export function parseManage(argv) {
     if (Object.hasOwn(switches, flag) && only[verb][flag] === true) { options[switches[flag]] = true; continue; }
     const name = Object.hasOwn(valued, flag) ? valued[flag] : Object.hasOwn(only[verb], flag) ? only[verb][flag] : null;
     const value = rest[++index];
-    if (typeof name !== 'string' || value === undefined || value.startsWith('--')) {
+    if (typeof name !== 'string' || value === undefined ||
+        (value.startsWith('--') && !(name === 'credential' && isPasskeyId(value)))) {
       refuse(`manage ${verb} has an argument that it does not take, or a flag with no value. Run "pagefeather manage --help".`);
     }
     if (name === 'resolve') {

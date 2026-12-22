@@ -424,6 +424,7 @@ const operatorMutants = [
   ['O17', 'install/engine.mjs', 'of await store.tenants(access, record))', 'of [])', 'tenant list and status show'],
   ['O18', commands, 'actor.search(HIDDEN) >= 0', 'false', 'the audit chain of a hosted store'],
   ['O19', 'install/engine.mjs', "out(tenantLine(row).replace(HIDDEN, '?'));", 'out(tenantLine(row));', 'a value from the store cannot'],
+  ['O20', commands, "!(name === 'credential' && isPasskeyId(value))", 'true', 'a passkey id that starts with two dashes is a value'],
   ['LR1', 'install/local.mjs', "if (open) refuse(", "if (false) refuse(", 'local remove refuses while a program answers'],
   ['LR2', 'install/local.mjs', "db.exec('BEGIN EXCLUSIVE');", "db.exec('BEGIN');", 'local remove refuses a store that another program'],
   ['LR3', 'install/local.mjs', 'if (!stat.isFile() ||', 'if (false &&', 'local remove refuses a link and a directory'],
