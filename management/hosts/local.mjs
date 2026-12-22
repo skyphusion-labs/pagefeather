@@ -21,11 +21,11 @@ export function localOrigin(value, port) {
 
 export function localHandler({ origin, auth, operations, siteStatus, writeStore }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore, origin }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 
-// The store contract for the write routes, or undefined when the switch is off.
+// The store contract for the write routes and the passkeys, or undefined when the switch is off.
 // The store ID and the generation come from the configuration only (N4).
 export function localWriteStore(db, read = name => Deno.env.get(name)) {
   let value;

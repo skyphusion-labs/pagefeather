@@ -2433,6 +2433,8 @@ jobs:
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
           node tests/management/passkey-mutations.mjs --check
           node tests/management/passkey-mutations.mjs
+          node tests/management/page-mutations.mjs --check
+          node tests/management/page-mutations.mjs
       - name: Independent integration checks on merged components
         run: |
           set -euo pipefail

@@ -1,6 +1,7 @@
 // The pinned service bundles of N14. The rebuild below is the CI check that the committed digests are current.
 import assert from 'node:assert/strict';
 import { build } from './bundle/build.mjs';
+import { mountCases, mountWorld, pagePaths } from './fixtures/mount.mjs';
 import { bundleFiles, readManifest, sha256, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
 
 const manifest = await readManifest();
@@ -88,6 +89,29 @@ Deno.test('simulated cloudflare: the built bundle serves health on its origin on
   assert.equal((await worker.fetch(health(), {})).status, 503);
 });
 
+// The page, passkey and write code as it is after the build, on the adapters of a test.
+for (const [title, run] of Object.entries(mountCases)) {
+  Deno.test('simulated cloudflare, built bundle: ' + title, async () => {
+    const worker = (await import(await source('cloudflare'))).default, w = await mountWorld();
+    try {
+      await run(w, (value, driver = w.driver) => {
+        const env = { CONTROLLER: w.using(driver), PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value };
+        return { origin, handle: request => worker.fetch(request, env) };
+      });
+    } finally { w.close(); }
+  });
+}
+
+Deno.test('each bundle has the pages and the passkeys, and no text of a test', async () => {
+  for (const host of Object.keys(bundleFiles)) {
+    const text = await Deno.readTextFile(directory + '/' + host + '/service.mjs');
+    for (const part of [...pagePaths.filter(path => path.startsWith('/assets/')), 'webauthn.get', 'registration/begin']) {
+      assert.ok(text.includes(part), host + ' ' + part);
+    }
+    assert.doesNotMatch(text, /node:assert|AssertionError|authenticator\(|mountWorld|test-store|wp\.example|fake-|fixture|simulated/, host);
+  }
+});
+
 Deno.test('simulated bunny: the built bundle checks its environment and its origin', async () => {
   let handler;
   const { get, toObject } = Deno.env;
@@ -103,6 +127,12 @@ Deno.test('simulated bunny: the built bundle checks its environment and its orig
     const control = await load({ PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_DB_TOKEN: 'fixture' }, 'control');
     assert.equal((await control(health())).status, 200);
     assert.equal((await control(new Request('https://other.example/api/v1/health'))).status, 421);
+    const page = () => new Request(origin + pagePaths[0]);
+    assert.equal((await control(page())).status, 404);
+    for (const [value, status] of [['test-change', 200], ['off', 404]]) {
+      const set = await load({ PF_MANAGEMENT_ORIGIN: origin, PF_MANAGEMENT_WRITES: value }, value);
+      assert.equal((await set(page())).status, status, value);
+    }
     const keyed = await load({ PF_MANAGEMENT_ORIGIN: origin, BUNNYNET_API_KEY: 'fixture' }, 'keyed');
     const response = await keyed(health());
     assert.equal(response.status, 503);

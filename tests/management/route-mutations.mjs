@@ -11,7 +11,7 @@ const read = file => readFileSync(join(source, file), 'utf8');
 const routes = 'write-routes.mjs', http = 'http.mjs', helper = 'test-change.mjs';
 const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/cloudflare.mjs', bunny = 'hosts/bunny.mjs';
 const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
-const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs';
+const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs', mount = 'mount_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
 // [id, file, from, to, test file, part of the test name]
@@ -42,7 +42,7 @@ const mutants = [
   ['R24', guard, 'value => value === WRITES_ON', 'value => Boolean(value)', own, word],
   ['R25', guard, 'value => value === WRITES_ON', 'value => String(value).toLowerCase().trim() === WRITES_ON', own, word],
   ['R26', worker, 'writeStore: writes ? adapters : undefined', '...(writes ? { writeStore: adapters } : {})', own, 'cloudflare with private adapters: ' + word],
-  ['R27', worker, "cache[writes ? 'on' : 'off']", 'cache.on', own, 'cloudflare with private adapters: ' + word],
+  ['R27', worker, "setting = writes + ' ' + origin.origin", 'setting = origin.origin', own, 'cloudflare with private adapters: ' + word],
   ['R28', bunny, 'writeStore: writesEnabled(writes) ? all : undefined', '...(writesEnabled(writes) ? { writeStore: all } : {})', own, 'bunny with private adapters: ' + word],
   ['R29', local, 'if (!writesEnabled(value)) return undefined;', '', own, 'local: ' + word],
   ['R30', local, "!storeId || ", '', own, 'N4: the local host takes'],
@@ -61,10 +61,21 @@ const mutants = [
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
   ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],
+  ['R50', http, 'const pages = writeStore && origin?.rpId', 'const pages = origin?.rpId', mount, 'local: off or a wrong value'],
+  ['R51', http, 'if (page) return page;', '', mount, 'local: on, one test change'],
+  ['R52', worker, "setting = writes + ' ' + origin.origin", 'setting = String(writes)', mount, 'the switch decides, not an adapter'],
+  ['R53', worker, '{ ...adapters, origin, writeStore: writes ? adapters : undefined }', '{ origin, ...adapters, writeStore: writes ? adapters : undefined }', mount, 'the switch decides, not an adapter'],
+  ['R54', bunny, '{ ...all, origin: target, writeStore', '{ ...all, writeStore', mount, 'bunny: on, one test change'],
+  ['R55', 'passkeys.mjs', 'accepts = [actions.testChange]', 'accepts = Object.values(actions)', mount, 'local: on, a command other than'],
+  ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
+  ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
+  ['R58', guard, "if (!plain) headers.set('strict-transport-security', HSTS);", '', mount, 'cloudflare: off or a wrong value'],
+  ['R59', guard, "refusal(503, 'unavailable', plain)", "refusal(503, 'unavailable')", mount, 'HTTPS only is '],
+  ['R60', guard, 'if (!plain) headers', 'headers', mount, 'local: off or a wrong value'],
 ];
 
 for (const [id, file, from, , tests, name] of mutants) {
-  if (read(file).split(from).length !== 2 || !read(tests).includes(name.replace(/^(cloudflare|bunny|local)( with private adapters)?: /, ''))) {
+  if (read(file).split(from).length !== 2 || !(read(tests) + read('fixtures/mount.mjs')).includes(name.replace(/^(cloudflare|bunny|local)( with private adapters)?: /, ''))) {
     throw new Error('Invalid mutation anchor or test: ' + id);
   }
 }
