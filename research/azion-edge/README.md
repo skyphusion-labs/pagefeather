@@ -77,3 +77,19 @@ revision 2 for the primary read. The two disposable databases were removed.
 
 The WordPress and WooCommerce fixture work is tracked in
 [#2795](https://github.com/skyphusion-labs/pagefeather/issues/2795).
+
+## Check the disposable probe offline (#2846)
+
+The CI step `Azion staging guard tests` also runs these separate probe checks.
+
+```bash
+node --test research/azion-edge/probe.test.mjs
+python3 -I research/azion-edge/probe.test.py
+```
+
+The worker must return 42 for the right token and HTTP 404 for a missing
+or wrong token. A failed Wasm control must stop the run before the HTML
+check and still call cleanup. Cleanup deletes the exact name match and
+keeps the other ID in the ledger. A network error can interrupt cleanup.
+Keep the ledger and retry with `--cleanup-only` after you check the names.
+These checks use local responses. They cannot verify live propagation.

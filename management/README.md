@@ -50,12 +50,14 @@ The service accepts only one origin and one Host header. The default is
 stops the start. A request with another host or port gets `wrong_origin`.
 See [hosting](edge.md).
 The current routes expose health, OpenAPI and authorized operation reads.
-The routes that submit and cancel a harmless test change are off by default.
-See [write routes](edge.md#write-routes). To turn them on for this local
+The routes that submit and cancel a harmless test change, the passkey routes and
+the two pages are off by default. One switch turns them all on. See
+[the switch](edge.md#the-switch). To turn it on for this local
 service, set `PF_MANAGEMENT_WRITES=test-change`, `PF_MANAGEMENT_STORE_ID` and
 `PF_MANAGEMENT_GENERATION`, and add the three names to `--allow-env` below. The
 two store values must be the same as in the database. Without access to the
-switch variable, the routes stay off.
+switch variable, all of them stay off. Passkeys also need the
+`http://localhost` origin.
 
 From the repository root, use a dedicated database directory.
 Startup requires exactly one row in `schema_version` with version 2.

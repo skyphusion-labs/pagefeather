@@ -14,6 +14,13 @@ services. `management/race/cli.mjs` is the command.
 
 Both runs used commit `c7018efbb769be423889f4fd01659d3187b2cb0b`. Their limits:
 
+- The runs used 38 files, and 35 of them have not changed. The two drivers differ only
+  in the comment line with the link to the result. `management/passkeys.mjs` has new
+  code (#3926): a passkey can now decide only the test change, and before it could
+  decide each package action. The other changes in that file are comments and an
+  import. So it can only refuse more, and the race test was not run again. That
+  version has not run live yet. The end-to-end run on D1 and Bunny Database (#3927)
+  must use it.
 - It is one run for each provider at that commit, from one place. A rare fault can
   stay hidden; see the numbers below.
 - The Bunny run asked for a primary in NY and a replica in DE. The published

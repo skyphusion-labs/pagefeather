@@ -97,7 +97,7 @@ def verify_binary_ownership(api, receipt, previous, actions, artifact):
             raise ValueError("This run has no ownership receipt for its current FastEdge binary")
         if "delete" in binary_action:
             for app_id, app in inventory(api, "apps").items():
-                if app_id != expected["app_id"] and app.get("binary") == expected["binary_id"]:
+                if app_id != expected["app_id"] and int(app["binary"]) == expected["binary_id"]:
                     raise ValueError("The FastEdge binary is in use by another app")
     if "create" not in binary_action:
         return None

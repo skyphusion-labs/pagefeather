@@ -80,7 +80,7 @@ const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
 
 test('route mutants: each survivor is named, and the mutants after it run', () => {
   deno('route-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {', 'Route',
-    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), 'store_test.mjs', title]), { 'store_test.mjs': seen });
+    four.map(([id, name, title]) => [id, 'store.mjs', ...change(name), 'store_test.mjs', title]), { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' });
 });
 
 test('passkey mutants: each survivor is named, and the mutants after it run', () => {
