@@ -18,6 +18,7 @@ Both runs used commit `5bbf25e0f947c61e128c94f061eca2f189b584f6`. Their limits:
   stay hidden; see the numbers below.
 - The Bunny run asked for a primary in NY and a replica in DE. No plain read was
   stale, so the run does not show what the store does when a replica is behind.
+- The D1 run did not measure stale plain reads.
 - On Bunny Database each call of `operations.claim` ran with the limit on the work
   lifted; see [below](#only-the-test-change-on-bunny-database). The refusal of
   other work was tested offline only.
@@ -99,26 +100,40 @@ confirmation of the test change. It ran under the limit.
 
 ## Writes that Bunny Database can lose
 
-If the primary of Bunny Database fails, the database can lose the newest writes,
-also those that it confirmed. The limit is 10 seconds or 4096 frames. The limit on
-the work does not protect these writes. After a loss, the old state is back:
+If the primary of Bunny Database fails, **every confirmed write of the last seconds
+can be lost**, of each type. Bunny says: "The maximum data loss window is 10 seconds
+or 4096 frames"
+([Durability and Consistency](https://bunny.net/docs/database/durability-and-consistency)).
+The limit on the work does not protect these writes.
+
+After a loss, the old state is back. This table does not name each write. It names
+the ones that matter for security:
 
 | Confirmed write that is lost | What is true again |
 | --- | --- |
+| A new writer generation, or a pause | The old service can write again |
 | A token revocation | The token works. It can read again, and it can submit the test change |
 | The removal of a grant | The principal has the permission |
 | The disable of a passkey | The passkey can confirm the test change |
 | The suspension of an enrollment | The site is enrolled |
 | A change of a policy | The old policy applies |
+| The use of a registration link or a challenge | It can be used again, until it expires |
+| The refusal, cancel or expiry of a queued test change | It is queued again. After its expiry time it cannot start |
+| The refusal of a pending registration | It is pending again, until it expires |
 
 The store cannot show this loss, because the audit row of the write is lost with
 it. So keep your own record of these changes outside the database.
 
-After a known failure of the primary:
+Do these steps after a failure that the provider reports, or if the store does not
+agree with your own record:
 
-1. Compare the tokens, grants, passkeys, enrollments and policies in the store
-   with your own record.
-2. Do each lost change again. Start with the token revocations.
+1. Compare the writer generation and its phase, in the table `writer_authority`,
+   with your own record. If they are not the same, or if you are not sure, stop
+   each old service and make a new generation. Then set it in the configuration of
+   the service that you keep. There is no command that makes a new generation yet.
+2. Compare the tokens, grants, passkeys, enrollments, policies, pending
+   registrations and queued test changes in the store with your own record.
+3. Do each lost change again. Start with the token revocations.
 
 No run tested a failure of the primary.
 
