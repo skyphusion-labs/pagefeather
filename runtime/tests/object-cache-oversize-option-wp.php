@@ -2,9 +2,10 @@
 // The PHP half of object-cache-oversize-option.test.mjs (pagefeather#1595). Do not run it by hand.
 //
 // The drop-in is the real one (php/object-cache-js.php). post_message_to_js writes each op to stdout and reads the reply
-// from stdin, so the node test answers with the real objectCacheOp. get_option and update_option are a MODEL of core's
-// (wp-includes/option.php): they make the same object cache calls (alloptions for an autoloaded option, one key per
-// option for the others) over a database that is a PHP array. Core itself is not loaded here.
+// from stdin, so the Node test answers with the real objectCacheOp. The PHP array stands in for the database.
+// The model covers alloptions for autoloaded options and individual keys for other options. It omits the
+// notoptions lookup and initialization, the forced alloptions read during update, and the cache changes
+// when an option switches autoload mode (#3967). It does not load WordPress core.
 //   php object-cache-oversize-option-wp.php <autoload: yes|no> <bytes of the new value>
 
 function send( $line ) {
