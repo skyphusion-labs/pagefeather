@@ -8,9 +8,9 @@ import { CASE_NAMES, hostedTarget, localTarget, runSuite } from '../fixtures/ope
 import { sqliteDriver } from '../sqlite.mjs';
 import { rowsOf } from './connect.mjs';
 import { clean } from './noreply.mjs';
-import { Stop } from './record.mjs';
+import { Stop, SUITE_PREFIX } from './record.mjs';
 
-export const SUITE_PREFIX = 'ms1223-';
+export { SUITE_PREFIX };
 // An offline run counts 659 written rows. The run stops before it can pass this limit.
 export const SUITE_MAX_ROWS = 2000;
 
@@ -52,7 +52,10 @@ export function operatorTest(env, { fetchImpl = fetch, pause, maxRows = SUITE_MA
     const provider = kind === 'd1' ? 'cloudflare' : 'bunny', usage = { written: 0 };
     const target = await hostedTarget({ provider, directory, databaseId, fetchImpl, wrap: counted(usage, maxRows),
       account: env.RACE_CF_ACCOUNT_ID, key: kind === 'd1' ? env.RACE_CF_API_TOKEN : env.RACE_BUNNY_API_KEY });
-    return { ...await runSuite(target, { log, scrub: clean, ...(pause && { pause }), ...(cases && { cases }) }), usage };
+    // The keys that this run holds are removed by their exact value: a key need not have a form that clean() knows.
+    const keys = [env.RACE_CF_API_TOKEN, env.RACE_BUNNY_API_KEY].filter(Boolean);
+    const scrub = text => clean(keys.reduce((left, secret) => left.replaceAll(secret, '<secret>'), text));
+    return { ...await runSuite(target, { log, scrub, ...(pause && { pause }), ...(cases && { cases }) }), usage };
   });
   return { race, check: localSuiteCheck, plan: { cases: CASE_NAMES }, maxRows,
     options: { prefix: SUITE_PREFIX, worker: false }, contract: null };

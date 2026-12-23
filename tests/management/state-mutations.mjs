@@ -303,7 +303,9 @@ const raceMutants = [
   ['R119', 'race/operator.mjs', 'if (usage.written + most > limit)', 'if (false)', 'the operator suite stops at its limit'],
   ['R122', 'race/race.mjs', 'result.refusalsValid && result.rounds', 'result.rounds', 'race: missing refusals make both first-commit verdicts invalid'],
   ['R123', 'race/race.mjs', 'old.refusalsValid && old.rounds', 'old.rounds', 'race: missing refusals make both first-commit verdicts invalid'],
-  ['R121', 'race/operator.mjs', 'log, scrub: clean,', 'log,', 'the live operator suite keeps no database name'],
+  ['R121', 'race/operator.mjs', 'log, scrub, ', 'log, ', 'the live operator suite keeps no database name'],
+  ['R139', 'race/operator.mjs', "left.replaceAll(secret, '<secret>')", 'left', 'the live operator suite keeps no key of the provider'],
+  ['R140', 'race/noreply.mjs', '(?:${PREFIX}|${SUITE_PREFIX})', '(?:${PREFIX})', 'the cause of a failure: a broken connection'],
   ['R120', 'race/providers.mjs', 'body?.errors?.length', 'body.errors?.length', 'a D1 run that could pass the daily limit'],
   ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
   ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
@@ -324,6 +326,7 @@ const suiteMutants = [
   ['OS01', 'fixtures/operator-contract.mjs', "if (state.mode === 'lose') {", "if (state.mode === 'never') {", 'operator suite on local SQLite'],
   ['OS02', 'fixtures/operator-contract.mjs', "const complete = results.map(row => row.name).join('\\n') === CASE_NAMES.join('\\n');", 'const complete = true;', 'a run is not valid if'],
   ['OS03', 'fixtures/operator-contract.mjs', 'red = why(error) === SEEDED_RED;', 'red = true;', 'a run is not valid if'],
+  ['OS08', 'fixtures/operator-contract.mjs', 'const all = [await read("SELECT name FROM sqlite_master', 'const all = [], unused = [("SELECT name FROM sqlite_master', 'a refused command that makes a table'],
   ['OS04', 'fixtures/operator-contract.mjs', '.map(match => match[1]));', ".map(match => match[1]).filter(name => name !== 'approvals'));", 'a refused command that writes to the approvals'],
   // The grant for the tenant only (#4255): its removal keeps the grant of the site, and list says which is which.
   ['OS05', 'store.mjs', 'won => [sql`DELETE FROM grants WHERE ${match} AND ${won}`]);',

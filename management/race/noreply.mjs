@@ -1,5 +1,6 @@
 // Lost replies of the race test: what counts as one, and how its cause is
 // written down. The drivers never use this file.
+import { PREFIX, SUITE_PREFIX } from './record.mjs';
 
 // These D1 messages say that the connection to the database broke. They are the
 // ones that the D1 documentation gives for a retry. The last one is the time
@@ -21,12 +22,16 @@ export const NOT_OURS_WAIT = 10000;
 export const waitBefore = error => lostBy(error)?.why === NOT_OURS ? NOT_OURS_WAIT : 0;
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-// Text for the terminal and the result file: no address, key, id or name.
+// A database or Worker name that a run makes, or the id of a Bunny database.
+const NAMES = new RegExp(`(?:${PREFIX}|${SUITE_PREFIX})[\\w-]+|\\bdb_[A-Za-z0-9]+`, 'g');
+
+// Text for the terminal and the result file: no address, id or name, and no key in hex. The caller removes
+// another key by its exact value.
 export const clean = text => String(text)
   .replace(/\w+:\/\/\S+/g, '<address>')
   .replace(/[\w.-]+\.(workers\.dev|bunnydb\.net|bunny\.net|cloudflare\.com)/g, '<host>')
   .replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?/g, '<host>')
-  .replace(/ms12(?:21-race|23)-[\w-]+|\bdb_[A-Za-z0-9]+/g, '<name>')
+  .replace(NAMES, '<name>')
   .replace(/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}|[a-f0-9]{32,}/gi, '<id>')
   .replace(/\s+/g, ' ').slice(0, 300);
 
