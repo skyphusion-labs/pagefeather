@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Rows, README and the results PR of COLLECT (#2762 items 8; ernst TM-CA1216 MUST 23, 24, 25d).
 
-  build_rows(record)            -> (rows, issues)   rows are docs/results.md lines built from integers and fixed words; a defect makes an issue, not a row
+  build_rows(record)            -> (rows, issues)   rows are docs/results.md lines built from integers and fixed words; a failed box makes an issue AND a row that says it failed (#4079)
+  release_label(api, rows)      the rows with the true name of the tested commit: `Release vX.Y.Z` when it is the commit of a release tag, else `Main` (#4218)
   validate_out(obj)             re-checks the artifact the cloud job wrote (the PR job treats it as DATA, MUST 23); raises ValueError with a fixed code
   apply_rows(results_text, rows) / apply_readme(...)   the two files the PR may change: docs/results.md and the README block (MUST 24)
   open_pr(api, out, files, ...) opens the PR through the GitHub contents API (the commits are made by the App and so signed). Never approves, never enables auto-merge, never merges.
@@ -49,10 +50,13 @@ _RESULT = (r"\*\*%s expected, %s unexpected of %s\*\*, skipped %s\." % (_N, _N, 
            r"\*\*NOT RUN, deadline: the box was removed at its deadline without being read\.\*\*",
            r"\*\*NOT RUN, arm cut by the [0-9]{1,6} s time cap(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N),
            r"\*\*done, the box job exited 0\.\*\*",
-           r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*")   # #3376: a canary box torn down at another box's first defect
+           r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*",   # #3376: a canary box torn down at another box's first defect
+           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N))   # #4079: this box's own job failed
+_VERSION = r"v(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})"   # a final release tag; an -rc tag is not one
+_BUILD = r"(?:Main|Release %s) `[0-9a-f]{8}`" % _VERSION
 # A row is built from integers, the record's own sha and stem, and fixed words. The PR job accepts nothing else (a row is box-derived data until proven otherwise).
-_ROW = re.compile(r"^\| (#2548|ca1216-cq[a-z0-9]{4})(-arms)? [A-Za-z0-9 -]{1,40} (wp|wc|wc-api|job|serial|cache|import|upgrade) \| [A-Za-z0-9 (),-]{1,100} \| [0-9]{4}-[0-9]{2}-[0-9]{2} \| n/a \| "
-                  r"Main `[0-9a-f]{8}`, box `cq[a-z0-9]{4}[pw]-b[0-9]{2}`, mode (canary|round), SITE_KIND [a-z-]{1,20}, ARMS [a-z -]{1,40} \| (%s) \|$" % "|".join(_RESULT))
+_ROW = re.compile(r"^\| (#2548|ca1216-cq[a-z0-9]{4})(-arms)? [A-Za-z0-9 -]{1,40} (wp|wc|wc-api|job|serial|cache|import|upgrade) \| [A-Za-z0-9 (),-]{1,100} \| [0-9]{4}-[0-9]{2}-[0-9]{2} \| n/a \| " + _BUILD + r", box `cq[a-z0-9]{4}[pw]-b[0-9]{2}`, mode (canary|round), SITE_KIND [a-z-]{1,20}, ARMS [a-z -]{1,40} \| (" + "|".join(_RESULT) + r") \|$")
+_CODE = re.compile(r"[A-Z0-9_]{1,40}", re.ASCII)
 
 
 def id_tag(rec):
@@ -114,9 +118,18 @@ def _stream_text(e):
     return STREAM_WORDS.get(e.get("stream"), "")
 
 
+def _failed_result(code, r=None):
+    """#4079: the fixed cell of a box whose own job failed: the class code and, when the arm was counted, its integers. Never the box's own line."""
+    seen = ""
+    if isinstance(r, dict) and all(type(r.get(k)) is int and 0 <= r[k] <= 9999999 for k in ("expected", "unexpected", "total")):
+        seen = "; %d expected, %d unexpected of %d seen" % (r["expected"], r["unexpected"], r["total"])
+    return "**STOP, box failed: %s%s.**" % (code if isinstance(code, str) and _CODE.fullmatch(code) else "UNCLASSIFIED", seen)
+
+
 def build_rows(rec):
     """(rows, issues). One row per requested suite arm of each kind's latest attempt; a non-suite kind (upgrade, import) gets one row whose Id does not start with the
-    run tag, so the README never reads it. A kind that ended in a defect (or a re-run that failed) gets an issue naming the code, not a row (item 8)."""
+    run tag, so the README never reads it. A kind that ended in a defect (or a re-run that failed) gets an issue naming the code (item 8) and rows that say the box failed (#4079).
+    The build cell always says Main here: the PR job, which can read the tags, writes the release name (release_label)."""
     rows, issues, tag, aborts = [], [], id_tag(rec), []
     latest = {}
     for stem, b in sorted(rec["boxes"].items()):
@@ -134,6 +147,8 @@ def build_rows(rec):
             line = ("```\n%s\n```" % e["line"]) if e.get("line") else ""
             issues.append({"title": "conformance round %s: %s ended in %s" % (rec["tag"], job, e["code"]), "code": e["code"],
                            "body": "Round %s, box %s, class %s, code %s.\n%s%s%s\n" % (rec["tag"], stem, e["end"], e["code"], _scan_text(b.get("scan")), _arms_text(e.get("arms")), _stream_text(e) + line)})
+            for a in suite or b["arms"][:1]:
+                rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, _failed_result(e["code"], (e.get("arms") or {}).get(a))))
             continue
         if e["end"] == "aborted":   # #3376: the row names the first defect; a line of any other shape is an issue, never a row
             m = K.ABORT_LINE_RE.fullmatch(e.get("line") or "")
@@ -154,6 +169,7 @@ def build_rows(rec):
             if e["end"] != "done" or e.get("rc") != 0:   # fail closed (ernst #2778 finding 6): the "exited 0" row only for a done end whose exit code was READ as 0
                 issues.append({"title": "conformance round %s: %s did not finish clean" % (rec["tag"], job), "code": e.get("code") or "NOT_DONE",
                                "body": "Round %s, box %s, class %s, code %s, exit code %s.\n" % (rec["tag"], stem, e["end"], e.get("code"), e.get("rc"))})
+                rows.append(_row("%s-arms %s %s" % (tag, tier, b["arms"][0]), plan, date, cmd, _failed_result("NO_CLEAN_EXIT" if e["end"] == "done" else e.get("code"))))
                 continue
             rows.append(_row("%s-arms %s %s" % (tag, tier, b["arms"][0]), plan, date, cmd, "**done, the box job exited 0.**"))
             continue
@@ -312,6 +328,32 @@ def validate_out(obj):
         if i["body"].count("```") not in (0, 2):
             raise ValueError("OUT_ISSUE_FENCE")
     return obj
+
+
+def release_label(api, rows):
+    """#4218: the rows with the build cell named from GitHub's own tag list, never from the artifact: `Release vX.Y.Z` when the commit is the commit of a final release tag, else `Main`.
+    `rows` passed validate_out. The match is on the 8 characters a row holds. An unreadable list refuses (API_TAGS): a wrong name is never written, and the job can run again."""
+    names = {}
+    for page in range(1, 11):
+        c, got = api("GET", "/repos/%s/tags?per_page=100&page=%d" % (REPO, page), None)
+        if c != 200 or not isinstance(got, list):
+            raise ValueError("API_TAGS")
+        for t in got:
+            sha = t["commit"].get("sha") if isinstance(t, dict) and isinstance(t.get("commit"), dict) else None
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or not isinstance(t.get("name"), str):
+                raise ValueError("API_TAGS")
+            if re.fullmatch(_VERSION, t["name"]):
+                names.setdefault(sha[:8], []).append(t["name"])
+        if len(got) < 100:
+            break
+    else:
+        raise ValueError("API_TAGS")
+    newest = {s: max(v, key=lambda n: [int(x) for x in n[1:].split(".")]) for s, v in names.items()}
+
+    def name(m):
+        sha = m.group(0)[-9:-1]
+        return "%s `%s`" % ("Release " + newest[sha] if sha in newest else "Main", sha)
+    return [re.sub(_BUILD, name, r, count=1) for r in rows]
 
 
 def apply_rows(results_text, rows):

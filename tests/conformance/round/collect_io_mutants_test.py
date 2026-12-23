@@ -19,7 +19,7 @@ CI_DEPS = ("latency_rows.py", "failure_rows.py")   # what round/ imports from te
 HELD_OFF = ("    return any((\"results/\" + n) in held or n in held for n in MEMBERS) or \"STOP.txt\" in held\n", "    return False\n")
 DUP_OFF = ("                    if n in seen:\n                        raise Refused(\"MEMBER_DUPLICATE\", \"the archive names a member twice\")\n", "                    if False:\n                        raise Refused(\"MEMBER_DUPLICATE\", \"the archive names a member twice\")\n")
 NORM_OFF = ("                n = _norm(m.name)\n", "                n = m.name[2:] if m.name.startswith(\"./\") else m.name\n")   # the old strip: `.//job.log` no longer matches the name
-BASELINE_RED = {"test_lock_recovery_does_not_publish_the_rows_twice", "test_the_pr_job_opens_the_issue_then_the_pr"}   # red in a copy of tests/conformance alone: ValueError README_GENERATOR (the generator lives outside the copy)
+BASELINE_RED = {"test_lock_recovery_does_not_publish_the_rows_twice", "test_the_pr_job_names_the_build_from_the_tag_list_and_never_from_the_artifact", "test_the_pr_job_opens_the_issue_then_the_pr"}   # red in a copy of tests/conformance alone: ValueError README_GENERATOR (the generator lives outside the copy)
 FETCH_OFF = ("                if _held_reads(held):\n                    raise Refused(\"MEMBER_HELD\"", "                if False:\n                    raise Refused(\"MEMBER_HELD\"")
 
 # pagefeather#3843: the retry of a record GET (round/r2.py) and the status that collect_io.py carries into a refusal
@@ -159,8 +159,8 @@ def main():
     check(not probs, "outside-import guard: round/*.py reaches only tests/ci and imports only CI_DEPS from it%s" % "".join("\n     " + p for p in probs))
     with tempfile.TemporaryDirectory(prefix="collect-io-mutants-") as tmp:
         base = copy_tree(os.path.join(tmp, "base"))
-        rc0, red0, n0, out0 = run(base)   # the copy lacks the repo files outside tests/conformance, so two README tests are red in it: PINNED to those two, so any other red in the baseline fails here
-        check(red0 == BASELINE_RED and "README_GENERATOR" in out0 and rc0 == 1 and n0 is not None, "baseline copy: exactly the two named README tests red (%s), count %s" % (", ".join(sorted(red0)), n0))
+        rc0, red0, n0, out0 = run(base)   # the copy lacks the repo files outside tests/conformance, so three README tests are red in it: PINNED to those three, so any other red in the baseline fails here
+        check(red0 == BASELINE_RED and "README_GENERATOR" in out0 and rc0 == 1 and n0 is not None, "baseline copy: exactly the three named README tests red (%s), count %s" % (", ".join(sorted(red0)), n0))
         rc, red, n, _ = run(SRC)
         check(rc == 0 and not red and n is not None, "baseline tree: rc=%d red=%d count=%s" % (rc, len(red), n))
         for i, (name, edits, want) in enumerate(MUTANTS):

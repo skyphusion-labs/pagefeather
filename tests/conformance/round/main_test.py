@@ -217,6 +217,34 @@ class Pr(unittest.TestCase):
         self.assertEqual([c[1].rsplit("/", 1)[1] for c in api.calls if c[0] == "POST"], ["issues", "refs", "pulls"])
         self.assertIn("pr 4242", log)
 
+    def test_the_pr_job_names_the_build_from_the_tag_list_and_never_from_the_artifact(self):   # #4218, #4225: the call in pr(), not only release_label
+        import base64
+        from results_test import FakeApi
+        p = os.path.join(self.d, "in", "out.json")
+        with open(p) as f:
+            out = json.load(f)
+        sha8 = out["rows"][0].split("`")[1]
+        with open(p, "w") as f:
+            json.dump(dict(out, rows=[r.replace("Main `", "Release v9.9.9 `") for r in out["rows"]]), f)
+        for tags, want in (([], "Main `%s`" % sha8), ([{"name": "v0.7.2", "commit": {"sha": sha8 * 5}}], "Release v0.7.2 `%s`" % sha8)):
+            class Tagged(FakeApi):
+                def __call__(self, method, path, body=None):
+                    return (200, tags) if "/tags?" in path else super().__call__(method, path, body)
+            api = Tagged()
+            self.assertEqual(self.go(api=api)[0], 0)
+            put = next(c[2] for c in api.calls if c[0] == "PUT" and c[1].endswith("/docs/results.md"))
+            text = base64.b64decode(put["content"]).decode()
+            self.assertIn("| %s, box " % want, text)
+            self.assertNotIn("v9.9.9", text)
+
+        class NoTags(FakeApi):   # #4227: the tag list cannot be read, so nothing is published
+            def __call__(self, method, path, body=None):
+                return (500, {}) if "/tags?" in path else super().__call__(method, path, body)
+        api = NoTags()
+        with self.assertRaisesRegex(ValueError, "API_TAGS"):
+            self.go(api=api)
+        self.assertEqual([c for c in api.calls if c[0] == "PUT" or c[1].endswith(("/refs", "/pulls"))], [])
+
     def test_lock_recovery_does_not_publish_the_rows_twice(self):
         from results_test import FakeApi
         st, r, ops = Store().seeded(mode="round")
