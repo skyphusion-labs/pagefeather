@@ -90,6 +90,12 @@ const mutants = [
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
   // One check of the writer row for each protected request (#4076).
+  ['R138', 'hosts/store.mjs', 'await verifyWriter(driver, { storeId, generation: Number(generation) });', '', writer, 'cloudflare: ' + warmCopy],
+  ['R139', 'hosts/store.mjs', 'const check = () => checked ?? ready();', 'const check = async () => {};', writer, 'two requests at one time in one copy'],
+  ['R140', guard, 'ready === SELF_CHECKED ? adapters', 'ready ? adapters', writer, notBuilt],
+  ['R141', 'store.mjs', 'row?.store_id === storeId && row.generation === generation', 'row?.generation === generation', writer, 'cloudflare: same generation on another store'],
+  ['R142', http, 'store_unavailable: 503', 'store_unavailable: 401', writer, 'cloudflare: ' + warmCopy],
+  ['R143', 'passkeys.mjs', "unavailable = () => failure('unavailable')", "unavailable = () => failure('refused')", writer, 'bunny: ' + warmCopy],
   ['R106', 'hosts/store.mjs', 'const ready = () => checked = verify()', 'const ready = () => checked ??= verify()', writer, 'cloudflare: ' + warmCopy],
   ['R107', http, "try { await ready(); } catch { return { allowed: false, kind: 'store_unavailable' }; }", '', writer, 'local: ' + warmCopy],
   ['R108', 'pages.mjs', 'try { await ready(); } catch { return unavailable(); }', '', writer, 'local: ' + warmCopy],
