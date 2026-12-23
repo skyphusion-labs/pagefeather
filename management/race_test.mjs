@@ -511,7 +511,7 @@ test('move test: local SQLite passes and the store without the writer row is red
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.writesAfterThePause > 0 && report.usage.written < 20000);
-  assert.deepEqual([report.control.redKinds, report.control.notRed], [29, []]);
+  assert.deepEqual([report.control.redKinds, report.control.notRed], [30, []]);
 });
 
 test('move test: a provider on which the old writer can write fails, and a control that is not red fails', async () => {
@@ -520,17 +520,17 @@ test('move test: a provider on which the old writer can write fails, and a contr
   assert.deepEqual([verdict, faults.length], ['fail', 1]);
   assert.match(faults[0], /tenant\.add 'won' !== 'refused'/);
   assert.equal(bad.verdict, 'fail');
-  // This driver repairs one kind of write of the control. So only 28 kinds are red.
+  // This driver repairs one kind of write of the control. So only 29 kinds are red.
   const green = await movePart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
     ({ sql: list[0].params.includes('passkey.disable') ? sql.replaceAll(' OR 1 = 1)', ')') : sql, params }))) }));
   assert.ok(green.control.writesAfterThePause > 0);
-  assert.deepEqual([green.control.redKinds, green.control.notRed], [28, ['passkey.disable']]);
+  assert.deepEqual([green.control.redKinds, green.control.notRed], [29, ['passkey.disable']]);
   assert.deepEqual([green.control.verdict, green.verdict], ['NOT RED', 'fail']);
   assert.ok(Object.values(green.cases).every(c => c.verdict === 'pass'));
   const none = await movePart(driver => ({ ...driver, work: 'test-change' }), { controlPauses: 0 });
   assert.deepEqual([none.work.declared, none.work.used], ['test-change', 'any'], 'the result does not show the lifted limit');
   assert.match(none.work.liftedFor, /each store method/);
-  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 29]);
+  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 30]);
 });
 
 test('move test: a pause that no write meets is not valid, and the row limit stops the run', async () => {
@@ -561,7 +561,7 @@ test('move test: a case with a lost reply runs again, and a case with no reply s
     }
     return value;
   } }));
-  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 29]);
+  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 30]);
   lost = Infinity;
   const never = await movePart(adapt);
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);

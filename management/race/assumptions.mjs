@@ -102,11 +102,11 @@ export function assumptions(schemaText) {
       assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'new store');
     }, true],
     ['foreign keys are enforced', async d => {
-      await refused(d.atomic([s("INSERT INTO sites VALUES ('none', 's')")]), 'a site of no tenant');
+      await refused(d.atomic([s("INSERT INTO sites (tenant, id) VALUES ('none', 's')")]), 'a site of no tenant');
       assert.equal(await count(d, 'sites'), 0);
     }],
     ['a bound null matches IS, and a bound integer acts as an integer', async d => {
-      await d.atomic([s("INSERT INTO tenants VALUES ('t')"), s("INSERT INTO principals VALUES ('t', 'p')"), s("INSERT INTO sites VALUES ('t', 's')"),
+      await d.atomic([s("INSERT INTO tenants VALUES ('t')"), s("INSERT INTO principals VALUES ('t', 'p')"), s("INSERT INTO sites (tenant, id) VALUES ('t', 's')"),
         s('INSERT INTO grants VALUES (?, ?, ?, ?), (?, ?, ?, ?)', 't', 'p', null, 'sites.read', 't', 'p', 's', 'sites.read'),
         s('INSERT INTO tokens VALUES (?, ?, ?, ?, ?)', 'd', 't', 'p', 1780000000123, null)]);
       const grants = site => rows(d, 'SELECT count(*) AS n FROM grants WHERE site IS ?', site);
