@@ -808,6 +808,9 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
+			// #3819: say with fixed values that a PHP run threw, and whether its memory had been refused a growth.
+			const failed = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null;
+			console.error(JSON.stringify({ m: 'php-run-threw', wasmMiB: failed ? Math.round(failed.HEAPU8.length / 1048576) : null, refusedMiB: Math.round(((failed && failed.pfGrowRefused) || 0) / 1048576), rtServed: rt.runtimeServed, ...callTag(ctx) }));
 			if (rt.bootPromise) workerState.runtimeDrops++;
 			dropRuntime(); // a failed runtime is not reused
 			// The stack names internal paths. It goes to the tail log for every caller, never to the body,
