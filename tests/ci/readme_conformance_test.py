@@ -313,6 +313,17 @@ with tempfile.TemporaryDirectory() as d:
         ok("4273: %s alone reads not measured" % word, "| T1 | Paid (t1) | not measured |" in block_of(late))
         b = block_of(late.replace("02-03", "01-01") + main1)
         ok("4273: %s before a good run leaves no line" % word, "| 5 of 8 |" in b and "did not end cleanly" not in b)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import readme_conformance as RC
+    ok("4281: the forms are the STOP and NOT RUN forms of results.py, no more and no fewer", sorted(RC.UNCLEAN) == sorted(f for f in RR._RESULT if re.match(r"\\\*\\\*(STOP|NOT RUN)", f)))
+    for res in ("**STOP, deadline: the box was removed at its deadline without being read.**", "**NOT RUN, box failed: JOB_FAILED.**", "**STOP, aborted: cqaaaap-b01 X.**",
+                "**STOP, box failed: JOB_FAILED: some lower words.**", "**NOT RUN, arm cut by the 9000 s time cap: it was slow.**",
+                "**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED: the canary stopped.**", "**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED.** [x](https://example.invalid)"):
+        b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, res))
+        ok("4281: other words blank the cell: " + res, "| T1 | Paid (t1) | not measured |" in b and "did not end cleanly" not in b and "example.invalid" not in b)
+    b = block_of(main1 + "".join(main1.replace("02-01", d).replace(ok_cell, r) for d, r in (
+        ("02-02", "**NOT RUN, no box.**"), ("02-03", "**NOT RUN, deadline: the box was removed at its deadline without being read.**"))))
+    ok("4281: no line under a cell that has no count", "| T1 | Paid (t1) | not measured |" in b and "did not end cleanly" not in b)
     b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, "**NOT RUN, no result.** The seed refused."))
     ok("4273: a hand-written NOT RUN row still blanks the cell", "| T1 | Paid (t1) | not measured |" in b)
     b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, "**NOT RUN, aborted: <img src=x> [a](https://example.invalid).**"))
