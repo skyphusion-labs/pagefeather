@@ -40,6 +40,7 @@
 // storage.transactionSync, so it commits whole or not at all. The trigger bodies insert into
 // _wp_undo by name, so they do not change.
 
+import { replayLegacyUndo } from './undo-legacy.mjs';
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 
 const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
@@ -168,6 +169,57 @@ function sqlId(name) {
 function sqlLit(text) {
 	return "'" + String(text).replace(/'/g, "''") + "'";
 }
+// #4338, #4339, #4343, #4344. Keep values inside SQLite. Untyped columns
+// preserve the storage class, even for non-UTF-8 TEXT and 64-bit integers.
+// seq, sql and req leave 97 columns under the Durable Object limit of 100.
+// The last one to three values go in the immediately preceding log row.
+// A trigger runs atomically, so a savepoint cannot split the pair.
+const VALUE_COLUMNS = 97;
+const DATA_ROW = ' /*undo-data*/';
+const WIDE_ROW = ' /*undo-wide*/';
+const OVERFLOW = '/*undo-overflow*/';
+function valueTriggers(t, columns, when, writer) {
+	const names = columns.map(sqlId);
+	const old = names.map(name => 'old.' + name);
+	const wide = names.length > VALUE_COLUMNS;
+	const full = names.length === 100;
+	const slots = names.map((_, i) => 'v' + (i % VALUE_COLUMNS));
+	const source = names.map((_, i) => (i < VALUE_COLUMNS ? 'a.' : 'b.') + slots[i]);
+	const from = ' FROM _wp_undo AS a' + (wide ? ' JOIN _wp_undo AS b ON b.seq = a.seq - 1' : '') + ' WHERE a.seq = ?1';
+	const tag = wide ? WIDE_ROW : DATA_ROW;
+	// Reserve space below 2 MB for the statement, header and request id.
+	// ABORT cancels the entire statement, including earlier trigger writes.
+	// Group the sum to stay below SQLite's expression depth limit of 100.
+	const sums = [];
+	for (let i = 0; i < old.length; i += 16) {
+		sums.push('(' + old.slice(i, i + 16).map(v => `coalesce(octet_length(${v}),0)`).join('+') + ')');
+	}
+	const guard = `SELECT RAISE(ABORT,'undo row too large: SQLITE_TOOBIG') WHERE ${sums.join('+')} > 1950000; `;
+	function store(statement, start, end) {
+		return `INSERT INTO _wp_undo (sql, req, ${slots.slice(start, end)}) VALUES (${statement}, ${writer}, ${old.slice(start, end)}); `;
+	}
+	function record(statement, overflow = sqlLit(OVERFLOW)) {
+		const tail = wide ? store(overflow, VALUE_COLUMNS) : '';
+		return tail + store(statement, 0, VALUE_COLUMNS);
+	}
+	// A 100-column table fills the entire SET list and result set. Move
+	// a changed hidden rowid separately, and use VALUES with scalar reads
+	// for the INSERT so the hidden rowid still fits. No UPDATE FROM here:
+	// SQLite adds an internal rowid column to its result set.
+	const move = full
+		? `CASE WHEN old.rowid != new.rowid THEN ${sqlLit(OVERFLOW + `UPDATE ${t} SET rowid = `)} || old.rowid || ' WHERE rowid = ' || new.rowid ELSE ${sqlLit(OVERFLOW)} END`
+		: sqlLit(OVERFLOW);
+	const set = `(${names}) = (SELECT ${source}${from}) WHERE rowid = `;
+	const update = (full ? sqlLit(`UPDATE ${t} SET ${set}`) : `${sqlLit(`UPDATE ${t} SET rowid = `)} || old.rowid || ${sqlLit(', ' + set)}`) + ` || new.rowid || ${sqlLit(tag)}`;
+	const select = full
+		? slots.map((slot, i) => `(SELECT ${slot} FROM _wp_undo WHERE seq = ?1${i < VALUE_COLUMNS ? '' : ' - 1'})`).join(',') + ')'
+		: source.join(',') + from;
+	const insert = `${sqlLit(`INSERT INTO ${t} (rowid, ${names}) ${full ? 'VALUES (' : 'SELECT '}`)} || old.rowid || ${sqlLit(', ' + select + tag)}`;
+	return {
+		u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${record(update, move)}END`,
+		d: `AFTER DELETE ON ${t} ${when} BEGIN ${guard}${record(insert)}END`,
+	};
+}
 function shortHash(text) {
 	let h = 5381;
 	for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
@@ -191,11 +243,11 @@ function ensureReqCols(db) {
 }
 // The shape of one replay statement (the trigger bodies below write it): its verb, table and rowid. Never values.
 export function undoShape(stmt) {
-	const s = String(stmt || '');
+	const s = typeof stmt === 'string' ? stmt.replace(/ \/\*undo-(?:data|wide)\*\/$/, '') : '';
 	const m = s.match(/^(DELETE FROM|UPDATE|INSERT INTO) "((?:[^"]|"")*)"/);
 	if (!m) return { t: null, op: '?', rowid: null };
 	const op = m[1].split(' ')[0].toLowerCase();
-	const r = op === 'insert' ? s.match(/\) VALUES \((-?\d+),/) : s.match(/WHERE rowid = (-?\d+)$/);
+	const r = op === 'insert' ? s.match(/\) (?:VALUES \(|SELECT )(-?\d+),/) : s.match(/WHERE rowid = (-?\d+)$/);
 	return { t: m[2].replace(/""/g, '"'), op, rowid: r ? Number(r[1]) : null };
 }
 const RECOVER_ROWS_MAX = 64;
@@ -315,20 +367,34 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		const tables = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").raw()].filter(([name, sql]) => !UNDO_TABLES.has(name) && !/WITHOUT\s+ROWID/i.test(sql || ''));
 		const existing = new Set([...db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()].map((r) => r[0]));
 		const want = new Set();
+		const present = new Set([...db.exec('PRAGMA table_info(_wp_undo)').raw()].map(r => r[1]));
 		const when = 'WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1';
 		const writer = '(SELECT req FROM _wp_undo_state WHERE id = 1)';
 		for (const [table] of tables) {
 			const cols = [...db.exec(`PRAGMA table_info(${sqlId(table)})`).raw()].map((r) => r[1]);
 			if (!cols.length) continue;
+			for (let i = 0; i < Math.min(cols.length, VALUE_COLUMNS); i++) {
+				const slot = 'v' + i;
+				if (!present.has(slot)) {
+					db.exec('ALTER TABLE _wp_undo ADD COLUMN ' + slot);
+					present.add(slot);
+				}
+			}
 			// The name hashes the whole trigger body, so a changed body (a new release, a new column) gets a new
 			// name: the old trigger is dropped below and the new one is created. Never keep a trigger by table name alone.
 			const t = sqlId(table);
 			const bodies = {
 				i: `AFTER INSERT ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`DELETE FROM ${t} WHERE rowid = `)} || new.rowid, ${writer}); END`,
-				u: `AFTER UPDATE ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`UPDATE ${t} SET rowid = `)} || old.rowid || ${cols.map((c) => `${sqlLit(`, ${sqlId(c)} = `)} || quote(old.${sqlId(c)})`).join(' || ')} || ${sqlLit(' WHERE rowid = ')} || new.rowid, ${writer}); END`,
-				d: `AFTER DELETE ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`INSERT INTO ${t} (rowid, ${cols.map(sqlId).join(', ')}) VALUES (`)} || old.rowid || ${cols.map((c) => `${sqlLit(', ')} || quote(old.${sqlId(c)})`).join(' || ')} || ')', ${writer}); END`,
+				...valueTriggers(t, cols, when, writer),
 			};
-			for (const [kind, body] of Object.entries(bodies)) {
+			for (const [kind, generated] of Object.entries(bodies)) {
+				// Long identifiers can fit CREATE TABLE but exceed the SQL limit
+				// when repeated in a trigger. Refuse only the affected operation.
+				let body = generated;
+				if (body.length > 24000 && new TextEncoder().encode(body).length > 99900) {
+					const op = { i: 'INSERT', u: 'UPDATE', d: 'DELETE' }[kind];
+					body = `BEFORE ${op} ON ${t} ${when} BEGIN SELECT RAISE(ABORT,'undo statement too large: SQLITE_TOOBIG'); END`;
+				}
 				const name = `_wp_undo_${shortHash(table + '\u0000' + body)}_${kind}`;
 				want.add(name);
 				if (!existing.has(name)) db.exec(`CREATE TRIGGER ${name} ${body}`);
@@ -356,7 +422,12 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		const defer = !db.exec('PRAGMA defer_foreign_keys').one().defer_foreign_keys;
 		if (defer) db.exec('PRAGMA defer_foreign_keys = 1');
 		try {
-			for (const [stmt] of rows) own(db.exec(stmt));
+			for (const [stmt, id, , move] of rows) {
+				if (typeof stmt !== 'string') own(replayLegacyUndo(db, stmt));
+				else if (stmt.endsWith(DATA_ROW) || stmt.endsWith(WIDE_ROW)) own(db.exec(stmt, id));
+				else own(db.exec(stmt)); // old plain SQL, or an inverse that needs only rowids
+				if (move) own(db.exec(move));
+			}
 		} finally {
 			if (defer) db.exec('PRAGMA defer_foreign_keys = 0');
 		}
@@ -364,8 +435,26 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// Undo every change after seq, newest first, in one storage transaction.
 	// faultable: the frame rollback and the recovery only (#809's seam, fault-inject.mjs); a PHP ROLLBACK never.
 	function undoTo(db, storage, seq, detail = false, faultable = false) {
-		const rows = [...db.exec(`SELECT sql${detail ? ', req' : ''} FROM _wp_undo WHERE seq > ? ORDER BY seq DESC`, seq).raw()];
-		if (detail) lastUndone = rows.map(([stmt, req]) => ({ ...undoShape(stmt), req: req ?? null }));
+		// Pass oversized legacy inverses to the parser as bytes. New rows
+		// contain only a short statement, never the values it restores.
+		const raw = db.exec(`SELECT CASE WHEN octet_length(sql) >= 100000 THEN CAST(sql AS BLOB) ELSE sql END, seq${detail ? ', req' : ''} FROM _wp_undo WHERE seq > ? ORDER BY seq DESC`, seq).raw();
+		const rows = [];
+		let pending = null;
+		for (const [stmt, id, req] of raw) {
+			const text = typeof stmt === 'string';
+			if (pending) {
+				if (id !== pending[1] - 1 || !text || !stmt.startsWith(OVERFLOW)) throw new Error('Missing undo overflow');
+				if (stmt !== OVERFLOW) pending[3] = stmt;
+				pending = null;
+				continue;
+			}
+			if (text && stmt.startsWith(OVERFLOW)) throw new Error('Unpaired undo overflow');
+			const row = [stmt, id, req];
+			rows.push(row);
+			if (text && stmt.endsWith(WIDE_ROW)) pending = row;
+		}
+		if (pending) throw new Error('Missing undo overflow');
+		if (detail) lastUndone = rows.map(([stmt, , req]) => ({ ...undoShape(stmt), req: req ?? null }));
 		// #794 review: the stored active flag goes off INSIDE the transaction (the triggers must not log the undo
 		// itself). An undo that fails takes it back with everything else, so a recovery still sees the open frame.
 		const apply = () => {
