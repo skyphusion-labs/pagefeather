@@ -274,7 +274,7 @@ with tempfile.TemporaryDirectory() as d:
         open(sp, "w").write("| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n" + rows)
         rc, out = run(d)
         return open(rp).read() if rc == 0 else "rc %d %s" % (rc, out)
-    said = "T1, Paid (t1): a later run failed, so the WordPress result is from an earlier run."
+    said = "T1, Paid (t1): a later run failed, so these results are from an earlier run: WordPress (JOB_FAILED; 1 expected, 0 unexpected of 1 seen)."
     b = block_of(good + bad)
     ok("4079: a later failed box keeps the earlier result and says so", "| 7 of 8 |" in b and said in b and "22222222" not in b)
     ok("4079: the same across two run tags", "| 7 of 8 |" in block_of(good + bad.replace("#9 ", "#10 "), "#9,#10") and said in open(rp).read())
@@ -282,6 +282,10 @@ with tempfile.TemporaryDirectory() as d:
     ok("4079: a good run after a failed one has no such line", "| 7 of 8 |" in b and "a later run failed" not in b)
     b = block_of(bad)
     ok("4079: a box that only ever failed reads not measured", "| T1 | Paid (t1) | not measured |" in b and "a later run failed" not in b)
+    b = block_of(bad + bad.replace("22222222", "33333333").replace("02-02", "02-03"))
+    ok("4225: when every run failed, the footer names the newest", "33333333" in b and "22222222" not in b)
+    b = block_of(good.replace("v0.7.2", "v\uff10.7.2")) + block_of(good.replace("v0.7.2", "v" + "9" * 60 + ".7.2"))
+    ok("4225: an odd release number is not copied", "\uff10" not in b and "9" * 60 not in b)
     ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
 
 # Canary cells come from one round, never from the comparison or another canary.

@@ -136,8 +136,8 @@ def cell(result):
     die("result cell has no bold count or STOP: " + result[:80])
 
 
-FAILED = re.compile(r"^\*\*STOP, box failed: ")   # the row COLLECT writes for a box whose own job failed (#4079)
-RELEASE = r"v\d+\.\d+\.\d+"
+FAILED = re.compile(r"^\*\*STOP, box failed: ([^*|]+)\.\*\*")   # the row COLLECT writes for a box whose own job failed (#4079)
+RELEASE = r"v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
 
 
 CLASS_NAMES = {"SUITE": "suite", "LATENCY": "latency", "NOT REPRODUCED": "not reproduced", "OPEN": "unexplained"}
@@ -220,7 +220,7 @@ def build(results_text, tags, failures_dir=None):
     order = stock + [p for p in order if p not in stock]
     used = []
     totals = {s: {} for s in SUITES}    # suite -> plan -> the T of "N of T" (#3133: a column is like for like only when every T is the same)
-    later_failed = []                   # (tier, [suite]): a tier whose newest run failed, so its count is from an earlier run (#4079)
+    later_failed = []                   # (tier, plan, [words]): a tier whose newest run failed, so its count is from an earlier run (#4079)
     mixed = []                          # (tier, [(suite, run tag)]): a tier whose cells come from more than one run
     out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
            "| --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
@@ -233,10 +233,10 @@ def build(results_text, tags, failures_dir=None):
                 if cand:
                     last = cand[-1]
                     ran = [r for r in cand if not FAILED.match(r["result"])]
-                    if ran or pick is None:
+                    if ran or pick is None or FAILED.match(pick["result"]):   # only failed runs: the newest one
                         pick = ([r for r in ran if r["repeat"]] or ran or cand)[-1]
             if last is not None and FAILED.match(last["result"]) and not FAILED.match(pick["result"]):
-                failed.append(s)
+                failed.append("%s (%s)" % (SUITE_NAMES[s], FAILED.match(last["result"]).group(1)))   # the code and any counts it saw, so a worse newer count is not hidden
             if pick:
                 by[s] = cell(pick["result"])
                 if pick not in chosen:
@@ -260,8 +260,8 @@ def build(results_text, tags, failures_dir=None):
                 SUITE_NAMES[s], "; ".join("%s %s" % (names[p], t) for p, t in totals[s].items())))
     for tier, src in mixed:
         out.append("%s mixes runs: %s." % (tier, ", ".join("%s from %s" % (s, t) for s, t in src)))
-    for tier, plan, suites in later_failed:
-        out.append("%s, %s: a later run failed, so the %s result is from an earlier run." % (tier, plan, " and ".join(SUITE_NAMES[s] for s in suites)))
+    for tier, plan, words in later_failed:
+        out.append("%s, %s: a later run failed, so these results are from an earlier run: %s." % (tier, plan, ", ".join(words)))
     parts = []
     for t in tags:
         rows = [r for r in used if r["tag"] == t]
