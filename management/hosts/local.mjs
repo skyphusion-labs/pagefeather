@@ -51,13 +51,13 @@ export function localWriteStore(db, read = name => Deno.env.get(name)) {
 
 // The keys of the status file that reach the command table. A file gives no
 // clock or log function (#4244). Only the listed token names are read.
-export function localCommands(file, read, switches) {
+export function localCommands(file, read, switches, database) {
   const { packageRoot, version, node, sites, preflight, profiles, workDir, addProfiles } = file;
   // The add compares its token with each preflight token, also with the preflight off (W13).
   const adds = switches !== undefined && writesEnabled(switches.writes) && switches.siteAdd === SITE_ADD_SWITCH;
   const named = [...sites, ...(preflight === true || adds ? profiles ?? [] : []), ...(adds ? addProfiles ?? [] : [])];
   const environment = Object.fromEntries(named.map(entry => [entry.tokenEnv, read(entry.tokenEnv)]));
-  const add = adds ? { ...switches, profiles: addProfiles } : undefined;
+  const add = adds ? { ...switches, profiles: addProfiles, database } : undefined;
   return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment, add });
 }
 export const localStatusService = async (file, read) => statusOf(await localCommands(file, read));
@@ -95,9 +95,11 @@ export async function openSiteAdds({ path, db, identity, commands }) {
 export function stopService({ server, service, lock, exit = code => Deno.exit(code) }) {
   let stopping;
   return () => stopping ??= (async () => {
-    const idle = service?.stop();
+    void service?.stop();
     await server.shutdown();
-    await idle;
+    // A request that was open at the stop can start its run after the stop began. No
+    // request is open now, so this wait holds every run.
+    await service?.stop();
     lock.close();
     exit(0);
   })();
@@ -128,7 +130,7 @@ export async function startLocal() {
   let siteStatus, preflight, commands;
   if (configPath) {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
-    commands = await localCommands(config, name => Deno.env.get(name), switches);
+    commands = await localCommands(config, name => Deno.env.get(name), switches, path);
     siteStatus = statusOf(commands);
     preflight = preflightOf(commands);
   }

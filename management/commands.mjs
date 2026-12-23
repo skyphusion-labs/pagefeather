@@ -1,8 +1,8 @@
 // The closed table of the CLI commands that the service can run (#3232). This module is
 // the only one that imports execution.mjs. A route gives a command id, a tenant and typed
 // inputs; the server owns each other word of the command line and the environment.
-import { lstat, readFile, readdir } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execute } from './execution.mjs';
 import { limitStatus, processPool } from './status-limit.mjs';
@@ -10,7 +10,7 @@ import { projectStatus, outcomes } from './status-result.mjs';
 import { PREFLIGHT_WORDS, projectPreflight, unknownPreflight } from './preflight-result.mjs';
 import { preflightRate } from './preflight-rate.mjs';
 import { STATE_DIR, overlaps, tenantProfiles, writeProfiles } from './tenant-profile.mjs';
-import { SITE_ADD_SWITCH, SITE_ADD_TIMEOUT, bundlePin, siteAddService } from './site-add.mjs';
+import { SITE_ADD_SWITCH, SITE_ADD_TIMEOUT, bundlePin, cliCache, siteAddService } from './site-add.mjs';
 import { writesEnabled } from './hosts/guard.mjs';
 
 export const STATUS_COMMAND = 'site status';
@@ -188,9 +188,15 @@ export async function commandService({ packageRoot, version, node, sites, profil
     else if (workDir === undefined) refused('add_work_folder_missing');
     else if (!await bundlePin(packageRoot, version)) refused('add_bundle_pin_unavailable');
     else {
-      writers = await writeProfiles(add.profiles, { preflight: profiles, sites: [...targets.values()], values,
-        offered: await tenantProfiles(profiles, [...targets.values()], () => {}),
-        apart: [workDir, packageRoot], refused });
+      // A write root is also apart from the management database and from the cache of the CLI.
+      let cache;
+      try { cache = cliCache(add.home); } catch { refused('add_home_unavailable'); }
+      if (cache) {
+        const apart = [workDir, packageRoot, cache];
+        if (add.database !== undefined) apart.push(dirname(await realpath(add.database)));
+        writers = await writeProfiles(add.profiles, { preflight: profiles, sites: [...targets.values()], values,
+          offered: await tenantProfiles(profiles, [...targets.values()], () => {}), apart, refused });
+      }
     }
   }
 
@@ -269,12 +275,14 @@ export async function commandService({ packageRoot, version, node, sites, profil
       if (preflight !== true || !live.has(PREFLIGHT_COMMAND)) return undefined;
       return preflightSchema(metadata.commands.find(item => item.id === 'site add'));
     },
-    available: (id, tenant) => id !== ADD_COMMAND && live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
+    available: (id, tenant) => live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
     // The site add service of the local host, or undefined when a switch is off. `store` is
     // a management store with the command 'site-add'.
     siteAdd(store) {
       if (!addOn) return undefined;
       return siteAddService({ store, launch: launchAdd, pool, profiles: writers, values, log: refused,
+        // Read before the claim, so a file in the folder leaves the add queued.
+        workFolder: async () => await emptyFolder(workDir) || (refused('work_folder_refused'), false),
         // W5: the inputs that the approval holds. The service reads them again before the claim.
         inputs: async () => {
           const pin = await bundlePin(packageRoot, version);

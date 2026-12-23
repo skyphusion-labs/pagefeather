@@ -38,7 +38,6 @@ export async function execute(config) {
   if (![node, entry, cwd].every(path => typeof path === 'string' && isAbsolute(path)) ||
       !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
       !validEnvironment(env, cwd) ||
-      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\0')) ||
       !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
     return { kind: 'invalid_configuration' };

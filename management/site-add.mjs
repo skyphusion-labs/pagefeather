@@ -4,6 +4,7 @@
 // command table gives it `launch`.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { actions, siteAddRequest } from './actions.mjs';
 import { addResult } from './public-result.mjs';
@@ -29,6 +30,10 @@ export const SITE_ADD_TIMEOUT = 2400000;
 const siteName = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
 const hex64 = /^[0-9a-f]{64}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// The cache folder of the CLI. A child has no HOME, so the CLI takes the home of the
+// passwd entry of the service user, and so does this function.
+export const cliCache = (home = () => userInfo().homedir) => join(home(), '.cache', 'pagefeather');
 
 // The bundle that the installed CLI will take, as its pin names it, or null. The CLI
 // checks each file against this pin, also a file from its cache. The service reads no
@@ -67,7 +72,7 @@ export function addOutcome(execution, name) {
   return { state, result: { steps: [...made] } };
 }
 
-export function siteAddService({ store, launch, pool, profiles, values, inputs, log }) {
+export function siteAddService({ store, launch, pool, profiles, values, inputs, workFolder, log }) {
   const running = new Map(), active = new Set();
   let total = 0, stopping = false;
   const available = tenant => !stopping && profiles.has(tenant);
@@ -97,7 +102,7 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
   async function current(profile) {
     const token = values[profile.tokenEnv];
     if (typeof token !== 'string' || !token || !await privateRoot(profile.writeRoot) ||
-        await exactFolder(profile.stateDir) !== profile.real) return null;
+        await exactFolder(profile.stateDir) !== profile.real || !await workFolder()) return null;
     const read = await inputs();
     return read && configRevision(read, profile);
   }
@@ -117,9 +122,12 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
     } catch {
       log('add_run_failed');
     } finally {
+      const record = async end => settled(await store.operations.finish({ claimId: newClaimId(), actor: SITE_ADD_SWITCH,
+        tenant, site: name, operationId, runClaimId, ...end }));
       try {
-        const finished = await settled(await store.operations.finish({ claimId: newClaimId(), actor: SITE_ADD_SWITCH,
-          tenant, site: name, operationId, runClaimId, ...outcome }));
+        // A finish that throws is tried one more time, with no result. The store takes a
+        // finish of a running add only, so a state that is stored stays.
+        const finished = await record(outcome).catch(() => record({ state: 'unknown', result: null }));
         // The row stays running. The next start of the service sets it to unknown.
         if (finished.kind !== 'won') log('add_finish_not_stored');
       } catch {
