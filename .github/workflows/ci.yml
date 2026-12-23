@@ -2488,6 +2488,7 @@ jobs:
           node --test tests/integration/controller-portability-test.mjs
           node --test tests/integration/backup-portability-test.mjs
           deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
+          deno test --no-remote --no-lock -A tests/integration/preflight-client_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
