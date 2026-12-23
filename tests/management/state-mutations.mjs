@@ -539,6 +539,13 @@ const engineMutants = [
   ['E16', 'install/record.mjs', '(stat.mode & 0o077) !== 0 ||', '', 'a record that is a link'],
 ];
 
+// Check the complete lists before filtering by ID.
+const lists = { verbMutants, moveMutants, storeMutants, raceMutants, hostMutants, installMutants,
+  zoneMutants, revokeMutants, operatorMutants, engineMutants, switchMutants, quietMutants, freshMutants, suiteMutants };
+for (const [name, list] of Object.entries(lists)) {
+  if (!list.length) throw new Error('Empty mutation list: ' + name);
+}
+
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,

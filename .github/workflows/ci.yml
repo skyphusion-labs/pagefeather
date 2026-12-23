@@ -2441,7 +2441,14 @@ jobs:
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
           node --test tests/management/survivors-test.mjs
           node tests/management/state-mutations.mjs --check
-          node tests/management/state-mutations.mjs
+          # Keep the state result until the route runner has printed its findings (#3951).
+          if
+            node tests/management/state-mutations.mjs
+          then
+            echo passed > "$RUNNER_TEMP/state-mutations.result"
+          else
+            echo failed > "$RUNNER_TEMP/state-mutations.result"
+          fi
       - name: Management write routes, named mutants (#3234)
         run: |
           set -euo pipefail
@@ -2451,6 +2458,7 @@ jobs:
           # The command table and the preflight (#3232).
           node tests/management/command-mutations.mjs --check
           node tests/management/command-mutations.mjs
+          grep -qx passed "$RUNNER_TEMP/state-mutations.result" || { echo "State mutations failed"; exit 1; }
       - name: Management passkeys, named mutants (#3865)
         run: |
           set -euo pipefail
