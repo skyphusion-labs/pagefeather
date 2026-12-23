@@ -257,6 +257,11 @@ for (const [label, change] of Object.entries(badRoots)) {
 
 const badProfiles = {
   'add_token_shared: the name of a preflight token': ({ addProfiles }) => { addProfiles[0].tokenEnv = 'READ_B'; },
+  // With no value, only the name shows that the write profile takes a preflight token.
+  'add_token_shared: the name of a preflight token with no value': ({ addProfiles, values }) => {
+    delete values.READ_B;
+    addProfiles[0].tokenEnv = 'READ_B';
+  },
   'add_token_shared: the value of a preflight token': ({ values }) => { values.WRITE_A = values.READ_A; },
   'add_token_shared: the value of another write token': ({ values }) => { values.WRITE_A = values.WRITE_B; },
   'add_token_missing: no value': ({ values }) => { delete values.WRITE_A; },
@@ -400,6 +405,9 @@ const cells = [
 ];
 for (const [code, made, state] of cells) {
   Deno.test('W15 exit ' + code + ' with ' + JSON.stringify(made) + ' is ' + state, () => setup(async f => {
+    // The store refuses a state that contradicts its steps, so the run alone does not show this cell.
+    assert.deepEqual(addOutcome({ kind: 'result', result: envelope('blog', code, made) }, 'blog'),
+      { state, result: { steps: made } });
     const end = await f.run(code, made);
     assert.equal(end.state, state);
     assert.deepEqual(end.steps, made);

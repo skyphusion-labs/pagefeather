@@ -107,7 +107,7 @@ const mutants = [
   ['A04', add, '!siteName.test(name)', '!name', adds, 'W11 a site name'],
   ['A05', profile, 'return (await lstat(path)).uid === process.getuid() && await realpath(path) === path;', 'return (await lstat(path)).uid === process.getuid();', adds, 'W12 a write root that is '],
   ['A06', profile, 'for (const path of kept) inside ||= await overlaps(profile.writeRoot, path);', '', adds, 'W12 a write root that is '],
-  ['A07', profile, 'if (readNames.has(profile.tokenEnv) || ', 'if (', adds, 'W13 '],
+  ['A07', profile, 'if (readNames.has(profile.tokenEnv) || ', 'if (', adds, 'add_token_shared: the name of a preflight token with no value'],
   ['A08', profile, 'if (readValues.has(value) || ', 'if (', adds, 'W13 '],
   ['A09', profile, 'if (base.accountId.toLowerCase() !== profile.accountId.toLowerCase() || ', 'if (', adds, 'W13 '],
   ['A10', table, ' && add.siteAdd === SITE_ADD_SWITCH', '', adds, 'W18 one switch off'],
