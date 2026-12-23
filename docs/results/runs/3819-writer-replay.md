@@ -1,7 +1,7 @@
 ## Eight-product writer replay, 22 December 2026 (#3819)
 
 This is an experiment for [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819).
-It does not qualify the replica or establish capacity. The four earlier writes remain unexplained.
+It does not qualify the replica or establish capacity. The four earlier writes remain unexplained. A later load found two engine leaks that make requests fail the same way: see [the 23 December runs](#two-engine-leaks-23-december-2026).
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -118,3 +118,19 @@ for (const [req, expected] of [['q', 'ended-at-reset/2/1'], ['other', 'unavailab
 ```
 
 For the next load run, use the [durable receipts experiment](https://github.com/skyphusion-labs/pagefeather/pull/3833) to join the intent to object entry, PHP result, frame close and client receipt even when no response arrives. Keep those stages separate. The old experiment cannot recover missing receipts after teardown.
+
+### Two engine leaks, 23 December 2026
+
+These runs used the same runtime (`2448cd24`) with extra log lines, on one standalone Worker on Workers Paid. The client was a laptop with the same mix: 96 Store API readers and four writers on eight products. Each window lasted 75 or 90 seconds. "Extra reads" are product reads sent straight to the primary object, one at a time.
+
+| Engine | Load | HTTP 200 | HTTP 500 | What stopped it |
+| --- | --- | --- | --- | --- |
+| Today's (`engine-lean-43d4cb15`) | 3 windows, on a runtime that extra reads had filled to 114 MiB | 10,897 | 4 | The isolate passed its memory limit and was reset |
+| Memory fix only | 3 windows, with extra reads | 12,449 | 268 | No free file descriptors from run 2,037 of the runtime |
+| Memory fix, and files closed in the loader | 4 windows, with 801 extra reads | 15,310 | 0 | Nothing. One runtime served 2,722 runs, with 63.9 MiB of heap in the last three windows |
+| Today's, with the open-file guard | 5 windows, no extra reads | 20,104 | 0 | Nothing. The guard replaced the runtime twice, at 3,073 open files and about 1,528 runs |
+
+- In the last row, 57 answers had status 200 but failed the client's check, because the reader evidence was missing ([#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989)). The first row had 30 of these. The two rows with the memory fix had none.
+- When the guard replaces a runtime, requests that need PHP wait for the new one. The slowest answers took about 4 s.
+- These runs did not check the full write history. They count HTTP answers and the client's own checks.
+- They do not prove what caused the four failures of the first run.

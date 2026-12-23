@@ -219,11 +219,18 @@ These notes are dated 2026-12-04. The 2026-12-13 paragraph above reports a later
 
 ### Four experimental store writes returned HTTP 500 (#3819)
 
-In the first sustained eight-product repeat, two standalone savepoint requests returned HTTP 500. On Workers for Platforms, a commit and an abort also returned 500. No later valid read showed any of the four versions. That observation cannot tell us which writes took effect. We do not know why they failed.
+In the first sustained eight-product repeat, two standalone savepoint requests returned HTTP 500. On Workers for Platforms, a commit and an abort also returned 500. No later valid read showed any of the four versions. That observation cannot tell us which writes took effect.
 
-On 22 December the replay validated all 6,149 writes across ten windows. No write returned 500. Four windows still failed the full history check because [105 reads lacked the required reader evidence](https://github.com/skyphusion-labs/pagefeather/issues/3989). Successful writes on a later run cannot explain the earlier failures.
+On 22 December the replay validated all 6,149 writes across ten windows. No write returned 500. Four windows still failed the full history check because [105 reads lacked the required reader evidence](https://github.com/skyphusion-labs/pagefeather/issues/3989).
 
-Keep [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819) open. An unexplained write failure blocks the 0.8.0 release. Check the stored result before repeating a write. See the [replay record](../results/runs/3819-writer-replay.md) for the failed histories and the evidence to collect next time.
+On 23 December a longer load on a test Worker found two leaks in the PHP engine. Each one makes requests fail with HTTP 500:
+
+- **Memory.** Each request leaves some PHP objects in memory. Cloudflare can then reset the Worker's isolate for its memory use, and the requests that wait in it fail.
+- **Open files.** Each request leaves two files open. PHP can have 4,096 files open, so after about 2,040 requests every later request on that PHP runtime fails.
+
+Pagefeather now replaces a PHP runtime when it has 3,072 open files. The fix for both leaks is a new engine build ([#4234](https://github.com/skyphusion-labs/pagefeather/pull/4234)). Until a site runs that engine, the memory leak stays.
+
+**What we do not know:** if one of these leaks caused the four failures of the first run. Its logs no longer exist. Check the stored result before you repeat a write that failed. See the [replay record](../results/runs/3819-writer-replay.md) and [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819).
 
 ### Parallel REST reads can fail on the built-in database option (#1042)
 
