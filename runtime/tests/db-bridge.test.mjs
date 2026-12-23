@@ -344,8 +344,9 @@ test('dbping refuses the object probe without a database', async () => {
 const src = engineSrc();
 const count = (re) => (src.match(re) || []).length;
 test('#1999 index.js call sites pass the state and callbacks the moved functions now take', () => {
-	assert.equal(count(/(?<!function )\btxnRecover\(/g), 5, 'constructor, request, alarm, frame probe and operator');
+	assert.equal(count(/(?<!function )\btxnRecover\(/g), 6, 'constructor, request, alarm, frame probe, operator and the cron leg inside its lock (#3990)');
 	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 5);
+	assert.equal(count(/await txnRecover\(frame\.sql, frame\.storage, x\.undo, x\.deleteFrameR2\)/g), 1, 'the cron leg');
 	assert.equal(count(/\btxnEndStrict\(sql, this\.ctx\.storage, undo, fault\)/g), 1);
 	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 1);
 	assert.equal(count(/txnOp\(dbState\.sqlDb, dbState\.sqlStorage, m\.txn, undo\)/g), 1);

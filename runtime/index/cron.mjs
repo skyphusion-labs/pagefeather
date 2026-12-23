@@ -5,7 +5,7 @@
 //   x      the injected context, created once in index.js (cronCtx). Accessors (a function) are READ LIVE at the point the old code read the
 //          binding, never copied before an await (rule R2); the rest are references that are never rebound:
 //            getEnv, runEpoch, failureSeq   accessors (ENV, runEpoch and failureSeq are rebound per request or per run)
-//            withPhp, dropRuntime, undo, setTickMail   callbacks that stay in index.js (setTickMail is `(m) => { mailState.tickMail = m; }`)
+//            withPhp, dropRuntime, undo, deleteFrameR2, setTickMail   callbacks that stay in index.js (setTickMail is `(m) => { mailState.tickMail = m; }`)
 //            oc, fault, stats, lfs, packs   the state objects of the earlier moves and the isolate counters (packs fields are rebound inside it)
 //            WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE   the constants (PRIVATE is php-wasm's __private__dont__use key)
 //   CRON_TEST_FATAL (#471): the old template read `typeof ENV !== 'undefined' && ENV && ENV.CRON_TEST_FATAL`, a guard that turns the hook
@@ -16,7 +16,7 @@ import { platformFailures, frameProvesRollback } from '../write-loss.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqBegin, ocReqForget } from './object-cache.mjs';
-import { txnEnd } from './db-bridge.mjs';
+import { txnEnd, txnRecover } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
 
@@ -58,6 +58,14 @@ export async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 export async function cronFrame(frame, fn, x) {
 	if (!frame || !frame.realTxn) return fn();
 	const myEpoch = x.runEpoch(); // bd1201 (#1571, R1584-ERNST finding 4): a leg the lock ENDED touches nothing of the next run
+	// #3990: recover here, inside the lock. The alarm's own recovery runs before the wait for the lock, and the request that held the lock can
+	// have failed its close since. The leg would read the failed values, and the /_frame probe could roll them back in the middle of it.
+	await txnRecover(frame.sql, frame.storage, x.undo, x.deleteFrameR2);
+	if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false };
+	if (x.undo(frame.env).stranded()) {
+		console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
+		return { deferred: 'frame-stranded' };
+	}
 	const seq0 = x.failureSeq();
 	x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
 	try {

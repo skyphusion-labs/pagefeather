@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog } from '../undo-log.mjs';
 import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../index/db-bridge.mjs';
 import { ocReqBegin } from '../index/object-cache.mjs';
+import { cronFrame } from '../index/cron.mjs';
+import { readFileSync } from 'node:fs';
 
 function site() {
 	const d = new DatabaseSync(':memory:');
@@ -167,3 +169,63 @@ test('#3990 undoFor: a failed close drops the L1 values the request stored, and 
 	try { undo().closeFailed(new Error('close')); } finally { console.error = e; }
 	assert.deepEqual([...oc.objectCache.keys()], ['old']);
 });
+
+// A cron leg recovers in the alarm, then waits for the PHP lock. The request that holds the lock can fail its close meanwhile,
+// so the leg must recover again inside the lock (review of #4159).
+const cronCtx = (s, over = {}) => ({ runEpoch: () => 1, failureSeq: () => 0, undo: () => s.u, deleteFrameR2: async () => {}, stats: { failures: [] }, oc: {}, getEnv: () => ({}), fault: { endFailOn: false }, dropRuntime() {}, ...over });
+const cronLeg = async (s, fn, over) => { const l = console.log; console.log = () => {}; try { return await cronFrame({ realTxn: true, sql: s.db, storage: s.storage, env: {} }, fn, cronCtx(s, over)); } finally { console.log = l; } };
+const failedA = async () => {
+	const s = site();
+	await s.start('A');
+	s.write("UPDATE t SET v = 'new' WHERE id = 1");
+	assert.ok(await s.close({ endFailOn: true }));
+	return s;
+};
+test('#3990 a cron leg queued behind the failed request reads the old value, and its writes are in its own frame', async () => {
+	const s = await failedA();
+	let seen;
+	const out = await cronLeg(s, async () => {
+		seen = s.value();
+		assert.equal(await s.recover(), null, 'the /_frame probe finds nothing to roll back in the middle of the leg');
+		s.write(`INSERT INTO t (id, v) VALUES (2, 'from-${seen}')`);
+		assert.equal(s.u.frameOpen(), true);
+		return { cleaned: true };
+	});
+	assert.equal(seen, 'v7200');
+	assert.deepEqual(out, { cleaned: true });
+	assert.deepEqual([...s.db.exec('SELECT v FROM t ORDER BY id').raw()].map((r) => r[0]), ['v7200', 'from-v7200']);
+	assert.equal(s.u.status(s.db, 'A').state, 'rolled-back');
+	await s.recover();
+	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM t').one().n, 2, 'the write of the leg is kept');
+});
+test('#3990 a cron leg whose recovery fails runs nothing and is deferred; the next one recovers', async () => {
+	const s = await failedA();
+	s.ctl.failOn = /DELETE FROM _wp_undo$/;
+	let ran = 0;
+	assert.deepEqual(await quietErr(() => cronLeg(s, async () => { ran++; })), { deferred: 'frame-stranded' });
+	assert.equal(ran, 0);
+	s.ctl.failOn = null;
+	await cronLeg(s, async () => { ran++; });
+	assert.equal(ran, 1);
+	assert.equal(s.value(), 'v7200');
+});
+test('#3990 a cron leg whose lock ends during its recovery arms nothing and runs nothing', async () => {
+	const s = await failedA();
+	let epoch = 1, ran = 0;
+	const rec = s.u.recover;
+	s.u.recover = (...a) => { epoch = 2; return rec(...a); };
+	assert.deepEqual(await cronLeg(s, async () => { ran++; }, { runEpoch: () => epoch }), { ended: true, cleaned: false });
+	assert.equal(ran, 0);
+	s.write("UPDATE t SET v = 'x' WHERE id = 1");
+	assert.equal(s.u.frameOpen(), false, 'no frame of the ended leg is armed');
+});
+test('#3990 the recovery of a cron leg deletes the files of the rolled-back request', async () => {
+	const s = site();
+	const calls = [];
+	s.u.recover = () => ({ req: 'A', r2: ['k1'] });
+	await cronLeg(s, async () => {}, { deleteFrameR2: async (...a) => { calls.push(a); } });
+	assert.deepEqual(calls, [['A', ['k1']]]);
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src.slice(src.indexOf('const cronCtx = {')).split('};')[0], /deleteFrameR2: \(req, keys\) => deleteFrameR2\(req, keys\)/);
+});
+async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
