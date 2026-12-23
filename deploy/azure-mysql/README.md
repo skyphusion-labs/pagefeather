@@ -62,7 +62,8 @@ It covers the additional IPv4 addresses with /24 blocks and combines adjacent
 blocks when a CIDR covers exactly that set. The module requires a nonempty
 feed with prefixes from /17 to /24 and at most 262,144 additional addresses.
 It counts each CIDR as one Azure rule. Supply both variable files for each
-plan, apply and destroy. A saved plan already contains both inputs.
+plan, apply and destroy. Keep the generated file until you verify teardown.
+A saved plan already contains both inputs.
 
 Rules use the CIDR as their key. A changed block removes one rule and adds
 another in the same apply. Terraform can do either first. A running site gets

@@ -3,7 +3,24 @@
 mock_provider "azurerm" {}
 mock_provider "cloudflare" {
   mock_data "cloudflare_ip_ranges" {
-    defaults = { ipv4_cidrs = ["173.245.48.0/20", "103.21.244.0/22"] }
+    # Standard IPv4 ranges observed on the 2026-12-23 Hyperdrive trial.
+    defaults = { ipv4_cidrs = [
+      "103.21.244.0/22",
+      "103.22.200.0/22",
+      "103.31.4.0/22",
+      "104.16.0.0/13",
+      "104.24.0.0/14",
+      "108.162.192.0/18",
+      "131.0.72.0/22",
+      "141.101.64.0/18",
+      "162.158.0.0/15",
+      "172.64.0.0/13",
+      "173.245.48.0/20",
+      "188.114.96.0/20",
+      "190.93.240.0/20",
+      "197.234.240.0/22",
+      "198.41.128.0/17",
+    ] }
   }
 }
 
@@ -35,7 +52,7 @@ run "isolated_bootstrap" {
   assert {
     condition = (
       !var.firewall_open_all && var.firewall_cloudflare && var.firewall_cloudflare_direct &&
-      length(azurerm_mysql_flexible_server_firewall_rule.this) == 5 &&
+      length(azurerm_mysql_flexible_server_firewall_rule.this) == 18 &&
       azurerm_mysql_flexible_server_firewall_rule.this["additional-192-0-2-10"].end_ip_address == "192.0.2.10"
     )
     error_message = "Bootstrap needs both published sets plus the one supplied operator."
@@ -47,10 +64,23 @@ run "only_cloudflare_after_bootstrap" {
   assert {
     condition = (
       azurerm_mysql_flexible_server_configuration.this["tls_version"].value == "TLSv1.2,TLSv1.3" &&
-      length(azurerm_mysql_flexible_server_firewall_rule.this) == 4 &&
+      length(azurerm_mysql_flexible_server_firewall_rule.this) == 17 &&
       alltrue([for name, cidr in {
-        "cf-173_245_48_0-20"        = "173.245.48.0/20"
         "cf-103_21_244_0-22"        = "103.21.244.0/22"
+        "cf-103_22_200_0-22"        = "103.22.200.0/22"
+        "cf-103_31_4_0-22"          = "103.31.4.0/22"
+        "cf-104_16_0_0-13"          = "104.16.0.0/13"
+        "cf-104_24_0_0-14"          = "104.24.0.0/14"
+        "cf-108_162_192_0-18"       = "108.162.192.0/18"
+        "cf-131_0_72_0-22"          = "131.0.72.0/22"
+        "cf-141_101_64_0-18"        = "141.101.64.0/18"
+        "cf-162_158_0_0-15"         = "162.158.0.0/15"
+        "cf-172_64_0_0-13"          = "172.64.0.0/13"
+        "cf-173_245_48_0-20"        = "173.245.48.0/20"
+        "cf-188_114_96_0-20"        = "188.114.96.0/20"
+        "cf-190_93_240_0-20"        = "190.93.240.0/20"
+        "cf-197_234_240_0-22"       = "197.234.240.0/22"
+        "cf-198_41_128_0-17"        = "198.41.128.0/17"
         "cf-direct-198_51_100_0-24" = "198.51.100.0/24"
         "cf-direct-203_0_113_0-24"  = "203.0.113.0/24"
         } : (
@@ -58,7 +88,7 @@ run "only_cloudflare_after_bootstrap" {
         azurerm_mysql_flexible_server_firewall_rule.this[name].end_ip_address == cidrhost(cidr, -1)
       )])
     )
-    error_message = "Require TLS 1.2 and 1.3 and exact endpoints for all four fixture ranges after bootstrap."
+    error_message = "Require TLS 1.2 and 1.3 and exact endpoints for all 17 fixture ranges after bootstrap."
   }
 }
 
