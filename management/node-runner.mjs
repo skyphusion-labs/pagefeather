@@ -14,6 +14,7 @@ let replyBytes = 0;
 if (keep !== undefined) {
   process.on('SIGINT', () => {});
   process.on('SIGHUP', () => {});
+  process.on('SIGQUIT', () => {});
   // The service can be gone. A write to its closed pipe must end nothing.
   for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});
   child.stdout.on('data', chunk => {
@@ -21,7 +22,14 @@ if (keep !== undefined) {
     if (replyBytes <= KEPT_BYTES) reply.push(chunk);
     process.stdout.write(chunk);
   });
-  child.stderr.on('data', chunk => process.stderr.write(chunk));
+  // The service ends a run that sends too much. A run that writes must not end for its
+  // log, so the rest is read and dropped here.
+  let noise = 0;
+  child.stderr.on('data', chunk => {
+    const room = KEPT_BYTES - noise;
+    noise += chunk.length;
+    if (room > 0) process.stderr.write(chunk.subarray(0, room));
+  });
   child.on('close', () => {
     if (replyBytes === 0 || replyBytes > KEPT_BYTES) return;
     // The only copy outside the service. It can hold a secret word of the CLI: owner only.
