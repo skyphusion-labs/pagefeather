@@ -38,6 +38,15 @@ class Names(B4Case):
         self.assertTrue(b.LOG.endswith("/log")); self.assertEqual(b.PREFIX, "mr1214p-"); self.assertEqual(b.RESULTS_BUCKET, "mr1214p-results")
         body = {"name": "mr1214p-b01-cf", "expires_on": b.iso(1.8e9 + 3600)}
         b.check_token_body(body, 1.8e9)
+        # Box names use the two ASCII digits emitted by the launcher.
+        for digits in ("０１", "١٢", "0１"):
+            stem = "mr1214p-b" + digits
+            self.assertIsNone(par.STEM_RE.fullmatch(stem))
+            self.assertIsNone(b.RUN_TOKEN_NAME.fullmatch(stem + "-cf"))
+            with self.assertRaises(b.Refused):
+                b._stem_of_lane(stem)
+            with self.assertRaises(b.Refused):
+                b.check_token_body(dict(body, name=stem + "-cf"), 1.8e9)
         for bad in ("pi" + "1211-b01-cf", "rc1212-b01-cf", "mr1214w-b01-cf", "mr1214p-b01", "mr1214p-b01-cf-x", "mr1214p-cf"):
             with self.assertRaises(b.Refused, msg=bad): b.check_token_body(dict(body, name=bad), 1.8e9)
 
