@@ -1,6 +1,7 @@
 // Operator commands for enrollment, policy, tokens and passkeys (#3867). They work through the store
 // contract only and take the driver as an argument. Each act has its audit row in the same
 // transaction (N12). No command sends a write again after a lost reply.
+import { actions } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
@@ -36,6 +37,9 @@ export async function checkStore(driver, provider) {
 const time = value => value === null || value === undefined ? 'unknown' : new Date(value).toISOString();
 
 const SITE = ['tenant', 'site'];
+// The actions that a route of the tenant checks on a grant with no site (TM-MS1223 P13 and P15). A grant
+// for the tenant with another action would authorize nothing.
+const tenantActions = [actions.preflight, actions.siteRead];
 // The options that each command needs.
 const NEEDS = {
   'tenant add': ['tenant'], 'principal add': ['tenant', 'principal'], 'site add': SITE, 'site list': ['tenant'],
@@ -57,11 +61,20 @@ const days = options => Number(options.days ?? 30);
 
 // Every argument is checked here, before a store is opened.
 export function checkArguments(command, options, { record, terminal = false }) {
-  const needs = NEEDS[command] ?? [];
+  // A grant for the tenant is asked for by name (#4246). A forgotten --site must not give a wider grant.
+  const granting = command === 'grant add' || command === 'grant remove';
+  if (options.tenantOnly && options.site !== undefined) refuse('--tenant-only cannot be used with --site.');
+  if (granting && !options.tenantOnly && options.site === undefined) {
+    refuse('This command needs --site, or --tenant-only for a grant for the tenant.');
+  }
+  const needs = (NEEDS[command] ?? []).filter(name => name !== 'site' || !options.tenantOnly);
   for (const name of needs) if (options[name] === undefined) refuse(`This command needs ${OPTIONS[name][0]}.`);
   for (const name of needs) {
     const [, field, kind] = OPTIONS[name];
     if (!checks[kind](options[name])) refuse(`A value is not valid: ${field}.`);
+  }
+  if (options.tenantOnly && !tenantActions.includes(options.action)) {
+    refuse(`--tenant-only takes only these actions: ${tenantActions.join(', ')}.`);
   }
   const made = { 'tenant add': 'tenant', 'site add': 'site' }[command];
   if (made && !isLinkName(options[made])) {
@@ -135,11 +148,14 @@ export async function operate({ command, options, record, driver, out: print, te
   }
 
   async function grant(change) {
-    await write(claimId => store.grants[change]({ claimId, actor, tenant, principal, site, action: options.action }),
+    // The store holds a grant for the tenant with a null site.
+    const on = options.tenantOnly ? null : site;
+    await write(claimId => store.grants[change]({ claimId, actor, tenant, principal, site: on, action: options.action }),
       change === 'add' ? 'The principal or the site does not exist, or the grant is there already.' : 'There is no such grant.');
-    const done = `grant ${change === 'add' ? 'added' : 'removed'}: ${principal} ${options.action} on ${tenant}/${site}`;
+    const done = `grant ${change === 'add' ? 'added' : 'removed'}: ${principal} ${options.action} on ` +
+      (on === null ? `the tenant ${tenant}` : `${tenant}/${on}`);
     if (change === 'add') { out(done); return 0; }
-    return confirmed(done, async () => !(await store.grants.list(tenant, site))
+    return confirmed(done, async () => !(await store.grants.list(tenant, on))
       .some(row => row.principal === principal && row.action === options.action));
   }
 
