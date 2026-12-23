@@ -1,11 +1,10 @@
 # The default PHP engine (#771, #1556): the lean pagefeather engine (#582, #592) WITH lazy function bodies (#582 piece 1),
 # pinned by the sha256 of its two files. The file names and the variable names say "lean" still (the published asset
 # names are the loader's contract); the build is the lean-lazy variant of engine/build.sh (LEAN_VARIANT).
-# The build: pagefeather-engine run 46326241190 (workflow_dispatch, branch rollins/582-hot-cold, head 3d12df5), artifact
-# pagefeather-engine-s1-lean-lazy, build id tag -e43d4cb15 (engine_tag: the sha256 of the wasm then the js, first 8 hex).
-# The build INPUTS, engine/ build recipe and patches and the build workflow, are identical to main's at the time of the
-# pin (engine/ gained only notices and publish tooling since, #1565). The wasm is NOT bit-for-bit reproducible (three
-# runs gave three hashes), so this pin proves WHICH RUN made the bytes, not that they rebuild from source.
+# The build: pagefeather-engine run 51321136756, head d535b45e, artifact pagefeather-engine-s1-lean-lazy, build id tag
+# -eb640f58b (engine_tag: the sha256 of the wasm then the js, first 8 hex). It is the first pin that leaves no objects in
+# memory and no files open after a request (#3819). The wasm is NOT bit-for-bit reproducible, so this pin proves WHICH RUN
+# made the bytes, not that they rebuild from source.
 # Published from main by .github/workflows/pagefeather-engine.yml (inputs publish, from_run, lock=next, #1565) as the
 # prerelease LEAN_TAG, with its notices (#584, #742); the release was read back against these two hashes.
 # No published name says PHP (Conrad, 2026-11-14): the assets are pagefeather-engine-lean.*, renamed to the loader's own
@@ -17,11 +16,11 @@
 # Read by runtime/engine.sh and engine/tools/publish-lean.sh. To change the default engine: put the reviewed
 # pin in engine-next.lock, publish it, then change these values in one PR (docs/engineering/releasing.md).
 PHP_ENGINE_DEFAULT=lean
-LEAN_TAG=engine-lean-43d4cb15
+LEAN_TAG=engine-lean-b640f58b
 LEAN_VARIANT=s1-lean-lazy
-LEAN_BUILD_RUN=46326241190
-LEAN_BASE_URL=https://github.com/skyphusion-labs/pagefeather/releases/download/engine-lean-43d4cb15
+LEAN_BUILD_RUN=51321136756
+LEAN_BASE_URL=https://github.com/skyphusion-labs/pagefeather/releases/download/engine-lean-b640f58b
 LEAN_WASM_ASSET=pagefeather-engine-lean.wasm
 LEAN_JS_ASSET=pagefeather-engine-lean.js
-LEAN_WASM_SHA256=05e0fc4c0c09c8fd010c8962f7d8f1a1c26ee03a988583e4c797fdbf3b8394a6
-LEAN_JS_SHA256=85aacbc8cc1cb07d7b5a1e010fbe3d260426930b613236ffb18e6783f58fde7b
+LEAN_WASM_SHA256=ffb014b27de1ceab353e0d2f6b7a35c1640e17e257d968e8fb85dd1e7de14dec
+LEAN_JS_SHA256=b2b8ff11e55b66e8f4b2cd32261ba8d62c2de6ecf1195dabf421d05d95575335
