@@ -92,14 +92,25 @@ class ResultsAccount(B4Case):
     def test_every_presign_asserts_the_split_and_the_lane_prefix(self):
         ep = "https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT
         key = "/" + b.RESULTS_BUCKET + "/box/mr1214p-b01/k"
-        self.assertIn("X-Amz-Signature", b._sign("GET", key, {}, ep, "kid", "secret"))
-        self.assertIn("X-Amz-Signature", b._sign("GET", "/" + b.RESULTS_BUCKET, {"prefix": "box/mr1214p-b01/"}, ep, "kid", "secret"))
+        self.assertIn("X-Amz-Signature", b._sign("GET", key, {}, ep, "kid", "secret", stem="mr1214p-b01"))
+        self.assertIn("X-Amz-Signature", b._sign("GET", "/" + b.RESULTS_BUCKET, {"prefix": "box/mr1214p-b01/"}, ep, "kid", "secret", stem="mr1214p-b01"))
         b.RESULTS_ACCT = b.JOB_ACCT
-        with self.assertRaises(b.Refused): b._sign("GET", key, {}, ep, "kid", "secret")
+        with self.assertRaises(b.Refused): b._sign("GET", key, {}, ep, "kid", "secret", stem="mr1214p-b01")
         self.lane("p")
         for path, q in (("/another-bucket/k", {}), ("/" + b.RESULTS_BUCKET + "-2/k", {}), ("/" + b.RESULTS_BUCKET + "/k", {}), ("/" + b.RESULTS_BUCKET + "/box/mr1214w-b01/k", {}),
                         ("/" + b.RESULTS_BUCKET, {}), ("/" + b.RESULTS_BUCKET, {"prefix": "box/mr1214w-"}), ("/" + b.RESULTS_BUCKET, {"prefix": "box/"})):
-            with self.assertRaises(b.Refused, msg=(path, q)): b._sign("GET", path, q, ep, "kid", "secret")
+            with self.assertRaises(b.Refused, msg=(path, q)): b._sign("GET", path, q, ep, "kid", "secret", stem="mr1214p-b01")
+
+    def test_presign_refuses_a_sibling_even_in_the_same_lane(self):
+        ep = "https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT
+        root = "/" + b.RESULTS_BUCKET
+        stem = "mr1214p-b01"
+        for path, query in ((root, {"prefix": "box/mr1214p-b02/"}),
+                            (root + "/box/mr1214p-b02/x", {}),
+                            (root + "/box/mr1214p-b010/x", {}),
+                            (root + "/box/mr1214p-b01/../mr1214p-b02/x", {})):
+            with self.subTest(path=path), self.assertRaises(b.Refused):
+                b._sign("GET", path, query, ep, "kid", "secret", stem=stem)
 
     def test_results_target_checks_follow_the_lane(self):
         for name in ("p", "w"):
@@ -391,6 +402,20 @@ class AzureMint(B4Case):
         self.assertEqual((result["decision"], result["hits"]), ("release", 0))
         with self.assertRaisesRegex(b.Refused, "needs a host or a verified receipt"):
             b.scan_outputs(self.tmp, stem, True)
+
+    def test_scan_holds_a_sibling_value_without_logging_it(self):
+        self.setup_azure()
+        self.lead("vultr.key", "vultr-key-0123456789abcdef-xxxxxxxx\n")
+        value = "sibling-" + "Y" * 32
+        b.LIVE.state("mr1214p-b02")["tokvals"] = [value]
+        with open(os.path.join(self.tmp, "box.log"), "w") as f:
+            f.write(value)
+        with patch.object(b, "log") as log, patch.object(b, "halt_all"), patch.object(b, "end_box_tokens"):
+            result = b.scan_outputs(self.tmp, "mr1214p-b01")
+        self.assertTrue(result["control_ok"])
+        self.assertGreater(result["hits"], 0)
+        self.assertEqual(result["decision"], "hold")
+        self.assertNotIn(value, str(log.call_args_list))
 
     def test_azure_password_is_a_scan_value_in_every_form(self):
         self.setup_azure()

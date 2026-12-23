@@ -203,16 +203,7 @@ class RealOps(unittest.TestCase):
         sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
         import broker as BR
         import collect_io as IO
-        live = {"tokvals": [], "tokids": []}
-
-        class Live(dict):
-            @contextlib.contextmanager
-            def using(self, d):
-                yield
-
-            def state(self, stem):
-                return {}
-        lv = Live(live)
+        lv = BR._PerBox()
         az_calls = []
         fb = types.SimpleNamespace(
             LIVE=lv, _stem_of_lane=lambda stem: None, configure_round=lambda *a: None, load_round_state=lambda: None, OWN_IDS=(), BASE_TOKEN_IDS=(),
