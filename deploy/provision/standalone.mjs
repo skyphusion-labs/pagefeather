@@ -48,6 +48,7 @@ import { loadLocalPacks, emptyZipModules } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { providerFromHost } from './provider-caps.mjs';
+import { mysqlTransport } from './mysql-transport.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
@@ -325,6 +326,8 @@ function resumeCommand(a) {
 export const kindOf = (bindings) => {
   const wp = bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime');
   const a = bindings.some((b) => b.type === 'hyperdrive');
+  const hasSelector = bindings.some(b => b.name === 'MYSQL_TRANSPORT' || b.name?.startsWith('MYSQL_DIRECT_'));
+  if (hasSelector) return !wp && mysqlTransport(bindings) ? 'a' : null;
   return wp && a ? null : wp ? 'wp' : a ? 'a' : null;
 };
 
@@ -1147,6 +1150,7 @@ async function readUpdate(ctx, a, env, io) {
   const live = await activeVersionBindings(ctx, a.name, 'worker update');
   if (!Array.isArray(live) || live.length === 0) refuse(`worker update: ${a.name} returned no bindings. Refusing to upload, which would drop them. Nothing was uploaded.`);
   const kind = kindOf(live);
+  if (kind === 'a' && !mysqlTransport(live)) refuse('worker update: ambiguous MySQL transport. Nothing was uploaded.');
   if (!kind) refuse(`worker update: the kind of ${a.name} could not be told from its bindings. Nothing was uploaded.`);
   let placement;
   if (kind === 'a') {
@@ -1261,11 +1265,12 @@ async function statusCmd(ctx, a, io) {
   try { active = await activeWorkerVersion(ctx, a.name, 'worker status'); }
   catch { return report('unreadable', { reason: 'The active Worker version could not be read.' }, EXIT_INCOMPLETE); }
   const kind = active.bindings.every((b) => typeof b?.type === 'string') ? kindOf(active.bindings) : null;
-  if (!kind) return report('unreadable', { reason: 'The active bindings do not identify a standalone database.' }, EXIT_INCOMPLETE);
+  if (!kind || (kind === 'a' && !mysqlTransport(active.bindings))) return report('unreadable', { reason: 'The active bindings do not identify a standalone database.' }, EXIT_INCOMPLETE);
   const database = kind === 'wp'
     ? { type: 'durable-object-sqlite', className: 'PhpRuntime',
       namespaceId: active.bindings.find((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime').namespace_id || null }
-    : { type: 'mysql-hyperdrive', hyperdriveId: active.bindings.find((b) => b.type === 'hyperdrive').id || null };
+    : mysqlTransport(active.bindings) === 'direct' ? { type: 'mysql-direct', transport: 'direct' }
+    : { type: 'mysql-hyperdrive', transport: 'hyperdrive', hyperdriveId: liveHyperdrive(active.bindings, kind) || null };
   const deployment = { id: active.deploymentId, versionId: active.id, createdAt: active.deployedAt };
   const { response, subdomain } = await lookupSubdomain(ctx);
   const url = subdomain ? `https://${a.name}.${subdomain}.workers.dev/` : null;
@@ -1767,7 +1772,7 @@ async function previewAdd(ctx, a, env, io) {
 }
 
 function liveHyperdrive(live, kind) {
-  return kind === 'a' ? live.find((b) => b.type === 'hyperdrive')?.id : null;
+  return kind === 'a' ? live.find((b) => b.name === 'HYPERDRIVE' && b.type === 'hyperdrive')?.id : null;
 }
 
 async function readHyperdriveOrigin(ctx, id) {

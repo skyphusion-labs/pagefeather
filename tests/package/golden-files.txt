@@ -37,6 +37,8 @@ deploy/provision/hyperdrive-gate.mjs
 deploy/provision/hyperdrive-sql-modes.json
 deploy/provision/is-main.mjs
 deploy/provision/local-packs.mjs
+deploy/provision/mysql-endpoint.mjs
+deploy/provision/mysql-transport.mjs
 deploy/provision/ops.mjs
 deploy/provision/preflight-command.mjs
 deploy/provision/preflight.mjs
