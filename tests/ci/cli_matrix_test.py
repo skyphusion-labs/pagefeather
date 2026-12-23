@@ -960,6 +960,7 @@ test -f node_modules/prepared
 test -z "${CLOUDFLARE_API_TOKEN-}${PF_SECRET-}${PF_ENGINE_BASE_URL-}"
 mkdir vendor
 echo loader > vendor/php_8_3.js
+test ! -f node_modules/fail-after-loader
 """)
 tools = Path(tmp, "matrix-bin")
 tools.mkdir()
@@ -1021,6 +1022,11 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         with patch.object(cm, "prepare_runtime") as prepare:
             ok(edge + " update without a matching add is refused before preparing runtime",
                row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    # A late patch can fail after the loader already exists (#4167).
+    npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
+    ok("a partial loader refuses Bunny before CLI launch", row_refused(
+        [src_case("partial", "ls1220-partial")], "partial", "preparing the pinned Bunny loader failed",
+        header={"source_sha": SRCSHA}))
     npm.write_text("#!/bin/sh\nexit 0\n")
     ok("a failed loader step refuses Bunny before CLI launch", row_refused(
         [src_case("loader", "ls1220-loader")], "loader", "loader", header={"source_sha": SRCSHA}))
