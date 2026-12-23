@@ -8,6 +8,10 @@ The driver invoked the published npm tarball with npx on macOS. Version 0.7.2 re
 
 Each row is one completed attempt. A pass includes a refusal when the case required it. The eleven local empty-state rows ran without provider credentials. The checks below cover the CLI. See #3790 for independent upstream browser results.
 
+Free used a non-conformance test account. The ten Paid rows used a disposable site on the production Cloudflare account. Workers for Platforms used read-only production access. Both accounts reserved for #4039 stayed untouched. The [Cloudflare checkpoint](https://github.com/skyphusion-labs/pagefeather/issues/3740#issuecomment-7977828886) records the attempt counts and cleanup.
+
+The raw files were temporary and contain private paths. This table preserves all completed attempts. The [Bunny readbacks](https://github.com/skyphusion-labs/pagefeather/issues/4193#issuecomment-7981906945) cover the matrix site separately from the browser sites.
+
 ### What happened
 
 - Free and Paid SQLite add, status, check, update, backup, keep refusal and delete passed. The original sites were readable after the refusal. Both account snapshots matched after cleanup. Temporary access was revoked.
