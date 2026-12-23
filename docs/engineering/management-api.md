@@ -119,6 +119,10 @@ each start; if it fails, no process starts and the log has
 | Time and output of an add | 2400000 ms, 1 MiB |
 | Adds at one time, host and tenant | 2 and 1, inside the process limits above |
 
+The service also reads the work folder before the claim of an add. The 1 MiB of
+an add is for its reply. Its standard error above 1 MiB is dropped, and the run
+goes on.
+
 The limit of starts counts each accepted request, also one that the folder
 check then refuses. A request that gets `busy` is not counted.
 

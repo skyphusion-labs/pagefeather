@@ -205,14 +205,15 @@ executor.
   value of a preflight profile or a site entry, or of another tenant.
 - `writeRoot` is a folder of the service user with mode 700, with no link in
   its path. It must not be the same as, inside or around a state folder, the
-  work folder, the package or another write root.
+  work folder, the package, the folder of the management database, the cache
+  folder of the CLI or another write root.
 
 A profile that fails a rule makes the add unavailable for that tenant. The log
 has a code that starts with `add_`. Status and preflight do not change.
 
 Add `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_SITE_ADD` and each `tokenEnv` to
 `--allow-env`. Add each `writeRoot` to `--allow-read` and `--allow-write`, and
-each `stateDir` and `workDir` to `--allow-read`. Add `--allow-sys=uid`.
+each `stateDir` and `workDir` to `--allow-read`. Add `--allow-sys=uid,gid,userInfo`.
 
 For each run the service makes the folder `<writeRoot>/<operation id>` with
 mode 700. It writes one empty file there, `started`. The CLI writes the retry
@@ -230,7 +231,8 @@ service on the same database does not start. At each start, an add that was
 left in the state `running` becomes `unknown`. Nothing starts again.
 
 On `SIGINT`, `SIGTERM` or `SIGHUP` the service takes no new request, waits for
-each run and then ends. It sends no signal to a run.
+each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
+`SIGHUP` and `SIGQUIT`. Its standard error above 1 MiB is dropped.
 
 ### Limits of the add
 
@@ -243,6 +245,9 @@ each run and then ends. It sends no signal to a run.
   minutes.
 - After `SIGKILL` of the service, a run can go on until its own time limit. The
   add is `unknown` after the next start, also when the run succeeds.
+- The CLI keeps its bundle in `~/.cache/pagefeather/<tag>` of the service
+  user. The home comes from the passwd entry, not from `HOME`. A service user
+  without a home that it can write cannot run an add.
 - The first add of a CLI version needs `github.com`, because the CLI downloads
   the bundle. The service reads the pin and not the bundle: the CLI makes the
   check.
