@@ -16,6 +16,46 @@ if ( ! defined( 'PF_WOO_KEY' ) || ! preg_match( '/^[0-9a-f]{64}$/D', PF_WOO_KEY 
 	throw new \RuntimeException( 'Invalid Woo test configuration' );
 }
 
+// The scheduler clears fetch logs at priority 10 when it cancels a corrupt
+// action. Keep only a category until then. Exception text includes payloads.
+$fetch_categories = array();
+add_action( 'action_scheduler_failed_fetch_action', static function ( $id, $exception = null ) use ( &$fetch_categories ) {
+	$category = 'other';
+	if ( $exception instanceof \ActionScheduler_InvalidActionException ) {
+		$factory = $exception->getTrace()[0]['function'] ?? '';
+		if ( 'from_schedule' === $factory ) {
+			$category = 'invalid_schedule';
+		} elseif ( 'from_decoding_args' === $factory ) {
+			$category = 'invalid_arguments';
+		}
+	}
+	$prior = $fetch_categories[ $id ] ?? $category;
+	$fetch_categories[ $id ] = $prior === $category ? $category : 'mixed';
+}, 20, 2 );
+add_action( 'action_scheduler_canceled_corrupted_action', static function ( $id ) use ( &$fetch_categories ) {
+	$category = $fetch_categories[ $id ] ?? 'no_failure_hook';
+	unset( $fetch_categories[ $id ] );
+	try {
+		global $wpdb;
+		$logger = \ActionScheduler_Logger::instance();
+		$logger->log( $id, 'pf-woo-fetch ' . $category );
+		// A fresh read after cancellation, never another scheduler fetch.
+		$row = $wpdb->get_row( $wpdb->prepare(
+			"SELECT schedule, args, extended_args FROM {$wpdb->actionscheduler_actions} WHERE action_id=%d",
+			$id
+		) );
+		if ( $row ) {
+			$args = ! empty( $row->extended_args ) ? $row->extended_args : $row->args;
+			$valid = is_array( json_decode( (string) $args, true ) ) ? 'valid' : 'invalid';
+			$bytes = strlen( (string) $row->schedule );
+			$shape = 147 === $bytes ? 'full' : ( 47 === $bytes ? 'prefix' : 'other' );
+			$logger->log( $id, 'pf-woo-read ' . $shape . ' ' . $valid );
+		}
+	} catch ( \Throwable $ignored ) {
+		// Missing diagnostic evidence must not interrupt the scheduler.
+	}
+}, 20, 1 );
+
 function send_event( $run, $kind, $intent, $order ) {
 	$response = wp_remote_request( PF_WOO_SINK . "/v1/$run/$kind/$intent/$order", array(
 		'method'      => 'reserve-get' === $kind ? 'GET' : 'POST',
@@ -161,7 +201,7 @@ function queue_state() {
 		throw new \RuntimeException( 'Missing queue evidence' );
 	}
 	$now = time();
-	$q = array( 'due' => 0, 'running' => 0, 'future' => 0, 'oldest_s' => 0, 'email_wait_s' => 0, 'failed_emails' => 0 );
+	$q = array( 'due' => 0, 'running' => 0, 'future' => 0, 'oldest_s' => 0, 'email_wait_s' => 0, 'failed_emails' => 0, 'canceled_emails' => 0 );
 	foreach ( $rows as $row ) {
 		$when = strtotime( $row->scheduled_date_gmt . ' UTC' );
 		if ( false === $when ) {
@@ -180,8 +220,10 @@ function queue_state() {
 		if ( 'woocommerce_send_queued_transactional_email' === $row->hook ) {
 			$end = 'pending' === $row->status ? $now : strtotime( $row->last_attempt_gmt . ' UTC' );
 			$q['email_wait_s'] = max( $q['email_wait_s'], $end - $when );
-			if ( in_array( $row->status, array( 'failed', 'canceled' ), true ) ) {
+			if ( 'failed' === $row->status ) {
 				++$q['failed_emails'];
+			} elseif ( 'canceled' === $row->status ) {
+				++$q['canceled_emails'];
 			}
 		}
 	}

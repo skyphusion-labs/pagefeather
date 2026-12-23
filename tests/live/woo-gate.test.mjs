@@ -70,3 +70,70 @@ test('cron overrides are refused, kill only fires during alarm on a first marker
 	afterSinkResponse(url, { status: 205 }, sink);
 	assert.equal(calls, 1);
 });
+
+test('operator sees only action counts and fixed classifications from the primary', async () => {
+	const { DatabaseSync } = await import('node:sqlite');
+	const { emailFailures } = await import('./woo-gate.mjs');
+	const db = new DatabaseSync(':memory:');
+	const sql = {exec(query, ...params) {
+		return {toArray:() => db.prepare(query).all(...params)};
+	}};
+	const {env, call, calls} = entry();
+	env.SITE_ORIGIN = 'https://site.invalid';
+	const route = '/diagnostics/email';
+	let reads = 0;
+	const object = {trialEmailFailures() { reads++; return emailFailures(sql); }};
+	env.PHP_RUNTIME = {idFromName: name => name, get(name) {
+		assert.equal(name, 'php-0');
+		return object;
+	}};
+	assert.equal((await call(route, false)).status, 404);
+	assert.equal((await call(route, true, {authorization:''})).status, 404);
+	assert.equal((await call(route, true, {}, 'GET')).status, 404);
+	assert.equal((await call(route+'?query=1', true)).status, 404);
+	env.SITE_ORIGIN = 'https://other.invalid';
+	assert.equal((await call(route, true)).status, 404);
+	env.SITE_ORIGIN = 'https://site.invalid';
+	assert.equal(reads, 0);
+	assert.equal((await call(route, true)).status, 503);
+	db.exec("CREATE TABLE wp_actionscheduler_actions(action_id INTEGER PRIMARY KEY, hook TEXT, status TEXT, args TEXT, extended_args TEXT, attempts INTEGER, schedule TEXT)");
+	db.exec("CREATE TABLE wp_actionscheduler_logs(log_id INTEGER PRIMARY KEY, action_id INTEGER, message TEXT)");
+	const hook = 'woocommerce_send_queued_transactional_email';
+	const insert = db.prepare('INSERT INTO wp_actionscheduler_actions VALUES(?,?,?,?,?,?,?)');
+	const log = db.prepare('INSERT INTO wp_actionscheduler_logs(action_id,message) VALUES(?,?)');
+	const payload = JSON.stringify(['woocommerce_order_status_pending_to_processing',[env.WOO_KEY]]);
+	const schedule = 'O:30:"ActionScheduler_SimpleSchedule":2:{s:22:"\x00*\x00scheduled_timestamp";i:1798054217;s:41:"\x00ActionScheduler_SimpleSchedule\x00timestamp";i:1798054217;}';
+	insert.run(1,hook,'canceled','digest',payload,0,schedule);
+	log.run(1,'This action data appears to be corrupt.');
+	log.run(1,'pf-woo-fetch invalid_schedule');
+	log.run(1,'pf-woo-read prefix valid');
+	insert.run(2,hook,'failed',payload,null,1,schedule.slice(0,47));
+	log.run(2,'action failed via WP Cron: Woo fixture sink refused event');
+	insert.run(3,hook,'failed',payload,'42',1,'');
+	log.run(3,'action failed: '+env.SPIKE_TOKEN);
+	insert.run(4,hook,'canceled','broken',null,0,'');
+	insert.run(5,hook,'complete','["other"]',null,1,schedule);
+	insert.run(6,'pf_trial_job','failed',payload,null,1,schedule);
+	db.exec('PRAGMA query_only = ON');
+	const res = await call(route, true);
+	assert.equal(res.status, 200);
+	assert.equal(res.headers.get('cache-control'), 'private, no-store');
+	const base = {count:1, source:'args', fetch:'unobserved', phpBytes:'unobserved', phpArgs:'unobserved',
+		sqlBytes:'full', sqlText:'prefix', jsLength:'full', schedule:'simple', data:'array'};
+	const empty = {...base, sqlBytes:'other', sqlText:'other', jsLength:'other', schedule:'empty'};
+	assert.deepEqual(await res.json(), {groups:[
+		{...base,state:'canceled',event:'processing',reason:'corrupt_before_attempt',source:'extended_args',
+			fetch:'invalid_schedule',phpBytes:'prefix',phpArgs:'valid'},
+		{...base,state:'failed',event:'processing',reason:'sink_refused',sqlBytes:'prefix',jsLength:'prefix',schedule:'truncated_at_nul'},
+		{...empty,state:'failed',event:'unknown',reason:'execution',source:'extended_args',data:'scalar'},
+		{...empty,state:'canceled',event:'unknown',reason:'unclassified',data:'invalid'},
+		{...base,state:'complete',event:'other',reason:'none'},
+	]});
+	assert.equal(emailFailures({exec:() => ({toArray:() => Array(101)})}), null);
+	object.trialEmailFailures = () => [{state:'failed',event:'other',reason:env.LOAD_KEY,count:1}];
+	assert.deepEqual(await (await call(route,true)).json(), {error:'unavailable'});
+	object.trialEmailFailures = () => { throw Error(env.LOAD_KEY); };
+	assert.deepEqual(await (await call(route,true)).json(), {error:'unavailable'});
+	assert.equal(calls.length, 0);
+	db.close();
+});

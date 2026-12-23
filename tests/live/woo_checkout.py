@@ -153,7 +153,9 @@ def check(run, reconcile):
     require(run['expired_present'] is False and run['fresh_present'] is True, 'draft cleanup mismatch')
     require(run['budget_ms'] == limit(run['due_at_submit']) and run['drain_ms'] <= run['budget_ms'],
             'incorrect drain limit')
-    require(run['pending'] == 0 and not run['failed_emails'], 'unfinished or failed work')
+    require(run['canceled_emails'] == 0, 'canceled email')
+    require(run['failed_emails'] == 0, 'failed email')
+    require(run['pending'] == 0, 'unfinished work')
     require(Counter((j['task'], j['attempt'], j['status']) for j in run['jobs']) == Counter([
         ('cleanup', 1, 'complete'), ('retry', 1, 'failed'), ('retry', 2, 'complete')]), 'scheduler history')
     # Terminal actions can retain their last claim ID after the queue drops a claim.
@@ -188,6 +190,20 @@ def check(run, reconcile):
     return reconcile(run)
 
 
+LENGTHS = ('full', 'prefix', 'other')
+EMAIL_FIELDS = {
+    'sqlBytes': LENGTHS, 'sqlText': LENGTHS, 'jsLength': LENGTHS,
+    'phpBytes': (*LENGTHS, 'unobserved'), 'phpArgs': ('valid', 'invalid', 'unobserved'),
+    'state': ('failed', 'canceled', 'complete', 'other'),
+    'event': ('processing', 'other', 'unknown'),
+    'reason': ('corrupt_before_attempt', 'corrupt', 'canceled', 'sink_refused', 'timeout',
+               'missing_callback', 'execution', 'unclassified', 'none'),
+    'fetch': ('invalid_arguments', 'invalid_schedule', 'other', 'mixed', 'no_failure_hook', 'unobserved'),
+    'source': ('args', 'extended_args'), 'data': ('array', 'object', 'scalar', 'invalid'),
+    'schedule': ('simple', 'truncated_at_nul', 'escaped_nul', 'other', 'empty')
+}
+
+
 class Trial:
     def __init__(self, config, run):
         self.site, self.sink = config['site'], config['sink']
@@ -207,6 +223,18 @@ class Trial:
         require(status == 200 and body is not None, 'control request failed')
         return body
 
+    def email_readback(self, phase):
+        if 'email_diagnostics' not in self.run:
+            return
+        report = self.read('/diagnostics/email', {})
+        require(set(report) == {'groups'} and type(report['groups']) is list, 'unexpected email report')
+        for group in report['groups']:
+            require(set(group) == set(EMAIL_FIELDS) | {'count'} and
+                    type(group['count']) is int and 0 < group['count'] <= 100 and
+                    all(group[key] in values for key, values in EMAIL_FIELDS.items()), 'unexpected email group')
+        require(sum(g['count'] for g in report['groups']) <= 100, 'too many email actions')
+        self.run['email_diagnostics'][phase] = report['groups']
+
     def snapshot(self):
         state = self.read(self.control)
         require(state['run'] == self.run['run'] and state['sku'] == self.run['sku'], 'wrong cohort')
@@ -217,7 +245,7 @@ class Trial:
                 type(state['stock']) is int and type(state['expired_present']) is bool and
                 type(state['fresh_present']) is bool, 'unexpected inventory')
         q = state['queue']
-        require(set(q) == {'due', 'running', 'future', 'oldest_s', 'email_wait_s', 'failed_emails'} and
+        require(set(q) == {'due', 'running', 'future', 'oldest_s', 'email_wait_s', 'failed_emails', 'canceled_emails'} and
                 all(type(v) is int and v >= 0 for v in q.values()), 'unexpected queue')
         for event in state['events']:
             require(set(event) == {'kind', 'intent', 'order'} and
@@ -291,6 +319,7 @@ class Trial:
                 run['attempts'].append(self.submit(shoppers[0]))
         end = time.monotonic()
         stop_cpu = cpu_sample()
+        self.email_readback('after_submit')
         run['before_restart'] = self.snapshot()
         run['due_at_submit'] = run['before_restart']['queue']['due']
         run['budget_ms'] = limit(run['due_at_submit'])
@@ -298,11 +327,13 @@ class Trial:
         run['window_ms'] = round(1000 * (end - t0), 2)
         run['checkout_ms'] = summarize([a['ms'] for a in run['attempts'] if 'ms' in a]) if any(
             'ms' in a for a in run['attempts']) else None
+        self.email_readback('before_restart')
         before = self.read('/identity/primary', {})['id']
         require(self.read('/restart/primary', {})['disconnected'] is True, 'restart refused')
         after = self.read('/identity/primary', {})['id']
         run['restarted'] = bool(before and after and before != after)
         require(run['restarted'], 'restart not verified')
+        self.email_readback('after_restart')
         run['samples'] = []
         previous = None
         first_done = None
@@ -334,10 +365,13 @@ class Trial:
         run.update(final=state['stock'], orders=committed, inventory=state['orders'], drafts=drafts,
                    expired_present=state['expired_present'], fresh_present=state['fresh_present'],
                    other_orders=len(state['orders']) - len(committed) - drafts, pending=waiting,
-                   failed_emails=queue['failed_emails'], events=state['events'], jobs=state['jobs'])
+                   failed_emails=queue['failed_emails'], canceled_emails=queue['canceled_emails'],
+                   events=state['events'], jobs=state['jobs'])
         for effect in ('payment', 'notification'):
             run[effect + '_events'] = [e['order'] for e in run['events'] if e['kind'] == effect]
 
+
+        self.email_readback('final')
 
     def abandoned(self, start, before):
         run = self.run
@@ -392,8 +426,12 @@ def main():
     parser.add_argument('--out', type=Path)
     parser.add_argument('--verifier', type=Path)
     parser.add_argument('--run', action='store_true')
+    parser.add_argument('--email-diagnostics', action='store_true')
     args = parser.parse_args()
     run = plan(args.mode, args.clients)
+    if args.email_diagnostics:
+        require(args.mode == 'plain' and args.clients == 1, 'diagnostics require one plain checkout')
+        run['email_diagnostics'] = {}
     if not args.run:
         print(json.dumps(run))
         return

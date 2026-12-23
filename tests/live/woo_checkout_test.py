@@ -25,7 +25,7 @@ def event(kind, i, oid):
 
 def sample():
     row = dict(intent=1, sku=23, order=60, quantity=1, status='processing', cod=True, lines=1)
-    return dict(woo.plan('plain', 1), sku=23, final=1, restarted=True, due_at_submit=1, budget_ms=990000, failed_emails=0, pending=0,
+    return dict(woo.plan('plain', 1), sku=23, final=1, restarted=True, due_at_submit=1, budget_ms=990000, failed_emails=0, canceled_emails=0, pending=0,
                 expired_present=False, fresh_present=True, drafts=0, other_orders=0,
                 attempts=[dict(intent=1, outcome='accepted', status=200, order=60)],
                 orders=[row], inventory=[row], payment_events=[60], notification_events=[60], drain_ms=100,
@@ -92,7 +92,7 @@ class Tests(unittest.TestCase):
     def test_ledger_controls(self):
         run = sample()
         self.assertEqual(woo.check(run, lambda r: r['orders'][0]['order']), 60)
-        for change in [dict(restarted=False), dict(budget_ms=0), dict(failed_emails=1), dict(other_orders=1),
+        for change in [dict(restarted=False), dict(budget_ms=0), dict(failed_emails=1), dict(canceled_emails=1), dict(other_orders=1),
                        dict(expired_present=True), dict(fresh_present=False), dict(pending=1),
                        dict(jobs=run['jobs'][:-1]), dict(events=run['events'][:2]),
                        dict(events=run['events'] + [run['events'][1]]), dict(attempts=[])]:
@@ -144,13 +144,23 @@ class Tests(unittest.TestCase):
                     self.assertEqual(run['correctness'], 'pass')
             self.assertEqual(run['final_job'], final)
 
+    def test_email_output_refuses_free_text(self):
+        trial = object.__new__(woo.Trial)
+        trial.run = dict(email_diagnostics={})
+        group = {k: values[0] for k, values in woo.EMAIL_FIELDS.items()}
+        group['count'] = 1
+        for change in [dict(count=True), dict(extra='forbidden'), dict(reason='free text'), dict(sqlBytes=47)]:
+            trial.read = lambda *_: dict(groups=[dict(group, **change)])
+            self.assertRaises(ValueError, trial.email_readback, 'after_submit')
+            self.assertEqual(trial.run['email_diagnostics'], {})
+
     def test_flow_and_repeated_identity(self):
         for repeat in [True, False]:
             run = dict(woo.plan('plain', 1), run='a' * 16)
             cfg = {k: secrets.token_hex(32) for k in ['woo_key', 'load_key', 'admin_key']}
             trial = woo.Trial(dict(cfg, site='https://store.test.workers.dev', sink='https://sink.test.workers.dev'), run)
             fixture = sample()
-            start = dict(mode='plain', run=run['run'], sku=23, stock=2, orders=[], jobs=[], queue=dict(due=0, running=0, future=3, oldest_s=0, email_wait_s=8, failed_emails=0),
+            start = dict(mode='plain', run=run['run'], sku=23, stock=2, orders=[], jobs=[], queue=dict(due=0, running=0, future=3, oldest_s=0, email_wait_s=8, failed_emails=0, canceled_emails=0),
                          expired_present=True, fresh_present=True)
             state = dict(start, stock=1, orders=fixture['orders'], jobs=fixture['jobs'], expired_present=False)
             responses = iter([(404, None), (403, None), (200, []), (200, start),
@@ -160,7 +170,13 @@ class Tests(unittest.TestCase):
                               (200, {'disconnected': True}), (200, {'id': 'first' if repeat else 'next'}),
                               (200, state), (200, fixture['events']), (200, state), (200, fixture['events'])])
 
+            if not repeat:
+                run['email_diagnostics'] = {}
+
             def reply(*args):
+                if args[1] == '/diagnostics/email':
+                    group = {k: values[0] for k, values in woo.EMAIL_FIELDS.items()}
+                    return 200, {}, dict(groups=[dict(group, count=1)]), 2
                 status, body = next(responses)
                 return status, {'Nonce': 'n', 'Cart-Token': 'c'}, body, 3
 
@@ -171,6 +187,8 @@ class Tests(unittest.TestCase):
                     trial.execute()
                     self.assertTrue(woo.check(run, lambda _: True))
                     self.assertEqual(run['orders'], fixture['orders'])
+                    self.assertEqual(list(run['email_diagnostics']),
+                                     ['after_submit', 'before_restart', 'after_restart', 'final'])
 
 
 if __name__ == '__main__':

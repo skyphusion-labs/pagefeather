@@ -116,3 +116,46 @@ python3 -IB tests/live/woo_checkout_test.py
 node --test tests/live/woo-gate.test.mjs tests/live/woo-sink.test.mjs
 php tests/live/woo-fixture.test.php
 ```
+
+## Failed email diagnostics (#4319)
+
+Only on the isolated b-dosql fixture, import `emailFailures` from
+`woo-gate.mjs` alongside `gate`. Add this method to the private primary
+subclass, keeping its existing SQLite namespace and the trial's other
+methods and alarm handling.
+
+```js
+trialEmailFailures() { return emailFailures(this.ctx.storage.sql); }
+```
+
+Add `--email-diagnostics` to a fresh `--mode plain --clients 1` run.
+The operator sends POST requests to `/diagnostics/email` on the exact
+SITE_ORIGIN. Anonymous and load requests must return 404. Each read
+uses the primary's default `wp_` tables without running PHP or claiming work.
+A 503 means evidence is unavailable. This includes stores with more than
+100 email actions. Empty groups do not establish that mail worked.
+
+The driver records `email_diagnostics` just after checkout, again after
+the inventory snapshot and before restart, after the identity changes
+and at the end. Each group counts actions sharing the same categories.
+These extra requests affect elapsed time. Keep this diagnostic run separate
+from speed results. All grades reject either failed or canceled emails.
+The queue reports the two counts separately.
+
+For the pinned simple schedule, `full` means 147 and `prefix` means 47.
+Compare the stored byte length (`sqlBytes`) with the JavaScript string
+length (`jsLength`). SQLite text length (`sqlText`) stops at the first NUL
+and normally reports `prefix` even for an intact schedule. The `simple`
+shape checks the two serialized timestamps and four embedded NULs.
+`truncated_at_nul` requires an exact match to the 47-byte prefix.
+The `source` and `data` fields identify the effective argument column and
+JSON shape. Both arrays and objects can decode to associative arrays in PHP.
+The `processing` event identifies a status transition that can trigger mail.
+
+The fixture records a fixed fetch category after Action Scheduler clears
+the corrupt action's logs. A later direct PHP read supplies `phpBytes` and
+`phpArgs` only for that cancellation. It cannot prove what the first fetch
+saw. A `no_failure_hook` marker means the cancellation hook ran without a
+recorded fetch exception in that request. An absent marker is `unobserved`.
+Reasons use English patterns from the latest 20 action log entries. Keep
+raw logs, schedules, arguments and exceptions out of the report.

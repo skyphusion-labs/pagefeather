@@ -68,4 +68,53 @@ check( $events === array(
 	array( $base . 'payment/7/9', 'POST' ),
 	array( $base . 'notification/7/9', 'POST' ),
 ) );
+
+class ActionScheduler_InvalidActionException extends Exception {
+	public static function from_schedule() {
+		return new self( PF_WOO_KEY );
+	}
+	public static function from_decoding_args() {
+		return new self( PF_WOO_KEY );
+	}
+}
+class ActionScheduler_Logger {
+	public static $markers = array();
+	public static function instance() {
+		return new self();
+	}
+	public function log( $id, $marker ) {
+		self::$markers[] = $marker;
+	}
+}
+$wpdb = new class {
+	public $prefix = "wp_";
+	public $actionscheduler_actions = 'wp_actionscheduler_actions';
+	public function prepare( $sql, $id ) {
+		return $sql;
+	}
+	public function get_row( $sql ) {
+		return (object) array( 'schedule' => str_repeat( 'x', 147 ), 'args' => 'hash', 'extended_args' => '[]' );
+	}
+	public function get_results( $sql ) {
+		return array_map( static function ( $status ) {
+			return (object) array( 'hook' => 'woocommerce_send_queued_transactional_email', 'status' => $status,
+				'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
+		}, array( 'failed', 'canceled', 'canceled', 'complete' ) );
+	}
+	public $last_error = '';
+};
+$failure = $hooks['action_scheduler_failed_fetch_action'];
+$cancel = $hooks['action_scheduler_canceled_corrupted_action'];
+$failure( 9, ActionScheduler_InvalidActionException::from_schedule() );
+$failure( 10, ActionScheduler_InvalidActionException::from_decoding_args() );
+$failure( 11, new Exception( PF_WOO_KEY ) );
+$failure( 11, ActionScheduler_InvalidActionException::from_schedule() );
+check( ! ActionScheduler_Logger::$markers );
+foreach ( array( 9 => 'invalid_schedule', 10 => 'invalid_arguments', 11 => 'mixed', 12 => 'no_failure_hook' ) as $id => $type ) {
+	$cancel( $id );
+	check( array( 'pf-woo-fetch ' . $type, 'pf-woo-read full valid' ) === ActionScheduler_Logger::$markers );
+	ActionScheduler_Logger::$markers = array();
+}
+$q = Pagefeather\WooTrial\queue_state();
+check( 1 === $q['failed_emails'] && 2 === $q['canceled_emails'] );
 echo "WooCommerce isolated hook controls passed\n";
