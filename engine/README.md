@@ -31,6 +31,20 @@ The lean build refuses the switch. `engine/patches/no-fibers.patch`, applied onl
 
 A working Fiber needs a JSPI context switch across the Zend VM: emscripten's fiber API, and every frame on the switch listed so a suspend can rewind. That is a new execution substrate. A frame left off that list aborts the runtime the same way `getcontext` does. The catchable Error keeps the runtime serving the next request. The unchanged build does not get the patch, so the reproduction comparison stays byte-identical.
 
+## Objects left at the end of a request (#3819)
+
+Production runs PHP with `USE_ZEND_ALLOC=0`, because plain malloc needs much less memory. PHP expects its own allocator to drop the whole request heap when a request ends. So for an object that is still referenced then (a cycle), PHP frees the contents but not the object. With plain malloc nothing drops the rest, and each request leaves those objects in the wasm memory.
+
+`engine/patches/request-objects.patch`, applied only when `ENGINE_VARIANT=lean`, frees them as the last step of the request, where PHP's allocator would drop the heap. With PHP's own allocator nothing changes. The check `memory: a request leaves no objects behind` measures it for a normal end, for `exit` and for an uncaught exception.
+
+Limits: after a fatal error that stops PHP (a bailout), an object can be half made. The patch then frees only the object table, so that request still leaves its objects. The npm engine and the WASIX build do not get the patch.
+
+## Files left open by a request (#3819)
+
+The PHP wrapper (`php_wasm.c`) opens `/request/stdout` and `/request/stderr` for each run and copies them onto the real streams. Upstream does not close the first copy, so each run leaves two files open. One runtime can have 4,096 open files. After about 2,040 runs, PHP cannot open any more, and every later request on that runtime gets a 500.
+
+`engine/build.sh` changes that function to close the file, only when `ENGINE_VARIANT=lean`. The check `files: a run leaves no file open` measures it. The npm engine and the WASIX build do not get the change.
+
 ## The fileinfo database (#582 S2b)
 
 WordPress checks every upload with `wp_check_filetype_and_ext()`, and for a file that is not an image it

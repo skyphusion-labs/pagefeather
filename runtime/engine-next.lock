@@ -1,0 +1,12 @@
+# The next default engine (#3819): the build that leaves no objects in memory and no files open after a request.
+# Reviewed here before it is published; engine.lock takes these values in a later PR (docs/engineering/releasing.md).
+# The build: pagefeather-engine run 51321136756, head d535b45e, artifact pagefeather-engine-s1-lean-lazy, build id tag
+# -eb640f58b. The wasm is not bit-for-bit reproducible: this pin proves which run made the bytes.
+LEAN_TAG=engine-lean-b640f58b
+LEAN_VARIANT=s1-lean-lazy
+LEAN_BUILD_RUN=51321136756
+LEAN_BASE_URL=https://github.com/skyphusion-labs/pagefeather/releases/download/engine-lean-b640f58b
+LEAN_WASM_ASSET=pagefeather-engine-lean.wasm
+LEAN_JS_ASSET=pagefeather-engine-lean.js
+LEAN_WASM_SHA256=ffb014b27de1ceab353e0d2f6b7a35c1640e17e257d968e8fb85dd1e7de14dec
+LEAN_JS_SHA256=b2b8ff11e55b66e8f4b2cd32261ba8d62c2de6ecf1195dabf421d05d95575335
