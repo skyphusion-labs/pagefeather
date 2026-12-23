@@ -65,7 +65,10 @@ export function replayLegacyUndo(db, sql) {
 	function value() {
 		if (take('NULL')) return 'NULL';
 		if (take("'")) {
-			bindings.push(quoted(39).buffer);
+			// Node 24 SQLite binds an empty ArrayBuffer as NULL.
+			const text = quoted(39);
+			if (!text.length) return "''";
+			bindings.push(text.buffer);
 			return 'CAST(? AS TEXT)';
 		}
 		// 8087bb18 also emitted CAST(X'...' AS TEXT) for embedded NUL.
@@ -77,6 +80,7 @@ export function replayLegacyUndo(db, sql) {
 			for (let i = 0; i < blob.length; i++) blob[i] = digit(bytes[pos++]) * 16 + digit(bytes[pos++]);
 			pos++;
 			if (cast) expect(' AS TEXT)');
+			if (!blob.length) return cast ? "''" : "X''";
 			bindings.push(blob.buffer);
 			return cast ? 'CAST(? AS TEXT)' : '?';
 		}

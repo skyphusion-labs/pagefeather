@@ -48,7 +48,7 @@ for (const update of [true, false]) {
 				assert.ok(old.byteLength > 100000);
 				const db = { exec(sql, ...args) {
 					assert.ok(Buffer.byteLength(sql) < 1000);
-					assert.equal(args.length, 4);
+					assert.equal(args.length, 2);
 					assert.ok(args.every(arg => arg instanceof ArrayBuffer));
 					const st = d.prepare(sql);
 					st.setReadBigInts(true);

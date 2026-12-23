@@ -15,6 +15,7 @@ for (const op of ['update', 'delete']) {
 	}
 	for (const value of ['upgradeSmall', 'upgradeBlocked', 'nearLimit']) cases.push([value, op, 'restart']);
 }
+cases.push(['upgradeEmpty', 'delete', 'restart']);
 cases.push(['grow', 'update', 'restart']);
 for (const path of ['restart', 'rollback', 'savepoint']) cases.push(['wide100', 'move', path]);
 

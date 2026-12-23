@@ -36,7 +36,7 @@ function trial(storage, phase, value, operation, path) {
 	const width = value === 'grow' ? 48 : value.startsWith('wide') ? Number(value.slice(4)) : 1;
 	const extra = Array.from({ length: width - 1 }, (_, i) => 'c' + i);
 	const bytes = value.endsWith('1m') ? 1000000 : value === 'nearLimit' ? 2000000 :
-		value.endsWith('150k') || value === 'upgradeBlocked' ? 150000 : 147;
+		value.endsWith('150k') || ['upgradeBlocked', 'upgradeEmpty'].includes(value) ? 150000 : 147;
 	const prefix = "start', (" + (value.startsWith('nul') || value === 'wide100' ? '\0' : '');
 	const literal = prefix.padEnd(bytes - 3, 'x') + 'end';
 	// Never convert invalid UTF-8 to a JS string. Compare the exact stored
@@ -51,6 +51,9 @@ function trial(storage, phase, value, operation, path) {
 		check(db.exec("SELECT count(*) n FROM t WHERE rowid=1 AND typeof(v)='text' AND CAST(v AS BLOB)=CAST(" + expr + ' AS BLOB)', ...params).one().n === 1, 'value mismatch');
 		if (value === 'nearLimit') {
 			check(db.exec("SELECT count(*) n FROM t WHERE rowid=0 AND v='first'").one().n === 1, 'partial write');
+		}
+		if (value === 'upgradeEmpty') {
+			check(db.exec("SELECT count(*) n FROM t WHERE e='' AND b=X'' AND typeof(e)='text' AND typeof(b)='blob'").one().n === 1, 'empty types');
 		}
 		if (extra.length) {
 			const row = db.exec('SELECT * FROM t').one();
@@ -78,12 +81,24 @@ function trial(storage, phase, value, operation, path) {
 		}
 		db.exec('INSERT INTO t VALUES (' + expr + extra.map((_, i) => ', ' + (i + 1)).join('') + ')', ...params);
 		if (value === 'nearLimit') db.exec("INSERT INTO t (rowid,v) VALUES (0,'first')");
+		if (value === 'upgradeEmpty') {
+			db.exec("ALTER TABLE t ADD COLUMN e TEXT NOT NULL DEFAULT ''");
+			db.exec("ALTER TABLE t ADD COLUMN b BLOB NOT NULL DEFAULT X''");
+		}
 		unchanged();
 		if (value.startsWith('upgrade')) {
 			legacy(db);
+			if (value === 'upgradeEmpty') {
+				db.exec('DROP TRIGGER _wp_undo_c2c58b88_d');
+				db.exec(`CREATE TRIGGER _wp_undo_c2c58b88_d AFTER DELETE ON "t"
+					WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1 BEGIN
+					INSERT INTO _wp_undo (sql, req) VALUES ('INSERT INTO "t" (rowid, "v", "e", "b") VALUES (' ||
+						old.rowid || ', ' || quote(old.v) || ', ' || quote(old.e) || ', ' || quote(old.b) || ')', 'legacy');
+				END`);
+			}
 			db.exec(mutation);
 			const size = db.exec('SELECT length(sql) n FROM _wp_undo').one().n;
-			check((size > 100000) === (value === 'upgradeBlocked'), 'legacy size');
+			check((size > 100000) === (['upgradeBlocked', 'upgradeEmpty'].includes(value)), 'legacy size');
 			return;
 		}
 		u.arm(db, 'probe');
