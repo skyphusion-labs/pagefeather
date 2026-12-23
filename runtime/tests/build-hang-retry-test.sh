@@ -18,7 +18,10 @@ with zipfile.ZipFile(b, "w") as z:
     z.writestr("a.php.bin", "x"); z.writestr("a.php.bin.hot", "x")
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if hang and os.environ.get("HANG_PATH", "wp-login") in self.path:
+        if "opcache-dump" in self.path:
+            self.server.dumps = getattr(self.server, "dumps", 0) + 1
+        if (hang and os.environ.get("HANG_PATH", "wp-login") in self.path
+                and ("HANG_DUMP" not in os.environ or self.server.dumps == int(os.environ["HANG_DUMP"]))):
             import time; time.sleep(4 if "HANG_PATH" in os.environ else 60); return
         body = b.getvalue() if "opcache-dump" in self.path else b'{"on": true, "requests": [], "dropped": 0}' if "_trace" in self.path else b"{}"
         self.send_response(404 if "wc/store" in self.path else 200)
@@ -77,6 +80,11 @@ echo "opcache.sh, the profile pass (start 1 is the priming pass, start 2 the fir
 app op-ok 0; run opcache.sh
 ok "no hang: passes" "$RC" 0; ok "no hang: two servers" "$(lines "$A/starts")" 2; ok "no hang: no retry line" "$(notes)" 0
 [ "$RC" = 0 ] || cat "$A/out"
+# The first dump identifies the isolate. Only the second downloads the zip (#4220).
+app op-second-dump 1
+run opcache.sh HANG_FROM=2 HANG_PATH=_opcache-dump HANG_DUMP=2
+ok "second dump timeout retries once on a fresh server" "$RC/$(notes)/$(lines "$A/starts")" 0/1/3
+
 for endpoint in _opcache-dump _mem; do
   app "op-$endpoint" 1
   if [ "$endpoint" = _mem ]; then
