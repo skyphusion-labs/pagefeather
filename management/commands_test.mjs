@@ -542,10 +542,10 @@ Deno.test('#4244 the local host gives named keys only to the command table', () 
   const { tenant, ...profile } = f.profiles[0];
   const status = await localStatusService({ packageRoot: f.dir, version: '0.6.0', node,
     sites: [{ tenant, id: 's', name: 'blog', edge: 'cloudflare', ...profile }],
-    preflight: true, profiles: f.profiles, workDir: 'not a folder', now: 'x', log: 1, environment: {}, extra: true },
+    preflight: true, profiles: f.profiles, workDir: f.work, now: 'x', log: 1, environment: {}, extra: true },
     name => 'value of ' + name);
   const before = spawnCount();
   assert.equal((await status(tenant, 's')).outcome, 'completed');
   assert.equal(spawnCount() - before, 1);
-  assert.equal(JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).cwd, f.dir);
+  assert.equal(JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).cwd, f.work);
 }));

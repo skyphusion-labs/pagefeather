@@ -130,7 +130,8 @@ deno run --no-prompt \
 ```
 
 The local host reads `packageRoot`, `version`, `node` and `sites` from this
-file and no other key. It does not turn the preflight on yet.
+file, and for the preflight `preflight`, `profiles` and `workDir`. It reads no
+other key.
 
 Match the paths and variable names to the config. Deno loads package
 metadata modules in the service. Trust and protect the installed files.
@@ -145,7 +146,7 @@ mode 700) and `"profiles"`, one for each tenant: `tenant`, `accountId`,
 `tokenEnv` and `stateDir` (a folder with mode 700; for a tenant with site
 entries, the same folder, account and token name as those entries). Two tenants must not share an account,
 a token name or a state folder. Add each `tokenEnv` to `--allow-env`, and
-`workDir` and each `stateDir` to `--allow-read`. See
+`workDir` and each `stateDir` to `--allow-read`, and add `--allow-sys=uid`. See
 [client routes](../docs/engineering/management-api.md#client-routes).
 
 A valid CLI result returns HTTP 200 even for CLI refusal or failure.
