@@ -13,7 +13,7 @@ It is a research tool: keep it out of normal deployments.
 | `observer.mjs` | One line at request start, at response, and at client disconnect |
 | `gate.mjs`, `ledger.php` | The only Worker routes: the product read, the ledger writes, the audit |
 | `fixture.py`, `db_setup.py` | SQL for a fresh private copy of the sample store |
-| `prepare-arm.sh`, `seed.py`, `check_arm.py` | The build of one arm, and the proof that its runtime files are unchanged |
+| `prepare-arm.sh`, `seed.py`, `check_arm.py` | The build of one arm, the proof that its runtime files are unchanged, and the files that differ between the arms |
 | `wfp.py` | Render, deploy with read-back, remove. The settings are those of the failed run; a test pins them |
 | `load.py`, `trial.py`, `reconcile.py`, `check_history.py` | Client, operator steps, SQL receipts |
 | `forced.py` | Client timeouts on a known fault |
@@ -36,7 +36,10 @@ it stay private and are never committed.
    4 vCPU, for all windows.
 2. Pin the `main` commit. Use it for all three `main` windows.
 3. For each arm, in a clean checkout of that commit:
-   `research/repeat-4380/prepare-arm.sh <checkout> <sha>`. Keep the JSON line it prints.
+   `research/repeat-4380/prepare-arm.sh <checkout> <sha> <sha of the other arm>`. Keep the JSON line it prints.
+   The result must list its `runtimeFilesThatDiffer`: a difference in outcome can come from any of them.
+   The observer wraps `LeanMysql.connect` and `query`, the Hyperdrive path. It does not see the connect of
+   the opt-in direct MySQL path (#4316), which this run does not use.
 4. Windows alternate, three for each arm: `c2280e45`, `main`, `c2280e45`, `main`, `c2280e45`, `main`.
    Each window has its own database and Hyperdrive config, and the same origin connection limit.
 

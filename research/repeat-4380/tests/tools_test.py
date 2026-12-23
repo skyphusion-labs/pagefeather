@@ -325,11 +325,22 @@ class Arm(unittest.TestCase):
             git('add', '.')
             git('commit', '-qm', 'x')
             sha = git('rev-parse', 'HEAD').strip()
-            self.assertEqual(sorted(check_arm.check(d, sha)['harness']), sorted(check_arm.HARNESS))
+            os.makedirs(d + '/runtime/tests')
+            for path in ('runtime/a.js', 'runtime/b.js', 'runtime/tests/t.js', 'runtime/README.md'):
+                pathlib.Path(d, path).write_text('other')
+            git('add', '.')
+            git('commit', '-qm', 'y')
+            other = git('rev-parse', 'HEAD').strip()
+            git('checkout', '-q', sha)
+            report = check_arm.check(d, sha, other)
+            self.assertEqual(sorted(report['harness']), sorted(check_arm.HARNESS))
+            self.assertEqual(report['runtimeFilesThatDiffer'], ['runtime/a.js', 'runtime/b.js'])
+            with self.assertRaisesRegex(SystemExit, 'git fetch'):
+                check_arm.check(d, sha, '0' * 40)
             for path, text in (('runtime/a.js', '2'), ('runtime/new.js', '1')):
                 pathlib.Path(d, path).write_text(text)
                 with self.assertRaisesRegex(SystemExit, path):
-                    check_arm.check(d, sha)
+                    check_arm.check(d, sha, sha)
                 git('checkout', '-q', '--', 'runtime/a.js')
 
     def test_the_ledger_goes_into_the_site_zip_once(self):
