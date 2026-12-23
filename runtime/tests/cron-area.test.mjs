@@ -178,3 +178,23 @@ test('runCron: the leg starts its own object-cache request state, not the one th
 	assert.equal(oc.ocReq.writes.size, 0);
 	assert.equal(begun, 1, 'the PUT cap starts again');
 });
+
+test('cronFrame: a failed close leaves cleanup due and holds queued mail for the retry (#4157)', async () => {
+	const pendingEmails = [{ subject: 'previous' }];
+	const { x, calls } = ctx({ pendingMail: () => pendingEmails });
+	const log = x.undo();
+	x.undo = () => ({ ...log, end() { throw new Error('close failed'); }, closeFailed() { calls.push('recover-next'); } });
+	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
+	const [out, lines] = await quiet(() => cronFrame(frame, async () => {
+		pendingEmails.push({ subject: 'order' });
+		return { cleaned: true, ran: ['order_mail'] };
+	}, x));
+	assert.equal(out.lostWrites, 1);
+	assert.equal(out.cleaned, false);
+	assert.equal(out.rolledBack, false);
+	assert.ok(calls.includes('recover-next') && calls.includes('dropRuntime'));
+	assert.deepEqual(pendingEmails, [{ subject: 'previous' }]);
+	const events = lines.map(line => JSON.parse(line));
+	assert.ok(events.some(e => e['@event'] === 'write-loss' && e.kind === 'cron' && e.phase === 'frame-close'));
+	assert.ok(events.some(e => e['@event'] === 'email-held' && e.subject === 'order' && e.why === 'frame-close'));
+});

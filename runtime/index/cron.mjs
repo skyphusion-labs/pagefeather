@@ -12,11 +12,11 @@
 //   silently OFF if the name is out of scope. Here it reads x.getEnv(): a missing accessor throws, it cannot read as off.
 import { cronBounds, cronAsBudgetMs, cronMore } from '../cron-bound.mjs';
 import { approachACronEnabled } from '../a-cron.mjs';
-import { platformFailures, frameProvesRollback } from '../write-loss.mjs';
+import { heldRequestMail, platformFailures, frameProvesRollback } from '../write-loss.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqBegin, ocReqForget } from './object-cache.mjs';
-import { txnEnd, txnRecover } from './db-bridge.mjs';
+import { txnEndStrict, txnRecover } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
 
@@ -67,9 +67,12 @@ export async function cronFrame(frame, fn, x) {
 		return { deferred: 'frame-stranded' };
 	}
 	const seq0 = x.failureSeq();
+	const pending = x.pendingMail?.();
+	const first = pending?.length;
+	let out;
 	x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
 	try {
-		let out = await fn();
+		out = await fn();
 		if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false };
 		// A failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage text) rolls the leg back and is
 		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
@@ -83,10 +86,22 @@ export async function cronFrame(frame, fn, x) {
 			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
 			x.dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 		}
-		return out;
 	} finally {
-		if (myEpoch === x.runEpoch()) txnEnd(frame.sql, frame.storage, x.undo, x.fault); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame (never a NEW run's)
+		// Close inside the lock. An ended leg no longer owns the frame or mail.
+		if (myEpoch === x.runEpoch() && txnEndStrict(frame.sql, frame.storage, x.undo, x.fault) !== null) {
+			// #4157: recovery is still pending. Count one failed close, not a known number of statements.
+			ocReqForget(x.oc, x.getEnv);
+			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', phase: 'frame-close', failed: 'unknown', rolledBack: false, path: '(cron leg)' }));
+			out = { ...out, cleaned: false, lostWrites: (out?.lostWrites || 0) + 1, rolledBack: false };
+			// Only queued messages can be held. A synchronous handoff has already happened.
+			if (pending && pending === x.pendingMail()) {
+				const plan = heldRequestMail(pending.splice(first), out.lostWrites, { why: 'frame-close', path: '(cron leg)' });
+				for (const event of plan.events) console.log(JSON.stringify({ ...event, where: 'cron' }));
+			}
+			x.dropRuntime();
+		}
 	}
+	return out;
 }
 export async function runCron(getBooted, cleanDue = false, mail = null, { held = false, frame = null } = {}, x) {
 		const cron = x.cron;

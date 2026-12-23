@@ -116,7 +116,7 @@ export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	}
 }
 // bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
-// close: the next isolate's recover() undoes it. txnEnd (below) stays for the finally and the cron, where nobody answers.
+// close: the next isolate's recover() undoes it. txnEnd (below) stays for the request finally, after the answer is decided.
 export function txnEndStrict(db, storage, undo, fault) {
 	try {
 		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
