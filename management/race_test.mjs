@@ -986,8 +986,8 @@ test('the cause of a failure: a broken connection is no reply, and an answer is 
     assert.deepEqual(await main.call({ method: 'auth.check' }), { kind: 'unknown' });
     assert.deepEqual(main.take().map(f => [f.lost, f.why]), [[true, 'D1: storage caused object to be reset']]);
   } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
-  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ms1221-race-ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
-    'at <address> and <host>, <host>, <name>, <name>, <id>, audit.claim_id');
+  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ms1221-race-ab12, ms1223-ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
+    'at <address> and <host>, <host>, <name>, <name>, <name>, <id>, audit.claim_id');
 });
 
 test('the judge reads the stored rows, not the replies', () => {
@@ -1237,7 +1237,7 @@ test('the result shows only the regions that the provider shows', async () => {
   }
 });
 
-function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404, answers = [], rows = 0, analytics = {} } = {}) {
+function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404, answers = [], rows = 0, analytics = {}, analyticsBody } = {}) {
   const d1 = new Map(), scripts = new Map(workers.map(name => [name, []])), log = [];
   const fetcher = async (input, { method, body, headers }) => {
     const url = new URL(input), path = url.pathname.replace('/client/v4/accounts/' + ACCOUNT, '');
@@ -1248,6 +1248,7 @@ function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker =
     assert.equal(headers.authorization, 'Bearer ' + KEY);
     if (path === '/client/v4/graphql') {
       assert.deepEqual(JSON.parse(body).variables, { accountTag: ACCOUNT, day: new Date().toISOString().slice(0, 10) });
+      if (analyticsBody !== undefined) return new Response(analyticsBody);
       const groups = rows ? [{ sum: { rowsWritten: rows } }] : [];
       return Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: groups }] } }, errors: null, ...analytics });
     }
@@ -1328,11 +1329,11 @@ test('no Worker is uploaded if its name is not shown to be free', async () => {
 
 // The operator command suite (#3867) as a live run, with fake providers and SQLite behind the API of
 // each store. This is no result for a live provider.
-async function suiteRun(dir, fake, name, more = {}, { maxRows } = {}) {
+async function suiteRun(dir, fake, name, more = {}, { maxRows, cases } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   const test = operatorTest({ RACE_CF_ACCOUNT_ID: ACCOUNT, RACE_CF_API_TOKEN: KEY, RACE_BUNNY_API_KEY: KEY },
-    { fetchImpl: fakeHostedFetch(db), pause: now, ...(maxRows !== undefined && { maxRows }) });
+    { fetchImpl: fakeHostedFetch(db), pause: now, cases, ...(maxRows !== undefined && { maxRows }) });
   const options = { ...test.options, wait: now };
   try {
     return await run(dir, fake, { name, provider: fetcher => name === 'd1' ? cloudflare({ account: ACCOUNT, token: KEY, fetcher, ...options })
@@ -1364,6 +1365,13 @@ test('live operator suite on Bunny Database: one database with the name of the s
   assert.deepEqual([...fake.live.keys()], ['db_other']);
 }));
 
+test('the live operator suite keeps no database name in the cause of a failed case (#4239)', workspace(async dir => {
+  const cases = [['site list', async () => assert.fail('no database ms1223-ab12 at https://db.example/x')]];
+  const { result, lines } = await suiteRun(dir, fakeCloudflare(), 'd1', {}, { cases });
+  assert.equal(result.race.cases[0].why, 'no database <name> at <address>');
+  assert.ok(!lines.join('\n').includes('ms1223-ab12 at'), lines.join('\n'));
+}));
+
 test('the operator suite stops at its limit of written rows, and the database is deleted', async () => {
   // Low enough to stop in the set up of the store, then in the cases.
   for (const [maxRows, check] of [[10, result => assert.match(result.cause.what, /at its limit of 10 written rows/)],
@@ -1381,7 +1389,9 @@ test('the operator suite stops at its limit of written rows, and the database is
 test('a D1 run that could pass the daily limit of rows is "not run", and creates nothing (#4128)', async () => {
   for (const [options, message] of [[{ rows: 98001 }, /wrote 98001 D1 rows today, and this run can write 2000/], [{ rows: 100000 }, /wrote 100000 D1 rows/],
     [{ analytics: { errors: [{ message: 'no access' }] } }, /could not be read/], [{ analytics: { data: null } }, /could not be read/],
-    [{ analytics: { data: { viewer: { accounts: [] } } } }, /could not be read/]]) {
+    [{ analytics: { data: { viewer: { accounts: [] } } } }, /could not be read/],
+    // A 200 answer that is not a JSON object.
+    [{ analyticsBody: '<html>' }, /could not be read/], [{ analyticsBody: 'null' }, /could not be read/]]) {
     await workspace(async dir => {
       const fake = fakeCloudflare(options), lines = [];
       const provider = cloudflare({ account: ACCOUNT, token: KEY, fetcher: fake.fetcher, wait: now, worker: false });
@@ -1398,6 +1408,7 @@ test('a D1 run that could pass the daily limit of rows is "not run", and creates
   await workspace(async dir => {
     const fake = fakeCloudflare({ rows: 80000 });
     const { result } = await run(dir, fake, onCloudflare);
+    assert.equal(result.rowsWrittenToday, 80000);
     assert.equal(result.verdict, 'pass');
     assert.equal(result.limitOfWrittenRows, 20000);
   })();

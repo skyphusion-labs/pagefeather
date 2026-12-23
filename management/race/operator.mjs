@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { CASE_NAMES, hostedTarget, localTarget, runSuite } from '../fixtures/operator-contract.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import { rowsOf } from './connect.mjs';
+import { clean } from './noreply.mjs';
 import { Stop } from './record.mjs';
 
 export const SUITE_PREFIX = 'ms1223-';
@@ -46,12 +47,12 @@ export const localSuiteCheck = (log = () => {}) => inDirectory(async directory =
   finally { target.close(); }
 });
 
-export function operatorTest(env, { fetchImpl = fetch, pause, maxRows = SUITE_MAX_ROWS } = {}) {
+export function operatorTest(env, { fetchImpl = fetch, pause, maxRows = SUITE_MAX_ROWS, cases } = {}) {
   const race = ({ kind, databaseId }, { log }) => inDirectory(async directory => {
     const provider = kind === 'd1' ? 'cloudflare' : 'bunny', usage = { written: 0 };
     const target = await hostedTarget({ provider, directory, databaseId, fetchImpl, wrap: counted(usage, maxRows),
       account: env.RACE_CF_ACCOUNT_ID, key: kind === 'd1' ? env.RACE_CF_API_TOKEN : env.RACE_BUNNY_API_KEY });
-    return { ...await runSuite(target, { log, ...(pause && { pause }) }), usage };
+    return { ...await runSuite(target, { log, scrub: clean, ...(pause && { pause }), ...(cases && { cases }) }), usage };
   });
   return { race, check: localSuiteCheck, plan: { cases: CASE_NAMES }, maxRows,
     options: { prefix: SUITE_PREFIX, worker: false }, contract: null };

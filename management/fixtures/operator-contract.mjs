@@ -3,6 +3,7 @@
 // store. ../operator-suite_test.mjs runs it offline, and
 // ../race/operator.mjs runs it live.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { actions } from '../actions.mjs';
 import { tokenDigest } from '../auth.mjs';
 import { runManage } from '../install/command.mjs';
@@ -11,8 +12,10 @@ import { loadRecord, newRecord, saveRecord } from '../install/record.mjs';
 import { hostedStore } from '../install/store-ops.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 
-const TABLES = ['tenants', 'principals', 'sites', 'tokens', 'grants', 'enrollments', 'policies', 'passkeys',
-  'registration_links', 'pending_registrations', 'challenges', 'operations', 'audit'];
+// Each table of the schema, so that a new table cannot be left out. The names come from schema.sql and not
+// from the store: D1 has tables of its own that refuse a read.
+export const TABLES = Object.freeze([...readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')
+  .matchAll(/^CREATE TABLE IF NOT EXISTS (\w+)/gm)].map(match => match[1]));
 const ADMIN = 'https://wp.example.com';
 // The check of this table refuses the value, so the database must undo the whole transaction.
 const BROKEN = Object.freeze({ sql: 'INSERT INTO write_guard (ok) VALUES (?)', params: Object.freeze([0]) });
@@ -338,12 +341,13 @@ const SEEDED_RED = 'grant add: list does not show the grant';
 
 const why = error => error instanceof assert.AssertionError ? error.message.split('\n')[0] : error.name;
 
-export async function runSuite(target, { cases = CASES, seeded = SEEDED, log = () => {},
+// scrub: what each cause of a failed case goes through before it is printed or kept.
+export async function runSuite(target, { cases = CASES, seeded = SEEDED, log = () => {}, scrub = text => text,
   pause = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
   const w = world(target, pause), results = [];
   for (const [name, body] of cases) {
     try { await body(w); results.push({ name, result: 'pass' }); }
-    catch (error) { results.push({ name, result: 'fail', why: why(error) }); }
+    catch (error) { results.push({ name, result: 'fail', why: scrub(why(error)) }); }
     const { result, why: cause } = results.at(-1);
     log(`${result} ${name}${cause ? ': ' + cause : ''}`);
   }

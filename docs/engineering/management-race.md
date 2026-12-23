@@ -466,7 +466,9 @@ for the operator suite) is more than 100,000, or if the number cannot be read, t
 is `not run`. That is not a `fail`.
 
 The analytics can be late. A run that ended a short time before can be missing from the
-number, so do not take it as exact.
+number, so do not take it as exact. A reading of 0 is not proven to mean that there are
+no rows: no live run has shown what the API answers to a token that cannot see the data.
+The result file keeps the reading as `rowsWrittenToday`.
 
 A full set of D1 runs writes about 18,000 rows: the race 7,000, the state move 4,500, the
 passkey flow 6,200 and the operator suite 640. The end-to-end harness writes more. Its

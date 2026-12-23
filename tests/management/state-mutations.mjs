@@ -297,9 +297,11 @@ const raceMutants = [
   ['R114', 'race/flow.mjs', 'if (!lostBy(caught)) {', 'if (count) {', 'passkey test: a failed case names'],
   ['R115', 'race/noreply.mjs', '=== NOT_OURS ? NOT_OURS_WAIT : 0', '=== NOT_OURS ? 0 : 0', 'a new address: a constant 404 stops'],
   ['R116', 'race/providers.mjs', 'if (used + rows > D1_DAILY_ROWS)', 'if (used > D1_DAILY_ROWS)', 'a D1 run that could pass the daily limit'],
-  ['R117', 'race/providers.mjs', 'status !== 200 || body.errors?.length || !rows', 'status !== 200 || !rows', 'a D1 run that could pass the daily limit'],
+  ['R117', 'race/providers.mjs', 'status !== 200 || body?.errors?.length || !rows', 'status !== 200 || !rows', 'a D1 run that could pass the daily limit'],
   ['R118', 'race/cli.mjs', "maxRows, verdict: 'not run'", "maxRows, verdict: 'fail'", 'a D1 run that could pass the daily limit'],
   ['R119', 'race/operator.mjs', 'if (usage.written + most > limit)', 'if (false)', 'the operator suite stops at its limit'],
+  ['R121', 'race/operator.mjs', 'log, scrub: clean,', 'log,', 'the live operator suite keeps no database name'],
+  ['R120', 'race/providers.mjs', 'body?.errors?.length', 'body.errors?.length', 'a D1 run that could pass the daily limit'],
   ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
   ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
   ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],
@@ -314,13 +316,14 @@ const raceMutants = [
   ['R85', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'Bunny limit: confirm refuses other work'],
 ];
 
-// The hosts. The named case of bunny-names_test.mjs must fail.
 // The operator command suite itself (#3867): it must not pass a run that shows nothing.
 const suiteMutants = [
   ['OS01', 'fixtures/operator-contract.mjs', "if (state.mode === 'lose') {", "if (state.mode === 'never') {", 'operator suite on local SQLite'],
   ['OS02', 'fixtures/operator-contract.mjs', "const complete = results.map(row => row.name).join('\\n') === CASE_NAMES.join('\\n');", 'const complete = true;', 'a run is not valid if'],
   ['OS03', 'fixtures/operator-contract.mjs', 'red = why(error) === SEEDED_RED;', 'red = true;', 'a run is not valid if'],
+  ['OS04', 'fixtures/operator-contract.mjs', '.map(match => match[1]));', ".map(match => match[1]).filter(name => name !== 'approvals'));", 'a refused command that writes to the approvals'],
 ];
+// The hosts. The named case of bunny-names_test.mjs must fail.
 const hostMutants = [
   ['H01', 'hosts/bunny.mjs', '!Array.isArray(environmentNames)', 'environmentNames === null', 'the Bunny host serves only'],
 ];

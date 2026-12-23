@@ -70,7 +70,8 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   // no delete could be proven, so nothing may be created.
   const control = await provider.control();
   if (control !== 200) throw new Stop('The control call of the teardown does not work with this key, status ' + control + '. Nothing was created');
-  try { await provider.preflight?.({ rows: maxRows }); }
+  let checked;
+  try { checked = await provider.preflight?.({ rows: maxRows }); }
   catch (error) {
     if (!(error instanceof NotRun)) throw error;
     log('not run: ' + error.message);
@@ -78,7 +79,7 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   }
   const record = newRecord(recordPath, { provider: name, resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
   provider.use(record);
-  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: maxRows, plan, regions: null, race: null, cause: null };
+  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: maxRows, ...checked, plan, regions: null, race: null, cause: null };
   let failure = null;
   try {
     const { target, regions, tokenEndShown } = await provider.up();

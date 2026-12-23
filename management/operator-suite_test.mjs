@@ -2,13 +2,14 @@
 // on the shipped D1 and Bunny Database drivers with SQLite behind a simulated HTTP API. This is no
 // result for a live provider.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fakeHostedFetch } from './fixtures/hosted-databases.mjs';
-import { CASE_NAMES, CASES, hostedTarget, localTarget, runSuite } from './fixtures/operator-contract.mjs';
+import { CASE_NAMES, CASES, hostedTarget, localTarget, runSuite, TABLES } from './fixtures/operator-contract.mjs';
+import { loadRecord } from './install/record.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 
 const ACCOUNT = 'a'.repeat(32), KEY = 'fixture-key';
@@ -72,4 +73,37 @@ test('a run is not valid if the seeded failure is not red, and fails if a case i
   const short = await suite('local', { cases: CASES.slice(0, -1) });
   assert.equal(short.report.verdict, 'fail');
   assert.equal(short.report.executed, CASE_NAMES.length - 1);
+});
+
+// The cases compare the rows of the tables before and after. A table that the suite does not read hides a write.
+test('the suite reads every table of a new store', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  const made = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~'").all();
+  db.close();
+  assert.deepEqual([...TABLES].sort(), made.map(row => row.name).sort());
+});
+
+test('a refused command that writes to the approvals table fails the refusal case', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pf-operator-suite-test-'));
+  const target = await localTarget({ directory, sqlite });
+  try {
+    const [first, refusal] = ['tenant, principal and site add', 'a refusal writes nothing']
+      .map(name => CASES.find(([listed]) => listed === name));
+    const spoiled = [refusal[0], w => refusal[1]({ ...w, async run(args, options) {
+      const result = await w.run(args, options);
+      if (args[0] === 'suspend') {
+        const db = new DatabaseSync(loadRecord(target.record).storePath);
+        db.prepare(`INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at, digest,
+          config_revision) VALUES ('a', 'p', 'p', 't', 'refuse', 'o', 1, 'd', 'c')`).run();
+        db.close();
+      }
+      return result;
+    } })];
+    const report = await runSuite(target, { cases: [first, spoiled], pause: none });
+    assert.equal(report.cases[1].why, 'a refused command changed the store');
+  } finally {
+    target.close();
+    rmSync(directory, { recursive: true });
+  }
 });

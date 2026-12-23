@@ -78,7 +78,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
     const accounts = body?.data?.viewer?.accounts;
     const groups = accounts?.length === 1 ? accounts[0].d1AnalyticsAdaptiveGroups : undefined;
     const rows = Array.isArray(groups) ? groups.map(group => group?.sum?.rowsWritten) : null;
-    if (status !== 200 || body.errors?.length || !rows || !rows.every(n => Number.isInteger(n) && n >= 0)) {
+    if (status !== 200 || body?.errors?.length || !rows || !rows.every(n => Number.isInteger(n) && n >= 0)) {
       throw new NotRun('The rows written today could not be read, status ' + status + '. The token needs Account Analytics Read. Nothing was created');
     }
     return rows.reduce((sum, n) => sum + n, 0);
@@ -110,6 +110,8 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       if (used + rows > D1_DAILY_ROWS) {
         throw new NotRun(`The account wrote ${used} D1 rows today, and this run can write ${rows}. The limit is ${D1_DAILY_ROWS}. Nothing was created`);
       }
+      // The result file keeps the reading: a 0 is not proven to mean "no rows".
+      return { rowsWrittenToday: used };
     },
     async up() {
       const [d1, worker] = record.data.resources;
