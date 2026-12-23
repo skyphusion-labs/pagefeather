@@ -11,7 +11,8 @@ Each request gets two fields.
 The rule for waitedIn, first match:
   1. abort    an abort line with phase query or connect names that phase when it was open for 80% or more of D. A
               connect older than the runtime's connect limit (3 s) is not named: the runtime gave up on it. An abort
-              with no open phase is queue if the lock lines show the run waiting then, else other.
+              with no open phase is queue if the lock lines show the run waiting then. Else rule 2 is applied, and it
+              is other only when rule 2 does not give queue.
   2. lock     lockWaitMs of 80% or more of D, or a granted line later than D: queue. An abort line with an open
               phase that rule 1 did not name is unknown from here.
   3. totals   without an abort line, when ageMs >= D and lockWaitMs is known: connectMs or queryMs that is 80% or
@@ -92,7 +93,7 @@ def queued_at(lines, ts):
 def waited(deadline, obs, lines, perf, joined):
     """(waitedIn, waitedFrom) at the client's deadline. See the rule in the module text."""
     abort, settle, start = obs.get('abort'), obs.get('settle'), obs.get('start')
-    open_phase = False
+    open_phase = idle = False
     if abort:
         phase, open_ms = abort.get('phase'), abort.get('phaseMs') or 0
         open_phase = phase != 'none'
@@ -102,8 +103,7 @@ def waited(deadline, obs, lines, perf, joined):
         if phase == 'none':
             if queued_at(lines, abort.get('ts')):
                 return 'queue', 'abort'
-            # Without the invocation id the lock lines cannot be found, so no queued line proves nothing.
-            return ('other', 'abort') if joined else ('unknown', None)
+            idle = True  # the run may have had the lock only for the last moment: rule 2 first
     lock = perf.get('lockWaitMs')
     began = (start or {}).get('ts')
     if lock is not None and lock >= DOMINANT * deadline:
@@ -112,6 +112,9 @@ def waited(deadline, obs, lines, perf, joined):
         return 'queue', 'lock'
     if open_phase:
         return 'unknown', None
+    if idle:
+        # Without the invocation id the lock lines cannot be found, so no queued line proves nothing.
+        return ('other', 'abort') if joined else ('unknown', None)
     if settle and not abort:
         age = settle.get('ageMs') or 0
         if lock is not None and age >= deadline > 0:

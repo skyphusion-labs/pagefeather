@@ -55,7 +55,8 @@ def check(run, replicas=True, *, allow_primary=False):
         rank[nxt]=len(rank)
         constraints.append((2*rank[nxt]-1,start,end))
         v=nxt
-    assert not writes and len(rank)>1 and others
+    # A product can have no committed write (reconcile.py reports it). Every value seen must still be one of the order.
+    assert not writes and others and all(v in rank for start,end,v in others)
     constraints.extend((2*rank[v],start,end) for start,end,v in others)
     # No operation may finish before a strictly earlier group has begun.
     lower=0

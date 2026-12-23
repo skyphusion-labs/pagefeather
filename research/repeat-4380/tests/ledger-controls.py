@@ -74,3 +74,31 @@ for case in ('missing','unknown','ambiguous','stale','missing-call'):
     reject(bad)
 assert not reconcile(lost,start,end,True,allow_primary=True)['audited']
 print('strict and audited fallback controls passed')
+
+# One product that no commit reached: its own result, never a pass, and never in the way of a real fault (#4391).
+quiet, quiet_end = deepcopy(run), deepcopy(end)
+quiet['timeline'] = [e for e in quiet['timeline'] if not (e[4]['slot'] == 3 and e[2] != 'read')]
+quiet['timeline'] += [[1, 2, 'abort', 90003, dict(slot=3, before=6, after=6)]]
+for e in quiet['timeline']:
+    if e[4]['slot'] == 3 and e[2] == 'read':
+        e[3] = 6
+quiet.update(valid=23, admitted=23)
+quiet_end['receipts'] = [r for r in quiet_end['receipts'] if r['lane'] != 3] + [dict(intent=90003, lane=3, kind='abort', prior_version=6)]
+quiet_end['products'][3] = [23, 'Version6', 'Pair6', 'WC-TRIAL-4']
+quiet_end['heads'][3] = dict(ID=23, post_title='Version6', post_content='Pair6')
+out = reconcile(quiet, start, quiet_end, True)
+assert out['result'] == 'coverage incomplete' and not out['strict'] and out['audited']
+assert out['coverage'] == ['no committed write on product 4'] and out['uncommitted'] == 1
+assert reconcile(run, start, end, True)['result'] == 'pass'
+for case in ('read', 'durable'):
+    bad, bad_end = deepcopy(quiet), deepcopy(quiet_end)
+    if case == 'read':
+        next(e for e in bad['timeline'] if e[4]['slot'] == 3 and e[2] == 'read')[3] = 103
+    else:
+        bad_end['heads'][3]['post_content'] = 'Pair103'
+    try:
+        reconcile(bad, start, bad_end, True)
+    except (ValueError, AssertionError):
+        continue
+    raise AssertionError('a wrong value passed in a window with a quiet product: ' + case)
+print('a product with no committed write is coverage incomplete; a wrong value still fails')

@@ -108,6 +108,12 @@ class Join(unittest.TestCase):
         self.assertEqual({i: r['waitedIn'] for i, r in rows.items()}, {'queued': 'queue', 'idle': 'unknown'})
         self.assertEqual(rows['queued']['phaseMs'], 50)
 
+    def test_a_long_queue_wait_is_not_other_when_nothing_is_open(self):
+        events = [obs('a', 'start', 'c1', 1), lock('c1', 1, 'queued'), lock('c1', 9900, 'granted'),
+                  obs('a', 'abort', 'c1', 10000), perf('c1', lockWaitMs=9900)]
+        row = self.run_join(events, [request('a')])[1]['a']
+        self.assertEqual((row['waitedIn'], row['waitedFrom']), ('queue', 'lock'))
+
     def test_totals_name_nothing_without_the_lock_wait(self):
         events = [obs('lost', 'start', 'a', 1), obs('lost', 'settle', 'a', 62000, ageMs=62000, connectMs=0, queryMs=50000)]
         self.assertEqual(self.both(events, [request('lost')]), {'lost': ('finished-late', 'unknown')})

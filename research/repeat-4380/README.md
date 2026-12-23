@@ -73,6 +73,10 @@ python3 -B join.py --client $D/client.json --logs $D/site.jsonl --logs $D/dispat
 python3 -B wfp.py remove --run $D ...the same arguments...
 ```
 
+`reconcile` prints `result`: `pass`, `not strict`, or `coverage incomplete`. The last one lists
+`no committed write on product N`: every check passed, but no commit reached that product, so the window is
+not a pass. A wrong value is an error, not one of these results.
+
 `wfp.py deploy` stops unless both scripts read back with every request sampled, invocation logs on and
 query strings redacted. `export.py` saves nothing when an event holds a token of `keys.json`, holds a
 credential header that is not redacted, or has a shape it does not know. It exits 1 when it saw no event.
@@ -118,7 +122,8 @@ The rule for `waitedIn`, first match:
 
 1. An `abort` line with an open `query` or `connect` names it when it was open for 80% or more of D. A
    connect older than the runtime's 3 s limit is not named. An `abort` with no open phase is `queue` if the
-   lock lines show the run waiting, else `other`.
+   lock lines show the run waiting. Else rule 2 is applied first, and it is `other` only if rule 2 does not
+   give `queue`.
 2. `lockWaitMs` of 80% or more of D, or a `granted` lock line later than D: `queue`. An `abort` line with an
    open phase that rule 1 did not name is `unknown` from here.
 3. No `abort` line, the request lived D or more and `lockWaitMs` is known: `connectMs` or `queryMs` of 80%

@@ -63,7 +63,7 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
         writes[n] = current[n]
         recovered.append(n)
     require(set(current) - set(baseline) == set(writes), 'unexplained receipt')
-    endings = []
+    endings, uncommitted = [], []
     for slot, (pid, title, content, sku) in enumerate(initial['products']):
         require((title, content, sku) == ('Version6', 'Pair6', 'WC-TRIAL-' + str(slot+1)), 'wrong seed')
         edges, aborted = {}, []
@@ -76,6 +76,8 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
             else:
                 require(before not in edges, 'forked commit chain')
                 edges[before] = n
+        if not edges:
+            uncommitted.append(slot + 1)
         v, seen = 6, {6}
         while v in edges:
             v = edges.pop(v)
@@ -92,8 +94,12 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
         serial = check(run, replicas=replicas, allow_primary=allow_primary)
         require([v for _, v in serial] == endings, 'serial order and database disagree')
         audited = True
-    return dict(receipts=len(writes), unmatched=missing, recovered=recovered, heads=endings,
-                strict=audited and not fallbacks, audited=audited, fallbacks=dict(fallbacks))
+    # Every check above passed. A product that no commit reached proves nothing about writes: never a pass.
+    strict = audited and not fallbacks and not uncommitted
+    return dict(result='coverage incomplete' if uncommitted else 'pass' if strict else 'not strict',
+                coverage=['no committed write on product %d' % n for n in uncommitted], uncommitted=len(uncommitted),
+                receipts=len(writes), unmatched=missing, recovered=recovered, heads=endings,
+                strict=strict, audited=audited, fallbacks=dict(fallbacks))
 
 
 if __name__ == '__main__':
@@ -107,4 +113,4 @@ if __name__ == '__main__':
     require(not data['quota_stop'] and len(data['runs']) == 1, 'incomplete trial')
     result = reconcile(data['runs'][0], initial, final, args.path == 'b', allow_primary=args.allow_primary)
     print(json.dumps(result))
-    sys.exit(0 if result['audited' if args.allow_primary else 'strict'] else 1)
+    sys.exit(0 if result['audited' if args.allow_primary else 'strict'] and not result['uncommitted'] else 1)
