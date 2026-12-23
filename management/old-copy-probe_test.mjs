@@ -54,6 +54,7 @@ async function probe({ old = null, wrong, wait = () => {}, rounds = 1, cancelFir
   } finally { await Deno.remove(work, { recursive: true }); }
 }
 
+// The lines are in the order the replies arrived. Two readers ask at the same time, so a POST line can be first.
 const clean = ({ report, cloud, sent }) => {
   assert.ok(sent.tokens.size > 0 && sent.changes.size > 0);
   for (const value of [...sent.tokens, ...sent.changes]) assert.ok(!report.includes(value), 'the report holds a token or a change');
@@ -64,7 +65,7 @@ const clean = ({ report, cloud, sent }) => {
 
 Deno.test('with no old copy: the seeded failure is reported and no reply of the watch is unexpected, in two rounds', async () => {
   const result = await probe({ rounds: 2 });
-  assert.match(result.report, /round 2, all replies:\n  \d+ x GET 200, the service/);
+  assert.match(result.report, /round 2, all replies:\n(?:  \d+ x .*\n)*  \d+ x GET 200, the service$/m);
   assert.equal(result.code, 0, result.report);
   assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, the service[^]*it was reported/);
   assert.match(result.report, /^0 replies were not expected$/m);
@@ -76,7 +77,7 @@ Deno.test('with one cancelled move first, the real move is measured the same way
   assert.equal(result.code, 0, result.report);
   assert.match(result.report, /one move was stopped and cancelled\nbefore the move:\n  40 x GET 200, the service/);
   assert.match(result.report, /seeded failure[^]*GET 503 store_unavailable, the service[^]*it was reported/);
-  assert.match(result.report, /round 1, all replies:\n  \d+ x GET 200, the service/);
+  assert.match(result.report, /round 1, all replies:\n(?:  \d+ x .*\n)*  \d+ x GET 200, the service$/m);
   clean(result);
 });
 
