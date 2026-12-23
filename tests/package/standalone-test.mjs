@@ -537,6 +537,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 
 // ---- R2: add never writes over a Worker of that name, and fails closed on an answer that is not a clean absence
 {
+  const empty = makeCf();
+  empty.reservations.set('blog', { name: 'blog', id: 'd'.repeat(32), tags: [] });
+  const refused = await go(['add', '--kind', 'wp', 'blog'], empty);
+  ok('4101 empty reservation gives the recovery procedure without writing',
+    refused.code === 2 && empty.writes().length === 0 && refused.err.includes('docs/guide/operator.md') &&
+    refused.err.includes('Cancel an empty reservation'), refused.err);
   for (const [label, tags] of [['an unmarked Worker', []], ['a marked Worker', [sa.TAG]]]) {
     const st = makeCf(); seed(st, 'blog', tags, WP);
     const r = await go(['add', '--kind', 'wp', 'blog'], st);

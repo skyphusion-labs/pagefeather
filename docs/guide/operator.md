@@ -274,6 +274,16 @@ A failed upload can leave a reserved name. `worker remove` requires a marked
 deployment, so it cannot release an empty reservation. A missing deployment
 can also be temporary. Never clear the upload marker to force another upload.
 
+**If you started without a retry file**, stop all installers for the name.
+Wait at least three minutes after the last write. Check
+`GET /accounts/{id}/workers/workers`. The scripts list can omit a reservation.
+Match the account, name, Worker ID and creation time to records of your attempt.
+Confirm that the tag list is empty and there are no versions or deployments.
+If you cannot prove ownership or any check fails, stop. Otherwise use the
+verified ID in steps 3 and 4 below. A name alone is insufficient.
+
+**If you used a retry file**, follow all four steps.
+
 1. Stop all installers for this name. Wait at least three minutes after the
    last write. Try `--resume` again if the upload started.
 2. If the reservation still appears empty, check the account and name against
