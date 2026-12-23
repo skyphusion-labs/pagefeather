@@ -104,6 +104,7 @@ export async function purgeZoneOp(op, env, stats) {
 		const r = await Promise.race([
 			fetch(cfPurgeEndpoint(env.PURGE_ZONE), {
 				method: 'POST',
+				redirect: 'error', // Keep the purge credential on the fixed API endpoint (#3784).
 				headers: { authorization: `Bearer ${env.PURGE_TOKEN}`, 'content-type': 'application/json' },
 				body: JSON.stringify(body),
 			}),

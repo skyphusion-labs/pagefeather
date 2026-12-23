@@ -144,3 +144,16 @@ test('purgeZoneOp degrades when fetch times out', async (t) => {
 	assert.deepEqual(await pending, { ok: true, degraded: 'purge timeout' });
 	assert.equal(fetch.mock.callCount(), 1);
 });
+
+test('purgeZoneOp refuses a redirect before contacting its target (#3784)', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let followed = false;
+	t.mock.method(globalThis, 'fetch', async (url, init) => {
+		if (init.redirect === 'error') throw new TypeError('redirect refused');
+		followed = true;
+		return Response.json({ success: true });
+	});
+	const result = await purgeZoneOp({ everything: true }, purgeEnv, {});
+	assert.equal(followed, false);
+	assert.deepEqual(result, { ok: true, degraded: 'redirect refused' });
+});
