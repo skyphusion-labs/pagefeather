@@ -90,6 +90,22 @@ class Vultr(unittest.TestCase):
 
 
 class Azure(unittest.TestCase):
+    def test_only_404_confirms_an_async_delete(self):
+        for status in (0, 403, 409, 500, 503):
+            with self.subTest(status=status):
+                o, td = mk()
+                o.azure[HOST_P] = {STEM_P}
+                # The first read proves ownership. Only the read-back fails.
+                answers = iter([(200, STEM_P)] + [(status, None)] * T.AZURE_GONE_READS)
+                o.azure_get = lambda host, rule: next(answers)
+                with self.assertRaises(T.Kept) as error:
+                    td.owned_azure_rule(STEM_P, HOST_P, STEM_P)
+                self.assertEqual(error.exception.code, "AZURE_NOT_GONE")
+
+    def test_default_poll_delay_uses_real_sleep(self):
+        import time
+        self.assertIs(T.Teardown(FakeOps(), STEMS).sleep, time.sleep)
+
     def test_the_stem_rule_is_deleted_and_read_404(self):
         o, td = mk()
         o.azure[HOST_P] = {STEM_P}
