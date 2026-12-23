@@ -3,6 +3,7 @@
 # The oracle is the DATABASE after a new isolate (a restart of workerd on the same state, or the next request's recovery),
 # never the response. Each case first proves its fault FIRED (a log line of the seam), then judges the answer and the rows.
 #   A  #1576  the frame close fails after PHP answered            -> not a 2xx; the row is gone after a restart
+#   A2 #3990  the same, and the object lives on                -> the next request rolls it back, and does not keep it
 #   B  #1577  the PHP COMMIT fails (WooCommerce ignores it)       -> not a 2xx; the row is gone
 #   C  #1578  a statement fails with a platform text the object did not know (storage reset, internal error, an
 #             unseen text)                                        -> not a 2xx; the row is gone. A SQLite statement error stays 200 (wpdb's path)
@@ -82,6 +83,20 @@ ok = restart()
 check("A: workerd restarted on the same state (a new isolate)", ok)
 v = value("closea")
 check("A: the oracle: after the new isolate the row is NOT there", v == "v=", v)
+
+# A2 (#3990): the frame close fails and the object LIVES ON. The next request writes another row and closes well: it must not keep the
+# failed write with its own frame. No restart before the oracle.
+st, _, _ = req("put", "closelive", "before"); check("A2: the first value is stored", st == 200 and value("closelive") == "v=before", str(st))
+b0 = len(logs('"endFailed"')); r0 = len(logs('"recovered":true'))
+st, h, _ = req("put", "closelive", "failed", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
+fired('"endFailed"', b0, "A2")
+check("A2: the answer is not a 2xx", not2xx(st), "%s %s" % (st, h.get("x-write-loss")))
+st, _, _ = req("put", "closenext", "written"); check("A2: the next request in the same object writes and answers 200", st == 200, str(st))
+check("A2: and its recovery rolled the failed request back first", until(lambda: len(logs('"recovered":true')) > r0, 8), "%d -> %d" % (r0, len(logs('"recovered":true'))))
+v = value("closelive")
+check("A2: the oracle: the failed write is NOT there, the value before it is", v == "v=before", v)
+v = value("closenext")
+check("A2: the oracle: the next request's own write is kept", v == "v=written", v)
 
 # B (#1577): the PHP COMMIT fails
 b0 = len(logs('"fault-inject"'))

@@ -489,7 +489,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			if (fault.killMsg) { const m = fault.killMsg; fault.killMsg = null; fault.endFailOn = true; throw new Error(m); }
 			if (realTxn) {
 				// bd1201 (#1576): a frame close that fails is a failed request, never PHP's 2xx. The frame stays open in storage and
-				// the next isolate rolls it back, so nothing of this request is kept: "unknown" is the safe claim.
+				// the next request in this object, or the next isolate, rolls it back first (#3990): "unknown" is the safe claim.
 				const endErr = txnEndStrict(sql, this.ctx.storage, undo, fault);
 				if (endErr) {
 					ctx.mailGate.hold('frame-close', { method: req.method, path: url.pathname }); // #1633: the frame is rolled back next isolate; no mail for a rolled-back change

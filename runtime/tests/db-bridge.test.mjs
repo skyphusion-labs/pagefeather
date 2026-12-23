@@ -169,7 +169,8 @@ test('txnRecover: a failing recovery is logged and answers null; no files delete
 
 test('txnEndStrict and txnEnd: fault.endFailOn is read live, at the close; strict returns the text, plain logs it', () => {
 	const ends = [];
-	const undo = () => ({ end: () => ends.push('end') });
+	const failed = [];
+	const undo = () => ({ end: () => ends.push('end'), closeFailed: (e) => failed.push(e.message) });
 	const fault = createFaultState();
 	assert.equal(txnEndStrict('db', 'st', undo, fault), null);
 	fault.endFailOn = true;
@@ -180,6 +181,7 @@ test('txnEndStrict and txnEnd: fault.endFailOn is read live, at the close; stric
 		assert.equal(txnEnd('db', 'st', undo, fault), undefined, 'plain: logged, never thrown');
 	} finally { console.error = err; }
 	assert.equal(ends.length, 1, 'neither close ran while the seam was on');
+	assert.deepEqual(failed, [END_FAIL_MESSAGE, END_FAIL_MESSAGE], '#3990: each failed close is handed to the undo log');
 	assert.equal(lines.length, 2); assert.match(lines[1], /endFailed/);
 	fault.endFailOn = false;
 	txnEnd('db', 'st', undo, fault);
