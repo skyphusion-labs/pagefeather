@@ -153,6 +153,47 @@ for v, want in (("abc", 4), ("99", 10), ("0", 1)):
         pass
     check("CF_RETRY_TRIES=%s: %d tries" % (v, want), len(n), want)
 os.environ.pop("CF_RETRY_TRIES", None)
+# A redirect crosses origins. The target must receive no request at all (#3786).
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+from unittest.mock import patch
+
+
+class Redirect(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        hits.append(self.path)
+        if self.path == "/start":
+            self.send_response(307)
+            self.send_header("Location", "http://localhost:%d/target" % self.server.server_port)
+        else:
+            self.send_response(200)
+        self.end_headers()
+
+
+with HTTPServer(("127.0.0.1", 0), Redirect) as server:
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = "http://127.0.0.1:%d" % server.server_port
+    try:
+        hits = []
+        try:
+            status = cf_retry.urlopen(urllib.request.Request(base + "/start", headers={"Authorization": "Bearer fixture"}), timeout=5).status
+        except urllib.error.HTTPError as error:
+            status = error.code
+        check("default refuses redirect", (status, hits), (307, ["/start"]))
+        hits = []
+        spec = importlib.util.spec_from_file_location("snapshot", os.path.join(HERE, "..", "wfp", "snapshot.py"))
+        snapshot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(snapshot)
+        with patch.dict(os.environ, WFP_API=base, CLOUDFLARE_API_TOKEN="fixture"):
+            check("snapshot refuses redirect", (snapshot.api("/start")[0], hits), (307, ["/start"]))
+    finally:
+        server.shutdown()
+        thread.join()
+
 
 print("cf_retry.py: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

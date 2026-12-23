@@ -25,6 +25,19 @@ import time
 import urllib.error
 import urllib.request
 
+
+# Rollback bundles and operator tools also ship cf_retry.py alone (#3786).
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def opener_for_context(context):
+    return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context)).open
+
+
+urlopen_no_redirect = urllib.request.build_opener(NoRedirect()).open
+
 TRIES = 4
 BASE_S = 2
 RETRY_AFTER_MAX_S = 60
@@ -111,7 +124,10 @@ def urlopen(req, data=None, timeout=60, *, idempotent=False, opener=None, sleep=
     # A file or an iterator body is used up by the first try (ernst rt1209 #6): read it into bytes once.
     if req.data is not None and not isinstance(req.data, (bytes, bytearray, memoryview, str)):
         req.data = req.data.read() if hasattr(req.data, "read") else b"".join(bytes(c) for c in req.data)
-    opener = opener or urllib.request.urlopen
+    # Never forward an API credential to a redirect target (#3786).
+    if opener is None:
+        opener = urlopen_no_redirect if context is None else opener_for_context(context)
+        context = None
     sleep = sleep or time.sleep
     log = log or (lambda m: print(m, file=sys.stderr, flush=True))
     tries = _env_int("CF_RETRY_TRIES", TRIES, cap=10)
