@@ -70,7 +70,7 @@ The ids above are fake. The account of a lane is data: two lanes may share an ac
 the production account (`FORBIDDEN_ACCOUNT_PREFIXES`) until a written decision lifts it. `zone: true` is the one lane whose boxes may use the zone (serial zone kinds only).
 
 Historical, before #2760. Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every lane on it); per lane, `lane-<letter>/{mint.tok, sweep.tok, kinds.json, perm_allow.json}`, and
-`azure-admin-<server>.env` for an azure kind (one per sprint server of the lane; an old `azure-admin.env` in the lane dir refuses the start). Each lane also has its own `run_root/lane-<letter>` state dir.
+`azure-admin-<server>.env` for an azure kind (one per sprint server of the lane; the broker refuses the retired `azure-admin.env` input even if the per-server input is present). Each lane also has its own `run_root/lane-<letter>` state dir.
 
 ## What the broker does (summary)
 
@@ -170,3 +170,16 @@ it runs first. This test uses local fixtures only.
   stem. The broker checks the names it sees in the account after the fact (class b and d), not the names a job would have made.
 * The lead's read tokens and the baseline files are lead data; `make_lead_baselines.py` can only refuse a shape it can see.
 * The dead PlanetScale helpers, and some rc1212 doc strings, are parked on #1805.
+
+### Check the Azure inputs (#2840)
+
+Run `python3 -I tests/conformance/broker/run_tests.py` from the repo root.
+At 4ae2849e the receipt has format 3. It binds the hosts to jobs.
+The assigned kind comes from `assign.json`. The broker reads credentials
+from the inputs passed to it. It does not scan a lane directory.
+
+In `tests/test_preflight.py`, the valid server and input allow startup.
+The negative controls remove either server input, omit a required host,
+give a paid box a server from lane w, or add the retired shared input.
+The last case passed startup at 4ae2849e. The broker now refuses it before minting.
+These tests use local fixtures and make no claim about a live server.

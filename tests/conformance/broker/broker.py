@@ -2668,6 +2668,8 @@ def preflight():
     global OWN_IDS, GROUPS, ALLOW, BASE_TOKEN_IDS
     assert_split()
     par.check_not_halted(RUN_ROOT, JOB_ACCT)
+    if "azure-admin.env" in INPUTS:
+        raise Refused("retired input azure-admin.env: use azure-admin-<server>.env for each planned server", code="inputs")
     for nm in REQUIRED_INPUTS:
         if not inp_has(nm):
             raise Refused("missing or empty input: %s" % nm, code="inputs")
@@ -3739,7 +3741,7 @@ def selftest(quiet=False):
                     b'"password": 123', b"mysql+pymysql://u:p@h", b"mysql -h h -pS3cret"):
             _, h_, p_ = release(None, {"a.txt": b"x " + lit + b" y\n"})
             red("password form %s" % lit.decode(), bool(p_) and h_ == 0)
-        # SHOULD 12: live_server_ref, one decoder at a time (direct calls on literal encodings); azure-admin.env; a binary member
+        # SHOULD 12: live_server_ref, one decoder at a time (direct calls on literal encodings); azure-admin-<server>.env; a binary member
         for label, enc in (("plain", "rg-pf-mysql-test"), ("percent-encoded", "%70f-mysql-test"), ("percent-encoded dashes", "pf%2Dmysql%2Dtest"), ("hex", "70662d6d7973716c2d74657374"),
                            ("base64", "cGYtbXlzcWwtdGVzdA=="), ("base64 url-safe, no padding", "cGYtbXlzcWwtdGVzdA")):
             red("live_server_ref sees the %s name" % label, live_server_ref(enc))
