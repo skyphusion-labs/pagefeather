@@ -12,6 +12,10 @@ const READY_GOOD = 5;
 const DAY = 86400000;
 // The limit of rows written for each day and account on the free plan of D1. A day starts at 00:00 UTC.
 export const D1_DAILY_ROWS = 100000;
+// The reading of the rows written today can go down (#4293), so it is read more than once and the highest
+// number counts. Readings one minute apart were different. A shorter wait than that is not measured.
+const ROWS_READINGS = 3;
+const ROWS_WAIT = 10000;
 const ROWS_TODAY = `query ($accountTag: string!, $day: Date!) { viewer { accounts(filter: { accountTag: $accountTag }) {
   d1AnalyticsAdaptiveGroups(limit: 10000, filter: { date_geq: $day, date_leq: $day }) { sum { rowsWritten } } } } }`;
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -72,7 +76,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
   const workerList = () => listed('/workers/scripts');
   const workerPath = name => '/workers/scripts/' + encodeURIComponent(name);
   // All databases of the account count. The analytics can be late, so a run that just ended can be missing.
-  const rowsToday = async () => {
+  const rowsReading = async () => {
     const { status, body } = await call('https://api.cloudflare.com/client/v4/graphql', { authorization: 'Bearer ' + token },
       'POST', { query: ROWS_TODAY, variables: { accountTag: account, day: new Date(now()).toISOString().slice(0, 10) } });
     const accounts = body?.data?.viewer?.accounts;
@@ -82,6 +86,14 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
       throw new NotRun('The rows written today could not be read, status ' + status + '. The token needs Account Analytics Read. Nothing was created');
     }
     return rows.reduce((sum, n) => sum + n, 0);
+  };
+  const rowsReadings = async () => {
+    const found = [];
+    while (found.length < ROWS_READINGS) {
+      if (found.length) await wait(ROWS_WAIT);
+      found.push(await rowsReading());
+    }
+    return found;
   };
   let record;
   const query = headers => call(record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key, ...headers }, 'POST', { op: 'info' });
@@ -106,12 +118,12 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
         const sub = await api('/workers/subdomain');
         if (!/^[a-z0-9-]+$/.test(sub.body?.result?.subdomain ?? '')) throw new Stop('This account has no workers.dev name. Make one in the dashboard first');
       }
-      const used = await rowsToday();
+      const readings = await rowsReadings(), used = Math.max(...readings);
       if (used + rows > D1_DAILY_ROWS) {
-        throw new NotRun(`The account wrote ${used} D1 rows today, and this run can write ${rows}. The limit is ${D1_DAILY_ROWS}. Nothing was created`);
+        throw new NotRun(`The account wrote ${used} D1 rows today, and this run can write ${rows}. The limit is ${D1_DAILY_ROWS}. Nothing was created. Readings: ${readings.join(', ')}`);
       }
-      // The result file keeps the reading: a 0 is not proven to mean "no rows".
-      return { rowsWrittenToday: used };
+      // The result file keeps each reading, because the number is not exact.
+      return { rowsWrittenToday: used, rowsWrittenTodayReadings: readings };
     },
     async up() {
       const [d1, worker] = record.data.resources;

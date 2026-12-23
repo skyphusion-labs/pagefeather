@@ -1302,7 +1302,9 @@ jobs:
       - name: Approach A error answers and their log lines carry the call id, x-pf-call (#1101)
         run: node --test runtime/tests/call-id-a.test.mjs
       - name: "Approach A's default lean bridge: connect retried once, connect and end bounded, a dead socket destroyed (#1101)"
-        run: node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+        run: |
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+          node runtime/tests/mysql-direct-mutations.mjs
       - name: The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
         run: node --test runtime/tests/php-lock.test.mjs
       - name: A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)
@@ -1615,6 +1617,7 @@ jobs:
           node --test research/lat1221/direct.test.mjs
           python3 research/lat1221/render_test.py
           python3 research/lat1221/window_test.py
+          python3 -IB research/path-a/compare_test.py
       - name: research/repeat-4380 harness (#4380)
         # The observer on Node and workerd, the Python tools, and the entry bundled against both arms of the repeat.
         run: |

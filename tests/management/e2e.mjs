@@ -936,7 +936,7 @@ if (import.meta.main) {
     Deno.addSignalListener(signal, () => {
       endNow();
       console.error('stopped by a signal. If a record is in the work directory, run with --teardown. ' +
-        'It removes record.json.lock when the process that made it is gone.');
+        'It removes record.json.lock when the process of this machine that made it is gone.');
       Deno.exit(code);
     });
   }

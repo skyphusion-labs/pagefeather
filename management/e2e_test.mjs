@@ -1,7 +1,7 @@
 // The parts of the end-to-end run (tests/management/e2e.mjs) that need no provider.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
+import { homedir, userInfo, hostname } from 'node:os';
 import process from 'node:process';
 import { removeDeadLock } from './install/record.mjs';
 import { fileURLToPath } from 'node:url';
@@ -308,8 +308,9 @@ Deno.test('e2e: a signal removes the temporary folders of the run', async () => 
   assert.deepEqual(made.left, [], made.text);
 });
 
+// The holder says "held" from inside the lock, so that the test waits for that and not for a time.
 const HOLD_LOCK = 'const { locked } = await import(Deno.args[0]); setInterval(() => {}, 1000); ' +
-  'await locked(Deno.args[1], () => new Promise(() => {}));';
+  'await locked(Deno.args[1], () => { console.log("held"); return new Promise(() => {}); });';
 
 // A lock stays when a command is ended at once. "--teardown" removes it only when its process is gone (#4263).
 Deno.test('e2e: --teardown takes the lock of a process that is gone, not of a live one', async () => {
@@ -322,12 +323,12 @@ Deno.test('e2e: --teardown takes the lock of a process that is gone, not of a li
     await Deno.writeTextFile(work + '/e2e-run', '');
     const module = new URL('./install/record.mjs', import.meta.url).href;
     // The script is one fixed text. The paths are arguments of the child.
-    holder = new Deno.Command(Deno.execPath(), { args: ['eval', HOLD_LOCK, module, record] }).spawn();
-    for (let left = 600; left && !(await Deno.readTextFile(record + '.lock').catch(() => '')); left--) {
-      await new Promise(done => setTimeout(done, 50));
-    }
+    holder = new Deno.Command(Deno.execPath(), { args: ['eval', HOLD_LOCK, module, record], stdout: 'piped' }).spawn();
+    const said = holder.stdout.getReader();
+    assert.equal(new TextDecoder().decode((await said.read()).value), 'held\n');
+    await said.cancel();
     assert.equal(await teardown(), 1, lines.join('\n'));
-    assert.equal(await Deno.readTextFile(record + '.lock'), String(holder.pid));
+    assert.equal(await Deno.readTextFile(record + '.lock'), holder.pid + ' ' + hostname());
     assert.equal(await found(work + '/management.db'), true);
     holder.kill('SIGKILL');
     await holder.status;
@@ -348,7 +349,7 @@ Deno.test('e2e: a lock of a process of another user stays', async () => {
   const work = await Deno.makeTempDir(), record = work + '/record.json', kill = process.kill;
   const failsWith = code => () => { throw Object.assign(new Error(code), { code }); };
   try {
-    await Deno.writeTextFile(record + '.lock', '4321');
+    await Deno.writeTextFile(record + '.lock', '4321 ' + hostname());
     process.kill = failsWith('EPERM');
     assert.equal(removeDeadLock(record), false);
     assert.equal(await found(record + '.lock'), true);
@@ -356,6 +357,51 @@ Deno.test('e2e: a lock of a process of another user stays', async () => {
     process.kill = failsWith('ESRCH');
     assert.equal(removeDeadLock(record), true);
     assert.equal(await found(record + '.lock'), false);
+  } finally {
+    process.kill = kill;
+    await Deno.remove(work, { recursive: true });
+  }
+});
+
+// A process id is of one machine. A work folder that two machines share must keep the lock of the other one.
+Deno.test('e2e: a lock of another machine stays', async () => {
+  const work = await Deno.makeTempDir(), record = work + '/record.json', kill = process.kill;
+  try {
+    process.kill = () => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); };
+    for (const text of ['4321 another-host.invalid', '4321']) {
+      await Deno.writeTextFile(record + '.lock', text);
+      assert.equal(removeDeadLock(record), false, text);
+      assert.equal(await Deno.readTextFile(record + '.lock'), text);
+    }
+    // The control: the same process id with the name of this machine.
+    await Deno.writeTextFile(record + '.lock', '4321 ' + hostname());
+    assert.equal(removeDeadLock(record), true);
+  } finally {
+    process.kill = kill;
+    await Deno.remove(work, { recursive: true });
+  }
+});
+
+// Each step of a second "--teardown" can come between the read and the delete of the first one (U2 of #4276).
+Deno.test('e2e: two --teardown runs on one lock do not cross', async () => {
+  const work = await Deno.makeTempDir(), record = work + '/record.json', lock = record + '.lock', kill = process.kill;
+  const gone = () => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); };
+  try {
+    // The other run takes the lock away first.
+    await Deno.writeTextFile(lock, '4321 ' + hostname());
+    process.kill = () => { Deno.removeSync(lock); gone(); };
+    assert.equal(removeDeadLock(record), false);
+    // The other run takes it away, and a command of that run takes a new lock. That process is live.
+    const live = '5000 ' + hostname();
+    await Deno.writeTextFile(lock, '4321 ' + hostname());
+    process.kill = pid => {
+      if (pid === 5000) return true;
+      Deno.writeTextFileSync(lock, live);
+      gone();
+    };
+    assert.equal(removeDeadLock(record), false);
+    assert.equal(await Deno.readTextFile(lock), live);
+    assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json.lock']);
   } finally {
     process.kill = kill;
     await Deno.remove(work, { recursive: true });

@@ -8,6 +8,7 @@
 // off, so mysql2 gives raw bytes; a column with the binary character set (63:
 // BLOB, BINARY, VARBINARY) is sent as {"$b": base64}, text as a string. (B
 // lost BLOBs in JSON; found 2026-11-05 with Wordfence.)
+import { mysqlTransport } from './mysql-transport.mjs';
 import { createConnection } from 'mysql2/promise';
 import { Buffer } from 'node:buffer';
 
@@ -35,6 +36,7 @@ function connection(env) {
 }
 
 export async function mysqlQuery(env, m) {
+	if (mysqlTransport(env) !== 'hyperdrive') return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
 	// SQL comes as JSON text. php/hyperdrive-literals.php sends binary string
 	// literals as hex literals. The old {mysql_b64} form was decoded as latin1
 	// and stored every byte above 0x7F as two (issue #79): refused, not decoded.
