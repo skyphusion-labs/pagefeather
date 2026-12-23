@@ -8,7 +8,7 @@ import { COMMANDS, PREFLIGHT_COMMAND, STATUS_COMMAND, checkArgv, commandService,
 import { execute, spawnCount } from './execution.mjs';
 import { SITE_NAME_RE } from '../deploy/provision/shared.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
-import { localStatusService } from './hosts/local.mjs';
+import { localCommands, localStatusService } from './hosts/local.mjs';
 import { exactFolder } from './tenant-profile.mjs';
 
 const node = await nodePath();
@@ -584,12 +584,16 @@ for (const [label, change] of Object.entries(changes)) {
 
 Deno.test('#4244 the local host gives named keys only to the command table', () => setup(async f => {
   const { tenant, ...profile } = f.profiles[0];
-  const status = await localStatusService({ packageRoot: f.dir, version: '0.6.0', node,
+  const file = { packageRoot: f.dir, version: '0.6.0', node,
     sites: [{ tenant, id: 's', name: 'blog', edge: 'cloudflare', ...profile }],
-    preflight: true, profiles: f.profiles, workDir: f.work, now: 'x', log: 1, environment: {}, extra: true },
-    name => 'value of ' + name);
+    preflight: true, profiles: f.profiles, workDir: f.work, now: 'x', log: 1, environment: {}, extra: true };
+  const read = name => 'value of ' + name;
+  const status = await localStatusService(file, read);
   const before = spawnCount();
   assert.equal((await status(tenant, 's')).outcome, 'completed');
   assert.equal(spawnCount() - before, 1);
   assert.equal(JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).cwd, f.work);
+  // A preflight reads the clock. The clock of the file is not a function, so it must not arrive.
+  const commands = await localCommands(file, read);
+  assert.equal((await commands.run(PREFLIGHT_COMMAND, tenant, { name: 'blog' })).result.state, 'ready');
 }));
