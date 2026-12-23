@@ -70,7 +70,7 @@ const mutants = [
   ['C44', table, "if (await overlaps(workDir, path)) throw", 'if (false) throw', unit, '#4243 a work folder '],
   ['C45', table, '!STATE_DIR.test(site.stateDir)', '!isAbsolute(site.stateDir)', unit, 'P14 a state folder with a control character'],
   ['C46', profile, 'STATE_DIR.test(profile.stateDir);', 'isAbsolute(profile.stateDir);', unit, 'P14 a state folder with a control character'],
-  ['C47', 'management/hosts/local.mjs', 'return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment });', 'return commandService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
+  ['C47', 'management/hosts/local.mjs', 'return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment, add });', 'return commandService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
   // The state folders are read again (#4249).
   ['C67', table, 'if (current?.real !== profile.real) {', 'if (false) {', unit, '#4249 the state folder is read again'],
   ['C68', table, 'if (current?.real !== profile.real) {', 'if (!current) {', unit, '#4249 the state folder is read again'],

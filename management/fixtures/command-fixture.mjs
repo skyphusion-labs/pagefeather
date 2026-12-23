@@ -9,6 +9,7 @@ const dir = join(import.meta.dirname, '..'), path = name => join(dir, name);
 const args = process.argv.slice(2), name = args[2];
 appendFileSync(path('starts'), process.pid + ' ' + args.join(' ') + '\\n');
 writeFileSync(path('env'), JSON.stringify({ names: Object.keys(process.env).sort(), cwd: process.cwd() }));
+writeFileSync(path('token'), String(process.env.CLOUDFLARE_API_TOKEN));
 const deadline = Date.now() + 15000;
 while (existsSync(path('hold')) && Date.now() < deadline) await new Promise(done => setTimeout(done, 10));
 if (args[1] === 'status') {
@@ -35,6 +36,8 @@ export async function fixturePackage(dir, document = metadata()) {
   await Deno.mkdir(join(dir, 'bin'), { recursive: true });
   const write = (name, text) => Deno.writeTextFile(join(dir, name), text);
   await write('package.json', JSON.stringify({ name: 'pagefeather', version: '0.6.0', type: 'module', bin: { pagefeather: 'bin/pagefeather.mjs' } }));
+  // A well-formed pin of its own (#4328). The digests name no real bundle.
+  await write('deploy/provision/bundle-pin.json', JSON.stringify({ tag: 'v0.6.0', sha256: 'a'.repeat(64), sha256Wp: 'b'.repeat(64) }));
   await write('deploy/provision/grammar.mjs', "export const SITE_VERBS = ['status']; export const WRITE_VERBS = [];");
   await write('deploy/provision/cloudflare-edges.mjs', 'export const cloudflare = { verbs: { status: true } };');
   await write('deploy/provision/discovery.mjs', 'export async function metadataDocument() { return ' + JSON.stringify(document) + '; }');

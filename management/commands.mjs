@@ -9,10 +9,14 @@ import { limitStatus, processPool } from './status-limit.mjs';
 import { projectStatus, outcomes } from './status-result.mjs';
 import { PREFLIGHT_WORDS, projectPreflight, unknownPreflight } from './preflight-result.mjs';
 import { preflightRate } from './preflight-rate.mjs';
-import { STATE_DIR, overlaps, tenantProfiles } from './tenant-profile.mjs';
+import { STATE_DIR, overlaps, tenantProfiles, writeProfiles } from './tenant-profile.mjs';
+import { SITE_ADD_SWITCH, SITE_ADD_TIMEOUT, bundlePin, siteAddService } from './site-add.mjs';
+import { writesEnabled } from './hosts/guard.mjs';
 
 export const STATUS_COMMAND = 'site status';
 export const PREFLIGHT_COMMAND = 'site add preflight';
+// The one command that writes (#4328). run() never starts it: only siteAdd() does.
+export const ADD_COMMAND = 'site add';
 
 const freeze = value => {
   if (value && typeof value === 'object' && !(value instanceof RegExp)) Object.values(value).forEach(freeze);
@@ -39,7 +43,33 @@ export const COMMANDS = freeze({
     timeout: 30000, maxBytes: 65536, environment,
     project: projectPreflight,
   },
+  [ADD_COMMAND]: {
+    input: ['name'],
+    argv: ['site', 'add', { value: 'name' }, '--edge', 'cloudflare', '--state', { value: 'stateDir' }, '--db', 'sqlite',
+      '--retry-file', { value: 'retryFile' }, '--token-file', { value: 'tokenFile' }, '--admin-file', { value: 'adminFile' },
+      '--json'],
+    values: { name: siteName, stateDir: STATE_DIR, retryFile: STATE_DIR, tokenFile: STATE_DIR, adminFile: STATE_DIR },
+    // W14, #4328: the declared waits of the CLI and 600000 ms for requests. A run above it is stopped and is unknown.
+    timeout: SITE_ADD_TIMEOUT, maxBytes: 1048576, environment,
+  },
 });
+
+// Words that the add never has. Some of them change what the CLI writes, or to where.
+const NOT_IN_ADD = ['--resume', '--preflight', '--profile', '--cloudflare-token-file', '--placement', '--hyperdrive',
+  '--planetscale', '--sample-store', '--attach', '--create', '--', '--help', '-h'];
+
+// The second check of the add, written apart from the row (W11): a changed row does not
+// change what this function accepts. `words` are the values that the server made.
+export function checkAddArgv(argv, words) {
+  if (!Array.isArray(argv) || argv.some(word => typeof word !== 'string' || NOT_IN_ADD.includes(word) ||
+      word.startsWith('--') && word.includes('='))) return false;
+  if (['--retry-file', '--token-file', '--admin-file'].some(flag => argv.filter(word => word === flag).length !== 1)) {
+    return false;
+  }
+  const exact = ['site', 'add', words.name, '--edge', 'cloudflare', '--state', words.stateDir, '--db', 'sqlite',
+    '--retry-file', words.retryFile, '--token-file', words.tokenFile, '--admin-file', words.adminFile, '--json'];
+  return argv.length === exact.length && exact.every((word, index) => argv[index] === word);
+}
 
 // The second check, on the argument list as it goes to the process. Each word is fixed
 // or is a value that matches its pattern. A value pattern starts with a letter, a digit
@@ -64,6 +94,8 @@ export function liveCommands(metadata) {
   const live = new Set();
   if (status.command?.exposure === 'remote' && status.variants.some(item => item.exposure === 'remote')) live.add(STATUS_COMMAND);
   if (add.variants.some(item => item.preflightExposure === 'remote-preflight')) live.add(PREFLIGHT_COMMAND);
+  // Its own class: the preflight class never starts an add (W9).
+  if (add.variants.some(item => item.addExposure === 'remote-add')) live.add(ADD_COMMAND);
   return live;
 }
 
@@ -102,7 +134,7 @@ async function emptyFolder(path) {
 // One instance for one service: it holds the process pool of all commands. The HTTP
 // handler authorizes the caller before it calls here.
 export async function commandService({ packageRoot, version, node, sites, profiles = [], preflight = false, workDir,
-  environment: values = process.env, now = Date.now, log = console.error }) {
+  environment: values = process.env, now = Date.now, log = console.error, add }) {
   if (![packageRoot, node].every(path => typeof path === 'string' && isAbsolute(path))) {
     throw new Error('Invalid CLI configuration');
   }
@@ -147,6 +179,21 @@ export async function commandService({ packageRoot, version, node, sites, profil
   }
   const pool = processPool(), rate = preflightRate(now);
 
+  // The add needs the write switch, its own switch, a work folder and a write profile for the tenant (W13, W18). A
+  // fault leaves status and preflight as they are.
+  const addOn = add !== undefined && writesEnabled(add.writes) && add.siteAdd === SITE_ADD_SWITCH;
+  let writers = new Map();
+  if (addOn) {
+    if (!live.has(ADD_COMMAND)) refused('add_cli_unavailable');
+    else if (workDir === undefined) refused('add_work_folder_missing');
+    else if (!await bundlePin(packageRoot, version)) refused('add_bundle_pin_unavailable');
+    else {
+      writers = await writeProfiles(add.profiles, { preflight: profiles, sites: [...targets.values()], values,
+        offered: await tenantProfiles(profiles, [...targets.values()], () => {}),
+        apart: [workDir, packageRoot], refused });
+    }
+  }
+
   // Both credential values come from the server. An absent one starts no process.
   const credentials = ({ tokenEnv, accountId }) => {
     const token = values[tokenEnv];
@@ -165,6 +212,21 @@ export async function commandService({ packageRoot, version, node, sites, profil
     return execute({ node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: workDir ?? packageRoot, args,
       env: Object.fromEntries(row.environment.map(name => [name, env[name]])),
       timeout: row.timeout, maxBytes: row.maxBytes, signal });
+  };
+
+  // The one path to the process of an add. No caller of commandService gets it.
+  const launchAdd = async (words, token, accountId, keep) => {
+    const row = COMMANDS[ADD_COMMAND];
+    const args = row.argv.map(part => typeof part === 'string' ? part : words[part.value]);
+    if (!checkArgv(ADD_COMMAND, args) || !checkAddArgv(args, words)) return { kind: 'invalid_configuration' };
+    if (!await emptyFolder(workDir)) {
+      refused('work_folder_refused');
+      return { kind: 'work_folder_refused' };
+    }
+    // No signal: a client that leaves stops nothing. Only the time limit of the row does (W14).
+    return execute({ node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: workDir, args,
+      env: { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: accountId }, timeout: row.timeout,
+      maxBytes: row.maxBytes, keep });
   };
 
   const status = limitStatus(async (tenant, id, { signal }) => {
@@ -210,9 +272,21 @@ export async function commandService({ packageRoot, version, node, sites, profil
       if (preflight !== true || !live.has(PREFLIGHT_COMMAND)) return undefined;
       return preflightSchema(metadata.commands.find(item => item.id === 'site add'));
     },
-    available: (id, tenant) => live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
+    available: (id, tenant) => id !== ADD_COMMAND && live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
+    // The site add service of the local host, or undefined when a switch is off. `store` is
+    // a management store with the command 'site-add'.
+    siteAdd(store) {
+      if (!addOn) return undefined;
+      return siteAddService({ store, launch: launchAdd, pool, profiles: writers, values, log: refused,
+        // W5: the inputs that the approval holds. The service reads them again before the claim.
+        inputs: async () => {
+          const pin = await bundlePin(packageRoot, version);
+          return pin && { version, tag: pin.tag, bundle: pin.sha256Wp, command: ADD_COMMAND,
+            argv: COMMANDS[ADD_COMMAND].argv, writes: add.writes, siteAdd: add.siteAdd };
+        } });
+    },
     async run(id, tenant, inputs, { signal } = {}) {
-      if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };
+      if (!Object.hasOwn(COMMANDS, id) || id === ADD_COMMAND) return { kind: 'unknown_command' };
       const row = COMMANDS[id];
       if (typeof tenant !== 'string' || !inputs || Object.keys(inputs).length !== row.input.length ||
           !row.input.every(key => typeof inputs[key] === 'string')) return { kind: 'invalid_input' };

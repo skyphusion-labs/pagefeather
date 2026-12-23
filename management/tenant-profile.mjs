@@ -87,3 +87,63 @@ export async function tenantProfiles(profiles, sites, refused) {
   }
   return offered;
 }
+
+// The write profile of a tenant (#4328). It is apart from the preflight profile: it has
+// its own token name and token value, and the write root for the private folders.
+const writeFields = ['tenant', 'accountId', 'tokenEnv', 'stateDir', 'writeRoot'];
+
+// A real folder of the service user, closed to others, with no link in any part of its path.
+export async function privateRoot(path) {
+  if (typeof path !== 'string' || !STATE_DIR.test(path) || !await privateFolder(path)) return false;
+  try { return (await lstat(path)).uid === process.getuid() && await realpath(path) === path; }
+  catch { return false; }
+}
+
+// `offered` is the result of tenantProfiles for the preflight profiles. `values` gives the
+// value of each token name. No value leaves this function, and none is written to a log.
+export async function writeProfiles(profiles, { offered, preflight, sites, values, apart, refused }) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const read = [...preflight, ...sites];
+  const readNames = new Set(read.map(entry => entry?.tokenEnv));
+  const readValues = new Set([...readNames].map(name => values[name]).filter(Boolean));
+  const stateDirs = [...read, ...list].map(entry => entry?.stateDir);
+  const kept = [...stateDirs, ...apart].filter(path => typeof path === 'string' && isAbsolute(path));
+  const result = new Map();
+  for (const profile of list) {
+    const wellFormedWrite = profile && Object.keys(profile).length === writeFields.length &&
+      writeFields.every(key => typeof profile[key] === 'string') &&
+      list.filter(other => other?.tenant === profile.tenant).length === 1;
+    if (!wellFormedWrite || !/^[A-Z][A-Z0-9_]*$/.test(profile.tokenEnv)) {
+      refused('add_profile_invalid');
+      continue;
+    }
+    const base = offered.get(profile.tenant);
+    if (!base) { refused('add_preflight_profile_missing'); continue; }
+    if (base.accountId.toLowerCase() !== profile.accountId.toLowerCase() || base.stateDir !== profile.stateDir) {
+      refused('add_profile_disagrees');
+      continue;
+    }
+    const value = values[profile.tokenEnv];
+    const others = list.filter(other => other !== profile);
+    if (readNames.has(profile.tokenEnv) || others.some(other => other?.tokenEnv === profile.tokenEnv)) {
+      refused('add_token_shared');
+      continue;
+    }
+    if (typeof value !== 'string' || !value) { refused('add_token_missing'); continue; }
+    if (readValues.has(value) || others.some(other => values[other?.tokenEnv] === value)) {
+      refused('add_token_shared');
+      continue;
+    }
+    if (!await privateRoot(profile.writeRoot)) { refused('add_write_root_refused'); continue; }
+    let inside = false;
+    for (const path of kept) inside ||= await overlaps(profile.writeRoot, path);
+    if (inside) { refused('add_write_root_refused'); continue; }
+    let shared = false;
+    for (const other of others) {
+      if (typeof other?.writeRoot === 'string') shared ||= await overlaps(profile.writeRoot, other.writeRoot);
+    }
+    if (shared) { refused('add_write_root_shared'); continue; }
+    result.set(profile.tenant, Object.freeze({ ...profile, real: base.real }));
+  }
+  return result;
+}
