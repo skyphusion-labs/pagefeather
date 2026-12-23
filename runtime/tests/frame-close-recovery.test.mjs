@@ -8,7 +8,7 @@ import { createUndoLog } from '../undo-log.mjs';
 import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../index/db-bridge.mjs';
 import { ocReqBegin } from '../index/object-cache.mjs';
 import { cronFrame } from '../index/cron.mjs';
-import { readFileSync } from 'node:fs';
+import { engineSrc } from './engine-src.mjs';
 
 function site() {
 	const d = new DatabaseSync(':memory:');
@@ -225,7 +225,7 @@ test('#3990 the recovery of a cron leg deletes the files of the rolled-back requ
 	s.u.recover = () => ({ req: 'A', r2: ['k1'] });
 	await cronLeg(s, async () => {}, { deleteFrameR2: async (...a) => { calls.push(a); } });
 	assert.deepEqual(calls, [['A', ['k1']]]);
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src.slice(src.indexOf('const cronCtx = {')).split('};')[0], /deleteFrameR2: \(req, keys\) => deleteFrameR2\(req, keys\)/);
 });
 async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
