@@ -62,6 +62,10 @@ Known limit. `pf-purge-budget`, the `wp-` and `site-` prefixes and the media buc
 
 ## Add or remove a site
 
+The CLI command `site remove` needs write access to the state folder for the
+site lock and record. Run it from a writable folder or use `--state <dir>`
+to select your existing state folder. The default is `./.pagefeather`.
+
 ```sh
 ./deploy/wfp/site add news       # one command; refuses if any part of "news" already exists
 ./deploy/wfp/site remove blog    # one command; verifies every part is gone

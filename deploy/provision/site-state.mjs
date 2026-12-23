@@ -143,14 +143,22 @@ const isStale = (l, start = startOf) => {
 // never remove a lock another command made after it looked. The owner removes the lock only while it still holds its token.
 // opts.link and opts.between (called once the steal guard is held, before the lock is read again) are for tests.
 export async function withLock(dir, site, fn, { link = linkSync, between } = {}) {
-  const made = mkdir700(sitesDir(dir));
-  secureState(dir);
+  const prepare = (operation) => {
+    try { return operation(); } catch (e) {
+      if (['EACCES', 'EPERM', 'EROFS'].includes(e.code)) {
+        refuseStateDir(`Cannot write to ${dir}. The state folder holds the lock and site record. Run from a writable folder or give --state <dir>. Nothing was run.`);
+      }
+      throw e;
+    }
+  };
+  const made = prepare(() => mkdir700(sitesDir(dir)));
+  prepare(() => secureState(dir));
   const path = lockPath(dir, site);
   const guard = `${path}.steal`;
   const token = randomBytes(8).toString('hex');
   const body = `${process.pid}\n${ownStart()}\n${token}\n`;
   const mine = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  const fd = openSync(mine, 'wx', 0o600);
+  const fd = prepare(() => openSync(mine, 'wx', 0o600));
   try { writeSync(fd, body); } finally { closeSync(fd); }
   const held = (l) => fail('locked', `Another pagefeather command holds the lock for ${site} (${path}${l && Number.isInteger(l.pid) ? `, process ${l.pid}` : ''}). Wait for it to finish. If no pagefeather command is running, remove ${path} and run again. Nothing was run.`);
   const take = () => {
