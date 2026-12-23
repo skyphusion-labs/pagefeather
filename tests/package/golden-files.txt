@@ -64,7 +64,6 @@ deploy/wfp/outbound/worker.js
 management/actions.mjs
 management/auth.mjs
 management/authorize.mjs
-management/client-routes.mjs
 management/bundle/dist/bunny/service.mjs
 management/bundle/dist/cloudflare/service.mjs
 management/bundle/dist/local/node-runner.mjs
@@ -72,6 +71,7 @@ management/bundle/dist/local/service.mjs
 management/bundle/manifest.json
 management/bundle/verify.mjs
 management/bunny-driver.mjs
+management/client-routes.mjs
 management/commands.mjs
 management/d1-driver.mjs
 management/execution.mjs
