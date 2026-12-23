@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRetirer } from '../runtime-drop.mjs';
 import { applyGate, needGc } from './require-env.mjs';
-import { createRuntimeLife } from '../index/runtime-life.mjs';
+import { createRuntimeLife, OPEN_FILES_LINE } from '../index/runtime-life.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
 
 const fakePhp = (name) => ({ name });
@@ -88,7 +88,7 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	assert.match(drop, /rt\.retirer\.retire\(held\)/);
 	assert.doesNotMatch(drop, /\bawait\b|\.then\(|waitUntil|\bPromise\./, 'no continuation in the drop');
 	// #1087: the run is withDbRun(dbHandler, fn) (approach A's MySQL connection lives the run); the bracket is unchanged.
-	assert.match(code, /rt\.retirer\.runStart\(\);\n\t+try \{\n\t+return await (?:fn\(\)|withDbRun\(dbHandler, fn\));[^\n]*\n\t+\} finally \{\n\t+dropRefused\(tag\);[^\n]*\n\t+rt\.retirer\.runEnd\(\);/, 'withPhp brackets every run, and looks for a refused growth (#3819) before the reap');
+	assert.match(code, /rt\.retirer\.runStart\(\);\n\t+try \{\n\t+return await (?:fn\(\)|withDbRun\(dbHandler, fn\));[^\n]*\n\t+\} finally \{\n\t+if \(runEp === runEpoch && dropSpent\(tag\)\) runtimeDrops\+\+;[^\n]*\n\t+rt\.retirer\.runEnd\(\);/, 'withPhp brackets every run, and looks for a refused growth (#3819) before the reap');
 	// A boot that finished after a drop: with reuse off it is queued, never released on the spot (a caller may still use
 	// it). With reuse on (#724 review, finding 4) its callers are handed the current runtime instead, so nothing runs
 	// on it, and it is released at once (its memory comes back as the offer).
@@ -108,9 +108,9 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 
 // #3819: a runtime whose memory was refused a growth can be damaged inside PHP: the next request on it died with "null
 // function". The check is where every PHP run ends (withPhp, checked above), so an early answer or a cron leg cannot skip it.
-function lifeWith(pfGrowRefused) {
+function lifeWith(pfGrowRefused, streams = []) {
 	const exited = [];
-	const php = { exit: () => exited.push('exit'), [__private__dont__use]: { HEAPU8: { length: 121 * 1048576 }, pfGrowRefused } };
+	const php = { exit: () => exited.push('exit'), [__private__dont__use]: { HEAPU8: { length: 121 * 1048576 }, pfGrowRefused, FS: { streams } } };
 	const rt = { lastBootedPhp: php, bootPromise: Promise.resolve({ php }), bootGen: 0, runtimeSerial: 1, runtimeServed: 9, droppedAtSerial: new WeakMap(), memOf: new WeakMap() };
 	const life = createRuntimeLife(rt, { env: {}, importsMemory: true });
 	rt.retirer = createRetirer(life.releaseRuntime);
@@ -122,17 +122,39 @@ test('#3819: a run that was refused memory drops its runtime when it ends; a run
 	t.mock.method(console, 'error', (l) => lines.push(JSON.parse(l)));
 	const kept = lifeWith(undefined);
 	kept.rt.retirer.runStart();
-	assert.equal(kept.life.dropRefused('x'), false);
+	assert.equal(kept.life.dropSpent('x'), false);
 	kept.rt.retirer.runEnd();
 	assert.ok(kept.rt.bootPromise, 'the control: nothing refused, the runtime stays');
 	assert.deepEqual([kept.exited, lines], [[], []]);
 
 	const bad = lifeWith(122 * 1048576);
 	bad.rt.retirer.runStart();
-	assert.equal(bad.life.dropRefused('cron'), true);
+	assert.equal(bad.life.dropSpent('cron'), true);
 	assert.equal(bad.rt.bootPromise, null, 'the next run boots a new runtime');
 	assert.deepEqual(bad.exited, [], 'not released while the run executes');
 	bad.rt.retirer.runEnd();
 	assert.deepEqual(bad.exited, ['exit']);
 	assert.deepEqual(lines, [{ m: 'php-grow-refused', wasmMiB: 121, wantedMiB: 122, rtServed: 9, tag: 'cron' }]);
+});
+
+test('#3819: a runtime that is running out of files is replaced when its run ends, and is counted once', (t) => {
+	const lines = [];
+	t.mock.method(console, 'log', (l) => lines.push(JSON.parse(l)));
+	const open = (n) => Array.from({ length: n }, () => ({}));
+	const below = lifeWith(undefined, open(OPEN_FILES_LINE - 1));
+	assert.equal(below.life.dropSpent('x'), false);
+	// Closed files leave null entries: they are not open.
+	const closed = lifeWith(undefined, [...open(10), ...Array(OPEN_FILES_LINE).fill(null)]);
+	assert.equal(closed.life.dropSpent('x'), false);
+	assert.ok(below.rt.bootPromise && closed.rt.bootPromise, 'the controls stay');
+	assert.deepEqual(lines, []);
+
+	const full = lifeWith(undefined, open(OPEN_FILES_LINE));
+	full.rt.retirer.runStart();
+	assert.equal(full.life.dropSpent('page'), true);
+	assert.equal(full.life.dropSpent('page'), false, 'dropped already: not a second drop');
+	assert.equal(full.rt.bootPromise, null, 'the next run boots a new runtime');
+	full.rt.retirer.runEnd();
+	assert.deepEqual(full.exited, ['exit']);
+	assert.deepEqual(lines.filter((l) => l.m === 'php-files-recycle'), [{ m: 'php-files-recycle', openFiles: OPEN_FILES_LINE, rtServed: 9, tag: 'page' }]);
 });

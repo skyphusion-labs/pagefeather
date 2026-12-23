@@ -166,7 +166,7 @@ async function retireForReset() {
 		rt.resetting = false;
 	}
 }
-const { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRefused, dropRuntimeIdle } = createRuntimeLife(rt, {
+const { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropSpent, dropRuntimeIdle } = createRuntimeLife(rt, {
 	get env() { return ENV; },
 	importsMemory,
 });
@@ -343,7 +343,8 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			try {
 				return await withDbRun(dbHandler, fn); // #1087: approach A's MySQL connection lives exactly this run
 			} finally {
-				dropRefused(tag); // #3819: queued here, released by runEnd
+				// #3819: queued here, released by runEnd. #4242: a run the lock already ended must not drop the next run's runtime.
+				if (runEp === runEpoch && dropSpent(tag)) runtimeDrops++;
 				rt.retirer.runEnd();
 				if (runEp === runEpoch) liveRuns--;
 				if (runTrace) console.log(JSON.stringify(phpRunLine(ISOLATE_ID, runStart, Date.now(), tag)));
