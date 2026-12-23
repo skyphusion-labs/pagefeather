@@ -1614,7 +1614,7 @@ def prepare_runtime(p, checkout, tmp):
     if p.kind != ADD or len(p.pos) < 2:
         return
     bunny = p.edge == "bunny" and p.pos[1] == "add"
-    if not bunny and not (p.edge == "azion" and p.pos[1] in ("setup", "build", "restore")):
+    if not bunny and not (p.edge == "azion" and p.pos[1] in ("setup", "build", "restore", "add")):
         return
     # No provider variables, inherited npm configuration, engine overrides or operator caches.
     env = {"PATH": os.environ.get("PATH", ""), **private_env_dirs(tmp)}

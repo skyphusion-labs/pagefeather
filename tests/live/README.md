@@ -46,10 +46,11 @@ must match the selected version and archive digest.
 ### Private build inputs (#4158)
 
 Keep the checkout passed to `--source` clean, including ignored files. For
-published 0.7.2 cases that add a Bunny site or run Azion setup, build or
-restore, the driver verifies the source and its temporary clone. In the
+published 0.7.2 cases that add a Bunny site or run Azion setup, build,
+restore or add, the driver verifies the source and its temporary clone. In the
 clone's `runtime` directory it runs `npm ci` with lifecycle scripts disabled.
-For Bunny it also runs `bash prepare.sh` to fetch and verify the pinned engine
+Azion add needs its own install to bundle the operations Worker, even after
+a successful setup. For Bunny the driver also runs `bash prepare.sh` to fetch and verify the pinned engine
 and copies the generated loader to `vendor/php_8_3.mjs`.
 
 These steps use separate private tool directories and receive no provider

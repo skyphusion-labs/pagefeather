@@ -53,7 +53,8 @@ args = sys.argv[1:]
 if "--source" in args:
     source = args[args.index("--source") + 1]
     runtime = os.path.join(source, "runtime")
-    if args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"]):
+    if args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"],
+                    ["azion", "add"], ["site", "add"]):
         assert os.path.isfile(os.path.join(runtime, "node_modules", "prepared"))
         assert os.path.isfile(os.path.join(runtime, "vendor", "php_8_3.mjs")) == (args[0] == "bunny")
     with open(os.path.join(source, "ignored-build"), "w") as f:
@@ -1000,6 +1001,15 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
                                "--wordpress-archive", SCR + "/wp.zip", "--out", SCR + "/site.mjs"], "ls1220-azbuild")
     rc, rows, _, _ = drive([build], header={"source_sha": SRCSHA})
     ok("Azion build receives the same runtime dependencies", rc == 0 and rows["az-build"]["status"] == "pass")
+    azprep = Path(DD + "ls1220-azprep")
+    azprep.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (azprep / "site.json").write_text(json.dumps(dict(name="pf-azion-prep", account_id=ID_A,
+                                                    backend="sqlite", workers_subdomain="example")))
+    for cid, command in (("az-add", ["azion", "add", DD + "ls1220-azprep"]),
+                         ("az-site", ["site", "add", "ls1220-azprep", "--edge", "azion", "--state", DD + "ls1220-azprep"])):
+        add = wcase(cid, command + ["--source", SRC], "ls1220-azprep")
+        rc, rows, _, _ = drive([add], header={"source_sha": SRCSHA})
+        ok(cid + " receives dependencies for the ops worker in a fresh clone", rc == 0 and rows[cid]["status"] == "pass")
     npm.write_text("#!/bin/sh\nexit 0\n")
     ok("a failed loader step refuses Bunny before CLI launch", row_refused(
         [src_case("loader", "ls1220-loader")], "loader", "loader", header={"source_sha": SRCSHA}))
