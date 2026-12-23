@@ -24,7 +24,19 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from http_no_redirect import opener_for_context, urlopen_no_redirect
+
+
+# Rollback bundles and operator tools also ship cf_retry.py alone (#3786).
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def opener_for_context(context):
+    return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context)).open
+
+
+urlopen_no_redirect = urllib.request.build_opener(NoRedirect()).open
 
 TRIES = 4
 BASE_S = 2

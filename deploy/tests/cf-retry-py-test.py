@@ -21,7 +21,6 @@ for _k in ("CF_RETRY_TRIES", "CF_RETRY_BASE_S", "CF_RETRY_AFTER_MAX_S"):
     os.environ.pop(_k, None)  # the vectors are the defaults
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(HERE, "..", "lib")
-sys.path.insert(0, LIB)
 spec = importlib.util.spec_from_file_location("cf_retry", os.environ.get("CF_RETRY_HELPER") or os.path.join(LIB, "cf_retry.py"))
 cf_retry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cf_retry)

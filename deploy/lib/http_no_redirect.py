@@ -1,15 +1,5 @@
-"""Open an HTTP request without forwarding its headers to a redirect target."""
+"""Share the redirect policy of the standalone API helper with non-API requests."""
 
-import urllib.request
+from cf_retry import NoRedirect, urlopen_no_redirect
 
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def opener_for_context(context):
-    return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context)).open
-
-
-urlopen_no_redirect = urllib.request.build_opener(NoRedirect()).open
+__all__ = ["NoRedirect", "urlopen_no_redirect"]
