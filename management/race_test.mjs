@@ -10,13 +10,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BUNNY_WRITES_ENABLED, bunnyDriver, ungatedBunnyDriver } from './bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver, ungatedD1Driver } from './d1-driver.mjs';
-import { fakeD1, fakePipeline } from './fixtures/hosted-databases.mjs';
+import { fakeD1, fakeHostedFetch, fakePipeline } from './fixtures/hosted-databases.mjs';
 import { callStore, MARK, withoutWriterRow } from './race/call.mjs';
 import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contract.mjs';
 import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
 import { DEFECTS, runFlow } from './race/flow.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
+import { operatorTest, SUITE_MAX_ROWS } from './race/operator.mjs';
+import { CASE_NAMES } from './fixtures/operator-contract.mjs';
 import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
 import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
@@ -620,8 +622,8 @@ test('move test: the judge reads the stored rows', () => {
   assert.deepEqual(faults([row('grant.add', '1')], [{ claimId: '1', kind: 'refused' }]), ['a refused write is stored']);
 });
 
-test('move test: the command knows only its three tests', async () => {
-  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race, --test move or --test passkeys/);
+test('move test: the command knows only its tests', async () => {
+  for (const name of ['other', 'constructor']) await assert.rejects(main(['check', '--test', name]), /--test race, --test move, --test passkeys or --test operator/);
 });
 
 const flowPart = async (adapt, options) => {
@@ -1235,7 +1237,7 @@ test('the result shows only the regions that the provider shows', async () => {
   }
 });
 
-function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404, answers = [] } = {}) {
+function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker = false, verify = 200, nameStatus = 404, answers = [], rows = 0, analytics = {} } = {}) {
   const d1 = new Map(), scripts = new Map(workers.map(name => [name, []])), log = [];
   const fetcher = async (input, { method, body, headers }) => {
     const url = new URL(input), path = url.pathname.replace('/client/v4/accounts/' + ACCOUNT, '');
@@ -1244,6 +1246,11 @@ function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker =
     if (url.hostname.endsWith('.workers.dev') && (answers.shift() ?? 200) !== 200) return new Response('', { status: 404 });
     if (url.hostname.endsWith('.workers.dev')) return scripts.has(url.hostname.split('.')[0]) ? Response.json({ ok: true, value: { colo: 'EWR', database: 'WEUR' } }) : new Response('', { status: 404 });
     assert.equal(headers.authorization, 'Bearer ' + KEY);
+    if (path === '/client/v4/graphql') {
+      assert.deepEqual(JSON.parse(body).variables, { accountTag: ACCOUNT, day: new Date().toISOString().slice(0, 10) });
+      const groups = rows ? [{ sum: { rowsWritten: rows } }] : [];
+      return Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: groups }] } }, errors: null, ...analytics });
+    }
     if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
     if (path === '/workers/subdomain') return reply({ subdomain: 'test-name' });
     if (path === '/workers/scripts') return reply([...scripts.keys()].map(id => ({ id })));
@@ -1312,11 +1319,88 @@ test('no Worker is uploaded if its name is not shown to be free', async () => {
       const fake = fakeCloudflare({ nameStatus });
       const { result } = await run(dir, fake, onCloudflare);
       assert.match(result.cause.what, /not shown to be free/);
-      assert.ok(fake.log.every(([method]) => method === 'GET' || method === undefined), JSON.stringify(fake.log.map(([m]) => m)));
+      assert.ok(fake.log.every(([method, path]) => method === 'GET' || method === undefined || path === '/client/v4/graphql'), JSON.stringify(fake.log.map(([m]) => m)));
       assert.equal(result.verdict, 'fail');
       assert.equal(result.teardown.everythingInTheRecordIsGone, true);
     })();
   }
+});
+
+// The operator command suite (#3867) as a live run, with fake providers and SQLite behind the API of
+// each store. This is no result for a live provider.
+async function suiteRun(dir, fake, name, more = {}, { maxRows } = {}) {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  const test = operatorTest({ RACE_CF_ACCOUNT_ID: ACCOUNT, RACE_CF_API_TOKEN: KEY, RACE_BUNNY_API_KEY: KEY },
+    { fetchImpl: fakeHostedFetch(db), pause: now, ...(maxRows !== undefined && { maxRows }) });
+  const options = { ...test.options, wait: now };
+  try {
+    return await run(dir, fake, { name, provider: fetcher => name === 'd1' ? cloudflare({ account: ACCOUNT, token: KEY, fetcher, ...options })
+      : bunny({ key: KEY, fetcher, ...options }),
+    live: { race: test.race, check: test.check, plan: test.plan, maxRows: test.maxRows, ...more } });
+  } finally { db.close(); }
+}
+
+test('live operator suite on D1: one database, no Worker, every case', workspace(async dir => {
+  const fake = fakeCloudflare({ workers: ['another'] });
+  const { result, record, lines } = await suiteRun(dir, fake, 'd1');
+  assert.equal(result.verdict, 'pass', lines.join('\n'));
+  assert.deepEqual(result.race.cases.map(row => row.name), CASE_NAMES);
+  assert.equal(result.race.control.verdict, 'red, as expected');
+  assert.ok(result.race.usage.written > 100 && result.race.usage.written < SUITE_MAX_ROWS / 2, String(result.race.usage.written));
+  assert.deepEqual(record.resources.map(({ type, state }) => [type, state]), [['d1', 'deleted']]);
+  assert.match(record.resources[0].name, /^ms1223-[a-f0-9]{4}$/);
+  assert.deepEqual([...fake.d1.keys()], []);
+  assert.ok(fake.log.every(([, path]) => !path.startsWith('/workers/')));
+  assert.equal(result.teardown.everythingInTheRecordIsGone, true);
+}));
+
+test('live operator suite on Bunny Database: one database with the name of the sprint, every case', workspace(async dir => {
+  const fake = fakeBunny();
+  const { result, record, lines } = await suiteRun(dir, fake, 'bunny');
+  assert.equal(result.verdict, 'pass', lines.join('\n'));
+  assert.equal(result.race.executed, CASE_NAMES.length);
+  assert.match(record.resources[0].name, /^ms1223-[a-f0-9]{4}$/);
+  assert.deepEqual([...fake.live.keys()], ['db_other']);
+}));
+
+test('the operator suite stops at its limit of written rows, and the database is deleted', async () => {
+  // Low enough to stop in the set up of the store, then in the cases.
+  for (const [maxRows, check] of [[10, result => assert.match(result.cause.what, /at its limit of 10 written rows/)],
+    [400, result => assert.ok(result.race.usage.written <= 420 && result.race.cases.some(row => row.result === 'fail'), JSON.stringify(result.race.usage))]]) {
+    await workspace(async dir => {
+      const fake = fakeCloudflare();
+      const { result } = await suiteRun(dir, fake, 'd1', {}, { maxRows });
+      assert.equal(result.verdict, 'fail');
+      check(result);
+      assert.equal(fake.d1.size, 0);
+    })();
+  }
+});
+
+test('a D1 run that could pass the daily limit of rows is "not run", and creates nothing (#4128)', async () => {
+  for (const [options, message] of [[{ rows: 98001 }, /wrote 98001 D1 rows today, and this run can write 2000/], [{ rows: 100000 }, /wrote 100000 D1 rows/],
+    [{ analytics: { errors: [{ message: 'no access' }] } }, /could not be read/], [{ analytics: { data: null } }, /could not be read/],
+    [{ analytics: { data: { viewer: { accounts: [] } } } }, /could not be read/]]) {
+    await workspace(async dir => {
+      const fake = fakeCloudflare(options), lines = [];
+      const provider = cloudflare({ account: ACCOUNT, token: KEY, fetcher: fake.fetcher, wait: now, worker: false });
+      const result = await live('d1', provider, { recordPath: join(dir, 'record.json'), revision: 'rev', date: 'today',
+        check: async () => passed, race: async () => assert.fail('the run started'), maxRows: 2000, log: line => lines.push(line) });
+      assert.equal(result.verdict, 'not run', lines.join('\n'));
+      assert.match(result.cause, message);
+      assert.equal(fake.d1.size, 0);
+      assert.ok(fake.log.every(([method, path]) => method === 'GET' || path === '/client/v4/graphql'));
+      assert.equal(existsSync(join(dir, 'record.json')), false);
+    })();
+  }
+  // At the limit, not past it: the run starts.
+  await workspace(async dir => {
+    const fake = fakeCloudflare({ rows: 80000 });
+    const { result } = await run(dir, fake, onCloudflare);
+    assert.equal(result.verdict, 'pass');
+    assert.equal(result.limitOfWrittenRows, 20000);
+  })();
 });
 
 test('a run that made no secret says that none was recorded', async () => {

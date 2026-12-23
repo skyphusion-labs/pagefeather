@@ -13,6 +13,8 @@ export const PROOF_WAIT = 2000;
 const repository = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 
 export class Stop extends Error {}
+// The run did not start, and nothing was created. This is no result of a test.
+export class NotRun extends Stop {}
 
 export function outside(path) {
   const full = join(realpathSync(dirname(resolve(path))), basename(path));

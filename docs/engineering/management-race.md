@@ -370,6 +370,45 @@ The result has the number of requests and written rows for each case. Offline, a
 makes about 1,900 requests and writes about 6,200 rows. It uses the same resources,
 limits, record and teardown as the race.
 
+## The operator command suite
+
+[`operator-contract.mjs`](../../management/fixtures/operator-contract.mjs) is one list of
+19 cases for the operator commands (`pagefeather manage`). The same list runs on local
+SQLite, D1 and Bunny Database. Each command goes through the command code and the
+shipped store driver.
+
+The cases are: add a tenant, a principal and a site; the site list; enroll; policy;
+suspend; resume; grant add and remove; token issue, rotate and revoke; passkey link,
+pending, accept and revoke; a suspension stops a queued change; a refused command writes
+nothing; the audit row is in the same transaction as the change; and, on Bunny Database, a
+removal that the store lost is "not confirmed".
+
+- One seeded failure runs after the cases. The store says that it added a grant, and
+  stores nothing. The check of "grant add" must be red. If it is not red, the run is
+  `not valid`.
+- The report has each case by name. The run fails if a case did not run.
+- For the audit case, the store gets one statement that the database refuses, at the end
+  of the batch. No audit row and no change may remain.
+- `management/operator-suite_test.mjs` runs the list offline, on local SQLite, and on the
+  D1 and Bunny Database drivers with a simulated HTTP API. That is not a live result.
+
+```sh
+node management/race/cli.mjs check --test operator
+node management/race/cli.mjs run d1 --test operator --record /path/d1-operator-record.json --result /path/d1-operator-result.json
+node management/race/cli.mjs run bunny --test operator --record /path/bunny-operator-record.json --result /path/bunny-operator-result.json
+node management/race/cli.mjs down --test operator --record /path/d1-operator-record.json
+```
+
+A live run of this suite uses the run record, the delete proof and the teardown of the
+race. It creates one database, `ms1223-<4 hex>`, and no Worker. It calls the database
+through the HTTP API of the provider. An offline run counts about 640 written rows, and
+the run stops before 2,000. The count is an estimate from the statements and the index
+entries.
+
+The suite does not show the passkey routes of a deployed service, or a registration
+in a browser. It writes the pending passkey with the same store calls that the route
+uses.
+
 ## Live
 
 A person runs this. No workflow holds a key for it. Commit all changes in
@@ -388,7 +427,8 @@ The command reads keys only from the environment:
 
 - D1: `RACE_CF_ACCOUNT_ID` and `RACE_CF_API_TOKEN`. The token must be a token of
   the account and must end within 24 hours. The run cannot read its scope, so
-  check that yourself. It needs D1 edit and Workers Scripts edit.
+  check that yourself. It needs D1 edit, Account Analytics Read and, for each test
+  but the operator suite, Workers Scripts edit.
 - Bunny: `RACE_BUNNY_API_KEY`.
 
 It creates these resources and deletes them at the end:
@@ -415,6 +455,22 @@ before it creates anything. If you expect some, give the numbers with
 
 A race run writes about 7,000 rows. It counts its writes and stops before 20,000. All
 rows are synthetic.
+
+### The daily limit of D1
+
+The free plan of D1 permits 100,000 written rows each day for one account. A day starts at
+00:00 UTC. Before a D1 run creates anything, the command reads the rows that all
+databases of the account wrote today, from the GraphQL analytics API
+(`d1AnalyticsAdaptiveGroups`). If that number plus the limit of the run (20,000, or 2,000
+for the operator suite) is more than 100,000, or if the number cannot be read, the result
+is `not run`. That is not a `fail`.
+
+The analytics can be late. A run that ended a short time before can be missing from the
+number, so do not take it as exact.
+
+A full set of D1 runs writes about 18,000 rows: the race 7,000, the state move 4,500, the
+passkey flow 6,200 and the operator suite 640. The end-to-end harness writes more. Its
+rows are not measured, and it does not read this number before it starts.
 
 ## The run record
 
