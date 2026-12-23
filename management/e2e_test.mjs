@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
+import { buildPackages } from '../tests/management/e2e-upgrade.mjs';
 import { runManage } from './install/command.mjs';
 import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
@@ -13,6 +14,10 @@ import { freshOf } from './fixtures/fake-providers.mjs';
 const dist = await Deno.makeTempDir({ prefix: 'pf-dist-' });
 await build(dist);
 globalThis.addEventListener('unload', () => Deno.removeSync(dist, { recursive: true }));
+// The two npm packages of the upgrade steps, for the runs of the whole order.
+const built = await Deno.makeTempDir({ prefix: 'pf-build-' });
+const packages = buildPackages(built);
+globalThis.addEventListener('unload', () => Deno.removeSync(built, { recursive: true }));
 
 Deno.test('e2e: the revision is the commit, says that there are changes, or is not known', async () => {
   const folder = await Deno.makeTempDir();
@@ -125,7 +130,7 @@ Deno.test('simulated cloudflare: e2e reads that only the switch changed', async 
 Deno.test('simulated local: e2e runs the whole order', async () => {
   const work = await Deno.makeTempDir(), lines = [];
   try {
-    const code = await runE2e({ provider: 'local', work, env: {}, expiryWait: 0, out: line => lines.push(line) });
+    const code = await runE2e({ provider: 'local', work, env: {}, expiryWait: 0, packages, out: line => lines.push(line) });
     const report = lines.join('\n');
     assert.equal(code, 3, report);
     const expired = 'refused: an expired challenge', allowed = notApplicable('local');
@@ -153,8 +158,9 @@ for (const provider of ['cloudflare', 'bunny']) {
     const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
     try {
       const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
-        fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0, bundleDirectory: dist },
-        out: line => lines.push(line) });
+        // No bundleDirectory: each package deploys its own bundles.
+        fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0 },
+        packages, out: line => lines.push(line) });
       const report = lines.join('\n');
       assert.equal(code, 3, report);
       assert.match(report, /^0 failed, 1 not run that had to run$/m);
