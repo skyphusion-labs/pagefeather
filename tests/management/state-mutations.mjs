@@ -323,6 +323,11 @@ const suiteMutants = [
   ['OS02', 'fixtures/operator-contract.mjs', "const complete = results.map(row => row.name).join('\\n') === CASE_NAMES.join('\\n');", 'const complete = true;', 'a run is not valid if'],
   ['OS03', 'fixtures/operator-contract.mjs', 'red = why(error) === SEEDED_RED;', 'red = true;', 'a run is not valid if'],
   ['OS04', 'fixtures/operator-contract.mjs', '.map(match => match[1]));', ".map(match => match[1]).filter(name => name !== 'approvals'));", 'a refused command that writes to the approvals'],
+  // The grant for the tenant only (#4255): its removal keeps the grant of the site, and list says which is which.
+  ['OS05', 'store.mjs', 'won => [sql`DELETE FROM grants WHERE ${match} AND ${won}`]);',
+    'won => [sql`DELETE FROM grants WHERE tenant = ${tenant} AND principal = ${principal} AND action = ${action} AND ${won}`]);',
+    'operator suite on local SQLite'],
+  ['OS06', 'install/operator.mjs', "row.site === null ? 'the tenant' : 'this site'", "'this site'", 'operator suite on local SQLite'],
 ];
 // The hosts. The named case of bunny-names_test.mjs must fail.
 const hostMutants = [

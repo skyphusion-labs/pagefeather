@@ -201,6 +201,20 @@ export const CASES = Object.freeze([
     waited(w, await done(w, ['grant', 'remove', ...at('ungrant'), ...grantOf('sites.write')]));
     want(!await listed(w, 'ungrant', /grant p sites\.write: this site/), 'grant remove: the grant is still listed');
   }],
+  // One person holds one action on a site and on the tenant: two grants (#4246, #4252).
+  ['grant for the tenant only', async w => {
+    await done(w, ['site', 'add', ...at('both')]);
+    const onTenant = ['--tenant', 't', '--tenant-only', ...grantOf(actions.siteRead)];
+    const onSite = [...at('both'), ...grantOf(actions.siteRead)];
+    const ofTenant = /grant p sites\.read: the tenant/, ofSite = /grant p sites\.read: this site/;
+    await done(w, ['grant', 'add', ...onSite]);
+    await done(w, ['grant', 'add', ...onTenant]);
+    want(await listed(w, 'both', ofTenant), 'grant for the tenant: list does not show it as the tenant');
+    want(await listed(w, 'both', ofSite), 'grant for the tenant: list does not show the grant of the site');
+    waited(w, await done(w, ['grant', 'remove', ...onTenant]));
+    want(!await listed(w, 'both', ofTenant), 'grant for the tenant: it is still listed after its removal');
+    want(await listed(w, 'both', ofSite), 'grant for the tenant: its removal took the grant of the site');
+  }],
   ['token issue', async w => {
     const { id, secret } = await token(w);
     want(await listed(w, 'base', new RegExp(`token ${id}: p, not revoked`)), 'token issue: list does not show it');

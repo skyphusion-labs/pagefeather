@@ -11,7 +11,7 @@ import { clean } from './noreply.mjs';
 import { Stop } from './record.mjs';
 
 export const SUITE_PREFIX = 'ms1223-';
-// An offline run counts 635 written rows. The run stops before it can pass this limit.
+// An offline run counts 651 written rows. The run stops before it can pass this limit.
 export const SUITE_MAX_ROWS = 2000;
 
 // The rows of one statement. A change of the schema writes rows of the SQLite schema table: count 2. A
