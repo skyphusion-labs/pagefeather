@@ -263,6 +263,27 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     ok("3215: a symlink is not a failing-test file", rc == 0 and "failing tests" not in open(os.path.join(d, "R.md")).read())
 
+# #4079: a failed box never replaces an earlier result; the block says so. #4218: a release build is named.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp = os.path.join(d, "R.md"), os.path.join(d, "res.md")
+    fx = "| #9 T1 wp | Paid (t1) | 2026-02-0%d | n/a | %s `%s`, box `cq%sp-b01` | %s |\n"
+    good = fx % (1, "Release v0.7.2", "11111111", "aaaa", "**7 expected, 1 unexpected of 8**, skipped 0.")
+    bad = fx % (2, "Main", "22222222", "bbbb", "**STOP, box failed: JOB_FAILED; 1 expected, 0 unexpected of 1 seen.**")
+    def block_of(rows, tags="#9"):
+        open(rp, "w").write("<!-- conformance:begin run=%s -->\nx\n<!-- conformance:end -->\n" % tags)
+        open(sp, "w").write("| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n" + rows)
+        rc, out = run(d)
+        return open(rp).read() if rc == 0 else "rc %d %s" % (rc, out)
+    said = "T1, Paid (t1): a later run failed, so the WordPress result is from an earlier run."
+    b = block_of(good + bad)
+    ok("4079: a later failed box keeps the earlier result and says so", "| 7 of 8 |" in b and said in b and "22222222" not in b)
+    ok("4079: the same across two run tags", "| 7 of 8 |" in block_of(good + bad.replace("#9 ", "#10 "), "#9,#10") and said in open(rp).read())
+    b = block_of(bad + good)
+    ok("4079: a good run after a failed one has no such line", "| 7 of 8 |" in b and "a later run failed" not in b)
+    b = block_of(bad)
+    ok("4079: a box that only ever failed reads not measured", "| T1 | Paid (t1) | not measured |" in b and "a later run failed" not in b)
+    ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
+
 # Canary cells come from one round, never from the comparison or another canary.
 with tempfile.TemporaryDirectory() as d:
     rp, sp = os.path.join(d, "R.md"), os.path.join(d, "res.md")
@@ -280,10 +301,18 @@ with tempfile.TemporaryDirectory() as d:
        and "stock" not in block and "| 5 of 5 | not measured | not measured |" in block)
     ok("baseline unchanged", "4 of 5" in text and run(d, "--check")[0] == 0)
     write(new + old.replace("02-01", "02-02").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
-    ok("same-day later round invalidates a stale block", run(d, "--check")[0] == 1)
+    ok("4079: a later canary that measured nothing leaves the block as it is", run(d, "--check")[0] == 0 and open(rp).read() == text)
+    part = old.replace("02-01", "02-03")
+    write(new + part + part.replace(" wc ", " wp ").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**STOP, box failed: JOB_FAILED.**"))
     rc, out = run(d)
     block = open(rp).read().split("<!-- canary:begin latest -->")[1]
-    ok("unmeasured latest suite does not restore an older pass", rc == 0 and "cqaaaa" in block and "5 of 5" not in block)
+    ok("a later canary with one measured suite wins, with no backfill", rc == 0 and "cqaaaa" in block and "cqbbbb" not in block and "| not measured | 5 of 5 | not measured |" in block)
+    write(old.replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
+    rc, out = run(d)
+    ok("only unmeasured canaries read not measured", rc == 0 and "5 of 5" not in open(rp).read().split("<!-- canary:begin latest -->")[1])
+    write(new.replace("Main `12345678`", "Release v0.7.2 `12345678`"))
+    rc, out = run(d)
+    ok("4218: a release canary names its release", rc == 0 and "build `12345678` (v0.7.2)." in open(rp).read())
     write(new + new)
     ok("duplicate canary suite is refused", run(d)[0] == 2)
     write(new.replace("cqbbbbp", "cqaaaap"))

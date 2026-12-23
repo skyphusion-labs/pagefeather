@@ -181,7 +181,8 @@ class Classes(unittest.TestCase):
         self.assertEqual(ops.started, [SPARE])   # no third box
         self.assertEqual(st.cstate()["boxes"][SPARE]["end"]["code"], "TRANSIENT_REPEAT")
         self.assertTrue(o["closed"])
-        self.assertEqual((o["rows"], [i["code"] for i in o["issues"]]), ([], ["TRANSIENT_REPEAT"]))
+        self.assertEqual([i["code"] for i in o["issues"]], ["TRANSIENT_REPEAT"])
+        self.assertTrue(o["rows"] and all(SPARE in r and "box failed: TRANSIENT_REPEAT." in r for r in o["rows"]))   # #4079
 
     def test_a_transient_with_no_spare_stem_is_a_defect_with_a_code(self):
         st, ops, rec = F.build()
@@ -199,12 +200,12 @@ class Classes(unittest.TestCase):
         self.assertEqual(ops.started, [])
         self.assertEqual([i["code"] for i in o["issues"]], ["RERUN_NO_TIME"])
 
-    def test_a_defect_opens_an_issue_with_the_cause_and_makes_no_row(self):
+    def test_a_defect_opens_an_issue_with_the_cause_and_rows_that_say_the_box_failed(self):
         st, ops, rec = F.build()
         ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("node FAILED: reads [v18.1.0] @team #9 `x`", 11)
         o = run(st, ops)
         self.assertTrue(o["closed"])
-        self.assertEqual(o["rows"], [])
+        self.assertTrue(o["rows"] and all(r.endswith("| **STOP, box failed: NODE_V18.** |") for r in o["rows"]))   # #4079: the code only, never the line
         self.assertEqual([i["code"] for i in o["issues"]], ["NODE_V18"])
         body = o["issues"][0]["body"]
         for bad in ("@", "#9", "`x`"):
@@ -219,7 +220,7 @@ class Classes(unittest.TestCase):
         cs = st.cstate()["boxes"][STEM]
         self.assertEqual((cs["end"]["code"], cs["scan"]), ("SCAN_HIT", {"hits": 2, "patterns": {"cloudflare-token": 1, "mysql-url": 1}}))
         self.assertNotIn("SECRET-VALUE-XYZ", repr(o) + repr(st.cs_bytes))
-        self.assertEqual(o["rows"], [])
+        self.assertTrue(o["rows"] and all(r.endswith("| **STOP, box failed: SCAN_HIT.** |") for r in o["rows"]))   # #4079
         body = next(i["body"] for i in o["issues"] if i["code"] == "SCAN_HIT")
         self.assertIn("cloudflare-token 1", body)
         self.assertIn("mysql-url 1", body)
@@ -255,7 +256,7 @@ class Classes(unittest.TestCase):
         st, ops, rec = F.build(state="planned")
         o = run(st, ops)
         self.assertEqual(o["codes"], ["START_KILLED", STEM + ":START_KILLED"])   # #3376: a canary names its first defect as <stem>:<CODE>
-        self.assertTrue(o["closed"] and o["rows"] == [])
+        self.assertTrue(o["closed"] and o["rows"] and all("box failed: START_KILLED." in r for r in o["rows"]))   # #4079
 
     def test_kept_items_hold_the_round_open_and_an_issue_names_them_once(self):   # MUST 29, #2763 KEPT
         st, ops, rec = F.build()

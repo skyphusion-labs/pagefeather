@@ -52,6 +52,8 @@ The test accounts are disposable (Conrad, 2026-12-18). Anything else on them may
 - COLLECT: the `conformance-collect` runs. The pass output is the artifact `collect-out` (7 days). A refusal writes a refusal artifact and opens an issue titled `conformance COLLECT refused: secret check` (section 12 lists the others).
 - A box that is kept shows as one log line in the COLLECT run: `COLLECT kept <stem> <item>=<CODE> ...`. For a Cloudflare sweep that was not clean it reads `COLLECT kept <stem> cf=CF_NOT_CLEAN detail=<words>`. The words are the fixed baseline refusal words of that pass. They are not saved in the state. A word set that is not in the fixed form reads `other`.
 - The rows: the results PR that job `results-pr` opens. It may change only `docs/results.md` and the README block.
+  - A box whose job failed gets the row `**STOP, box failed: <CODE>.**`, with the counts seen if the arm was counted. The README keeps the earlier result of that tier and says that a later run failed. A canary with no measured suite does not change the README (#4079).
+  - The build cell reads `Release vX.Y.Z` when the commit is the commit of a final release tag, else `Main` (#4218). The job reads the tag list from GitHub. If it cannot, it stops with `API_TAGS` and opens no PR: run the failed job again.
 
 ### Reading a refusal code
 
@@ -60,7 +62,7 @@ A code is a fixed word. It never holds a value, a token id, an account id or a h
 1. Find the code in the tables of section 13 (START) and section 12 (COLLECT).
 2. A code that is not in a table: `git grep -n '"<CODE>"' tests/conformance/`. START codes are raised in `start.py`, `plan.py`, `sha.py`, `record.py`, `baseline.py` and `fw.py` under `tests/conformance/round/`. COLLECT codes are in `collect.py`, `classify.py`, `teardown.py`, `cstate.py`, `results.py` and `collect_main.py` in the same directory.
 3. Read what state it leaves. A refusal at the steps `inputs`, `pins` or `config` made no cloud call. Any later code can leave a round open: do the open-round duty below.
-4. A defect (an issue, no row) is not a flaky box. A transient end gets one re-run on a spare stem, and a second is a defect (`TRANSIENT_REPEAT`).
+4. A defect (an issue, and a row "STOP, box failed" (#4079)) is not a flaky box. A transient end gets one re-run on a spare stem, and a second is a defect (`TRANSIENT_REPEAT`).
 
 ### Open round: the lead's duty (threat model MUST 28)
 
@@ -333,20 +335,20 @@ Why: GitHub counts the last push. The approver must be someone other than the la
 |---|---|---|---|
 | PF_SHA missing | `plan.py` | `PF_SHA_MISSING` | START refuses (START PR) |
 | D1 baseline reads 0 tables | START baseline | (START) | START refuses |
-| node v18 on the box | `classify.py` text and exit 11 | `NODE_V18`, `NODE_INSTALL` | defect: issue, no row |
+| node v18 on the box | `classify.py` text and exit 11 | `NODE_V18`, `NODE_INSTALL` | defect: issue, and a row "STOP, box failed" (#4079) |
 | v0.5.0 grants 404 | `classify.py`, nothing measured | `GRANTS_404` | transient: one re-run |
 | arm cut | `classify.arm_cut_only`, fail closed: a missed total, duration within 120 s of ARM_SECS, at least one test run, `arm <a>_run_exit:124 end` in job.log, exactly one `job FAILED:` line whose items are all cut items, no non-zero seed or prepare exit, no KEPT, STILL UP, LEFT BEHIND, NOT removed or not shown gone | `ARM_CUT` | row "NOT RUN, arm cut" for that arm |
 | early transient death | exit codes 10, 12, 13, 14, 15, 24, 25 with no arm measured | `APT_LOCK`, `TF_DOWNLOAD`, `CLONE`, `TOKEN_VERIFY`, `FIXTURE_PRESIGN`, `AZURE_HOST_WAIT`, `BOX_STACK` | one re-run on a spare stem; a second is `TRANSIENT_REPEAT`; no spare `NO_SPARE_STEM`; no time `RERUN_NO_TIME`; not wired `RERUN_NOT_WIRED` (defects) |
-| other defect | exit 19, 20, 21, 22, 23, 26 or measured failure | `PREFLIGHT_REFUSED`, `SITE_STILL_UP`, `JOB_FAILED`, `STORE_FAILED` (26: only the store site arms failed, the suite rows stand), `BOX_JOB`, `MEASURED_FAILURE`, `UNCLASSIFIED` | issue with the cause, no row |
+| other defect | exit 19, 20, 21, 22, 23, 26 or measured failure | `PREFLIGHT_REFUSED`, `SITE_STILL_UP`, `JOB_FAILED`, `STORE_FAILED` (26: only the store site arms failed, the suite rows stand), `BOX_JOB`, `MEASURED_FAILURE`, `UNCLASSIFIED` | issue with the cause, and a row "STOP, box failed" (#4079) |
 | failing test names do not add up | `results.failures_incomplete` (COLLECT) and `open_pr` (PR job) | `FAILURES_INCOMPLETE` | no results PR; one issue with counts only; the artifact holds the round. See "The failing test names" above |
 | KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
 | scan hit | broker `scan_outputs` | `SCAN_HIT` | the outputs are NOT held: teardown purges the box prefix in R2 like any box (the files may hold the very value that hit, and a round closes only when nothing of ours is left). The issue lists each family and its count (names and counts only); to find the file and line, re-run the box. |
 | token not proven 404 | `teardown.revoke` | `REVOKE_NOT_PROVEN` | nothing fetched; box KEPT |
-| a FAILED box that COLLECT could not read | `collect._end_box`: the box status read `FAILED`, then the fetch, scan, classify or names step raised (pagefeather#3391) | `FAILED_UNREAD` | defect: issue, no row; the box is KEPT and never read again; in a canary it is a first defect and aborts the round. Limit: a FAILED box is not always a defect (`ARM_CUT` and the transient codes come from FAILED boxes too), so one reader failure on such a box stops the canary with no rerun |
+| a FAILED box that COLLECT could not read | `collect._end_box`: the box status read `FAILED`, then the fetch, scan, classify or names step raised (pagefeather#3391) | `FAILED_UNREAD` | defect: issue, and a row "STOP, box failed" (#4079); the box is KEPT and never read again; in a canary it is a first defect and aborts the round. Limit: a FAILED box is not always a defect (`ARM_CUT` and the transient codes come from FAILED boxes too), so one reader failure on such a box stops the canary with no rerun |
 | Cloudflare sweep not clean (for example D1 unreadable) | broker sweep read | `CF_NOT_CLEAN`, with `detail=<words>` on the kept line | KEPT |
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
-| box lost | `collect.run_collect`: a released box with no `done` or `FAILED` status object whose Vultr instance reads a clean 404 on two reads 5 s apart (a 200, a wrong label or a read error ends nothing; the stream is never read for this) | `BOX_LOST` | nothing read from the box (MUST 27); end saved, then the normal teardown; a canary aborts in the same pass; defect: issue, no row |
+| box lost | `collect.run_collect`: a released box with no `done` or `FAILED` status object whose Vultr instance reads a clean 404 on two reads 5 s apart (a 200, a wrong label or a read error ends nothing; the stream is never read for this) | `BOX_LOST` | nothing read from the box (MUST 27); end saved, then the normal teardown; a canary aborts in the same pass; defect: issue, and a row "STOP, box failed" (#4079) |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
 | lock release failed after close | lock read, delete or read-back failed | `LOCK_RELEASE_FAILED` | keeps the closing pass's rows and opens an issue with the step and code. A later pass releases a lock still owned by the closed round, verifies it is gone and emits zero rows. |
 
