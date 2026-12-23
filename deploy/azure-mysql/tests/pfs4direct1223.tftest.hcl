@@ -53,6 +53,7 @@ run "isolated_bootstrap" {
     condition = (
       !var.firewall_open_all && var.firewall_cloudflare && var.firewall_cloudflare_direct &&
       length(azurerm_mysql_flexible_server_firewall_rule.this) == 18 &&
+      azurerm_mysql_flexible_server_firewall_rule.this["additional-192-0-2-10"].start_ip_address == "192.0.2.10" &&
       azurerm_mysql_flexible_server_firewall_rule.this["additional-192-0-2-10"].end_ip_address == "192.0.2.10"
     )
     error_message = "Bootstrap needs both published sets plus the one supplied operator."

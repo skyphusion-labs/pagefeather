@@ -341,8 +341,10 @@ With `resource_group_name` and `server_name` unset (the `test` and `prod` files)
 
 ## Destroy
 
-Check the state key and server first. For direct MySQL, refresh the feed
-as shown above and pass both files from the repository root.
+Check the state key and server first. For direct MySQL, use the saved
+feed file from the last apply. Do not refresh it for teardown. Generate a
+new file only if you lost the saved one. Pass both files from the repository
+root.
 
 ```sh
 terraform -chdir=deploy/azure-mysql destroy -var-file="$site_tfvars" -var-file="$scratch/cloudflare-direct.tfvars.json"
