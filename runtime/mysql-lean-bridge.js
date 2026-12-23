@@ -12,7 +12,7 @@ import { mysqlTransport, connectDirect, directFailure } from './mysql-transport.
 import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
-import { createConnector, boundedQuery, queryTimeoutMs } from './connector.mjs';
+import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
 import { isConnectionFault, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
@@ -66,6 +66,14 @@ function replyOf(res) {
 	return { ok: true, columns: res.columns.map((f) => f.name), rows };
 }
 
+// #4323. WordPress handles missing tables and duplicate keys itself.
+// Server shutdown, network, lost-session and capacity errors end the run.
+const lostSession = new Set([1053, 1158, 1159, 1160, 1161, 1927, 2006, 2013, 2055, 4031]);
+function statementError(e) {
+	if (!LeanMysql.isStatementError(e) || CAP_ERRNOS.has(e.errno) || lostSession.has(e.errno)) return null;
+	return { ok: false, errno: e.errno, error: 'MYSQL_STATEMENT_ERROR (errno ' + e.errno + ')' };
+}
+
 async function runOnce(env, sql) {
 	let c = null;
 	try {
@@ -74,6 +82,8 @@ async function runOnce(env, sql) {
 		return replyOf(res);
 	} catch (e) {
 		if (env.MYSQL_TRANSPORT === 'direct') {
+			const statement = c && statementError(e);
+			if (statement) return { ...statement, statement: true };
 			const err = directFailure(e);
 			return { ok: false, error: err.message, errno: err.errno, conn: c };
 		}
@@ -120,7 +130,8 @@ export async function mysqlQuery(env, m) {
 		recordSessionState(sql);
 		return first;
 	}
-	const { conn, timedOut, ms, unsent, ...reply } = first;
+	const { conn, timedOut, ms, unsent, statement, ...reply } = first;
+	if (statement) return reply;
 	// #1359 (a): a query past the bound. Its connection is destroyed and never reused; the statement is never retried (it
 	// could wait the bound again); inside a transaction the run fails, as for a lost connection.
 	if (env.MYSQL_TRANSPORT === 'direct') {
@@ -176,6 +187,10 @@ export async function mysqlOneShot(env, sql) {
 		try {
 			res = await boundedQuery(c.query(sql), queryTimeoutMs(env)); // #1359 (a)
 		} catch (e) {
+			if (env.MYSQL_TRANSPORT === 'direct') {
+				const statement = statementError(e);
+				if (statement) return statement;
+			}
 			if (e && e.timedOut) {
 				log({ '@event': 'query-timeout', m: 'query-timeout', ms: e.ms, oneShot: true });
 				one.reset();
