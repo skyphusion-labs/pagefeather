@@ -508,6 +508,7 @@ jobs:
           bash deploy/tests/pdf-invoice-wiring-test.sh
           bash deploy/tests/frames-default-test.sh
           bash deploy/tests/a-render-test.sh
+          bash deploy/tests/mysql-stage-test.sh
           bash deploy/tests/pack-store-test.sh
           bash deploy/tests/page-cache-product-test.sh
           bash deploy/tests/observability-test.sh
@@ -1991,6 +1992,7 @@ jobs:
           node deploy/provision/tests/descriptor-table-test.mjs
           node deploy/provision/tests/a-site-config-test.mjs
           node deploy/provision/tests/hyperdrive-gate-test.mjs
+          node deploy/provision/tests/mysql-transport-test.mjs
           node deploy/provision/tests/measurement-flags-test.mjs
           node deploy/provision/tests/demo-test.mjs
           node deploy/provision/tests/custom-hostname-test.mjs

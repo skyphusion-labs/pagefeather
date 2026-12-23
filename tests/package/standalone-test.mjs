@@ -426,6 +426,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const a = await go(['status', 'store'], st, { extra });
   const blog = wp.out ? jp(wp.out, 'status blog') : {};
   const store = a.out ? jp(a.out, 'status store') : {};
+  ok('3748 existing sites report hyperdrive', store.database?.transport === 'hyperdrive');
+  const direct = [{ name: 'MYSQL_TRANSPORT', type: 'plain_text', text: 'direct' },
+    ...['HOST', 'USER', 'DATABASE', 'PASSWORD'].map(k => ({ name: 'MYSQL_DIRECT_' + k, type: 'secret_text' }))];
+  for (const [bindings, expected] of [[direct, 'direct'], [[...direct, A[0]], null], [direct.slice(1), null]]) {
+    const cf = makeCf();
+    seed(cf, 'directsite', [sa.TAG], bindings);
+    const reply = await go(['status', 'directsite'], cf, { extra: { siteFetchImpl: async () => new Response('ok') } });
+    const details = jp(reply.out, 'status directsite');
+    ok('3748 database selector ' + (expected || 'refusal'), expected
+      ? details.database?.transport === expected && !details.database.hyperdriveId
+      : reply.code === 3 && details.state === 'unreadable', reply.out);
+  }
+
   const missingSub = makeCf({ subdomain: null });
   seed(missingSub, 'blog', [sa.TAG], [{ ...WP[0], namespace_id: 'sqlite-namespace' }, ...WP.slice(1)]);
   const noSub = await go(['status', 'blog'], missingSub, { extra });

@@ -3,6 +3,12 @@
 #
 #   CLOUDFLARE_API_TOKEN=... ACCOUNT_ID=... NAME=my-site ./deploy/deploy.sh
 #
+# #3748 supervised offline render only (no Terraform, upload or switch):
+# VARIANT=a MYSQL_TRANSPORT=direct MYSQL_DIRECT_SECRETS_FILE=/private/site.json
+# NAME=... SITE_ORIGIN=https://... PLACEMENT=azure:... OC_KV_ID=...
+# ./deploy/deploy.sh --stage-mysql-direct
+# The supervisor supplies four site secrets in its own mode-0600 JSON file.
+# This path validates the input and emits only a config for review on stdout.
 # VARIANT (default b-do):
 #   b-do    PHP in a Durable Object, database on D1 (Workers Free or Paid)
 #   b-dosql PHP in a Durable Object, database in the same object (its SQLite);
@@ -82,11 +88,30 @@
 # `wrangler deploy --dry-run` and deploys nothing. .github/workflows/deploy-workers.yml runs it for
 # the sites in deploy/live-sites/.
 set -euo pipefail
+# Reject raw MYSQL_DIRECT_* before the first child (including dirname).
+for key in "${!MYSQL_DIRECT_@}"; do
+  [ "$key" = MYSQL_DIRECT_SECRETS_FILE ] || { echo "mysql_transport_refused" >&2; exit 2; }
+done
 # These commands use existing database bindings and never need the PlanetScale service token.
 unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/runtime"
+# shellcheck source=lib/mysql-transport.sh
+. "$ROOT/deploy/lib/mysql-transport.sh"
+mysql_transport_check || { echo "mysql_transport_refused" >&2; exit 2; }
+if [ "${MYSQL_TRANSPORT-}" = direct ]; then
+  # No provider credentials or caller-selected Worker flags enter this child.
+  [ "$#" = 1 ] && [ "$1" = --stage-mysql-direct ] || { echo "mysql_stage_refused" >&2; exit 2; }
+  config=$(env -i PATH="$PATH" MYSQL_TRANSPORT=direct VARIANT=a MYSQL_DIRECT_SECRETS_FILE="$MYSQL_DIRECT_SECRETS_FILE" \
+    NAME="${NAME:-}" SITE_ORIGIN="${SITE_ORIGIN:-}" PLACEMENT="${PLACEMENT:-}" OC_KV_ID="${OC_KV_ID:-}" \
+    bash "$ROOT/deploy/lib/mysql-render.sh") || { echo "mysql_stage_refused" >&2; exit 2; }
+  printf '%s\n' "$config"
+  exit 0
+fi
+for arg in "$@"; do
+  case "$arg" in --stage-mysql-direct) echo "mysql_transport_refused" >&2; exit 2 ;; esac
+done
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
 # #2235: one NAME shape rule (deploy/lib/site-name.sh), before NAME is used in any path, file name or API call.
 # shellcheck source=lib/site-name.sh
@@ -332,6 +357,9 @@ if [ "$CODE_ONLY" != 1 ]; then
 backend "$TF"; mkdir -p "$TF/sites"
 tf_init "$TF" -input=false -reconfigure >/dev/null || exit 1
 new_site_worker_guard || exit $?
+if [ "$VARIANT" = a ]; then
+  mysql_before=$(mysql_hyperdrive_version) || { echo "mysql_transport_refused" >&2; exit 2; }
+fi
 # 1a. Variant a with MYSQL=vultr: the database box, its own Terraform root.
 if [ "$VARIANT" = a ]; then
   if [ "${MYSQL:-external}" = vultr ]; then
@@ -529,6 +557,10 @@ fi
 log "deploy"
 # #754: the URL on wrangler's trigger line, never the first workers.dev URL in the output (a var such as
 # a var holding a workers.dev URL prints one in the bindings). deploy/deploy-url.sh. The origin check runs below, after the redaction.
+if [ "$VARIANT" = a ]; then
+  mysql_now=$(mysql_hyperdrive_version) || { echo "mysql_transport_refused" >&2; exit 2; }
+  [ "$mysql_before" = "$mysql_now" ] || { echo "mysql_transport_changed" >&2; exit 2; }
+fi
 deploy_code_and_secrets || { echo "deploy: the upload failed; the deploy stops" >&2; exit 1; }
 # #1428: the upload succeeded, and the data-plane apply already did. Record this run's inputs now.
 # CODE_ONLY never touches Terraform state, so it does not record.
