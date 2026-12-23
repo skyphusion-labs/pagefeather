@@ -536,6 +536,12 @@ Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no va
     release();
     await held;
 
+    // A file that comes after the check. The site lock is one: it is made when the record is
+    // taken. Only the exclusive create refuses it, and the text does not say nothing changed.
+    await refused(f.add('hand-over', ['--out', join(f.stateDir, 'sites/blog.lock')]),
+      /could not be made. The folder stays. The CLI record of the site no longer names its files/);
+    await unchanged();
+
     // A record of the CLI that names a file in the folder loses that name only.
     const done = await f.add('hand-over', ['--out', out]);
     assert.equal(done.code, 0);
