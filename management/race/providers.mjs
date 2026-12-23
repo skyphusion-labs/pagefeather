@@ -2,7 +2,7 @@
 // so the tests use a fake one. No key is ever printed.
 import { createHash, randomBytes } from 'node:crypto';
 import { errorType } from './noreply.mjs';
-import { create, PREFIX, Stop } from './record.mjs';
+import { create, NotRun, PREFIX, Stop } from './record.mjs';
 import { COMPATIBILITY_DATE, MAIN_MODULE, WORKER_LIFE, workerModules } from './modules.mjs';
 
 const TIMEOUT = 30000;
@@ -10,6 +10,10 @@ const READY_TRIES = 30;
 const READY_WAIT = 2000;
 const READY_GOOD = 5;
 const DAY = 86400000;
+// The limit of rows written for each day and account on the free plan of D1. A day starts at 00:00 UTC.
+export const D1_DAILY_ROWS = 100000;
+const ROWS_TODAY = `query ($accountTag: string!, $day: Date!) { viewer { accounts(filter: { accountTag: $accountTag }) {
+  d1AnalyticsAdaptiveGroups(limit: 10000, filter: { date_geq: $day, date_leq: $day }) { sum { rowsWritten } } } } }`;
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const suffix = () => randomBytes(2).toString('hex');
 
@@ -51,7 +55,9 @@ async function secretAfter({ secrets }, resource, address, secret, wait, attempt
   return { confirmed: false, outcome: 'NOT confirmed', status };
 }
 
-export function cloudflare({ account, token, fetcher = fetch, wait = pause, expected = { d1: 0, worker: 0 } }) {
+// prefix: the start of each name that the run makes. worker false: the run uses the D1 API only, so it
+// makes and counts no Worker.
+export function cloudflare({ account, token, fetcher = fetch, wait = pause, expected = { d1: 0, worker: 0 }, prefix = PREFIX, worker: withWorker = true, now = Date.now }) {
   if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token) throw new Stop('Set RACE_CF_ACCOUNT_ID and RACE_CF_API_TOKEN');
   const lost = [], call = caller(fetcher, lost);
   const base = 'https://api.cloudflare.com/client/v4/accounts/' + account;
@@ -65,35 +71,60 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
   const d1List = () => listed('/d1/database?per_page=1000');
   const workerList = () => listed('/workers/scripts');
   const workerPath = name => '/workers/scripts/' + encodeURIComponent(name);
+  // All databases of the account count. The analytics can be late, so a run that just ended can be missing.
+  const rowsToday = async () => {
+    const { status, body } = await call('https://api.cloudflare.com/client/v4/graphql', { authorization: 'Bearer ' + token },
+      'POST', { query: ROWS_TODAY, variables: { accountTag: account, day: new Date(now()).toISOString().slice(0, 10) } });
+    const accounts = body?.data?.viewer?.accounts;
+    const groups = accounts?.length === 1 ? accounts[0].d1AnalyticsAdaptiveGroups : undefined;
+    const rows = Array.isArray(groups) ? groups.map(group => group?.sum?.rowsWritten) : null;
+    if (status !== 200 || body?.errors?.length || !rows || !rows.every(n => Number.isInteger(n) && n >= 0)) {
+      throw new NotRun('The rows written today could not be read, status ' + status + '. The token needs Account Analytics Read. Nothing was created');
+    }
+    return rows.reduce((sum, n) => sum + n, 0);
+  };
   let record;
   const query = headers => call(record.data.secrets.url, { authorization: 'Bearer ' + record.data.secrets.key, ...headers }, 'POST', { op: 'info' });
   return {
     name: 'cloudflare-d1', lost, credential: digestOf('cloudflare', account, token),
     plan: () => { const end = suffix(); // The name of a Worker is its id, so a lost create reply can be looked up.
-      const worker = PREFIX + 'w-' + end;
-      return [{ type: 'd1', name: PREFIX + end }, { type: 'worker', name: worker, id: worker }]; },
+      const worker = prefix + 'w-' + end;
+      return [{ type: 'd1', name: prefix + end }, ...(withWorker ? [{ type: 'worker', name: worker, id: worker }] : [])]; },
     use(value) { record = value; },
-    async preflight() {
+    // rows: the largest number of rows that the run writes.
+    async preflight({ rows }) {
       const { status, body } = await verify();
       if (status !== 200 || body?.result?.status !== 'active') throw new Stop('The Cloudflare token is not an active token of this account, status ' + status);
       const end = Date.parse(body.result.expires_on ?? '');
       if (!(end - Date.now() <= DAY)) throw new Stop('The Cloudflare token must end within 24 hours');
-      const [databases, workers] = [await d1List(), await workerList()];
-      if (databases.length !== expected.d1 || workers.length !== expected.worker) {
-        throw new Stop(`The account has ${databases.length} D1 databases and ${workers.length} Workers. The run expected ${expected.d1} and ${expected.worker}`);
+      const [databases, workers] = [await d1List(), withWorker ? await workerList() : []];
+      if (databases.length !== expected.d1 || (withWorker && workers.length !== expected.worker)) {
+        throw new Stop(withWorker ? `The account has ${databases.length} D1 databases and ${workers.length} Workers. The run expected ${expected.d1} and ${expected.worker}`
+          : `The account has ${databases.length} D1 databases. The run expected ${expected.d1}`);
       }
-      const sub = await api('/workers/subdomain');
-      if (!/^[a-z0-9-]+$/.test(sub.body?.result?.subdomain ?? '')) throw new Stop('This account has no workers.dev name. Make one in the dashboard first');
+      if (withWorker) {
+        const sub = await api('/workers/subdomain');
+        if (!/^[a-z0-9-]+$/.test(sub.body?.result?.subdomain ?? '')) throw new Stop('This account has no workers.dev name. Make one in the dashboard first');
+      }
+      const used = await rowsToday();
+      if (used + rows > D1_DAILY_ROWS) {
+        throw new NotRun(`The account wrote ${used} D1 rows today, and this run can write ${rows}. The limit is ${D1_DAILY_ROWS}. Nothing was created`);
+      }
+      // The result file keeps the reading: a 0 is not proven to mean "no rows".
+      return { rowsWrittenToday: used };
     },
     async up() {
       const [d1, worker] = record.data.resources;
       // The upload would replace a Worker that has this name, so the name must be free.
-      const { status: found } = await api(workerPath(worker.name) + '/settings');
-      if (found !== 404) throw new Stop('The name of the test Worker is not shown to be free, status ' + found + '. Nothing was created');
+      if (worker) {
+        const { status: found } = await api(workerPath(worker.name) + '/settings');
+        if (found !== 404) throw new Stop('The name of the test Worker is not shown to be free, status ' + found + '. Nothing was created');
+      }
       await create(record, d1, async () => {
         const { status, body } = await api('/d1/database', 'POST', { name: d1.name, primary_location_hint: 'weur' });
         return { status, id: body?.result?.uuid };
       });
+      if (!worker) return { target: { kind: 'd1', databaseId: d1.id }, regions: null };
       record.data.secrets.key = randomBytes(32).toString('hex');
       record.save();
       const form = new FormData();
@@ -144,7 +175,7 @@ export function cloudflare({ account, token, fetcher = fetch, wait = pause, expe
     remove: async resource => (await api(resource.type === 'd1' ? '/d1/database/' + encodeURIComponent(resource.id) : workerPath(resource.id), 'DELETE')).status,
     control: async () => (await verify()).status,
     async lists() {
-      try { return { d1: (await d1List()).map(row => row.uuid), worker: (await workerList()).map(row => row.id) }; }
+      try { return { d1: (await d1List()).map(row => row.uuid), worker: withWorker ? (await workerList()).map(row => row.id) : [] }; }
       catch { return {}; }
     },
     // The key of the test Worker must be of no use after the teardown.
@@ -159,7 +190,7 @@ const regionsOf = value => Array.isArray(value) ? value.filter(id => /^[A-Za-z0-
 
 // The v2 calls are the ones that work with an account key. The region lookup
 // (/v1/config) refuses that key, so the regions are constants.
-export function bunny({ key, fetcher = fetch, wait = pause }) {
+export function bunny({ key, fetcher = fetch, wait = pause, prefix = PREFIX }) {
   if (!key) throw new Stop('Set RACE_BUNNY_API_KEY');
   const lost = [], call = caller(fetcher, lost);
   const base = 'https://api.bunny.net/database/v2/databases';
@@ -174,7 +205,7 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
   return {
     name: 'bunny-database', lost, credential: digestOf('bunny', key),
     // The provider takes at most 16 characters.
-    plan: () => [{ type: 'database', name: PREFIX + suffix() }],
+    plan: () => [{ type: 'database', name: prefix + suffix() }],
     use(value) { record = value; },
     async up() {
       const [database] = record.data.resources;
@@ -203,7 +234,7 @@ export function bunny({ key, fetcher = fetch, wait = pause }) {
         if (reply.status === 200 && reply.body?.results?.[0]?.type === 'ok') {
           record.data.secrets.worked = digestOf(record.data.secrets.endpoint, record.data.secrets.token);
           record.save();
-          return { target: { kind: 'bunny', endpoint: record.data.secrets.endpoint, token: record.data.secrets.token },
+          return { target: { kind: 'bunny', databaseId: database.id, endpoint: record.data.secrets.endpoint, token: record.data.secrets.token },
             regions, tokenEndShown };
         }
         await wait(READY_WAIT);

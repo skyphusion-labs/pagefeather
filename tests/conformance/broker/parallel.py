@@ -32,7 +32,7 @@ SPRINT = "mr1214"
 TAG_PAT = r"(?:mr1214|cq[a-z0-9]{4})"
 TAG_RE = re.compile(r"^cq[a-z0-9]{4}$")                       # the per-run tag of an automated round
 PREFIX_RE = re.compile(r"^" + TAG_PAT + r"[a-z]-$")          # a lane prefix: the tag, the letter that is the lane, the dash ends it (MUST 2)
-STEM_RE = re.compile(r"^(" + TAG_PAT + r"[a-z]-)b(\d\d)$")   # a box stem: lane prefix + run id (MUST 3)
+STEM_RE = re.compile(r"^(" + TAG_PAT + r"[a-z]-)b([0-9]{2})$")   # a box stem: lane prefix + run id (MUST 3)
 OWNED_STEM_RE = re.compile(r"^cq[a-z0-9]{4}[pw]-b[0-9]{2}$")  # the stem grammar of a live round (fixed config, lead ruling ca1216)
 LANE_LETTERS = ("p", "w")                                      # the lanes of a live round
 ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -141,6 +141,7 @@ def mr1214_shaped(name):
     """A name of any round-tag shape (mr1214 or cq<4>): a lane prefix (hyphen or not) after one of the six leads."""
     if not isinstance(name, str):
         return False
+    # This refusal also catches lookalike names. It never grants ownership.
     return any(re.match(r"^" + re.escape(lead) + TAG_PAT + r"[a-z](?:-|b\d\d)", name) for lead in LEADS)
 
 

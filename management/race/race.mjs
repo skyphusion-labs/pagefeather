@@ -58,6 +58,8 @@ const overlap = (a, b) => a.start < b.end && b.start < a.end;
 export function judge(rounds, { claims, operations, revocations = [] }) {
   const faults = [];
   let winners = 0, contested = 0, unavailable = 0, claimFirst = 0, revokeFirst = 0;
+  // A missing reply cannot prove that the store refused a stale client (#4044).
+  let refusalsValid = rounds.length > 0;
   const perClient = {};
   rounds.forEach((round, n) => {
     const fault = text => faults.push('round ' + (n + 1) + ': ' + text);
@@ -68,6 +70,10 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
     unavailable += count(round.replies, reply => !['won', 'refused'].includes(reply.value.kind));
     if (stored.length > 1) fault(stored.length + ' claims are stored');
     if (round.expected === 1 && !stored.length) fault('no claim is stored');
+    if (round.expected === 0) {
+      const refused = count(round.replies, reply => reply.value.kind === 'refused');
+      if (refused < Math.max(1, Math.ceil(round.replies.length / 2))) refusalsValid = false;
+    }
     if (round.expected === 0 && stored.length) fault('a claim is stored after the change that must stop it');
     if (!operation) fault('the operation is missing');
     else if (stored.length === 1 ? operation.state !== 'running' || operation.run_claim !== stored[0].claim_id || operation.used_claim !== stored[0].claim_id
@@ -87,6 +93,7 @@ export function judge(rounds, { claims, operations, revocations = [] }) {
     if (count(round.replies, reply => reply !== lead && overlap(reply, lead)) >= 2) contested++;
   });
   return { rounds: rounds.length, winners, contested, otherReplies: unavailable, clientsThatWon: Object.keys(perClient).length,
+    ...(rounds[0]?.expected === 0 ? { refusalsValid } : {}),
     ...(rounds[0]?.expected === 'before' ? { claimFirst, revokeFirst } : {}), faults };
 }
 
@@ -341,7 +348,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
         if ((await change(r)).kind !== 'won') throw new RunStopped('A change of authority was not stored');
         return { expected: 0, replies: await ask(everyClient(() => body(r))) };
       }));
-      finish(name, result.rounds >= plan.firstRounds * LEAST_ROUNDS, result);
+      finish(name, result.refusalsValid && result.rounds >= plan.firstRounds * LEAST_ROUNDS, result);
     }
 
     // Revoke on this connection, then authorize at once on the others (N5).
@@ -428,8 +435,8 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
       const claimAs = (expected, generation) => each(list, async r =>
         ({ expected, replies: await ask(everyClient(() => claimBody(r, { identity: { ...identity, generation } }))) }));
       const old = await verdict(await claimAs(0, 1)), current = await verdict(await claimAs(1, 2));
-      finish('a new generation commits first', old.rounds >= plan.firstRounds * LEAST_ROUNDS && current.rounds > 0, { rounds: old.rounds, winners: old.winners,
-        winnersOfTheNewGeneration: current.winners, faults: [...old.faults, ...current.faults] });
+      finish('a new generation commits first', old.refusalsValid && old.rounds >= plan.firstRounds * LEAST_ROUNDS && current.rounds > 0, { rounds: old.rounds, winners: old.winners,
+        refusalsValid: old.refusalsValid, winnersOfTheNewGeneration: current.winners, faults: [...old.faults, ...current.faults] });
     }
   } catch (error) {
     report.stopped = error instanceof RunStopped ? error.message : 'The run failed';

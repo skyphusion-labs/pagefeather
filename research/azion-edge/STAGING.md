@@ -186,3 +186,98 @@ applicable infrastructure change process.
 
 The dedicated Azure server is billed while it runs. Cloudflare and Azion
 usage also continues while schedules, Workers, storage, and workloads remain.
+
+## Run the pinned WordPress suite on an Azion throwaway
+
+This direct experiment (#4153) runs WordPress on a fresh SQLite database.
+The upstream tests delete content. Never use a retained site. Use generated
+data, an isolated account, a short-lived account-scoped token and a private
+directory. Record the CLI version and archive digest, source and harness
+revisions, upstream pin, theme pin and asset digest.
+
+Follow [Prepare the site](#prepare-the-site). Set `backend` to `sqlite` and
+`woocommerce` to `false`. Use a new `pf-azion-` name. Set `media` to `true`
+only if the token also permits the site's disposable R2 bucket. Record
+whether media was available. Use an account outside any active reservation.
+
+Set `checkout` to the release checkout, `harness` to the checkout that
+contains this adapter, and `asset_name` to an unused `pf-` Worker name.
+Build the exact [theme pin](../../tests/conformance/themes-wp.txt) and
+throwaway marker. The build separates browser files from PHP. The packer
+rejoins them because the Azion PHP request handler serves the files from
+one archive.
+
+```sh
+set -e
+umask 077
+private=$(mktemp -d)
+private=$(cd "$private" && pwd -P)
+adapter="$harness/research/azion-edge/wp-conformance.py"
+wp_zip="$private/wordpress.zip"
+cd "$checkout"
+npm ci --prefix runtime --ignore-scripts --include=optional
+CONFORMANCE=on ENGINE=d1 WOO=0 THEMES=twentytwentyone \
+    THEME_SUITE="$checkout/tests/conformance/themes-wp.txt" bash runtime/build.sh
+python3 -I -B "$adapter" pack "$checkout/runtime/build" "$wp_zip"
+python3 -I -B "$adapter" assets "$wp_zip" "$private/worker" --name "$asset_name"
+```
+
+The [Workers static asset limit](https://developers.cloudflare.com/workers/platform/limits/#static-assets)
+is 25 MiB per file (checked 2026-12-23). The generated Worker streams up to
+five 16 MiB parts at `/wordpress.zip`. It sets the response length from the
+packed archive and asks intermediaries to preserve its bytes. This archive is public. Check that it
+contains only the fresh release build. Use the scoped Wrangler environment
+from [Build and publish the fixture assets](#build-and-publish-the-fixture-assets).
+Set `asset_origin` to the generated HTTPS Workers origin Wrangler reports.
+
+```sh
+bash deploy/wr deploy --config "$private/worker/wrangler.toml"
+wp_url="$asset_origin/wordpress.zip"
+length=$(curl -q -fsS "$wp_url" -o "$private/readback.zip" -w '%header{content-length}')
+test "$length" -eq "$(wc -c < "$wp_zip")"
+cmp "$wp_zip" "$private/readback.zip"
+```
+
+Run the [Azion CLI setup and add](../../deploy/azion/README.md#prepare-a-site)
+with this exact archive and URL, without WooCommerce. Keep the original
+site records. The following command creates a new private directory with
+the gateway key and synthetic WordPress login. Transfer only that directory
+over a private channel to a dedicated Linux browser host. Keep the provider
+credentials, snapshot and origin key on the deployment host.
+
+```sh
+python3 -I -B "$adapter" export "$run" "$private/browser"
+```
+
+On the Linux host use the same harness revision. Set `browser` to the
+transferred directory, `work` to the suite checkout directory and `results`
+to a private directory. Install Chromium and the pinned upstream suite.
+Run the hello control before the full suite. Each result path must be new.
+
+```sh
+set -e
+umask 077
+cd "$harness"
+adapter=research/azion-edge/wp-conformance.py
+bash tests/conformance/vps-run.sh install wp "$work"
+python3 -I -B "$adapter" run "$browser" --work-dir "$work" --run-dir "$results/hello" --hello
+python3 -I -B "$adapter" run "$browser" --work-dir "$work" --run-dir "$results/full"
+```
+
+Before login the runner checks the exact gateway host on the throwaway
+marker. It checks the browser assets and installed theme, seeds editor
+preferences and verifies the saved login. It sends the staging key only to
+the gateway origin. It disables traces, screenshots and videos. Review and
+scan the masked `playwright.log`, `report.json` and `results.json` before
+copying evidence. Keep the hello result separate. Check the full total
+against the [runner inventory](../../tests/conformance/round/classify.py)
+and report failures and skips with the [exclusions](../../tests/conformance/exclude/wp.txt).
+Report unrun suites separately. This does not run the stock comparison,
+WooCommerce, Gutenberg or the formal round.
+
+Use [the CLI removal procedure](../../deploy/azion/README.md#remove-a-run).
+Check that a wrong confirmation name is refused before deleting the exact
+throwaway. Verify removal of the Azion resources, gateway and schedule,
+operations and database Workers and their namespaces, asset Worker, any
+media bucket and test tokens. Verify that the browser host, private transfer
+copies and test records are removed after saving the evidence.

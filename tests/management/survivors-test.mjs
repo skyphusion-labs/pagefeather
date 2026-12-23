@@ -44,7 +44,7 @@ function run(script, start, mutants, files, args = [], extra = {}) {
 const change = name => [`${name} = 1`, `${name} = 2`];
 // The lists of the script that these cases give no mutant, and the test file that each one reads.
 const unused = { verb: 'move-store', host: 'bunny-names', install: 'new-key', zone: 'pull-zone', revoke: 'revoke',
-  quiet: 'quiet', fresh: 'fresh-read', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards' };
+  quiet: 'quiet', fresh: 'fresh-read', switch: 'write-switch', operator: 'operator-commands', engine: 'engine-guards', suite: 'operator-suite' };
 const state = (storeMutants, moveMutants, raceMutants = [], args = [], extra = {}) => run('state-mutations.mjs', "const root = resolve(",
   `const moveMutants = ${JSON.stringify(moveMutants)};\nconst storeMutants = ${JSON.stringify(storeMutants)};
 const raceMutants = ${JSON.stringify(raceMutants)};
@@ -212,6 +212,15 @@ for (const [label, baseline] of Object.entries(baselines)) {
     assert.doesNotMatch(stopped.stderr, /^#.*pf-survivors/m);
   });
 }
+
+// precheck.sh runs some cases of this file by name (#4251). A name that no case has would run nothing and pass.
+test('each case that precheck.sh names is a case of this file', () => {
+  const pattern = /--test-name-pattern='\^\((.*)\)\$' tests\/management\/survivors-test\.mjs/
+    .exec(readFileSync(join(here, '../../deploy/tests/precheck.sh'), 'utf8'));
+  const own = readFileSync(join(here, 'survivors-test.mjs'), 'utf8');
+  assert.ok(pattern, 'the line of precheck.sh');
+  for (const name of pattern[1].split('|')) assert.ok(own.includes(`\ntest('${name}', `), name);
+});
 
 test('#4098 a missing baseline program reports the launch error', async () => {
   const { refuseFailedBaseline } = await import('./survivors.mjs');

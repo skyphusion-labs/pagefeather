@@ -6,18 +6,18 @@ const redirects = new Set([301, 302, 303, 307, 308]);
 function scope(url, origin) {
 	const target = new URL(url, origin);
 	if (target.origin !== origin || target.username || target.password) {
-		throw new Error('Bunny conformance API request left the configured origin');
+		throw new Error('Direct conformance API request left the configured origin');
 	}
 	return target;
 }
 
-function headersWithProbe(headers, token) {
+function headersWithProbe(headers, token, header) {
 	const result = new Headers(headers);
-	result.set(HEADER, token);
+	result.set(header, token);
 	return Object.fromEntries(result);
 }
 
-function attachApi(context, origin, token, baseURL = origin) {
+function attachApi(context, origin, token, baseURL = origin, header = HEADER) {
 	const original = context.fetch.bind(context);
 	context.fetch = async (input, options = {}) => {
 		let target = scope(new URL(typeof input === 'string' ? input : input.url(), baseURL), origin);
@@ -27,7 +27,7 @@ function attachApi(context, origin, token, baseURL = origin) {
 		let source = typeof input === 'string' ? target.href : input;
 		for (let hop = 0; ; hop++) {
 			const response = await original(source, {
-				...request, method, headers: headersWithProbe(headers, token),
+				...request, method, headers: headersWithProbe(headers, token, header),
 				maxRedirects: 0, failOnStatusCode: false,
 			});
 			const status = response.status();
@@ -35,12 +35,12 @@ function attachApi(context, origin, token, baseURL = origin) {
 			if (!redirects.has(status) || !location || maxRedirects === 0) {
 				if (failOnStatusCode && (status < 200 || status >= 400)) {
 					await response.dispose();
-					throw new Error(`Bunny conformance API returned HTTP ${status}`);
+					throw new Error(`Direct conformance API returned HTTP ${status}`);
 				}
 				return response;
 			}
 			await response.dispose();
-			if (hop >= maxRedirects) throw new Error('Bunny conformance API exceeded the redirect limit');
+			if (hop >= maxRedirects) throw new Error('Direct conformance API exceeded the redirect limit');
 			target = scope(new URL(location, target), origin);
 			source = target.href;
 			delete request.params;
@@ -60,8 +60,8 @@ function attachApi(context, origin, token, baseURL = origin) {
 	return context;
 }
 
-async function attachBrowserContext(context, origin, token, baseURL) {
-	attachApi(context.request, origin, token, baseURL);
+async function attachBrowserContext(context, origin, token, baseURL, header = HEADER) {
+	attachApi(context.request, origin, token, baseURL, header);
 	const pages = new WeakMap();
 	function attachPage(page) {
 		if (!pages.has(page)) {
@@ -71,7 +71,7 @@ async function attachBrowserContext(context, origin, token, baseURL) {
 					try {
 						const target = new URL(request.url);
 						const headers = target.origin === origin
-							? Object.entries(headersWithProbe(request.headers, token)).map(([name, value]) => ({ name, value }))
+							? Object.entries(headersWithProbe(request.headers, token, header)).map(([name, value]) => ({ name, value }))
 							: undefined;
 						// Chromium applies request overrides to this hop only.
 						await session.send('Fetch.continueRequest', { requestId, headers });
@@ -96,16 +96,16 @@ async function attachBrowserContext(context, origin, token, baseURL) {
 	return context;
 }
 
-function install(playwright, origin, token) {
+function install(playwright, origin, token, header = HEADER) {
 	const apiContext = playwright.request.newContext.bind(playwright.request);
 	playwright.request.newContext = async (options) =>
-		attachApi(await apiContext(options), origin, token, options?.baseURL);
+		attachApi(await apiContext(options), origin, token, options?.baseURL, header);
 	const launch = playwright.chromium.launch.bind(playwright.chromium);
 	playwright.chromium.launch = async (options) => {
 		const browser = await launch(options);
 		const context = browser.newContext.bind(browser);
 		browser.newContext = async (settings) =>
-			attachBrowserContext(await context(settings), origin, token, settings?.baseURL);
+			attachBrowserContext(await context(settings), origin, token, settings?.baseURL, header);
 		return browser;
 	};
 }

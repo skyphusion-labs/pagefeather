@@ -191,6 +191,17 @@ class Families(B4Case):
         self.assertEqual(rec["pattern_next"]["pa"], {"value": 1, "squote": 1})
         self.assertNotIn(b"hunter2", json.dumps(rec).encode())
 
+    def test_pattern_next_codes_are_unique_and_safe_to_scan(self):
+        # Every new family must survive a second scan of the serialized record.
+        codes = list(b.NEXT_FAMILIES.values())
+        self.assertEqual(len(codes), len(set(codes)))
+        self.assertTrue(set(codes).isdisjoint(b.NEXT_FAMILIES))
+        for code in codes:
+            for category in b.NEXT_CLASSES:
+                with self.subTest(code=code, category=category):
+                    record = {"pattern_next": {code: {category: 1}}}
+                    self.assertEqual(b.scan_patterns(json.dumps(record).encode()), {})
+
     def test_record_of_a_php_define_hit_adds_no_password_assign_hit(self):
         # pagefeather#3035: collect_and_scan scans json.dumps(rec); a key named like a family must not be a hit of another family
         for d in (b"define('DB_PASSWORD', 'hunter2secret');", b"password=hunter2secret", b"AZ_MYSQL_ADMIN_PASSWORD=hunter2secret"):

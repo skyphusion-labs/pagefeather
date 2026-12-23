@@ -26,7 +26,7 @@ export const clean = text => String(text)
   .replace(/\w+:\/\/\S+/g, '<address>')
   .replace(/[\w.-]+\.(workers\.dev|bunnydb\.net|bunny\.net|cloudflare\.com)/g, '<host>')
   .replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?/g, '<host>')
-  .replace(/ms1221-race-[\w-]+|\bdb_[A-Za-z0-9]+/g, '<name>')
+  .replace(/ms12(?:21-race|23)-[\w-]+|\bdb_[A-Za-z0-9]+/g, '<name>')
   .replace(/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}|[a-f0-9]{32,}/gi, '<id>')
   .replace(/\s+/g, ' ').slice(0, 300);
 

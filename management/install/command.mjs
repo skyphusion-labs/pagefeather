@@ -33,8 +33,10 @@ operator:
   suspend         --tenant T --site S
   resume          --tenant T --site S
   list            --tenant T --site S        enrollment, grants, passkeys, tokens
-  grant add       --tenant T --site S --principal P --action ACTION
-  grant remove    --tenant T --site S --principal P --action ACTION
+  grant add       --tenant T (--site S | --tenant-only) --principal P --action ACTION
+  grant remove    --tenant T (--site S | --tenant-only) --principal P --action ACTION
+                                  --tenant-only: a grant for the tenant and not for a site, with
+                                  sites.preflight or sites.read only
   rotate          --tenant T --principal P [--token-id ID] [--days N]
   revoke          --tenant T --token-id ID
   passkey link    --tenant T --site S --principal P
@@ -110,8 +112,8 @@ const only = {
   rotate: { ...cloud, '--tenant': 'tenant', '--principal': 'principal', '--token-id': 'tokenId', '--days': 'days',
     '--print-secret': true },
   revoke: { ...cloud, '--tenant': 'tenant', '--token-id': 'tokenId' },
-  'grant add': { ...cloud, ...site, '--principal': 'principal', '--action': 'action' },
-  'grant remove': { ...cloud, ...site, '--principal': 'principal', '--action': 'action' },
+  'grant add': { ...cloud, ...site, '--principal': 'principal', '--action': 'action', '--tenant-only': true },
+  'grant remove': { ...cloud, ...site, '--principal': 'principal', '--action': 'action', '--tenant-only': true },
   'passkey link': { ...cloud, ...site, '--principal': 'principal', '--print-secret': true },
   'passkey pending': { ...cloud, ...site },
   'passkey accept': { ...cloud, ...site, '--id': 'id', '--code': 'code' },
@@ -122,7 +124,8 @@ const only = {
 // Every operator command takes a label for its audit rows.
 for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
-  '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret' };
+  '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret',
+  '--tenant-only': 'tenantOnly' };
 
 // A passkey id is base64url of random bytes, so 1 in 4096 starts with "--" (#4088). It is a value when the
 // service accepts it as an id and no command has a flag of this name.

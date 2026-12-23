@@ -1,0 +1,71 @@
+diff --git a/Zend/zend_execute_API.c b/Zend/zend_execute_API.c
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -482,7 +482,9 @@ void shutdown_executor(void) /* {{{ */
+ 		zend_stack_destroy(&EG(user_error_handlers_error_reporting));
+ 		zend_stack_destroy(&EG(user_error_handlers));
+ 		zend_stack_destroy(&EG(user_exception_handlers));
+-		zend_objects_store_destroy(&EG(objects_store));
++		if (is_zend_mm()) {
++			zend_objects_store_destroy(&EG(objects_store));
++		} /* else (#3819): zend_objects_store_release(), at the end of php_request_shutdown() */
+ 		if (EG(in_autoload)) {
+ 			zend_hash_destroy(EG(in_autoload));
+ 			FREE_HASHTABLE(EG(in_autoload));
+diff --git a/Zend/zend_objects_API.c b/Zend/zend_objects_API.c
+--- a/Zend/zend_objects_API.c
++++ b/Zend/zend_objects_API.c
+@@ -40,6 +40,27 @@ ZEND_API void ZEND_FASTCALL zend_objects_store_destroy(zend_objects_store *objec
+ 	objects->object_buckets = NULL;
+ }
+ 
++/* Pagefeather (#3819). zend_objects_store_free_object_storage() frees the contents of an object that is still
++ * referenced at shutdown (a cycle), but not the object: Zend's allocator then drops the whole request heap.
++ * With USE_ZEND_ALLOC=0 nothing drops it, so each request lost these objects until the memory was full.
++ * php_request_shutdown() calls this where Zend's allocator would drop them: nothing reads an object after it. */
++void zend_objects_store_release(zend_objects_store *objects, bool free_objects)
++{
++	if (!objects->object_buckets) {
++		return;
++	}
++	if (free_objects) {
++		for (uint32_t i = 1; i < objects->top; i++) {
++			zend_object *obj = objects->object_buckets[i];
++			if (IS_OBJ_VALID(obj)) {
++				efree(((char *) obj) - obj->handlers->offset);
++			}
++		}
++	}
++	objects->top = 1;
++	zend_objects_store_destroy(objects);
++}
++
+ ZEND_API void ZEND_FASTCALL zend_objects_store_call_destructors(zend_objects_store *objects)
+ {
+ 	EG(flags) |= EG_FLAGS_OBJECT_STORE_NO_REUSE;
+diff --git a/Zend/zend_objects_API.h b/Zend/zend_objects_API.h
+--- a/Zend/zend_objects_API.h
++++ b/Zend/zend_objects_API.h
+@@ -56,6 +56,8 @@ ZEND_API void ZEND_FASTCALL zend_objects_store_call_destructors(zend_objects_sto
+ ZEND_API void ZEND_FASTCALL zend_objects_store_mark_destructed(zend_objects_store *objects);
+ ZEND_API void ZEND_FASTCALL zend_objects_store_free_object_storage(zend_objects_store *objects, bool fast_shutdown);
+ ZEND_API void ZEND_FASTCALL zend_objects_store_destroy(zend_objects_store *objects);
++/* Pagefeather (#3819): free what a request without Zend's own allocator leaves in the store. */
++void zend_objects_store_release(zend_objects_store *objects, bool free_objects);
+ 
+ /* Store API functions */
+ ZEND_API void ZEND_FASTCALL zend_objects_store_put(zend_object *object);
+diff --git a/main/main.c b/main/main.c
+--- a/main/main.c
++++ b/main/main.c
+@@ -1979,6 +1979,10 @@ void php_request_shutdown(void *dummy)
+ 	zend_arena_destroy(CG(arena));
+ 	zend_interned_strings_deactivate();
+ 	clear_last_error();
++	if (!is_zend_mm()) {
++		/* #3819: after a bailout an object can be half made, so then only the table is freed. */
++		zend_objects_store_release(&EG(objects_store), !CG(unclean_shutdown));
++	}
+ 	zend_try {
+ 		shutdown_memory_manager(CG(unclean_shutdown) || !report_memleaks, 0);
+ 	} zend_end_try();
