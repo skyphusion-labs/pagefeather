@@ -1,6 +1,7 @@
 """Controls for the Python tools of the #4380 harness. No network outside 127.0.0.1, no real store."""
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -198,14 +199,14 @@ class Arm(unittest.TestCase):
             os.makedirs(d + '/runtime')
             os.makedirs(d + '/research/repeat-4380')
             for f in ['runtime/a.js'] + ['research/repeat-4380/' + n for n in check_arm.HARNESS]:
-                open(d + '/' + f, 'w').write('1')
+                pathlib.Path(d, f).write_text('1')
             git('init', '-q')
             git('add', '.')
             git('commit', '-qm', 'x')
             sha = git('rev-parse', 'HEAD').strip()
             self.assertEqual(sorted(check_arm.check(d, sha)['harness']), sorted(check_arm.HARNESS))
             for path, text in (('runtime/a.js', '2'), ('runtime/new.js', '1')):
-                open(d + '/' + path, 'w').write(text)
+                pathlib.Path(d, path).write_text(text)
                 with self.assertRaisesRegex(SystemExit, path):
                     check_arm.check(d, sha)
                 git('checkout', '-q', '--', 'runtime/a.js')

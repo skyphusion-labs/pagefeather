@@ -15,6 +15,8 @@ export function observe(handler, Client, { now = () => Date.now(), log = (line) 
 
 	const close = (rec, op, failed) => {
 		rec.open.delete(op);
+		// Time in finished calls, so a slow request is placed even when no abort line arrives.
+		rec.ms[op.kind] += now() - op.since;
 		if (failed) rec.failed++;
 	};
 	const wrap = (target, name, kind) => {
@@ -48,7 +50,8 @@ export function observe(handler, Client, { now = () => Date.now(), log = (line) 
 		const t = now();
 		log(JSON.stringify({
 			m: 'obs', at, id: rec.id, iso: isolate, colo: rec.colo, t, ageMs: t - rec.t0, ...openPhase(rec, t),
-			connects: rec.count.connect, queries: rec.count.query, failed: rec.failed, unknownCalls, ...extra,
+			connects: rec.count.connect, queries: rec.count.query,
+			connectMs: rec.ms.connect, queryMs: rec.ms.query, failed: rec.failed, unknownCalls, ...extra,
 		}));
 	};
 
@@ -60,7 +63,7 @@ export function observe(handler, Client, { now = () => Date.now(), log = (line) 
 			const id = req.headers.get('x-perf-id');
 			if (!id || !ID_RE.test(id)) return handler.fetch(req, env, ctx);
 			const colo = req.cf && typeof req.cf.colo === 'string' ? req.cf.colo : null;
-			const rec = { id, colo, t0: now(), open: new Set(), count: { connect: 0, query: 0 }, failed: 0, settled: false };
+			const rec = { id, colo, t0: now(), open: new Set(), count: { connect: 0, query: 0 }, ms: { connect: 0, query: 0 }, failed: 0, settled: false };
 			emit(rec, 'start');
 			const onAbort = () => emit(rec, 'abort');
 			req.signal?.addEventListener('abort', onAbort, { once: true });

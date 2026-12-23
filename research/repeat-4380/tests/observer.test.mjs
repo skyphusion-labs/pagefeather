@@ -123,3 +123,20 @@ test('a handler that rejects settles with status 0 and the same error', async ()
 	await assert.rejects(h.call('a'), (e) => e === boom);
 	assert.equal(h.lines.at(-1).status, 0);
 });
+
+test('the settle line carries the time spent in connect and in query', async () => {
+	const h = setup(async (Client) => {
+		const connecting = Client.connect();
+		h.tick(30);
+		h.calls.at(-1).resolve();
+		await connecting;
+		const querying = new Client().query('q');
+		h.tick(500);
+		h.calls.at(-1).resolve();
+		await querying;
+		return ok();
+	});
+	await h.call('a');
+	const settle = h.lines.at(-1);
+	assert.deepEqual([settle.connectMs, settle.queryMs, settle.ageMs], [30, 500, 530]);
+});

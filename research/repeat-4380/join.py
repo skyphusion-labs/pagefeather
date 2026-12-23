@@ -105,6 +105,7 @@ def join(client, events, audit=None):
         kind, detail = classify(q, rec, lines, [outcome[c] for c in rec['calls'] if c in outcome])
         perf = next((l for _, l in lines if l.get('m') == 'perf'), {})
         row = dict(id=q['id'], op=q['op'], status=q['status'], error=q['error'], stage=q['stage'], clientMs=q['ms'], cls=kind, **detail,
+                   **{k: v for k, v in rec['obs'].get('settle', {}).items() if k in ('ageMs', 'connectMs', 'queryMs')},
                    **{k: perf[k] for k in ('lockWaitMs', 'ocCalls', 'ocHits') if k in perf})
         if receipts is not None and q.get('number') is not None:
             row['receipt'] = q['number'] in receipts

@@ -26,5 +26,5 @@ test('the entry bundles against ' + (process.env.ARM_ROOT ? 'ARM_ROOT' : 'this t
 	for (const name of ['default', 'Pages', 'PhpRuntime']) assert.ok(exportsOf(entry).includes(name), name);
 	const text = entry.outputFiles[0].text;
 	assert.equal(text.match(/\bclass _?LeanMysql\b/g)?.length, 1);
-	assert.match(text, /observe\(\{ \.\.\.index_a_lean_default, \.\.\.gate\(index_a_lean_default\) \}, LeanMysql\)/);
+	assert.match(text, /observe\d*\(\{ \.\.\.(\w+), \.\.\.gate\(\1\) \}, LeanMysql\)/);
 });
