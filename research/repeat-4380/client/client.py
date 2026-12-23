@@ -12,9 +12,14 @@ PLAN='vc2-4c-8gb'
 SENTINEL=dict(ip_type='v4',protocol='tcp',subnet='192.0.2.1',subnet_size=32,port='1')
 OUTPUTS=('cpu.jsonl','output.tar.gz')
 NAMES=('input','started','received','quota','result.json',*OUTPUTS)
+PAYLOAD=('config.json','job.sh','load.py','warm.py')
+FIELDS={'origin','load_key','window'}
 PROPS={'instance':('instances','instances','label'),'firewall':('firewalls','firewall_groups','description')}
 def need(ok,reason):
     if not ok: raise RuntimeError(reason)
+def reason(exc):
+    """Fixed text of our own errors. Any other error gives its class name only, which carries no URL or reply."""
+    return str(exc) if type(exc) is RuntimeError else type(exc).__name__
 def private(path):
     st=path.lstat()
     need(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o077,'private file required')
@@ -115,18 +120,23 @@ class Client:
         path,key,field=PROPS[kind]
         iid=self.state.get(kind)
         # Ambiguous POSTs require operator inspection. A label alone cannot authorize removal.
-        need(self.state.get('pending')!=kind,'ambiguous create: inspect inventory')
+        need(self.state.get('pending')!=kind,'ambiguous create: nothing is deleted by label, find it by this label (README)')
         if not iid:
-            need(not self.tagged(kind),'unknown tagged resource')
+            found=[str(row.get('id')) for row in self.tagged(kind)]
+            need(not found,'unknown tagged resource with ids '+' '.join(found))
             return
         need(re.fullmatch('[a-fA-F0-9-]{36}',iid),'bad id')
         path+='/'+iid
         status,doc=self.api('GET',path)
+        note=None
         if status==200:
             row=doc['firewall_group' if kind=='firewall' else 'instance']
             need(row['id']==iid and row[field]==self.name(kind),'ownership mismatch')
             if kind=='instance':
-                need(row['region']=='ord' and row['plan']==PLAN and row['firewall_group_id']==self.state['firewall'],'instance mismatch')
+                need(row['region']=='ord' and row['plan']==PLAN,'instance mismatch')
+                # Never a reason to keep a machine: one outside our group has no filter. Delete it, then report.
+                if row.get('firewall_group_id')!=self.state.get('firewall'):
+                    note='deleted, and it was not in the firewall group of this run'
             else:
                 # Vultr omits instance_count on detail and list. Read every attachment.
                 need(row.get('instance_count',0)==0,'firewall still attached')
@@ -136,27 +146,58 @@ class Client:
         for _ in range(12):
             if self.api('GET',path)[0]==404:
                 rows=self.inventory(kind)
-                if not any(r['id']==iid or r[field]==self.name(kind) for r in rows):return
+                if not any(r['id']==iid or r[field]==self.name(kind) for r in rows):return note
             time.sleep(5)
         raise RuntimeError('resource still present')
     def destroy(self):
         private(self.file)
         self.state=json.loads(self.file.read_text())
         need(self.state['target']==self.target and re.fullmatch('s4-[0-9a-f]{16}',self.state['label']),'wrong target')
-        try:
-            self.cleanup_one('instance')
-            if self.state.get('instance'):time.sleep(20)
-            self.cleanup_one('firewall')
+        # Every step runs or says why not, and every failure is reported: none replaces another.
+        label=self.state['label']
+        errors=[]
+        gone={}
+        for kind in ('instance','firewall'):
+            who='%s id=%s label=%s'%(kind,self.state.get(kind) or 'unknown',self.name(kind))
+            if kind=='firewall' and not gone['instance']:
+                # The group stays while the machine may exist: without it the machine has no filter.
+                errors.append(who+': kept, the instance is not confirmed absent')
+                gone[kind]=False
+                continue
+            try:
+                note=self.cleanup_one(kind)
+                gone[kind]=True
+                if note:errors.append(who+': '+note)
+                if kind=='instance' and self.state.get(kind):time.sleep(20)
+            except Exception as exc:
+                gone[kind]=False
+                errors.append(who+': '+reason(exc))
+        if all(gone.values()):
             self.save(resources_absent=True)
             print('Vultr exact ids absent and labels absent',flush=True)
-        finally:
-            if self.state.get('objects'):
-                self.remove('input')
-                if self.state.get('pending_download'):
-                    self.collect()
-                for name in NAMES[1:]:self.remove(name)
+        if self.state.get('objects'):
+            def attempt(name,step):
+                try:
+                    step()
+                    return True
+                except Exception as exc:
+                    errors.append('R2 object run/%s/%s: %s'%(label,name,reason(exc)))
+                    return False
+            done=attempt('input',lambda:self.remove('input'))
+            if self.state.get('pending_download') and not attempt('result.json',self.collect):
+                done=False
+                errors.append('R2 objects under run/%s/: the results are kept for another destroy'%label)
+            else:
+                for name in NAMES[1:]:
+                    done=attempt(name,lambda:self.remove(name)) and done
+            until=self.state.get('urls_expire',0)
+            if done and not gone['instance'] and time.time()<until:
+                errors.append('R2 objects under run/%s/: the machine can write until %s, run destroy again after that'
+                              %(label,time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(until))))
+            elif done:
                 self.save(objects_absent=True)
                 print('R2 objects absent',flush=True)
+        need(not errors,'cleanup failed: '+'; '.join(errors))
     def setup(self,user_data):
         plans=self.get('plans?type=all&per_page=500')['plans']
         plan=next(p for p in plans if p['id']==PLAN)
@@ -171,6 +212,7 @@ class Client:
         rows=self.get(rules)['firewall_rules']
         need(len(rows)==1 and all(str(rows[0][k])==str(v) for k,v in SENTINEL.items()),'sentinel mismatch')
         label=self.name('instance')
+        # os_id 2284 is Ubuntu 24.04 LTS x64 in the public list of Vultr. The guest needs its Python 3.12.
         iid=self.reserve('instance',dict(plan=PLAN,os_id=2284,region='ord',label=label,hostname=label,tags=[label],
                         enable_ipv6=False,firewall_group_id=fw,backups='disabled',user_data=user_data))
         for _ in range(30):
@@ -206,7 +248,10 @@ class Client:
         need(self.obj('PUT','started',b'probe')[0]==200,'probe upload')
         need(self.obj('GET','started')==(200,b'probe'),'probe read')
         self.remove('started')
-        urls={n:self.signed('GET' if n=='input' else 'PUT',n,seconds+1500) for n in NAMES}
+        # No URL outlives the read window below (deadline+300) by more than a minute, so no write can come later.
+        ttl=deadline+360-int(time.time())
+        self.save(urls_expire=deadline+360)
+        urls={n:self.signed('GET' if n=='input' else 'PUT',n,ttl) for n in NAMES}
         self.setup(cloud(dict(seconds=seconds,deadline=deadline,urls=urls,sha=self.state['sha'])))
         print('Vultr networking and sentinel verified',flush=True)
         received=False
@@ -246,6 +291,10 @@ class Client:
             need(len(set(names))==len(names) and 'job.sh' in names and tar.getmember(members[names.index('job.sh')].name).isfile(),'missing or duplicate job')
             need(sum(m.size for m in members)<=256*1024**2 and all((m.isfile() or m.isdir()) and
                 not Path(m.name).is_absolute() and '..' not in Path(m.name).parts for m in members),'unsafe member')
+            # Only the four files of payload.py reach the machine, and its config holds no operator token.
+            need(sorted(names)==sorted(PAYLOAD) and all(m.isfile() for m in members),'not the files of payload.py')
+            config=json.loads(tar.extractfile(members[names.index('config.json')]).read())
+            need(isinstance(config,dict) and set(config)==FIELDS,'config.json is not a client config')
         self.path.mkdir(mode=0o700)
         self.state={}
         self.save(target=self.target,label='s4-'+secrets.token_hex(8),sha=hashlib.sha256(payload).hexdigest())
@@ -284,7 +333,7 @@ def cli():
     """Exit status of one command. Any failure, a cleanup failure included, is 1. Only fixed text or a class name is printed."""
     try:return main()
     except (Exception,KeyboardInterrupt) as exc:
-        print('Stopped:',str(exc) if type(exc) is RuntimeError else type(exc).__name__,file=sys.stderr)
+        print('Stopped:',reason(exc),file=sys.stderr)
         return 1
 
 if __name__=='__main__':

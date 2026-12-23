@@ -16,6 +16,7 @@ class Fake(client.Client):
         self.sentinel=True
         self.v6=''
         self.exit=0
+        self.group='a'*36
     def obj(self,m,key,data=None):
         if m=='PUT':
             self.r2[key]=data
@@ -49,6 +50,7 @@ class Fake(client.Client):
                 assert body['enable_ipv6']==False and body['firewall_group_id']=='a'*36
                 self.r2['started']=b'1'
             self.live[iid]=dict(body,id=iid,status='active',instance_count=0,v6_main_ip=self.v6)
+            if not fw:self.live[iid]['firewall_group_id']=self.group
             return 201,{prop:self.live[iid]}
         assert path.endswith(iid)
         if m=='DELETE':
@@ -56,11 +58,13 @@ class Fake(client.Client):
             return 204,{}
         return (200,{prop:self.live[iid]}) if iid in self.live else (404,{})
 
-def payload(p,name='job.sh',cmd=b'echo ok >"$PF_OUT/result"'):
+CONFIG=b'{"origin":"https://window.example","load_key":"dummy-value","window":"c1"}'
+def payload(p,name='job.sh',cmd=b'echo ok >"$PF_OUT/result"',config=CONFIG,extra=()):
     with tarfile.open(p,'w:gz') as t:
-        item=tarfile.TarInfo(name)
-        item.size=len(cmd)
-        t.addfile(item,io.BytesIO(cmd))
+        for member,data in ((name,cmd),('config.json',config),('load.py',b''),('warm.py',b''),*extra):
+            item=tarfile.TarInfo(member)
+            item.size=len(data)
+            t.addfile(item,io.BytesIO(data))
     p.chmod(0o600)
     return p
 
@@ -226,8 +230,87 @@ class Cleanup(unittest.TestCase):
              patch.object(sys,'argv',argv),patch.object(client.signal,'signal'), \
              patch.object(sys,'stderr',err),patch.object(sys,'stdout',out),patch('time.sleep',return_value=None):
             self.assertEqual(client.cli(),1)
-        self.assertEqual(err.getvalue(),'Stopped: ownership mismatch\n')
+        self.assertIn('Stopped: cleanup failed: instance id='+'b'*36+' label='+self.c.state['label']+': ownership mismatch',err.getvalue())
         self.assertNotIn('dummy-value',out.getvalue()+err.getvalue())
+
+    def failure(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.runjob()
+        return str(caught.exception)
+    def test_machine_outside_our_group_is_deleted(self):
+        for group in ('','f'*36,None):
+            with self.subTest(group=group):
+                self.setUp()
+                self.c.group=group
+                text=self.failure()
+                self.assertFalse(self.c.live or self.c.r2)
+                self.assertTrue(self.c.state['resources_absent'])
+                self.assertIn('instance id=%s label=%s: deleted, and it was not in the firewall group'%('b'*36,self.c.state['label']),text)
+    def test_outside_group_exits_1(self):
+        self.c.group=''
+        self.p.chmod(0o600)
+        config=self.root/'config'
+        config.write_text(json.dumps(self.c.c))
+        config.chmod(0o600)
+        argv=['client.py','run','--config',str(config),'--ledger',str(self.c.path),'--payload',str(self.p),'--seconds','300']
+        err=io.StringIO()
+        with patch.object(client,'Client',lambda c,p:self.c),patch.object(client,'HERE',self.root),\
+             patch.object(sys,'argv',argv),patch.object(client.signal,'signal'),\
+             patch.object(client,'cloud',lambda config:base64.b64encode(b'x').decode()),\
+             patch.object(sys,'stderr',err),patch.object(sys,'stdout',io.StringIO()),patch('time.sleep',return_value=None):
+            self.assertEqual(client.cli(),1)
+        self.assertIn('not in the firewall group',err.getvalue())
+    def test_vultr_and_r2_both_reported(self):
+        self.c.api=self.api_with('DELETE','instances/',(500,{}))
+        self.c.obj=self.obj_with('DELETE','output.tar.gz',(403,b''))
+        text=self.failure()
+        label=self.c.state['label']
+        self.assertIn('instance id=%s label=%s: delete failed'%('b'*36,label),text)
+        self.assertIn('firewall id=%s label=%s sentinel: kept'%('a'*36,label),text)
+        self.assertIn('R2 object run/%s/output.tar.gz: R2 delete'%label,text)
+        self.assertIn('a'*36,self.c.live)
+        self.assertNotIn('resources_absent',self.c.state)
+        self.assertNotIn('objects_absent',self.c.state)
+        self.assertNotIn('dummy-value',text)
+        self.assertNotIn('X-Amz',text)
+    def test_no_objects_mark_while_the_machine_can_write(self):
+        self.c.api=self.api_with('DELETE','instances/',(500,{}))
+        self.assertIn('the machine can write until',self.failure())
+        self.assertNotIn('objects_absent',self.c.state)
+    def test_ambiguous_instance_prints_the_label(self):
+        normal=self.c.api
+        def api(m,path,body=None):
+            if m=='POST' and path=='instances':return 0,{}
+            return normal(m,path,body)
+        self.c.api=api
+        text=self.failure()
+        self.assertIn('instance id=unknown label=%s: ambiguous create'%self.c.state['label'],text)
+        self.assertIn('a'*36,self.c.live)
+
+class Upload(unittest.TestCase):
+    setUp=Tests.setUp
+    runjob=Tests.runjob
+    def refused(self,reason,**kw):
+        payload(self.p,**kw)
+        with self.assertRaisesRegex(RuntimeError,reason):self.runjob()
+        self.assertFalse(self.c.live or self.c.r2 or self.c.path.exists())
+    def test_operator_config(self):
+        self.refused('not a client config',config=b'{"origin":"https://w.example","spike_token":"dummy-value","window":"c1"}')
+    def test_extra_field(self):
+        self.refused('not a client config',config=CONFIG[:-1]+b',"spike_token":"dummy-value"}')
+    def test_extra_file(self):
+        self.refused('not the files',extra=(('keys.json',b'{}'),))
+    def test_url_expiry(self):
+        seen=[]
+        signed=self.c.signed
+        def record(m,name,ttl=180):
+            if ttl!=180:seen.append((time.time()+ttl,ttl))
+            return signed(m,name,ttl)
+        self.c.signed=record
+        self.assertEqual(self.runjob(),0)
+        self.assertEqual(len(seen),len(client.NAMES))
+        for until,_ in seen:
+            self.assertLess(until,self.c.state['deadline']+362)
 
 # A stand-in for the harness load.py: the names that warm.py imports, and a main that writes the two fields job.sh reads.
 STAND_IN="""import http.client,json,sys

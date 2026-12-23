@@ -22,6 +22,12 @@ Use a bucket-scoped temporary credential. Revoke and verify it separately after 
 
 ## The job
 
+The guest image is os_id 2284, `Ubuntu 24.04 LTS x64` in the public OS list of Vultr
+(`GET https://api.vultr.com/v2/os`, no login, read 2026-12-23).
+
+`client.py` uploads only the four files of `payload.py`, with a `config.json` that has exactly origin,
+load_key and window.
+
 `payload.py` packs `job.sh`, `warm.py`, the harness `../load.py` and the window client config (origin,
 load key, window; it refuses a file that holds an operator token). `job.sh` warms the eight product reads
 four times, then runs `load.py` as it is. The results are `warm.json` and `client.json` in
@@ -48,9 +54,17 @@ download failed, rerun before R2 expiry with the original ledger.
 
     python3 -IB client.py destroy --config "$CONFIG" --ledger "$NEW"
 
-A pending create means the API response was ambiguous. Verify ownership through
-provider inventory and the creation record before recovering a lost ID. Do not
-delete by label alone. An expired credential requires a new scoped credential
+A pending create means the API response was ambiguous. The error prints the label. Nothing is deleted by
+label. The machine powers itself off at the deadline, but it stays in the account until the operator
+removes it. Find it, and its firewall group, with this read-only command (not run against Vultr):
+
+    python3 -I -c 'import json,sys,urllib.request
+    key=json.load(open(sys.argv[1]))["vultr_key"]
+    def get(path): return json.load(urllib.request.urlopen(urllib.request.Request("https://api.vultr.com/v2/"+path,headers={"Authorization":"Bearer "+key}),timeout=35))
+    print([(x["id"],x["region"],x["plan"],x["status"]) for x in get("instances?label="+sys.argv[2])["instances"]])
+    print([x["id"] for x in get("firewalls?per_page=500")["firewall_groups"] if x["description"]==sys.argv[2]+" sentinel"])' "$CONFIG" s4-LABEL
+
+Check region `ord` and plan before you remove anything by its id. An expired credential requires a new scoped credential
 for the same dedicated bucket. Confirm resources_absent and objects_absent in
 ids.json before clearing local files. The dedicated bucket remains caller-owned.
 
@@ -64,9 +78,15 @@ credential leaves the operator's machine. Its requests are one or 24 at a time, 
 
 ## Cleanup is reported
 
-A delete that is refused, a resource or object that is still there after a delete, an id that cannot be
-read and a label that does not match all exit 1. The ledger then has no `resources_absent` or
-`objects_absent` mark. Run `destroy` again.
+The instance is deleted on its exact id, label, region and plan. A wrong firewall group does not stop the
+delete; it is reported after it, with exit 1. A delete that is refused, a resource or object that is still
+there after a delete, an id that cannot be read and a label that does not match all exit 1. Every failure
+of Vultr and of R2 is reported with its kind, id and label, or its object name. The firewall group stays
+while the instance is not confirmed absent. The ledger then has no `resources_absent` or `objects_absent`
+mark. Run `destroy` again.
+
+The presigned URLs expire one minute after the client stops reading (deadline plus 300 s), so no write can
+arrive later. If the instance is not confirmed absent before that time, run `destroy` again after it.
 
 ## Offline tests
 
