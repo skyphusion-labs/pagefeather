@@ -1,8 +1,8 @@
 # Install the hosted management service
 
-Status: the end-to-end test (#3927) passed on Cloudflare, Bunny and local SQLite at
-`468b28b2`. It ran `install`, the operator commands, `move-store` and `remove`. It did
-not run `upgrade`. See the [run record](../docs/results/runs/3927-management-service.md) and [Limits](#limits).
+Status: the end-to-end test passed on Cloudflare, Bunny and local SQLite at `dc38415a`
+(#3866). It ran `install`, `upgrade`, the operator commands, `move-store` and `remove`. See
+the [run record](../docs/results/runs/4223-management-api-reads-preflight.md) and [Limits](#limits).
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
@@ -404,13 +404,15 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- The end-to-end test on real accounts ([run record](../docs/results/runs/3927-management-service.md)) is the only live test of the
-  `manage` commands. It did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
+- The end-to-end test on real accounts is the only live test of the `manage` commands (run records:
+  [2026-12-22](../docs/results/runs/3927-management-service.md) and
+  [2026-12-23](../docs/results/runs/4223-management-api-reads-preflight.md)). Only the second one ran
+  `upgrade`: one time on each host. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
-- A second test checked the Bunny revoke call. The `remove` and rotation steps around it did not
-  run on a real account.
+- A second test (#3870) checked the Bunny revoke call alone. The end-to-end test runs it inside
+  `remove` and, since 2026-12-23, one time inside `upgrade --rotate-store-credential`.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
 - `move-store` ran live in the end-to-end run only ([run record](../docs/results/runs/3927-management-service.md)).
