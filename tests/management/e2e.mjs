@@ -24,6 +24,7 @@ import { quiet, readerFor } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
 import { unknownSteps } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
+import { askSecondNames } from './e2e-hosts.mjs';
 import { GONE, MOVE_STEPS, OLD_CREDENTIAL, databasesOf, moveSteps } from './e2e-move.mjs';
 import { UPGRADE_STEPS, buildPackages, installPackage, upgradeSteps } from './e2e-upgrade.mjs';
 
@@ -75,7 +76,6 @@ export function notApplicable(provider) {
     reasons['the store refuses the old service credential'] = reasons[OLD_CREDENTIAL] =
       'the Worker uses a D1 binding and holds no store credential';
   }
-  if (provider !== 'local') reasons[SECOND_HOST] = 'the harness does not ask a second host name of a hosted service';
   if (provider !== 'cloudflare') {
     reasons['the provider holds what it held before, without the switch'] = 'this read of the settings is for a Worker only';
   }
@@ -285,7 +285,9 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   async function step(name, body) {
     try {
       const made = await body();
-      results.set(name, { status: 'pass', ...(made?.note ? { why: made.note } : {}) });
+      // A step that could not judge says why. It is never a pass.
+      results.set(name, made?.notRun ? { status: 'not run', why: made.notRun }
+        : { status: 'pass', ...(made?.note ? { why: made.note } : {}) });
       return true;
     }
     catch (error) { results.set(name, { status: 'FAIL', why: redact(error.message, known()) }); return false; }
@@ -418,7 +420,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
 
   async function install(writes) {
     const flags = provider === 'local' ? ['--port', String(port), '--store', resolve(work, 'management.db')]
-      : wantedOrigin ? ['--origin', wantedOrigin] : [];
+      // "--writes off" takes no other change, so it does not get the origin again.
+      : wantedOrigin && writes !== 'off' ? ['--origin', wantedOrigin] : [];
     return manage(['install', ...flags, ...(writes ? ['--writes', writes] : [])]);
   }
   // Start or restart the local service. A hosted service is up when its health route answers.
@@ -518,6 +521,11 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
         expect(reply.status, 421, 'the second name');
         expect(body.error?.kind, 'wrong_origin', 'the second name');
         want(await send('/api/v1/health'), 200, 'the control: the configured name');
+      });
+    } else {
+      await step(SECOND_HOST, async () => {
+        want(await send('/api/v1/health'), 200, 'the control: the configured name');
+        return askSecondNames({ provider, record: record(), env, fetchImpl, freshImpl });
       });
     }
 
@@ -840,6 +848,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       continue;
     }
     if (result.status === 'FAIL') failed++;
+    if (result.status === 'not run') missing++;
     out(`${result.status.padEnd(7)}  ${name}${result.why ? ' (' + result.why + ')' : ''}`);
   }
   if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);

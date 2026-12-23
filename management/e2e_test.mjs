@@ -7,6 +7,7 @@ import { buildPackages } from '../tests/management/e2e-upgrade.mjs';
 import { runManage } from './install/command.mjs';
 import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
+import { askName, askSecondNames } from '../tests/management/e2e-hosts.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
 import { workerBindings } from './hosts/cloudflare-config.mjs';
 import { freshOf } from './fixtures/fake-providers.mjs';
@@ -153,17 +154,26 @@ const providerEnv = {
 
 // The whole order against a simulated provider whose service is the real host code. It says nothing
 // about the real APIs.
-for (const provider of ['cloudflare', 'bunny']) {
-  Deno.test(`simulated ${provider}: e2e runs the whole order`, async () => {
+// What each run asks as a second host name (N17): with the provider name, and with an own name.
+const SECOND = {
+  cloudflare: { '': 'version URL: 404 of the provider',
+    'https://confirm.example.com': 'version URL: 404 of the provider; workers.dev name: 404 of the provider' },
+  bunny: { '': 'default name of the Edge Script: 421 wrong_origin',
+    'https://confirm.example.com': 'default name of the Edge Script: 421 wrong_origin; b-cdn.net name: 421 wrong_origin' },
+};
+for (const [provider, origin] of ['cloudflare', 'bunny'].flatMap(name => Object.keys(SECOND[name]).map(own => [name, own]))) {
+  Deno.test(`simulated ${provider}${origin && ', own origin'}: e2e runs the whole order`, async () => {
     const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
     try {
-      const code = await runE2e({ provider, work, env: providerEnv[provider], expiryWait: 0, waits: async () => {},
+      const code = await runE2e({ provider, work, origin: origin || undefined, env: providerEnv[provider], expiryWait: 0,
+        waits: async () => {},
         // No bundleDirectory: each package deploys its own bundles.
         fetchImpl: cloud.fetchImpl, freshImpl: freshOf(cloud.fetchImpl), extra: { store: cloud.store, sleep: async () => {}, lossWindow: 0 },
         packages, out: line => lines.push(line) });
       const report = lines.join('\n');
       assert.equal(code, 3, report);
       assert.match(report, /^0 failed, 1 not run that had to run$/m);
+      assert.ok(lines.includes(`pass     refused: a request to a second host name (${SECOND[provider][origin]})`), report);
       // Each read of a quiet wait is on a connection of its own, and the report says how many (#4045).
       const [, waits, reads, ports] = report.match(
         /^quiet waits that ended as good: (\d+), with (\d+) reads, each through a new socket by construction; different local ports: (\d+)$/m);
@@ -171,6 +181,65 @@ for (const provider of ['cloudflare', 'bunny']) {
       assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
       // A hosted "remove" keeps the record as the list of what was made. No lock stays.
       assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);
+    } finally { await Deno.remove(work, { recursive: true }); }
+  });
+}
+
+// One answer of a second host name, and the verdict that it gets.
+const reply = (status, body, marked) => async () => new Response(typeof body === 'string' ? body : JSON.stringify(body),
+  { status, headers: marked ? { 'x-content-type-options': 'nosniff' } : {} });
+const refused = kind => ({ error: { kind } });
+
+Deno.test('e2e: a second host name passes only when it is shown that the service did not answer', async () => {
+  for (const [verdict, answer] of [
+    ['pass', reply(421, refused('wrong_origin'), true)],
+    ['pass', reply(404, '<p>There is nothing here yet</p>')],
+    ['FAIL', reply(200, { version: '1', status: 'ok' }, true)],
+    ['FAIL', reply(200, { version: '1', status: 'ok' })],
+    ['FAIL', reply(503, refused('origin_not_configured'), true)],
+    ['FAIL', reply(404, refused('not_found'), true)],
+    // A 421 or a 404 that could be the service or not.
+    ['not run', reply(421, refused('wrong_origin'))],
+    ['not run', reply(404, '{}')],
+    ['not run', reply(404, 'gone', true)],
+    ['not run', reply(403, '<p>blocked</p>')],
+    ['not run', reply(502, '<p>bad gateway</p>')],
+    ['not run', reply(200, '<p>parked</p>')],
+    ['not run', async () => { throw new TypeError('name not found'); }],
+  ]) {
+    const result = await askName('other.example.com', answer);
+    assert.equal(result.verdict, verdict, result.what);
+  }
+});
+
+Deno.test('e2e: a second host name that cannot be read or is not given is not run', async () => {
+  const ask = (scripts, fetchImpl) => askSecondNames({ provider: 'bunny', env: {}, fetchImpl,
+    record: { name: 'pf-mgmt-aaaaaaaa', origin: 'https://a.b-cdn.net', steps: { script: { id: '1' }, pullzone: { id: '2' } } },
+    freshImpl: reply(421, refused('wrong_origin'), true), ...scripts });
+  const api = script => async url => Response.json(String(url).includes('/compute/script/') ? script
+    : { Hostnames: [{ Value: 'a.b-cdn.net', IsSystemHostname: true }] });
+  assert.deepEqual(await ask({}, api({ DefaultHostname: 'a.bunny.run' })), { note: 'default name of the Edge Script: 421 wrong_origin' });
+  assert.deepEqual(await ask({}, api({})), { notRun: 'default name of the Edge Script: the provider names no other host' });
+  assert.deepEqual(await ask({}, async () => new Response('', { status: 401 })),
+    { notRun: 'the names could not be read from the provider: status 401' });
+});
+
+// The provider answers the version URL in another way than the simulator does.
+for (const [name, answer, code, line] of [
+  ['a health reply on a second host name is red', reply(200, { version: '1', status: 'ok' }, true), 1,
+    /^FAIL     refused: a request to a second host name \(version URL: a health reply\)$/m],
+  ['no reply from a second host name is not run, never a pass', async () => { throw new TypeError('reset'); }, 3,
+    /^not run  refused: a request to a second host name \(version URL: no reply\)\n[^]*^0 failed, 2 not run that had to run$/m],
+]) {
+  Deno.test(`simulated cloudflare: ${name}`, async () => {
+    const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+    const fetchImpl = async (url, init) => new URL(url).hostname.startsWith('version-') ? answer() : cloud.fetchImpl(url, init);
+    try {
+      const made = await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0,
+        waits: async () => {}, fetchImpl, freshImpl: freshOf(fetchImpl),
+        extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist }, out: text => lines.push(text) });
+      assert.equal(made, code, lines.join('\n'));
+      assert.match(lines.join('\n'), line);
     } finally { await Deno.remove(work, { recursive: true }); }
   });
 }
