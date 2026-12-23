@@ -18,6 +18,11 @@ are not on GitHub under these ids. Between them only the test tool changed. The
 store, the drivers, the schema, the passkey code and the state move are the files of
 [#4034](https://github.com/skyphusion-labs/pagefeather/pull/4034) at `73fb9b01`.
 The limits:
+- The live runs cover `73fb9b01`. Four files changed by `dbb0c15e` (#4083).
+  `management/store-driver.mjs` changed the pattern for bracketed names in `checkRead`.
+  `management/schema.mjs` changed how `sameObjects` finds the table for an index or trigger.
+  `management/webauthn.mjs` and `management/history.mjs` changed how they remove
+  padding from encoded values and cursors. These changes have no live result here.
 
 - It is one run for each provider at its commit, from one computer. A rare fault can
   stay hidden; see the numbers below.
