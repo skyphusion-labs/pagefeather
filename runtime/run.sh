@@ -347,12 +347,6 @@ fi
 # Record the port before the server listens, so a later step of this build
 # reads the same one. Print only when this run chose it.
 printf '%s\n' "$PORT" > .dev-port
-if [ "$port_chose" = 1 ]; then
-	echo "port $PORT"
-fi
-if [ "$inspector_chose" = 1 ]; then
-	echo "inspector port $INSPECTOR_PORT"
-fi
 rm -f out.json
 # LOCAL_HTTPS=1 (#924, port.sh local_scheme): serve over HTTPS with wrangler's self-signed localhost certificate,
 # so a local seed reaches the application password step (WordPress allows those only over HTTPS). The seed then
@@ -379,6 +373,8 @@ try=1
 next_try() {
 	local old=$PORT
 	[ "$port_chose" = 1 ] && [ "$try" -lt 3 ] && grep -q 'Address already in use' dev.log || return 1
+	# A fixed inspector will collide again even if the web port moves.
+	if [ "$inspector_chose" != 1 ] && grep -Eq "Address already in use.*:${INSPECTOR_PORT}([^0-9]|$)" dev.log; then return 1; fi
 	stop_port "$old" ours || return 1
 	pick_port || return 1
 	if [ "$inspector_chose" = 1 ]; then
@@ -413,6 +409,12 @@ done
 [ "$up" = 1 ] || { echo "wrangler dev did not answer on port $PORT in $DEV_WAIT_S s; last lines of dev.log:" >&2; devlog; stop_port "$PORT" || true; exit 1; }
 # The port was free before the start. Record the listener and the whole tree.
 record_server "$started" "$PORT"
+if [ "$port_chose" = 1 ]; then
+	echo "port $PORT"
+fi
+if [ "$inspector_chose" = 1 ]; then
+	echo "inspector port $INSPECTOR_PORT"
+fi
 curl -q "${LOCAL_CURL_K[@]}" -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 120 "$LOCAL_SCHEME://localhost:$PORT/${1:-}" -o out.json; echo "http_exit=$?"
 head -c 2000 out.json; echo
 grep -v '^\s*$' dev.log | grep -v '🪵' | tail -8 | cut -c1-400

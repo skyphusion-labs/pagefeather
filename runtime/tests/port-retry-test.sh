@@ -65,6 +65,9 @@ with open(log, "a") as fh:
     fh.write("%s %s\n" % (port, args[args.index("--inspector-port") + 1]))
 n = len(open(log).readlines())
 mode = os.environ["STUB_MODE"]
+if mode == "inspector-clash":
+    print("[ERROR] Address already in use (127.0.0.1:%s)." % args[args.index("--inspector-port") + 1], flush=True)
+    sys.exit(1)
 if mode == "clash-always" or (mode == "clash-once" and n == 1):
     print("[ERROR] Address already in use (127.0.0.1:%s)." % port, flush=True)
     sys.exit(1)
@@ -123,6 +126,16 @@ good=0
 [ "$rc" = 0 ] && [ "$(starts)" = 2 ] && [ "$(port_of 1)" != "$(port_of 2)" ] \
   && [ "$(recorded)" = "$(port_of 2)" ] && [ "$(retries)" = 1 ] && good=1
 ok "one clash: a second port comes up, .dev-port holds it, one line (exit $rc, starts $(starts))" "$good"
+
+good=0
+[ "$(grep '^port ' "$T/out")" = "port $(recorded)" ] \
+  && [ "$(grep '^inspector port ' "$T/out")" = "inspector port $(awk 'NR==2 {print $2}' "$T/starts")" ] && good=1
+ok "only the successful pair is printed on a retry" "$good"
+
+run inspector-clash INSPECTOR_PORT="$(free_port)"
+good=0
+[ "$rc" = 1 ] && [ "$(starts)" = 1 ] && [ "$(retries)" = 0 ] && grep -q 'Address already in use' "$T/out" && good=1
+ok "a named inspector clash cannot be fixed by changing the web port" "$good"
 
 run clash-always
 good=0
