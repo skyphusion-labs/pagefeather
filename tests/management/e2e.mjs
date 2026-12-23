@@ -4,6 +4,9 @@
 // One step is the exception (e2e-move.mjs): the old writer of a moved store writes to the store directly, because no
 // shipped command can act as one. It uses only the stores that this run made, and it has a control write.
 //
+// The command and the local service are those of the npm package of this checkout, installed with an empty
+// home and an empty npm cache. The run then upgrades to a second package (e2e-upgrade.mjs).
+//
 //   deno run -A tests/management/e2e.mjs --provider local|cloudflare|bunny --work DIR
 //     [--origin https://HOST]   a host name that you control (hosted only)
 //     [--teardown]              only remove what the record in DIR names, then stop
@@ -11,19 +14,24 @@
 // A live hosted run is started by hand (N28). No workflow runs it.
 // Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run,
 // 2 it did not start and touched nothing.
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { fromService } from '../../management/install/api.mjs';
 import { quiet, readerFor } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
-import { unknownSteps } from '../../management/install/record.mjs';
+import { unknownSteps, removeDeadLock } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
+import { askSecondNames } from './e2e-hosts.mjs';
 import { GONE, MOVE_STEPS, OLD_CREDENTIAL, databasesOf, moveSteps } from './e2e-move.mjs';
+import { UPGRADE_STEPS, buildPackages, installPackage, upgradeSteps } from './e2e-upgrade.mjs';
 
 const COMMAND = '{"command":"test-change"}';
+// In the work folder: this harness made the record that is there. "remove" takes no other record.
+export const RUN_MARK = 'e2e-run';
+const SECOND_HOST = 'refused: a request to a second host name';
 const CHALLENGE_LIFE = 300000;
 const root = new URL('../../', import.meta.url);
 
@@ -48,7 +56,7 @@ export function revision(folder) {
 export const STEPS = Object.freeze([
   'install', 'a repeat install does not change the service token', 'write switch off: write routes answer 404',
   'write switch off: passkey routes and pages answer 404', 'security headers and no caching, switch off',
-  'turn the write switch on', 'security headers and no caching, switch on', 'enroll and grant',
+  'turn the write switch on', 'security headers and no caching, switch on', SECOND_HOST, 'enroll and grant',
   'register a passkey and accept it', 'refused: a pending passkey', 'refused: another command than the test change',
   'submit the test change', 'refused: a bearer token approves its own request', 'refused: wrong origin',
   'refused: wrong RP ID', 'refused: wrong digest', 'refused: no user verification', 'refused: a principal without the grant',
@@ -57,7 +65,7 @@ export const STEPS = Object.freeze([
   'suspend the site', 'seeded failure is reported red', 'turn the write switch off while the service is on',
   'the provider holds what it held before, without the switch', 'the write switch off again changes nothing',
   'rotate and revoke the bearer token',
-  ...MOVE_STEPS, 'remove', 'the store refuses the old service credential', GONE,
+  ...UPGRADE_STEPS, ...MOVE_STEPS, 'remove', 'the store refuses the old service credential', GONE,
 ]);
 
 // The steps that a provider cannot have. Each one is still printed as "not run", with its reason.
@@ -95,6 +103,28 @@ export function redact(text, known = []) {
     .replace(/\b([a-z0-9-]+\.)+[a-z]{2,}\b/gi, '<host>').slice(0, 300);
 }
 
+// The temporary folders of this process, so that a signal can remove them too.
+const temporaries = new Set();
+function temporary(prefix) {
+  const folder = mkdtempSync(resolve(tmpdir(), prefix));
+  temporaries.add(folder);
+  return folder;
+}
+function removeTemporary(folder) {
+  rmSync(folder, { recursive: true, force: true });
+  temporaries.delete(folder);
+}
+
+// The local services that this process started. A signal to this process only does not reach them.
+const services = new Set();
+// What a signal ends, before the process exits.
+export function endNow() {
+  for (const service of services) {
+    try { service.kill('SIGTERM'); } catch { /* it ended */ }
+  }
+  for (const folder of temporaries) removeTemporary(folder);
+}
+
 export function freePort() {
   const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
   const { port } = listener.addr;
@@ -105,7 +135,7 @@ export function freePort() {
 // Start the local service with the "start:" line that "manage install" printed. Only the process that
 // this run started counts: the port must be free before, and the process must say itself that it
 // listens. An answer on the port from another process proves nothing.
-export async function startShipped(command, origin, tries = 100) {
+export async function startShipped(command, origin, tries = 100, { cwd = root, home } = {}) {
   const port = Number(new URL(origin).port || 80);
   const failed = why => new Error('the local service did not start: ' + why);
   try { Deno.listen({ hostname: '127.0.0.1', port }).close(); }
@@ -113,7 +143,9 @@ export async function startShipped(command, origin, tries = 100) {
   // The service gets no variable of this run, so no provider key.
   const env = Object.fromEntries(['PATH', 'HOME', 'DENO_DIR'].map(name => [name, Deno.env.get(name)])
     .filter(([, value]) => value !== undefined));
-  const child = new Deno.Command('bash', { args: ['-c', 'exec env NO_COLOR=1 ' + command], cwd: root,
+  // An empty home for an installed package: no file of the operator, and no module cache of this checkout.
+  if (home) Object.assign(env, { HOME: home, DENO_DIR: home + '/deno' });
+  const child = new Deno.Command('bash', { args: ['-c', 'exec env NO_COLOR=1 ' + command], cwd,
     clearEnv: true, env,
     stdout: 'piped', stderr: 'piped', stdin: 'null' }).spawn();
   let ended = false, text = '';
@@ -122,7 +154,8 @@ export async function startShipped(command, origin, tries = 100) {
     for await (const chunk of stream.pipeThrough(new TextDecoderStream())) text = (text + chunk).slice(0, 20000);
   };
   const output = Promise.all([read(child.stdout), read(child.stderr)]);
-  const status = child.status.then(() => { ended = true; });
+  services.add(child);
+  const status = child.status.then(() => { ended = true; services.delete(child); });
   const stop = async () => {
     try { child.kill('SIGTERM'); } catch { /* it ended */ }
     await status;
@@ -173,8 +206,8 @@ const digestOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('S
   .map(byte => byte.toString(16).padStart(2, '0')).join('');
 // How many different local ports the sockets of the reads had. A reader that names no port gives none.
 export const portCount = ports => new Set(ports.filter(Number.isInteger)).size || 'not known';
-export const bundleDigest = async () =>
-  digestOf(await Deno.readFile(new URL('management/bundle/dist/cloudflare/service.mjs', root)));
+export const bundleDigest = async (folder = root) =>
+  digestOf(await Deno.readFile(new URL('management/bundle/dist/cloudflare/service.mjs', folder)));
 
 // After the switch went off: the four bindings, and all other things as before.
 export function workerChange(before, after, record, code) {
@@ -199,12 +232,21 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   // The reads of the service, each on a new connection, as in the installer (#4045).
   freshImpl = readerFor(fetchImpl),
   extra = {}, serve = startShipped, expiryWait = CHALLENGE_LIFE + 5000, waits = pause, teardownOnly = false,
-  port, out = line => console.log(line) }) {
+  port, packages, out = line => console.log(line) }) {
   const hosted = provider !== 'local';
+  const simulated = fetchImpl !== fetch;
   if (!hosted) port ??= freePort();
   const recordPath = resolve(work, 'record.json');
   const results = new Map(), commands = [];
   const record = () => { try { return JSON.parse(readFileSync(recordPath, 'utf8')); } catch { return null; } };
+  // Where the package is installed. It is outside the work folder, which holds what the install made.
+  let apart = null, installed = null;
+  const install_ = (tarball, folder = 'prefix') => installPackage(tarball,
+    { prefix: apart + '/' + folder, home: apart + '/home', cache: apart + '/cache' });
+  // A local command is a new process each time, so the package is replaced in place. A hosted command is a
+  // module in this process: at the same file URL it would stay the first one, so the second has its own folder.
+  const upgradePackage = () => { installed = install_(packages.to, hosted ? 'upgraded' : 'prefix'); };
+  const source = () => installed ? pathToFileURL(installed + '/') : root;
 
   // The service token and database address of Bunny, as install sends them. In memory only.
   const credential = { url: null, token: null, sent: 0 };
@@ -219,7 +261,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   const known = () => {
     const found = record();
     return [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, env.BUNNYNET_API_KEY, credential.token, found?.account,
-      ...[resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\//, '')]), userInfo().username,
+      ...[...(apart ? [apart] : []), resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\//, '')]), userInfo().username,
       found?.name, found?.origin, found?.origin && new URL(found.origin).host, ...Object.values(found?.steps ?? {}).map(s => s.id)];
   };
 
@@ -239,12 +281,25 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     commands.push('manage ' + line.filter((word, i) => word.startsWith('--') || !line[i - 1]?.startsWith('--')).join(' '));
     const lines = [];
     let code;
-    try {
-      code = await runManage(argv, env, { out: text => lines.push(text) },
-        { ...extra, ...(hosted ? { fetchImpl: through ? (url, init) => through(url, init, observed) : observed, freshImpl } : {}),
-          ...change, terminal: false, actor: 'e2e' });
-    } catch (error) {
-      throw new Error(`manage ${line[0]} exit ${error.exitCode ?? 'error'}: ${error.message}`);
+    // The installed command, as its user runs it. A provider request cannot be read in another process, so
+    // a hosted run calls the installed module instead.
+    if (installed && !hosted && !through && !Object.keys(change).length) {
+      const done = await new Deno.Command('node', { args: [installed + '/bin/pagefeather.mjs', 'manage', ...argv],
+        cwd: apart, clearEnv: true, stdin: 'null', stdout: 'piped', stderr: 'piped',
+        env: { PATH: Deno.env.get('PATH'), HOME: apart + '/home', npm_config_cache: apart + '/cache' } }).output();
+      const text = bytes => new TextDecoder().decode(bytes).trimEnd();
+      code = done.code;
+      lines.push(...text(done.stdout).split('\n'));
+      if (!allow.includes(code) && text(done.stderr)) throw new Error(`manage ${line[0]} exit ${code}: ${text(done.stderr)}`);
+    } else {
+      const command = installed ? (await import(source() + 'management/install/command.mjs')).runManage : runManage;
+      try {
+        code = await command(argv, env, { out: text => lines.push(text) },
+          { ...extra, ...(hosted ? { fetchImpl: through ? (url, init) => through(url, init, observed) : observed, freshImpl } : {}),
+            ...change, terminal: false, actor: 'e2e' });
+      } catch (error) {
+        throw new Error(`manage ${line[0]} exit ${error.exitCode ?? 'error'}: ${error.message}`);
+      }
     }
     if (!allow.includes(code)) {
       throw new Error(`manage ${line[0]} exit ${code}: ${lines.find(text => text.startsWith('not confirmed')) ?? ''}`);
@@ -255,7 +310,9 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   async function step(name, body) {
     try {
       const made = await body();
-      results.set(name, { status: 'pass', ...(made?.note ? { why: made.note } : {}) });
+      // A step that could not judge says why. It is never a pass.
+      results.set(name, made?.notRun ? { status: 'not run', why: redact(made.notRun, known()) }
+        : { status: 'pass', ...(made?.note ? { why: made.note } : {}) });
       return true;
     }
     catch (error) { results.set(name, { status: 'FAIL', why: redact(error.message, known()) }); return false; }
@@ -388,7 +445,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
 
   async function install(writes) {
     const flags = provider === 'local' ? ['--port', String(port), '--store', resolve(work, 'management.db')]
-      : wantedOrigin ? ['--origin', wantedOrigin] : [];
+      // "--writes off" takes no other change, so it does not get the origin again.
+      : wantedOrigin && writes !== 'off' ? ['--origin', wantedOrigin] : [];
     return manage(['install', ...flags, ...(writes ? ['--writes', writes] : [])]);
   }
   // Start or restart the local service. A hosted service is up when its health route answers.
@@ -396,8 +454,19 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     origin = record().origin;
     if (!hosted) {
       await stopServer?.();
-      stopServer = await serve(/^start: (.*)$/m.exec(printed)?.[1], origin);
+      started = /^start: (.*)$/m.exec(printed)?.[1];
+      await restart();
     } else await settle();
+  }
+  // The local service, with the start line that was printed last.
+  let started = null;
+  async function restart() {
+    stopServer = await serve(started, origin, undefined,
+      installed ? { cwd: installed, home: apart + '/home' } : {});
+  }
+  async function stop() {
+    await stopServer?.();
+    stopServer = null;
   }
   // After an install or a publish, an edge can answer in place of the service, and an old copy of the
   // service can answer too (#4003). The wait is the quiet wait of the installer: each round reads the write
@@ -467,6 +536,23 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       secured(await send(`/changes/e2e/main/${anOperation}`), 'confirm page');
       secured(await post('main', 'decision/begin', {}), 'passkey route');
     });
+
+    if (!hosted) {
+      await step(SECOND_HOST, async () => {
+        const other = new URL(origin);
+        other.hostname = other.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+        const reply = await freshImpl(other.origin + '/api/v1/health', { signal: AbortSignal.timeout(30000) });
+        const body = await reply.json();
+        expect(reply.status, 421, 'the second name');
+        expect(body.error?.kind, 'wrong_origin', 'the second name');
+        want(await send('/api/v1/health'), 200, 'the control: the configured name');
+      });
+    } else {
+      await step(SECOND_HOST, async () => {
+        want(await send('/api/v1/health'), 200, 'the control: the configured name');
+        return askSecondNames({ provider, record: record(), env, fetchImpl, freshImpl });
+      });
+    }
 
     let dev, owner, second;
     await needed('enroll and grant', async () => {
@@ -653,14 +739,14 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       await step('the provider holds what it held before, without the switch', async () => {
         if (before.error) throw before.error;
         after = await holds();
-        workerChange(before, after, record(), await bundleDigest());
+        workerChange(before, after, record(), await bundleDigest(source()));
       });
     }
     await step('the write switch off again changes nothing', async () => {
       await turnOff();
       must(await writeIsUnknown(), 'a write is answered');
       await switchedOff();
-      if (after) workerChange(before, await holds(), record(), await bundleDigest());
+      if (after) workerChange(before, await holds(), record(), await bundleDigest(source()));
     });
 
     await step('rotate and revoke the bearer token', async () => {
@@ -674,6 +760,11 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
 
     await up(await install('on'));
     await until(async () => (await submit('main', null, 'on')).status === 401, 'the write route does not answer');
+    if (packages) {
+      await upgradeSteps({ provider, hosted, simulated, packages, step, needed, manage, send, want, base, submit, queued,
+        stateOf, rotate, decide, settle, restart, stop, upgradePackage,
+        record, credential, storeStatus, holds, env, extra, fetchImpl }, { owner });
+    }
     await moveSteps({ provider, hosted, recordPath, record, env, extra, fetchImpl, waits, results, step, manage, up, send,
       base, submit, queued, stateOf, rotate, begin, assertion, finish, decide, credential, storeStatus, trail, count, life: CHALLENGE_LIFE },
     { owner });
@@ -744,23 +835,51 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     return 2;
   }
 
+  const mark = resolve(work, RUN_MARK);
+  if (teardownOnly && !existsSync(mark)) {
+    out('This harness did not make the record in the work directory. Nothing was removed.');
+    return 2;
+  }
+  // A run that a signal or a kill ended can leave the lock of the record, and "remove" would stop there.
+  if (teardownOnly && removeDeadLock(recordPath)) out('removed the lock of a command whose process is gone');
+  if (!teardownOnly) {
+    mkdirSync(work, { recursive: true });
+    writeFileSync(mark, 'tests/management/e2e.mjs made record.json in this folder\n');
+  }
+
   // Read before the run, so that a change during the run does not change the report.
   const from = revision(fileURLToPath(root));
   let clean = false;
   try {
+    if (!teardownOnly && packages) {
+      apart = temporary('pf-package-');
+      for (const folder of ['prefix', 'home', 'cache']) mkdirSync(apart + '/' + folder);
+      installed = install_(packages.from);
+    }
     if (!teardownOnly) await run();
   } catch (error) {
     if (error.message !== 'stopped') out('the run stopped: ' + redact(error.message, known()));
     results.set('the run', { status: 'FAIL', why: 'it stopped early' });
   } finally {
-    clean = await teardown();
+    try {
+      clean = await teardown();
+      // With no record there is nothing to mark. A hosted "remove" keeps the record, and the mark with it.
+      if (!held()) rmSync(mark, { force: true });
+    }
+    finally { if (apart) removeTemporary(apart); }
   }
 
   // The report: no secret, account id or test host name.
   const version = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')).version;
   out(`provider ${provider}; package ${version}; deno ${Deno.version.deno}`);
   out(`revision ${from}`);
+  if (packages) {
+    out('the command and the local service are from the npm package of this revision, then from a second package ' +
+      `with other bundle digests (cloudflare ${packages.digests.from.cloudflare['service.mjs'].slice(0, 12)} to ` +
+      `${packages.digests.to.cloudflare['service.mjs'].slice(0, 12)})`);
+  }
   const allowed = notApplicable(provider);
+  if (!packages) for (const name of UPGRADE_STEPS) allowed[name] = 'this run was given no packages';
   let failed = 0, missing = 0;
   for (const name of [...STEPS, ...(results.has('the run') ? ['the run'] : [])]) {
     const result = results.get(name);
@@ -770,6 +889,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
       continue;
     }
     if (result.status === 'FAIL') failed++;
+    if (result.status === 'not run') missing++;
     out(`${result.status.padEnd(7)}  ${name}${result.why ? ' (' + result.why + ')' : ''}`);
   }
   if (hosted) out(`replies that the service did not send, during a wait: ${foreign}`);
@@ -811,5 +931,25 @@ if (import.meta.main) {
     console.error('--provider and --work are required');
     Deno.exit(2);
   }
-  Deno.exit(await runE2e(options));
+  // A signal ends the run at once, with no teardown. The record stays; the temporary folders do not.
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    Deno.addSignalListener(signal, () => {
+      endNow();
+      console.error('stopped by a signal. If a record is in the work directory, run with --teardown. ' +
+        'It removes record.json.lock when the process that made it is gone.');
+      Deno.exit(code);
+    });
+  }
+  if (options.teardownOnly) Deno.exit(await runE2e(options));
+  const built = temporary('pf-build-');
+  let code = 1;
+  try { code = await runE2e({ ...options, packages: buildPackages(built) }); }
+  catch (error) {
+    // As a FAIL reason: a child can print a path, and a path holds the user name.
+    const env = Deno.env.toObject();
+    console.error('the run stopped: ' + redact(error.message, [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN,
+      env.BUNNYNET_API_KEY, built, homedir(), userInfo().username]));
+  }
+  finally { removeTemporary(built); }
+  Deno.exit(code);
 }

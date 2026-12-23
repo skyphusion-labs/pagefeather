@@ -13,6 +13,7 @@ const read = file => readFileSync(join(source, file), 'utf8');
 const routes = 'write-routes.mjs', http = 'http.mjs', helper = 'test-change.mjs';
 const guard = 'hosts/guard.mjs', local = 'hosts/local.mjs', worker = 'hosts/cloudflare.mjs', bunny = 'hosts/bunny.mjs';
 const workerConfig = 'hosts/cloudflare-config.mjs', bunnyConfig = 'hosts/bunny-config.mjs';
+const upgrade = '../tests/management/e2e-upgrade.mjs';
 const harness = '../tests/management/e2e.mjs', moveSteps = '../tests/management/e2e-move.mjs';
 const own = 'write-routes_test.mjs', hostTests = 'hosts_test.mjs', status = 'site-status_test.mjs', mount = 'mount_test.mjs';
 const one = 'N20: the routes accept one exact text', refusals = 'N22: a submission has one reply', word = 'N21 only the exact word';
@@ -118,11 +119,24 @@ const mutants = [
   ['R73', harness, 'if (!teardownOnly && held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
   ['R74', harness, 'if (teardownOnly && !held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
   ['R75', harness, 'clearEnv: true, env,', '', 'e2e_test.mjs', 'e2e: the local service gets no variable of the run'],
-  ['R76', harness, "...[resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\\//, '')]), userInfo().username,", '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
+  ['R76', harness, "...[...(apart ? [apart] : []), resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\\//, '')]), userInfo().username,", '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
   ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
   ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
   ['R104', harness, "[path, path.replace(/^\\//, '')]", '[path]', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
   ['R105', harness, "path.replace(/^\\//, '')", 'path.slice(1)', 'e2e_test.mjs', 'e2e: a relative work folder is redacted as it is'],
+  // The end-to-end run: the guards of the upgrade, of the record and of a signal (#4263).
+  ['R126', harness, 'if (teardownOnly && !existsSync(mark)) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
+  ['R127', harness, "writeFileSync(mark, 'tests/management/e2e.mjs made record.json in this folder\\n');", '', 'e2e_test.mjs', 'the reason of a "not run" step is redacted'],
+  ['R128', harness, 'why: redact(made.notRun, known())', 'why: made.notRun', 'e2e_test.mjs', 'the reason of a "not run" step is redacted'],
+  ['R129', upgrade, 'args, cwd, env, clearEnv: true,', 'args, cwd, env,', 'e2e-upgrade_test.mjs', 'no child of the package build gets a variable of the run'],
+  ['R130', upgrade, "must(printed.split('\\n').includes(INSTALLER_LINE), 'the upgrade was not run by the installer of the second package');", '', 'e2e-upgrade_test.mjs', 'an upgrade by the installer of the first package is red'],
+  ['R131', harness, 'for (const folder of temporaries) removeTemporary(folder);', '', 'e2e_test.mjs', 'a signal removes the temporary folders of the run'],
+  ['R132', harness, "console.error('the run stopped: ' + redact(error.message, [", "console.error('the run stopped: ' + error.message, void redact('', [", 'e2e_test.mjs', 'a package build that fails is printed redacted'],
+  ['R133', harness, 'if (teardownOnly && removeDeadLock(recordPath))', 'if (false)', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
+  ['R134', 'install/record.mjs', "try { process.kill(pid, 0); return false; }\n  catch (error) { if (error.code !== 'ESRCH') return false; }", '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
+  ['R135', 'install/record.mjs', 'writeFileSync(lock, String(process.pid));', '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
+  ['R136', harness, "try { service.kill('SIGTERM'); } catch { /* it ended */ }\n  }\n  for", "}\n  for", 'e2e_test.mjs', 'what a signal ends includes the local service'],
+  ['R137', 'install/record.mjs', "if (error.code !== 'ESRCH') return false;", '', 'e2e_test.mjs', 'a lock of a process of another user stays'],
   // The state move in the end-to-end run: each edit takes one check away.
   ['R80', moveSteps, 'if (hosted) return count(await oldCopiesGone(ask, { waits, trail }));', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the cancel is waited out'],
   ['R81', moveSteps, 'must(paused.status === 409 || paused.status === 503,', 'must(true,', 'e2e-move_test.mjs', 'a write is taken while the move is stopped'],
@@ -180,10 +194,15 @@ if (process.argv.includes('--check')) {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-route-mutant-'));
     try {
       const directory = join(scratch, 'management');
+      // The end-to-end run packs the npm package of the copy (#3866), so the copy holds what the package ships.
+      // Loaded here, so that a copy of this script with no tests/package runs its other rules.
+      if (tests.startsWith('e2e')) (await import('../package/lib.mjs')).copyPackage(resolve(source, '..'), scratch);
       cpSync(source, directory, { recursive: true });
       // The operator tests also read these, outside the management folder.
       if (tests.startsWith('e2e')) {
-        cpSync(resolve(source, '../tests/management'), join(scratch, 'tests/management'), { recursive: true });
+        for (const name of ['management', 'package']) {
+          cpSync(resolve(source, '../tests', name), join(scratch, 'tests', name), { recursive: true });
+        }
       }
       if (tests === 'operator_test.mjs' || tests.startsWith('e2e')) {
         for (const name of ['deploy', 'package.json']) cpSync(resolve(source, '..', name), join(scratch, name), { recursive: true });

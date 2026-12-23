@@ -268,6 +268,7 @@ export function fakeCloud({ app = false } = {}) {
         return script.release ? reply(200, { Uuid: script.release, Code: code(script.published) }) : reply(404);
       }
       return reply(200, { Id: Number(key), Name: script.Name, LinkedPullZones: script.linked,
+        DefaultHostname: script.Name + '.bunny.run',
         EdgeScriptVariables: [...script.variables].map(([Name, DefaultValue]) => ({ Name, DefaultValue })) });
     }
     if (path.startsWith('/pullzone/loadFreeCertificate')) return reply(200, {});
@@ -297,8 +298,13 @@ export function fakeCloud({ app = false } = {}) {
   const hosts = new Map();
   const linked = hostname => {
     const zone = [...state.pullzones].find(([, item]) => item.Hostnames.some(name => name.Value === hostname));
-    return zone && { zone: zone[1], script: [...state.scripts.values()]
-      .find(item => item.linked?.some(link => String(link.Id) === zone[0])) };
+    if (zone) {
+      return { zone: zone[1], script: [...state.scripts.values()]
+        .find(item => item.linked?.some(link => String(link.Id) === zone[0])) };
+    }
+    // The default name of an Edge Script leads to the script too.
+    const script = [...state.scripts.values()].find(item => hostname === `${item.Name}.bunny.run`);
+    return script && { zone: state.pullzones.get(String(script.linked[0]?.Id)), script };
   };
   const workerOf = hostname => [...state.scripts].find(([name, item]) => item.bindings && (
     item.subdomain.enabled && hostname === `${name}.fake-team.workers.dev` ||
@@ -428,6 +434,12 @@ export function fakeCloud({ app = false } = {}) {
       const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
       return fromTheService(reads ? serviceAnswer(found.db, script.liveVariables.get('PF_MANAGEMENT_STORE_ID'),
         script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization) : 503);
+    }
+    // A workers.dev name or a version URL that is off, of a Worker that exists. That a live account answers
+    // with this page is not proven.
+    if (app && [...state.scripts.keys()].some(name => hostname === `${name}.fake-team.workers.dev` ||
+      hostname.endsWith(`-${name}.fake-team.workers.dev`))) {
+      return new Response('<p>There is nothing here yet</p>', { status: 404, headers: { 'content-type': 'text/html' } });
     }
     throw new TypeError('name not found');
   }
