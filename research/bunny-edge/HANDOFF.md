@@ -60,6 +60,10 @@ python3 -B research/bunny-edge/deploy-example.py down "$run_dir" \
   --bunny-key-file "$bunny_key_file"
 ```
 
+For a fresh SQLite fixture, use Python linked to SQLite 3.37.0 or later.
+The seed reads STRICT tables. Check with
+`python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`.
+
 Use `--sqlite` with the SQLite build assets to provision Bunny Database
 instead of Azure. Omit the Azure and firewall arguments. To enable managed
 background jobs on either backend, add `--qstash-token-file FILE` to both

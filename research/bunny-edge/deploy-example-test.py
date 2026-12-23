@@ -806,6 +806,24 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(calls.count(('POST', '/shield/shield-zone')), 1)
         self.assertEqual(calls.count(('POST', '/shield/rate-limit')), 1)
 
+    def test_old_sqlite_refused_before_run_creation(self):
+        key = self.directory / 'key'
+        example.private_write(key, 'fixture-key')
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).write_bytes(b'fixture')
+        run = self.directory / 'fresh'
+        argv = ['deploy-example.py', 'up', str(run), '--assets', str(self.directory), '--sqlite',
+                '--bunny-key-file', str(key)]
+        with (patch.object(sys, 'argv', argv), patch('sqlite3.sqlite_version_info', (3, 34, 1)),
+              patch.object(example.shutil, 'which', return_value='fixture'),
+              patch.object(example, 'http') as http, patch.object(example.Deployment, 'up') as up,
+              patch('sys.stderr', io.StringIO()) as err):
+            self.assertNotEqual(example.main(), 0)
+        self.assertIn('SQLite 3.37.0', err.getvalue())
+        self.assertFalse(run.exists())
+        http.assert_not_called()
+        up.assert_not_called()
+
     def test_qstash_region_checked_before_run_creation(self):
         key, token = self.directory / 'key', self.directory / 'token'
         example.private_write(key, 'fixture-key')
@@ -822,6 +840,7 @@ class ExampleTest(unittest.TestCase):
         for responses in ([RuntimeError('HTTP 404 fixture-token')], [OSError('fixture-token')],
                           [schedules, RuntimeError('HTTP 403')], [schedules, (200, b'{}')], [schedules, keys]):
             with (self.subTest(responses=len(responses)), patch.object(sys, 'argv', argv),
+                  patch("sqlite3.sqlite_version_info", (3, 37, 0)),
                   patch.object(example.shutil, 'which', return_value='fixture'),
                   patch.object(example, 'http', side_effect=responses) as read,
                   patch.object(example.Deployment, 'up') as up, patch('sys.stderr', io.StringIO()) as err):

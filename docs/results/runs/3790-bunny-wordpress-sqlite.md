@@ -27,7 +27,9 @@ and a symptom label from the first error, if any.
 
 After the import, we verified the schema object count, the counts
 of posts, options and users, and both site URLs before recording the
-database stage as ready and resuming the installer.
+database stage as ready and resuming the installer. We manually set
+`install_database_ready` to `true` in the private `run.json` ledger under
+the run lock after verification and before `up --resume` (#4013).
 
 Of 51 media tests, 43 failed. In 35 of those failures, the test could
 not find an attached file input. Of the other 67 tests, 30 failed.
