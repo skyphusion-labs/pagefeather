@@ -42,3 +42,25 @@ export function fakePipeline(db, calls = []) {
       { type: 'ok', response: { type: 'close' } }] });
   };
 }
+
+// The HTTP calls that the shipped hosted store makes, for D1 and for Bunny Database, on one SQLite database.
+export function fakeHostedFetch(db, calls = []) {
+  const d1 = fakeD1(db), pipeline = fakePipeline(db);
+  return async (input, init) => {
+    const url = new URL(input);
+    calls.push(`${init.method ?? 'GET'} ${url.hostname} ${url.pathname.split('/').at(-1)}`);
+    if (url.hostname === 'api.cloudflare.com') {
+      const body = JSON.parse(init.body);
+      const statement = ({ sql, params }) => d1.prepare(sql).bind(...params);
+      try {
+        const result = body.batch ? await d1.batch(body.batch.map(statement)) : [await statement(body).all()];
+        return Response.json({ success: true, result });
+      } catch (error) { return Response.json({ success: false, errors: [{ message: error.message }] }, { status: 400 }); }
+    }
+    if (url.hostname === 'api.bunny.net') {
+      return Response.json(url.pathname.endsWith('/auth/generate') ? { token: 'fixture-token' }
+        : { db: { url: 'libsql://fixture.lite.bunnydb.net/' } });
+    }
+    return pipeline(input, init);
+  };
+}

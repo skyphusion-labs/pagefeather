@@ -54,6 +54,21 @@ new = """			// Pagefeather (#394): the need plus a small slack, not 20 percent o
 			var overGrownHeapSize = requestedSize + 2097152 / cutDown;"""
 assert s.count(old) == 1, 'heap growth patch did not apply'
 s = s.replace(old, new)
+# #3819: the loader hides a refused growth (an empty catch), so PHP's malloc just returned NULL and the failure had no
+# reason. Module.pfGrowRefused holds the largest size refused in bytes; php-request.mjs logs it and drops the runtime.
+old = """			updateMemoryViews();
+			return 1;
+		} catch (e) {}
+"""
+new = """			updateMemoryViews();
+			return 1;
+		} catch (e) {
+			// Pagefeather (#3819): keep the evidence of a refused growth.
+			Module['pfGrowRefused'] = Math.max(Module['pfGrowRefused'] || 0, size);
+		}
+"""
+assert s.count(old) == 1, 'refused growth patch did not apply'
+s = s.replace(old, new)
 open(p, 'w').write(s)
 PY3
 

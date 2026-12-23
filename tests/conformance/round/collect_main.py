@@ -163,6 +163,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
     if out["closed"] and (out["rows"] or out.get("latency") or out.get("failures")):
         files = {}
         if out["rows"]:
+            out["rows"] = R.release_label(api, out["rows"])   # #4218: from the tag list, never from the artifact; open_pr validates the rows again
             new_results = R.apply_rows(open(results).read(), out["rows"])
             files["docs/results.md"] = new_results
             old_readme = open(readme).read()

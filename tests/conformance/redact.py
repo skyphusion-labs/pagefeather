@@ -9,7 +9,8 @@ A failing request's dump (Axios in the WooCommerce suite, Playwright's error con
     wordpress_logged_in_<hash>=, wordpress_sec_<hash>= (and other wordpress_*_<hash>=), wp-settings-<n>= and
     wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
   - a secret-named key (#1630): password: '<v>', "password":"<v>", admin_password=<v>, consumer_key=<v>, token: <v>,
-    in a config echo, a JSON body or a query string, becomes ...: '***'.
+    in a config echo, a JSON body or a query string, keeps its original quoting.
+    The replacement is ***, '***' or "***".
   - common WordPress nonce fields and the X-WP-Nonce header become ***. HTML input fields
     with name within 512 characters before value and URL-encoded equals signs are also covered.
 A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the collect step keeps its old behaviour:
@@ -113,7 +114,9 @@ def encodings(v):
 def load_values(path):
     """One value per line. A value shorter than MIN_VALUE is refused (ValueError): it would mask by accident or not at all."""
     vals = []
-    for line in open(path, encoding="utf-8", errors="surrogateescape").read().splitlines():
+    with open(path, encoding="utf-8", errors="surrogateescape") as source:
+        lines = source.read().splitlines()
+    for line in lines:
         if not line:
             continue
         if len(line) < MIN_VALUE:
@@ -148,7 +151,9 @@ def is_binary(path):
 def redact_file(path, forms=()):
     if is_binary(path):
         return 0
-    raw = open(path, "rb").read()
+    # Close the input before replacing it, including on read failure.
+    with open(path, "rb") as source:
+        raw = source.read()
     text = raw.decode("utf-8", "surrogateescape")
     out, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
     out, k = redact_text(out)

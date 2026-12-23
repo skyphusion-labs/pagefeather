@@ -15,9 +15,9 @@ pf_ajax_init() {
 pf_ajax_call() {
   local code
   case "$1" in
-    heartbeat) code=$(bcurl -s -b "$J" -c "$J" -o /dev/null -w '%{http_code}' --data-urlencode "action=heartbeat" --data-urlencode "_nonce=$PF_HB" --data-urlencode "interval=60" --data-urlencode "screen_id=product" --data-urlencode "has_focus=true" "$B/wp-admin/admin-ajax.php") ;;
-    permalink) code=$(bcurl -s -b "$J" -c "$J" -o /dev/null -w '%{http_code}' --data-urlencode "action=sample-permalink" --data-urlencode "post_id=$PF_PID" --data-urlencode "new_title=profile product" --data-urlencode "new_slug=profile-product" --data-urlencode "samplepermalinknonce=$PF_SPN" "$B/wp-admin/admin-ajax.php") ;;
-    variations) code=$(bcurl -s -b "$J" -c "$J" -o /dev/null -w '%{http_code}' --data-urlencode "action=woocommerce_load_variations" --data-urlencode "product_id=$PF_PID" --data-urlencode "security=$PF_LV" --data-urlencode "page=1" --data-urlencode "per_page=10" "$B/wp-admin/admin-ajax.php") ;;
+    heartbeat) code=$(bcurl -s -b "$J" -c "$J" -o /dev/null -w '%{http_code}' --data-urlencode "action=heartbeat" --data-urlencode "_nonce=$PF_HB" --data-urlencode "interval=60" --data-urlencode "screen_id=product" --data-urlencode "has_focus=true" "$B/wp-admin/admin-ajax.php") || return $? ;;
+    permalink) code=$(bcurl -s -b "$J" -c "$J" -o /dev/null -w '%{http_code}' --data-urlencode "action=sample-permalink" --data-urlencode "post_id=$PF_PID" --data-urlencode "new_title=profile product" --data-urlencode "new_slug=profile-product" --data-urlencode "samplepermalinknonce=$PF_SPN" "$B/wp-admin/admin-ajax.php") || return $? ;;
+    variations) code=$(bcurl -s -b "$J" -c "$J" -o /dev/null -w '%{http_code}' --data-urlencode "action=woocommerce_load_variations" --data-urlencode "product_id=$PF_PID" --data-urlencode "security=$PF_LV" --data-urlencode "page=1" --data-urlencode "per_page=10" "$B/wp-admin/admin-ajax.php") || return $? ;;
     *) echo "pf_ajax_call: unknown call $1" >&2; return 2 ;;
   esac
   echo "$code AJAX $1"

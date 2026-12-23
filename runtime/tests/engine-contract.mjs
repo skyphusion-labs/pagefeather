@@ -196,6 +196,15 @@ trait Pf582T {
 		assert.equal(a.php[PRIV].HEAPU8.buffer, a.exports.memory.buffer, 'the runtime is not on the memory it imported');
 		assert.notEqual(a.php[PRIV].HEAPU8.buffer, b.php[PRIV].HEAPU8.buffer, 'two boots share a memory');
 	},
+	// #3819: a memory with a low maximum refuses the growth as a full isolate does. The loader must say so.
+	async 'memory: a refused growth is recorded'(e) {
+		const { php } = await boot(e, { memory: new WebAssembly.Memory({ initial: initialPages(e.bytes), maximum: 1024 }), reuse: true });
+		const M = php[PRIV];
+		assert.equal(await run(php, '<?php echo strlen(str_repeat("x", 8 << 20));'), String(8 << 20));
+		assert.equal(M.pfGrowRefused, undefined, 'a growth that worked was recorded as refused');
+		try { await php.run({ code: '<?php echo strlen(str_repeat("x", 100 << 20));' }); } catch { /* PHP may die here: that is the case under test */ }
+		assert.ok(M.pfGrowRefused > 100 << 20, 'the refused growth left no record: ' + M.pfGrowRefused);
+	},
 	// #603: a reuse runtime takes a memory handed to it (pagefeatherMemory) as its own, by identity.
 	async 'memory: a reuse runtime runs on a memory handed to it'(e) {
 		const lim = memoryShape(e.bytes).imported;
