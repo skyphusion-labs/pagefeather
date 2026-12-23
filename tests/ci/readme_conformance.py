@@ -140,6 +140,10 @@ FAILED = re.compile(r"^\*\*STOP, box failed: ([A-Z0-9_]{1,40}(?:; [0-9]{1,7} exp
 RELEASE = r"v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
 
 
+def is_release(row):
+    return bool(re.match(r"Release %s `" % RELEASE, row["command"]))
+
+
 CLASS_NAMES = {"SUITE": "suite", "LATENCY": "latency", "NOT REPRODUCED": "not reproduced", "OPEN": "unexplained"}
 CLASS_ALT = "SUITE|LATENCY|NOT REPRODUCED|OPEN|OURS(?!-new)"
 # "N CLASS", "All N are CLASS", "The one failure (...) is CLASS" (a row with one or all failures named in prose).
@@ -203,8 +207,8 @@ def notes(rows, skip_issues=()):
 
 
 def build(results_text, tags, failures_dir=None):
-    """One table from several runs. Tier identity is the plan text. A cell comes from the last run with a row
-    for that tier and suite, and inside that run a ', repeat' row wins. Tier names come from the first run."""
+    """One table from several runs. Tier identity is the plan text. A cell comes from the last main run with a row
+    for that tier and suite (a release run only where no main run measured it), and inside that run a ', repeat' row wins. Tier names come from the first run."""
     specs = [t.split(":", 1) if ":" in t else [t, None] for t in tags]
     tags = [t for t, _p in specs]
     read = [(t, read_rows(results_text, t, p)) for t, p in specs]
@@ -228,8 +232,12 @@ def build(results_text, tags, failures_dir=None):
         by, chosen, failed = {}, [], []
         for s in SUITES:
             pick, last = None, None
+            mine = [r for _t, rows in per for r in rows if r["plan"] == p and s in r["suites"]]
+            main_ran = any(not is_release(r) and not STOP.match(r["result"]) for r in mine)   # the table compares main: a release row counts only where no main run measured the suite
+            rel_ran = not main_ran and any(is_release(r) and not STOP.match(r["result"]) for r in mine)   # then a main row that did not run hides nothing (#4272); a failed box is still named below
             for _t, rows in per:  # later runs overwrite earlier ones
-                cand = [r for r in rows if r["plan"] == p and s in r["suites"]]
+                cand = [r for r in rows if r["plan"] == p and s in r["suites"] and not (main_ran and is_release(r))
+                        and not (rel_ran and not is_release(r) and STOP.match(r["result"]) and not FAILED.match(r["result"]))]
                 if cand:
                     last = cand[-1]
                     ran = [r for r in cand if not FAILED.match(r["result"])]
