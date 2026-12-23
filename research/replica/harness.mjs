@@ -1,6 +1,7 @@
 // Gated disposable fixture. Only the operator may send writes. The load client
 // can select from a fixed series of synthetic transactions.
 import site, {PhpRuntime as Runtime} from '../../runtime/index.js';
+import { explain } from './probe.mjs';
 export { Pages } from '../../runtime/index.js';
 
 // Fault injection is confined to this private research Worker.
@@ -16,6 +17,8 @@ export class PhpRuntime extends Runtime {
 		const timing = {waitMs:q.waitMs,inMs:q.inMs,inboxMs:q.inboxMs,ahead:q.ahead};
 		for (const field of ['x-php-ms','x-d1-ms']) if (result.headers.has(field)) timing[field] = Number(result.headers.get(field));
 		out.headers.set('x-trial-timing',JSON.stringify(timing));
+		out.headers.set('x-trial-status',String(result.status));
+		if (request.headers.get('x-pf-req')) out.headers.set('x-pf-req',request.headers.get('x-pf-req'));
 		return out;
 	}
 	trialIdentity() { return this.instance; }
@@ -94,6 +97,7 @@ export default {
 			headers.set('cookie','probe=primary');
 		}
 		const response=await site.fetch(new Request(url,{method:req.method,headers}),env,ctx);
+		if (['commit','savepoint','abort'].includes(headers.get('x-trial-op'))) return explain(response,env);
 		if (url.pathname==='/_activate') return Response.json({active:(await response.json()).out.includes('"active":true')});
 		if (url.pathname==='/_install') return Response.json({installed: (await response.json()).out.includes('"installed":true')});
 		return response;

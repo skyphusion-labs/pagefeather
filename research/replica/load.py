@@ -94,7 +94,7 @@ def run(mode,n,seconds):
     failures.append(dict(start=round(t-start,5),end=round(end-start,5),op=op,slot=slot,lane=i,status=status,error=error,stage=stage,reader=info.get('reader'),
       version=number if writer else None,
       fallback=r.getheader('x-pf-fallback') if r else None,loss=r.getheader('x-write-loss') if r else None,
-      reset=r.getheader('x-isolate-reset') if r else None,ray=r.getheader('cf-ray') if status!='exception' else None))
+      reset=r.getheader('x-isolate-reset') if r else None,frame=r.getheader('x-trial-frame') if r else None,object_status=r.getheader('x-trial-status') if r else None,sql=r.getheader('x-write-loss-sql') if r else None,req=r.getheader('x-pf-req') if r else None,utc=round(time.time(),3),ray=r.getheader('cf-ray') if status!='exception' else None))
     time.sleep(.2)
   conn.close()
  with cf.ThreadPoolExecutor(n) as ex:
@@ -127,7 +127,7 @@ try:
  put('start',results)
  for mode,n,seconds in plan:
   if stop.is_set():break
-  if results['runs'] and mode in ('wide','woo'):
+  if mode in ('wide','woo'):
    reset_store(mode)
    if stop.is_set():
     results['quota_stop']=True
