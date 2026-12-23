@@ -254,6 +254,7 @@ Direct Azure MySQL transport and Worker render (#3709)
 research/bunny-edge tests (#1867)
 research/wasi-edge tests
 Azion staging guard tests
+research/repeat-4380 client tests (#4380)
 tools/box throwaway box tool, part 1 of 3 (issue #1327)
 tools/box throwaway box tool, part 2 of 3 (issue #1327)
 tools/box throwaway box tool, part 3 of 3 (issue #1327)
