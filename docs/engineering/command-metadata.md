@@ -1,9 +1,19 @@
 # Command metadata
 
-Metadata version 1 describes installed CLI declarations. The metadata
+Metadata version 2 describes installed CLI declarations. The metadata
 version is independent of the result envelope's schema number. Consumers
 must reject an unknown major metadata version. Additive fields may be
-ignored. Changes to existing field meanings require a new version.
+ignored. Changes to field meanings or additions to a closed list require a
+new version. Version 2 adds `local-write` to the closed `effect` list (#4267).
+Treat an unrecognized effect as `unknown` and block remote access.
+
+| Effect | What the command can do |
+| --- | --- |
+| `read` | Read state without changing it. |
+| `local-write` | Read the provider and write local records. Cloudflare site list can rebuild missing records. |
+| `write` | Create or change resources or data. |
+| `destructive` | Remove resources or data. Confirmation is required. |
+| `unknown` | The effect has no classification. Keep the command local. |
 
 Each command has a stable ID, description, effect, exposure, options,
 positional bounds, credential names, capability decision and result

@@ -26,7 +26,7 @@ import { parseSite, siteVerbUsage } from './grammar.mjs';
 
 test('discovery matches parser, help and capability decisions', async () => {
   const doc = await metadataDocument();
-  assert.equal(doc.metadataVersion, 1);
+  assert.equal(doc.metadataVersion, 2);
   for (const row of capabilityRows()) {
     const command = doc.commands.find(c => c.id === 'site ' + row.verb);
     if (row.status === 'no') continue;
