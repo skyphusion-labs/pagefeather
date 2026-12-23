@@ -26,4 +26,8 @@ TRACE=1 WOO=1 WOO_ACTIVE=1 ./opcache-a.sh
 python3 -B ../research/repeat-4380/seed.py build/site.zip
 python3 -I opcache-remote.py build/opcache.zip build/file-trace.json build/build-id.js
 python3 -I site-remote.py build/site.zip build/file-trace.json build/build-id.js
+# The asset folder of the failed run held only the _pf tree, so no WordPress file is served with no token.
+rm -rf build/trial-assets
+mkdir -p build/trial-assets
+cp -R build/public/_pf build/trial-assets/_pf
 python3 -B ../research/repeat-4380/check_arm.py "$ARM" "$SHA" "$OTHER"

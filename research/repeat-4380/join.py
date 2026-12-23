@@ -9,12 +9,14 @@ Each request gets two fields.
   waitedIn  for a request with no answer to the client, where it was at the client's deadline D (the client's ms):
             queue (PHP run queue), connect, query, other, unknown. waitedFrom says which rule decided.
 The rule for waitedIn, first match:
-  1. abort    an abort line with phase query or connect names that phase. A connect older than the runtime's connect
-              limit (3 s) is not named: the runtime gave up on it. An abort with no open phase is queue if the lock
-              lines show the run waiting then, else other.
-  2. lock     lockWaitMs >= D, or a granted line later than D: queue.
-  3. totals   without an abort line: connectMs or queryMs that is 80% or more of ageMs names it, when ageMs >= D.
-              lockWaitMs + connectMs + queryMs of 20% or less of ageMs is other. Anything between is unknown.
+  1. abort    an abort line with phase query or connect names that phase when it was open for 80% or more of D. A
+              connect older than the runtime's connect limit (3 s) is not named: the runtime gave up on it. An abort
+              with no open phase is queue if the lock lines show the run waiting then, else other.
+  2. lock     lockWaitMs of 80% or more of D, or a granted line later than D: queue. An abort line with an open
+              phase that rule 1 did not name is unknown from here.
+  3. totals   without an abort line, when ageMs >= D and lockWaitMs is known: connectMs or queryMs that is 80% or
+              more of ageMs names it. lockWaitMs + connectMs + queryMs of 20% or less of ageMs is other. Anything
+              between is unknown.
   4. lock     no settle line and a queued line with no grant or release: queue.
 A missing line is never guessed. An id with two lines of one kind, or site lines from two invocations, is unknown in
 both fields and counted: another caller can write lines with an id it guessed."""
@@ -90,9 +92,12 @@ def queued_at(lines, ts):
 def waited(deadline, obs, lines, perf, joined):
     """(waitedIn, waitedFrom) at the client's deadline. See the rule in the module text."""
     abort, settle, start = obs.get('abort'), obs.get('settle'), obs.get('start')
+    open_phase = False
     if abort:
-        phase = abort.get('phase')
-        if phase == 'query' or (phase == 'connect' and abort.get('phaseMs', 0) <= CONNECT_LIMIT_MS):
+        phase, open_ms = abort.get('phase'), abort.get('phaseMs') or 0
+        open_phase = phase != 'none'
+        named = phase == 'query' or (phase == 'connect' and open_ms <= CONNECT_LIMIT_MS)
+        if named and open_ms >= DOMINANT * deadline:
             return phase, 'abort'
         if phase == 'none':
             if queued_at(lines, abort.get('ts')):
@@ -101,17 +106,19 @@ def waited(deadline, obs, lines, perf, joined):
             return ('other', 'abort') if joined else ('unknown', None)
     lock = perf.get('lockWaitMs')
     began = (start or {}).get('ts')
-    if lock is not None and lock >= deadline:
+    if lock is not None and lock >= DOMINANT * deadline:
         return 'queue', 'lock'
     if began is not None and any(l.get('event') == 'granted' and t is not None and t > began + deadline for t, l in lines):
         return 'queue', 'lock'
+    if open_phase:
+        return 'unknown', None
     if settle and not abort:
         age = settle.get('ageMs') or 0
-        if age >= deadline > 0:
+        if lock is not None and age >= deadline > 0:
             for kind in ('connect', 'query'):
                 if settle.get(kind + 'Ms', 0) >= DOMINANT * age:
                     return kind, 'totals'
-            if lock is not None and lock + settle.get('connectMs', 0) + settle.get('queryMs', 0) <= (1 - DOMINANT) * age:
+            if lock + settle.get('connectMs', 0) + settle.get('queryMs', 0) <= (1 - DOMINANT) * age:
                 return 'other', 'totals'
     elif not settle and queued_at(lines, None):
         return 'queue', 'lock'
@@ -123,7 +130,8 @@ def classify(request, rec, lines, outcomes):
     obs, disp = rec['obs'], rec['disp']
     abort, settle = obs.get('abort'), obs.get('settle')
     detail = dict(dispatcher=bool(disp.get('start')), start=bool(obs.get('start')), settle=bool(settle), abort=bool(abort),
-                  phaseAtAbort=abort.get('phase') if abort else None, platform=sorted(set(outcomes)), waitedFrom=None)
+                  phaseAtAbort=abort.get('phase') if abort else None,
+                  phaseMs=abort.get('phaseMs') if abort else None, platform=sorted(set(outcomes)), waitedFrom=None)
     answered = request['status'] is not None
     if rec['ambiguous']:
         return 'unknown', None if answered else 'unknown', detail

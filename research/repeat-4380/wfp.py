@@ -7,7 +7,8 @@ makes the dispatch namespace and the site map KV first, and the Hyperdrive confi
 
 Run it inside the arm checkout. Token in CLOUDFLARE_API_TOKEN, account in CLOUDFLARE_ACCOUNT_ID. DIR is private:
 it must be outside the checkout and mode 700 (it is made so), gets the two secrets and the client and operator
-configs mode 600, and `remove` deletes those three. WFP_API replaces the API base URL, and the token goes to it:
+configs mode 600, and `remove` deletes those three. `deploy` stops unless all three names are free, and records them
+in DIR/target.json; `remove` deletes only what that file names. WFP_API replaces the API base URL, and the token goes to it:
 for the tests only."""
 import argparse
 import json
@@ -23,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SITE = 'site-a'
 CONF = os.path.join(HERE, 'conf')
+ASSETS = os.path.join(ROOT, 'runtime', 'build', 'trial-assets')  # only the _pf tree, made by prepare-arm.sh
 NAME_RE = r'[a-z0-9][a-z0-9-]{0,62}'
 # The vars of the failed run (#4377), the same for every arm; SITE_ORIGIN is added at render. A test pins the set.
 VARS = {
@@ -58,7 +60,7 @@ def site_toml(a):
     lines = ['name = ' + q(SITE), 'main = "../entry.mjs"', 'compatibility_date = ' + q(COMPAT_DATE),
              'compatibility_flags = ["nodejs_compat", "enable_request_signal"]', '',
              '[[rules]]', 'type = "Data"', 'globs = ["**/*.zip"]', 'fallthrough = false', '',
-             '[assets]', 'directory = "../../../runtime/build/public"', 'binding = "ASSETS"', 'run_worker_first = ["/_pf/*"]',
+             '[assets]', 'directory = "../../../runtime/build/trial-assets"', 'binding = "ASSETS"', 'run_worker_first = ["/_pf/*"]',
              'not_found_handling = "none"', '',
              '[limits]', 'cpu_ms = 30000', '',
              '[vars]', 'SITE_ORIGIN = ' + q(origin(a))]
@@ -99,6 +101,16 @@ def private_dir(run):
         raise SystemExit('--run is not mode 700')
 
 
+def check_assets(directory):
+    """A file outside _pf/ is served before the Worker runs, so with no token. The failed run had none."""
+    entries = [os.path.relpath(os.path.join(d, n), directory) for d, dirs, files in os.walk(directory) for n in dirs + files]
+    files = [e for e in entries if os.path.isfile(os.path.join(directory, e))]
+    outside = sorted(e for e in entries if os.path.islink(os.path.join(directory, e))
+                     or (e != '_pf' and not e.startswith('_pf' + os.sep)))
+    if outside or not files:
+        raise SystemExit('the asset folder must hold the _pf tree and nothing else: %s' % (', '.join(outside[:5]) or 'it is empty'))
+
+
 def api(method, path, body=None):
     base = os.environ.get('WFP_API') or 'https://api.cloudflare.com/client/v4/accounts/%s' % os.environ['CLOUDFLARE_ACCOUNT_ID']
     req = urllib.request.Request(base + path, body, {'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']}, method=method)
@@ -135,13 +147,35 @@ def host(a):
     return '%s.%s.workers.dev' % (a.dispatcher, a.subdomain)
 
 
+def site_paths(a):
+    """What deploy writes and remove deletes: the dispatcher, the site map key and the site script."""
+    return ('/workers/scripts/%s' % a.dispatcher, '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a)),
+            '/workers/dispatch/namespaces/%s/scripts/%s' % (a.namespace, SITE))
+
+
+def readback_paths(a):
+    dispatcher, key, site = site_paths(a)
+    return (dispatcher + '/settings', key, site)
+
+
+def target(a):
+    return dict(account=os.environ.get('CLOUDFLARE_ACCOUNT_ID', ''), namespace=a.namespace, dispatcher=a.dispatcher,
+                kv=a.kv, host=host(a))
+
+
 def deploy(a):
     private_dir(a.run)
+    check_assets(ASSETS)
     status, body = api('GET', '/hyperdrive/configs/' + a.hyperdrive)
     conf = json.loads(body)['result'] if status == 200 else None
     if not conf or (conf.get('caching') or {}).get('disabled') is not True:
         raise SystemExit('the Hyperdrive config is not readable, or its query cache is on')
     print('hyperdrive: query cache off, origin_connection_limit %s' % conf.get('origin_connection_limit'))
+    for path in readback_paths(a):
+        status, _ = api('GET', path)
+        if status != 404:
+            raise SystemExit('nothing is written over what is there: HTTP %d for %s' % (status, path))
+    private(os.path.join(a.run, 'target.json'), target(a))
     render(a)
     keys = dict(LOAD_KEY=secrets.token_hex(32), SPIKE_TOKEN=secrets.token_hex(32))
     private(os.path.join(a.run, 'keys.json'), keys)
@@ -160,14 +194,18 @@ def deploy(a):
 
 def remove(a):
     private_dir(a.run)
-    steps = (('DELETE', '/workers/scripts/%s?force=true' % a.dispatcher),
-             ('DELETE', '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a))),
-             ('DELETE', '/workers/dispatch/namespaces/%s/scripts/%s?force=true' % (a.namespace, SITE)))
-    for method, path in steps:
-        status, _ = api(method, path)
-        print(method, path.split('?')[0], status)
-    left = [path for path in ('/workers/scripts/%s/settings' % a.dispatcher, '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a)),
-                              '/workers/dispatch/namespaces/%s/scripts/%s' % (a.namespace, SITE)) if api('GET', path)[0] != 404]
+    try:
+        with open(os.path.join(a.run, 'target.json')) as f:
+            made = json.load(f)
+    except FileNotFoundError:
+        raise SystemExit('no target.json in --run: nothing is deleted')
+    if made != target(a):
+        raise SystemExit('the arguments are not those of the deploy in --run: nothing is deleted')
+    dispatcher, key, site = site_paths(a)
+    for path in (dispatcher + '?force=true', key, site + '?force=true'):
+        status, _ = api('DELETE', path)
+        print('DELETE', path.split('?')[0], status)
+    left = [path for path in readback_paths(a) if api('GET', path)[0] != 404]
     if left:
         raise SystemExit('still there after removal: ' + ', '.join(left))
     print('removed: dispatcher, site map entry and site script all read back 404')

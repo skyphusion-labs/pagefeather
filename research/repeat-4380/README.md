@@ -32,8 +32,8 @@ Before the run, name in the change request: the MySQL server, the dispatch names
 empty database and Hyperdrive config for each window. The private sample store and everything made from
 it stay private and are never committed.
 
-1. Make the infrastructure (`deploy/wfp/terraform/shared` for the namespace and KV). One client machine,
-   4 vCPU, for all windows.
+1. Make the infrastructure (`deploy/wfp/terraform/shared` for the namespace and KV). One new client machine,
+   4 vCPU, for each window (#4384).
 2. Pin the `main` commit. Use it for all three `main` windows.
 3. For each arm, in a clean checkout of that commit:
    `research/repeat-4380/prepare-arm.sh <checkout> <sha> <sha of the other arm>`. Keep the JSON line it prints.
@@ -45,7 +45,9 @@ it stay private and are never committed.
 
 ## Settings
 
-The site vars, data rule, assets, limits, flags and date are those of the failed run (#4377). Four things
+The site vars, data rule, asset settings, limits, flags and date are those of the failed run (#4377). As in
+that run, the asset folder holds only the `_pf` tree: `prepare-arm.sh` makes `runtime/build/trial-assets`,
+and `wfp.py deploy` stops if a file in it is outside `_pf/`. Four things
 are added on both arms, so name them in the result: the observer, the observability block,
 `DISPATCH_PERF_LOG` and `enable_request_signal` on the dispatcher.
 
@@ -74,6 +76,9 @@ python3 -B wfp.py remove --run $D ...the same arguments...
 `wfp.py deploy` stops unless both scripts read back with every request sampled, invocation logs on and
 query strings redacted. `export.py` saves nothing when an event holds a token of `keys.json`, holds a
 credential header that is not redacted, or has a shape it does not know. It exits 1 when it saw no event.
+`deploy` stops unless the dispatcher name, the site script and the site map key are all free, and records them
+in `$D/target.json`; `remove` deletes only with the same arguments. After a deploy that stopped part way, run
+`remove` and use a new `$D`.
 Export before `wfp.py remove`: after its 404 read-back, `remove` deletes `keys.json` and both configs.
 
 Save before teardown, and have a second person read: the client file, the three audits, both log
@@ -111,11 +116,14 @@ have `waitedIn` `queue`. At least one request must. If none does in three bursts
 
 The rule for `waitedIn`, first match:
 
-1. An `abort` line with an open `query` or `connect` names it. A connect older than the runtime's 3 s limit
-   is not named. An `abort` with no open phase is `queue` if the lock lines show the run waiting, else `other`.
-2. `lockWaitMs` of D or more, or a `granted` lock line later than D: `queue`.
-3. No `abort` line, and the request lived D or more: `connectMs` or `queryMs` of 80% or more of `ageMs`
-   names it. `lockWaitMs + connectMs + queryMs` of 20% or less is `other`. Anything between is `unknown`.
+1. An `abort` line with an open `query` or `connect` names it when it was open for 80% or more of D. A
+   connect older than the runtime's 3 s limit is not named. An `abort` with no open phase is `queue` if the
+   lock lines show the run waiting, else `other`.
+2. `lockWaitMs` of 80% or more of D, or a `granted` lock line later than D: `queue`. An `abort` line with an
+   open phase that rule 1 did not name is `unknown` from here.
+3. No `abort` line, the request lived D or more and `lockWaitMs` is known: `connectMs` or `queryMs` of 80%
+   or more of `ageMs` names it. `lockWaitMs + connectMs + queryMs` of 20% or less is `other`. Anything
+   between is `unknown`.
 4. No settle line, and a `queued` lock line with no grant or release: `queue`.
 
 Rules 3 and 4 are inferences from totals and missing lines; the result says how many rows used each
@@ -134,6 +142,9 @@ explain #4377. The observer and the log settings are on every arm, so they are a
 
 ## Limits
 
+- `never-started` comes from a missing `start` line, so a lost log line looks the same.
+- A `connect` of 3 s or less is 80% of D only when D is 3.75 s or less. In the load windows an `abort` line
+  does not name `connect`.
 - No live fault forces these; a local test proves each: `never-started` and `cancelled`
   (`tests/tools_test.py`, `test_every_outcome_and_abort_phase`), and the `connect` wait
   (`tests/observer.test.mjs`, and the same `tools_test.py` test).
@@ -145,9 +156,8 @@ explain #4377. The observer and the log settings are on every arm, so they are a
 - Anonymous GET pages run in the cached `Pages` entrypoint and would be unattributed. The load uses only
   `/wp-json` reads and POSTs, which run in the default entrypoint.
 - Lock lines carry no client id. They are joined by the invocation id of the log export.
-- Files in `runtime/build/public` can be answered before the Worker runs, so without a token
-  (`run_worker_first` is only `/_pf/*`). They are the static files of WordPress and WooCommerce. Not
-  measured; the deploy review checks it.
+- The files under `/_pf/*` go to the Worker first. No other static file is uploaded, so no WordPress page
+  asset loads in a browser on this site.
 - The log event shape that `export.py` accepts is not yet seen on a real export.
 - The export filter assumes the service name of a user Worker is its script name. Check the first export.
 - Cache counts come from the runtime's `perf` line, not from an `x-load-cache` header.

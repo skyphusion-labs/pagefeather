@@ -64,11 +64,11 @@ class Join(unittest.TestCase):
         events += [obs('conn', 'start', 'c4', 1), obs('conn', 'abort', 'c4', 9, 'connect', phaseMs=2000)]
         events += [obs('old', 'start', 'c9', 1), obs('old', 'abort', 'c9', 9, 'connect', phaseMs=3001),
                    event({'m': 'connect-timeout', 'attempt': 1, 'ms': 3000}, 'c9', 4)]
-        events += [obs('query', 'start', 'c5', 1), lock('c5', 2, 'queued'), lock('c5', 3, 'granted'), obs('query', 'abort', 'c5', 9, 'query')]
-        events += [obs('late', 'start', 'c6', 1), obs('late', 'abort', 'c6', 9, 'query'), obs('late', 'settle', 'c6', 20)]
+        events += [obs('query', 'start', 'c5', 1), lock('c5', 2, 'queued'), lock('c5', 3, 'granted'), obs('query', 'abort', 'c5', 9, 'query', phaseMs=8000)]
+        events += [obs('late', 'start', 'c6', 1), obs('late', 'abort', 'c6', 9, 'query', phaseMs=9000), obs('late', 'settle', 'c6', 20)]
         events += [obs('gone', 'start', 'c7', 1), lock('c7', 3, 'granted'), obs('gone', 'abort', 'c7', 9)]
         events += [obs('silent', 'start', 'c8', 1)]
-        ids = [request('done', 200), request('lost'), request('q1'), request('q2'), request('conn'), request('old'), request('query'),
+        ids = [request('done', 200), request('lost'), request('q1'), request('q2'), request('conn', ms=2500), request('old'), request('query'),
                request('late', number=1005), request('gone'), request('silent'), request('nothing')]
         summary, rows = self.run_join(events, ids, dict(receipts=[dict(intent='1005')]))
         self.assertEqual({i: (r['outcome'], r['waitedIn']) for i, r in rows.items()}, {
@@ -87,12 +87,12 @@ class Join(unittest.TestCase):
         def late(i, call, age, connect_ms, query_ms, extra=()):
             return [obs(i, 'start', call, 1), obs(i, 'settle', call, age, ageMs=age, connectMs=connect_ms, queryMs=query_ms), *extra]
 
-        events = late('query', 'a', 20000, 0, 19000)
-        events += late('connect', 'b', 20000, 16000, 100)
+        events = late('query', 'a', 20000, 0, 19000, [perf('a', lockWaitMs=0)])
+        events += late('connect', 'b', 20000, 16000, 100, [perf('b', lockWaitMs=0)])
         events += late('lock', 'c', 20000, 0, 10, [perf('c', lockWaitMs=19000)])
         events += late('grant', 'd', 20000, 0, 10, [lock('d', 15000, 'queued'), lock('d', 15001, 'granted')])
         events += late('other', 'e', 20000, 10, 100, [perf('e', lockWaitMs=0)])
-        events += late('close', 'f', 20000, 0, 11000, [perf('f', lockWaitMs=9000)])
+        events += late('close', 'f', 20000, 0, 11000, [perf('f', lockWaitMs=7000)])
         events += late('nolock', 'g', 20000, 10, 100)  # no perf line: the queue is not ruled out
         events += late('short', 'h', 9000, 0, 9000)  # ended before the client's limit
         got = self.both(events, [request(i) for i in ('query', 'connect', 'lock', 'grant', 'other', 'close', 'nolock', 'short')])
@@ -100,8 +100,20 @@ class Join(unittest.TestCase):
             'query': 'query', 'connect': 'connect', 'lock': 'queue', 'grant': 'queue', 'other': 'other',
             'close': 'unknown', 'nolock': 'unknown', 'short': 'unknown'})
 
+    def test_a_phase_that_was_not_open_for_most_of_the_wait_is_not_named(self):
+        events = [obs('queued', 'start', 'a', 1), lock('a', 2, 'queued'), lock('a', 9901, 'granted'),
+                  obs('queued', 'abort', 'a', 10001, 'query', phaseMs=50), perf('a', lockWaitMs=9900)]
+        events += [obs('idle', 'start', 'b', 1), obs('idle', 'abort', 'b', 10001, 'connect', phaseMs=5)]
+        summary, rows = self.run_join(events, [request('queued'), request('idle')])
+        self.assertEqual({i: r['waitedIn'] for i, r in rows.items()}, {'queued': 'queue', 'idle': 'unknown'})
+        self.assertEqual(rows['queued']['phaseMs'], 50)
+
+    def test_totals_name_nothing_without_the_lock_wait(self):
+        events = [obs('lost', 'start', 'a', 1), obs('lost', 'settle', 'a', 62000, ageMs=62000, connectMs=0, queryMs=50000)]
+        self.assertEqual(self.both(events, [request('lost')]), {'lost': ('finished-late', 'unknown')})
+
     def test_forged_lines_never_change_a_class(self):
-        real = [disp('a'), obs('a', 'start', 'c1', 1), obs('a', 'abort', 'c1', 9, 'query')]
+        real = [disp('a'), obs('a', 'start', 'c1', 1), obs('a', 'abort', 'c1', 9, 'query', phaseMs=9000)]
         self.assertEqual(self.both(real, [request('a')]), {'a': ('cancelled', 'query')})
         forged = dict(start=obs('a', 'start', 'evil', 10), settle=obs('a', 'settle', 'evil', 11, status=404, ageMs=1),
                       abort=obs('a', 'abort', 'evil', 12), disp=disp('a'))
@@ -266,12 +278,32 @@ class Render(unittest.TestCase):
         self.assertEqual(site['compatibility_date'], '2026-07-01')
         self.assertEqual(site['compatibility_flags'], ['nodejs_compat', 'enable_request_signal'])
         self.assertEqual(site['rules'], [{'type': 'Data', 'globs': ['**/*.zip'], 'fallthrough': False}])
-        self.assertEqual(site['assets'], {'directory': '../../../runtime/build/public', 'binding': 'ASSETS',
+        self.assertEqual(site['assets'], {'directory': '../../../runtime/build/trial-assets', 'binding': 'ASSETS',
                                           'run_worker_first': ['/_pf/*'], 'not_found_handling': 'none'})
         self.assertEqual(site['limits'], {'cpu_ms': 30000})
         self.assertEqual(dispatcher['vars'], {'DISPATCH_PERF_LOG': 'on'})
         self.assertEqual(set(dispatcher), {'name', 'main', 'compatibility_date', 'compatibility_flags', 'workers_dev',
                                            'preview_urls', 'kv_namespaces', 'dispatch_namespaces', 'vars', 'observability'})
+
+    def test_a_file_outside_pf_stops_the_deploy(self):
+        real = wfp.api, wfp.ASSETS
+        calls = []
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                wfp.api = lambda *a, **k: calls.append(a) or (500, b'')
+                wfp.ASSETS = d + '/assets'
+                a = SimpleNamespace(run=d + '/run', **vars(self.a))
+                with self.assertRaisesRegex(SystemExit, 'it is empty'):
+                    wfp.deploy(a)
+                os.makedirs(d + '/assets/_pf/b1')
+                pathlib.Path(d, 'assets/_pf/b1/oc-0.zip').write_text('1')
+                wfp.check_assets(wfp.ASSETS)
+                pathlib.Path(d, 'assets/readme.html').write_text('1')
+                with self.assertRaisesRegex(SystemExit, 'readme.html'):
+                    wfp.deploy(a)
+                self.assertEqual(calls, [])
+        finally:
+            wfp.api, wfp.ASSETS = real
 
     def test_the_readback_refuses_each_missing_setting(self):
         good = dict(enabled=True, head_sampling_rate=1, redact_query_string=True, logs=dict(enabled=True, invocation_logs=True))
@@ -301,6 +333,7 @@ class RunDirectory(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as d:
                     for n in names:
                         pathlib.Path(d, n).write_text('{}')
+                    pathlib.Path(d, 'target.json').write_text(json.dumps(wfp.target(Render.a)))
                     wfp.api = lambda method, path, body=None: (status if method == 'GET' else 200, b'')
                     a = SimpleNamespace(run=d, **vars(Render.a))
                     if status == 200:
@@ -308,7 +341,48 @@ class RunDirectory(unittest.TestCase):
                             wfp.remove(a)
                     else:
                         wfp.remove(a)
-                    self.assertEqual(sorted(os.listdir(d)), sorted(left))
+                    self.assertEqual(sorted(os.listdir(d)), sorted(left + ['target.json']))
+        finally:
+            wfp.api = real
+
+    def test_deploy_writes_over_nothing(self):
+        real = wfp.api, wfp.wr, wfp.ASSETS
+        calls = []
+        try:
+            for taken in wfp.readback_paths(Render.a):
+                with tempfile.TemporaryDirectory() as d:
+                    def api(method, path, body=None):
+                        calls.append(method)
+                        if path.startswith('/hyperdrive/'):
+                            return 200, b'{"result": {"caching": {"disabled": true}}}'
+                        return (200 if path == taken else 404), b''
+
+                    os.makedirs(d + '/assets/_pf')
+                    pathlib.Path(d, 'assets/_pf/oc-0.zip').write_text('1')
+                    wfp.api, wfp.wr, wfp.ASSETS = api, lambda *a: calls.append('wr'), d + '/assets'
+                    with self.assertRaisesRegex(SystemExit, 'nothing is written over'):
+                        wfp.deploy(SimpleNamespace(run=d + '/run', **vars(Render.a)))
+                    self.assertEqual(os.listdir(d + '/run'), [])
+            self.assertEqual(set(calls), {'GET'})
+        finally:
+            wfp.api, wfp.wr, wfp.ASSETS = real
+
+    def test_remove_deletes_only_what_the_deploy_recorded(self):
+        real = wfp.api
+        calls = []
+        try:
+            wfp.api = lambda *a, **k: calls.append(a) or (404, b'')
+            with tempfile.TemporaryDirectory() as d:
+                pathlib.Path(d, 'keys.json').write_text('{}')
+                a = SimpleNamespace(run=d, **vars(Render.a))
+                with self.assertRaisesRegex(SystemExit, 'no target.json'):
+                    wfp.remove(a)
+                pathlib.Path(d, 'target.json').write_text(json.dumps(wfp.target(a)))
+                a.dispatcher = 'd2'
+                with self.assertRaisesRegex(SystemExit, 'not those of the deploy'):
+                    wfp.remove(a)
+                self.assertEqual(sorted(os.listdir(d)), ['keys.json', 'target.json'])
+                self.assertEqual(calls, [])
         finally:
             wfp.api = real
 
