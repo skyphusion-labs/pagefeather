@@ -20,18 +20,40 @@ mysql_transport_check() {
   esac
 }
 
-# Avoid /settings, which can be stale (#1063). Record the serving version
-# before applying and compare immediately before upload. No script body is read.
+# Keep the response in the pipe. Only the parser's fixed diagnostics and
+# verified result leave it. A transfer error must fail even on a partial 200.
+mysql_transport_read() {
+  local -a rc
+  cf_curl -s -m 30 -w '\n%{http_code}' "$2" | node "$ROOT/deploy/lib/mysql-stage.mjs" "$1"
+  rc=("${PIPESTATUS[@]}")
+  if [ "${rc[0]}" != 0 ]; then
+    mysql_read_error "${rc[0]}"
+    return 2
+  fi
+  [ "${rc[1]}" = 0 ] || return 2
+}
+
+mysql_read_error() {
+  case "$1" in
+    28) echo 'mysql_transport_refused: Cloudflare read timed out. Check connectivity and retry.' >&2 ;;
+    *) echo 'mysql_transport_refused: Cloudflare read failed. Check connectivity and API access, then retry.' >&2 ;;
+  esac
+}
+
+# /settings is only an existence probe. Read the bindings from the serving
+# version because /settings can have stale bindings (#1063).
 mysql_hyperdrive_version() {
-  local base="$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" status vid
-  status=$(cf_curl -s -m 30 -o /dev/null -w '%{http_code}' "$base/settings") || return 2
+  local base="$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" status vid transport
+  status=$(cf_curl -s -m 30 -o /dev/null -w '%{http_code}' "$base/settings") || { mysql_read_error "$?"; return 2; }
   case "$status" in
     404) echo absent; return 0 ;;
     200) ;;
-    *) return 2 ;;
+    [0-9][0-9][0-9]) echo "mysql_transport_refused: Cloudflare settings read failed (HTTP $status). Check the account, API access and service status, then retry." >&2; return 2 ;;
+    *) mysql_read_error 1; return 2 ;;
   esac
-  vid=$(cf_curl -sf -m 30 "$base/deployments" | node "$ROOT/deploy/lib/mysql-stage.mjs" version) || return 2
-  [[ "$vid" =~ ^[0-9a-fA-F-]{36}$ ]] || return 2
-  [ "$(cf_curl -sf -m 30 "$base/versions/$vid" | node "$ROOT/deploy/lib/mysql-stage.mjs" bindings)" = hyperdrive ] || return 2
+  vid=$(mysql_transport_read version "$base/deployments") || return 2
+  [[ "$vid" =~ ^[0-9a-fA-F-]{36}$ ]] || { mysql_read_error 1; return 2; }
+  transport=$(mysql_transport_read bindings "$base/versions/$vid") || return 2
+  [ "$transport" = hyperdrive ] || { mysql_read_error 1; return 2; }
   printf '%s\n' "$vid"
 }

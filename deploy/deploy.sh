@@ -90,7 +90,7 @@
 set -euo pipefail
 # Reject raw MYSQL_DIRECT_* before the first child (including dirname).
 for key in "${!MYSQL_DIRECT_@}"; do
-  [ "$key" = MYSQL_DIRECT_SECRETS_FILE ] || { echo "mysql_transport_refused" >&2; exit 2; }
+  [ "$key" = MYSQL_DIRECT_SECRETS_FILE ] || { echo "mysql_transport_refused: remove raw MYSQL_DIRECT_* variables and use MYSQL_DIRECT_SECRETS_FILE only for direct staging." >&2; exit 2; }
 done
 # These commands use existing database bindings and never need the PlanetScale service token.
 unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
@@ -99,18 +99,18 @@ TF="$ROOT/deploy/terraform"
 APP="$ROOT/runtime"
 # shellcheck source=lib/mysql-transport.sh
 . "$ROOT/deploy/lib/mysql-transport.sh"
-mysql_transport_check || { echo "mysql_transport_refused" >&2; exit 2; }
+mysql_transport_check || { echo "mysql_transport_refused: check the transport inputs. Use only Hyperdrive for deployment. Direct staging requires VARIANT=a, lean, external MySQL, prefetch off and a private secrets file." >&2; exit 2; }
 if [ "${MYSQL_TRANSPORT-}" = direct ]; then
   # No provider credentials or caller-selected Worker flags enter this child.
-  [ "$#" = 1 ] && [ "$1" = --stage-mysql-direct ] || { echo "mysql_stage_refused" >&2; exit 2; }
+  [ "$#" = 1 ] && [ "$1" = --stage-mysql-direct ] || { echo "mysql_stage_refused: use --stage-mysql-direct as the only argument for direct staging." >&2; exit 2; }
   config=$(env -i PATH="$PATH" MYSQL_TRANSPORT=direct VARIANT=a MYSQL_DIRECT_SECRETS_FILE="$MYSQL_DIRECT_SECRETS_FILE" \
     NAME="${NAME:-}" SITE_ORIGIN="${SITE_ORIGIN:-}" PLACEMENT="${PLACEMENT:-}" OC_KV_ID="${OC_KV_ID:-}" \
-    bash "$ROOT/deploy/lib/mysql-render.sh") || { echo "mysql_stage_refused" >&2; exit 2; }
+    bash "$ROOT/deploy/lib/mysql-render.sh") || { echo "mysql_stage_refused: check the direct staging inputs and retry the offline render." >&2; exit 2; }
   printf '%s\n' "$config"
   exit 0
 fi
 for arg in "$@"; do
-  case "$arg" in --stage-mysql-direct) echo "mysql_transport_refused" >&2; exit 2 ;; esac
+  case "$arg" in --stage-mysql-direct) echo "mysql_transport_refused: --stage-mysql-direct requires MYSQL_TRANSPORT=direct. Remove the flag for a normal deploy." >&2; exit 2 ;; esac
 done
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
 # #2235: one NAME shape rule (deploy/lib/site-name.sh), before NAME is used in any path, file name or API call.
@@ -358,7 +358,7 @@ backend "$TF"; mkdir -p "$TF/sites"
 tf_init "$TF" -input=false -reconfigure >/dev/null || exit 1
 new_site_worker_guard || exit $?
 if [ "$VARIANT" = a ]; then
-  mysql_before=$(mysql_hyperdrive_version) || { echo "mysql_transport_refused" >&2; exit 2; }
+  mysql_before=$(mysql_hyperdrive_version) || exit 2
 fi
 # 1a. Variant a with MYSQL=vultr: the database box, its own Terraform root.
 if [ "$VARIANT" = a ]; then
@@ -558,8 +558,8 @@ log "deploy"
 # #754: the URL on wrangler's trigger line, never the first workers.dev URL in the output (a var such as
 # a var holding a workers.dev URL prints one in the bindings). deploy/deploy-url.sh. The origin check runs below, after the redaction.
 if [ "$VARIANT" = a ]; then
-  mysql_now=$(mysql_hyperdrive_version) || { echo "mysql_transport_refused" >&2; exit 2; }
-  [ "$mysql_before" = "$mysql_now" ] || { echo "mysql_transport_changed" >&2; exit 2; }
+  mysql_now=$(mysql_hyperdrive_version) || exit 2
+  [ "$mysql_before" = "$mysql_now" ] || { echo "mysql_transport_changed: the serving version changed. Check the current deployment before retrying." >&2; exit 2; }
 fi
 deploy_code_and_secrets || { echo "deploy: the upload failed; the deploy stops" >&2; exit 1; }
 # #1428: the upload succeeded, and the data-plane apply already did. Record this run's inputs now.

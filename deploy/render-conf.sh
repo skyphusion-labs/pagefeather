@@ -64,7 +64,7 @@ a_placement_lines() {
 # shellcheck source=SCRIPTDIR/lib/mysql-transport.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/mysql-transport.sh"
 render_conf() {
-  mysql_transport_check || { echo "mysql_transport_refused" >&2; return 2; }
+  mysql_transport_check || { echo "mysql_transport_refused: check VARIANT and MYSQL_TRANSPORT. Remove direct inputs for Hyperdrive or Workers for Platforms." >&2; return 2; }
   if [ "${MYSQL_TRANSPORT-}" = direct ]; then
     [ "$(node "$ROOT/deploy/lib/mysql-stage.mjs" stage)" = checked ] || return 2
   fi
@@ -244,8 +244,10 @@ render_conf() {
   else
     if [ "${MYSQL_TRANSPORT-hyperdrive}" = hyperdrive ]; then
       local hd_id
-      hd_id=$(out hyperdrive_id) || return 2
-      [[ "$hd_id" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || return 2
+      if ! hd_id=$(out hyperdrive_id) || ! [[ "$hd_id" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+        echo "mysql_transport_refused: invalid or missing hyperdrive_id. Check the Hyperdrive configuration for this site." >&2
+        return 2
+      fi
       echo '[[hyperdrive]]'; echo 'binding = "HYPERDRIVE"'; echo "id = \"$hd_id\""
     fi
     # Workers Paid: 30 s of CPU per request, and the Worker runs near the database (#1054).
