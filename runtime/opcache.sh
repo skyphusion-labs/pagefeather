@@ -7,6 +7,9 @@
 # Run after ./build.sh, then deploy.
 set -euo pipefail
 cd "$(dirname "$0")"
+# Bound the dump and memory reads too. Exit 28 triggers the profile retry.
+# shellcheck source=fetch-bound.sh
+. ./fetch-bound.sh
 # #682: the local dev server and every request here run on the local token and password.
 # shellcheck source=local-creds.sh
 . ./local-creds.sh
@@ -96,7 +99,7 @@ PORT=$P
 # The isolate before any page (the dump answers 409 with its id): the dump at the
 # end must come from the same one. A reload by wrangler dev makes a new isolate.
 hdr() { grep -i "^$1:" "$2" | tr -d '\r' | awk '{print $2}'; }
-curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers.start -o /dev/null localhost:$P/_opcache-dump
+bcurl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers.start -o /dev/null localhost:$P/_opcache-dump
 ISO0=$(hdr x-isolate build/opcache.headers.start)
 [ -n "$ISO0" ] || { echo "/_opcache-dump gave no x-isolate before the pages: no OPcache files saved"; exit 1; }
 # "already" when installed. #677: install_dev keeps the answer and runs server_alive before activation.
@@ -129,7 +132,7 @@ fi
 # The dump must come from the server that ran the pages above.
 now=$(lsof -t -nP -iTCP:"$P" -sTCP:LISTEN 2>/dev/null | sort -u | head -1)
 [ "$now" = "$SERVER" ] || { echo "the server on port $P changed during the run (pid $SERVER, now ${now:-none}): no OPcache files saved"; exit 1; }
-code=$(curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers -o build/opcache.zip.new -w '%{http_code}' localhost:$P/_opcache-dump)
+code=$(bcurl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers -o build/opcache.zip.new -w '%{http_code}' localhost:$P/_opcache-dump)
 iso=$(hdr x-isolate build/opcache.headers); drops=$(hdr x-runtime-drops build/opcache.headers)
 [ "$iso" = "$ISO0" ] || { echo "/_opcache-dump came from another isolate ($ISO0 at the start, now ${iso:-none}): wrangler dev reloaded the worker during the run (a file it watches changed). No OPcache files saved."; exit 1; }
 if [ "$code" = 409 ]; then
@@ -148,7 +151,7 @@ files=$(python3 -c "import zipfile, sys; print(len(zipfile.ZipFile(sys.argv[1]).
 # SAME isolate's shared memory, and refuse a zip made while it was full (opcache-shm.py --require-fit exits 3).
 # Only a lazy-body engine is gated: an eager zip loses nothing to an overflow. Before this, the default priming at 48 shipped 807 of 2,007 scripts whole and said nothing.
 if [ -n "$(engine_prime_mib "$PF_ENGINE_NAME")" ]; then
-curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -sf -o build/opcache-fit.json "localhost:$P/_mem" || { echo "/_mem failed after the dump: the shared-memory fit could not be read. No OPcache files saved."; exit 1; }
+bcurl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -sf -o build/opcache-fit.json "localhost:$P/_mem" || { rc=$?; [ "$rc" != 28 ] || exit 28; echo "/_mem failed after the dump: the shared-memory fit could not be read. No OPcache files saved."; exit 1; }
 python3 -I tests/opcache-shm.py build/opcache-fit.json build/opcache.zip.new --require-fit > build/opcache-fit.row || { echo "$(cat build/opcache-fit.row 2>/dev/null) No OPcache files saved (#610)."; exit 1; }
 python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("opcache fit: mc=%s cached=%s used=%s MiB free=%s MiB fallbacks=%s" % (r["mc"], r["cached"], r["shm_used_mib"], r["shm_free_mib"], r["fallbacks"]))' build/opcache-fit.row
 fi
@@ -173,8 +176,6 @@ elif [ "${PROFILE_HOT:-0}" = 1 ]; then
   rm -rf "$STATE"
   trap - EXIT
   # #4132: only this pass runs again after a hang. Until it succeeds, build/opcache.zip stays the primed zip it reads.
-  # shellcheck source=fetch-bound.sh
-  . ./fetch-bound.sh
   rc=0
   PF_PROFILE_PASS=1 hang_retry "opcache.sh profile pass" ./opcache.sh || rc=$?
   exit "$rc"
