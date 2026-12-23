@@ -224,7 +224,7 @@ ok "secret body: the output has no secret" "$(secrets_in "$T/both")" "0"
 
 echo "5. deploy.sh calls the retry and no longer ignores a non-JSON install"
 ok "deploy.sh sources install.sh and fails the deploy when install_wordpress fails" \
-  "$(grep -q '\. "\$ROOT/deploy/install.sh"' "$ROOT/deploy/deploy.sh" && grep -q 'install_wordpress "\$URL" || exit 1' "$ROOT/deploy/deploy.sh" && ! grep -q 'install did not answer JSON' "$ROOT/deploy/deploy.sh" && echo yes || echo no)" "yes"
+  "$(grep -q '\. "\$ROOT/deploy/install.sh"' "$ROOT/deploy/deploy.sh" && grep -q '^install_wordpress "\$URL" || { echo "deploy: the WordPress install failed; the deploy stops" >&2; exit 1; }$' "$ROOT/deploy/deploy.sh" && ! grep -q 'install did not answer JSON' "$ROOT/deploy/deploy.sh" && echo yes || echo no)" "yes"
 ok "the headers still go through curl -K and a process substitution" \
   "$(grep -q -- '-K <(printf' "$ROOT/deploy/install.sh" && ! grep -E -- '-H[[:space:]]+["'"'"']x-(spike-token|admin-password)' "$ROOT/deploy/install.sh" && echo yes || echo no)" "yes"
 # #855: PhpRuntime /_cron-tick adds one more plain 403 (not spike; no build id).
