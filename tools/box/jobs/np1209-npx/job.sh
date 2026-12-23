@@ -383,8 +383,8 @@ ckmsg=$(creds_keys_ok "$RT/creds2.env" "PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN") || 
 addval "$(sed -n 's/^PS_REMOVE_TOKEN=//p' "$RT/creds2.env")"; addval "$(sed -n 's/^PS_REMOVE_TOKEN_ID=//p' "$RT/creds2.env")"
 site_remove() (  # a SUBSHELL: the remove token is in the environment of the one remove process below and nowhere else; creds2.env is removed the moment it ends. DELETE_DATABASE is the constant SITE.
   cd "$WORK" || exit 1
-  pg_check_account "$CLOUDFLARE_ACCOUNT_ID" && pg_check_sitemap "$KVID" || exit 23   # #2067: in this subshell, before the write
   . "$RT/creds2.env"
+  pg_check_account "$CLOUDFLARE_ACCOUNT_ID" && pg_check_sitemap "$KVID" || exit 23   # #2067: in this subshell, before the write
   rc=0
   env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp PLANETSCALE_SERVICE_TOKEN_ID="$PS_REMOVE_TOKEN_ID" PLANETSCALE_SERVICE_TOKEN="$PS_REMOVE_TOKEN" DELETE_DATABASE="$SITE" npx --yes "$SPEC" site remove "$SITE" --delete-data || rc=$?
   rm -f "$RT/creds2.env"
