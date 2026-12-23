@@ -44,7 +44,7 @@ const mutants = [
   ['C22', table, '}, { pool });', '});', unit, pool],
   ['C23', table, '} finally { release(); }', '} finally {}', unit, pool],
   ['C24', table, 'return preflightSite(tenant, inputs.name, signal);', 'return preflightSite(tenant, inputs.name);', unit, 'P9 a caller that leaves'],
-  ['C25', table, "if (rate.full(tenant)) return { kind: 'limited' };", '', unit, 'P10 the eleventh preflight'],
+  ['C25', table, "if (rate.full(tenant)) return { kind: 'limited' };", '', unit, '#4259 a preflight over the limit'],
   ['C26', rate, 'PREFLIGHT_HOST_STARTS = 30', 'PREFLIGHT_HOST_STARTS = 31', unit, 'P10 the thirty-first preflight'],
   ['C27', 'management/hosts/cloudflare.mjs', "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../commands.mjs';", unit, 'P11 the hosted entry files'],
   ['C28', profile, 'mine.accountId === their.accountId ||', '', unit, 'the same account'],
@@ -71,6 +71,7 @@ const mutants = [
   // The state folders are read again (#4249).
   ['C67', table, 'if (current?.real !== profile.real) {', 'if (false) {', unit, '#4249 the state folder is read again'],
   ['C68', table, 'if (current?.real !== profile.real) {', 'if (!current) {', unit, '#4249 the state folder is read again'],
+  ['C69', table, "if (overRate) return { kind: 'limited' };", '', unit, '#4259 two preflights at one time'],
   // The client routes (#3234).
   ['C48', client, "if (!caller.allowed) return refusal(caller);", '', routes, refused],
   ['C49', client, "if (!decision.allowed) return refusal(decision);", '', routes, 'P12 a bad body with no grant'],
