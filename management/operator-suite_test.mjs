@@ -46,6 +46,7 @@ const passed = ({ report, lines }) => {
 
 test('the case list', () => assert.deepEqual(CASE_NAMES, [
   'tenant, principal and site add', 'site list', 'enroll', 'policy', 'suspend', 'resume', 'grant add', 'grant remove',
+  'grant for the tenant only',
   'token issue', 'token rotate', 'token revoke', 'passkey link', 'passkey pending', 'passkey accept', 'passkey revoke',
   'suspension stops a queued change', 'a refusal writes nothing', 'the audit row is in the same transaction as the change',
   'a removal that the store lost is "not confirmed" on Bunny Database']));
