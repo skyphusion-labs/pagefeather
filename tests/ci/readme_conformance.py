@@ -233,9 +233,11 @@ def build(results_text, tags, failures_dir=None):
         for s in SUITES:
             pick, last = None, None
             mine = [r for _t, rows in per for r in rows if r["plan"] == p and s in r["suites"]]
-            main_ran = any(not is_release(r) and not FAILED.match(r["result"]) for r in mine)   # the table compares main: a release row counts only where no main run measured the suite
+            main_ran = any(not is_release(r) and not STOP.match(r["result"]) for r in mine)   # the table compares main: a release row counts only where no main run measured the suite
+            rel_ran = not main_ran and any(is_release(r) and not STOP.match(r["result"]) for r in mine)   # then a main row that did not run hides nothing (#4272); a failed box is still named below
             for _t, rows in per:  # later runs overwrite earlier ones
-                cand = [r for r in rows if r["plan"] == p and s in r["suites"] and not (main_ran and is_release(r))]
+                cand = [r for r in rows if r["plan"] == p and s in r["suites"] and not (main_ran and is_release(r))
+                        and not (rel_ran and not is_release(r) and STOP.match(r["result"]) and not FAILED.match(r["result"]))]
                 if cand:
                     last = cand[-1]
                     ran = [r for r in cand if not FAILED.match(r["result"])]
