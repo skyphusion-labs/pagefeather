@@ -45,6 +45,14 @@ export function localWriteStore(db, read = name => Deno.env.get(name)) {
   return managementStore(sqliteDriver(db), storeIdentity(read));
 }
 
+// The keys of the status file that reach the command table. A file gives no switch,
+// clock or log function (#4244).
+export function localStatusService(file, read) {
+  const { packageRoot, version, node, sites } = file;
+  const environment = Object.fromEntries(sites.map(site => [site.tokenEnv, read(site.tokenEnv)]));
+  return siteStatusService({ packageRoot, version, node, sites, environment });
+}
+
 export async function startLocal() {
   const path = Deno.env.get('PF_MANAGEMENT_SQLITE');
   if (!path) throw new Error('Set PF_MANAGEMENT_SQLITE to the initialized database path');
@@ -66,8 +74,7 @@ export async function startLocal() {
   let siteStatus;
   if (configPath) {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
-    const environment = Object.fromEntries(config.sites.map(site => [site.tokenEnv, Deno.env.get(site.tokenEnv)]));
-    siteStatus = await siteStatusService({ ...config, environment });
+    siteStatus = await localStatusService(config, name => Deno.env.get(name));
   }
   // The service starts on the store that it is told, and on no other one.
   // A launch that gives no access to one of the two variables gives no value.

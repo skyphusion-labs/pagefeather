@@ -259,6 +259,9 @@
                             "shared",
                             "unclassified"
                           ]
+                        },
+                        "preflightExposure": {
+                          "const": "remote-preflight"
                         }
                       },
                       "required": [

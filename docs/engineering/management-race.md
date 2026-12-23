@@ -378,12 +378,12 @@ limits, record and teardown as the race.
 ## The operator command suite
 
 [`operator-contract.mjs`](../../management/fixtures/operator-contract.mjs) is one list of
-19 cases for the operator commands (`pagefeather manage`). The same list runs on local
+20 cases for the operator commands (`pagefeather manage`). The same list runs on local
 SQLite, D1 and Bunny Database. Each command goes through the command code and the
 shipped store driver.
 
 The cases are: add a tenant, a principal and a site; the site list; enroll; policy;
-suspend; resume; grant add and remove; token issue, rotate and revoke; passkey link,
+suspend; resume; grant add and remove; a grant for the tenant only; token issue, rotate and revoke; passkey link,
 pending, accept and revoke; a suspension stops a queued change; a refused command writes
 nothing; the audit row is in the same transaction as the change; and, on Bunny Database, a
 removal that the store lost is "not confirmed".
@@ -406,7 +406,7 @@ node management/race/cli.mjs down --test operator --record /path/d1-operator-rec
 
 A live run of this suite uses the run record, the delete proof and the teardown of the
 race. It creates one database, `ms1223-<4 hex>`, and no Worker. It calls the database
-through the HTTP API of the provider. An offline run counts about 640 written rows, and
+through the HTTP API of the provider. An offline run counts about 660 written rows, and
 the run stops before 2,000. The count is an estimate from the statements and the index
 entries.
 

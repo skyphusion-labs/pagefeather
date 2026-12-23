@@ -1,57 +1,13 @@
-import { projectStatus, outcomes } from './status-result.mjs';
-import { limitStatus } from './status-limit.mjs';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { execute } from './execution.mjs';
+import { STATUS_COMMAND, commandService } from './commands.mjs';
 
-// The only exposed command is explicitly classified here. Check the
-// installed CLI's own grammar and edge definition before enabling it.
-// One instance is shared by the service. Authorization is performed by the
-// HTTP handler before this function is called.
+// The status read of one service. It is a row of the command table (#3232), so it
+// shares the process pool of the other commands of the same service instance.
+// Authorization is performed by the HTTP handler before this function is called.
 export { STATUS_EXECUTION_LIMIT, STATUS_TENANT_LIMIT } from './status-limit.mjs';
 
-export async function siteStatusService({ packageRoot, version, node, sites, environment = process.env }) {
-  if (![packageRoot, node].every(path => typeof path === 'string' && isAbsolute(path))) {
-    throw new Error('Invalid CLI configuration');
-  }
-  const pkg = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
-  if (pkg.name !== 'pagefeather' || pkg.version !== version || pkg.bin?.pagefeather !== 'bin/pagefeather.mjs') {
-    throw new Error('Unexpected CLI package');
-  }
-  const load = path => import(pathToFileURL(join(packageRoot, path)).href);
-  const grammar = await load('deploy/provision/grammar.mjs');
-  const { cloudflare } = await load('deploy/provision/cloudflare-edges.mjs');
-  if (!grammar.SITE_VERBS?.includes('status') || !Array.isArray(grammar.WRITE_VERBS) ||
-      grammar.WRITE_VERBS.includes('status') || !cloudflare.verbs.status) {
-    throw new Error('CLI status metadata unavailable');
-  }
-  const targets = new Map();
-  for (const site of sites) {
-    if (![site.tenant, site.id, site.name].every(value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(value)) ||
-        !isAbsolute(site.stateDir) || site.edge !== 'cloudflare' ||
-        !/^[A-Z][A-Z0-9_]*$/.test(site.tokenEnv) || !/^[a-f0-9]{32}$/i.test(site.accountId)) {
-      throw new Error('Invalid site configuration');
-    }
-    const key = JSON.stringify([site.tenant, site.id]);
-    if (targets.has(key)) throw new Error('Duplicate site configuration');
-    targets.set(key, { ...site });
-  }
-  return limitStatus(async (tenant, id, { signal }) => {
-    const site = targets.get(JSON.stringify([tenant, id]));
-    if (!site) return { kind: 'not_found' };
-    const token = environment[site.tokenEnv];
-    if (typeof token !== 'string' || !token) return { kind: 'unavailable' };
-    const env = { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: site.accountId };
-    const execution = await execute({
-      node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: packageRoot,
-      args: ['site', 'status', site.name, '--edge', site.edge, '--state', site.stateDir, '--json'],
-      env,
-      timeout: 10000, maxBytes: 65536, signal,
-    });
-    if (execution.kind !== 'result') return { kind: 'unknown' };
-    const cli = execution.result;
-    return projectStatus({ kind: 'status', siteId: id, outcome: outcomes[cli.code],
-      cli: { ...cli, error: cli.error ?? null, state: cli.result?.report?.state } }, id);
-  });
+export const statusOf = commands => (tenant, id, { signal } = {}) =>
+  commands.run(STATUS_COMMAND, tenant, { site: id }, { signal });
+
+export async function siteStatusService(config) {
+  return statusOf(await commandService(config));
 }

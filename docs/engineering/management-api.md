@@ -59,6 +59,54 @@ not captured CLI output.
 The second response has HTTP 403 and no CLI result. A CLI refusal
 after dispatch retains code 2 and its structured error.
 
+## The command table
+
+`management/commands.mjs` holds a frozen table of the commands that the
+service can start. No other module imports the executor. A row has the
+command id, the argument list, the input, the time and output limits, the
+two environment names and the projector. A request selects an id and gives
+typed values. It cannot give an argument, a path, a flag or a provider id.
+An id that is not in the table starts no process.
+
+The table has two rows: `site status`, and the preflight of `site add` on
+`cloudflare`. No route serves the preflight yet.
+
+The preflight row is live only when the packaged metadata gives the
+`cloudflare` variant of `site add` the class `remote-preflight`. That class
+is for the preflight mode only. `site add` stays a local command. The
+argument list is `site add <name> --edge cloudflare --state <dir>
+--preflight --json`, and a second check reads the final list before the
+process starts.
+
+A tenant gets the preflight only when the host turns it on, gives an empty
+and private work folder, and gives the tenant a profile of its own: account
+id, token variable name and state folder. Two tenants must not share an
+account, a token name or a state folder.
+
+The service reads the real path of each state folder of each tenant, so it
+needs read permission for all of them when the preflight is on. Only "not
+found" lets it compare by the parent path. A folder that it cannot resolve
+(no permission, a link loop, a link to a target that is not there, a part
+that is a file) can be any folder: no tenant gets the preflight, the log
+has `preflight_state_folder_unknown`, and `site status` is not changed. A
+state folder with a control character is refused at the start.
+
+The work folder of a child is empty, private, owned by the service user,
+and apart from the package and each state folder. It is read again before
+each start; if it fails, no process starts and the log has
+`work_folder_refused`. Deno needs `--allow-sys=uid` for the owner check.
+
+| Limit | Value |
+| --- | --- |
+| Processes at one time, host and tenant | 4 and 2, no queue, both rows |
+| Time and output of a preflight | 30 seconds, 64 KiB, not joined |
+| Preflight starts in 60 seconds, tenant and host | 10 and 30 |
+
+The result is made again from fixed lists: the site name that was sent, one
+state word and the id and state of each check. An unknown value gives the
+state `unknown`. The reply, the log and the record never hold text from the
+CLI.
+
 ## Versioning and exposure
 
 Negotiate metadata and result schema versions separately. Reject an
