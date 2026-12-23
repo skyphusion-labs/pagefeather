@@ -4,7 +4,7 @@
   python3 -I tests/harness-guard-coverage-test.py
 
 A "harness" is a shell script that WRITES to a Cloudflare account: a line (not a comment) that runs `deploy/wfp/site <anything but list>`,
-`site.sh up|down`, `deploy/wfp/up.sh`, `deploy/wfp/down.sh`, an `npx ... site add|remove|setup|teardown`, or builds a KV `values` URL. It is
+`site.sh up|down`, `deploy/wfp/up.sh`, `deploy/wfp/down.sh`, an `npx ... site add|remove|setup|teardown`, a direct Terraform apply or destroy, or builds a KV `values` URL. It is
 found by this grep, as code, so the next harness is found too. A unit test (`*-test.sh`, `*-mutations.sh`) runs against stand-ins and is not
 one; the product itself (deploy/wfp/{lib,up,down,site,site.sh,kind-a,ps-db,r2-name-retry}) is not a harness and does not run through the guard
 (TM-FI1211-31). Every other writer must (1) source tests/prod-guard.sh, (2) call a guard function, and (3) call it BEFORE its first write line.
@@ -21,6 +21,7 @@ import tempfile
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SKIP_DIRS = {".git", "node_modules", ".terraform", "results", "gen"}
 WRITE = [
+    re.compile(r'(?:^|[;&|(\s])terraform\s+(?:-chdir=\S+\s+)?(?:apply|destroy)\b'),
     re.compile(r'(deploy/wfp/site|\$\{?WFP\}?/site)"?\s+(?!list\b)[A-Za-z"$]'),
     re.compile(r'\bsite\.sh"?\s+(up|down)\b'),
     re.compile(r'(deploy/wfp/|\$\{?WFP\}?/)(up|down)\.sh\b'),
@@ -36,6 +37,8 @@ DEF_LINE = re.compile(r'[A-Za-z_]\w*\s*\(\s*\)\s*[{(]')
 SOURCES_REFERENCE_ENV = re.compile(r'(^|[\s;&(|])(\.|source)\s+["\']?\S*reference\.env\b')
 # The product, which is not a harness (TM-FI1211-31): the production deploy does not run through the guard.
 PRODUCT = {
+    "deploy/destroy.sh": "operator teardown",
+    "deploy/variants/c1-partial-destroy.sh": "operator cleanup of a partial deploy",
     "deploy/wfp/lib.sh": "the product library",
     "deploy/wfp/up.sh": "the product deploy",
     "deploy/wfp/down.sh": "the product teardown",
@@ -46,6 +49,12 @@ PRODUCT = {
 }
 # Other writers the grep finds that are not harnesses, each with the reason; the test checks the file still exists and still matches.
 OTHER = {
+    # #2170: legacy direct Terraform runs outside the shared stack.
+    "tests/a2/probe.sh": "standalone probe apply (#2170)",
+    "tests/a2/destroy-probe.sh": "standalone probe destroy (#2170)",
+    "tests/wfp/run.sh": "legacy fixture apply (#2170)",
+    "tests/wfp/dosql.sh": "legacy SQLite fixture apply (#2170)",
+    "tests/wfp/destroy.sh": "legacy fixture destroy (#2170)",
     "tests/fixtures/sample-store-build.sh": "sourced only by tests/fixtures/load-sample-store.sh (guarded); not run on its own",
     "tests/fixtures/sample-store-source.sh": "sourced only by tests/fixtures/load-sample-store.sh (guarded); not run on its own",
 }
@@ -171,6 +180,16 @@ def check_tree(root):
             bad.append("%s: the first guard call (line %d) is after the first write (line %d)" % (rel, min(call), first_write))
         elif rel in EXPECTED_CALLS and len(call) != EXPECTED_CALLS[rel]:
             bad.append("%s: %d guard call line(s), the pinned count is %d (a call was removed, or one was added without changing the pin)" % (rel, len(call), EXPECTED_CALLS[rel]))
+    # The removal subshell loads a second credential file. Check the values
+    # used for the write, even if the earlier credential key check changes.
+    remove = "tools/box/jobs/np1209-npx/job.sh"
+    lines = code_lines(os.path.join(root, remove))
+    loads = [n for n, t in lines if t == '. "$RT/creds2.env"']
+    writes = [n for n, t in lines if " site remove " in t and " npx " in t]
+    if len(loads) != 1 or len(writes) != 1 or not any(
+            loads[0] < n < writes[0] and "pg_check_account" in t and "pg_check_sitemap" in t
+            for n, t in code_lines(os.path.join(root, remove), calls=True)):
+        bad.append(remove + ": check account and site map after loading removal credentials")
     return bad
 
 
@@ -262,6 +281,10 @@ try:
     open(newp, "w").write('#!/bin/bash\n./deploy/wfp/site add newsite\n')
     viol = check_tree(tmp)
     ok("a new harness written without the guard is found and is red", any(v.startswith("tests/a-new-harness.sh:") for v in viol), viol)
+    for action in ("apply", "destroy"):
+        open(newp, "w").write("terraform " + action + " -auto-approve\n")
+        ok("a new direct Terraform " + action + " needs a guard",
+           any(v.startswith("tests/a-new-harness.sh:") for v in check_tree(tmp)))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 print("%d failing check(s)" % fails)

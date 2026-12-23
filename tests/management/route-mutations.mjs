@@ -69,7 +69,7 @@ const mutants = [
   ['R39', guard, "'referrer-policy': 'no-referrer',", '', hostTests, 'N17 only the exact origin'],
   ['R40', workerConfig, "if (writes && (writes.type !== 'plain_text' || !writesEnabled(writes.text))) refuse();", '', hostTests, 'N21 an install list'],
   ['R41', bunnyConfig, "if (!writesEnabled(writes.value) && writes.value !== WRITES_OFF) refuse();", '', hostTests, 'N21 an install list'],
-  ['R42', 'status-limit.mjs', ' || held >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
+  ['R42', 'status-limit.mjs', ' || own >= STATUS_TENANT_LIMIT', '', status, 'one tenant at its status limit'],
   ['R43', routes, 'claimId: newClaimId(), tenant, site, key,', 'claimId: key, tenant, site, key,', own, 'N3: the service makes each claim ID'],
   ['R44', routes, 'claimId: newClaimId(), tenant, site,\n    operationId: id', 'claimId: request.headers.get("claim-id") ?? newClaimId(), tenant, site,\n    operationId: id', own, 'N3: the service makes each claim ID'],
   ['R45', routes, "...refuse(429, 'limited'), { 'retry-after': String(Math.ceil(result.retryAfter / 1000)) }", "...refuse(429, 'limited')", own, 'N22: a person at a limit'],

@@ -47,7 +47,7 @@ red("duplicate the sibling instead of the test", pre.replace(results, "python3 -
 red("drop the isolation flag", pre.replace(results, results.replace(" -I", "")), ci, missing + results)
 
 
-for group in ("state", "route", "passkey", "page"):
+for group in ("state", "route", "command", "passkey", "page"):
     anchor = "node tests/management/%s-mutations.mjs --check" % group
     red("drop the " + group + " anchor check", pre.replace(anchor, ""), ci, missing + anchor)
 

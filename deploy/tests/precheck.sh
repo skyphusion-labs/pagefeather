@@ -92,6 +92,7 @@ if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
 else
 check "Controller state transfer guards, named mutants (#3592)" node tests/management/state-mutations.mjs --check
 check "Management write routes, named mutants (#3234)" node tests/management/route-mutations.mjs --check
+check "Management write routes, named mutants (#3234)" node tests/management/command-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/passkey-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/page-mutations.mjs --check
 fi

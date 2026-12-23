@@ -19,6 +19,7 @@ EXEMPT = ("ci", "coverage")
 REQUIRED_COMMANDS = (
     "node tests/management/state-mutations.mjs --check",
     "node tests/management/route-mutations.mjs --check",
+    "node tests/management/command-mutations.mjs --check",
     "node tests/management/page-mutations.mjs --check",
     "node tests/management/passkey-mutations.mjs --check",
     "bash deploy/tests/curl-q-test.sh",
