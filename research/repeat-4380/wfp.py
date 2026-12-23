@@ -1,0 +1,187 @@
+"""Deploy and remove the two scripts of one window on Workers for Platforms. Terraform (deploy/wfp/terraform/shared)
+makes the dispatch namespace and the site map KV first, and the Hyperdrive config and database are made per window.
+
+    python3 -B wfp.py render  --run DIR --namespace NS --dispatcher NAME --kv ID --hyperdrive ID --subdomain SUB --window c1
+    python3 -B wfp.py deploy  --run DIR ...same...
+    python3 -B wfp.py remove  --run DIR ...same...
+
+Run it inside the arm checkout. Token in CLOUDFLARE_API_TOKEN, account in CLOUDFLARE_ACCOUNT_ID. DIR is private:
+it gets the two secrets and the client and operator configs, mode 600."""
+import argparse
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+SITE = 'site-a'
+CONF = os.path.join(HERE, 'conf')
+NAME_RE = r'[a-z0-9][a-z0-9-]{0,62}'
+# The same for every arm. No placement, no cron, no page cache, no L2, no R2, no mail.
+VARS = {
+    'PHP_ENV': '{"USE_ZEND_ALLOC":"0","WP_TABLE_PREFIX":"wp_"}',
+    'SITE_NAME': SITE,
+    'OBJECT_CACHE': 'on',
+    'OBJECT_CACHE_GROUPS': 'theme_json',
+    'OBJECT_CACHE_TTL': '10',
+    'OBJECT_CACHE_L2': 'off',
+    'OBJECT_CACHE_VERSIONS': 'on',
+    'HYPERDRIVE_SQL_MODE': 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION',
+    'LAZY_NODES': 'on',
+    'LAZY_CACHE_MB': '4',
+    'OPCACHE_REMOTE': 'on',
+    'SITE_REMOTE': 'on',
+    'PAGE_CACHE_TTL': '0',
+}
+OBSERVABILITY = """[observability]
+enabled = true
+head_sampling_rate = 1
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1
+"""
+
+
+def q(value):
+    return json.dumps(value)
+
+
+def compat_date():
+    with open(os.path.join(ROOT, 'runtime', 'wrangler.toml')) as f:
+        return re.search(r'^compatibility_date = "([0-9-]+)"', f.read(), re.M).group(1)
+
+
+def origin(a):
+    return 'https://%s.%s.workers.dev' % (a.dispatcher, a.subdomain)
+
+
+def site_toml(a):
+    lines = ['name = ' + q(SITE), 'main = "../entry.mjs"', 'compatibility_date = ' + q(compat_date()),
+             'compatibility_flags = ["nodejs_compat", "enable_request_signal"]', '',
+             '[[rules]]', 'type = "Data"', 'globs = ["**/*.zip"]', 'fallthrough = true', '',
+             '[assets]', 'directory = "../../../runtime/build/public"', 'binding = "ASSETS"', 'run_worker_first = ["/_pf/*"]', '',
+             '[limits]', 'cpu_ms = 30000', '',
+             '[cache]', 'enabled = true', '[exports.default]', 'type = "worker"', '[exports.default.cache]', 'enabled = false',
+             '[exports.Pages]', 'type = "worker"', '[exports.Pages.cache]', 'enabled = true', '',
+             '[vars]', 'SITE_ORIGIN = ' + q(origin(a))]
+    lines += ['%s = %s' % (k, q(v)) for k, v in VARS.items()]
+    lines += ['', '[[hyperdrive]]', 'binding = "HYPERDRIVE"', 'id = ' + q(a.hyperdrive), '']
+    return '\n'.join(lines) + '\n' + OBSERVABILITY
+
+
+def dispatcher_toml(a):
+    lines = ['name = ' + q(a.dispatcher), 'main = "../../../deploy/wfp/dispatcher/worker.js"', 'compatibility_date = ' + q(compat_date()),
+             'compatibility_flags = ["enable_request_signal"]', 'workers_dev = true', 'preview_urls = false', '',
+             '[[kv_namespaces]]', 'binding = "SITES"', 'id = ' + q(a.kv), '',
+             '[[dispatch_namespaces]]', 'binding = "DISPATCHER"', 'namespace = ' + q(a.namespace), '',
+             '[vars]', 'DISPATCH_PERF_LOG = "on"', '']
+    return '\n'.join(lines) + '\n' + OBSERVABILITY
+
+
+def render(a):
+    os.makedirs(CONF, exist_ok=True)
+    for name, text in (('site.toml', site_toml(a)), ('dispatcher.toml', dispatcher_toml(a))):
+        with open(os.path.join(CONF, name), 'w') as f:
+            f.write(text)
+
+
+def private(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(data, f)
+
+
+def api(method, path, body=None):
+    base = os.environ.get('WFP_API') or 'https://api.cloudflare.com/client/v4/accounts/%s' % os.environ['CLOUDFLARE_ACCOUNT_ID']
+    req = urllib.request.Request(base + path, body, {'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b''
+
+
+def observability_ok(settings):
+    """The read-back the trace depends on: every request sampled, invocation logs on, query strings redacted."""
+    o = settings or {}
+    logs = o.get('logs') or {}
+    return (o.get('enabled') is True and logs.get('enabled') is True and logs.get('invocation_logs') is True
+            and logs.get('head_sampling_rate', o.get('head_sampling_rate')) == 1 and o.get('redact_query_string') is True)
+
+
+def readback(namespace, script):
+    out = subprocess.check_output([sys.executable, '-I', '-c',
+                                   'import json,sys; sys.path.insert(0, sys.argv[1]); import obs_settings as s; print(json.dumps(s.show(sys.argv[2], sys.argv[3])))',
+                                   os.path.join(ROOT, 'deploy', 'wfp'), namespace, script])
+    settings = json.loads(out.decode().strip().splitlines()[-1])
+    if not observability_ok(settings):
+        raise SystemExit('%s: observability does not read back as required: %s' % (script, json.dumps(settings)))
+    print('%s: observability read back: %s' % (script, json.dumps(settings)))
+
+
+def wr(*args):
+    subprocess.run([os.path.join(ROOT, 'deploy', 'wr'), *args], check=True, cwd=HERE)
+
+
+def host(a):
+    return '%s.%s.workers.dev' % (a.dispatcher, a.subdomain)
+
+
+def deploy(a):
+    status, body = api('GET', '/hyperdrive/configs/' + a.hyperdrive)
+    conf = json.loads(body)['result'] if status == 200 else None
+    if not conf or (conf.get('caching') or {}).get('disabled') is not True:
+        raise SystemExit('the Hyperdrive config is not readable, or its query cache is on')
+    print('hyperdrive: query cache off, origin_connection_limit %s' % conf.get('origin_connection_limit'))
+    render(a)
+    keys = dict(LOAD_KEY=secrets.token_hex(32), SPIKE_TOKEN=secrets.token_hex(32))
+    os.makedirs(a.run, mode=0o700, exist_ok=True)
+    private(os.path.join(a.run, 'keys.json'), keys)
+    private(os.path.join(a.run, 'client.config.json'), dict(origin=origin(a), load_key=keys['LOAD_KEY'], window=a.window))
+    private(os.path.join(a.run, 'operator.config.json'), dict(origin=origin(a), spike_token=keys['SPIKE_TOKEN'], window=a.window))
+    wr('deploy', '--config', os.path.join(CONF, 'site.toml'), '--dispatch-namespace', a.namespace,
+       '--secrets-file', os.path.abspath(os.path.join(a.run, 'keys.json')))
+    readback(a.namespace, SITE)
+    entry = json.dumps(dict(script=SITE, outbound=False)).encode()
+    status, _ = api('PUT', '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a)), entry)
+    if status != 200:
+        raise SystemExit('the site map entry was not written: HTTP %d' % status)
+    wr('deploy', '--config', os.path.join(CONF, 'dispatcher.toml'))
+    readback('-', a.dispatcher)
+
+
+def remove(a):
+    steps = (('DELETE', '/workers/scripts/%s?force=true' % a.dispatcher),
+             ('DELETE', '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a))),
+             ('DELETE', '/workers/dispatch/namespaces/%s/scripts/%s?force=true' % (a.namespace, SITE)))
+    for method, path in steps:
+        status, _ = api(method, path)
+        print(method, path.split('?')[0], status)
+    left = [path for path in ('/workers/scripts/%s/settings' % a.dispatcher, '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a)),
+                              '/workers/dispatch/namespaces/%s/scripts/%s' % (a.namespace, SITE)) if api('GET', path)[0] != 404]
+    if left:
+        raise SystemExit('still there after removal: ' + ', '.join(left))
+    print('removed: dispatcher, site map entry and site script all read back 404')
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action', choices=('render', 'deploy', 'remove'))
+    p.add_argument('--run', required=True)
+    for name in ('namespace', 'dispatcher', 'kv', 'hyperdrive', 'subdomain', 'window'):
+        p.add_argument('--' + name, required=True)
+    a = p.parse_args(argv)
+    for name in ('namespace', 'dispatcher', 'kv', 'hyperdrive', 'subdomain', 'window'):
+        if not re.fullmatch(NAME_RE, getattr(a, name)):
+            raise SystemExit('bad --' + name)
+    dict(render=render, deploy=deploy, remove=remove)[a.action](a)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
