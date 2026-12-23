@@ -22,6 +22,10 @@ const cases = [
 	[policy, 'keys.every(k =>', 'keys.some(k =>', matrix],
 	[policy, 'env[k].trim().length', 'true', matrix],
 	[policy, 'directEndpoint(env.MYSQL_DIRECT_HOST) ? mode', 'true ? mode', matrix],
+	[policy, "if (!probeCodes.has(reason)) reason = 'tcp_refused';", '', '#4322 configuration and closed reason set'],
+	[policy, 'if (!failures.has(e)) return unavailable;', '', '#4322 direct failures'],
+	[driver, 'greetingSeq === 0 && ', '', '#4322 direct failures'],
+	['runtime/mysql-lean-bridge.js', 'if (!reported.has(error))', 'if (true)', '#4322 direct failures'],
 ];
 function run(name, changed) {
 	const result = spawnSync(process.execPath, ['--import', './runtime/tests/fixtures/lean/register.mjs',

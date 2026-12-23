@@ -51,7 +51,7 @@ const probeCodes = new Map([
 	['connect_timeout', unavailable],
 	['query_timeout', unavailable],
 	['query_failed', unavailable],
-	['config_invalid', 'db_auth_refused'],
+	['config_invalid', unavailable],
 ]);
 // Azure is the only approved endpoint. No verified Azure firewall number
 // yet. 1130 alone is not evidence. Only a complete first ERR can map here.
@@ -111,6 +111,8 @@ export async function connectDirect(env, LeanMysql, connect) {
 		if (client) client.destroy();
 		else if (tcp) { try { tcp.close().catch(() => {}); } catch {} }
 		const phase = client?.directPhase ?? 'tcp_refused';
+		// L3 still needs to measure whether cloudflare:sockets reports
+		// ENOTFOUND. Without that signal the probe returns the generic code.
 		const dns = phase === 'tcp_refused' && e?.code === 'ENOTFOUND';
 		throw directFailure(e, dns ? 'name_not_found' : phase);
 	} finally { clearTimeout(timer); }

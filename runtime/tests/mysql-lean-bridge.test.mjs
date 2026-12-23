@@ -1089,3 +1089,18 @@ live('#4322 direct failures emit one closed event and the probe gets only a C18 
 	}
 	assert.equal(directProbeCode({ reason:'greeting_refused', errno:1045 }), tcp);
 });
+
+live('#4322 configuration and closed reason set use the generic probe code', async () => {
+	const { connectDirect, directFailure, directProbeCode } = await import('../mysql-transport.mjs');
+	const unavailable = 'db_tcp_refused_or_timeout';
+	let opened = false;
+	await assert.rejects(connectDirect({ ...directSite, MYSQL_DIRECT_HOST:'' }, RealLean, () => { opened = true; }), e => {
+		assert.equal(e.reason, 'config_invalid');
+		assert.equal(directProbeCode(e), unavailable);
+		return true;
+	});
+	assert.equal(opened, false);
+	const unknown = directFailure(null, 'peer-marker\n::error::');
+	assert.equal(unknown.reason, 'tcp_refused');
+	assert.equal(directProbeCode(unknown), unavailable);
+});
