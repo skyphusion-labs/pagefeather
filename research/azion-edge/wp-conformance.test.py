@@ -15,6 +15,11 @@ direct = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(direct)
 runner = direct.runner
 
+# Fixed test inputs, independent of the exported fixture and the runtime environment.
+# A change to either input must also be reflected in the simulated output below.
+SEED_SAMPLE = '{"url":"https://pf-azion-fixture.example.workers.dev","password":"login-redaction-canary"}'
+MOCK_OUTPUT = 'a' * 64 + ' login-redaction-canary'
+
 
 class Direct(unittest.TestCase):
     def setUp(self):
@@ -23,13 +28,13 @@ class Direct(unittest.TestCase):
         self.site = root = Path(scratch.name)
         self.origin = 'https://pf-azion-fixture.example.workers.dev'
         self.key = 'a' * 64
-        self.password = 'synthetic-admin-password'
+        self.sample = json.loads(SEED_SAMPLE)
         self.spec = dict(name='pf-azion-fixture', workers_subdomain='example', account_id='1' * 32,
                          backend='sqlite', woocommerce=False)
         self.record('site', self.spec)
         self.record('staging', dict(name=self.spec['name'], account=self.spec['account_id'], backend='sqlite',
                                     gateway=self.origin, gateway_worker=self.spec['name'], ready_workers=['gateway_worker']))
-        self.record('seed-config', dict(url=self.origin, password=self.password))
+        self.seed_record(SEED_SAMPLE)
         self.record('secrets', dict(access=self.key, origin='must-not-be-shared'))
         self.args = SimpleNamespace(site=root, work_dir=root, run_dir=root / 'results', hello=True)
         self.suite = root / ('wp-' + direct.PIN)
@@ -42,6 +47,11 @@ class Direct(unittest.TestCase):
                                       'PF_AZION_CONFORMANCE_TOKEN_FILE': str(self.token)}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+
+    def seed_record(self, sample):
+        target = self.site / 'seed-config.json'
+        target.write_text(sample)
+        target.chmod(0o600)
 
     def record(self, name, data):
         path = self.site / (name + '.json')
@@ -107,7 +117,7 @@ class Direct(unittest.TestCase):
         for response in [(401, None), (200, {'throwaway': True, 'host': 'wrong'})]:
             with patch.object(runner.Site, 'json', return_value=response), patch.object(runner.Site, 'login') as login:
                 with self.assertRaisesRegex(runner.Stop, 'marker'):
-                    direct.seed_wordpress(self.origin, self.password, 'stageadmin', direct.VERSION)
+                    direct.seed_wordpress(self.origin, self.sample['password'], 'stageadmin', direct.VERSION)
                 login.assert_not_called()
 
     def test_preflight_requires_matching_theme_and_logs_in_as_stageadmin(self):
@@ -121,18 +131,18 @@ class Direct(unittest.TestCase):
                   patch.object(runner.Site, 'login') as login):
                 if version == '0':
                     with self.assertRaisesRegex(runner.Stop, 'theme'):
-                        direct.seed_wordpress(self.origin, self.password, 'stageadmin', direct.VERSION)
+                        direct.seed_wordpress(self.origin, self.sample['password'], 'stageadmin', direct.VERSION)
                     self.assertEqual(rest.call_count, 2)
                 else:
-                    direct.seed_wordpress(self.origin, self.password, 'stageadmin', direct.VERSION)
+                    direct.seed_wordpress(self.origin, self.sample['password'], 'stageadmin', direct.VERSION)
                     self.assertEqual(rest.call_args.args[:2], ('POST', '/wp-json/wp/v2/users/3'))
-                login.assert_called_once_with('stageadmin', self.password)
+                login.assert_called_once_with('stageadmin', self.sample['password'])
 
     def test_mismatched_or_public_records_refused(self):
-        self.record('seed-config', dict(url=self.origin + '.invalid', password=self.password))
+        self.seed_record(SEED_SAMPLE.replace('.dev', '.dev.invalid'))
         with self.assertRaises(runner.Stop):
             direct.fixture(self.site)
-        self.record('seed-config', dict(url=self.origin, password=self.password))
+        self.seed_record(SEED_SAMPLE)
         (self.site / 'secrets.json').chmod(0o644)
         with self.assertRaises(runner.Stop):
             direct.fixture(self.site)
@@ -140,7 +150,7 @@ class Direct(unittest.TestCase):
     def test_export_has_only_the_two_fixture_credentials(self):
         directory = self.site / 'export'
         direct.export(self.site, directory)
-        self.assertEqual(direct.fixture(directory), (self.origin, self.key, self.password))
+        self.assertEqual(direct.fixture(directory), (self.origin, self.key, self.sample['password']))
         self.assertEqual(json.loads((directory / 'secrets.json').read_text()), {'access': self.key})
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         with self.assertRaises(FileExistsError):
@@ -189,7 +199,9 @@ class Direct(unittest.TestCase):
             self.assertEqual(env['PF_SPECS'], direct.HELLO)
             self.assertIn('conformance-preload.cjs', env['NODE_OPTIONS'])
             private = Path(command[-1])
-            body = f"{self.key} {self.password}"
+            body = MOCK_OUTPUT
+            self.assertIn(self.key, body)
+            self.assertIn(self.sample['password'], body)
             (private / 'report.json').write_text(json.dumps({'suites': [{'specs': [{
                 'file': 'hello.test.js', 'title': body, 'tests': [{'status': 'expected'}]}]}]}))
             (private / 'env').write_text(body)
@@ -208,7 +220,7 @@ class Direct(unittest.TestCase):
         for path in files:
             body = path.read_text()
             self.assertNotIn(self.key, body)
-            self.assertNotIn(self.password, body)
+            self.assertNotIn(self.sample['password'], body)
             self.assertIn('***', body)
 
     def test_control_and_full_run_remove_private_state_on_failure(self):
@@ -219,18 +231,18 @@ class Direct(unittest.TestCase):
             def suite(args, forms, **kwargs):
                 self.assertEqual(args.spec, [direct.HELLO] if hello else [])
                 self.assertIn(self.key, forms)
-                self.assertIn(self.password, forms)
+                self.assertIn(self.sample['password'], forms)
                 token_file = Path(os.environ['PF_AZION_CONFORMANCE_TOKEN_FILE'])
                 self.assertEqual(token_file.read_text().strip(), self.key)
                 self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
-                (args.run_dir / 'env').write_text(self.password)
+                (args.run_dir / 'env').write_text(MOCK_OUTPUT)
                 raise runner.Stop('fixture refusal')
             with (patch.object(direct.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, direct.PIN)),
                   patch.object(direct, 'seed_wordpress') as seed,
                   patch.object(runner, 'cmd_prepare'), patch.object(direct, 'run_suite', side_effect=suite)):
                 with self.assertRaisesRegex(runner.Stop, 'fixture refusal'):
                     direct.run(self.args)
-                seed.assert_called_once_with(self.origin, self.password, 'stageadmin', direct.VERSION)
+                seed.assert_called_once_with(self.origin, self.sample['password'], 'stageadmin', direct.VERSION)
             self.assertFalse((out / 'env').exists())
             self.assertNotIn('WP_PASSWORD', os.environ)
 
