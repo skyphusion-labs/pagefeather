@@ -98,17 +98,23 @@ export function checkArguments(command, options, { record, terminal = false }) {
   }
 }
 
-export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
-  sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
-  // Each line is one line, whatever a value from the store holds.
-  const out = line => print(line.replace(HIDDEN, '?'));
-  checkArguments(command, options, { record, terminal });
+// The store of this install, when the install is the active writer of it.
+export async function openStore(driver, record) {
   await checkStore(driver, record.provider);
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();
   if (writer?.store_id !== record.storeId || writer.generation !== record.generation || writer.phase !== 'active') {
     refuse('This install is not the active writer of the store. Nothing was changed.');
   }
+  return store;
+}
+
+export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
+  sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
+  // Each line is one line, whatever a value from the store holds.
+  const out = line => print(line.replace(HIDDEN, '?'));
+  checkArguments(command, options, { record, terminal });
+  const store = await openStore(driver, record);
   const { tenant, site, principal } = options;
   // One write. 'why' says which condition can be false when the store refuses.
   async function write(send, why) {
@@ -181,7 +187,7 @@ export async function operate({ command, options, record, driver, out: print, te
     async 'site list'() {
       const rows = await store.sites.list(tenant);
       if (!rows.length) out('no site listed');
-      for (const row of rows) out(`site ${row.id}`);
+      for (const row of rows) out(row.state === 'active' ? `site ${row.id}` : `site ${row.id} (${row.state})`);
       return 0;
     },
     async status() {

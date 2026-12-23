@@ -1,0 +1,562 @@
+// The operator commands of a site add (#4331; W8, W21 and SHOULD 3 of TM-MS1224). Real
+// SQLite, the real command line, real processes for a child that still runs, and a fake
+// account. No request leaves this machine.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { nodePath } from './fixtures/command-fixture.mjs';
+import { actions, siteAddRequest } from './actions.mjs';
+import { issueToken } from './auth.mjs';
+import { runManage } from './install/command.mjs';
+import { childState } from './install/site-add-child.mjs';
+import { addPaths } from './site-add-paths.mjs';
+import { SITE_ADD_TIMEOUT } from './site-add.mjs';
+import { sqliteDriver } from './sqlite.mjs';
+import { managementStore, newClaimId as id } from './store.mjs';
+
+const node = await nodePath();
+const here = dirname(fileURLToPath(import.meta.url));
+const ACCOUNT = '1'.repeat(32), NONCE = 'a'.repeat(20), OTHER = 'b'.repeat(20);
+const TOKEN = 'w'.repeat(40), SITE_TOKEN = 'canary-site-token-4331', PASSWORD = 'canary-password-4331';
+const ATTEMPT = 'pagefeather-add-' + NONCE, MARK = 'pagefeather-standalone';
+const BUCKET = 'pf-sa-blog-media-' + NONCE, TITLE = 'pf-sa-blog-oc-' + NONCE;
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const until = async condition => {
+  for (let i = 0; i < 1500; i++) { if (await condition()) return; await sleep(10); }
+  throw new Error('the condition did not come');
+};
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// An account in memory. "broken" names a part of a path that does not answer.
+function account() {
+  const state = { scripts: new Map(), reservations: [], kv: [], buckets: [], broken: null, calls: [], stuck: false, page: 200 };
+  const reply = (result, status = 200, info) => new Response(JSON.stringify(
+    { success: status < 300, result, errors: [], ...(info ? { result_info: info } : {}) }), { status });
+  state.fetch = (url, options = {}) => {
+    const { hostname, pathname } = new URL(url), method = options.method ?? 'GET';
+    state.calls.push(method + ' ' + pathname);
+    if (hostname !== 'api.cloudflare.com') return Promise.resolve(new Response('', { status: state.page }));
+    const path = pathname.replace(`/client/v4/accounts/${ACCOUNT}`, '');
+    if (state.broken && (method + ' ' + path).includes(state.broken)) return Promise.resolve(reply(null, 403));
+    const [, first, second, third, fourth] = path.split('/');
+    const without = (list, test) => { if (!state.stuck) list.splice(0, list.length, ...list.filter(item => !test(item))); };
+    if (method === 'DELETE') {
+      if (second === 'scripts' && !state.stuck) state.scripts.delete(third);
+      if (second === 'workers') without(state.reservations, item => item.id === third);
+      if (second === 'kv') without(state.kv, item => item.id === fourth);
+      if (first === 'r2') without(state.buckets, name => name === third);
+      return Promise.resolve(reply(null));
+    }
+    if (path === '/workers/scripts') return Promise.resolve(reply([...state.scripts.keys()].map(name => ({ id: name }))));
+    if (path === '/workers/subdomain') return Promise.resolve(reply({ subdomain: 'acct' }));
+    if (second === 'scripts') return Promise.resolve(reply({ tags: state.scripts.get(third) }));
+    if (path === '/workers/workers') return Promise.resolve(reply(state.reservations));
+    if (path === '/storage/kv/namespaces') return Promise.resolve(reply(state.kv));
+    if (path === '/r2/buckets') return Promise.resolve(reply({ buckets: state.buckets.map(name => ({ name })) }));
+    if (fourth === 'objects') return Promise.resolve(reply([]));
+    return Promise.resolve(reply(null, 404));
+  };
+  // What a finished add of this nonce leaves.
+  state.made = (tags = [MARK, ATTEMPT]) => {
+    state.scripts.set('blog', tags);
+    state.buckets.push(BUCKET);
+    state.kv.push({ id: 'k1', title: TITLE });
+  };
+  return state;
+}
+
+// A store with one add that ran and was then set to "unknown", and its private folder.
+async function setup(body, { recover = true } = {}) {
+  const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-op-' }));
+  const children = [];
+  let open;
+  try {
+    const writeRoot = join(dir, 'root'), stateDir = join(dir, 'state'), workDir = join(dir, 'work');
+    for (const path of [writeRoot, stateDir, workDir, join(dir, 'package/bin')]) await Deno.mkdir(path, { recursive: true, mode: 0o700 });
+    const config = join(dir, 'config.json'), recordPath = join(dir, 'record.json');
+    await Deno.writeTextFile(config, JSON.stringify({ packageRoot: join(dir, 'package'), version: '0.6.0', node, workDir,
+      addProfiles: [{ tenant: 't', accountId: ACCOUNT, tokenEnv: 'WRITE', writeRoot, stateDir }] }));
+    await Deno.writeTextFile(join(dir, 'package/package.json'), JSON.stringify({ name: 'pagefeather', version: '0.6.0', type: 'module' }));
+    const provider = account();
+    const f = { dir, writeRoot, stateDir, workDir, config, recordPath, provider, lines: [], waits: [], children };
+    const env = { PF_MANAGEMENT_STATUS_CONFIG: config, WRITE: TOKEN };
+    f.manage = async (argv, deps = {}) => {
+      f.lines.length = 0;
+      const [verb, ...rest] = argv;
+      const code = await runManage([...verb.split(' '), '--provider', 'local', '--record', recordPath, ...rest], env,
+        { out: line => f.lines.push(line) }, { fetchImpl: provider.fetch, sleep: async ms => { f.waits.push(ms); await deps.during?.(); },
+          terminal: false, ...deps });
+      return { code, text: f.lines.join('\n') };
+    };
+    await f.manage(['install']);
+    const record = JSON.parse(await Deno.readTextFile(recordPath));
+    open = new DatabaseSync(record.storePath);
+    const store = managementStore(sqliteDriver(open), { storeId: record.storeId, generation: record.generation, commands: ['site-add'] });
+    const won = async promise => assert.equal((await promise).kind, 'won');
+    const dev = issueToken(), lead = issueToken();
+    await won(store.tenants.add({ claimId: id(), actor: 'op', tenant: 't' }));
+    for (const [principal, token, action] of [['dev', dev, actions.siteAdd], ['lead', lead, actions.siteAddApprove]]) {
+      await won(store.principals.add({ claimId: id(), actor: 'op', tenant: 't', principal }));
+      await won(store.tokens.issue({ claimId: id(), actor: 'op', tenant: 't', principal, digest: token.digest, ttl: 3600000 }));
+      await won(store.grants.add({ claimId: id(), actor: 'op', tenant: 't', principal, action, site: null }));
+    }
+    const operationId = id();
+    await won(store.operations.submit({ claimId: operationId, tenant: 't', site: 'blog', key: 'k', request: siteAddRequest('blog'),
+      action: actions.siteAdd, requesterDigest: dev.digest, ttl: 600000 }));
+    const approvalId = id(), digest = (await store.operations.get('t', 'blog', operationId)).digest;
+    await won(store.approvals.issue({ claimId: approvalId, tenant: 't', site: 'blog', operationId, approverDigest: lead.digest,
+      configRevision: 'c1', ttl: 60000, digest }));
+    await won(store.operations.claim({ claimId: id(), tenant: 't', site: 'blog', operationId, approvalId, configRevision: 'c1' }));
+    if (recover) await won(store.operations.recover({ claimId: id(), actor: 'service', tenant: 't', site: 'blog', operationId }));
+
+    const paths = addPaths(writeRoot, operationId);
+    await Deno.mkdir(paths.folder, { mode: 0o700 });
+    const put = (path, text) => Deno.writeTextFile(path, text, { mode: 0o600 });
+    await put(paths.started, '');
+    const flags = ['--tenant', 't', '--site', 'blog', '--operation', operationId];
+    Object.assign(f, { store, paths, operationId, put, flags,
+      row: () => store.operations.get('t', 'blog', operationId),
+      siteRow: async () => (await store.sites.list('t'))[0]?.state ?? 'absent',
+      audit: async () => store.audit.list('t'),
+      // The add verbs with the flags of this add.
+      add: (verb, more = [], deps) => f.manage(['add ' + verb, ...flags, ...more], deps),
+      async records(files = ['', '.upload']) {
+        await put(paths.retry, JSON.stringify({ account: ACCOUNT, name: 'blog', kind: 'wp', nonce: NONCE,
+          adminFile: paths.admin, tokenFile: paths.token }));
+        for (const suffix of files.filter(Boolean)) await put(paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
+      },
+      async secrets() {
+        await put(paths.token, SITE_TOKEN + '\n');
+        await put(paths.admin, JSON.stringify({ user: 'admin', password: PASSWORD, site: 'blog' }));
+      },
+      // The start marker is older than the time limit of an add.
+      async old() {
+        const time = new Date(Date.now() - SITE_ADD_TIMEOUT - 120000);
+        await Deno.utime(paths.started, time, time);
+      } });
+    await body(f);
+  } finally {
+    for (const child of children) { try { process.kill(-child, 'SIGKILL'); } catch { /* gone */ } }
+    open?.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+// A real process that holds the real site lock of the CLI and the retry lock, as a CLI
+// child does that outlived its service.
+async function orphan(f, { locks = true } = {}) {
+  const script = join(f.dir, 'orphan.mjs');
+  await f.put(script, `
+import { writeFileSync } from 'node:fs';
+import { withLock } from ${JSON.stringify(join(here, '../deploy/provision/site-state.mjs'))};
+const forever = () => new Promise(() => setInterval(() => {}, 1000));
+const hold = async () => {
+  if (${locks}) writeFileSync(${JSON.stringify(f.paths.retry + '.lock')}, JSON.stringify({ pid: process.pid }));
+  writeFileSync(${JSON.stringify(join(f.dir, 'ready'))}, '');
+  await forever();
+};
+await (${locks} ? withLock(${JSON.stringify(f.stateDir)}, 'blog', hold) : hold());
+`);
+  const child = spawn(node, [script], { detached: true, stdio: 'ignore' });
+  const gone = new Promise(done => child.on('exit', done));
+  f.children.push(child.pid);
+  await until(() => existsSync(join(f.dir, 'ready')));
+  return { pid: child.pid, kill: async () => { child.kill('SIGKILL'); await gone; } };
+}
+
+const refused = (promise, pattern) => assert.rejects(promise, error => {
+  assert.equal(error.exitCode, 2, error.message);
+  assert.match(error.message, pattern);
+  return true;
+});
+
+const writers = paths => [['finish', ['--yes']], ['settle', ['--state', 'failed', '--evidence', 'left_as_named']],
+  ['remove', ['--yes']], ['hand-over', ['--out', join(paths.folder, '../../out.json')]]];
+
+Deno.test('W21 while a child of the add lives, no command changes anything, also after the time limit', () =>
+  setup(async f => {
+    await f.records();
+    await f.secrets();
+    f.provider.made();
+    const child = await orphan(f);
+    await f.old();
+    const before = readdirSync(f.paths.folder).sort();
+    for (const [verb, more] of writers(f.paths)) await refused(f.add(verb, more), /A child of this add can still run/);
+    assert.deepEqual(readdirSync(f.paths.folder).sort(), before);
+    assert.equal((await f.row()).state, 'unknown');
+    assert.equal(f.provider.calls.length, 0);
+    assert.match((await f.add('inspect')).text, /child: can still run: process \d+ holds the site lock/);
+    // The control: the same add, after the child is gone.
+    await child.kill();
+    assert.match((await f.add('inspect')).text, /child: none runs/);
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named'])).code, 0);
+  }));
+
+Deno.test('W21 a child with no lock yet is shown gone only by the time limit', () =>
+  setup(async f => {
+    const child = await orphan(f, { locks: false });
+    const settle = () => f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named']);
+    await refused(settle(), /nothing shows that it ended/);
+    await child.kill();
+    await refused(settle(), /nothing shows that it ended/);
+    await f.old();
+    assert.equal((await settle()).code, 0);
+  }));
+
+Deno.test('W21 what shows that a child is gone, and what does not', () =>
+  setup(async f => {
+    const lock = join(f.stateDir, 'sites/blog.lock'), retry = f.paths.retry + '.lock';
+    await Deno.mkdir(dirname(lock), { mode: 0o700 });
+    const state = extra => childState({ stateDir: f.stateDir, site: 'blog', folder: f.paths.folder, ...extra });
+    const marker = statSync(f.paths.started).mtimeMs, iso = time => new Date(time).toISOString();
+    const gone = 2 ** 22 + 12345;
+    assert.equal(alive(gone), false);
+    assert.equal((await state()).alive, true);
+    // A dead holder of the site lock that started after the marker.
+    await f.put(lock, `${gone}\n${iso(marker + 1000)}\nt\n`);
+    assert.equal((await state()).alive, false);
+    // A dead holder from before the marker is not the child of this start.
+    await f.put(lock, `${gone}\n${iso(marker - 60000)}\nt\n`);
+    assert.equal((await state()).alive, true);
+    // A live pid that started at another time than the lock says is another process.
+    await f.put(lock, `${process.pid}\n${iso(marker + 1000)}\nt\n`);
+    assert.equal((await state({ startTime: () => marker + 1000 })).alive, true);
+    assert.equal((await state({ startTime: () => marker + 100000 })).alive, false);
+    // A start time that cannot be read, and a lock that cannot be read, count as held.
+    assert.equal((await state({ startTime: () => NaN })).alive, true);
+    await f.put(lock, 'x');
+    await f.old();
+    assert.equal((await state()).alive, true);
+    await Deno.remove(lock);
+    assert.equal((await state()).alive, false);
+    // A live pid in the retry lock that started after the marker is a child.
+    await f.put(retry, JSON.stringify({ pid: process.pid }));
+    assert.equal((await state({ startTime: () => Date.now() })).alive, true);
+    await f.put(retry, '{');
+    assert.equal((await state()).alive, true);
+    // A saved reply shows that the supervisor saw its child close. An older reply does not.
+    await Deno.remove(retry);
+    await f.put(f.paths.started, '');
+    await f.put(f.paths.envelope, '{}');
+    assert.equal((await state()).alive, false);
+    const before = new Date(statSync(f.paths.started).mtimeMs - 60000);
+    await Deno.utime(f.paths.envelope, before, before);
+    assert.equal((await state()).alive, true);
+  }));
+
+Deno.test('W21 an add that the store shows as running is not touched', () =>
+  setup(async f => {
+    await f.old();
+    for (const [verb, more] of writers(f.paths)) await refused(f.add(verb, more), /shows this add as running/);
+    assert.equal((await f.row()).state, 'running');
+    assert.equal((await f.add('inspect')).code, 0);
+  }, { recover: false }));
+
+Deno.test('W21 one operator command at a time works on an add', () =>
+  setup(async f => {
+    await f.old();
+    await Deno.writeTextFile(f.paths.folder + '.operator.lock', `${process.pid} ${(await import('node:os')).hostname()}`);
+    await refused(f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named']), /Another command/);
+    await Deno.remove(f.paths.folder + '.operator.lock');
+  }));
+
+Deno.test('W8 settle needs an evidence word that permits the state', () =>
+  setup(async f => {
+    await f.old();
+    await refused(f.add('settle', ['--state', 'failed']), /needs --evidence/);
+    await refused(f.add('settle', ['--state', 'completed', '--evidence', 'left_as_named']), /needs --evidence/);
+    await refused(f.add('settle', ['--state', 'failed', '--evidence', 'trust_me']), /needs --evidence/);
+    assert.equal((await f.row()).state, 'unknown');
+    // failed with left_as_named keeps the site row.
+    f.provider.made();
+    const done = await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named']);
+    assert.equal(done.code, 0);
+    assert.match(done.text, /worker blog/);
+    assert.equal(await f.siteRow(), 'pending');
+    assert.ok((await f.audit()).some(row => row.event === 'operation.settle.failed.left_as_named'));
+    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\)$/);
+  }));
+
+Deno.test('W8 nothing_left needs two complete readings with nothing of the name or the nonce', () =>
+  setup(async f => {
+    await f.records();
+    await f.old();
+    const settle = deps => f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left'], deps);
+    const left = {
+      worker: () => f.provider.scripts.set('blog', []),
+      reservation: () => f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [] }),
+      bucket: () => f.provider.buckets.push(BUCKET),
+      'bucket with no nonce': () => f.provider.buckets.push('pf-sa-blog-media'),
+      namespace: () => f.provider.kv.push({ id: 'k1', title: TITLE }),
+      probe: () => f.provider.scripts.set('pf-plancheck-' + NONCE, []),
+    };
+    for (const [name, make] of Object.entries(left)) {
+      const clean = account();
+      Object.assign(f.provider, { scripts: clean.scripts, reservations: [], kv: [], buckets: [] });
+      make();
+      await refused(settle(), /is left/, name);
+    }
+    Object.assign(f.provider, { scripts: new Map(), reservations: [], kv: [], buckets: [] });
+    // Each read that fails.
+    for (const part of ['GET /workers/scripts', 'GET /workers/workers', 'GET /storage/kv', 'GET /r2/buckets']) {
+      f.provider.broken = part;
+      await refused(settle(), /not read completely/);
+    }
+    f.provider.broken = null;
+    // It comes back between the two readings.
+    await refused(settle({ during: () => f.provider.buckets.push(BUCKET) }), /is left/);
+    assert.equal(await f.siteRow(), 'pending');
+    // Another site, and the probe of another add, are not of this add.
+    f.provider.buckets.splice(0, 1, 'pf-sa-blog-2-media', 'pf-sa-blog-media-old');
+    f.provider.scripts.set('pf-plancheck-' + OTHER, []);
+    f.waits.length = 0;
+    assert.equal((await settle()).code, 0);
+    assert.deepEqual(f.waits, [120000]);
+    assert.equal(await f.siteRow(), 'absent');
+  }));
+
+Deno.test('W8 with no record of the nonce, each probe of the account stops nothing_left', () =>
+  setup(async f => {
+    await f.old();
+    f.provider.scripts.set('pf-plancheck-' + OTHER, []);
+    await refused(f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left']), /is left/);
+  }));
+
+Deno.test('W8 site_answers needs the Worker of this add and an answer of the site', () =>
+  setup(async f => {
+    await f.records();
+    await f.old();
+    const settle = () => f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    await refused(settle(), /not shown to be of this add/);
+    for (const tags of [[], [MARK], [MARK, 'pagefeather-add-' + OTHER], [ATTEMPT]]) {
+      f.provider.scripts.set('blog', tags);
+      await refused(settle(), /not shown to be of this add/);
+    }
+    f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+    for (const status of [404, 500]) {
+      f.provider.page = status;
+      await refused(settle(), /did not answer/);
+    }
+    f.provider.page = 302;
+    assert.equal((await settle()).code, 0);
+    assert.equal(await f.siteRow(), 'active');
+  }));
+
+Deno.test('W21 remove deletes only what holds the nonce or the tag, and reads it back', () =>
+  setup(async f => {
+    await f.old();
+    f.provider.made([MARK]);
+    await refused(f.add('remove', ['--yes']), /holds its nonce/);
+    await f.records();
+    f.provider.buckets.splice(0, 1, 'pf-sa-blog-media');
+    f.provider.kv.splice(0, 1, { id: 'k9', title: 'pf-sa-blog-oc-' + OTHER });
+    // A Worker with no tag of this attempt, and data with another name.
+    await refused(f.add('remove', ['--yes']), /Nothing that holds the nonce/);
+    assert.deepEqual(f.provider.calls.filter(call => call.startsWith('DELETE')), []);
+
+    f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+    f.provider.buckets.push(BUCKET);
+    f.provider.kv.push({ id: 'k1', title: TITLE });
+    f.provider.scripts.set('pf-plancheck-' + NONCE, []);
+    await refused(f.add('remove'), /Add --yes/);
+    assert.deepEqual(f.provider.calls.filter(call => call.startsWith('DELETE')), []);
+    const done = await f.add('remove', ['--yes']);
+    assert.equal(done.code, 0);
+    assert.deepEqual(f.provider.calls.filter(call => call.startsWith('DELETE')).map(call => call.split(ACCOUNT)[1]), [
+      '/workers/scripts/blog', '/storage/kv/namespaces/k1', `/r2/buckets/${BUCKET}`, '/workers/scripts/pf-plancheck-' + NONCE]);
+    assert.deepEqual([f.provider.buckets, f.provider.kv.map(item => item.id)], [['pf-sa-blog-media'], ['k9']]);
+  }));
+
+Deno.test('W21 remove: a reservation is deleted by its tag, and a delete that does not happen is not success', () =>
+  setup(async f => {
+    await f.old();
+    await f.records();
+    f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [] });
+    await refused(f.add('remove', ['--yes']), /Nothing that holds/);
+    f.provider.reservations[0].tags = [ATTEMPT];
+    f.provider.stuck = true;
+    await assert.rejects(f.add('remove', ['--yes']), error => error.exitCode === 3 && /still there: reservation blog/.test(error.message));
+    f.provider.stuck = false;
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+    assert.deepEqual(f.provider.reservations, []);
+    f.provider.broken = 'GET /r2/buckets';
+    await refused(f.add('remove', ['--yes']), /Nothing was deleted/);
+  }));
+
+Deno.test('SM-18 a retry record of another site or account names no nonce', () =>
+  setup(async f => {
+    await f.old();
+    f.provider.made();
+    for (const extra of [{ name: 'other' }, { account: '9'.repeat(32) }]) {
+      await f.put(f.paths.retry, JSON.stringify({ account: ACCOUNT, name: 'blog', nonce: NONCE, ...extra }));
+      await refused(f.add('remove', ['--yes']), /another site or another account/);
+    }
+  }));
+
+Deno.test('W21 finish removes a retry lock only when its pid is gone and --yes is given', () =>
+  setup(async f => {
+    await f.old();
+    const lock = f.paths.retry + '.lock';
+    await refused(f.add('finish', ['--yes']), /cannot resume/);
+    await f.records(['']);
+    await refused(f.add('finish', ['--yes']), /cannot resume/);
+    await f.records();
+    // A live process that is older than the add is not its child. Its lock still stays.
+    await f.put(lock, JSON.stringify({ pid: process.pid }));
+    const later = new Date(Date.now() + 60000);
+    await Deno.utime(f.paths.started, later, later);
+    await f.put(f.paths.envelope, '{}');
+    await Deno.utime(f.paths.envelope, later, later);
+    await refused(f.add('finish', ['--yes']), new RegExp(`Process ${process.pid} of the retry lock runs`));
+    assert.ok(existsSync(lock));
+    await f.put(lock, JSON.stringify({ pid: 2 ** 22 + 12345 }));
+    await refused(f.add('finish'), /Add --yes/);
+    assert.ok(existsSync(lock));
+  }));
+
+Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no value, and removes the folder', () =>
+  setup(async f => {
+    await f.old();
+    await f.secrets();
+    const out = join(f.dir, 'secrets.json');
+    await refused(f.add('hand-over', ['--out', out]), /completed add/);
+    f.provider.made();
+    await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    await refused(f.add('hand-over'), /Give --out/);
+    await f.put(out, 'mine');
+    await refused(f.add('hand-over', ['--out', out]), /new file/);
+    assert.equal(readFileSync(out, 'utf8'), 'mine');
+    await Deno.remove(out);
+    await Deno.symlink(join(f.dir, 'elsewhere'), out);
+    await refused(f.add('hand-over', ['--out', out]), /new file/);
+    await Deno.remove(out);
+    await refused(f.add('hand-over', ['--out', join(f.paths.folder, 'copy')]), /outside the write root/);
+    await refused(f.add('hand-over', ['--out', '/dev/stdout']), /new file/);
+    assert.ok(existsSync(f.paths.token));
+
+    // The audit row fails: the folder stays, and no copy stays.
+    const record = JSON.parse(await Deno.readTextFile(f.recordPath));
+    const openDriver = () => {
+      const db = new DatabaseSync(record.storePath), driver = sqliteDriver(db);
+      return { close: () => db.close(), driver: { ...driver, work: driver.work, read: statement => driver.read(statement),
+        atomic: list => JSON.stringify(list).includes('operation.handover') ? Promise.reject(new Error('lost')) : driver.atomic(list) } };
+    };
+    await assert.rejects(f.add('hand-over', ['--out', out], { openDriver }), /folder stays/);
+    assert.ok(existsSync(f.paths.token) && !existsSync(out));
+
+    // A record of the CLI that names a file in the folder loses that name only.
+    await Deno.mkdir(join(f.stateDir, 'sites'), { recursive: true, mode: 0o700 });
+    const site = join(f.stateDir, 'sites/blog.json');
+    await f.put(site, JSON.stringify({ schema: 1, site: 'blog', edge: 'cloudflare',
+      credentials: { a: 'env:CLOUDFLARE_API_TOKEN', b: 'file:' + f.paths.token } }));
+    const done = await f.add('hand-over', ['--out', out]);
+    assert.equal(done.code, 0);
+    assert.equal(statSync(out).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')),
+      { site: 'blog', siteToken: SITE_TOKEN, admin: { user: 'admin', password: PASSWORD } });
+    assert.equal(existsSync(f.paths.folder), false);
+    assert.deepEqual(JSON.parse(readFileSync(site, 'utf8')).credentials, { a: 'env:CLOUDFLARE_API_TOKEN' });
+    const audit = await f.audit();
+    assert.ok(audit.some(row => row.event === 'operation.handover'));
+    assert.doesNotMatch(JSON.stringify(audit) + done.text, /canary/);
+  }));
+
+Deno.test('W21 hand over to a terminal prints the secrets there, and inspect never does', () =>
+  setup(async f => {
+    await f.old();
+    await f.secrets();
+    await f.records();
+    await f.put(f.paths.envelope, JSON.stringify({ command: 'site add', site: 'blog', code: 1, made: ['script'],
+      error: { message: PASSWORD } }));
+    const seen = (await f.add('inspect')).text;
+    assert.match(seen, /site\.token \d+ bytes/);
+    assert.match(seen, /reply of the CLI: partial, made: script/);
+    assert.doesNotMatch(seen, /canary/);
+    await f.put(f.paths.envelope, PASSWORD);
+    assert.doesNotMatch((await f.add('inspect')).text, /canary/);
+    await refused(f.add('inspect', ['--verbose']), /does not take/);
+    f.provider.made();
+    await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    const shown = await f.add('hand-over', [], { terminal: true });
+    assert.match(shown.text, new RegExp(PASSWORD));
+    assert.equal(existsSync(f.paths.folder), false);
+  }));
+
+// The CLI of the guide test: the first run takes the locks, makes its files and stays, as a
+// run does whose service is killed. A run with --resume finishes.
+const guideCli = stateModule => `
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { withLock } from ${JSON.stringify(stateModule)};
+const args = process.argv.slice(2), after = flag => args[args.indexOf(flag) + 1];
+const retry = after('--retry-file'), mode = { mode: 0o600 };
+const made = ['probe', 'reservation', 'bucket', 'kv', 'script', 'route', 'install'];
+await withLock(after('--state'), args[2], async () => {
+  if (existsSync(retry + '.lock')) throw new Error('locked');
+  writeFileSync(retry + '.lock', JSON.stringify({ pid: process.pid }), { flag: 'wx', mode: 0o600 });
+  if (!args.includes('--resume')) {
+    writeFileSync(retry, JSON.stringify({ account: process.env.CLOUDFLARE_ACCOUNT_ID, name: args[2], nonce: '${NONCE}' }), mode);
+    writeFileSync(retry + '.upload', JSON.stringify({ nonce: '${NONCE}' }), mode);
+    writeFileSync(after('--token-file'), '${SITE_TOKEN}\\n', mode);
+    writeFileSync(after('--admin-file'), JSON.stringify({ user: 'admin', password: '${PASSWORD}' }), mode);
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
+  for (const file of [retry, retry + '.upload', retry + '.lock']) rmSync(file);
+});
+console.log(JSON.stringify({ schema: 1, command: 'site add', site: args[2], code: 0, ok: true, error: null, made }));
+`;
+
+Deno.test('the guide path of a killed add: inspect, finish, settle and hand over', () =>
+  setup(async f => {
+    await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), guideCli(join(here, '../deploy/provision/site-state.mjs')));
+    // The supervisor as the service starts it. Then the service is gone, and it goes on.
+    const words = ['site', 'add', 'blog', '--edge', 'cloudflare', '--state', f.stateDir, '--db', 'sqlite', '--retry-file',
+      f.paths.retry, '--token-file', f.paths.token, '--admin-file', f.paths.admin, '--json'];
+    const runner = spawn(node, [join(here, 'node-runner.mjs'), '--keep', f.paths.envelope, String(SITE_ADD_TIMEOUT),
+      join(f.dir, 'package/bin/pagefeather.mjs'), ...words],
+    { cwd: f.workDir, env: { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCOUNT }, stdio: 'ignore' });
+    const runnerGone = new Promise(done => runner.on('exit', done));
+    await until(() => existsSync(f.paths.admin));
+    const child = JSON.parse(readFileSync(f.paths.retry + '.lock', 'utf8')).pid;
+    f.children.push(child);
+
+    assert.match((await f.add('inspect')).text, /child: can still run/);
+    await refused(f.add('finish', ['--yes']), /can still run/);
+    // The machine loses the two processes: no reply is saved, and both locks stay.
+    runner.kill('SIGKILL');
+    process.kill(child, 'SIGKILL');
+    await runnerGone;
+    await until(() => !alive(child));
+
+    assert.match((await f.add('inspect')).text, /child: none runs/);
+    await refused(f.add('finish'), /Add --yes/);
+    f.provider.made();
+    const finished = await f.add('finish', ['--yes']);
+    assert.equal(finished.code, 0, finished.text);
+    assert.match(finished.text, /the CLI ended: completed/);
+    assert.equal(existsSync(f.paths.retry), false);
+    assert.equal((await f.row()).state, 'unknown');
+    assert.equal((await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers'])).code, 0);
+    assert.equal(await f.siteRow(), 'active');
+    const out = join(f.dir, 'secrets.json');
+    assert.equal((await f.add('hand-over', ['--out', out])).code, 0);
+    assert.equal(JSON.parse(readFileSync(out, 'utf8')).siteToken, SITE_TOKEN);
+    assert.equal(existsSync(f.paths.folder), false);
+  }));
+
+Deno.test('W17 only the operator command and the path builder name the two secret files', () => {
+  const found = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) { if (!['dist', 'fixtures'].includes(entry.name)) walk(path); continue; }
+      if (!entry.name.endsWith('.mjs') || entry.name.endsWith('_test.mjs')) continue;
+      if (/paths\.(token|admin)\b|site\.token\b|admin\.json/.test(readFileSync(path, 'utf8'))) found.push(path.slice(here.length + 1));
+    }
+  };
+  walk(here);
+  // commands.mjs and site-add.mjs give the two paths to the CLI and do not read them.
+  assert.deepEqual(found.sort(), ['install/site-add-ops.mjs', 'site-add-paths.mjs', 'site-add.mjs']);
+});

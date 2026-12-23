@@ -216,7 +216,7 @@ async function call(ctx, method, path, body, idempotent = false) {
 // Follow only pagination parameters from the response. Every request keeps the original account path and filter.
 // `noneWhen(r)` (optional) names ONE failed first answer that means "this list is empty" (pagefeather#3208). Every other failure is null.
 // `onFail(r, note)` (optional, pagefeather#3214) is told the failed response, or a note for a list that read but did not add up.
-async function listInventory(ctx, path, noneWhen = null, onFail = null) {
+export async function listInventory(ctx, path, noneWhen = null, onFail = null) {
   const [base, query] = path.split('?');
   const params = new URLSearchParams(query);
   const seen = new Set();

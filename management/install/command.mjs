@@ -9,6 +9,7 @@ import { cloudflareProvider } from './cloudflare.mjs';
 import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
 import { installLocal, localTarget, removeLocal, sqliteAt, upgradeLocal } from './local.mjs';
+import { addArguments, addOperator, addVerbs } from './site-add-ops.mjs';
 import { moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { checkArguments, operate } from './operator.mjs';
 import { loadRecord, locked, refuse, reopen } from './record.mjs';
@@ -46,6 +47,14 @@ operator:
   passkey revoke  --tenant T --site S --credential ID
   passkey enable  --tenant T --site S --credential ID [--created TIME]
                                   after a store move: the first run prints the time to give back
+
+  add inspect   --tenant T --site S --operation ID
+  add finish    --tenant T --site S --operation ID [--yes]
+  add remove    --tenant T --site S --operation ID [--yes]
+  add settle    --tenant T --site S --operation ID --state STATE --evidence WORD
+  add hand-over --tenant T --site S --operation ID [--out FILE]
+                                  for a site add, local only. --config FILE: the configuration
+                                  file of the service (else PF_MANAGEMENT_STATUS_CONFIG)
 
   --actor LABEL                   operator commands: the name in the audit chain (default "operator";
                                   for local, the user of this machine)
@@ -121,11 +130,19 @@ const only = {
   'passkey revoke': { ...cloud, ...site, '--credential': 'credential' },
   'passkey enable': { ...cloud, ...site, '--credential': 'credential', '--created': 'created' },
 };
+const added = { '--tenant': 'tenant', '--site': 'site', '--operation': 'operation', '--config': 'config' };
+Object.assign(only, {
+  'add inspect': { ...added },
+  'add finish': { ...added, '--yes': true },
+  'add remove': { ...added, '--yes': true },
+  'add settle': { ...added, '--state': 'state', '--evidence': 'evidence' },
+  'add hand-over': { ...added, '--out': 'out' },
+});
 // Every operator command takes a label for its audit rows.
 for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
   '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret',
-  '--tenant-only': 'tenantOnly' };
+  '--tenant-only': 'tenantOnly', '--yes': 'yes' };
 
 // A passkey id is base64url of random bytes, so 1 in 4096 starts with "--" (#4088). It is a value when the
 // service accepts it as an id and no command has a flag of this name.
@@ -140,6 +157,7 @@ export function parseManage(argv) {
   let [verb, ...rest] = argv;
   if (verb === 'passkey' && passkeyVerbs.includes(rest[0])) verb = 'passkey ' + rest.shift();
   if (verb === 'grant' && ['add', 'remove'].includes(rest[0])) verb = 'grant ' + rest.shift();
+  if (verb === 'add' && addVerbs.includes(rest[0])) verb = 'add ' + rest.shift();
   if (['tenant', 'principal', 'site'].includes(verb) && ['add', 'list'].includes(rest[0])) verb += ' ' + rest.shift();
   if (!Object.hasOwn(only, verb)) refuse(manageUsage);
   const options = { verb, resolve: {}, abandon: [], acceptUnproven: [] };
@@ -262,14 +280,21 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
   if (!service.includes(verb) || (target === 'local' && verb === 'status')) {
     const record = loadRecord(recordPath) ?? refuse('There is no record. Run "pagefeather manage install" first.');
     if (record.provider !== target) refuse('The record belongs to another provider. Nothing was run.');
+    const add = verb.startsWith('add ') ? verb.slice(4) : null;
     // Before the store is opened: opening a hosted store makes a token.
-    checkArguments(verb, options, { record, terminal });
+    if (add) await addArguments(add, options, { terminal });
+    else {
+      checkArguments(verb, options, { record, terminal });
+    }
     let opened;
     if (openDriver) opened = await openDriver(record);
     else if (target === 'local') opened = await sqliteAt(record.storePath);
     else opened = await openHosted({ options, recordPath, store, env, extra });
     try {
-      const code = await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
+      const code = add
+        ? await addOperator({ verb: add, options, record, driver: opened.driver, env, out, terminal, actor,
+          fetchImpl: extra.fetchImpl, sleep: extra.sleep })
+        : await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
       if (verb !== 'status' || !snapshotLeft(recordPath)) return code;
       out(snapshotLine(recordPath));
       return 3;
