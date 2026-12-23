@@ -167,6 +167,10 @@ Workers. Gateway and non-DO Workers use ordinary deletion. See the
 [CLI example](../../deploy/azion/README.md#remove-a-run). The command leaves
 media, external databases and local backups intact.
 
+Removal requires the page number, page size, row count and total row count
+for each namespace page (#4195). A page total alone cannot prove that all
+rows arrived. If the counts are missing, removal stops.
+
 To retire other retained resources, use the private site records and the
 applicable infrastructure change process.
 

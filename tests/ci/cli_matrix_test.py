@@ -53,10 +53,10 @@ args = sys.argv[1:]
 if "--source" in args:
     source = args[args.index("--source") + 1]
     runtime = os.path.join(source, "runtime")
-    if args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"],
+    if args[:3] in (["wfp", "site", "add"], ["wfp", "site", "update"]) or args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"],
                     ["azion", "add"], ["site", "add"], ["azion", "update"], ["bunny", "update"], ["site", "update"]):
         assert os.path.isfile(os.path.join(runtime, "node_modules", "prepared"))
-        assert os.path.isfile(os.path.join(runtime, "vendor", "php_8_3.mjs")) == (args[0] == "bunny")
+        assert os.path.isfile(os.path.join(runtime, "vendor", "php_8_3.mjs")) == (args[0] == "bunny" or "bunny" in args)
     with open(os.path.join(source, "ignored-build"), "w") as f:
         f.write("case output")
 log = os.environ.get("STUB_LOG")
@@ -960,6 +960,7 @@ test -f node_modules/prepared
 test -z "${CLOUDFLARE_API_TOKEN-}${PF_SECRET-}${PF_ENGINE_BASE_URL-}"
 mkdir vendor
 echo loader > vendor/php_8_3.js
+test ! -f node_modules/fail-after-loader
 """)
 tools = Path(tmp, "matrix-bin")
 tools.mkdir()
@@ -1005,7 +1006,8 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
     azprep.mkdir(mode=0o700, parents=True, exist_ok=True)
     (azprep / "site.json").write_text(json.dumps(dict(name="pf-azion-prep", account_id=ID_A,
                                                     backend="sqlite", workers_subdomain="example")))
-    for cid, command in (("az-add", ["azion", "add", DD + "ls1220-azprep"]),
+    for cid, command in (("az-wfp", ["wfp", "site", "add", "ls1220-azprep", "--edge", "azion", "--state", DD + "ls1220-azprep"]),
+                         ("az-add", ["azion", "add", DD + "ls1220-azprep"]),
                          ("az-site", ["site", "add", "ls1220-azprep", "--edge", "azion", "--state", DD + "ls1220-azprep"])):
         add = wcase(cid, command + ["--source", SRC], "ls1220-azprep")
         rc, rows, _, _ = drive([add], header={"source_sha": SRCSHA})
@@ -1014,13 +1016,24 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         initial = (src_case("initial", name) if edge == "bunny" else
                    wcase("initial", [edge, "add", DD + name, "--source", SRC], name))
         update = wcase("renew", [edge, "update", DD + name, "--source", SRC], name)
-        rc, rows, _, _ = drive([initial, update], header={"source_sha": SRCSHA})
+        aliases = [wcase(cid, prefix + ["update", name, "--edge", edge, "--state", DD + name,
+                                          "--source", SRC], name)
+                   for cid, prefix in (("short", ["site"]), ("long", ["wfp", "site"]))]
+        rc, rows, _, _ = drive([initial, update, *aliases], header={"source_sha": SRCSHA})
+        for cid in ("short", "long"):
+            ok(edge + " " + cid + " site update prepares a private clone",
+               rows.get(cid, {}).get("status") == "pass" and not (Path(SRC) / "ignored-build").exists())
         ok(edge + " source add records the site before update", rows["initial"]["status"] == "pass")
         ok(edge + " update rebuilds dependencies in a fresh clone after a matching add",
            rc == 0 and rows["renew"]["status"] == "pass" and not os.path.exists(os.path.join(SRC, "ignored-build")))
         with patch.object(cm, "prepare_runtime") as prepare:
             ok(edge + " update without a matching add is refused before preparing runtime",
                row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    # A late patch can fail after the loader already exists (#4167).
+    npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
+    ok("a partial loader refuses Bunny before CLI launch", row_refused(
+        [src_case("partial", "ls1220-partial")], "partial", "preparing the pinned Bunny loader failed",
+        header={"source_sha": SRCSHA}))
     npm.write_text("#!/bin/sh\nexit 0\n")
     ok("a failed loader step refuses Bunny before CLI launch", row_refused(
         [src_case("loader", "ls1220-loader")], "loader", "loader", header={"source_sha": SRCSHA}))

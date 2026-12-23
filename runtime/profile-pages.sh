@@ -95,7 +95,7 @@ for pass in 1 2; do
   # the admin-ajax calls of the editor (profile-ajax.sh); load_variations is a WooCommerce call
   calls="heartbeat permalink"; if [ "$WOO" = 1 ]; then calls="$calls variations"; fi
   for call in $calls; do
-    pf_ajax_call "$call" || { echo "profile-pages: STOP: admin-ajax $call answered 5xx: a hot set profiled on an error is the error's" >&2; exit 1; }
+    pf_ajax_call "$call" || { rc=$?; [ "$rc" = 1 ] || exit "$rc"; echo "profile-pages: STOP: admin-ajax $call answered 5xx: a hot set profiled on an error is the error's" >&2; exit 1; }
   done
 done > "${PROFILE_PAGES_LOG:-build/profile-pages.log}"
 echo "profile-pages: $(wc -l < "${PROFILE_PAGES_LOG:-build/profile-pages.log}" | tr -d ' ') requests, product $PID"

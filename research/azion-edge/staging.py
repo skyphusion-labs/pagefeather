@@ -457,7 +457,7 @@ class Staging:
         self.finish_rollout(lifecycle)
         self.status()
 
-    def namespaces(self):
+    def namespaces(self, *, require_counts=False):
         rows = []
         seen = set()
         inventory = None
@@ -475,7 +475,7 @@ class Staging:
             size, count = info.get("per_page"), info.get("total_count")
             # The namespace API can omit total_pages. Only infer it from a complete,
             # consistent set of counts. Never infer absence from a short page alone.
-            if "total_pages" not in info or "total_count" in info:
+            if require_counts or "total_pages" not in info or "total_count" in info:
                 if ("page" not in info or "count" not in info or type(size) is not int or type(count) is not int
                         or not 1 <= size <= 1000 or count < 0
                         or len(batch) != min(size, count - len(rows))):
@@ -528,7 +528,7 @@ class Staging:
                 raise RuntimeError(f"Cannot verify Worker ownership for {role}")
             plan.append((name, cls, True))
         if plan:
-            namespaces = self.namespaces()
+            namespaces = self.namespaces(require_counts=True)
             for name, cls, exists in plan:
                 owned = [row for row in namespaces if row.get("script") == name]
                 if cls and exists:
@@ -552,7 +552,7 @@ class Staging:
                 raise RuntimeError(f"Worker removal returned HTTP {code}")
             poll("data Worker removal", lambda: self.cf_path(name)[0] == 404, seconds=90)
             if cls:
-                poll("data namespace removal", lambda: not any(row.get("script") == name for row in self.namespaces()), seconds=90)
+                poll("data namespace removal", lambda: not any(row.get("script") == name for row in self.namespaces(require_counts=True)), seconds=90)
         if any(live for _, _, live in self.data_workers()):
             raise RuntimeError("A recorded data Worker remains after removal")
 
