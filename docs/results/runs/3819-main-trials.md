@@ -12,7 +12,7 @@ This run repeats the [22 December replay](3819-writer-replay.md) with the runtim
 ### What ran
 
 - The 16 reader objects are not on main. They are in draft [#3797](https://github.com/skyphusion-labs/pagefeather/pull/3797). So this run used main at `82fdfdb2` merged with `c87b461b`. The exact tree is [`bcf786cb`](https://github.com/skyphusion-labs/pagefeather/tree/bcf786cb13e408446752002abf395c73aff4f295/research/replica) on the branch `research/3819-main-readers-trial`. That branch is for this test only.
-- Main now gives each object its own PHP engine state (#3900). In the merge, the reader methods use that state. Main's open-file guard did not change. The recovery code has one change from the reader branch: `runtime/undo-log.mjs` also covers the table `_wp_replica_dirty`.
+- Main now gives each object its own PHP engine state (#3900). In the merge, the reader methods use that state. Main's open-file guard did not change. The recovery code has one change from the reader branch: `runtime/undo-log.mjs` leaves the reader table `_wp_replica_dirty` out of the undo triggers.
 - The engine was `engine-lean-b640f58b`, the default on main. It has the fix for both leaks.
 - The method, the store, the settings and the client were the same as in the 22 December replay, with these differences. The two paths ran at the same time, each with its own Worker, store and client. The client reset the products before every window. A failed write would also have recorded its request frame, object status and write-loss header.
 - Each path had its own store. Anonymous requests and a direct request for the private site archive returned 404 before seeding. Priming sent 96 reads and saw all 16 readers.
