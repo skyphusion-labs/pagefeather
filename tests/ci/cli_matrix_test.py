@@ -54,7 +54,7 @@ if "--source" in args:
     source = args[args.index("--source") + 1]
     runtime = os.path.join(source, "runtime")
     if args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"],
-                    ["azion", "add"], ["site", "add"]):
+                    ["azion", "add"], ["site", "add"], ["azion", "update"], ["bunny", "update"], ["site", "update"]):
         assert os.path.isfile(os.path.join(runtime, "node_modules", "prepared"))
         assert os.path.isfile(os.path.join(runtime, "vendor", "php_8_3.mjs")) == (args[0] == "bunny")
     with open(os.path.join(source, "ignored-build"), "w") as f:
@@ -69,7 +69,7 @@ if args[:2] == ["bunny", "add"] and len(args) > 4:
 elif args[:2] == ["site", "add"] and "bunny" in args and "--state" in args:
     directory = args[args.index("--state") + 1]
 fresh = {"ls1220-owned", "ls1220-u4", "ls1220-b1", "ls1220-b2", "ls1220-b3", "ls1220-b4", "ls1220-s1",
-         "ls1220-seqa", "ls1220-seqb"}
+         "ls1220-seqa", "ls1220-seqb", "ls1220-bnprep"}
 if directory and os.path.basename(directory) in fresh:
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "run.json"), "x") as ledger:
@@ -1010,6 +1010,17 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         add = wcase(cid, command + ["--source", SRC], "ls1220-azprep")
         rc, rows, _, _ = drive([add], header={"source_sha": SRCSHA})
         ok(cid + " receives dependencies for the ops worker in a fresh clone", rc == 0 and rows[cid]["status"] == "pass")
+    for edge, name in (("azion", "ls1220-azprep"), ("bunny", "ls1220-bnprep")):
+        initial = (src_case("initial", name) if edge == "bunny" else
+                   wcase("initial", [edge, "add", DD + name, "--source", SRC], name))
+        update = wcase("renew", [edge, "update", DD + name, "--source", SRC], name)
+        rc, rows, _, _ = drive([initial, update], header={"source_sha": SRCSHA})
+        ok(edge + " source add records the site before update", rows["initial"]["status"] == "pass")
+        ok(edge + " update rebuilds dependencies in a fresh clone after a matching add",
+           rc == 0 and rows["renew"]["status"] == "pass" and not os.path.exists(os.path.join(SRC, "ignored-build")))
+        with patch.object(cm, "prepare_runtime") as prepare:
+            ok(edge + " update without a matching add is refused before preparing runtime",
+               row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
     npm.write_text("#!/bin/sh\nexit 0\n")
     ok("a failed loader step refuses Bunny before CLI launch", row_refused(
         [src_case("loader", "ls1220-loader")], "loader", "loader", header={"source_sha": SRCSHA}))

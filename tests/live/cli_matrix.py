@@ -34,6 +34,7 @@ about itself (`writes`, `verb`), and it never finds a delete by a list of spelli
 No environment value is ever written to the out file, the logs or the rendered table."""
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -1611,10 +1612,11 @@ def run_child(cmd, env, cwd, timeout):
 
 def prepare_runtime(p, checkout, tmp):
     """Build only the inputs the published installer reads from its private source clone (#4158)."""
-    if p.kind != ADD or len(p.pos) < 2:
+    if p.edge not in ("azion", "bunny") or len(p.pos) < 2:
         return
-    bunny = p.edge == "bunny" and p.pos[1] == "add"
-    if not bunny and not (p.edge == "azion" and p.pos[1] in ("setup", "build", "restore", "add")):
+    bunny = p.edge == "bunny"
+    adds = ("add",) if bunny else ("setup", "build", "restore", "add")
+    if not (p.kind == ADD and p.pos[1] in adds or p.kind == DELETE and p.pos[1] == "update"):
         return
     # No provider variables, inherited npm configuration, engine overrides or operator caches.
     env = {"PATH": os.environ.get("PATH", ""), **private_env_dirs(tmp)}
@@ -1741,6 +1743,12 @@ class Run:
             raise CaseRefused("refused: this command is not allowed in this place")
         self.guard(case or {}, p, env)
         self.check_wasmer_identity(case or {}, p)
+        with self.case_source(p, argv) as args:
+            return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
+
+    @contextlib.contextmanager
+    def case_source(self, p, argv):
+        """Keep generated dependencies private to one checked command."""
         source = p.first("--source")
         if source:
             # Each case gets a fresh checkout. The CLI may write ignored build
@@ -1766,8 +1774,9 @@ class Run:
                         args[i + 1] = checkout
                     elif arg.startswith("--source="):
                         args[i] = "--source=" + checkout
-                return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
-        return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
+                yield args
+        else:
+            yield argv
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
         """The one function that runs any delete-class write (SM-18, N2). It checks everything itself."""
@@ -1797,6 +1806,9 @@ class Run:
                 raise CaseRefused("refused: no matching Azion add for this run directory and site.json")
         if step:
             del self.wasmer_steps[case["site"]]  # Consume before dispatch, including on timeout or failure.
+        if p.edge in ("azion", "bunny") and p.pos[1:2] == ["update"]:
+            with self.case_source(p, argv) as args:
+                return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
