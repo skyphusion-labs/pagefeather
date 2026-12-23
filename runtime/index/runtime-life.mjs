@@ -3,6 +3,14 @@ import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
 
+// #3819: PHP can hold 4,096 files open (the loader's FS.MAX_OPEN_FDS). The rest is room for the files one run opens itself.
+export const OPEN_FILES_LINE = 3072;
+function openFiles(M) {
+	const streams = M.FS?.streams;
+	if (!streams || streams.length < OPEN_FILES_LINE) return 0; // the usual case, without a count
+	return streams.reduce((n, s) => (s ? n + 1 : n), 0);
+}
+
 export function createRuntimeLife(rt, ctx) {
 	// #1177: a runtime is booted or booting in this isolate, so a local run adds no boot.
 	function runtimeLive() {
@@ -60,11 +68,21 @@ export function createRuntimeLife(rt, ctx) {
 	// prepare.sh). A malloc in PHP then failed and PHP can be left damaged: the next request on it died with "null
 	// function". A step retried smaller can still succeed; the memory is at its limit either way. So this runtime serves
 	// nothing more, whatever the answer was, for a request, a cron leg or a command, and with PHP_RECYCLE=off too.
-	function dropRefused(tag) {
-		const M = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null; // exit() deletes it
-		const refused = (M && M.pfGrowRefused) || 0;
-		if (!refused) return false;
-		console.error(JSON.stringify({ m: 'php-grow-refused', wasmMiB: Math.round(M.HEAPU8.length / 1048576), wantedMiB: Math.round(refused / 1048576), rtServed: rt.runtimeServed, tag }));
+	// The same place replaces a runtime that is running out of files: an engine without the php_wasm.c fix (engine/README.md)
+	// leaves two open per run, and at 4,096 every later run on it answers 500.
+	// True when this call dropped the runtime; false when it is fine, or was dropped already.
+	function dropSpent(tag) {
+		const held = rt.lastBootedPhp;
+		const M = held ? held[__private__dont__use] : null; // exit() deletes it
+		if (!M) return false;
+		const refused = M.pfGrowRefused || 0;
+		if (refused) console.error(JSON.stringify({ m: 'php-grow-refused', wasmMiB: Math.round(M.HEAPU8.length / 1048576), wantedMiB: Math.round(refused / 1048576), rtServed: rt.runtimeServed, tag }));
+		if (rt.droppedAtSerial.has(held)) return false;
+		if (!refused) {
+			const files = openFiles(M);
+			if (files < OPEN_FILES_LINE) return false;
+			console.log(JSON.stringify({ m: 'php-files-recycle', openFiles: files, rtServed: rt.runtimeServed, tag }));
+		}
 		dropRuntime();
 		return true;
 	}
@@ -77,7 +95,7 @@ export function createRuntimeLife(rt, ctx) {
 		dropRuntime();
 		if (held && reuseActive()) rt.retirer.releaseNow(held); // #724 review, finding 3: with reuse off, queued as main
 	}
-	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRefused, dropRuntimeIdle };
+	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropSpent, dropRuntimeIdle };
 }
 
 // One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the
