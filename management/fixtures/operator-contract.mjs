@@ -214,6 +214,11 @@ export const CASES = Object.freeze([
     waited(w, await done(w, ['grant', 'remove', ...onTenant]));
     want(!await listed(w, 'both', ofTenant), 'grant for the tenant: it is still listed after its removal');
     want(await listed(w, 'both', ofSite), 'grant for the tenant: its removal took the grant of the site');
+    // The other direction.
+    await done(w, ['grant', 'add', ...onTenant]);
+    waited(w, await done(w, ['grant', 'remove', ...onSite]));
+    want(!await listed(w, 'both', ofSite), 'grant of the site: it is still listed after its removal');
+    want(await listed(w, 'both', ofTenant), 'grant of the site: its removal took the grant for the tenant');
   }],
   ['token issue', async w => {
     const { id, secret } = await token(w);

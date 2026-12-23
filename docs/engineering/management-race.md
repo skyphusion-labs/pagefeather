@@ -406,7 +406,7 @@ node management/race/cli.mjs down --test operator --record /path/d1-operator-rec
 
 A live run of this suite uses the run record, the delete proof and the teardown of the
 race. It creates one database, `ms1223-<4 hex>`, and no Worker. It calls the database
-through the HTTP API of the provider. An offline run counts about 650 written rows, and
+through the HTTP API of the provider. An offline run counts about 660 written rows, and
 the run stops before 2,000. The count is an estimate from the statements and the index
 entries.
 
