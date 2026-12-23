@@ -1437,3 +1437,79 @@ test("#4162 a site's own trigger that updates its own table does not call itself
 	run(u, db, "UPDATE r SET v = 'replace into' WHERE k = 'a'");
 	assert.equal(db.exec("SELECT n FROM r WHERE k = 'a'").one().n, 1);
 });
+
+// #4164. In each: the state before is good, the state after the writes is good, and a state between two rows of the replay is not.
+const FK_PARENT = ['CREATE TABLE p (id INTEGER PRIMARY KEY, v)', 'CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id))', "INSERT INTO p VALUES (1, 'old')", 'INSERT INTO c VALUES (10, 1)'];
+const fkTree = (action = '') => [`CREATE TABLE p (id INTEGER PRIMARY KEY, v INTEGER REFERENCES p(id) ${action})`, 'CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER)'];
+const FKS = {
+	'REPLACE of a referenced parent': [FK_PARENT, "REPLACE INTO p VALUES (1, 'new')"],
+	'REPLACE of a parent, ON DELETE CASCADE': [FK_PARENT.map((q) => q.replace('p(id))', 'p(id) ON DELETE CASCADE)')), "REPLACE INTO p VALUES (1, 'new')"],
+	'REPLACE of a parent, ON DELETE SET NULL': [FK_PARENT.map((q) => q.replace('p(id))', 'p(id) ON DELETE SET NULL)')), "REPLACE INTO p VALUES (1, 'new')"],
+	'one DELETE of a tree that references itself': [[...fkTree(), 'INSERT INTO p VALUES (1, NULL), (2, 1), (3, 2)'], 'DELETE FROM p'],
+	'one INSERT of a tree, child first': [fkTree(), 'INSERT INTO p VALUES (2, 1), (1, NULL)'],
+	'one INSERT of a tree, child first, ON DELETE RESTRICT': [fkTree('ON DELETE RESTRICT'), 'INSERT INTO p VALUES (2, 1), (1, NULL)'],
+};
+const fkRows = (db) => ['p', 'c'].map((t) => [...db.exec(`SELECT * FROM ${t} ORDER BY id`).raw()].map((r) => [...r]));
+const deferred = (db) => db.exec('PRAGMA defer_foreign_keys').one().defer_foreign_keys;
+function fkSite(ddl) {
+	const s = site();
+	for (const q of ddl) s.db.exec(q);
+	const { u } = isolate();
+	u.recover(s.db, s.storage);
+	u.arm(s.db, 'r1');
+	return { ...s, u };
+}
+const FK_HOW = {
+	'the frame rollback': (u, db) => u.rollbackFrame(db, db.storage),
+	'recovery in a new isolate': (u, db) => isolate().u.recover(db, db.storage),
+	"PHP's ROLLBACK": (u, db) => assert.deepEqual(u.txnOp(db, db.storage, { op: 'rollback' }).ok, true),
+	"PHP's ROLLBACK TO": (u, db) => assert.deepEqual(u.txnOp(db, db.storage, { op: 'rollback_to', name: 'p' }).ok, true),
+	'a close with a PHP transaction left open': (u, db) => u.end(db, db.storage),
+};
+for (const [name, [ddl, write]] of Object.entries(FKS)) for (const [how, back] of Object.entries(FK_HOW)) {
+	test(`#4164 ${name}: ${how} restores every row`, () => {
+		const { db, u } = fkSite(ddl);
+		const before = fkRows(db);
+		if (/PHP/.test(how)) assert.equal(u.txnOp(db, db.storage, { op: 'begin' }).ok, true);
+		if (/TO$/.test(how)) assert.equal(u.txnOp(db, db.storage, { op: 'savepoint', name: 'p' }).ok, true);
+		run(u, db, write);
+		assert.notDeepEqual(fkRows(db), before, 'the instrument: the write changed the rows');
+		back(u, db);
+		assert.deepEqual(fkRows(db), before);
+		assert.equal(u.stranded(), false);
+		assert.equal(deferred(db), 0);
+	});
+}
+
+// A Durable Object holds the rollback and the statements after it in ONE outer transaction, where the setting would last.
+test('#4164 the checks wait for the replay only: a bad write after it, in the same outer transaction, is refused at once', () => {
+	const { db, raw, u } = fkSite(FK_PARENT);
+	raw.exec('BEGIN');
+	run(u, db, "REPLACE INTO p VALUES (1, 'new')");
+	u.rollbackFrame(db, db.storage);
+	assert.equal(raw.isTransaction, true, 'the instrument: the outer transaction is still open');
+	assert.throws(() => db.exec('INSERT INTO c VALUES (11, 99)'), /FOREIGN KEY/);
+	raw.exec('COMMIT');
+	assert.deepEqual(fkRows(db), [[[1, 'old']], [[10, 1]]]);
+});
+
+test('#4164 a replay that fails turns the setting off too, and a setting that was on before stays on', () => {
+	const { db, raw, u } = fkSite(FK_PARENT);
+	raw.exec('BEGIN');
+	run(u, db, "REPLACE INTO p VALUES (1, 'new')");
+	db.exec("UPDATE _wp_undo SET sql = 'INSERT INTO nope VALUES (1)' WHERE seq = (SELECT MIN(seq) FROM _wp_undo)");
+	assert.throws(() => u.rollbackFrame(db, db.storage), /nope/);
+	assert.equal(raw.isTransaction, true);
+	assert.equal(deferred(db), 0);
+	raw.exec('ROLLBACK');
+
+	const b = fkSite(FK_PARENT);
+	b.raw.exec('BEGIN');
+	b.db.exec('PRAGMA defer_foreign_keys = 1');
+	b.db.exec('INSERT INTO c VALUES (11, 2)'); // its parent comes later
+	run(b.u, b.db, "REPLACE INTO p VALUES (1, 'new')");
+	b.u.rollbackFrame(b.db, b.storage);
+	assert.equal(deferred(b.db), 1);
+	assert.throws(() => b.raw.exec('COMMIT'), /FOREIGN KEY/, 'the earlier bad row is still counted');
+	b.raw.exec('ROLLBACK');
+});

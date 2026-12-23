@@ -347,6 +347,20 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		own(db.exec('UPDATE _wp_undo_state SET req = ? WHERE id = 1', armedReq));
 		stateReq = armedReq;
 	}
+	// #4164: the replay goes row by row, so a foreign key can be broken between two of its rows (the new parent of a
+	// REPLACE is deleted before the old one is back) though the state it ends in is the one that was there before. An
+	// immediate check refuses that, in every later recovery too. So the checks wait until the replay is done. The setting
+	// lasts until the OUTER transaction commits, and in a Durable Object that one also holds the statements after this:
+	// it goes off here, or a site's own bad write would pass its check and fail the commit. One already on is not ours.
+	function replay(db, rows) {
+		const defer = !db.exec('PRAGMA defer_foreign_keys').one().defer_foreign_keys;
+		if (defer) db.exec('PRAGMA defer_foreign_keys = 1');
+		try {
+			for (const [stmt] of rows) own(db.exec(stmt));
+		} finally {
+			if (defer) db.exec('PRAGMA defer_foreign_keys = 0');
+		}
+	}
 	// Undo every change after seq, newest first, in one storage transaction.
 	// faultable: the frame rollback and the recovery only (#809's seam, fault-inject.mjs); a PHP ROLLBACK never.
 	function undoTo(db, storage, seq, detail = false, faultable = false) {
@@ -356,7 +370,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// itself). An undo that fails takes it back with everything else, so a recovery still sees the open frame.
 		const apply = () => {
 			setActive(db, false);
-			for (const [stmt] of rows) own(db.exec(stmt));
+			if (rows.length) replay(db, rows);
 			own(db.exec('DELETE FROM _wp_undo WHERE seq > ?', seq));
 			const injected = faultable ? undoFault() : null;
 			if (injected) throw new Error(injected); // #809's seam: after the statements, so the transaction takes them back
