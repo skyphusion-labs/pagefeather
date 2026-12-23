@@ -9,6 +9,7 @@ import { execute, spawnCount } from './execution.mjs';
 import { SITE_NAME_RE } from '../deploy/provision/shared.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
 import { localStatusService } from './hosts/local.mjs';
+import { exactFolder } from './tenant-profile.mjs';
 
 const node = await nodePath();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -273,14 +274,21 @@ Deno.test('#4259 two preflights at one time do not pass the limit', () => setup(
   assert.equal(spawnCount() - before, 1);
 }));
 
-Deno.test('#4259 a preflight over the limit does not read the state folders', () => {
+Deno.test('#4259 a refused state folder counts against the limit', () => {
   let folder;
   return setup(async f => {
-    for (let i = 0; i < 10; i++) await oneStart(f);
     await Deno.chmod(folder, 0o755);
+    for (let i = 0; i < 10; i++) await noStart(() => f.preflight(), { kind: 'unavailable' });
+    assert.equal(f.logged.length, 10);
+    // A read of this folder writes a line, so the same count of lines shows that there is no read.
     await noStart(() => f.preflight(), { kind: 'limited' });
-    assert.deepEqual(f.logged, []);
+    assert.equal(f.logged.length, 10);
   }, { profiles: all => { folder = all[0].stateDir; return all; } });
+});
+
+Deno.test('#4260 two reads of a folder that cannot be read are not equal', async () => {
+  const missing = '/pagefeather-no-such-folder';
+  assert.notEqual(await exactFolder(missing), await exactFolder(missing));
 });
 
 Deno.test('P10 the thirty-first preflight of the host in one window starts no process', () => setup(async f => {
@@ -493,6 +501,12 @@ const diskChanges = {
     await Deno.mkdir(join(dir, 'other', 'state-a'), { mode: 0o700 });
     await Deno.rename(join(dir, 'held'), join(dir, 'kept'));
     await Deno.symlink(join(dir, 'other'), join(dir, 'held'));
+  },
+  'the parent has another case': async (state, dir) => {
+    await Deno.rename(join(dir, 'held'), join(dir, 'Held'));
+    // On a file system with case the old path is gone: a link gives it back.
+    try { await Deno.symlink(join(dir, 'Held'), join(dir, 'held')); }
+    catch (error) { if (!(error instanceof Deno.errors.AlreadyExists)) throw error; }
   },
   'a folder of another tenant is now a link to it': (state, dir) => Deno.symlink(state, join(dir, 'later')),
 };

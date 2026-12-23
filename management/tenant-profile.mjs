@@ -33,6 +33,9 @@ async function folder(path) {
     }
   }
 }
+// The real path with its case, for "is this the same folder as at the start" (#4260). There a
+// doubt must refuse, so two folders that cannot be read are not equal.
+export const exactFolder = path => realpath(path).catch(() => Symbol('unread folder'));
 const within = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
 
 // True when one folder is the other or is inside it. A folder that is not known is
@@ -80,7 +83,7 @@ export async function tenantProfiles(profiles, sites, refused) {
     else if (shares(profile.tenant)) refused('preflight_profile_shared');
     else if (!agrees()) refused('preflight_site_disagrees');
     else if (!await privateFolder(profile.stateDir)) refused('preflight_state_folder_refused');
-    else offered.set(profile.tenant, { ...profile, real: await folder(profile.stateDir) });
+    else offered.set(profile.tenant, { ...profile, real: await exactFolder(profile.stateDir) });
   }
   return offered;
 }

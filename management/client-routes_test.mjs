@@ -55,10 +55,11 @@ async function setup(body, { preflight: on = true, accounts = { a: '1', b: '2' }
     const handler = (more = {}) => managementHandler({ auth: store.auth, operations: store.operations,
       preflight: preflightOf(commands), ...more });
     const handle = handler();
-    const call = async (path, { who, token = who && tokens[who].token, method = 'GET', body: text, type = 'application/json', use = handle } = {}) => {
-      const headers = { ...(token && { authorization: 'Bearer ' + token }), ...(text !== undefined && type && { 'content-type': type }) };
+    const call = async (path, { who, token = who && tokens[who].token, method = 'GET', body: text, type = 'application/json', use = handle,
+      authorization = token && 'Bearer ' + token } = {}) => {
+      const headers = { ...(authorization && { authorization }), ...(text !== undefined && type && { 'content-type': type }) };
       const response = await use(new Request(origin + '/api/v1/' + path, { method, headers, body: text }));
-      return { status: response.status, text: await response.text(), cache: response.headers.get('cache-control') };
+      return { status: response.status, text: await response.text(), headers: [...response.headers].sort() };
     };
     const check = (who, more = {}) => call('tenants/a/preflights/site-add', { who, method: 'POST', body: '{"name":"new-site"}', ...more });
     const starts = () => { try { return readFileSync(join(dir, 'starts'), 'utf8').trim().split('\n'); } catch { return []; } };
@@ -72,6 +73,8 @@ async function setup(body, { preflight: on = true, accounts = { a: '1', b: '2' }
   }
 }
 const forbidden = '{"error":{"kind":"forbidden"}}';
+// Each refused caller gets this reply, with these headers and no other one.
+const refusedReply = { status: 403, text: forbidden, headers: [['cache-control', 'no-store'], ['content-type', 'application/json']] };
 const json = reply => JSON.parse(reply.text);
 
 Deno.test('P20 the client routes reach no table and no executor', () => {
@@ -96,12 +99,15 @@ Deno.test('P12 each refused caller gets the same bytes and no process starts', (
     const replies = [
       await f.call('tenants/a/' + path, options),
       await f.call('tenants/a/' + path, { ...options, token: issueToken().token }),
+      // A good token in another scheme, and a token with a wrong form.
+      await f.call('tenants/a/' + path, { ...options, authorization: 'Basic ' + f.tokens.checker.token }),
+      await f.call('tenants/a/' + path, { ...options, authorization: 'Bearer not.a.token' }),
       await f.call('tenants/a/' + path, { ...options, who: 'other' }),
       await f.call('tenants/nobody/' + path, { ...options, who: 'checker' }),
       // No grant for this route. The capability route needs a token of the tenant only.
       ...(path === 'capabilities' ? [] : [await f.call('tenants/a/' + path, { ...options, who: 'empty' })]),
     ];
-    for (const reply of replies) assert.deepEqual(reply, { status: 403, text: forbidden, cache: 'no-store' }, path);
+    for (const reply of replies) assert.deepEqual(reply, refusedReply, path);
     assert.equal(spawnCount() - before, 0);
   }
   // The control: the right token starts one process.
@@ -113,7 +119,7 @@ Deno.test('P12 each refused caller gets the same bytes and no process starts', (
 Deno.test('P12 a bad body with no grant is an authorization refusal', () => setup(async f => {
   for (const body of ['not json', '{"name":"UPPER","edge":"x"}', 'x'.repeat(5000)]) {
     for (const who of ['empty', 'other', undefined]) {
-      assert.deepEqual(await f.check(who, { body }), { status: 403, text: forbidden, cache: 'no-store' });
+      assert.deepEqual(await f.check(who, { body }), refusedReply);
     }
   }
   assert.equal(json(await f.check('checker', { body: 'not json' })).error.kind, 'invalid_input');
@@ -135,7 +141,15 @@ Deno.test('P13 each grant opens its own routes only', () => setup(async f => {
 }));
 
 Deno.test('P13 a preflight asks no confirmation', () => setup(async f => {
-  assert.equal(json(await f.check('checker')).state, 'ready');
+  const rows = () => ['operations', 'approvals', 'audit'].map(table => f.db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  const before = rows();
+  const reply = json(await f.check('checker'));
+  assert.equal(reply.state, 'ready');
+  assert.deepEqual(Object.keys(reply).sort(), ['checks', 'kind', 'site', 'state']);
+  assert.deepEqual(f.starts().map(line => line.replace(/^\d+ /, '')),
+    [`site add new-site --edge cloudflare --state ${join(f.dir, 'state-a')} --preflight --json`]);
+  assert.deepEqual(rows(), before);
+  assert.deepEqual(before.slice(0, 2), [0, 0]);
   assert.equal((await f.call('tenants/a/preflights/site-add', { who: 'checker' })).status, 404);
 }));
 
