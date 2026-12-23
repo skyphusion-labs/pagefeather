@@ -18,6 +18,9 @@ const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs'
 const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
 const refused = 'P12 each refused caller';
 const projected = 'P16 no text of the CLI', pool = 'P9 one pool of 2', envelope = 'P8 an envelope';
+// The count of a start, moved after the wait for the folder check (#4259).
+const countFirst = "      rate.started(tenant);\n      // The disk can change after the start (#4249). The folder must pass the start checks again\n      // and have the same real path.\n      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);\n      if (current?.real !== profile.real) {\n        refused('preflight_state_folder_changed');\n        return { kind: 'unavailable' };\n      }\n";
+const countLast = "      // The disk can change after the start (#4249). The folder must pass the start checks again\n      // and have the same real path.\n      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);\n      if (current?.real !== profile.real) {\n        refused('preflight_state_folder_changed');\n        return { kind: 'unavailable' };\n      }\n      rate.started(tenant);\n";
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
   ['C01', table, "if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };", '', unit, 'P1 an id that is not'],
@@ -44,7 +47,7 @@ const mutants = [
   ['C22', table, '}, { pool });', '});', unit, pool],
   ['C23', table, '} finally { release(); }', '} finally {}', unit, pool],
   ['C24', table, 'return preflightSite(tenant, inputs.name, signal);', 'return preflightSite(tenant, inputs.name);', unit, 'P9 a caller that leaves'],
-  ['C25', table, "if (rate.full(tenant)) return { kind: 'limited' };", '', unit, '#4259 a preflight over the limit'],
+  ['C25', table, "if (rate.full(tenant)) return { kind: 'limited' };", '', unit, 'P10 the eleventh preflight'],
   ['C26', rate, 'PREFLIGHT_HOST_STARTS = 30', 'PREFLIGHT_HOST_STARTS = 31', unit, 'P10 the thirty-first preflight'],
   ['C27', 'management/hosts/cloudflare.mjs', "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../commands.mjs';", unit, 'P11 the hosted entry files'],
   ['C28', profile, 'mine.accountId === their.accountId ||', '', unit, 'the same account'],
@@ -71,9 +74,12 @@ const mutants = [
   // The state folders are read again (#4249).
   ['C67', table, 'if (current?.real !== profile.real) {', 'if (false) {', unit, '#4249 the state folder is read again'],
   ['C68', table, 'if (current?.real !== profile.real) {', 'if (!current) {', unit, '#4249 the state folder is read again'],
-  ['C69', table, "if (overRate) return { kind: 'limited' };", '', unit, '#4259 two preflights at one time'],
+  ['C69', table, countFirst, countLast, unit, '#4259 two preflights at one time'],
+  ['C70', table, countFirst, countLast, unit, '#4259 a refused state folder'],
+  ['C71', profile, 'real: await exactFolder(profile.stateDir)', 'real: await folder(profile.stateDir)', unit, 'the parent has another case'],
+  ['C72', profile, "catch(() => Symbol('unread folder'))", 'catch(() => null)', unit, '#4260 two reads of a folder'],
   // The client routes (#3234).
-  ['C48', client, "if (!caller.allowed) return refusal(caller);", '', routes, refused],
+  ['C48', client, "if (!caller.allowed) return refusal(caller);", 'caller.grants ??= [];', routes, refused],
   ['C49', client, "if (!decision.allowed) return refusal(decision);", '', routes, 'P12 a bad body with no grant'],
   ['C50', client, "[403, { error: { kind: 'forbidden' } }];", "[403, { error: { kind } }];", routes, refused],
   ['C51', client, "if (name === 'sites' && !held.tenantWide && !held.sites.length) return refusal({ kind: 'forbidden' });", '', routes, refused],

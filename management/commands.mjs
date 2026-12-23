@@ -187,6 +187,9 @@ export async function commandService({ packageRoot, version, node, sites, profil
     const release = pool.take(tenant);
     if (!release) return { kind: 'busy' };
     try {
+      // Counted before the wait (#4259): no await is between the check of the rate and this
+      // count, and a folder that is refused counts too.
+      rate.started(tenant);
       // The disk can change after the start (#4249). The folder must pass the start checks again
       // and have the same real path.
       const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);
@@ -194,10 +197,6 @@ export async function commandService({ packageRoot, version, node, sites, profil
         refused('preflight_state_folder_changed');
         return { kind: 'unavailable' };
       }
-      // Other starts can be counted during the wait (#4259). No await is between this check and the count.
-      const overRate = rate.full(tenant);
-      if (overRate) return { kind: 'limited' };
-      rate.started(tenant);
       const execution = await start(PREFLIGHT_COMMAND, { name, stateDir: profile.stateDir }, env, signal);
       return { kind: 'preflight', result: execution.kind === 'result'
         ? COMMANDS[PREFLIGHT_COMMAND].project(execution.result, name) : unknownPreflight(name) };

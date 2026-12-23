@@ -109,6 +109,9 @@ each start; if it fails, no process starts and the log has
 | Time and output of a preflight | 30 seconds, 64 KiB, not joined |
 | Preflight starts in 60 seconds, tenant and host | 10 and 30 |
 
+The limit of starts counts each accepted request, also one that the folder
+check then refuses. A request that gets `busy` is not counted.
+
 The result is made again from fixed lists: the site name that was sent, one
 state word and the id and state of each check. An unknown value gives the
 state `unknown`. The reply, the log and the record never hold text from the
