@@ -17,14 +17,14 @@ import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/c
 import { DEFECTS, runFlow } from './race/flow.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
-import { operatorTest, SUITE_MAX_ROWS } from './race/operator.mjs';
+import { operatorTest, SUITE_MAX_ROWS, SUITE_PREFIX } from './race/operator.mjs';
 import { CASE_NAMES } from './fixtures/operator-contract.mjs';
 import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
 import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
 import { assumptions } from './race/assumptions.mjs';
 import { controlVerdict, judge, judgeCopies, runRace } from './race/race.mjs';
-import { create, loadRecord, newRecord, outside, remove, teardown } from './race/record.mjs';
+import { create, PREFIX, loadRecord, newRecord, outside, remove, teardown } from './race/record.mjs';
 import { localSqlite } from './race/rehearse.mjs';
 import testWorker from './race/worker.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -986,7 +986,7 @@ test('the cause of a failure: a broken connection is no reply, and an answer is 
     assert.deepEqual(await main.call({ method: 'auth.check' }), { kind: 'unknown' });
     assert.deepEqual(main.take().map(f => [f.lost, f.why]), [[true, 'D1: storage caused object to be reset']]);
   } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
-  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ms1221-race-ab12, ms1223-ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
+  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ' + PREFIX + 'ab12, ' + SUITE_PREFIX + 'ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
     'at <address> and <host>, <host>, <name>, <name>, <name>, <id>, audit.claim_id');
 });
 
@@ -1366,10 +1366,10 @@ test('no Worker is uploaded if its name is not shown to be free', async () => {
 
 // The operator command suite (#3867) as a live run, with fake providers and SQLite behind the API of
 // each store. This is no result for a live provider.
-async function suiteRun(dir, fake, name, more = {}, { maxRows, cases } = {}) {
+async function suiteRun(dir, fake, name, more = {}, { maxRows, cases, env } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
-  const test = operatorTest({ RACE_CF_ACCOUNT_ID: ACCOUNT, RACE_CF_API_TOKEN: KEY, RACE_BUNNY_API_KEY: KEY },
+  const test = operatorTest({ RACE_CF_ACCOUNT_ID: ACCOUNT, RACE_CF_API_TOKEN: KEY, RACE_BUNNY_API_KEY: KEY, ...env },
     { fetchImpl: fakeHostedFetch(db), pause: now, cases, ...(maxRows !== undefined && { maxRows }) });
   const options = { ...test.options, wait: now };
   try {
@@ -1407,6 +1407,15 @@ test('the live operator suite keeps no database name in the cause of a failed ca
   const { result, lines } = await suiteRun(dir, fakeCloudflare(), 'd1', {}, { cases });
   assert.equal(result.race.cases[0].why, 'no database <name> at <address>');
   assert.ok(!lines.join('\n').includes('ms1223-ab12 at'), lines.join('\n'));
+}));
+
+// Dummy values with the shape of a key that is not hex. No pattern finds them, so the run removes the exact values (#4254).
+test('the live operator suite keeps no key of the provider in the cause of a failed case', workspace(async dir => {
+  const env = { RACE_CF_API_TOKEN: 'Zq9x'.repeat(10), RACE_BUNNY_API_KEY: 'Yw8v'.repeat(10) };
+  const cases = [['site list', async () => assert.fail(`refused ${env.RACE_CF_API_TOKEN} ${env.RACE_BUNNY_API_KEY} ${env.RACE_CF_API_TOKEN}`)]];
+  const { result, lines } = await suiteRun(dir, fakeCloudflare(), 'd1', {}, { cases, env });
+  assert.equal(result.race.cases[0].why, 'refused <secret> <secret> <secret>', lines.join('\n'));
+  assert.ok(!lines.join('\n').includes('Zq9x') && !lines.join('\n').includes('Yw8v'), lines.join('\n'));
 }));
 
 test('the operator suite stops at its limit of written rows, and the database is deleted', async () => {

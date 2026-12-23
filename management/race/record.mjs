@@ -7,6 +7,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 
 export const PREFIX = 'ms1221-race-';
+// The start of the database name of a live operator suite run.
+export const SUITE_PREFIX = 'ms1223-';
 // A provider can show a deleted resource for a short time.
 export const PROOF_TRIES = 10;
 export const PROOF_WAIT = 2000;
