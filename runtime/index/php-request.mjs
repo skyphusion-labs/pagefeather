@@ -16,7 +16,7 @@ import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse,
 import { failedAnswerCount } from '../mail-gate.mjs';
 import { ledgerOn } from '../mem-ledger.mjs';
 import { recycleLine, recycleDecision } from '../recycle-line.mjs';
-import { runCron } from './cron.mjs';
+import { cronLostWrites, runCron } from './cron.mjs';
 import { OBJECT_CACHE_BYTES, objectCacheBulkChange, ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { dbConnStats, shapeTableNames } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending, emailDueToCron } from './email.mjs';
@@ -112,7 +112,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				if (res === TIMED_OUT) sendBounded = true;
 				else sent = res;
 			}
-			return new Response(JSON.stringify({ ...r, drained, sent, mail: mail.counts, lostWrites: mail.lostWritesSeen(), ...(sendBounded ? { sendBounded: true } : {}) }), { headers: { 'content-type': 'application/json' } });
+			return new Response(JSON.stringify({ ...r, drained, sent, mail: mail.counts, lostWrites: cronLostWrites(r, mail), ...(sendBounded ? { sendBounded: true } : {}) }), { headers: { 'content-type': 'application/json' } });
 		}
 		if (url.pathname === '/_activate') {
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).

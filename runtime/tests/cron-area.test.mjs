@@ -198,3 +198,11 @@ test('cronFrame: a failed close leaves cleanup due and holds queued mail for the
 	assert.ok(events.some(e => e['@event'] === 'write-loss' && e.kind === 'cron' && e.phase === 'frame-close'));
 	assert.ok(events.some(e => e['@event'] === 'email-held' && e.subject === 'order' && e.why === 'frame-close'));
 });
+
+test('cron reports keep the larger frame or mail loss without counting a reset twice (#4265)', async () => {
+	const { cronLostWrites } = await import('../index/cron.mjs');
+	const mail = n => ({ lostWritesSeen: () => n });
+	assert.equal(cronLostWrites({ lostWrites: 1 }, mail(0)), 1);
+	assert.equal(cronLostWrites({ lostWrites: 1 }, mail(2)), 2);
+	assert.equal(cronLostWrites({}, mail(0)), 0);
+});
