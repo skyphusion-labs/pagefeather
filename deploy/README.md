@@ -342,7 +342,7 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 | `no_tls_offered` | The server did not advertise TLS. |
 | `tls_refused` | The TLS upgrade failed. This alone cannot identify a certificate problem. |
 | `plugin_refused` | The bridge refused the authentication plugin or a plugin switch. |
-| `auth_refused` | The authentication phase failed. This alone does not prove a bad password. |
+| `auth_refused` | The verified server answered the login with a complete MySQL error packet. This alone does not prove a bad password. |
 | `connect_timeout` | The connection or handshake exceeded its time limit. |
 | `query_timeout` | The query exceeded its time limit. |
 | `query_failed` | The direct query failed and the bridge could no longer use the connection. |
