@@ -81,6 +81,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(r["valid_rps"], 0.4)
         self.assertEqual(r["served_queries"], 5)
         self.assertEqual(r["using_prefetch"], 2)
+        self.assertEqual(r["boot_hits"], 1)
+        self.assertEqual(r["nonboot_hits"], 1)
         self.assertEqual(r["cold"]["p50_ms"], 100)
         self.assertEqual(r["warm"]["p50_ms"], 10)
         self.assertEqual(r["warm"]["p95_ms"], 20)
@@ -164,6 +166,41 @@ class Tests(unittest.TestCase):
             key.chmod(0o644)
             with self.assertRaises(ValueError):
                 C.main(args + ["--run", "--token-file", str(key)])
+
+    def test_prefetch_arm_checks_by_phase(self):
+        cases = [
+            ("base", [(1, 1)], "unexpected-prefetch"),
+            ("base", [(0, 1)], "unexpected-prefetch"),
+            ("base", [(0, 0), (1, 0)], None),
+            ("warm", [(1, 1)] + [(0, 0)] * 99, "missing-nonboot-prefetch"),
+            ("warm", [(1, 0), (0, 1)], "missing-boot-prefetch"),
+            ("warm", [(0, 0)], "missing-nonboot-prefetch"),
+            ("warm", [(1, 1), (0, 1), (0, 0)], None),
+            ("warm", [(0, 2)], None),
+            ("warm", [(1, 2)], None),
+            ("cold", [(1, 1), (0, 1)], "unexpected-nonboot-prefetch"),
+            ("cold", [(0, 1)], "unexpected-nonboot-prefetch"),
+            ("cold", [(1, 0)] * 100, "missing-boot-prefetch"),
+            ("cold", [(1, 1), (1, 0), (0, 0)], None),
+            ("cold", [(0, 0)], None),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d, "cfg")
+            cfg.write_text(json.dumps(CONFIG))
+            for arm, requests, reason in cases:
+                rows = [dict(reply(boot, served), ended=1, ms=10) for boot, served in requests]
+                summary = C.summarize(rows, [1], 25, 25)
+                with self.subTest(arm=arm, reason=reason), \
+                        patch.object(C, "schedule", return_value=[(1, 1, arm)]), \
+                        patch.object(C, "window", return_value=summary), patch.object(C, "load_key"), \
+                        patch("sys.stdout", new_callable=io.StringIO) as out:
+                    rc = C.main(["--config", str(cfg), "--profile", "prefetch", "--seed", "23", "--run"])
+                    result = json.loads(out.getvalue().splitlines()[1])
+                    self.assertEqual(rc, int(reason is not None))
+                    self.assertIs(result["usable"], reason is None)
+                    self.assertEqual(result.get("reason"), reason)
+                    self.assertEqual(result.get("prefetch_unobserved", False),
+                                     arm == "cold" and requests == [(0, 0)])
 
     def test_stops_after_bad_window(self):
         with tempfile.TemporaryDirectory() as d:

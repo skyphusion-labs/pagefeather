@@ -99,9 +99,26 @@ def summarize(rows, cpu, seconds, elapsed):
         db_calls=sum(r["calls"] for r in valid),
         served_queries=sum(r["served"] for r in valid),
         using_prefetch=sum(r["served"] > 0 for r in valid),
+        boot_hits=sum(r["served"] > 0 for r in valid if r["boot"]),
+        nonboot_hits=sum(r["served"] > 0 for r in valid if not r["boot"]),
         all=distribution(r["ms"] for r in valid),
         cold=distribution(r["ms"] for r in valid if r["boot"]),
         warm=distribution(r["ms"] for r in valid if not r["boot"]))
+
+
+def check_prefetch(arm, result):
+    """Check hits in each observed phase before admitting a window."""
+    if arm == "base":
+        if result["served_queries"]:
+            result.update(usable=False, reason="unexpected-prefetch")
+    elif arm == "cold" and result["nonboot_hits"]:
+        result.update(usable=False, reason="unexpected-nonboot-prefetch")
+    elif result["cold"] and not result["boot_hits"]:
+        result.update(usable=False, reason="missing-boot-prefetch")
+    elif arm == "warm" and result["warm"] and not result["nonboot_hits"]:
+        result.update(usable=False, reason="missing-nonboot-prefetch")
+    elif arm == "cold" and not result["cold"]:
+        result["prefetch_unobserved"] = True
 
 
 def cpu_ticks():
@@ -218,11 +235,8 @@ def main(argv):
         for count, pair, arm in plan:
             stamp = time.time()
             result = window(hosts[arm], cfg["marker"].encode(), token, count, opts.seconds)
-            if opts.profile == "prefetch" and arm == "base" and result.get("served_queries"):
-                result.update(usable=False, reason="unexpected-prefetch")
-            if (opts.profile == "prefetch" and arm != "base" and result.get("usable")
-                    and not result.get("served_queries")):
-                result["prefetch_unobserved"] = True
+            if opts.profile == "prefetch" and result["usable"]:
+                check_prefetch(arm, result)
             print(json.dumps(dict(arm=arm, clients=count, pair=pair, started_utc_s=stamp, **result)), flush=True)
             if not result["usable"]:
                 return 1

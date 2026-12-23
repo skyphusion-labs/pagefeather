@@ -64,11 +64,16 @@ valid requests including drain. Throughput counts only valid completions
 within the timed interval. CPU samples cover the entire Linux client at
 roughly one-second intervals through drain. Missing CPU data or a peak of
 95% or above disqualifies the window. The first invalid response stops new
-admissions and drains active requests. A base arm serving prefetched queries
-also fails the prefetch run. An enabled arm with no observed prefetch use is
-marked `prefetch_unobserved`. Retain such windows, but do not claim speedups
-from an unobserved operation. Exit 1 stops further windows. Never pool a
-partial block with full repetitions.
+admissions and drains active requests.
+
+In the prefetch profile, `boot_hits` and `nonboot_hits` count valid requests
+that served at least one prefetched query in each phase. Any hit fails the
+base arm. On either enabled arm, if a window contains PHP boots, at least
+one boot must have a hit. Only the warm arm may have non-boot hits, and it
+must have at least one if it serves any non-boot requests. A cold arm with
+no boots and no hits stays usable with `prefetch_unobserved`. Keep that
+window, but do not claim a speedup from an unobserved operation. Exit 1
+stops further windows. Never pool a partial block with full repetitions.
 
 ## Anonymous store replay (#3746)
 
