@@ -23,6 +23,9 @@ export function oneMutant(mutants, args = process.argv.slice(2)) {
   return only;
 }
 
+// A test name is literal text. Escape it before it goes into a pattern: a name with () never matches itself.
+export const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Print the output of the test now. The list at the end has only the names.
 // Filter complete streams before slicing. A cut can hide the start of a path.
 export function survived(mutant, test, { status, signal, stdout, stderr, error }) {

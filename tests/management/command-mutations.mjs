@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../..');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -166,11 +166,11 @@ refuseUnparsed(chosen.map(([id, file, from, to]) => ['Command rule ' + id, file,
 
 function run(root, tests, name) {
   const args = tests === meta
-    ? ['node', ['--test', '--test-reporter=tap', ...name ? ['--test-name-pattern=' + name] : [], join(root, tests)]]
+    ? ['node', ['--test', '--test-reporter=tap', ...name ? ['--test-name-pattern=' + literal(name)] : [], join(root, tests)]]
     : ['deno', ['test', '-A', '--reporter=tap', ...name ? ['--filter=' + name] : [], join(root, tests)]];
   return spawnSync(...args, { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1' } });
 }
-const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + name, 'm');
+const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + literal(name), 'm');
 if (process.argv.includes('--check')) {
   console.log('Verified ' + mutants.length + ' unique command mutation anchors and named tests');
 } else {

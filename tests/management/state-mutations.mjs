@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -669,10 +669,12 @@ if (process.argv.includes('--check')) {
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
+  // A name is literal text, but for \w+: it stands for the provider of a simulated test.
+  const pattern = name => name.split('\\w+').map(literal).join('\\w+');
   function runStore(directory, name, file = 'store_test.mjs') {
     const seconds = name ? ONE_TEST : WHOLE_FILE;
     const args = ['--test', '--test-reporter=tap'];
-    if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + name);
+    if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + pattern(name));
     args.push(join(directory, file));
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000 });
     // A run that did not end by itself is not a red test.
@@ -689,7 +691,7 @@ if (process.argv.includes('--check')) {
     const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
     refuseFailedBaseline(testFile, storeBaseline);
     for (const [number, file, from, to, name] of chosen(list)) {
-      if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(storeBaseline.stdout)) {
+      if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + pattern(name), 'm').test(storeBaseline.stdout)) {
         throw new Error('The store test for ' + number + ' did not run');
       }
       const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
@@ -701,7 +703,7 @@ if (process.argv.includes('--check')) {
         cpSync(join(root, 'package.json'), join(scratch, 'package.json'));
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
-        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(result.stdout)) {
+        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + pattern(name), 'm').test(result.stdout)) {
           survived('Store rule ' + number, name, result);
         } else console.log('Store rule ' + number + ' failed as expected');
       } finally { rmSync(scratch, { recursive: true }); }
