@@ -1,22 +1,24 @@
 // The site add of the local management service (#4328): the executor side of the MUSTs
 // of the threat model. The CLI is a fixture. No test calls a provider.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { issueToken } from './auth.mjs';
 import { actions } from './actions.mjs';
 import { ADD_COMMAND, COMMANDS, PREFLIGHT_COMMAND, checkAddArgv, commandService, liveCommands } from './commands.mjs';
-import { spawnCount } from './execution.mjs';
+import { execute, spawnCount } from './execution.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
-import { SITE_ADD_VAR, holdStore, localCommands, openSiteAdds, stopService } from './hosts/local.mjs';
+import { SITE_ADD_VAR, holdStore, localCommands, openSiteAdds, startLocal, stopService } from './hosts/local.mjs';
 import { addResult } from './public-result.mjs';
 import { migrateStore } from './schema.mjs';
 import { addPaths } from './site-add-paths.mjs';
-import { BUNDLE_FILES, SITE_ADD_TIMEOUT, addOutcome, bundlePin, configRevision, siteAddService } from './site-add.mjs';
+import { BUNDLE_FILES, SITE_ADD_TIMEOUT, addOutcome, bundlePin, cliCache, configRevision, siteAddService } from './site-add.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId } from './store.mjs';
+import { privateRoot } from './tenant-profile.mjs';
 import { schemaText } from './store-contract.mjs';
 import { NOW } from './store-driver.mjs';
 import { LIMITS } from '../deploy/provision/bundle-fetch.mjs';
@@ -50,7 +52,7 @@ function clock(driver) {
 
 // A service with real SQLite, the real command table and a fixture CLI. Tenants a, b and
 // c each have a requester, an approver, a preflight profile and a write profile.
-async function setup(body, { document = addMetadata, add = switches, change, wrap } = {}) {
+async function setup(body, { document = addMetadata, add = switches, change, wrap, extra, build = commandService } = {}) {
   const temp = async prefix => Deno.realPath(await Deno.makeTempDir({ prefix }));
   const dir = await temp('pf-add-'), work = await temp('pf-add-work-'), data = await temp('pf-add-data-');
   const roots = await temp('pf-add-roots-');
@@ -72,13 +74,13 @@ async function setup(body, { document = addMetadata, add = switches, change, wra
     const parts = { dir, work, data, roots, profiles, addProfiles, values };
     await change?.(parts);
     const logged = [];
-    const options = { packageRoot: dir, version: '0.6.0', node, workDir: work, preflight: true, sites: [], profiles,
-      environment: values, log: line => logged.push(line), add: add ? { ...add, profiles: addProfiles } : undefined };
-    const commands = await commandService(options);
-
     const path = join(data, 'store.sqlite');
     const db = new DatabaseSync(path);
     databases.push(db);
+    const options = { packageRoot: dir, version: '0.6.0', node, workDir: work, preflight: true, sites: [], profiles,
+      environment: values, log: line => logged.push(line), add: add ? { database: path, ...add, profiles: addProfiles } : undefined, ...extra };
+    const commands = await build(options);
+
     await migrateStore(sqliteDriver(db), schemaText);
     const { time, driver } = clock(sqliteDriver(db));
     const identity = { storeId: 'store-1', generation: 1, commands: ['site-add'] };
@@ -229,6 +231,14 @@ const badRoots = {
     await Deno.mkdir(addProfiles[0].writeRoot, { mode: 0o700 });
   },
   'around a state folder': ({ addProfiles, data }) => { addProfiles[0].writeRoot = data; },
+  'inside the folder of the database': async ({ addProfiles, data }) => {
+    addProfiles[0].writeRoot = join(data, 'beside');
+    await Deno.mkdir(addProfiles[0].writeRoot, { mode: 0o700 });
+  },
+  'under a link': async ({ addProfiles, roots }) => {
+    await Deno.symlink(roots, join(roots, 'link'));
+    addProfiles[0].writeRoot = join(roots, 'link', 'a');
+  },
   // A root inside the work folder also makes that folder not empty, so the start refuses it.
   'the work folder': ({ addProfiles, work }) => { addProfiles[0].writeRoot = work; },
   'inside the package': async ({ addProfiles, dir }) => {
@@ -255,6 +265,11 @@ const badProfiles = {
   'add_write_root_shared: one root for two tenants': ({ addProfiles }) => { addProfiles[0].writeRoot = addProfiles[1].writeRoot; },
   'add_preflight_profile_missing: no preflight profile': ({ profiles }) => { profiles.shift(); },
   'add_profile_invalid: another field': ({ addProfiles }) => { addProfiles[0].token = 'x'; },
+  'add_profile_invalid: two entries of one tenant': ({ addProfiles, values, roots }) => {
+    mkdirSync(join(roots, 'a2'), { mode: 0o700 });
+    values.WRITE_A2 = 'write-token-a2';
+    addProfiles.push({ ...addProfiles[0], tokenEnv: 'WRITE_A2', writeRoot: join(roots, 'a2') });
+  },
 };
 for (const [label, change] of Object.entries(badProfiles)) {
   Deno.test('W13 ' + label, () => setup(async f => {
@@ -576,3 +591,305 @@ Deno.test('W7 a second service on one store is refused and changes no row', () =
   } finally { first.close(); }
   (await holdStore(f.path)).close();
 }));
+
+Deno.test('W14 a stop that begins while the claim is in the store waits for that run', () => {
+  let entered, gate;
+  const inClaim = new Promise(done => { entered = done; });
+  const open = new Promise(done => { gate = done; });
+  return setup(async f => {
+    await f.hold();
+    await f.reply(envelope('blog', 0, ['install']));
+    const sent = await f.submit();
+    const approving = f.approve(sent);
+    await inClaim;
+    const events = [];
+    // The server waits for the request that is open, as Deno.serve does.
+    const stopped = stopService({ service: f.service, server: { shutdown: async () => { await approving; events.push('server'); } },
+      lock: { close: () => events.push('lock') }, exit: () => events.push('exit') })();
+    gate();
+    assert.equal((await approving).kind, 'started');
+    await until(() => f.starts().length === 1);
+    await sleep(100);
+    assert.deepEqual(events, ['server']);
+    await f.release();
+    await stopped;
+    assert.deepEqual(events, ['server', 'lock', 'exit']);
+    assert.equal(f.rows('operations')[0].state, 'completed');
+  }, { wrap: store => ({ ...store, operations: { ...store.operations, claim: async input => {
+    entered();
+    await open;
+    return store.operations.claim(input);
+  } } }) });
+});
+
+// The supervisor with `--keep`, as the service starts it, with a CLI of this source.
+async function runner(source, body, duration = 20000) {
+  const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-runner-' }));
+  try {
+    const entry = join(dir, 'cli.mjs'), keep = join(dir, 'envelope.json');
+    await Deno.writeTextFile(entry, "import { writeFileSync } from 'node:fs';\n" +
+      "const late = () => writeFileSync(new URL('./late', import.meta.url), '');\n" +
+      "writeFileSync(new URL('./started', import.meta.url), '');\n" + source);
+    const script = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
+    const command = new Deno.Command(node, { args: [script, '--keep', keep, String(duration), entry], clearEnv: true,
+      stdin: 'null', stdout: 'piped', stderr: 'piped' });
+    await body({ dir, keep, command, started: () => until(() => existsSync(join(dir, 'started'))),
+      late: () => existsSync(join(dir, 'late')) });
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
+const slow = 'setTimeout(late, 2500);\n';
+
+Deno.test('W14 the supervisor ends a run at its limit when the service is gone', () => runner(slow,
+  async ({ command, started, late, keep }) => {
+    const child = command.spawn();
+    await started();
+    await Promise.all([child.stdout.cancel(), child.stderr.cancel()]);
+    assert.equal((await child.status).code, 124);
+    await sleep(3000);
+    assert.equal(late(), false, 'the CLI went on');
+    assert.equal(existsSync(keep), false);
+  }, 800));
+
+Deno.test('W14 SIGTERM ends the supervisor of an add and its CLI', () => runner(slow, async ({ command, started, late }) => {
+  const child = command.spawn();
+  await started();
+  child.kill('SIGTERM');
+  await Promise.all([child.stdout.cancel(), child.stderr.cancel()]);
+  assert.equal((await child.status).code, 124);
+  await sleep(3000);
+  assert.equal(late(), false, 'the CLI went on');
+}));
+
+Deno.test('W14 SIGQUIT does not end the supervisor of an add', () => supervised(async child => {
+  child.kill('SIGQUIT');
+  await Promise.all([child.stdout.cancel(), child.stderr.cancel()]);
+}));
+
+for (const [label, source] of Object.entries({
+  'no reply': '',
+  'a reply above the limit': "process.stdout.write('x'.repeat(1100000));\n",
+})) {
+  Deno.test('SHOULD-1 the supervisor keeps no file for ' + label, () => runner(source, async ({ command, keep }) => {
+    assert.equal((await command.output()).code, 0);
+    assert.equal(existsSync(keep), false);
+  }));
+}
+
+Deno.test('SHOULD-1 the supervisor does not replace a file that is there', () => runner("console.log('new');\n",
+  async ({ command, keep }) => {
+    writeFileSync(keep, 'old', { mode: 0o600 });
+    assert.equal((await command.output()).code, 0);
+    assert.equal(readFileSync(keep, 'utf8'), 'old');
+  }));
+
+Deno.test('W14 standard error above the limit is dropped and does not end a run that writes', async () => {
+  const noisy = "process.stderr.write('x'.repeat(1200000));\nsetTimeout(() => { late(); " +
+    "console.log(JSON.stringify({ schema: 1, command: 'site add', code: 0, ok: true })); }, 700);\n";
+  await runner(noisy, async ({ command, dir, keep, late }) => {
+    assert.equal((await command.output()).stderr.length, 1048576);
+    await Promise.all([Deno.remove(keep), Deno.remove(join(dir, 'late'))]);
+    const result = await execute({ node, entry: join(dir, 'cli.mjs'), args: [], cwd: dir, timeout: 20000, maxBytes: 1048576,
+      env: { CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: 'a' }, keep });
+    assert.equal(result.kind, 'result');
+    assert.ok(late() && existsSync(keep));
+  });
+});
+
+// A store that gives this site name to the service, and keeps the real one in the database.
+const named = name => store => ({ ...store,
+  operations: { ...store.operations,
+    getAdd: async input => { const row = await store.operations.getAdd(input); return row && { ...row, site: name }; },
+    claim: input => store.operations.claim({ ...input, site: 'blog' }),
+    finish: input => store.operations.finish({ ...input, site: 'blog' }) },
+  approvals: { ...store.approvals, issue: input => store.approvals.issue({ ...input, site: 'blog' }) } });
+
+async function refusedAtTheCall(f) {
+  const sent = await f.submit();
+  const end = await noStart(async () => {
+    assert.equal((await f.approve(sent)).kind, 'started');
+    await until(() => f.rows('operations')[0].state !== 'running');
+    return f.rows('operations')[0].state;
+  }, f.service);
+  assert.equal(end, 'unknown');
+  assert.deepEqual(f.starts(), []);
+}
+
+Deno.test('W11 a value that does not match its pattern starts nothing', () =>
+  setup(refusedAtTheCall, { wrap: named('Blog') }));
+
+Deno.test('W11 a changed row of the command table starts nothing', async () => {
+  const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-row-' }));
+  try {
+    const source = readFileSync(new URL('./commands.mjs', import.meta.url), 'utf8');
+    const flag = "'--retry-file', { value: 'retryFile' }";
+    assert.ok(source.includes(flag));
+    const copy = join(dir, 'commands.mjs');
+    await Deno.writeTextFile(copy, source.replace(flag, "'--resume', " + flag)
+      .replaceAll("from './", "from '" + new URL('./', import.meta.url).href));
+    const changed = await import(pathToFileURL(copy).href);
+    assert.ok(changed.COMMANDS[ADD_COMMAND].argv.includes('--resume'));
+    await setup(refusedAtTheCall, { build: changed.commandService });
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+Deno.test('W12 a file in the work folder before the claim leaves the add queued', () => setup(async f => {
+  const sent = await f.submit();
+  await Deno.writeTextFile(join(f.work, 'stray'), '');
+  assert.deepEqual(await noStart(() => f.approve(sent), f.service), { kind: 'unavailable' });
+  assert.equal(f.rows('operations')[0].state, 'queued');
+  assert.ok(f.logged.includes('pagefeather management: work_folder_refused'), f.logged.join());
+  await Deno.remove(join(f.work, 'stray'));
+}));
+
+Deno.test('W12 a file in the work folder after the claim starts nothing', () => setup(async f => {
+  const sent = await f.submit();
+  const end = await noStart(async () => {
+    assert.equal((await f.approve(sent)).kind, 'started');
+    return f.ended(sent);
+  }, f.service);
+  assert.equal(end.state, 'unknown');
+}, { wrap: (store, { work }) => ({ ...store, operations: { ...store.operations, claim: async input => {
+  const result = await store.operations.claim(input);
+  await Deno.writeTextFile(join(work, 'stray'), '');
+  return result;
+} } }) }));
+
+Deno.test('W15 a finish that throws is tried one more time, as unknown with no result', () => {
+  let calls = 0;
+  return setup(async f => {
+    const end = await f.run(0, ['install']);
+    assert.equal(end.state, 'unknown');
+    assert.deepEqual([end.steps, f.rows('operations')[0].result, calls], [[], 'null', 2]);
+  }, { wrap: store => ({ ...store, operations: { ...store.operations, finish: async input => {
+    if (++calls === 1) throw new Error('Invalid store input: result');
+    return store.operations.finish(input);
+  } } }) });
+});
+
+Deno.test('W15 a second finish does not replace a state that is stored', () => {
+  let calls = 0;
+  return setup(async f => {
+    await f.reply(envelope('blog', 0, ['install']));
+    const sent = await f.submit();
+    await f.approve(sent);
+    await f.service.stop();
+    assert.deepEqual([(await f.look(sent)).state, calls], ['completed', 2]);
+    assert.ok(f.logged.includes('pagefeather management: add_finish_not_stored'), f.logged.join());
+  }, { wrap: store => ({ ...store, operations: { ...store.operations, finish: async input => {
+    const result = await store.operations.finish(input);
+    if (++calls === 1) throw new Error('lost');
+    return result;
+  } } }) });
+});
+
+Deno.test('W18 the add needs a work folder', () => setup(async f => {
+  assert.equal(f.service.available('a'), false);
+  assert.ok(f.logged.includes('pagefeather management: add_work_folder_missing'), f.logged.join());
+}, { extra: { workDir: undefined } }));
+
+Deno.test('W12 a write root in the cache folder of the CLI makes the add unavailable', async () => {
+  let home;
+  await setup(async f => {
+    assert.equal(f.service.available('a'), false, f.logged.join());
+    assert.ok(f.logged.includes('pagefeather management: add_write_root_refused'), f.logged.join());
+  }, { add: { ...switches, home: () => home }, change: async ({ addProfiles, roots }) => {
+    home = join(roots, 'home');
+    addProfiles[0].writeRoot = join(home, '.cache', 'pagefeather', 'a');
+    await Deno.mkdir(addProfiles[0].writeRoot, { recursive: true, mode: 0o700 });
+  } });
+});
+
+Deno.test('W18 a service user with no home gives no add, and preflight stays on', () => setup(async f => {
+  assert.equal(f.service.available('a'), false);
+  assert.ok(f.logged.includes('pagefeather management: add_home_unavailable'), f.logged.join());
+  assert.equal((await f.commands.run(PREFLIGHT_COMMAND, 'a', { name: 'blog' })).kind, 'preflight');
+}, { add: { ...switches, home: () => { throw new Error('no passwd entry'); } } }));
+
+Deno.test('W12 the cache folder comes from the passwd entry and not from HOME', () => {
+  const before = Deno.env.get('HOME');
+  Deno.env.set('HOME', '/nonexistent-home');
+  try { assert.equal(cliCache(), join(userInfo().homedir, '.cache', 'pagefeather')); } finally { Deno.env.set('HOME', before); }
+});
+
+Deno.test('W12 a write root of another user is refused', () => setup(async f => {
+  const root = f.addProfiles[0].writeRoot, real = process.getuid;
+  assert.equal(await privateRoot(root), true);
+  process.getuid = () => real() + 1;
+  try { assert.equal(await privateRoot(root), false); } finally { process.getuid = real; }
+}));
+
+Deno.test('W7 a recovery that does not succeed stops the start and frees the lock', () => setup(async f => {
+  await leftRunning(f, 'a', 'blog');
+  const unreadable = { exec: text => f.db.exec(text), prepare: text => {
+    if (text.includes("state = 'running'")) throw new Error('busy');
+    return f.db.prepare(text);
+  } };
+  for (const [db, identity] of [[unreadable, f.identity], [f.db, { ...f.identity, generation: 2 }]]) {
+    await assert.rejects(openSiteAdds({ path: f.path, db, identity, commands: f.commands }),
+      /left running could not be set to unknown/);
+    (await holdStore(f.path)).close();
+  }
+}));
+
+// startLocal with the add on. The listener, the signals and the exit are recorded.
+async function started(f, body) {
+  const config = join(f.data, 'status.json');
+  await Deno.writeTextFile(config, JSON.stringify({ packageRoot: f.dir, version: '0.6.0', node, sites: [], preflight: true,
+    profiles: f.profiles, addProfiles: f.addProfiles, workDir: f.work }));
+  const env = { ...f.values, PF_MANAGEMENT_SQLITE: f.path, PF_MANAGEMENT_STATUS_CONFIG: config,
+    PF_MANAGEMENT_WRITES: 'test-change', PF_MANAGEMENT_SITE_ADD: 'site-add', PF_MANAGEMENT_STORE_ID: 'store-1',
+    PF_MANAGEMENT_GENERATION: '1' };
+  const before = Object.keys(env).map(name => [name, Deno.env.get(name)]);
+  const real = { serve: Deno.serve, listen: Deno.addSignalListener, exit: Deno.exit, error: console.error };
+  const seen = { serve: 0, rows: null, held: null, signals: new Map(), errors: [], exits: [] };
+  Object.entries(env).forEach(([name, value]) => Deno.env.set(name, value));
+  Deno.serve = () => {
+    seen.serve++;
+    seen.rows = f.rows('operations').map(row => row.state);
+    seen.held = holdStore(f.path).then(lock => (lock.close(), false), () => true);
+    return { shutdown: async () => {} };
+  };
+  Deno.addSignalListener = (signal, listener) => seen.signals.set(signal, listener);
+  Deno.exit = code => seen.exits.push(code);
+  console.error = line => seen.errors.push(line);
+  try { await body(seen); } finally {
+    await seen.signals.get('SIGTERM')?.();
+    Object.assign(Deno, { serve: real.serve, addSignalListener: real.listen, exit: real.exit });
+    console.error = real.error;
+    for (const [name, value] of before) value === undefined ? Deno.env.delete(name) : Deno.env.set(name, value);
+  }
+}
+
+Deno.test('W7 the service takes the store and recovers before it listens, and stops on a signal', () => setup(async f => {
+  await leftRunning(f, 'a', 'blog');
+  await started(f, async seen => {
+    await startLocal();
+    assert.equal(seen.serve, 1);
+    assert.deepEqual(seen.rows, ['unknown']);
+    assert.equal(await seen.held, true, 'no lock at the listen');
+    assert.deepEqual([...seen.signals.keys()], ['SIGINT', 'SIGTERM', 'SIGHUP']);
+    await seen.signals.get('SIGHUP')();
+    assert.deepEqual(seen.exits, [0]);
+    (await holdStore(f.path)).close();
+  });
+}));
+
+Deno.test('W7 a service that cannot take the store does not listen', () => setup(async f => {
+  const first = await holdStore(f.path);
+  try {
+    await started(f, async seen => {
+      await assert.rejects(startLocal(), /Another management service holds this store/);
+      assert.equal(seen.serve, 0);
+    });
+  } finally { first.close(); }
+}));
+
+Deno.test('W12 the local host gives the folder of its database to the write root check', () => setup(async f => {
+  await started(f, async seen => {
+    await startLocal();
+    assert.ok(seen.errors.includes('pagefeather management: add_write_root_refused'), seen.errors.join());
+  });
+}, { change: async ({ addProfiles, data }) => {
+  addProfiles[0].writeRoot = join(data, 'beside');
+  await Deno.mkdir(addProfiles[0].writeRoot, { mode: 0o700 });
+} }));
