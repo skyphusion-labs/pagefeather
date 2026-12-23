@@ -303,16 +303,16 @@ cases use each kind of work. A host cannot.
 | The copy keeps the history, and repeats nothing | the copy | The rows and the audit record are equal. No token, challenge, approval or queued work of the source works |
 | A passkey of the source is refused | the copy | It is off after the move. The operator can enable it only with the same host name. After that it works |
 | After a write of the copy | the copy | Only a move into a new store goes back |
-| No kind of write from the old writer changes a store | the source | 29 kinds of write are refused, and no row changes. Each kind wins with the current writer |
+| No kind of write from the old writer changes a store | the source | 30 kinds of write are refused, and no row changes. Each kind wins with the current writer |
 | A pause while clients write | the source | In 12 rounds, eight client processes write while the operator pauses the store. No write is stored after the pause. One client keeps generation 1 and stores nothing |
 | A whole move while clients write | the source | The clients also write during the export and after it. Each write that won is in the copy, and no later one is stored |
 | The control | the source | Red |
 
 The control is a store whose writes do not look at the writer row. It must store
-a write after a pause. Then the old writer sends each of the 29 kinds of write to
+a write after a pause. Then the old writer sends each of the 30 kinds of write to
 it. The check of the refusal must be red for each kind, because the write wins.
 The result file gives the number as `redKinds`, and the names of the other kinds
-as `notRed`. With 28 or fewer, the run fails. Kinds that do not need each other
+as `notRed`. With 29 or fewer, the run fails. Kinds that do not need each other
 run at the same time, to keep the run short. The control does not test the second
 part of the check, which compares all rows. An offline test does that.
 
@@ -323,7 +323,7 @@ on 2026-12-22 was `not valid` for this reason: 5 of 12 rounds, with no fault
 whole move uses the real wait of 15 seconds two times. The other cases use no
 wait, so they do not test a write that the provider loses. If a reply is lost in
 one of the first four cases, the case starts again on an empty store, at most 2
-times. The 29 kinds of the control also start again after a lost reply. In the
+times. The 30 kinds of the control also start again after a lost reply. In the
 whole move the operator sends a step again with the same claim ID. A wrong answer
 is never tried again.
 
