@@ -129,8 +129,9 @@ These runs used the same runtime (`2448cd24`) with extra log lines, on one stand
 | Memory fix only | 3 windows, with extra reads | 12,449 | 268 | No free file descriptors from run 2,037 of the runtime |
 | Memory fix, and files closed in the loader | 4 windows, with 801 extra reads | 15,310 | 0 | Nothing. One runtime served 2,722 runs, with 63.9 MiB of heap in the last three windows |
 | Today's, with the open-file guard | 5 windows, no extra reads | 20,104 | 0 | Nothing. The guard replaced the runtime twice, at 3,073 open files and about 1,528 runs |
+| The next engine (`engine-lean-b640f58b`, both fixes), with the guard | 4 windows, with 812 extra reads | 17,404 | 0 | Nothing. One runtime served the whole run at 63.9 MiB of heap, and the guard did not act |
 
-- In the last row, 57 answers had status 200 but failed the client's check, because the reader evidence was missing ([#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989)). The first row had 30 of these. The two rows with the memory fix had none.
+- In the row for today's engine with the guard, 57 answers had status 200 but failed the client's check, because the reader evidence was missing ([#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989)). The first row had 30 of these. The rows with the memory fix had none.
 - When the guard replaces a runtime, requests that need PHP wait for the new one. The slowest answers took about 4 s.
 - These runs did not check the full write history. They count HTTP answers and the client's own checks.
 - They do not prove what caused the four failures of the first run.
