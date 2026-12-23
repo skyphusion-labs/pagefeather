@@ -285,7 +285,12 @@ Deno.test('#4248 capabilities name the CLI and Node versions of a host that runs
 }));
 
 Deno.test('#4248 a Node file that gives no version leaves it out of the reply', () => setup(async f => {
-  const commands = await commandService({ packageRoot: f.dir, version: '0.6.0', node: '/usr/bin/false', sites: [],
-    environment: {}, log: () => {} });
-  assert.deepEqual(await commands.versions(), { cli: '0.6.0' });
+  // A version with a failed exit, and a good exit with text that is not a version.
+  for (const [label, script] of [['failed', 'echo v1.2.3\nexit 1'], ['text', 'echo v1.2.3-and-more']]) {
+    const node = join(f.dir, 'node-' + label);
+    await Deno.writeTextFile(node, '#!/bin/sh\n' + script + '\n', { mode: 0o700 });
+    const commands = await commandService({ packageRoot: f.dir, version: '0.6.0', node, sites: [], environment: {},
+      log: () => {} });
+    assert.deepEqual(await commands.versions(), { cli: '0.6.0' }, label);
+  }
 }));
