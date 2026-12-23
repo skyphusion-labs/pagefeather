@@ -15,6 +15,7 @@ if [ "$SRC" != "$ARM/research/repeat-4380" ]; then
   cp "$SRC"/*.mjs "$SRC"/*.py "$SRC"/*.php "$SRC"/*.sh "$ARM/research/repeat-4380/"
 fi
 ( cd "$ARM" && npm ci --prefix deploy/tools && npm ci --prefix runtime )
+( cd "$ARM/runtime" && bash ./prepare.sh )
 cd "$ARM/runtime"
 # The primed build of approach A: the steps of deploy/a-settings.sh a_build_primed, with the ledger added
 # to site.zip before its remote pack is cut.

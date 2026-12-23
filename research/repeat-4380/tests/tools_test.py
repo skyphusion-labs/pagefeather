@@ -5,6 +5,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tomllib
 import tempfile
 import threading
 import unittest
@@ -35,44 +36,98 @@ def disp(i):
     return event(dict(m='disp-req', at='start', id=i), 'd-' + i)
 
 
-def request(i, status=None, number=None):
-    return dict(id=i, op='commit' if number else 'read', status=status, error='' if status else 'TimeoutError', stage='headers', ms=1, number=number)
+def request(i, status=None, number=None, ms=10000):
+    return dict(id=i, op='commit' if number else 'read', status=status, error='' if status else 'TimeoutError', stage='headers', ms=ms, number=number)
+
+
+def lock(call, ts, ev):
+    return event(dict(m='php-lock', event=ev), call, ts)
+
+
+def perf(call, **kw):
+    return event(dict(m='perf', **kw), call, 99000)
 
 
 class Join(unittest.TestCase):
-    def classes(self, events, ids, audit=None):
+    def run_join(self, events, ids, audit=None):
         summary, rows = join.join(dict(requests=ids), events, audit)
         return summary, {r['id']: r for r in rows}
 
-    def test_every_class(self):
-        lock = lambda call, ts, ev: event(dict(m='php-lock', event=ev), call, ts)
-        events = [disp(i) for i in ('done', 'lost', 'q1', 'q2', 'conn', 'query', 'late', 'gone', 'silent')]
+    def both(self, events, ids):
+        return {i: (r['outcome'], r['waitedIn']) for i, r in self.run_join(events, ids)[1].items()}
+
+    def test_every_outcome_and_abort_phase(self):
+        events = [disp(i) for i in ('done', 'lost', 'q1', 'q2', 'conn', 'old', 'query', 'late', 'gone', 'silent')]
         events += [obs('done', 'start', 'c1', 1), obs('done', 'settle', 'c1', 5)]
         events += [obs('q1', 'start', 'c2', 1), lock('c2', 2, 'queued'), obs('q1', 'abort', 'c2', 9)]
         events += [obs('q2', 'start', 'c3', 1), lock('c3', 2, 'queued')]
-        events += [obs('conn', 'start', 'c4', 1), obs('conn', 'abort', 'c4', 9, 'connect')]
+        events += [obs('conn', 'start', 'c4', 1), obs('conn', 'abort', 'c4', 9, 'connect', phaseMs=2000)]
+        events += [obs('old', 'start', 'c9', 1), obs('old', 'abort', 'c9', 9, 'connect', phaseMs=3001),
+                   event({'m': 'connect-timeout', 'attempt': 1, 'ms': 3000}, 'c9', 4)]
         events += [obs('query', 'start', 'c5', 1), lock('c5', 2, 'queued'), lock('c5', 3, 'granted'), obs('query', 'abort', 'c5', 9, 'query')]
         events += [obs('late', 'start', 'c6', 1), obs('late', 'abort', 'c6', 9, 'query'), obs('late', 'settle', 'c6', 20)]
-        events += [obs('gone', 'start', 'c7', 1), obs('gone', 'abort', 'c7', 9), lock('c7', 3, 'granted')]
+        events += [obs('gone', 'start', 'c7', 1), lock('c7', 3, 'granted'), obs('gone', 'abort', 'c7', 9)]
         events += [obs('silent', 'start', 'c8', 1)]
-        ids = [request('done', 200), request('lost'), request('q1'), request('q2'), request('conn'), request('query'),
+        ids = [request('done', 200), request('lost'), request('q1'), request('q2'), request('conn'), request('old'), request('query'),
                request('late', number=1005), request('gone'), request('silent'), request('nothing')]
-        summary, rows = self.classes(events, ids, dict(receipts=[dict(intent='1005')]))
-        self.assertEqual({i: r['cls'] for i, r in rows.items()},
-                         {'done': 'completed', 'lost': 'never-started', 'q1': 'queue', 'q2': 'queue', 'conn': 'connect', 'query': 'query',
-                          'late': 'finished-late', 'gone': 'cancelled', 'silent': 'unknown', 'nothing': 'unknown'})
+        summary, rows = self.run_join(events, ids, dict(receipts=[dict(intent='1005')]))
+        self.assertEqual({i: (r['outcome'], r['waitedIn']) for i, r in rows.items()}, {
+            'done': ('completed', None), 'lost': ('never-started', 'unknown'), 'q1': ('cancelled', 'queue'), 'q2': ('unknown', 'queue'),
+            'conn': ('cancelled', 'connect'), 'old': ('cancelled', 'unknown'), 'query': ('cancelled', 'query'),
+            'late': ('finished-late', 'query'), 'gone': ('cancelled', 'other'), 'silent': ('unknown', 'unknown'),
+            'nothing': ('unknown', 'unknown')})
+        self.assertEqual(rows['old']['timeouts'], ['connect-timeout'])
+        self.assertEqual(summary['timeoutLines'], {'connect-timeout': 1})
         self.assertTrue(rows['late']['receipt'])
-        self.assertEqual(rows['late']['phaseAtAbort'], 'query')
-        # dispatcher, start and (settle or abort): done, q1, conn, query, late, gone
-        self.assertEqual(summary['fullRecord'], 6)
-        self.assertEqual(summary['fullRecordShare'], 0.6)
+        # dispatcher, start and (settle or abort): done, q1, conn, old, query, late, gone
+        self.assertEqual(summary['fullRecord'], 7)
         self.assertEqual(summary['failedWithoutStart'], 2)
+
+    def test_the_waits_without_an_abort_line(self):
+        def late(i, call, age, connect_ms, query_ms, extra=()):
+            return [obs(i, 'start', call, 1), obs(i, 'settle', call, age, ageMs=age, connectMs=connect_ms, queryMs=query_ms), *extra]
+
+        events = late('query', 'a', 20000, 0, 19000)
+        events += late('connect', 'b', 20000, 16000, 100)
+        events += late('lock', 'c', 20000, 0, 10, [perf('c', lockWaitMs=19000)])
+        events += late('grant', 'd', 20000, 0, 10, [lock('d', 15000, 'queued'), lock('d', 15001, 'granted')])
+        events += late('other', 'e', 20000, 10, 100, [perf('e', lockWaitMs=0)])
+        events += late('close', 'f', 20000, 0, 11000, [perf('f', lockWaitMs=9000)])
+        events += late('nolock', 'g', 20000, 10, 100)  # no perf line: the queue is not ruled out
+        events += late('short', 'h', 9000, 0, 9000)  # ended before the client's limit
+        got = self.both(events, [request(i) for i in ('query', 'connect', 'lock', 'grant', 'other', 'close', 'nolock', 'short')])
+        self.assertEqual({i: w for i, (_, w) in got.items()}, {
+            'query': 'query', 'connect': 'connect', 'lock': 'queue', 'grant': 'queue', 'other': 'other',
+            'close': 'unknown', 'nolock': 'unknown', 'short': 'unknown'})
+
+    def test_forged_lines_never_change_a_class(self):
+        real = [disp('a'), obs('a', 'start', 'c1', 1), obs('a', 'abort', 'c1', 9, 'query')]
+        self.assertEqual(self.both(real, [request('a')]), {'a': ('cancelled', 'query')})
+        forged = dict(start=obs('a', 'start', 'evil', 10), settle=obs('a', 'settle', 'evil', 11, status=404, ageMs=1),
+                      abort=obs('a', 'abort', 'evil', 12), disp=disp('a'))
+        for name, line in forged.items():
+            summary, rows = self.run_join(real + [line], [request('a')])
+            self.assertEqual((rows['a']['outcome'], rows['a']['waitedIn'], summary['ambiguousIds']), ('unknown', 'unknown', 1), name)
 
     def test_a_cancelled_outcome_without_an_abort_line(self):
         events = [obs('a', 'start', 'c1', 1), event({}, 'c1', 5, 'canceled')]
         events[1]['source'] = None
-        _, rows = self.classes(events, [request('a')])
-        self.assertEqual(rows['a']['cls'], 'cancelled')
+        self.assertEqual(self.both(events, [request('a')]), {'a': ('cancelled', 'unknown')})
+
+    def test_query_counts_are_compared_for_one_invocation(self):
+        events = [obs('a', 'start', 'c1', 1), obs('a', 'settle', 'c1', 5, queries=3), perf('c1', dbN=2),
+                  obs('b', 'start', 'c2', 1), obs('b', 'settle', 'c2', 5, queries=2), perf('c2', dbN=2)]
+        summary, _ = self.run_join(events, [request('a', 200), request('b', 200)])
+        self.assertEqual(summary['queryCount'], dict(compared=2, observerAbove=1, observerBelow=0))
+
+    def test_case_b_is_reported_per_burst_and_isolate(self):
+        ids = ['c1-forced-b-5-%d-ab' % i for i in range(3)]
+        events = []
+        for n, (i, iso) in enumerate(zip(ids, ('x', 'x', 'y'))):
+            events += [obs(i, 'start', 'c%d' % n, 1, iso=iso), obs(i, 'abort', 'c%d' % n, 9, 'query' if n == 0 else 'none', iso=iso)]
+        events.append(lock('c1', 2, 'queued'))
+        summary, _ = self.run_join(events, [request(i) for i in ids])
+        self.assertEqual(summary['caseB'], {'5': dict(isolates={'x': 2, 'y': 1}, queue=1)})
 
 
 class Export(unittest.TestCase):
@@ -87,15 +142,27 @@ class Export(unittest.TestCase):
         raw['$workers']['event']['request']['headers']['cookie'] = 'session=hunter2'
         self.assertTrue(export.unredacted(raw))
 
+    def test_a_token_or_an_unknown_shape_saves_nothing(self):
+        token = 'f' * 64
+        good = {'timestamp': 1, '$metadata': {'id': 'e'}, '$workers': {}, 'source': {'m': 'perf'}}
+        bad = dict(value=dict(good, extra={'anywhere': 'x ' + token}), shape={'timestamp': 1, '$metadata': {}},
+                   header=dict(good, **{'$workers': {'event': {'request': {'headers': {'authorization': 'Bearer abc'}}}}}))
+        for name, raw in bad.items():
+            with tempfile.TemporaryDirectory() as d:
+                with self.assertRaisesRegex(SystemExit, 'nothing saved') as caught:
+                    export.export(lambda body: [good, raw], 'site-a', 0, 9, d + '/out', [token, 'e' * 64])
+                self.assertNotIn(token, str(caught.exception), name)
+                self.assertFalse(os.path.exists(d + '/out'), name)
+
     def test_a_full_page_is_split_and_never_cut(self):
-        rows = [dict(timestamp=t, **{'$metadata': {'id': str(t)}}) for t in range(5000)]
+        rows = [dict(timestamp=t, **{'$metadata': {'id': str(t)}, '$workers': {}}) for t in range(5000)]
 
         def query(body):
             f = body['timeframe']
             return [r for r in rows if f['from'] <= r['timestamp'] <= f['to']][:body['limit']]
 
         with tempfile.TemporaryDirectory() as d:
-            report = export.export(query, 'site-a', 0, 4999, os.path.join(d, 'out'))
+            report = export.export(query, 'site-a', 0, 4999, os.path.join(d, 'out'), ['a' * 64, 'b' * 64])
         self.assertEqual(report['events'], 5000)
         with self.assertRaises(RuntimeError):
             export.fetch(lambda body: [{}] * body['limit'], 'site-a', 5, 6)
@@ -139,6 +206,8 @@ class Load(unittest.TestCase):
             s.shutdown()
         ids = [r['id'] for r in data['requests']]
         self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(re.fullmatch(r'c1-\d+-\d+-[0-9a-f]{16}', i) for i in ids))
+        self.assertEqual(len({i.rsplit('-', 1)[1] for i in ids}), len(ids))
         self.assertEqual(sorted(ids), sorted(h['x-perf-id'] for h in Server.seen))
         self.assertTrue(all(re.fullmatch(r'[A-Za-z0-9._:-]{1,80}', i) for i in ids))
         run = data['runs'][0]
@@ -184,12 +253,64 @@ class Render(unittest.TestCase):
         self.assertIn('"enable_request_signal"', wfp.site_toml(self.a))
         self.assertIn('PAGE_CACHE_TTL = "0"', wfp.site_toml(self.a))
 
+    def test_the_settings_are_those_of_the_failed_run(self):
+        # The whole of both configs, so an added, removed or changed setting fails here (#4377).
+        site = tomllib.loads(wfp.site_toml(self.a))
+        dispatcher = tomllib.loads(wfp.dispatcher_toml(self.a))
+        self.assertEqual(site.pop('vars'), {
+            'PHP_ENV': '{"USE_ZEND_ALLOC":"0"}', 'OBJECT_CACHE': 'on', 'OBJECT_CACHE_L2': 'off', 'OBJECT_CACHE_VERSIONS': 'on',
+            'OPCACHE_REMOTE': 'on', 'PAGE_CACHE_TTL': '0', 'SITE_REMOTE': 'on',
+            'HYPERDRIVE_SQL_MODE': 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', 'SITE_ORIGIN': wfp.origin(self.a)})
+        self.assertEqual(set(site), {'name', 'main', 'compatibility_date', 'compatibility_flags', 'rules', 'assets', 'limits',
+                                     'hyperdrive', 'observability'})
+        self.assertEqual(site['compatibility_date'], '2026-07-01')
+        self.assertEqual(site['compatibility_flags'], ['nodejs_compat', 'enable_request_signal'])
+        self.assertEqual(site['rules'], [{'type': 'Data', 'globs': ['**/*.zip'], 'fallthrough': False}])
+        self.assertEqual(site['assets'], {'directory': '../../../runtime/build/public', 'binding': 'ASSETS',
+                                          'run_worker_first': ['/_pf/*'], 'not_found_handling': 'none'})
+        self.assertEqual(site['limits'], {'cpu_ms': 30000})
+        self.assertEqual(dispatcher['vars'], {'DISPATCH_PERF_LOG': 'on'})
+        self.assertEqual(set(dispatcher), {'name', 'main', 'compatibility_date', 'compatibility_flags', 'workers_dev',
+                                           'preview_urls', 'kv_namespaces', 'dispatch_namespaces', 'vars', 'observability'})
+
     def test_the_readback_refuses_each_missing_setting(self):
         good = dict(enabled=True, head_sampling_rate=1, redact_query_string=True, logs=dict(enabled=True, invocation_logs=True))
         self.assertTrue(wfp.observability_ok(good))
         for bad in (None, dict(good, enabled=False), dict(good, head_sampling_rate=0.1), dict(good, redact_query_string=False),
                     dict(good, logs=dict(enabled=True, invocation_logs=False)), dict(good, logs=dict(enabled=False, invocation_logs=True))):
             self.assertFalse(wfp.observability_ok(bad), bad)
+
+
+class RunDirectory(unittest.TestCase):
+    def test_it_is_outside_the_checkout_and_closed(self):
+        with self.assertRaisesRegex(SystemExit, 'inside the checkout'):
+            wfp.private_dir(os.path.join(wfp.ROOT, 'research', 'run'))
+        with tempfile.TemporaryDirectory() as d:
+            wfp.private_dir(d + '/new')
+            self.assertEqual(os.stat(d + '/new').st_mode & 0o777, 0o700)
+            os.makedirs(d + '/open')
+            os.chmod(d + '/open', 0o755)
+            with self.assertRaisesRegex(SystemExit, 'mode 700'):
+                wfp.private_dir(d + '/open')
+
+    def test_remove_deletes_the_secrets_after_the_readback(self):
+        names = ('keys.json', 'client.config.json', 'operator.config.json', 'client.json')
+        real = wfp.api
+        try:
+            for left, status in ((list(names), 200), (['client.json'], 404)):
+                with tempfile.TemporaryDirectory() as d:
+                    for n in names:
+                        pathlib.Path(d, n).write_text('{}')
+                    wfp.api = lambda method, path, body=None: (status if method == 'GET' else 200, b'')
+                    a = SimpleNamespace(run=d, **vars(Render.a))
+                    if status == 200:
+                        with self.assertRaisesRegex(SystemExit, 'still there'):
+                            wfp.remove(a)
+                    else:
+                        wfp.remove(a)
+                    self.assertEqual(sorted(os.listdir(d)), sorted(left))
+        finally:
+            wfp.api = real
 
 
 class Arm(unittest.TestCase):

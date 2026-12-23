@@ -3,13 +3,14 @@
     python3 -B load.py client.config.json client.json
 
 The config is {"origin": "https://...", "load_key": "...", "window": "c1"}. It holds no operator token.
-Every request carries a unique x-perf-id. Every request is recorded, failed or not."""
+Every request carries a unique x-perf-id with 64 random bits. Every request is recorded, failed or not."""
 import collections
 import concurrent.futures as cf
 import http.client
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -71,7 +72,7 @@ def run(origin, key, window, clients=100, writers=4, seconds=120, timeout=35):
             number = (90000 if op == 'abort' else 1000) + 4 * k + i
             slot = (i + k) % 8
             path = '/%s/%d/%d' % (op, number, slot) if writer else '/wp-json/wc/store/v1/products/%d' % PRODUCT_IDS[slot]
-            rid = '%s-%d-%d' % (window, i, k)
+            rid = '%s-%d-%d-%s' % (window, i, k, secrets.token_hex(8))  # random: a stranger cannot name it
             t = time.monotonic()
             sent = time.time()
             status, error, version, stage, ray, info = None, '', number if writer else None, 'connect', None, dict(slot=slot)

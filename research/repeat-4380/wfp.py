@@ -6,7 +6,9 @@ makes the dispatch namespace and the site map KV first, and the Hyperdrive confi
     python3 -B wfp.py remove  --run DIR ...same...
 
 Run it inside the arm checkout. Token in CLOUDFLARE_API_TOKEN, account in CLOUDFLARE_ACCOUNT_ID. DIR is private:
-it gets the two secrets and the client and operator configs, mode 600."""
+it must be outside the checkout and mode 700 (it is made so), gets the two secrets and the client and operator
+configs mode 600, and `remove` deletes those three. WFP_API replaces the API base URL, and the token goes to it:
+for the tests only."""
 import argparse
 import json
 import os
@@ -22,22 +24,18 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SITE = 'site-a'
 CONF = os.path.join(HERE, 'conf')
 NAME_RE = r'[a-z0-9][a-z0-9-]{0,62}'
-# The same for every arm. No placement, no cron, no page cache, no L2, no R2, no mail.
+# The vars of the failed run (#4377), the same for every arm; SITE_ORIGIN is added at render. A test pins the set.
 VARS = {
-    'PHP_ENV': '{"USE_ZEND_ALLOC":"0","WP_TABLE_PREFIX":"wp_"}',
-    'SITE_NAME': SITE,
+    'PHP_ENV': '{"USE_ZEND_ALLOC":"0"}',
     'OBJECT_CACHE': 'on',
-    'OBJECT_CACHE_GROUPS': 'theme_json',
-    'OBJECT_CACHE_TTL': '10',
     'OBJECT_CACHE_L2': 'off',
     'OBJECT_CACHE_VERSIONS': 'on',
-    'HYPERDRIVE_SQL_MODE': 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION',
-    'LAZY_NODES': 'on',
-    'LAZY_CACHE_MB': '4',
     'OPCACHE_REMOTE': 'on',
-    'SITE_REMOTE': 'on',
     'PAGE_CACHE_TTL': '0',
+    'SITE_REMOTE': 'on',
+    'HYPERDRIVE_SQL_MODE': 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION',
 }
+COMPAT_DATE = '2026-07-01'
 OBSERVABILITY = """[observability]
 enabled = true
 head_sampling_rate = 1
@@ -52,23 +50,17 @@ def q(value):
     return json.dumps(value)
 
 
-def compat_date():
-    with open(os.path.join(ROOT, 'runtime', 'wrangler.toml')) as f:
-        return re.search(r'^compatibility_date = "([0-9-]+)"', f.read(), re.M).group(1)
-
-
 def origin(a):
     return 'https://%s.%s.workers.dev' % (a.dispatcher, a.subdomain)
 
 
 def site_toml(a):
-    lines = ['name = ' + q(SITE), 'main = "../entry.mjs"', 'compatibility_date = ' + q(compat_date()),
+    lines = ['name = ' + q(SITE), 'main = "../entry.mjs"', 'compatibility_date = ' + q(COMPAT_DATE),
              'compatibility_flags = ["nodejs_compat", "enable_request_signal"]', '',
-             '[[rules]]', 'type = "Data"', 'globs = ["**/*.zip"]', 'fallthrough = true', '',
-             '[assets]', 'directory = "../../../runtime/build/public"', 'binding = "ASSETS"', 'run_worker_first = ["/_pf/*"]', '',
+             '[[rules]]', 'type = "Data"', 'globs = ["**/*.zip"]', 'fallthrough = false', '',
+             '[assets]', 'directory = "../../../runtime/build/public"', 'binding = "ASSETS"', 'run_worker_first = ["/_pf/*"]',
+             'not_found_handling = "none"', '',
              '[limits]', 'cpu_ms = 30000', '',
-             '[cache]', 'enabled = true', '[exports.default]', 'type = "worker"', '[exports.default.cache]', 'enabled = false',
-             '[exports.Pages]', 'type = "worker"', '[exports.Pages.cache]', 'enabled = true', '',
              '[vars]', 'SITE_ORIGIN = ' + q(origin(a))]
     lines += ['%s = %s' % (k, q(v)) for k, v in VARS.items()]
     lines += ['', '[[hyperdrive]]', 'binding = "HYPERDRIVE"', 'id = ' + q(a.hyperdrive), '']
@@ -76,7 +68,7 @@ def site_toml(a):
 
 
 def dispatcher_toml(a):
-    lines = ['name = ' + q(a.dispatcher), 'main = "../../../deploy/wfp/dispatcher/worker.js"', 'compatibility_date = ' + q(compat_date()),
+    lines = ['name = ' + q(a.dispatcher), 'main = "../../../deploy/wfp/dispatcher/worker.js"', 'compatibility_date = ' + q(COMPAT_DATE),
              'compatibility_flags = ["enable_request_signal"]', 'workers_dev = true', 'preview_urls = false', '',
              '[[kv_namespaces]]', 'binding = "SITES"', 'id = ' + q(a.kv), '',
              '[[dispatch_namespaces]]', 'binding = "DISPATCHER"', 'namespace = ' + q(a.namespace), '',
@@ -95,6 +87,16 @@ def private(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as f:
         json.dump(data, f)
+
+
+def private_dir(run):
+    """The run directory holds the two secrets: outside the checkout, and closed to everyone else."""
+    real = os.path.realpath(run)
+    if os.path.commonpath([real, os.path.realpath(ROOT)]) == os.path.realpath(ROOT):
+        raise SystemExit('--run is inside the checkout')
+    os.makedirs(real, mode=0o700, exist_ok=True)
+    if os.stat(real).st_mode & 0o777 != 0o700:
+        raise SystemExit('--run is not mode 700')
 
 
 def api(method, path, body=None):
@@ -134,6 +136,7 @@ def host(a):
 
 
 def deploy(a):
+    private_dir(a.run)
     status, body = api('GET', '/hyperdrive/configs/' + a.hyperdrive)
     conf = json.loads(body)['result'] if status == 200 else None
     if not conf or (conf.get('caching') or {}).get('disabled') is not True:
@@ -141,7 +144,6 @@ def deploy(a):
     print('hyperdrive: query cache off, origin_connection_limit %s' % conf.get('origin_connection_limit'))
     render(a)
     keys = dict(LOAD_KEY=secrets.token_hex(32), SPIKE_TOKEN=secrets.token_hex(32))
-    os.makedirs(a.run, mode=0o700, exist_ok=True)
     private(os.path.join(a.run, 'keys.json'), keys)
     private(os.path.join(a.run, 'client.config.json'), dict(origin=origin(a), load_key=keys['LOAD_KEY'], window=a.window))
     private(os.path.join(a.run, 'operator.config.json'), dict(origin=origin(a), spike_token=keys['SPIKE_TOKEN'], window=a.window))
@@ -157,6 +159,7 @@ def deploy(a):
 
 
 def remove(a):
+    private_dir(a.run)
     steps = (('DELETE', '/workers/scripts/%s?force=true' % a.dispatcher),
              ('DELETE', '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a))),
              ('DELETE', '/workers/dispatch/namespaces/%s/scripts/%s?force=true' % (a.namespace, SITE)))
@@ -168,6 +171,10 @@ def remove(a):
     if left:
         raise SystemExit('still there after removal: ' + ', '.join(left))
     print('removed: dispatcher, site map entry and site script all read back 404')
+    for name in ('keys.json', 'client.config.json', 'operator.config.json'):
+        if os.path.exists(os.path.join(a.run, name)):
+            os.remove(os.path.join(a.run, name))
+    print('removed: the two secrets and the two configs in --run')
 
 
 def main(argv):

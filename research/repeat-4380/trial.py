@@ -5,6 +5,7 @@
     python3 -B trial.py reconcile DIR/client.json DIR/initial.json DIR/final.json"""
 import http.client
 import json
+import secrets
 import sys
 import time
 
@@ -22,7 +23,7 @@ class Operator:
         conn = connect(self.c['origin'], 90)
         try:
             headers = {'Authorization': 'Bearer ' + self.c['spike_token'], 'User-Agent': AGENT,
-                       'x-perf-id': '%s-op-%d-%d' % (self.c['window'], int(time.time()), self.n)}
+                       'x-perf-id': '%s-op-%d-%d-%s' % (self.c['window'], int(time.time()), self.n, secrets.token_hex(8))}
             if discard:
                 headers['x-discard-response'] = '1'
             conn.request('POST', path, b'n=1', headers=headers)

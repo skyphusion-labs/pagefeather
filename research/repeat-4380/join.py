@@ -2,15 +2,32 @@
 
     python3 -B join.py --client client.json --logs site.jsonl --logs dispatcher.jsonl [--audit final.json] [--out joined.jsonl]
 
-The classes: completed (the client got an answer), never-started (the dispatcher sent it, the site Worker has no
-start line), queue (PHP run queue), connect, query, finished-late, cancelled, unknown. A missing line is never
-guessed: with too little evidence the class is unknown."""
+Each request gets two fields.
+  outcome   completed (the client got an answer), never-started (the dispatcher sent it, the site Worker has no start
+            line), finished-late (the site Worker answered after the client left), cancelled (a disconnect or a platform
+            cancel and no answer), unknown.
+  waitedIn  for a request with no answer to the client, where it was at the client's deadline D (the client's ms):
+            queue (PHP run queue), connect, query, other, unknown. waitedFrom says which rule decided.
+The rule for waitedIn, first match:
+  1. abort    an abort line with phase query or connect names that phase. A connect older than the runtime's connect
+              limit (3 s) is not named: the runtime gave up on it. An abort with no open phase is queue if the lock
+              lines show the run waiting then, else other.
+  2. lock     lockWaitMs >= D, or a granted line later than D: queue.
+  3. totals   without an abort line: connectMs or queryMs that is 80% or more of ageMs names it, when ageMs >= D.
+              lockWaitMs + connectMs + queryMs of 20% or less of ageMs is other. Anything between is unknown.
+  4. lock     no settle line and a queued line with no grant or release: queue.
+A missing line is never guessed. An id with two lines of one kind, or site lines from two invocations, is unknown in
+both fields and counted: another caller can write lines with an id it guessed."""
 import argparse
 import collections
 import json
 import sys
 
-CLASSES = ('completed', 'never-started', 'queue', 'connect', 'query', 'finished-late', 'cancelled', 'unknown')
+OUTCOMES = ('completed', 'never-started', 'finished-late', 'cancelled', 'unknown')
+WAITS = ('queue', 'connect', 'query', 'other', 'unknown')
+CONNECT_LIMIT_MS = 3000  # runtime/connector.mjs CONNECT_MS, the same on both arms
+DOMINANT = 0.8
+TIMEOUTS = ('connect-timeout', 'query-timeout', 'db-end-timeout')
 
 
 def message(event):
@@ -38,8 +55,8 @@ def invocation(event):
 
 
 def index(events):
-    """Lines by request id, and every line of an invocation (lock and perf lines carry no request id)."""
-    by_id = collections.defaultdict(lambda: dict(disp={}, obs={}, calls=set()))
+    """Lines by request id, and every line of an invocation (lock, perf and timeout lines carry no request id)."""
+    by_id = collections.defaultdict(lambda: dict(disp={}, obs={}, calls=set(), ambiguous=False))
     by_call = collections.defaultdict(list)
     outcome = {}
     for e in events:
@@ -47,75 +64,129 @@ def index(events):
         o = (e.get('$workers') or {}).get('outcome')
         if call and o:
             outcome[call] = o
-        if call and line.get('m') in ('php-lock', 'perf'):
+        if call and line.get('m') in ('php-lock', 'perf') + TIMEOUTS:
             by_call[call].append((e.get('timestamp'), line))
         if line.get('m') in ('obs', 'disp-req') and line.get('id'):
             r = by_id[line['id']]
-            if line['m'] == 'obs':
-                r['obs'][line.get('at')] = dict(line, ts=e.get('timestamp', line.get('t')))
-                if call:
-                    r['calls'].add(call)
-            else:
-                r['disp'][line.get('at')] = line
+            kind = 'obs' if line['m'] == 'obs' else 'disp'
+            if line.get('at') in r[kind]:
+                r['ambiguous'] = True  # never choose between two lines
+                continue
+            r[kind][line.get('at')] = dict(line, ts=e.get('timestamp', line.get('t')))
+            if kind == 'obs' and call:
+                r['calls'].add(call)
+                r['ambiguous'] |= len(r['calls']) > 1
     return by_id, by_call, outcome
 
 
 def queued_at(lines, ts):
     """True when the invocation waited for the PHP run lock at time ts: a queued line, and no grant or release yet."""
     if ts is None:
-        return any(l.get('event') == 'queued' for _, l in lines) and not any(l.get('event') in ('granted', 'released') for _, l in lines)
+        return any(l.get('event') == 'queued' for _, l in lines) and not any(l.get('event') in ('granted', 'released', 'shed') for _, l in lines)
     seen = [l.get('event') for t, l in lines if l.get('m') == 'php-lock' and t is not None and t <= ts]
     return 'queued' in seen and not any(x in seen for x in ('granted', 'released', 'shed'))
 
 
+def waited(deadline, obs, lines, perf, joined):
+    """(waitedIn, waitedFrom) at the client's deadline. See the rule in the module text."""
+    abort, settle, start = obs.get('abort'), obs.get('settle'), obs.get('start')
+    if abort:
+        phase = abort.get('phase')
+        if phase == 'query' or (phase == 'connect' and abort.get('phaseMs', 0) <= CONNECT_LIMIT_MS):
+            return phase, 'abort'
+        if phase == 'none':
+            if queued_at(lines, abort.get('ts')):
+                return 'queue', 'abort'
+            # Without the invocation id the lock lines cannot be found, so no queued line proves nothing.
+            return ('other', 'abort') if joined else ('unknown', None)
+    lock = perf.get('lockWaitMs')
+    began = (start or {}).get('ts')
+    if lock is not None and lock >= deadline:
+        return 'queue', 'lock'
+    if began is not None and any(l.get('event') == 'granted' and t is not None and t > began + deadline for t, l in lines):
+        return 'queue', 'lock'
+    if settle and not abort:
+        age = settle.get('ageMs') or 0
+        if age >= deadline > 0:
+            for kind in ('connect', 'query'):
+                if settle.get(kind + 'Ms', 0) >= DOMINANT * age:
+                    return kind, 'totals'
+            if lock is not None and lock + settle.get('connectMs', 0) + settle.get('queryMs', 0) <= (1 - DOMINANT) * age:
+                return 'other', 'totals'
+    elif not settle and queued_at(lines, None):
+        return 'queue', 'lock'
+    return 'unknown', None
+
+
 def classify(request, rec, lines, outcomes):
-    """(class, detail) for one client request."""
+    """(outcome, waitedIn, detail) for one client request."""
     obs, disp = rec['obs'], rec['disp']
     abort, settle = obs.get('abort'), obs.get('settle')
     detail = dict(dispatcher=bool(disp.get('start')), start=bool(obs.get('start')), settle=bool(settle), abort=bool(abort),
-                  phaseAtAbort=abort.get('phase') if abort else None, outcome=sorted(set(outcomes)))
-    if request['status'] is not None:
-        return 'completed', detail
+                  phaseAtAbort=abort.get('phase') if abort else None, platform=sorted(set(outcomes)), waitedFrom=None)
+    answered = request['status'] is not None
+    if rec['ambiguous']:
+        return 'unknown', None if answered else 'unknown', detail
+    if answered:
+        return 'completed', None, detail
     if not obs:
-        return ('never-started' if disp.get('start') else 'unknown'), detail
-    if abort and abort.get('phase') == 'none':
-        detail['queuedAtAbort'] = queued_at(lines, abort.get('ts'))
-        if detail['queuedAtAbort']:
-            detail['phaseAtAbort'] = 'queue'
+        return ('never-started' if disp.get('start') else 'unknown'), 'unknown', detail
+    perf = next((l for _, l in lines if l.get('m') == 'perf'), {})
+    waited_in, detail['waitedFrom'] = waited(request['ms'], obs, lines, perf, bool(rec['calls']))
     if settle:
-        return 'finished-late', detail
-    if abort:
-        if abort.get('phase') in ('connect', 'query'):
-            return abort['phase'], detail
-        return ('queue' if detail.get('queuedAtAbort') else 'cancelled'), detail
-    if queued_at(lines, None):
-        return 'queue', detail
-    if 'canceled' in outcomes:
-        return 'cancelled', detail
-    return 'unknown', detail
+        return 'finished-late', waited_in, detail
+    if abort or 'canceled' in outcomes:
+        return 'cancelled', waited_in, detail
+    return 'unknown', waited_in, detail
+
+
+def bursts(rows):
+    """Case b of forced.py, for each burst: how many ran together on each isolate, and how many waited in the queue."""
+    out = {}
+    for r in rows:
+        parts = r['id'].split('-forced-b-')
+        if len(parts) == 2:
+            burst = out.setdefault(parts[1].split('-')[0], dict(isolates=collections.Counter(), queue=0))
+            burst['isolates'][r['iso'] or 'unknown'] += 1
+            burst['queue'] += r['waitedIn'] == 'queue'
+    return out
 
 
 def join(client, events, audit=None):
     by_id, by_call, outcome = index(events)
     receipts = {int(r['intent']) for r in audit['receipts']} if audit else None
-    rows = []
+    rows, mismatch = [], dict(compared=0, observerAbove=0, observerBelow=0)
     for q in client['requests']:
-        rec = by_id.get(q['id']) or dict(disp={}, obs={}, calls=set())
+        rec = by_id.get(q['id']) or dict(disp={}, obs={}, calls=set(), ambiguous=False)
         lines = [x for c in rec['calls'] for x in by_call.get(c, [])]
-        kind, detail = classify(q, rec, lines, [outcome[c] for c in rec['calls'] if c in outcome])
+        result, waited_in, detail = classify(q, rec, lines, [outcome[c] for c in rec['calls'] if c in outcome])
         perf = next((l for _, l in lines if l.get('m') == 'perf'), {})
-        row = dict(id=q['id'], op=q['op'], status=q['status'], error=q['error'], stage=q['stage'], clientMs=q['ms'], cls=kind, **detail,
-                   **{k: v for k, v in rec['obs'].get('settle', {}).items() if k in ('ageMs', 'connectMs', 'queryMs')},
-                   **{k: perf[k] for k in ('lockWaitMs', 'ocCalls', 'ocHits') if k in perf})
+        settle = rec['obs'].get('settle', {})
+        if not rec['ambiguous'] and 'dbN' in perf and 'queries' in settle:
+            mismatch['compared'] += 1
+            mismatch['observerAbove'] += settle['queries'] > perf['dbN']
+            mismatch['observerBelow'] += settle['queries'] < perf['dbN']
+        row = dict(id=q['id'], op=q['op'], status=q['status'], error=q['error'], stage=q['stage'], clientMs=q['ms'],
+                   outcome=result, waitedIn=waited_in, iso=rec['obs'].get('start', {}).get('iso'), **detail,
+                   timeouts=[l['m'] for _, l in lines if l.get('m') in TIMEOUTS],
+                   **{k: v for k, v in settle.items() if k in ('ageMs', 'connectMs', 'queryMs', 'queries')},
+                   **{k: perf[k] for k in ('lockWaitMs', 'dbN', 'ocCalls', 'ocHits') if k in perf})
         if receipts is not None and q.get('number') is not None:
             row['receipt'] = q['number'] in receipts
         rows.append(row)
     full = sum(r['dispatcher'] and r['start'] and (r['settle'] or r['abort']) for r in rows)
     unattributed = max([l.get('unknownCalls', 0) for r in by_id.values() for l in r['obs'].values()] or [0])
-    summary = dict(requests=len(rows), classes={c: sum(r['cls'] == c for r in rows) for c in CLASSES},
-                   failed={c: sum(r['cls'] == c and bool(r['error']) for r in rows) for c in CLASSES},
+    failed = [r for r in rows if r['error']]
+    summary = dict(requests=len(rows), outcome={c: sum(r['outcome'] == c for r in rows) for c in OUTCOMES},
+                   failedOutcome={c: sum(r['outcome'] == c for r in failed) for c in OUTCOMES},
+                   failedWaitedIn={c: sum(r['waitedIn'] == c for r in failed) for c in WAITS},
+                   ambiguousIds=sum(r['ambiguous'] for r in by_id.values()),
                    fullRecord=full, fullRecordShare=round(full / len(rows), 4) if rows else 0,
-                   failedWithoutStart=sum(bool(r['error']) and not r['start'] for r in rows), maxUnknownCallsPerIsolate=unattributed)
+                   failedWithoutStart=sum(not r['start'] for r in failed), maxUnknownCallsPerIsolate=unattributed,
+                   queryCount=mismatch, timeoutLines=dict(collections.Counter(
+                       l['m'] for x in by_call.values() for _, l in x if l.get('m') in TIMEOUTS)))
+    if bursts(rows):
+        summary['caseB'] = bursts(rows)
     return summary, rows
 
 

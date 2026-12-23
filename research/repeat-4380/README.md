@@ -11,13 +11,13 @@ It is a research tool: keep it out of normal deployments.
 |---|---|
 | `entry.mjs` | The Worker entry: observer outside, gate inside, the arm's runtime unchanged |
 | `observer.mjs` | One line at request start, at response, and at client disconnect |
-| `gate.mjs`, `ledger.php` | The only routes: the product read, the ledger writes, the audit |
+| `gate.mjs`, `ledger.php` | The only Worker routes: the product read, the ledger writes, the audit |
 | `fixture.py`, `db_setup.py` | SQL for a fresh private copy of the sample store |
 | `prepare-arm.sh`, `seed.py`, `check_arm.py` | The build of one arm, and the proof that its runtime files are unchanged |
-| `wfp.py` | Render, deploy with read-back, remove |
+| `wfp.py` | Render, deploy with read-back, remove. The settings are those of the failed run; a test pins them |
 | `load.py`, `trial.py`, `reconcile.py`, `check_history.py` | Client, operator steps, SQL receipts |
 | `forced.py` | Client timeouts on a known fault |
-| `export.py`, `join.py` | Workers Logs to a file, then one class for each request |
+| `export.py`, `join.py` | Workers Logs to a file, then an outcome and a wait for each request |
 
 ## What the observer logs
 
@@ -40,9 +40,15 @@ it stay private and are never committed.
 4. Windows alternate, three for each arm: `c2280e45`, `main`, `c2280e45`, `main`, `c2280e45`, `main`.
    Each window has its own database and Hyperdrive config, and the same origin connection limit.
 
+## Settings
+
+The site vars, data rule, assets, limits, flags and date are those of the failed run (#4377). Four things
+are added on both arms, so name them in the result: the observer, the observability block,
+`DISPATCH_PERF_LOG` and `enable_request_signal` on the dispatcher.
+
 ## One window
 
-`W` is the window name (`c1`, `m1`, ...), `D` a new private directory for it.
+`W` is the window name (`c1`, `m1`, ...), `D` a new private directory for it, outside the checkout, mode 700.
 
 ```sh
 # database: load the scrubbed sample store, then the fixture and the version triggers
@@ -56,14 +62,16 @@ sleep 120
 python3 -B trial.py audit $D/operator.config.json $D/final-120.json
 python3 -B trial.py reconcile $D/client.json $D/initial.json $D/final.json      # keep the exit code
 python3 -B trial.py reconcile $D/client.json $D/initial.json $D/final-120.json  # and this one
-python3 -B export.py --service site-a --from T0 --to T1 --out $D/site.jsonl
-python3 -B export.py --service NAME --from T0 --to T1 --out $D/dispatcher.jsonl
+python3 -B export.py --service site-a --from T0 --to T1 --keys $D/keys.json --out $D/site.jsonl
+python3 -B export.py --service NAME --from T0 --to T1 --keys $D/keys.json --out $D/dispatcher.jsonl
 python3 -B join.py --client $D/client.json --logs $D/site.jsonl --logs $D/dispatcher.jsonl --audit $D/final-120.json --out $D/joined.jsonl
 python3 -B wfp.py remove --run $D ...the same arguments...
 ```
 
 `wfp.py deploy` stops unless both scripts read back with every request sampled, invocation logs on and
-query strings redacted. `export.py` exits 1 when it saw no event or an unredacted credential header.
+query strings redacted. `export.py` saves nothing when an event holds a token of `keys.json`, holds a
+credential header that is not redacted, or has a shape it does not know. It exits 1 when it saw no event.
+Export before `wfp.py remove`: after its 404 read-back, `remove` deletes `keys.json` and both configs.
 
 Save before teardown, and have a second person read: the client file, the three audits, both log
 exports, the join output, the `check_arm.py` line, the settings read-back, and the database metrics.
@@ -77,25 +85,55 @@ python3 -B forced.py --config $D/client.config.json --mysql-cnf mysql.cnf --data
 python3 -B join.py --client $D/forced.json --logs $D/site.jsonl --logs $D/dispatcher.jsonl --out $D/forced-joined.jsonl
 ```
 
-| Case | Fault | Expected class |
-|---|---|---|
-| a | table lock 20 s, client limit 10 s | `query`, or `finished-late` with `queryMs` near 20000 |
-| b | 24 requests, limit 1 s, all abandoned | `queue` for most, `query` for the head |
-| c | lock released 1 s after a 10 s limit | `finished-late` |
+| Case | Fault | `outcome` | `waitedIn` |
+|---|---|---|---|
+| a | table lock 20 s, one read, client limit 10 s | `finished-late` | `query` |
+| b | 24 reads, limit 1 s, all left; three bursts | `finished-late` | `queue` for the waiters, `query` for the head |
+| c | lock released 1 s after a 10 s limit | `finished-late` | `query` |
 
-Read in the rows whether an `abort` line arrived through the dispatcher. If none did, the phase at the
-client's limit is read from `connectMs`, `queryMs`, `lockWaitMs` and `ageMs`, and the result says so.
+Each request still runs to its end, because the gate hides the disconnect from the runtime. `waitedFrom`
+says whether an `abort` line decided (it arrived through the dispatcher) or the settle totals and lock wait.
+If no `abort` line arrives for any case, state that in the result.
+
+For case b, `caseB` in the summary gives each burst: how many of the 24 ran on each isolate, and how many
+have `waitedIn` `queue`. At least one request must. If none does in three bursts, the queue wait is a gap.
 
 ## Reading the result
 
-`join.py` gives one class for each request: `completed`, `never-started`, `queue`, `connect`, `query`,
-`finished-late`, `cancelled`, `unknown`. A lost or sampled line leaves `unknown`. State `fullRecordShare`
-for each window. A window in which a timed-out request has no record does not explain #4377. The
-observer and the log settings are on every arm, so they are a condition of the result: state it.
+`join.py` gives each request two fields.
+
+- `outcome`: `completed`, `never-started`, `finished-late`, `cancelled`, `unknown`.
+- `waitedIn`, for a request with no answer, at the client's deadline D: `queue`, `connect`, `query`,
+  `other` (known time in none of the three), `unknown`.
+
+The rule for `waitedIn`, first match:
+
+1. An `abort` line with an open `query` or `connect` names it. A connect older than the runtime's 3 s limit
+   is not named. An `abort` with no open phase is `queue` if the lock lines show the run waiting, else `other`.
+2. `lockWaitMs` of D or more, or a `granted` lock line later than D: `queue`.
+3. No `abort` line, and the request lived D or more: `connectMs` or `queryMs` of 80% or more of `ageMs`
+   names it. `lockWaitMs + connectMs + queryMs` of 20% or less is `other`. Anything between is `unknown`.
+4. No settle line, and a `queued` lock line with no grant or release: `queue`.
+
+Rules 3 and 4 are inferences from totals and missing lines; the result says how many rows used each
+`waitedFrom`. A lost or sampled line leaves `unknown`. An id with two lines of one kind, or site lines from
+two invocations, is `unknown` in both fields and counted in `ambiguousIds`: the address is public and the
+lines are written before the token check. Each id has 64 random bits.
+
+`queryCount` compares the observer's `queries` with the runtime's `dbN` for the same invocation. `queries`
+is every `LeanMysql` query of the request; `dbN` is every database call PHP made. They were equal for ten
+single local requests, cold and warm. They can differ by design: a retried read is two queries, a prefetched
+result or a skipped versions read is none, and a one-shot or auxiliary connection is not a PHP call. So a
+difference is reported and changes no class.
+
+State `fullRecordShare` for each window. A window in which a timed-out request has no record does not
+explain #4377. The observer and the log settings are on every arm, so they are a condition of the result.
 
 ## Limits
 
-- The connect wait cannot be forced on a live site. `tests/observer.test.mjs` proves the observer for it.
+- No live fault forces these; a local test proves each: `never-started` and `cancelled`
+  (`tests/tools_test.py`, `test_every_outcome_and_abort_phase`), and the `connect` wait
+  (`tests/observer.test.mjs`, and the same `tools_test.py` test).
 - Local `workerd` reports a client disconnect to the Worker only for a TCP reset, not for a normal close.
   Whether the edge reports the load client's close is measured by `forced.py`, not known before.
 - The gate builds its own request without the client's signal, as in the failed run. The runtime
@@ -104,6 +142,10 @@ observer and the log settings are on every arm, so they are a condition of the r
 - Anonymous GET pages run in the cached `Pages` entrypoint and would be unattributed. The load uses only
   `/wp-json` reads and POSTs, which run in the default entrypoint.
 - Lock lines carry no client id. They are joined by the invocation id of the log export.
+- Files in `runtime/build/public` can be answered before the Worker runs, so without a token
+  (`run_worker_first` is only `/_pf/*`). They are the static files of WordPress and WooCommerce. Not
+  measured; the deploy review checks it.
+- The log event shape that `export.py` accepts is not yet seen on a real export.
 - The export filter assumes the service name of a user Worker is its script name. Check the first export.
 - Cache counts come from the runtime's `perf` line, not from an `x-load-cache` header.
 
