@@ -1,6 +1,6 @@
 // The pinned service bundles of N14. The rebuild below is the CI check that the committed digests are current.
 import assert from 'node:assert/strict';
-import { build } from './bundle/build.mjs';
+import { build, buildHosts } from './bundle/build.mjs';
 import { mountCases, mountWorld, pagePaths, identity } from './fixtures/mount.mjs';
 import { serviceStore } from './hosts/store.mjs';
 import { bundleFiles, readManifest, sha256, verifyBundle, verifyDeployed } from './bundle/verify.mjs';
@@ -186,4 +186,19 @@ Deno.test('the built local bundle starts and answers health', async () => {
     await child.status;
     await Deno.remove(data, { recursive: true });
   }
+});
+
+Deno.test('#3935 parallel bundles keep declaration order within a host', async () => {
+  let finish;
+  const first = new Promise(resolve => { finish = resolve; });
+  const order = [];
+  const hosts = await buildHosts({ local: ['warm', 'slow', 'fast'] }, async (_host, name) => {
+    if (name === 'slow') await first;
+    if (name === 'fast') finish();
+    order.push(name);
+    return name + '-digest';
+  });
+  assert.deepEqual(order, ['warm', 'fast', 'slow']);
+  assert.deepEqual(Object.keys(hosts.local), ['warm', 'slow', 'fast']);
+  assert.equal(hosts.local.slow, 'slow-digest');
 });

@@ -30,14 +30,21 @@ async function bundle(entry, platform, out) {
 // two installs at the same time can fail (#3928). The other files are then built at the same time.
 export async function build(directory) {
   if (Deno.version.deno !== DENO_VERSION) throw new Error('Build the bundles with Deno ' + DENO_VERSION);
-  const hosts = Object.fromEntries(Object.keys(bundleFiles).map(host => [host, {}]));
-  const [first, ...others] = Object.entries(bundleFiles).flatMap(([host, names]) => names.map(name => [host, name]));
+  const hosts = await buildHosts(bundleFiles, (host, name) =>
+    bundle(entries[host][name], entries[host].platform, resolve(directory, host, name)));
+  return { schema: 1, bundler: 'deno ' + DENO_VERSION, hosts };
+}
+
+export async function buildHosts(files, make) {
+  const hosts = Object.fromEntries(Object.entries(files).map(([host, names]) =>
+    [host, Object.fromEntries(names.map(name => [name, null]))]));
+  const [first, ...others] = Object.entries(files).flatMap(([host, names]) => names.map(name => [host, name]));
   const run = async ([host, name]) => {
-    hosts[host][name] = await bundle(entries[host][name], entries[host].platform, resolve(directory, host, name));
+    hosts[host][name] = await make(host, name);
   };
   await run(first);
   await Promise.all(others.map(run));
-  return { schema: 1, bundler: 'deno ' + DENO_VERSION, hosts };
+  return hosts;
 }
 
 if (import.meta.main) {

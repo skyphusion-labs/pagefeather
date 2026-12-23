@@ -32,6 +32,14 @@ See [controller state transfer](../docs/engineering/management-state.md)
 for the store contract, the migration from schema version 1, the logical
 snapshot format and the limits.
 
+## Bundle order (#3935)
+
+Run `deno test -A management/bundle_test.mjs` with Deno 2.9.9.
+The manifest follows the host and file order in `bundleFiles`.
+The first build warms the cache. Later builds can finish in any order.
+The test forces two files of one host to finish in reverse order.
+It checks the key order separately from the digest comparison.
+
 ## Operation retention
 
 Idempotency keys and request digests remain valid for the lifetime of the
