@@ -207,6 +207,15 @@ for (const [label, baseline] of Object.entries(baselines)) {
   });
 }
 
+// precheck.sh runs some cases of this file by name (#4251). A name that no case has would run nothing and pass.
+test('each case that precheck.sh names is a case of this file', () => {
+  const pattern = /--test-name-pattern='\^\((.*)\)\$' tests\/management\/survivors-test\.mjs/
+    .exec(readFileSync(join(here, '../../deploy/tests/precheck.sh'), 'utf8'));
+  const own = readFileSync(join(here, 'survivors-test.mjs'), 'utf8');
+  assert.ok(pattern, 'the line of precheck.sh');
+  for (const name of pattern[1].split('|')) assert.ok(own.includes(`\ntest('${name}', `), name);
+});
+
 test('#4098 a missing baseline program reports the launch error', async () => {
   const { refuseFailedBaseline } = await import('./survivors.mjs');
   const result = spawnSync(join(here, 'missing-test-program'), [], { encoding: 'utf8' });
