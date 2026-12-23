@@ -92,6 +92,12 @@ that is a file) can be any folder: no tenant gets the preflight, the log
 has `preflight_state_folder_unknown`, and `site status` is not changed. A
 state folder with a control character is refused at the start.
 
+The service reads the state folders again before each preflight start. The
+folder of the tenant must pass the start checks and have the same real path,
+or no process starts and the log has `preflight_state_folder_changed`.
+`site status` does not read them again: after a change to a state folder or to
+its parent, restart the service.
+
 The work folder of a child is empty, private, owned by the service user,
 and apart from the package and each state folder. It is read again before
 each start; if it fails, no process starts and the log has
@@ -137,11 +143,10 @@ content type `application/json`, at most 1024 bytes and no query. Status
 415, 429 (`limited`), 503 (`busy` or `unavailable`) and 501
 (`capability_unavailable`: the host switch is off, the tenant has no
 profile, or the host starts no process, as the Workers and Bunny hosts).
-The service makes no operation record for a preflight, and keeps no
-earlier result. A preflight that did not finish has the state `unknown`.
+A preflight creates no operation record, and the service keeps no earlier
+result. (TM-MS1223 P16 limits what such a record may hold if there is one.) A preflight that did not finish has the state `unknown`.
 
-The operator commands cannot yet give a grant for the tenant only, so an
-install made with them gives no caller the preflight.
+Give a grant for the tenant with `pagefeather manage grant add --tenant-only`.
 
 The OpenAPI description comes from the routes, the command table and the
 packaged metadata. It lists the preflight only when the host switch is on
@@ -151,7 +156,9 @@ and the command is live. It holds no tenant, site, path or account.
 description at run time. It runs the local service with the packed CLI:
 capabilities, site list, preflight, one test change that it submits and
 reads, and a refusal for a second tenant. By default the provider is a
-fixture, so it proves no real account. For a live run, give a token that
+fixture, so it proves no real account. It makes its store and its grants with
+the `manage` commands. The test change step writes one row to the management
+store, and nothing to a provider or a site. For a live run, give a token that
 can only read the one test account:
 
 ```sh
