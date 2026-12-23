@@ -57,7 +57,7 @@ const mutants = [
   // The review of #4241 and #4243, #4244.
   ['C38', profile, "else if (unknown) refused('preflight_state_folder_unknown');", '', unit, 'P14 no preflight when a state folder is not known'],
   ['C39', profile, 'if (!await absent(head) || dirname(head) === head) return UNKNOWN;', 'if (dirname(head) === head) return text(path);', unit, 'P14 no preflight when a state folder is not known'],
-  ['C40', profile, "return error?.code === 'ENOENT';", 'return true;', unit, 'P14 a state folder outside the read list'],
+  ['C40', profile, "return error?.code === 'ENOENT';", 'return true;', unit, 'a part that is a file'],
   ['C41', table, "refused('work_folder_refused');\n      return { kind: 'work_folder_refused' };", '', unit, '#4243 the work folder is read again'],
   ['C42', table, "if (execution.kind === 'work_folder_refused') return { kind: 'unavailable' };", '', unit, '#4243 the work folder is read again'],
   ['C43', table, 'info.uid === process.getuid() && ', '', unit, '#4243 a work folder of another user'],

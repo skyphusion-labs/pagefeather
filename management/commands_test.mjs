@@ -328,9 +328,12 @@ Deno.test('P14 a site entry that disagrees with its profile stops the preflight 
 }, { sites: all => [{ tenant: 'a', id: 's', name: 'blog', edge: 'cloudflare', stateDir: all[0].stateDir,
   tokenEnv: all[0].tokenEnv, accountId: 'e'.repeat(32) }] }));
 
-Deno.test('P14 preflight is off unless the host turns it on', () => setup(async f => {
-  await noStart(() => f.preflight(), { kind: 'unavailable' });
-}, { preflight: undefined }));
+// The values that a config file can hold and that are not true, and no value at all.
+for (const preflight of [undefined, null, false, 'true', 'false', 1]) {
+  Deno.test('P14 preflight is off unless the host turns it on: ' + JSON.stringify(preflight), () => setup(async f => {
+    await noStart(() => f.preflight(), { kind: 'unavailable' });
+  }, { preflight }));
+}
 
 Deno.test('P16 no text of the CLI is in the result or in the log', () => setup(async f => {
   const canary = 'canary-7f3a';
@@ -350,6 +353,15 @@ Deno.test('P16 no text of the CLI is in the result or in the log', () => setup(a
     const result = await f.preflight();
     assert.deepEqual(result, unknown);
     replies.push(result);
+  }
+  // A report that did not pass goes into the reply with its checks, so a check state is read there too.
+  for (const state of ['missing-credential', 'malformed-credential', 'account-mismatch', 'account-unverified',
+    'read-checks-failed', 'authentication-rejected', 'permission-denied']) {
+    await f.reply(envelope(refused, { state, checks: [{ check: 'workers.dev subdomain', state: canary }] }));
+    const result = await f.preflight();
+    assert.deepEqual(result, unknown, state);
+    replies.push(result);
+    f.advance(60000); // Keep clear of the limit of starts.
   }
   const text = JSON.stringify([replies, f.logged]);
   for (const word of fields) assert.ok(!text.includes(word), word);
