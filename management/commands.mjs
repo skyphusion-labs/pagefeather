@@ -194,6 +194,9 @@ export async function commandService({ packageRoot, version, node, sites, profil
         refused('preflight_state_folder_changed');
         return { kind: 'unavailable' };
       }
+      // Other starts can be counted during the wait (#4259). No await is between this check and the count.
+      const overRate = rate.full(tenant);
+      if (overRate) return { kind: 'limited' };
       rate.started(tenant);
       const execution = await start(PREFLIGHT_COMMAND, { name, stateDir: profile.stateDir }, env, signal);
       return { kind: 'preflight', result: execution.kind === 'result'

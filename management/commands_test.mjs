@@ -265,6 +265,24 @@ Deno.test('P10 the eleventh preflight of a tenant in one window starts no proces
   await oneStart(f);
 }));
 
+Deno.test('#4259 two preflights at one time do not pass the limit', () => setup(async f => {
+  for (let i = 0; i < 9; i++) await oneStart(f);
+  const before = spawnCount();
+  const both = await Promise.all([f.preflight(), f.preflight()]);
+  assert.deepEqual(both.map(reply => reply.kind).sort(), ['limited', 'preflight']);
+  assert.equal(spawnCount() - before, 1);
+}));
+
+Deno.test('#4259 a preflight over the limit does not read the state folders', () => {
+  let folder;
+  return setup(async f => {
+    for (let i = 0; i < 10; i++) await oneStart(f);
+    await Deno.chmod(folder, 0o755);
+    await noStart(() => f.preflight(), { kind: 'limited' });
+    assert.deepEqual(f.logged, []);
+  }, { profiles: all => { folder = all[0].stateDir; return all; } });
+});
+
 Deno.test('P10 the thirty-first preflight of the host in one window starts no process', () => setup(async f => {
   for (const tenant of ['a', 'b', 'c']) {
     for (let i = 0; i < 10; i++) assert.equal((await f.preflight(tenant)).result.state, 'ready');
