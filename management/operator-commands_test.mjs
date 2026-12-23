@@ -193,6 +193,48 @@ test('grant remove --tenant-only reads the grant of the tenant back (simulated b
   assert.doesNotMatch(ok(await w.run(['grant', 'remove', ...args])), /not confirmed/);
 }));
 
+// #4252: one person holds the same action on a site and on the tenant.
+const reading = ['--action', actions.siteRead];
+const ofSite = [...where, '--principal', 'p', ...reading];
+const ofTenant = [...tenantOnly, ...reading];
+const siteRow = { site: 's', action: actions.siteRead }, tenantRow = { site: null, action: actions.siteRead };
+
+test('grant remove takes only the grant of the site or of the tenant that it names', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    ok(await w.run(['grant', 'add', ...ofSite]));
+    ok(await w.run(['grant', 'add', ...ofTenant]));
+    ok(await w.run(['grant', 'remove', ...ofTenant]));
+    assert.deepEqual(grantRows(db), [siteRow]);
+    ok(await w.run(['grant', 'add', ...ofTenant]));
+    ok(await w.run(['grant', 'remove', ...ofSite]));
+    assert.deepEqual(grantRows(db), [tenantRow]);
+    refused(await w.run(['grant', 'remove', ...ofSite]), /no such grant/);
+    assert.deepEqual(grantRows(db), [tenantRow]);
+  } finally { db.close(); }
+}));
+
+test('grant remove is confirmed while the other grant stays (simulated bunny)', () => withSite('bunny', async w => {
+  for (const [gone, stays] of [[ofTenant, ofSite], [ofSite, ofTenant]]) {
+    ok(await w.run(['grant', 'add', ...gone]));
+    ok(await w.run(['grant', 'add', ...stays]));
+    assert.doesNotMatch(ok(await w.run(['grant', 'remove', ...gone])), /not confirmed/);
+    ok(await w.run(['grant', 'remove', ...stays]));
+  }
+}));
+
+test('the audit row of a grant for the tenant has no site', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    ok(await w.run(['grant', 'add', ...ofTenant]));
+    ok(await w.run(['grant', 'remove', ...ofTenant]));
+    const rows = db.prepare("SELECT event, site, subject FROM audit WHERE event LIKE 'grant.%' ORDER BY event").all();
+    const subject = JSON.stringify(['p', null, actions.siteRead]);
+    assert.deepEqual(rows.map(row => ({ ...row })),
+      [{ event: 'grant.add', site: null, subject }, { event: 'grant.remove', site: null, subject }]);
+  } finally { db.close(); }
+}));
+
 test('tenant list and status show each tenant with its counts', () => withSite('bunny', async w => {
   ok(await w.run(enrolled));
   ok(await w.run(['tenant', 'add', '--tenant', 'u']));
