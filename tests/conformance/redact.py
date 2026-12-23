@@ -114,7 +114,9 @@ def encodings(v):
 def load_values(path):
     """One value per line. A value shorter than MIN_VALUE is refused (ValueError): it would mask by accident or not at all."""
     vals = []
-    for line in open(path, encoding="utf-8", errors="surrogateescape").read().splitlines():
+    with open(path, encoding="utf-8", errors="surrogateescape") as source:
+        lines = source.read().splitlines()
+    for line in lines:
         if not line:
             continue
         if len(line) < MIN_VALUE:
@@ -149,7 +151,9 @@ def is_binary(path):
 def redact_file(path, forms=()):
     if is_binary(path):
         return 0
-    raw = open(path, "rb").read()
+    # Close the input before replacing it, including on read failure.
+    with open(path, "rb") as source:
+        raw = source.read()
     text = raw.decode("utf-8", "surrogateescape")
     out, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
     out, k = redact_text(out)
