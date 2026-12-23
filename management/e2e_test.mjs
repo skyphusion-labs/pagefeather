@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
 import { buildPackages } from '../tests/management/e2e-upgrade.mjs';
 import { runManage } from './install/command.mjs';
-import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds } from '../tests/management/e2e.mjs';
+import { STEPS, notApplicable, redact, revision, runE2e, startShipped, freePort, portCount, workerChange, workerHolds, endNow } from '../tests/management/e2e.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { askName, askSecondNames } from '../tests/management/e2e-hosts.mjs';
 import { cloudflareProvider } from './install/cloudflare.mjs';
@@ -264,6 +264,8 @@ Deno.test('simulated cloudflare: the reason of a "not run" step is redacted', as
     const report = lines.join('\n');
     assert.match(report, /^not run  refused: a request to a second host name \(the names could not be read from the provider: no read of <redacted> of account <redacted>\)$/m, report);
     assert.ok(name && !report.includes(name) && !report.includes('fixture-account'), report);
+    // A hosted run keeps its record, and the mark that lets "--teardown" take it.
+    assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name).sort(), ['e2e-run', 'record.json']);
   } finally { await Deno.remove(work, { recursive: true }); }
 });
 
@@ -302,6 +304,50 @@ Deno.test('e2e: a signal removes the temporary folders of the run', async () => 
   });
   assert.equal(made.code, 143, made.text);
   assert.deepEqual(made.left, [], made.text);
+});
+
+// A lock stays when a command is ended at once. "--teardown" removes it only when its process is gone (#4263).
+Deno.test('e2e: --teardown takes the lock of a process that is gone, not of a live one', async () => {
+  const work = await Deno.makeTempDir(), lines = [], record = work + '/record.json';
+  const teardown = () => runE2e({ provider: 'local', work, env: {}, expiryWait: 0, teardownOnly: true, out: line => lines.push(line) });
+  let holder = null;
+  try {
+    assert.equal(await runManage(['install', '--provider', 'local', '--record', record,
+      '--store', work + '/management.db', '--port', String(freePort())], {}, { out() {}, terminal: false }), 0);
+    await Deno.writeTextFile(work + '/e2e-run', '');
+    const module = new URL('./install/record.mjs', import.meta.url).href;
+    holder = new Deno.Command(Deno.execPath(), { args: ['eval',
+      `import { locked } from '${module}'; setInterval(() => {}, 1000); await locked(${JSON.stringify(record)}, () => new Promise(() => {}));`] }).spawn();
+    for (let left = 600; left && !(await Deno.readTextFile(record + '.lock').catch(() => '')); left--) {
+      await new Promise(done => setTimeout(done, 50));
+    }
+    assert.equal(await teardown(), 1, lines.join('\n'));
+    assert.equal(await Deno.readTextFile(record + '.lock'), String(holder.pid));
+    assert.equal(await found(work + '/management.db'), true);
+    holder.kill('SIGKILL');
+    await holder.status;
+    holder = null;
+    lines.length = 0;
+    assert.equal(await teardown(), 0, lines.join('\n'));
+    assert.ok(lines.includes('removed the lock of a command whose process is gone'), lines.join('\n'));
+    assert.equal(await found(record + '.lock'), false);
+    assert.equal(await found(work + '/management.db'), false);
+  } finally {
+    if (holder) { holder.kill('SIGKILL'); await holder.status; }
+    await Deno.remove(work, { recursive: true });
+  }
+});
+
+Deno.test('e2e: what a signal ends includes the local service', async () => {
+  const port = freePort();
+  const stop = await startShipped(`${Deno.execPath()} eval "Deno.serve({ hostname: '127.0.0.1', port: ${port} }, () => new Response('ok'))"`,
+    address(port), 200);
+  try {
+    endNow();
+    const free = () => { try { Deno.listen({ hostname: '127.0.0.1', port }).close(); return true; } catch { return false; } };
+    for (let left = 100; left && !free(); left--) await new Promise(done => setTimeout(done, 50));
+    assert.ok(free(), 'the service still listens');
+  } finally { await stop(); }
 });
 
 // An edge of the provider answers in place of the service with its own 404 (#3958), for the reads that

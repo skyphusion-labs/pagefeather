@@ -5,6 +5,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import process from 'node:process';
 
 export const refuse = message => { throw Object.assign(new Error(message), { exitCode: 2 }); };
 
@@ -65,8 +66,24 @@ export async function locked(path, body) {
   const lock = path + '.lock';
   try { closeSync(openSync(lock, 'wx', 0o600)); }
   catch { refuse(`Another command uses this record. If none runs, delete ${lock}. Nothing was run.`); }
-  try { return await body(); }
-  finally { unlinkSync(lock); }
+  // The process of the command is in the lock, so that a lock of a process that is gone can be told.
+  try {
+    writeFileSync(lock, String(process.pid));
+    return await body();
+  } finally { unlinkSync(lock); }
+}
+
+// A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
+// process, and a lock that names no process, stay.
+export function removeDeadLock(path) {
+  const lock = path + '.lock';
+  let pid;
+  try { pid = Number(readFileSync(lock, 'utf8')); } catch { return false; }
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { if (error.code !== 'ESRCH') return false; }
+  unlinkSync(lock);
+  return true;
 }
 
 // A store token is about to be made, so an earlier revoke no longer covers every token. The mark goes

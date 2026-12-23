@@ -22,7 +22,7 @@ import { authenticator, UP } from '../../management/fixtures/authenticator.mjs';
 import { fromService } from '../../management/install/api.mjs';
 import { quiet, readerFor } from '../../management/install/quiet.mjs';
 import { runManage } from '../../management/install/command.mjs';
-import { unknownSteps } from '../../management/install/record.mjs';
+import { unknownSteps, removeDeadLock } from '../../management/install/record.mjs';
 import { DB_TOKEN_SECRET, DB_URL_SECRET } from '../../management/hosts/bunny-config.mjs';
 import { askSecondNames } from './e2e-hosts.mjs';
 import { GONE, MOVE_STEPS, OLD_CREDENTIAL, databasesOf, moveSteps } from './e2e-move.mjs';
@@ -115,6 +115,16 @@ function removeTemporary(folder) {
   temporaries.delete(folder);
 }
 
+// The local services that this process started. A signal to this process only does not reach them.
+const services = new Set();
+// What a signal ends, before the process exits.
+export function endNow() {
+  for (const service of services) {
+    try { service.kill('SIGTERM'); } catch { /* it ended */ }
+  }
+  for (const folder of temporaries) removeTemporary(folder);
+}
+
 export function freePort() {
   const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
   const { port } = listener.addr;
@@ -144,7 +154,8 @@ export async function startShipped(command, origin, tries = 100, { cwd = root, h
     for await (const chunk of stream.pipeThrough(new TextDecoderStream())) text = (text + chunk).slice(0, 20000);
   };
   const output = Promise.all([read(child.stdout), read(child.stderr)]);
-  const status = child.status.then(() => { ended = true; });
+  services.add(child);
+  const status = child.status.then(() => { ended = true; services.delete(child); });
   const stop = async () => {
     try { child.kill('SIGTERM'); } catch { /* it ended */ }
     await status;
@@ -829,6 +840,8 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     out('This harness did not make the record in the work directory. Nothing was removed.');
     return 2;
   }
+  // A run that a signal or a kill ended can leave the lock of the record, and "remove" would stop there.
+  if (teardownOnly && removeDeadLock(recordPath)) out('removed the lock of a command whose process is gone');
   if (!teardownOnly) {
     mkdirSync(work, { recursive: true });
     writeFileSync(mark, 'tests/management/e2e.mjs made record.json in this folder\n');
@@ -921,8 +934,9 @@ if (import.meta.main) {
   // A signal ends the run at once, with no teardown. The record stays; the temporary folders do not.
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
     Deno.addSignalListener(signal, () => {
-      for (const folder of temporaries) removeTemporary(folder);
-      console.error('stopped by a signal. If a record is in the work directory, run with --teardown.');
+      endNow();
+      console.error('stopped by a signal. If a record is in the work directory, run with --teardown. ' +
+        'It removes record.json.lock when the process that made it is gone.');
       Deno.exit(code);
     });
   }
