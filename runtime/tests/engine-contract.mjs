@@ -73,6 +73,7 @@ async function jrun(php, code) {
 export { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
 import { memoryShape, linkShape, sections } from '../../engine/tools/wasm-sections.mjs';
 import { createHeapReader } from '../heap-reading.mjs';
+import { OPEN_FILES_LINE } from '../index/runtime-life.mjs';
 // The initial memory (pages) of the wasm, defined or imported.
 export function initialPages(bytes) {
 	const m = memoryShape(bytes);
@@ -457,6 +458,19 @@ trait Pf582T {
 	// ends (a cycle) stayed in memory for good: 26 KB for each trial write, 139 KB for a product read. engine/patches/request-objects.patch
 	// frees it. The engines in LEAKS_OBJECTS were built without the patch: there the check asserts the leak itself, so it proves
 	// that it can see one, and any other engine must keep nothing.
+	async 'files: the open-file line is below the limit of the engine, and the count sees an open file'(e, { line = OPEN_FILES_LINE } = {}) {
+		const max = Number(/MAX_OPEN_FDS: (\d+)/.exec(e.js)?.[1]);
+		assert.ok(max >= line + 512, 'the engine allows ' + max + ' open files, the line is ' + line);
+		// runtime-life.mjs counts FS.streams: an engine that hides it would turn the guard off with no sign.
+		const { php } = await boot(e);
+		const { FS } = php[PRIV];
+		const open = () => FS.streams.filter(Boolean).length;
+		const before = open();
+		const f = FS.open('/tmp/n3819line', 'w');
+		assert.equal(open(), before + 1, 'an open file is counted');
+		FS.close(f);
+		assert.equal(open(), before, 'a closed file is not');
+	},
 	async 'files: a run leaves no file open'(e, { strict = false } = {}) {
 		const { php } = await boot(e);
 		const open = () => php[PRIV].FS.streams.filter(Boolean).map((s) => s.path);

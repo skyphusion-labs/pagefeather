@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import { createRetirer } from '../runtime-drop.mjs';
 import { applyGate, needGc } from './require-env.mjs';
 import { createRuntimeLife, OPEN_FILES_LINE } from '../index/runtime-life.mjs';
-import { readFileSync } from 'node:fs';
 import { __private__dont__use } from '@php-wasm/universal';
 
 const fakePhp = (name) => ({ name });
@@ -158,10 +157,4 @@ test('#3819: a runtime that is running out of files is replaced when its run end
 	full.rt.retirer.runEnd();
 	assert.deepEqual(full.exited, ['exit']);
 	assert.deepEqual(lines.filter((l) => l.m === 'php-files-recycle'), [{ m: 'php-files-recycle', openFiles: OPEN_FILES_LINE, rtServed: 9, tag: 'page' }]);
-});
-
-test('#3819: the line for open files is below the limit of the engine', () => {
-	const js = readFileSync(new URL('../vendor/php_8_3.js', import.meta.url), 'utf8');
-	const max = Number(/MAX_OPEN_FDS: (\d+)/.exec(js)?.[1]);
-	assert.ok(max >= OPEN_FILES_LINE + 512, 'the engine allows ' + max);
 });

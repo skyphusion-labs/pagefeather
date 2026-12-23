@@ -121,7 +121,7 @@ For the next load run, use the [durable receipts experiment](https://github.com/
 
 ### Two engine leaks, 23 December 2026
 
-These runs used the same runtime (`2448cd24`) with extra log lines, on one standalone Worker on Workers Paid. The client was a laptop with the same mix: 96 Store API readers and four writers on eight products. Each window lasted 75 or 90 seconds. "Extra reads" are product reads sent straight to the primary object, one at a time.
+These runs used the same runtime (`2448cd24`) with extra log lines, on one standalone Worker on Workers Paid. The client was a laptop with the same mix: 96 Store API readers and four writers on eight products. Each window lasted 75 or 90 seconds. For the two rows with the guard, the open-file guard was added to that same older runtime. "Extra reads" are product reads sent straight to the primary object, one at a time.
 
 | Engine | Load | HTTP 200 | HTTP 500 | What stopped it |
 | --- | --- | --- | --- | --- |

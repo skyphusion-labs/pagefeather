@@ -230,7 +230,7 @@ On 23 December a longer load on a test Worker found two leaks in the PHP engine.
 
 Pagefeather now replaces a PHP runtime when it has 3,072 open files. The fix for both leaks is a new engine build ([#4234](https://github.com/skyphusion-labs/pagefeather/pull/4234)). Until a site runs that engine, the memory leak stays.
 
-**What we do not know:** if one of these leaks caused the four failures of the first run. Its logs no longer exist. Check the stored result before you repeat a write that failed. See the [replay record](../results/runs/3819-writer-replay.md) and [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819).
+**What we do not know:** if one of these leaks caused the four failures of the first run. Its logs no longer exist. So [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819) stays open, and it still blocks the 0.8.0 release. Check the stored result before you repeat a write that failed. See the [replay record](../results/runs/3819-writer-replay.md).
 
 ### Parallel REST reads can fail on the built-in database option (#1042)
 
