@@ -1,0 +1,128 @@
+# Failing tests of round cqn4zw: date 2026-12-23, main dc1ccb8ee60c77feb7a774139ddfb7361b8a15cc, mode round
+## p-approach-a wp: READ, 15 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
+## p-approach-a wc: READ, 30 named, 0 unreadable
+- `basic/page-loads.spec.ts > can load Products > Categories page`
+- `cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - blocks cart`
+- `checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address blocks checkout`
+- `checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address classic checkout`
+- `checkout/checkout.spec.ts > existing customer can update the billing address and place the order with direct bank transfer on blocks checkout`
+- `checkout/checkout.spec.ts > existing customer can update the billing address and place the order with direct bank transfer on classic checkout`
+- `checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on blocks checkout`
+- `checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on classic checkout`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on classic checkout`
+- `checkout/checkout.spec.ts > logged in customer can checkout with default addresses and direct bank transfer on blocks checkout`
+- `checkout/checkout.spec.ts > logged in customer can checkout with default addresses and direct bank transfer on classic checkout`
+- `coupons/cart-block-coupons.spec.ts > Cart Block Applying Coupons > applies a coupon via the cart block form`
+- `coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form`
+- `coupons/cart-checkout-restricted-coupons.spec.ts > Cart \x26 Checkout Restricted Coupons > rejected coupon surfaces its error in cart and checkout`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can preview in new tab`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can send test email`
+- `email-editor/email-editor-reset-template.spec.ts > WooCommerce Email Editor Reset Template > Can reset a customized email template to default`
+- `email-editor/email-editor-settings-sidebar.spec.ts > WooCommerce Email Editor Settings Sidebar Integration > Can update email recipients`
+- `email/editor-tracking-selectors.spec.ts > WooCommerce Email Editor Tracking Selectors > Check selectors for tracking events`
+- `email/settings-email-listing.spec.ts > WooCommerce Email Settings List View > Preview action renders the file template for emails without a saved post`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Add product task displays options for different product types`
+- `product/create-variations.spec.ts > Add variations > can generate variations from product attributes`
+- `product/product-create-simple.spec.ts > can create a simple virtual product`
+- `product/product-grouped.spec.ts > Grouped Product Page > should be able to add grouped products to the cart`
+- `product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can approve a product review`
+- `product/product-tags-attributes.spec.ts > Browse product tags and attributes from the product page > can see products showcase`
+- `settings/colour-picker-swatch-height.spec.ts > Colour picker swatch height on Email settings > colour swatch is correctly sized with WP 7.0 body class`
+- `wp-core/create-page.spec.ts > Can create a new page > can create new page`
+## p-approach-a wc-api: READ, 1 named, 0 unreadable
+- `api-tests/reports/reports-crud.test.ts > Reports API tests > can view sales reports`
+## p-paid-dosql wp: READ, 15 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
+## w-kind-a wp: READ, 15 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
+## w-kind-a wc: READ, 27 named, 0 unreadable
+- `cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - classic cart`
+- `checkout/checkout-link.spec.ts > Checkout Link Endpoint > Guest user > Guest user redirected to checkout with correct cart`
+- `checkout/checkout-link.spec.ts > Checkout Link Endpoint > Guest user > Guest user sees error when invalid link is provided`
+- `checkout/checkout-link.spec.ts > Checkout Link Endpoint > Logged-in user > Logged-in user redirected to checkout with correct cart`
+- `checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address blocks checkout`
+- `checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on blocks checkout`
+- `checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on classic checkout`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on classic checkout`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can preview in new tab`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can send test email`
+- `email-editor/email-editor-reset-template.spec.ts > WooCommerce Email Editor Reset Template > Can reset a customized email template to default`
+- `email/editor-tracking-selectors.spec.ts > WooCommerce Email Editor Tracking Selectors > Check selectors for tracking events`
+- `email/order-emails-block-editor.spec.ts > saved email is sent from the customized post`
+- `email/settings-email-listing.spec.ts > WooCommerce Email Settings List View > Preview action renders the file template for emails without a saved post`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Add product task displays options for different product types`
+- `order/order-bulk-edit.spec.ts > Bulk edit orders > can bulk update order status`
+- `product/create-variations.spec.ts > Add variations > can generate variations from product attributes`
+- `product/product-create-simple.spec.ts > can create a simple downloadable product`
+- `product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can approve a product review`
+- `product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can delete a product review`
+- `product/product-tags-attributes.spec.ts > Browse product tags and attributes from the product page > can see products showcase`
+- `product/product-variable.spec.ts > Variable Product Page > should be able to add variation products to the cart`
+- `product/product-variable.spec.ts > Variable Product Page > should be able to remove variation products from the cart`
+- `settings/colour-picker-swatch-height.spec.ts > Colour picker swatch height on Email settings > colour swatch is correctly sized with WP 7.0 body class`
+- `shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user search the store`
+## w-kind-a wc-api: READ, 1 named, 0 unreadable
+- `api-tests/reports/reports-crud.test.ts > Reports API tests > can view sales reports`
+## w-b-dosql wp: READ, 15 named, 0 unreadable
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`
+- `empty-trash.test.js > Empty Trash > Empty Trash`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`
+- `themes.test.js > Theme management > searches for an installed theme`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`
