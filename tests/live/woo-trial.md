@@ -81,10 +81,13 @@ This does not bound effects after the observation window.
 
 Use the [amended grading rule](https://github.com/skyphusion-labs/pagefeather/issues/3828#issuecomment-8005254626).
 The first post-submission inventory fixes the correctness limit at 15 minutes
-plus 90 seconds per due action, capped at eight hours. Report the time to
-the first settled sample, confirmed by the second. A drain over ten minutes
-fails speed even when reconciliation passes. If the limit arrives first,
-correctness is incomplete. Both grades must pass. Each store counts all
+plus 90 seconds per due action, capped at eight hours. Measure both samples
+from the final submission. For a matching pair, `drain_ms` records the first
+settled sample and `observed_ms` records the confirmation. A confirmation
+exactly at the limit counts. A later one leaves correctness incomplete,
+even when the first sample was early. Keep both times in the report.
+The speed grade uses the first sample. A drain over ten minutes fails
+speed even when reconciliation passes. Both grades must pass. Each store counts all
 due and running actions, including competing setup work. Future actions
 appear separately. The maximum email wait uses the scheduled and last
 attempt times, or the current time for a pending email. Keep the per-leg

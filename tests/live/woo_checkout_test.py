@@ -29,6 +29,7 @@ def sample():
                 expired_present=False, fresh_present=True, drafts=0, other_orders=0,
                 attempts=[dict(intent=1, outcome='accepted', status=200, order=60)],
                 orders=[row], inventory=[row], payment_events=[60], notification_events=[60], drain_ms=100,
+                observed_ms=5100, samples=[dict(ms=100), dict(ms=5100)],
                 jobs=[job(2, 'cleanup'), job(3, 'retry', 1, 'failed'), job(4, 'retry', 2)],
                 events=[event('payment', 1, 60), event('notification', 1, 60), event('job', 2, 2)])
 
@@ -50,10 +51,26 @@ class Tests(unittest.TestCase):
         for mode in woo.ABANDON:
             self.assertEqual(woo.plan(mode, 1)['intents'], [])
         run = sample()
-        run['drain_ms'] = 600001
+        run.update(drain_ms=600001, observed_ms=605001, samples=[dict(ms=600001), dict(ms=605001)])
         self.assertTrue(woo.check(run, lambda _: True))
-        run['drain_ms'] = 990001
+        run.update(drain_ms=990001, observed_ms=995001, samples=[dict(ms=990001), dict(ms=995001)])
         self.assertRaises(ValueError, woo.check, run, lambda _: True)
+
+    def test_check_requires_both_observations_within_budget(self):
+        run = sample()
+        for observed in (989999, 990000, 990001):
+            with self.subTest(observed=observed):
+                run.update(observed_ms=observed, samples=[dict(ms=100), dict(ms=observed)])
+                if observed <= 990000:
+                    self.assertTrue(woo.check(run, lambda _: True))
+                else:
+                    self.assertRaises(ValueError, woo.check, run, self.fail)
+        for change in (dict(observed_ms=None), dict(observed_ms=True), dict(observed_ms=99),
+                       dict(observed_ms=5099, samples=[dict(ms=100), dict(ms=5099)]),
+                       dict(drain_ms=-1), dict(samples=[dict(ms=5100)]),
+                       dict(samples=[dict(ms=100), dict(ms=990001)])):
+            with self.subTest(change=change):
+                self.assertRaises(ValueError, woo.check, {**sample(), **change}, self.fail)
 
     def test_quota_stops_before_any_further_request(self):
         for code in (402, 429):
@@ -155,7 +172,10 @@ class Tests(unittest.TestCase):
             self.assertEqual(trial.run['email_diagnostics'], {})
 
     def test_flow_and_repeated_identity(self):
-        for repeat in [True, False]:
+        # Clock starts at the last submission. The fixture has zero due
+        # actions, so its correctness budget is exactly 900 seconds.
+        for repeat, first, second in [(True, 0, 5), (False, 600, 605), (False, 601, 606),
+                                      (False, 894, 899.999), (False, 895, 900), (False, 600, 900.001)]:
             run = dict(woo.plan('plain', 1), run='a' * 16)
             cfg = {k: secrets.token_hex(32) for k in ['woo_key', 'load_key', 'admin_key']}
             trial = woo.Trial(dict(cfg, site='https://store.test.workers.dev', sink='https://sink.test.workers.dev'), run)
@@ -180,11 +200,21 @@ class Tests(unittest.TestCase):
                 status, body = next(responses)
                 return status, {'Nonce': 'n', 'Cart-Token': 'c'}, body, 3
 
-            with patch.object(woo, 'request', reply), patch.object(woo.time, 'sleep'):
+            with self.subTest(first=first, second=second), patch.object(woo, 'request', reply), patch.object(woo, 'time') as clock:
+                clock.monotonic.side_effect = [0, 0, first, second]
                 if repeat:
                     self.assertRaisesRegex(ValueError, 'restart not verified', trial.execute)
                 else:
                     trial.execute()
+                    clock.sleep.assert_called_once_with(5)
+                    self.assertEqual(run['drain_ms'], round(1000 * first))
+                    self.assertEqual(run['observed_ms'], round(1000 * second))
+                    self.assertEqual(run['speed'], 'pass' if first <= 600 else 'fail')
+                    if second > 900:
+                        self.assertEqual(run['correctness'], 'incomplete')
+                        self.assertRaises(ValueError, woo.check, run, self.fail)
+                        continue
+                    self.assertNotEqual(run['correctness'], 'incomplete')
                     self.assertTrue(woo.check(run, lambda _: True))
                     self.assertEqual(run['orders'], fixture['orders'])
                     self.assertEqual(list(run['email_diagnostics']),

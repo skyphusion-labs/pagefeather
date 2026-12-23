@@ -151,8 +151,14 @@ def check(run, reconcile):
     require(run['restarted'] is True, 'missing restart')
     require(run['other_orders'] == 0, 'unreconciled orders')
     require(run['expired_present'] is False and run['fresh_present'] is True, 'draft cleanup mismatch')
-    require(run['budget_ms'] == limit(run['due_at_submit']) and run['drain_ms'] <= run['budget_ms'],
-            'incorrect drain limit')
+    first, second = run.get('drain_ms'), run.get('observed_ms')
+    samples = run.get('samples')
+    require(run['budget_ms'] == limit(run['due_at_submit']) and
+            type(first) is int and type(second) is int and first >= 0 and
+            first + 5000 <= second <= run['budget_ms'], 'incorrect drain limit')
+    require(type(samples) is list and len(samples) >= 2 and
+            all(type(sample) is dict and type(sample.get('ms')) is int for sample in samples[-2:]) and
+            [sample['ms'] for sample in samples[-2:]] == [first, second], 'incorrect drain observations')
     require(run['canceled_emails'] == 0, 'canceled email')
     require(run['failed_emails'] == 0, 'failed email')
     require(run['pending'] == 0, 'unfinished work')
@@ -358,7 +364,9 @@ class Trial:
         run['drain_ms'] = first_done if stable else None
         run['observed_ms'] = elapsed
         run['speed'] = 'pass' if stable and first_done <= SPEED_MS else 'fail'
-        run['correctness'] = 'incomplete' if not stable or first_done > run['budget_ms'] else 'fail'
+        # Keep both timestamps for a matching pair even when confirmation
+        # was late. Only an in-budget pair can proceed to reconciliation.
+        run['correctness'] = 'incomplete' if not stable or elapsed > run['budget_ms'] else 'fail'
         run['max_email_wait_s'] = max(sample['queue']['email_wait_s']
                                       for sample in [run['before_restart'], *run['samples']])
         committed = [o for o in state['orders'] if o['status'] == 'processing' and o['cod'] and o['lines'] == 1]
