@@ -11,7 +11,7 @@ import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
 import { StoreError, WORK } from './store-driver.mjs';
 import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, MAX_QUEUED_OPERATIONS, MAX_QUEUED_PER_PERSON, MAX_SUBMISSIONS,
-  MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode } from './store.mjs';
+  MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode, ADD_EVIDENCE } from './store.mjs';
 
 export const schemaText = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 export const digestOf = seed => issueToken(seed).digest;
@@ -896,6 +896,35 @@ export const contractCases = {
     await kind(claim(third), 'won', 'an add that is not running takes no place');
   },
 
+  async 'site add: an unknown add holds the place of its tenant only'(host, create) {
+    const f = await adders(host, create);
+    const tenants = ['t', 'u'];
+    const person = async principal => {
+      const digest = digestOf();
+      await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 'u', principal, digest, ttl: 3600000 }), 'won');
+      await kind(f.store.grants.add(f.grant(principal, principal === 'dev' ? actions.siteAdd : actions.siteAddApprove,
+        { tenant: 'u', site: null })), 'won');
+      return digest;
+    };
+    const dev = await person('dev'), lead = await person('lead');
+    const approvedFor = async (tenant, name) => {
+      if (tenant === tenants[0]) return approvedAdd(f, name);
+      const operationId = await submitAdd(f, name, { tenant, requesterDigest: dev, key: name });
+      const input = await approveInput(f, operationId, { approverDigest: lead });
+      await kind(f.store.approvals.issue(input), 'won');
+      return { tenant, site: name, operationId, approvalId: input.claimId, configRevision: 'c1' };
+    };
+    const claim = input => f.store.operations.claim({ ...input, claimId: id() });
+    const [first, second, other] = [await approvedFor('t', 'a'), await approvedFor('t', 'b'), await approvedFor('u', 'a')];
+    const { claimId: runClaimId } = await kind(claim(first), 'won');
+    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', tenant: 't', site: 'a',
+      operationId: first.operationId, runClaimId, state: 'unknown', result: null }), 'won');
+    await unchanged(f, () => claim(second), 'refused', 'the tenant of the unknown add');
+    await kind(claim(other), 'won', 'another tenant');
+    await kind(settleAdd(f, first, 'failed', 'left_as_named'), 'won');
+    await kind(claim(second), 'won', 'after the settle');
+  },
+
   async 'site add: only completed makes the site active, and the result is closed words'(host, create) {
     const f = await adders(host, create);
     for (const [state, expected] of [['completed', 'active'], ['refused', 'pending'], ['failed', 'pending'],
@@ -909,10 +938,17 @@ export const contractCases = {
       await unchanged(f, () => f.store.operations.finish({ ...run, claimId: id(), state, result: { code: 0, ok: true } }),
         'refused', 'the result of another command');
       if (state !== 'unknown') await unchanged(f, () => finishAdd(f, run, state, null), 'refused', 'no result');
-      await kind(finishAdd(f, run, state, ['script', 'probe', 'database', 'kv']), 'won', state);
+      // #4374: a state and its steps must agree. refused and failed name none.
+      const empty = state === 'refused' || state === 'failed';
+      const steps = empty ? [] : ['script', 'probe', 'database', 'kv'];
+      if (state !== 'unknown') {
+        await assert.rejects(async () => finishAdd(f, run, state, empty ? ['bucket'] : []),
+          /Invalid store input: result/, 'contradiction ' + state);
+      }
+      await kind(finishAdd(f, run, state, steps), 'won', state);
       assert.equal(await siteState(f, state), expected, state);
       assert.equal((await addRow(f, run.operationId)).result,
-        JSON.stringify({ site: state, state, steps: ['probe', 'database', 'kv', 'script'] }));
+        JSON.stringify({ site: state, state, steps: empty ? [] : ['probe', 'database', 'kv', 'script'] }));
       // The name is held until the operator settles.
       await unchanged(f, () => f.store.operations.submit(siteAdd(f, state, { key: 'again-' + state })), 'refused', 'held ' + state);
     }
@@ -926,7 +962,7 @@ export const contractCases = {
     const write = await approved(f, 'w');
     const { claimId: runClaimId } = await kind(f.store.operations.claim({ ...write, claimId: id() }), 'won');
     await unchanged(f, () => f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId: write.operationId,
-      runClaimId, state: 'completed', result: { steps: [] } }), 'refused', 'a write with the result of an add');
+      runClaimId, state: 'completed', result: { steps: ['bucket'] } }), 'refused', 'a write with the result of an add');
   },
 
   async 'site add: the operator settles with evidence, and a name is freed only when nothing is left'(host, create) {
@@ -936,6 +972,14 @@ export const contractCases = {
       await kind(f.store.operations.recover({ claimId: id(), ...run }), 'won');
       return run;
     };
+    // W8, #4372: no evidence word closes an add that still runs.
+    const running = await runningAdd(f, 'r');
+    for (const [evidence, states] of Object.entries(ADD_EVIDENCE)) {
+      for (const state of states) {
+        await unchanged(f, () => settleAdd(f, running, state, evidence), 'refused', 'running ' + state + ' ' + evidence);
+      }
+    }
+    await kind(finishAdd(f, running, 'refused', []), 'won');
     const run = await lost('n');
     const refused = (state, evidence, message) => unchanged(f, () => settleAdd(f, run, state, evidence), 'refused', message);
     await unchanged(f, () => f.store.operations.settle({ claimId: id(), actor: 'op', tenant: 't', site: 'n',

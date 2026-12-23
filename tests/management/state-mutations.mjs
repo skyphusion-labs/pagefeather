@@ -204,7 +204,7 @@ const storeMutants = [
   ['S104', store, 'conditions.push(siteIs(tenant, site, \'active\'));', 'conditions.push(sql`1 = 1`);', 'site add: the submission makes'],
   ['S105', store, 'AND o.required_action = ${actions.siteAdd} AND o.run_claim IS NULL)` });', 'AND o.required_action = ${actions.siteAdd} AND 1 = 0)` });', 'site add: a cancelled or expired'],
   ['S106', store, '(o.digest = ${digest} OR (${digest} IS NULL AND o.required_action <> ${actions.siteAdd}))', '1 = 1', 'site add: an approval binds'],
-  ['S107', store, 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state = \'running\'', 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE 1 = 0 AND r.tenant = o.tenant AND r.state = \'running\'', 'site add: one add runs'],
+  ['S107', store, 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state IN', 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE 1 = 0 AND r.tenant = o.tenant AND r.state IN', 'site add: one add runs'],
   ['S108', store, '< ${MAX_RUNNING_SITE_ADDS}', '< 99', 'site add: one add runs'],
   ['S109', store, '...(adds && state === \'completed\' ?', '...(adds ?', 'site add: only completed'],
   ['S110', store, 'if (adds && !stored) throw', 'if (false) throw', 'site add: only completed'],
@@ -215,6 +215,9 @@ const storeMutants = [
   ['S115', store, 'AND (t.principal = o.principal OR EXISTS', 'AND (1 = 1 OR EXISTS', 'site add: the requester and a holder'],
   ['S116', store, 'limits.push([all(inWindow, added), windowWait, MAX_SITE_ADDS],', 'limits.push(', 'site add: a tenant and a person'],
   ['S117', store, '          [all(inWindow, own, added), windowWait, MAX_SITE_ADDS_PER_PERSON]);', '          );', 'site add: a tenant and a person'],
+  ['S118', store, 'r.tenant = o.tenant AND r.state IN (\'running\', \'unknown\')', 'r.tenant = o.tenant AND r.state IN (\'running\')', 'site add: an unknown add holds'],
+  ['S119', store, 'IN (\'unknown\', \'refused\', \'failed\', \'partial\')`, siteIs', 'IN (\'unknown\', \'refused\', \'failed\', \'partial\', \'running\')`, siteIs', 'site add: the operator settles'],
+  ['S120', store, '(stored.steps.length === 0) !== (state === \'refused\' || state === \'failed\')', 'false', 'site add: only completed'],
 ];
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
