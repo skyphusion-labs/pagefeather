@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
+import process from 'node:process';
+import { removeDeadLock } from './install/record.mjs';
 import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
 import { buildPackages } from '../tests/management/e2e-upgrade.mjs';
@@ -306,6 +308,9 @@ Deno.test('e2e: a signal removes the temporary folders of the run', async () => 
   assert.deepEqual(made.left, [], made.text);
 });
 
+const HOLD_LOCK = 'const { locked } = await import(Deno.args[0]); setInterval(() => {}, 1000); ' +
+  'await locked(Deno.args[1], () => new Promise(() => {}));';
+
 // A lock stays when a command is ended at once. "--teardown" removes it only when its process is gone (#4263).
 Deno.test('e2e: --teardown takes the lock of a process that is gone, not of a live one', async () => {
   const work = await Deno.makeTempDir(), lines = [], record = work + '/record.json';
@@ -316,8 +321,8 @@ Deno.test('e2e: --teardown takes the lock of a process that is gone, not of a li
       '--store', work + '/management.db', '--port', String(freePort())], {}, { out() {}, terminal: false }), 0);
     await Deno.writeTextFile(work + '/e2e-run', '');
     const module = new URL('./install/record.mjs', import.meta.url).href;
-    holder = new Deno.Command(Deno.execPath(), { args: ['eval',
-      `import { locked } from '${module}'; setInterval(() => {}, 1000); await locked(${JSON.stringify(record)}, () => new Promise(() => {}));`] }).spawn();
+    // The script is one fixed text. The paths are arguments of the child.
+    holder = new Deno.Command(Deno.execPath(), { args: ['eval', HOLD_LOCK, module, record] }).spawn();
     for (let left = 600; left && !(await Deno.readTextFile(record + '.lock').catch(() => '')); left--) {
       await new Promise(done => setTimeout(done, 50));
     }
@@ -334,6 +339,25 @@ Deno.test('e2e: --teardown takes the lock of a process that is gone, not of a li
     assert.equal(await found(work + '/management.db'), false);
   } finally {
     if (holder) { holder.kill('SIGKILL'); await holder.status; }
+    await Deno.remove(work, { recursive: true });
+  }
+});
+
+// The signal 0 to a process of another user gives EPERM: that process is there (U1 of #4276).
+Deno.test('e2e: a lock of a process of another user stays', async () => {
+  const work = await Deno.makeTempDir(), record = work + '/record.json', kill = process.kill;
+  const failsWith = code => () => { throw Object.assign(new Error(code), { code }); };
+  try {
+    await Deno.writeTextFile(record + '.lock', '4321');
+    process.kill = failsWith('EPERM');
+    assert.equal(removeDeadLock(record), false);
+    assert.equal(await found(record + '.lock'), true);
+    // The control: the same lock goes when the process is gone.
+    process.kill = failsWith('ESRCH');
+    assert.equal(removeDeadLock(record), true);
+    assert.equal(await found(record + '.lock'), false);
+  } finally {
+    process.kill = kill;
     await Deno.remove(work, { recursive: true });
   }
 });
