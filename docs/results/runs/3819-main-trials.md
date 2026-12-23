@@ -12,7 +12,7 @@ This run repeats the [22 December replay](3819-writer-replay.md) with the runtim
 ### What ran
 
 - The 16 reader objects are not on main. They are in draft [#3797](https://github.com/skyphusion-labs/pagefeather/pull/3797). So this run used main at `82fdfdb2` merged with `c87b461b`. The exact tree is [`bcf786cb`](https://github.com/skyphusion-labs/pagefeather/tree/bcf786cb13e408446752002abf395c73aff4f295/research/replica) on the branch `research/3819-main-readers-trial`. That branch is for this test only.
-- Main now gives each object its own PHP engine state (#3900). In the merge, the reader methods use that state. Main's recovery code and open-file guard did not change.
+- Main now gives each object its own PHP engine state (#3900). In the merge, the reader methods use that state. Main's open-file guard did not change. The recovery code has one change from the reader branch: `runtime/undo-log.mjs` also covers the table `_wp_replica_dirty`.
 - The engine was `engine-lean-b640f58b`, the default on main. It has the fix for both leaks.
 - The method, the store, the settings and the client were the same as in the 22 December replay, with these differences. The two paths ran at the same time, each with its own Worker, store and client. The client reset the products before every window. A failed write would also have recorded its request frame, object status and write-loss header.
 - Each path had its own store. Anonymous requests and a direct request for the private site archive returned 404 before seeding. Priming sent 96 reads and saw all 16 readers.
@@ -35,7 +35,7 @@ This run repeats the [22 December replay](3819-writer-replay.md) with the runtim
 
 - All 34,583 requests returned HTTP 200. All 4,097 writes passed. Each of the six wide windows sent the four inputs that failed in the first run, once each.
 - All five standalone windows passed the full history check. Three of the five WfP windows passed.
-- Two WfP windows failed the check because 87 reads had no reader evidence ([#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989)). The gateway now records why. For 86 reads, the call to the reader failed with the platform's "overloaded" error and the primary answered. For one read, the reader refused and the primary answered. The product data in these reads was valid.
+- Two WfP windows failed the check because 87 reads had no reader evidence ([#3989](https://github.com/skyphusion-labs/pagefeather/issues/3989)). The gateway now records why. For 86 reads, the call to the reader failed with the platform's "overloaded" error and the primary answered. For one read, the reader refused and the primary answered. These reads passed the client's product check. The client kept no version for them, so this run does not show that they were current.
 - As an extra check, I ran the history checker on those two windows without the 87 reads. The remaining events passed. This is not a full pass.
 - The Worker logs for the run had no memory reset, no open-file replacement and no write-loss record. A search for the reader fallback found its records, so the log search worked.
 
