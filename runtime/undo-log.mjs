@@ -205,7 +205,7 @@ const RECOVER_ROWS_MAX = 64;
 // #809: the refusal's message. It names a storage failure, so #795 classes it a PLATFORM failure (a retryable answer).
 export const STRANDED_ERROR = 'storage reset pending: a request frame is stranded until its recovery succeeds (#809)';
 
-export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCache = () => {}, log = () => {}, frames = false, undoFault = () => null } = {}) {
+export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCache = () => {}, forgetRequestCache = () => {}, log = () => {}, frames = false, undoFault = () => null } = {}) {
 	const framesOn = () => !!(typeof frames === 'function' ? frames() : frames);
 	let undoSchemaSig = null;
 	let setupDone = false;
@@ -420,7 +420,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		own(db.exec('DELETE FROM _wp_undo'));
 		frameOpen = false;
 		frameRow(db, armedReq, state);
-		flushDeferred(state === 'kept');
+	}
+	// A rollback or a close failed: the frame must never be KEPT. Forget it in memory only (storage is failing; no write
+	// here), so end() has nothing to keep, and run recover() again, which every request calls before PHP. What the
+	// request cached is forgotten too: this object lives on, and its rows are going back (#3990).
+	function strand(e) {
+		frameOpen = false;
+		txnFrames = null;
+		txnTouched.clear();
+		deferred = [];
+		pluginHeld = false;
+		armedReq = null;
+		stateReq = null;
+		recovered = false;
+		stranded = true;
+		counts.stranded = (counts.stranded || 0) + 1;
+		try { forgetRequestCache(); } catch (err) { log({ m: 'request-cache-forget-failed', error: String((err && err.message) || err).slice(0, 160) }); }
+		log({ m: 'frame-stranded', error: String((e && e.message) || e).slice(0, 160) });
 	}
 
 
@@ -615,6 +631,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			counts.points++;
 			kinds.push(kind);
 			frameKeep(db, 'open');
+			flushDeferred(false);
 			r2ForgetOf(db, armedReq); // #1039: what is kept at a point keeps its files (a kept row may point at them)
 		},
 		/**
@@ -675,20 +692,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			} catch (e) {
 				// #794 review: the undo met the same ceiling (likely: the request just failed there). Inside
 				// transactionSync nothing of it applied, and the stored frame is intact (active = 1, its undo rows, its
-				// row 'open'). It must never be KEPT: forget it in memory only (storage is failing; no write here), so
-				// end() has nothing to keep, and run recover() again, which every request calls before PHP: the next
-				// request in this isolate, or the next isolate, rolls it back.
-				frameOpen = false;
-				txnFrames = null;
-				txnTouched.clear();
-				deferred = [];
-				pluginHeld = false;
-				armedReq = null;
-				stateReq = null;
-				recovered = false;
-				stranded = true;
-				counts.stranded = (counts.stranded || 0) + 1;
-				log({ m: 'frame-stranded', error: String((e && e.message) || e).slice(0, 160) });
+				// row 'open'): the next request in this isolate, or the next isolate, rolls it back.
+				strand(e);
 				throw e;
 			}
 			txnFrames = null;
@@ -706,23 +711,33 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			return out;
 		},
 		end(db, storage) {
-			if (txnFrames) {
-				const n = undoTo(db, storage, txnFrames[0].seq);
-				phpClose(db);
-				if (frameOpen) setActive(db, true);
-				log({ m: 'txn', rolledBackAtEnd: true, undone: n });
-			}
-			if (frameOpen) {
-				counts.kept++;
-				frameKeep(db, 'kept');
-			} else {
-				if (armedReq && points > 0) frameRow(db, armedReq, 'kept');
-				flushDeferred(true); // the segment already closed: a finished request still publishes a held set
-			}
-			// The frame is kept, or this request never opened one. Drop the snapshot so recovery does not undo a finish.
-			discardPluginHolds(db, armedReq);
-			r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
+			// #3990: the close is ONE storage transaction. In parts, a failure after the active flag or the undo rows went
+			// left a write that was answered 500 and that no recovery could undo. A failed close strands the frame (closeFailed).
+			let undone = null;
+			const wasOpen = frameOpen;
+			const close = () => {
+				if (txnFrames) {
+					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
+					phpClose(db);
+					if (frameOpen) setActive(db, true);
+				}
+				if (frameOpen) frameKeep(db, 'kept');
+				else if (armedReq && points > 0) frameRow(db, armedReq, 'kept');
+				// The frame is kept, or this request never opened one. Drop the snapshot so recovery does not undo a finish.
+				discardPluginHolds(db, armedReq);
+				r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
+			};
+			const writes = !!txnFrames || frameOpen || (armedReq && points > 0);
+			if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
+			else close();
+			if (undone !== null) log({ m: 'txn', rolledBackAtEnd: true, undone });
+			if (wasOpen) counts.kept++;
+			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			armedReq = null;
+		},
+		/** #3990: end() threw, or a fault stood in for it. The next recover(), in this object or the next, rolls the frame back. */
+		closeFailed(e) {
+			if (!stranded) strand(e);
 		},
 		/** PHP's transaction ops (php/real-transactions.php). */
 		txnOp(db, storage, op) {

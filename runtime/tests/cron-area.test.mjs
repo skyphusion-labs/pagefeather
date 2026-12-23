@@ -26,7 +26,8 @@ function ctx(over = {}) {
 		fault: { endFailOn: false }, stats: { failures: [] }, lfs, packs, OPCACHE_BOOT: null, WRITE_LOSS_EVENT: 'write-loss', ENGINE_RECYCLE_MIB: 100, PRIVATE,
 		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
 		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
-		undo: () => ({ arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
+		deleteFrameR2: async () => {},
+		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
 		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
 		...over,
 	};
@@ -61,8 +62,8 @@ test('cronFrame: arms, runs, ends the frame in finally; a lock epoch that moved 
 	const { x, calls, state } = ctx();
 	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
 	assert.deepEqual(await cronFrame(frame, async () => ({ ok: 1 }), x), { ok: 1 });
-	assert.deepEqual(calls.map((c) => (Array.isArray(c) ? c[0] : c)), ['arm', 'end']);
-	assert.equal(calls[0][2], true, 'armed with a cron-<ms>-<rand> id');
+	assert.deepEqual(calls.map((c) => (Array.isArray(c) ? c[0] : c)), ['recover', 'arm', 'end']);
+	assert.equal(calls[1][2], true, 'armed with a cron-<ms>-<rand> id');
 	calls.length = 0;
 	const out = await cronFrame(frame, async () => { state.epoch++; return { ok: 1 }; }, x);
 	assert.deepEqual(out, { ended: true, cleaned: false });

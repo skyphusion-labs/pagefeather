@@ -12,7 +12,7 @@
 //   stats    the isolate counters object (mutated, never rebound).
 import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
-import { objectCacheDrop } from './object-cache.mjs';
+import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
@@ -99,7 +99,7 @@ export function dropOptionsGroup(oc) {
 export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {
 	// frames is asked at each arm, from the env of the call or ENV: the first undo() of a deployed object is
 	// the constructor's recovery, before any fetch has set ENV (pf352f, 2026-11-14: no frame ever armed).
-	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(oc) });
+	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(oc), forgetRequestCache: () => ocReqForget(oc, getEnv) });
 	return dbState.undoLog;
 }
 export function txnOp(db, storage, op, undo) {
@@ -125,6 +125,7 @@ export function txnEndStrict(db, storage, undo, fault) {
 	} catch (e) {
 		const msg = String((e && e.message) || e).slice(0, 200);
 		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
+		undo().closeFailed(e); // #3990: the object can live on, so the next request recovers first
 		return msg;
 	}
 }
@@ -137,6 +138,7 @@ export function txnEnd(db, storage, undo, fault) {
 		undo().end(db, storage);
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
+		undo().closeFailed(e); // #3990
 	}
 }
 // Spike: time N statements on the object's SQLite (db=object) or on D1 (db=d1),

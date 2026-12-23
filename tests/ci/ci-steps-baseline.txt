@@ -306,6 +306,7 @@ The persistent object cache keeps a site namespace and drops options on every st
 site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
 php-wasm calls no export that cannot suspend; our code reads no site .php directly (issue #569)
 The undo log and the request frame on node:sqlite, #60's first CI coverage (issue #352)
+A failed frame close is rolled back by the next request in the same object (#3990)
 The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
 /_activate names the database failures of its own run (#744)
 pagefeather npm package, exact file list, bin, main guard, each check shown red (pagefeather#2003)
