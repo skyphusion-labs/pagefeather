@@ -253,3 +253,15 @@ for (const script of ['state', 'route', 'passkey', 'page'].map(name => name + '-
     } finally { rmSync(scratch, { recursive: true }); }
   });
 }
+
+test('#4097 survivor output filters both streams before truncation', () => {
+  const code = `const { survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
+const id = 'Zx9'.repeat(16);
+survived('X1', 'fixture', { status: 0, stderr: 'reason /home/person/a.js ' + id + '\\n',
+  stdout: 'detail /srv/private/b.js ' + id });`;
+  const result = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /reason .*a\.js \[id\]/);
+  assert.match(result.stderr, /detail .*b\.js \[id\]/);
+  assert.doesNotMatch(result.stderr, /person|private|Zx9/);
+});
