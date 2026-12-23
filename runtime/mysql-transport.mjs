@@ -53,13 +53,13 @@ const probeCodes = new Map([
 	['query_failed', unavailable],
 	['config_invalid', unavailable],
 ]);
-// Azure is the only approved endpoint. No verified Azure firewall number
-// yet. 1130 alone is not evidence. Only a complete first ERR can map here.
-const greetingCodes = new Map([[1045, 'db_auth_refused']]);
+// #4364. Neither a plaintext greeting nor a reason alone proves that
+// the verified server answered a login. No Azure firewall code is proven.
+const loginRefusals = new WeakSet();
 const failures = new WeakSet();
 export function directProbeCode(e) {
 	if (!failures.has(e)) return unavailable;
-	if (e.reason === 'greeting_refused') return greetingCodes.get(e.errno) ?? unavailable;
+	if ((e.reason === 'plugin_refused' || e.reason === 'auth_refused') && !loginRefusals.has(e)) return unavailable;
 	return probeCodes.get(e.reason) ?? unavailable;
 }
 
@@ -97,7 +97,7 @@ export async function connectDirect(env, LeanMysql, connect) {
 			client.reader = tls.readable.getReader();
 			client.writer = tls.writable.getWriter();
 			client.verified = true;
-			client.directPhase = 'auth_refused';
+			client.directPhase = 'tcp_refused'; // a failed write or EOF is not a login refusal
 		});
 		// Close even a socket that never answers. The outer connector alone
 		// cannot destroy a client it has not yet received.
@@ -113,7 +113,9 @@ export async function connectDirect(env, LeanMysql, connect) {
 		const phase = client?.directPhase ?? 'tcp_refused';
 		// L3 still needs to measure whether cloudflare:sockets reports
 		// ENOTFOUND. Without that signal the probe returns the generic code.
-		const dns = phase === 'tcp_refused' && e?.code === 'ENOTFOUND';
-		throw directFailure(e, dns ? 'name_not_found' : phase);
+		const dns = phase === 'tcp_refused' && !client?.verified && e?.code === 'ENOTFOUND';
+		const failure = directFailure(e, dns ? 'name_not_found' : phase);
+		if (client?.verified && client.loginSent) loginRefusals.add(failure);
+		throw failure;
 	} finally { clearTimeout(timer); }
 }

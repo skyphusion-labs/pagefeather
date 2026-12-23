@@ -247,7 +247,10 @@ export class LeanMysql {
 			const p = resp.payload;
 			const tag = p[0];
 			if (tag === 0x00) return; // OK, authenticated
-			if (tag === 0xff) throw mysqlErr(p, false, this.direct);
+			if (tag === 0xff) {
+				if (this.direct && p.length >= (p[3] === 0x23 ? 9 : 3) && (p[1] || p[2])) this.directPhase = 'auth_refused';
+				throw mysqlErr(p, false, this.direct);
+			}
 			if (tag === 0xfe) {
 				// AuthSwitchRequest: plugin name NUL-terminated, then new salt.
 				const e = p.indexOf(0, 1);
@@ -329,6 +332,7 @@ export class LeanMysql {
 			await upgrade();
 		}
 		await this.writePacket(upgrade ? 2 : 1, concat(parts));
+		if (this.direct) this.loginSent = true;
 	}
 
 	// Run one text query. Returns either
