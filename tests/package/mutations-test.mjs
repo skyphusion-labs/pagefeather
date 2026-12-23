@@ -40,7 +40,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -237,7 +237,7 @@ mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, 
 mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, ...expected])], exports }", "{ tags: [...new Set([...cur, ...expected])] }"]]);
 mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
 mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!patch.ok) throw new Error(`tagWorker', '    if (!patch.ok) return; if (false) throw new Error(`tagWorker']]);
-mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain", "    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain"]]);
+mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    if (!a.recovery || a.kind === 'wp') {", "    if (!a.recovery || a.kind === 'wp') {"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
 // pagefeather#2576: the admin login probe and the already-installed gate
@@ -250,9 +250,9 @@ mutant('worker add: the admin password is named in the stderr hint', SA, [[SF, "
 mutant('worker add: the admin file is not mode 600', SA, [[SF, "fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_NOFOLLOW || 0), 0o644)"]]);
 mutant('worker add: an existing admin file is written over (no O_EXCL, no O_NOFOLLOW)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC, 0o600)"]]);
 mutant('worker add: a symlink admin file is followed (O_EXCL and O_NOFOLLOW off, existing files still refused)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (existsSync(path) && !lstatSync(path).isSymbolicLink() ? fsConstants.O_EXCL : 0), 0o600)"]]);
-mutant('worker add: the admin file is made only after the first request (not first)', SA, [[SF, "  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,", "  await ownership(ctx, a.name);\n  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,"]]);
+mutant('worker add: the admin file is made only after the first request (not first)', SA, [[SF, "(retry) => {\n      const adminPassword = adminPasswordFor(a, retry);", "async (retry) => {\n      await ownership(ctx, a.name);\n      const adminPassword = adminPasswordFor(a, retry);"]]);
 mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
-mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
+mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else if (ours) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
 mutant('worker add: an uncertain install deletes its admin file', SA, [[SF, "    if (installStarted) io.err(", "    if (false) io.err("]]);
 // pagefeather#4024: the object cache warning is shown
 mutant('worker add: the object cache warning is not printed', SA, [[SF, "  if (installed?.cacheNotDropped) err(", "  if (false) err("]]);
@@ -580,6 +580,21 @@ const OB = 'deploy/onboard/onboard.mjs';
 mutant('onboard azure with no host exits 1 again (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 1 }); // a refusal: nothing was run (pagefeather#3402)"]]);
 mutant('onboard azure with a host that has the wrong suffix exits 1 again (pagefeather#3402)', XG, [[OB, "(exact suffix); refused'), { exitCode: 2 });", "(exact suffix); refused'), { exitCode: 1 });"]]);
 mutant('the db create azure no-host envelope loses its usage kind (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 3 }); // a refusal: nothing was run (pagefeather#3402)"]]);
+
+// pagefeather#4326: the made list of `site add`, and a rerun that takes over the files of a killed run (site-add-made-test.mjs).
+const MD = 'site-add-made-test.mjs';
+const SF4 = 'deploy/provision/standalone.mjs';
+mutant('site add does not list the probe before its upload (pagefeather#4326)', MD, [[SF4, "  mayExist(io, 'probe');\n", '']]);
+mutant('the probe name does not hold the nonce of the attempt (pagefeather#4326)', MD, [[SF4, '${nonce || randomBytes(6)', '${randomBytes(6)']]);
+mutant('site add does not list the reservation before its request (pagefeather#4326)', MD, [[SF4, "        mayExist(io, 'reservation');\n", '']]);
+mutant('site add does not list the bucket before its request (pagefeather#4326)', MD, [[SF4, "    mayExist(io, 'bucket');\n", '']]);
+mutant('a refused rerun does not list what an earlier run left (pagefeather#4326)', MD, [[SF4, '  noteEarlierRun(io, a, env, path); //', '  //']]);
+mutant('a new retry record is written beside a private file that is already there (pagefeather#4326)', MD, [[SF4, 'open(file); // refuses', '; // refuses']]);
+mutant('a rerun does not take over its empty admin file (pagefeather#4326)', MD, [[SF4, 'heldAdmin: () => (earlier && ', 'heldAdmin: () => (false && ']]);
+mutant('a rerun does not take over its empty token file (pagefeather#4326)', MD, [[SF4, 'heldToken: () => (earlier && ', 'heldToken: () => (false && ']]);
+mutant('a rerun takes over any secret at its token path (pagefeather#4326)', MD, [[SF4, 'const SITE_TOKEN = /^[0-9a-f]{48}$/;', 'const SITE_TOKEN = /^\\S{16,}$/;']]);
+mutant('the made list is lost on the --profile path (pagefeather#4326)', MD, [['bin/cloudflare-auth.mjs', '{ ...streams, made: io.made }', 'streams']]);
+mutant('the site add envelope has no made list (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'const made = ctx.made ? { made: ctx.made } : {};', 'const made = {};']]);
 
 if (ANCHORS_ONLY) {
   const { checkAnchors, anchorsPassed, reportAnchors } = await import('./mutants-anchors.mjs');

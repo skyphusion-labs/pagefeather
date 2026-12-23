@@ -65,7 +65,11 @@ function run(args, extraEnv = {}) {
     assert.fail(args.join(' ') + ': stdout is not one JSON object: ' + result.stdout.slice(0, 200));
   }
   assert.equal(result.stdout.trim().split('\n').length, 1, args.join(' '));
-  assert.deepEqual(Object.keys(envelope).sort(), ['schema', 'ok', 'code', 'command', 'site', 'result', 'error'].sort());
+  // pagefeather#4326: a real `site add` on cloudflare also carries `made`.
+  const edge = args.includes('--edge') ? args[args.indexOf('--edge') + 1] : 'cloudflare';
+  const made = envelope.command === 'site add' && edge === 'cloudflare' && !args.includes('--preflight') ? ['made'] : [];
+  assert.deepEqual(Object.keys(envelope).sort(), ['schema', 'ok', 'code', 'command', 'site', 'result', 'error', ...made].sort());
+  if (made.length) assert.deepEqual(envelope.made, []);
   assert.equal(envelope.schema, 1);
   assert.ok([0, 1, 2, 3].includes(envelope.code));
   assert.equal(result.status, envelope.code, args.join(' '));

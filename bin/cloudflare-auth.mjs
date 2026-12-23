@@ -195,6 +195,6 @@ export async function workerWithProfile(argv, env, io, worker) {
   }
   return withSession(profile, env, io, (session, streams) => {
     streams.err(`Cloudflare account ${session.CLOUDFLARE_ACCOUNT_ID} (Wrangler profile ${profile})`);
-    return worker.main(args, session, streams);
+    return worker.main(args, session, { ...streams, made: io.made }); // pagefeather#4326: the made list reaches the envelope
   });
 }

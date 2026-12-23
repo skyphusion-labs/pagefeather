@@ -272,6 +272,18 @@ Keep the original admin file too. For the example above the three retry files
 are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
 `blog.retry.json.upload` (the upload marker).
 
+A `site add` that stops at once, for example when you stop the process, keeps
+the retry lock `<retry file>.lock`. The next run refuses. Make sure that the
+process in that file does not run, then delete only the lock file. Use the same
+command with the same files. A run that used a retry file takes over its own
+token and admin files.
+
+With `--json`, a `site add` on `cloudflare` has a top-level list `made`. It
+names each step that can still have something in the account or on the site:
+`probe`, `reservation`, `database`, `bucket`, `kv`, `packs`, `script`,
+`route` and `install`. The list is empty when nothing can remain. It can name
+a step that made nothing, because a lost reply proves nothing.
+
 ### Cancel an empty reservation
 
 A failed upload can leave a reserved name. `worker remove` requires a marked

@@ -328,18 +328,34 @@ export const kindOf = (bindings) => {
   return wp && a ? null : wp ? 'wp' : a ? 'a' : null;
 };
 
+// ---------------------------------------------------------------- the made list (pagefeather#4326)
+
+// The steps of `site add` that can leave something in the account or on the site. A word goes into io.made BEFORE its
+// request is sent, because a lost reply may mean the thing was made. It comes out only when the command has proof that
+// nothing is there. The --json envelope of `site add` on cloudflare carries the list as `made` (site-command.mjs).
+export const MADE_STEPS = Object.freeze(['probe', 'reservation', 'database', 'bucket', 'kv', 'packs', 'script', 'route', 'install']);
+function mayExist(io, ...words) {
+  if (io.made) for (const word of words) if (!io.made.includes(word)) io.made.push(word);
+}
+function isGone(io, word) {
+  const at = io.made ? io.made.indexOf(word) : -1;
+  if (at >= 0) io.made.splice(at, 1);
+}
+
 // ---------------------------------------------------------------- the plan probe (port of deploy/lib/plan-check.sh, #2197)
 
 // { state: 'free' | 'paid' | 'unknown', detail }. The probe Worker is treated as MADE from before the PUT; only code 100328 on a
 // 4xx clears that. Whenever it may exist it is deleted and read back 404, or the error names it for a hand delete.
-export async function planProbe(ctx, io, say) {
-  const name = `${PROBE_PREFIX}${randomBytes(6).toString('hex')}`;
+// With a retry file the name holds the nonce of the attempt, so a probe that a killed run left is the one the rerun deletes.
+export async function planProbe(ctx, io, say, nonce) {
+  const name = `${PROBE_PREFIX}${nonce || randomBytes(6).toString('hex')}`;
   const path = `/accounts/${ctx.acct}/workers/scripts/${name}`;
   const metadata = { main_module: 'worker.mjs', compatibility_date: COMPAT, limits: { cpu_ms: PLAN_CPU_MS } };
   const form = buildScriptForm(metadata, [{ name: 'worker.mjs', content: 'export default { fetch () { return new Response("plan check"); } };\n' }]);
   say(`plan check (#2197): is this account on Workers Paid? One probe upload, ${name}, deleted at once.`);
   let made = true;
   let result;
+  mayExist(io, 'probe');
   try {
     const r = await call(ctx, 'PUT', path, form);
     const codes = (r.errors || []).map((e) => e.code);
@@ -348,6 +364,7 @@ export async function planProbe(ctx, io, say) {
     else result = { state: 'unknown', detail: `HTTP ${r.status || 'none'}, Cloudflare error code(s) ${codes.join(',') || 'none'}` };
   } finally {
     if (made) await cleanProbe(ctx, io, name, path);
+    isGone(io, 'probe');
   }
   return result;
 }
@@ -518,10 +535,36 @@ function checkRetryTarget(ctx, a, state) {
   }
 }
 
-async function withRetryFile(ctx, a, io, fn) {
+// What an earlier run of this attempt can have left, read from its files. Nothing is written or sent.
+function noteEarlierRun(io, a, env, path) {
+  try { if (readRetryRecord(path)?.name !== a.name) return; }
+  catch (e) { if (e.code === 'ENOENT') return; } // a record that cannot be read proves nothing: the markers below decide
+  const kv = a.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
+  if (existsSync(`${path}.upload`)) mayExist(io, 'reservation', 'bucket', ...kv, 'packs', 'script', 'route', 'install');
+  else if (existsSync(`${path}.claim`)) mayExist(io, 'reservation', 'bucket', ...kv, 'packs');
+  else mayExist(io, 'probe', 'reservation');
+}
+
+// A private file of this attempt, or null when a new one must be written. An empty one is from a stop between its
+// create and its write: it holds nothing, so it is removed. Only called for a file that the retry record names.
+function heldFile(path) {
+  let text;
+  try { text = readPrivateRetryFile(path); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  if (text !== '') return text;
+  unlinkSync(path);
+  return null;
+}
+
+// Exactly what genSecret(16) and genSecret(24) write. Another kind of secret in a recorded path is never taken over.
+const ADMIN_PASSWORD = /^[0-9a-f]{32}$/;
+const SITE_TOKEN = /^[0-9a-f]{48}$/;
+
+async function withRetryFile(ctx, a, env, io, fn) {
   if (!a.retryFile) return fn(null);
   const path = a.retryFile;
   const lock = `${path}.lock`, submitted = `${path}.upload`, claim = `${path}.claim`;
+  noteEarlierRun(io, a, env, path); // before the lock: a lock that a killed run left still hides nothing
   try { newRetryRecord(lock, { pid: process.pid }); }
   catch (e) {
     if (e.code === 'EEXIST') refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}.`);
@@ -533,7 +576,7 @@ async function withRetryFile(ctx, a, io, fn) {
     catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
 
-    let state;
+    let state; let earlier = true;
     const target = retryTarget(ctx, a);
     try {
       state = readRetryRecord(path);
@@ -541,6 +584,12 @@ async function withRetryFile(ctx, a, io, fn) {
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
       if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
+      earlier = false;
+      // The record is written only when neither private file is there. So a later run can trust that a file at a
+      // recorded path is from this attempt, and take it over.
+      for (const [file, open] of [[a.adminFile, openAdminFile], [a.tokenFile, openTokenFile]]) {
+        if (lstatSync(resolve(file), { throwIfNoEntry: false })) open(file); // refuses
+      }
       state = { ...target, nonce: randomBytes(10).toString('hex'),
         adminFile: resolve(a.adminFile), tokenFile: resolve(a.tokenFile) };
       newRetryRecord(path, state);
@@ -558,6 +607,9 @@ async function withRetryFile(ctx, a, io, fn) {
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const code = await fn({
       nonce: state.nonce, workerId,
+      // The files of an earlier run of this attempt. null: write a new one.
+      heldAdmin: () => (earlier && state.adminFile === resolve(a.adminFile) ? heldFile(state.adminFile) : null),
+      heldToken: () => (earlier && state.tokenFile === resolve(a.tokenFile) ? heldFile(state.tokenFile) : null),
       reserve: Boolean(state.tokenFile), // a retry record from before #3040 may have no token file: it keeps the path without a reservation
       saveClaim: (id) => newRetryRecord(claim, { id, nonce: state.nonce }),
       beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
@@ -579,10 +631,16 @@ async function withRetryFile(ctx, a, io, fn) {
   }
 }
 
-async function addCmd(ctx, a, env, io) {
-  if (a.resume) return withRetryFile(ctx, a, io, (retry) => resumeInstall(ctx, a, env, io, retry));
+// The admin password of this add: the one an earlier, killed run of the same attempt saved, or a new one in a new file.
+function adminPasswordFor(a, retry) {
+  const held = retry?.heldAdmin();
+  if (held) {
+    let saved;
+    try { saved = JSON.parse(held); } catch { saved = null; }
+    if (saved?.user === 'admin' && saved.site === a.name && ADMIN_PASSWORD.test(saved.password)) return saved.password;
+  }
   const adminPassword = genSecret(16);
-  const fd = openAdminFile(a.adminFile);
+  const fd = openAdminFile(a.adminFile); // a file that is there and was not accepted above is refused here
   try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`); }
   catch (e) {
     try { closeSync(fd); } catch { /* closed or never usable */ }
@@ -590,13 +648,23 @@ async function addCmd(ctx, a, env, io) {
     throw new Refusal(`worker add: the admin password could not be written to ${a.adminFile} (${(e && e.code) || 'error'}). Nothing was made.`);
   }
   closeSync(fd);
+  return adminPassword;
+}
+
+async function addCmd(ctx, a, env, io) {
+  if (a.resume) return withRetryFile(ctx, a, env, io, (retry) => resumeInstall(ctx, a, env, io, retry));
   let installStarted = false;
+  let ours = false; // set once this run holds the admin file, so a refusal never removes another file
   const onInstallStart = () => { installStarted = true; };
   try {
-    return await withRetryFile(ctx, a, io, (retry) => addRun(ctx, a, env, io, adminPassword, retry, onInstallStart));
+    return await withRetryFile(ctx, a, env, io, (retry) => {
+      const adminPassword = adminPasswordFor(a, retry);
+      ours = true;
+      return addRun(ctx, a, env, io, adminPassword, retry, onInstallStart);
+    });
   } catch (e) {
     if (installStarted) io.err(`worker add: keep ${a.adminFile}; the saved attempt or WordPress may need that password.`);
-    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
+    else if (ours) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
     throw e;
   }
 }
@@ -703,6 +771,8 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   let claimed = retry?.reserve ? await readClaim(ctx, a.name) : undefined;
   if (claimed) claimed = requireClaim(claimed, retry);
   if (retry?.workerId && !claimed) refuse('The original Worker reservation is missing. No Worker was changed.');
+  if (claimed) mayExist(io, 'reservation');
+  else if (retry?.reserve) isGone(io, 'reservation'); // the complete list has no reservation, and no saved Worker ID says there was one
   if (!claimed) requireAbsent(own, a);
   let provider = env.HYPERDRIVE_PROVIDER || undefined;
   if (a.kind === 'a' && a.hyperdrive) {
@@ -717,7 +787,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
   }
   if (a.kind === 'a') { // P1: the first WRITE of the command, before any bucket, namespace or script
-    const plan = await planProbe(ctx, io, err);
+    const plan = await planProbe(ctx, io, err, retry?.nonce);
     if (plan.state === 'free') refuse(FREE_TEXT);
     if (plan.state !== 'paid') throw new Error(`could not tell Free from Paid: ${plan.detail}. Nothing else was started.`);
   }
@@ -728,19 +798,23 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   let ocDefaults = null;
   if (a.kind === 'wp') { // pagefeather#3201: the plan is read before the first create (after the refusals that make no write), as for kind a; Free is allowed here
     objectCacheDefaults('paid', env); // a bad OBJECT_CACHE value is refused before the probe writes anything
-    const plan = await planProbe(ctx, io, err);
+    const plan = await planProbe(ctx, io, err, retry?.nonce);
     ocDefaults = objectCacheDefaults(plan.state, env);
     err(ocDefaults.line);
   }
   let onboarded = null; let versionsOn = false;
-  const fd = openTokenFile(a.tokenFile);
-  const spike = genSecret(24);
-  try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
+  let spike = retry?.heldToken()?.trim();
+  if (!spike || !SITE_TOKEN.test(spike)) {
+    const fd = openTokenFile(a.tokenFile); // a file that is there and was not accepted above is refused here
+    spike = genSecret(24);
+    try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
+  }
   const made = [];
   let uploadStarted = false;
   let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
   try {
     if (a.kind === 'a' && a.planetscale) { // O2: after the plan probe above, before the first create
+      mayExist(io, 'database');
       onboarded = await onboardFor(ctx, a, env, io, err, made);
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
@@ -748,6 +822,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
     if (retry?.reserve) {
       if (!claimed) {
+        mayExist(io, 'reservation');
         const created = await call(ctx, 'POST', `/accounts/${ctx.acct}/workers/workers`, {
           name: a.name, tags: [retryTagPrefix + retry.nonce],
         });
@@ -761,7 +836,9 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       made.push(`reserved Worker ${a.name}`);
     }
     const bucket = retryName(mediaBucketFor(a.name), retry?.nonce);
+    mayExist(io, 'bucket');
     const b = await createR2Bucket(ctx, bucket);
+    if (b.created !== true && !retry) isGone(io, 'bucket'); // it was there before this run; the refusal below names it
     refuseAdoption('r2', bucket, b.created !== true, retry);
     if (!b.created) {
       const readback = await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${bucket}`);
@@ -776,7 +853,9 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       bindings = applyObjectCache(bindings, ocDefaults);
       if (ocDefaults.l2 === 'on') {
         const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
+        mayExist(io, 'kv');
         const kv = await ensureKVNamespace(ctx, title);
+        if (kv.created !== true && !retry) isGone(io, 'kv');
         refuseAdoption('kv', title, kv.created !== true, retry);
         made.push(`KV namespace ${title} (${kv.id})`);
         const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
@@ -785,7 +864,9 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       }
     } else {
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
+      mayExist(io, 'kv');
       const kv = await ensureKVNamespace(ctx, title);
+      if (kv.created !== true && !retry) isGone(io, 'kv');
       refuseAdoption('kv', title, kv.created !== true, retry);
       made.push(`KV namespace ${title} (${kv.id})`);
       bindings = aBindings({ mediaBucket: bucket, hyperdriveId, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider, hyperdriveSqlMode: sqlMode });
@@ -813,17 +894,22 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
       err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
     }
+    if (remote?.assets) mayExist(io, 'packs');
     await applyPacks(ctx, a.name, remote, metadata, io, err);
     if (claimed) await requireEmptyClaim(ctx, a, retry, claimed.id);
     retry?.beforeUpload();
     if (retry) onInstallStart(); // the uploaded token and intended password must survive a lost reply.
     uploadStarted = true;
+    mayExist(io, 'script');
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
     made.push(`Worker ${a.name}`);
     if (claimed) requireClaim(await readClaim(ctx, a.name), retry, claimed.id);
     await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);
-    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain(ctx, a.name);
+    if (!a.recovery || a.kind === 'wp') {
+      mayExist(io, 'route');
+      await enableWorkersDevSubdomain(ctx, a.name);
+    }
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
     if (!uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
@@ -903,6 +989,7 @@ async function resumeInstall(ctx, a, env, io, retry) {
   if ((await activeWorkerVersion(ctx, a.name, 'worker resume')).id !== active.id) {
     refuse('The active version changed while the retry was being checked. No Worker was changed.');
   }
+  mayExist(io, 'route');
   await enableWorkersDevSubdomain(ctx, a.name);
   return finishAdd(a, env, io, { sub, origin, spike, adminPassword: admin.password,
     versionsOn: versionsFlagOn(bindings), onInstallStart: () => {} });
@@ -913,6 +1000,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   let installed = null;
   try {
     onInstallStart();
+    mayExist(io, 'install');
     installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
     const hint = a.retryFile ? `Verify and finish the saved install with: ${resumeCommand(a)}`
