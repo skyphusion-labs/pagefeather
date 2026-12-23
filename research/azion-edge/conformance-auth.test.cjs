@@ -5,6 +5,64 @@ const { attachApi, attachBrowserContext } = require('../bunny-edge/conformance-a
 const origin = 'https://pf-azion-fixture.example.workers.dev';
 const key = 'synthetic-fixture-key';
 
+test('real preload selects one provider and installs its header on both Playwright copies', (t) => {
+	const { spawnSync } = require('node:child_process');
+	const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+	const { tmpdir } = require('node:os');
+	const { join } = require('node:path');
+	const suite = mkdtempSync(join(tmpdir(), 'pf-preload-'));
+	t.after(() => rmSync(suite, { recursive: true, force: true }));
+	const file = join(suite, 'sample');
+	writeFileSync(file, 'a'.repeat(64), { mode: 0o600 });
+	const utils = join(suite, 'node_modules/@wordpress/e2e-test-utils-playwright');
+	for (const root of [suite, utils]) {
+		const core = join(root, 'node_modules/playwright-core');
+		mkdirSync(core, { recursive: true });
+		writeFileSync(join(core, 'index.js'), `
+			module.exports = {
+				chromium: { launch() {} },
+				request: { async newContext() {
+					return { async fetch(url, { headers }) {
+						console.log(Object.keys(headers).join(','));
+						return { status: () => 200, headers: () => ({}) };
+					} };
+				} },
+			};
+		`);
+	}
+	writeFileSync(join(utils, 'index.js'), "module.exports = require('playwright-core');");
+	const preload = require.resolve('../bunny-edge/conformance-preload.cjs');
+	function run(origins) {
+		return spawnSync(process.execPath, ['--require', preload, '-e', `
+			(async () => {
+				for (const name of ['playwright-core', '@wordpress/e2e-test-utils-playwright']) {
+					const api = await require(name).request.newContext();
+					await api.fetch('/');
+				}
+			})();
+		`], {
+			cwd: suite, encoding: 'utf8',
+			env: {
+				PF_AZION_CONFORMANCE_SUITE: suite, PF_BUNNY_CONFORMANCE_SUITE: suite,
+				PF_AZION_CONFORMANCE_TOKEN_FILE: file, PF_BUNNY_CONFORMANCE_TOKEN_FILE: file,
+				...origins,
+			},
+		});
+	}
+	const azion = { PF_AZION_CONFORMANCE_ORIGIN: origin };
+	const bunny = { PF_BUNNY_CONFORMANCE_ORIGIN: 'https://fixture.bunny.run' };
+	for (const [env, header] of [[azion, 'x-stage-key'], [bunny, 'x-pagefeather-probe']]) {
+		const result = run(env);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(result.stdout.trim().split(/\r?\n/), [header, header]);
+	}
+	for (const env of [{ ...azion, ...bunny }, { PF_AZION_CONFORMANCE_ORIGIN: origin + '.invalid' }]) {
+		const result = run(env);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /Expected the disposable Azion gateway origin/);
+	}
+});
+
 test('Azion API uses the gateway header and refuses a foreign redirect', async () => {
 	const calls = [];
 	const client = attachApi({

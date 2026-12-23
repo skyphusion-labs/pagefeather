@@ -113,6 +113,23 @@ class Direct(unittest.TestCase):
         with self.assertRaises(runner.Stop):
             runner.Site(self.origin)
 
+    def test_azion_key_requires_exactly_64_hex_characters(self):
+        for value in ('a' * 63, 'a' * 65, 'z' * 64):
+            with self.subTest(length=len(value)):
+                self.token.write_text(value)
+                with self.assertRaisesRegex(runner.Stop, 'invalid Azion staging key'):
+                    runner.Site(self.origin)
+
+    def test_fixture_requires_wordpress_only_sqlite_even_with_matching_records(self):
+        for backend, woo in [('mysql', False), ('sqlite', True)]:
+            with self.subTest(backend=backend, woo=woo):
+                self.record('site', dict(self.spec, backend=backend, woocommerce=woo))
+                # Match staging metadata so only the fixture scope check can refuse this site.
+                state = json.loads((self.site / 'staging.json').read_text())
+                self.record('staging', dict(state, backend=backend))
+                with self.assertRaisesRegex(runner.Stop, 'WordPress-only SQLite'):
+                    direct.fixture(self.site)
+
     def test_missing_or_foreign_marker_stops_before_login(self):
         for response in [(401, None), (200, {'throwaway': True, 'host': 'wrong'})]:
             with patch.object(runner.Site, 'json', return_value=response), patch.object(runner.Site, 'login') as login:
