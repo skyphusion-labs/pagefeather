@@ -1510,6 +1510,11 @@ def main():
             if not args.resume:
                 if path.exists():
                     raise Refused('Choose a new Bunny run path that does not exist or use --resume with the original ledger')
+                if args.sqlite and not args.restore_bundle:
+                    # seed.py uses this interpreter to read STRICT tables.
+                    import sqlite3
+                    if sqlite3.sqlite_version_info < (3, 37, 0):
+                        raise Refused("Use Python linked to SQLite 3.37.0 or later for --sqlite (STRICT tables)")
                 qstash_preflight(args)
                 path.mkdir(mode=0o700)
             with lock_run(path):

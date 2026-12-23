@@ -506,6 +506,21 @@ try {
   const throwsKind = async (fn) => { try { await fn(); return null; } catch (x) { return x; } };
   const mkLock = (dir, name, text) => { mkdirSync(join(dir, 'sites'), { recursive: true, mode: 0o700 }); writeFileSync(join(dir, 'sites', `${name}.lock`), text); return join(dir, 'sites', `${name}.lock`); };
   const startIso = (pid) => new Date(S.startOf(pid)).toISOString();
+  if (process.getuid?.() !== 0) { // root can write through mode 0500
+    for (const existing of [false, true]) {
+      const dir = join(tmp, 'readonly-' + existing);
+      const blocked = existing ? join(dir, 'sites') : dir;
+      mkdirSync(blocked, { recursive: true, mode: 0o700 });
+      chmodSync(blocked, 0o500);
+      try {
+        let ran = false;
+        const x = await throwsKind(() => S.withLock(dir, 'a', async () => { ran = true; }));
+        ok('4100 read-only state refuses before work, existing sites=' + existing,
+          !ran && x?.reason === 'state-dir' && x.message.includes(dir) &&
+          ['lock', 'site record', 'writable folder', '--state <dir>'].every(s => x.message.includes(s)));
+      } finally { chmodSync(blocked, 0o700); }
+    }
+  }
   {
     // N1: a pid names a process only with its start time
     const d1 = join(tmp, 'l3250a');

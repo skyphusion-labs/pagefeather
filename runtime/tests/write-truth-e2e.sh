@@ -74,6 +74,14 @@ st, _, _ = req("setup"); check("setup: the fixture table exists", st == 200, str
 SQL = {"x-pf-fault-sql": "wp_pf_wt"}
 
 # A (#1576): the frame close fails
+st, _, _ = req("put", "closeprior", "before"); check("A (#4162): a row is stored before the failure", st == 200 and value("closeprior") == "v=before", str(st))
+b0 = len(logs('"endFailed"'))
+st, _, _ = req("put", "closeprior", "failed", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
+fired('"endFailed"', b0, "A (#4162)")
+check("A (#4162): the REPLACE over that row is answered as failed", not2xx(st), str(st))
+check("A (#4162): workerd restarted on the same state (a new isolate)", restart())
+v = value("closeprior")
+check("A (#4162): the oracle: the rollback of a REPLACE restores the row it displaced", v == "v=before", v)
 b0 = len(logs('"endFailed"'))
 st, h, _ = req("put", "closea", "written", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
 fired('"endFailed"', b0, "A")

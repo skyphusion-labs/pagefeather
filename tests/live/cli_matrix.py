@@ -34,6 +34,7 @@ about itself (`writes`, `verb`), and it never finds a delete by a list of spelli
 No environment value is ever written to the out file, the logs or the rendered table."""
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -1609,6 +1610,31 @@ def run_child(cmd, env, cwd, timeout):
         return None, "", "", time.time() - t0, "could not start: %s" % type(e).__name__
 
 
+def prepare_runtime(p, checkout, tmp):
+    """Build only the inputs the published installer reads from its private source clone (#4158)."""
+    if p.edge not in ("azion", "bunny") or len(p.pos) < 2:
+        return
+    bunny = p.edge == "bunny"
+    adds = ("add",) if bunny else ("setup", "build", "restore", "add")
+    if not (p.kind == ADD and p.pos[1] in adds or p.kind == DELETE and p.pos[1] == "update"):
+        return
+    # No provider variables, inherited npm configuration, engine overrides or operator caches.
+    env = {"PATH": os.environ.get("PATH", ""), **private_env_dirs(tmp)}
+    runtime = os.path.join(checkout, "runtime")
+    cmd = ["npm", "ci", "--ignore-scripts", "--include=optional", "--no-audit", "--no-fund"]
+    if run_child(cmd, env, runtime, 600)[0] != 0:
+        raise CaseRefused("refused: npm ci failed in the case runtime")
+    if bunny:
+        # Same loader as runtime/deno/prepare.sh, without rebuilding the operator's supplied fixture.
+        if run_child(["bash", "prepare.sh"], env, runtime, 600)[0] != 0:
+            raise CaseRefused("refused: preparing the pinned Bunny loader failed")
+        loader = os.path.join(runtime, "vendor", "php_8_3")
+        try:
+            shutil.copyfile(loader + ".js", loader + ".mjs")
+        except OSError:
+            raise CaseRefused("refused: could not stage the Bunny loader")
+
+
 class Run:
     def __init__(self, npx_cmd, scrub, record_sites, version, accounts, header=None):
         # Resolve once from the driver, independent of cwd and the CLI source checkout.
@@ -1717,6 +1743,12 @@ class Run:
             raise CaseRefused("refused: this command is not allowed in this place")
         self.guard(case or {}, p, env)
         self.check_wasmer_identity(case or {}, p)
+        with self.case_source(p, argv) as args:
+            return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
+
+    @contextlib.contextmanager
+    def case_source(self, p, argv):
+        """Keep generated dependencies private to one checked command."""
         source = p.first("--source")
         if source:
             # Each case gets a fresh checkout. The CLI may write ignored build
@@ -1734,14 +1766,17 @@ class Run:
                 bad = source_problem(checkout, self.header.get("source_sha"))
                 if bad:
                     raise CaseRefused(bad)
+                if self.version == GRAMMAR_VERSION and self.header["source_sha"] == PINNED_SOURCE_SHA:
+                    prepare_runtime(p, checkout, tmp)
                 args = list(argv)
                 for i, arg in enumerate(args):
                     if arg == "--source":
                         args[i + 1] = checkout
                     elif arg.startswith("--source="):
                         args[i] = "--source=" + checkout
-                return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
-        return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
+                yield args
+        else:
+            yield argv
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
         """The one function that runs any delete-class write (SM-18, N2). It checks everything itself."""
@@ -1771,6 +1806,9 @@ class Run:
                 raise CaseRefused("refused: no matching Azion add for this run directory and site.json")
         if step:
             del self.wasmer_steps[case["site"]]  # Consume before dispatch, including on timeout or failure.
+        if p.edge in ("azion", "bunny") and p.pos[1:2] == ["update"]:
+            with self.case_source(p, argv) as args:
+                return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
         return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 

@@ -60,6 +60,17 @@ export function mayWrite(sql) {
 	if (/^\s*(SELECT|EXPLAIN|PRAGMA|VACUUM|ANALYZE|REINDEX)\b/i.test(s)) return false;
 	return true;
 }
+/**
+ * #4162: REPLACE INTO, INSERT OR REPLACE and UPDATE OR REPLACE delete the rows they displace, and SQLite fires no delete
+ * trigger for those rows unless PRAGMA recursive_triggers is on. Without the trigger the undo log never holds the old row,
+ * and a rollback deletes it. Quoted text is not looked at: a value or the REPLACE() function is not this statement.
+ */
+export function displacesRows(sql) {
+	const s = String(sql || '');
+	if (!/\breplace\b/i.test(s)) return false;
+	const bare = s.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g, ' x ');
+	return /\breplace\s+(?:x\s+)*into\b|\bor\s+(?:x\s+)*replace\b/i.test(bare);
+}
 /** The verb and the first table of a statement, for a log or x-perf: never its values. */
 export function shapeOf(sql) {
 	const s = String(sql || '').replace(/\s+/g, ' ').trim();
@@ -560,6 +571,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 */
 		statement(db, storage, sql, fn, params) {
 			if (stranded && mayWrite(sql)) throw new Error(STRANDED_ERROR);
+			if (displacesRows(sql)) {
+				// #4162: on for this statement only. Left on, a site's own trigger that updates its own table would call itself.
+				const bare = fn;
+				fn = () => {
+					db.exec('PRAGMA recursive_triggers = 1');
+					try { return bare(); } finally { db.exec('PRAGMA recursive_triggers = 0'); }
+				};
+			}
 			const opens = armedReq && !frameOpen && mayWrite(sql) && !isDdl(sql) && storage && typeof storage.transactionSync === 'function';
 			if (!opens) {
 				const was = frameOpen;

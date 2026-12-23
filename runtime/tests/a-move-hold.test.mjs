@@ -7,6 +7,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { engineSrc } from './engine-src.mjs';
 import { moveHoldRoute } from '../a-cron.mjs';
+import { tokensEqual } from '../token-equal.mjs';
+import { START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
+import { SNAPSHOT_PATH } from '../db-snapshot.mjs';
+import { CRON_BUILD_PATH, CRON_WAKE_PATH, CRON_OBJECT_NAME } from '../a-cron.mjs';
+import { operatorNoStore, perfHeadersAllowed, scrubPerfHeaders } from '../perf-headers.mjs';
+import { busyAnswerFor } from '../page-copy.mjs';
 import { MOVE_HOLD_PATH } from '../move-hold.mjs';
 
 const rt = { idFromName() {}, get() {} };
@@ -37,4 +43,38 @@ test('#2594 index.js: the forward sits after the spike token gate and goes to th
 	assert.match(block, /idFromName\(CRON_OBJECT_NAME\)/);
 	assert.match(block, /'x-spike-token': env\.SPIKE_TOKEN/);
 	assert.match(block, /cron: 'off'/);
+});
+
+// Run the shipped fetch and serve methods without loading the PHP WASM bundle in Node.
+test('#2596 /_hold requires the spike token before contacting the cron object', async () => {
+	const source = engineSrc();
+	const site = source.match(/^const site = \{[\s\S]*?^\};/m)[0];
+	const bindings = {
+		tokensEqual, START_BY_HEADER, CALL_HEADER, SNAPSHOT_PATH, MOVE_HOLD_PATH, moveHoldRoute,
+		CRON_BUILD_PATH, CRON_WAKE_PATH, CRON_OBJECT_NAME, operatorNoStore, perfHeadersAllowed,
+		scrubPerfHeaders, busyAnswerFor, siteOrigin: (_, url) => url.origin,
+	};
+	const worker = new Function(...Object.keys(bindings), `let ENV; ${site} return site;`)(...Object.values(bindings));
+	const calls = [];
+	const env = {
+		SPIKE_TOKEN: 'fixture', A_CRON: 'on',
+		PHP_RUNTIME: {
+			idFromName: name => name,
+			get: id => ({ fetch(req) { calls.push({ id, req }); return new Response('held'); } }),
+		},
+	};
+	const send = token => worker.fetch(new Request('https://example.org/_hold', {
+		method: 'POST', headers: { 'x-extra': 'drop', ...(token && { 'x-spike-token': token }) },
+	}), env, {});
+	for (const token of [null, 'wrong']) {
+		assert.equal((await send(token)).status, 403);
+		assert.equal(calls.length, 0);
+	}
+	assert.equal(await (await send('fixture')).text(), 'held');
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].id, CRON_OBJECT_NAME);
+	assert.equal(calls[0].req.url, 'https://do.internal/_hold');
+	assert.deepEqual(Object.fromEntries(calls[0].req.headers), {
+		'x-spike-token': 'fixture', 'x-wp-public-origin': 'https://example.org',
+	});
 });

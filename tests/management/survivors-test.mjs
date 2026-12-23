@@ -207,6 +207,14 @@ for (const [label, baseline] of Object.entries(baselines)) {
   });
 }
 
+test('#4098 a missing baseline program reports the launch error', async () => {
+  const { refuseFailedBaseline } = await import('./survivors.mjs');
+  const result = spawnSync(join(here, 'missing-test-program'), [], { encoding: 'utf8' });
+  assert.equal(result.error.code, 'ENOENT');
+  assert.throws(() => refuseFailedBaseline('fixture', result),
+    /Unmodified tests failed: fixture \(exit ENOENT\)/);
+});
+
 test('a mutant that timed out is a survivor, and its line says so', () => {
   const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
 import { spawnSync } from 'node:child_process';
@@ -245,3 +253,15 @@ for (const script of ['state', 'route', 'passkey', 'page'].map(name => name + '-
     } finally { rmSync(scratch, { recursive: true }); }
   });
 }
+
+test('#4097 survivor output filters both streams before truncation', () => {
+  const code = `const { survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
+const id = 'Zx9'.repeat(16);
+survived('X1', 'fixture', { status: 0, stderr: 'reason /home/person/a.js ' + id + '\\n',
+  stdout: 'detail /srv/private/b.js ' + id });`;
+  const result = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /reason .*a\.js \[id\]/);
+  assert.match(result.stderr, /detail .*b\.js \[id\]/);
+  assert.doesNotMatch(result.stderr, /person|private|Zx9/);
+});

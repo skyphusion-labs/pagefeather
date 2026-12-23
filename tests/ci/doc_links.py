@@ -64,7 +64,7 @@ def text_of(path):
     return data.decode("utf-8", "replace")
 
 
-def md_lines(text):
+def md_lines(text, keep_code=False):
     """(line number, line with inline code blanked) for each line outside fenced code."""
     fence = None
     for n, line in enumerate(text.splitlines(), 1):
@@ -76,7 +76,7 @@ def md_lines(text):
         if m:
             fence = m.group(1)
             continue
-        yield n, CODESPAN.sub(lambda c: " " * len(c.group(0)), line)
+        yield n, line if keep_code else CODESPAN.sub(lambda c: " " * len(c.group(0)), line)
 
 
 def slug(text):
@@ -169,6 +169,11 @@ def check(root):
         if rel.endswith(".md"):
             n_md += 1
             stub = any(STUB.match(l) for _, l in md_lines(text))
+            # GFM splits table cells even inside code spans (#4090).
+            for n, raw in md_lines(text, keep_code=True):
+                if raw.lstrip().startswith("|") and any(
+                        re.search(r"(?<!\\)\|", span.group(2)) for span in CODESPAN.finditer(raw)):
+                    fails.append("%s:%d: unescaped pipe in table code" % (rel, n))
             stub_links = 0
             for n, line in md_lines(text):
                 targets = [m.group(1) for m in INLINE.finditer(line)]

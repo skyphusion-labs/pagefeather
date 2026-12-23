@@ -62,6 +62,10 @@ Known limit. `pf-purge-budget`, the `wp-` and `site-` prefixes and the media buc
 
 ## Add or remove a site
 
+The CLI command `site remove` needs write access to the state folder for the
+site lock and record. Run it from a writable folder or use `--state <dir>`
+to select your existing state folder. The default is `./.pagefeather`.
+
 ```sh
 ./deploy/wfp/site add news       # one command; refuses if any part of "news" already exists
 ./deploy/wfp/site remove blog    # one command; verifies every part is gone
@@ -273,6 +277,16 @@ are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
 A failed upload can leave a reserved name. `worker remove` requires a marked
 deployment, so it cannot release an empty reservation. A missing deployment
 can also be temporary. Never clear the upload marker to force another upload.
+
+**If you started without a retry file**, stop all installers for the name.
+Wait at least three minutes after the last write. Check
+`GET /accounts/{id}/workers/workers`. The scripts list can omit a reservation.
+Match the account, name, Worker ID and creation time to records of your attempt.
+Confirm that the tag list is empty and there are no versions or deployments.
+If you cannot prove ownership or any check fails, stop. Otherwise use the
+verified ID in steps 3 and 4 below. A name alone is insufficient.
+
+**If you used a retry file**, follow all four steps.
 
 1. Stop all installers for this name. Wait at least three minutes after the
    last write. Try `--resume` again if the upload started.

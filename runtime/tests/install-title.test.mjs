@@ -110,7 +110,11 @@ test('#1098 SITE_TITLE toml line escapes a quote and refuses a control character
 
 // Exercise the shipped installer on both branches without touching host /tmp.
 for (const existing of [false, true]) {
-	for (const [label, prefix, mode, partial, accepted] of [
+	for (const [label, prefix, mode, partial, accepted, failure] of [
+		// Only an empty difference proves completeness. A failed read gives null.
+		['#3806 no required tables', 'shop_', null, false, false, 'empty'],
+		['#3806 null table list', 'shop_', null, false, false, 'null'],
+		['#3806 false table list', 'shop_', null, false, false, 'false'],
 		['#3798 complete', 'shop_', null, false, true],
 		['#3798 incomplete', 'shop_', '1', true, false],
 		['#3804 folded names', 'Shop_', '1', false, true],
@@ -125,13 +129,16 @@ for (const existing of [false, true]) {
 				.replaceAll('@unlink', 'fixture_unlink');
 			const fixture = `<?php
 class Hyperdrive_WPDB {
-	function tables() { return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
+	function tables() {
+		${failure === 'empty' ? 'return array();' : ''}
+		return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
 	function get_var($sql) {
 		if ($sql !== 'SELECT @@lower_case_table_names') exit(13);
 		return ${JSON.stringify(mode)};
 	}
 	function get_col($sql) {
 		if ($sql !== 'SHOW TABLES') exit(11);
+		${failure === 'null' || failure === 'false' ? 'return ' + failure + ';' : ''}
 		return ${partial ? "array('shop_options','wp_posts','wp_users')" : "array('shop_options','shop_posts','shop_users')"};
 	}
 }

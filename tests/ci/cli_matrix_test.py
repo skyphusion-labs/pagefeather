@@ -52,6 +52,11 @@ import base64, json, os, sys
 args = sys.argv[1:]
 if "--source" in args:
     source = args[args.index("--source") + 1]
+    runtime = os.path.join(source, "runtime")
+    if args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"],
+                    ["azion", "add"], ["site", "add"], ["azion", "update"], ["bunny", "update"], ["site", "update"]):
+        assert os.path.isfile(os.path.join(runtime, "node_modules", "prepared"))
+        assert os.path.isfile(os.path.join(runtime, "vendor", "php_8_3.mjs")) == (args[0] == "bunny")
     with open(os.path.join(source, "ignored-build"), "w") as f:
         f.write("case output")
 log = os.environ.get("STUB_LOG")
@@ -64,7 +69,7 @@ if args[:2] == ["bunny", "add"] and len(args) > 4:
 elif args[:2] == ["site", "add"] and "bunny" in args and "--state" in args:
     directory = args[args.index("--state") + 1]
 fresh = {"ls1220-owned", "ls1220-u4", "ls1220-b1", "ls1220-b2", "ls1220-b3", "ls1220-b4", "ls1220-s1",
-         "ls1220-seqa", "ls1220-seqb"}
+         "ls1220-seqa", "ls1220-seqb", "ls1220-bnprep"}
 if directory and os.path.basename(directory) in fresh:
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "run.json"), "x") as ledger:
@@ -947,6 +952,28 @@ def git(*a):
 
 
 git("init", "-q")
+# Simulate the generated dependencies missing from a clean clone (#4158).
+runtime = Path(SRC, "runtime")
+runtime.mkdir()
+(runtime / "prepare.sh").write_text("""set -eu
+test -f node_modules/prepared
+test -z "${CLOUDFLARE_API_TOKEN-}${PF_SECRET-}${PF_ENGINE_BASE_URL-}"
+mkdir vendor
+echo loader > vendor/php_8_3.js
+""")
+tools = Path(tmp, "matrix-bin")
+tools.mkdir()
+npm = tools / "npm"
+npm.write_text("""#!/bin/sh
+set -eu
+test "$1" = ci
+case " $* " in *" --ignore-scripts "*) ;; *) exit 1 ;; esac
+test -z "${CLOUDFLARE_API_TOKEN-}${PF_SECRET-}${NPM_TOKEN-}${STUB_LOG-}"
+test -d "$HOME" && test -d "$TMPDIR" && test -d "$npm_config_cache" || exit 1
+mkdir node_modules
+touch node_modules/prepared
+""")
+npm.chmod(0o700)
 with open(os.path.join(SRC, "f.txt"), "w") as f:
     f.write("x\n")
 git("add", ".")
@@ -955,15 +982,57 @@ SRCSHA = git("rev-parse", "HEAD")
 cm.PINNED_SOURCE_SHA = SRCSHA
 src_case = lambda cid, d, src=SRC: wcase(cid, ["bunny", "add", "--kind", "sqlite", DD + d, "--source", src], d)
 ok("--source with no source_sha in the header is refused", refused_file([src_case("n6-a", "ls1220-s1")], "N6"))
-reset_log()
-rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
-ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
-# Share the pinned source, never the run directory or ledger from n6-ok (#3726).
-rc, r, _, _ = drive([src_case("seq-a", "ls1220-seqa"), src_case("seq-b", "ls1220-seqb")], header={"source_sha": SRCSHA})
-ok("source writes stay in each case checkout", rc == 0 and set(r) == {"seq-a", "seq-b"}
-   and all(x["status"] == "pass" and x.get("bunny_name") for x in r.values())
-   and r["seq-a"]["bunny_name"] != r["seq-b"]["bunny_name"]
-   and not os.path.exists(os.path.join(SRC, "ignored-build")))
+with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                PF_ENGINE_BASE_URL="ignored", NPM_TOKEN="ignored"):
+    reset_log()
+    rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
+    ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
+    # Share the pinned source, never the run directory or ledger from n6-ok (#3726).
+    rc, r, _, _ = drive([src_case("seq-a", "ls1220-seqa"), src_case("seq-b", "ls1220-seqb")], header={"source_sha": SRCSHA})
+    ok("source writes stay in each case checkout", rc == 0 and set(r) == {"seq-a", "seq-b"}
+       and all(x["status"] == "pass" and x.get("bunny_name") for x in r.values())
+       and r["seq-a"]["bunny_name"] != r["seq-b"]["bunny_name"]
+       and not os.path.exists(os.path.join(SRC, "ignored-build")))
+    az = wcase("az-prep", ["azion", "setup", DD + "ls1220-azprep", "--source", SRC,
+                           "--wordpress-archive", SCR + "/wp.zip"], "ls1220-azprep")
+    rc, rows, _, _ = drive([az], header={"source_sha": SRCSHA})
+    ok("Azion setup receives the runtime dependencies without a Bunny loader", rc == 0 and rows["az-prep"]["status"] == "pass")
+    build = wcase("az-build", ["azion", "build", DD + "ls1220-azbuild", "--source", SRC,
+                               "--wordpress-archive", SCR + "/wp.zip", "--out", SCR + "/site.mjs"], "ls1220-azbuild")
+    rc, rows, _, _ = drive([build], header={"source_sha": SRCSHA})
+    ok("Azion build receives the same runtime dependencies", rc == 0 and rows["az-build"]["status"] == "pass")
+    azprep = Path(DD + "ls1220-azprep")
+    azprep.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (azprep / "site.json").write_text(json.dumps(dict(name="pf-azion-prep", account_id=ID_A,
+                                                    backend="sqlite", workers_subdomain="example")))
+    for cid, command in (("az-add", ["azion", "add", DD + "ls1220-azprep"]),
+                         ("az-site", ["site", "add", "ls1220-azprep", "--edge", "azion", "--state", DD + "ls1220-azprep"])):
+        add = wcase(cid, command + ["--source", SRC], "ls1220-azprep")
+        rc, rows, _, _ = drive([add], header={"source_sha": SRCSHA})
+        ok(cid + " receives dependencies for the ops worker in a fresh clone", rc == 0 and rows[cid]["status"] == "pass")
+    for edge, name in (("azion", "ls1220-azprep"), ("bunny", "ls1220-bnprep")):
+        initial = (src_case("initial", name) if edge == "bunny" else
+                   wcase("initial", [edge, "add", DD + name, "--source", SRC], name))
+        update = wcase("renew", [edge, "update", DD + name, "--source", SRC], name)
+        rc, rows, _, _ = drive([initial, update], header={"source_sha": SRCSHA})
+        ok(edge + " source add records the site before update", rows["initial"]["status"] == "pass")
+        ok(edge + " update rebuilds dependencies in a fresh clone after a matching add",
+           rc == 0 and rows["renew"]["status"] == "pass" and not os.path.exists(os.path.join(SRC, "ignored-build")))
+        with patch.object(cm, "prepare_runtime") as prepare:
+            ok(edge + " update without a matching add is refused before preparing runtime",
+               row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    npm.write_text("#!/bin/sh\nexit 0\n")
+    ok("a failed loader step refuses Bunny before CLI launch", row_refused(
+        [src_case("loader", "ls1220-loader")], "loader", "loader", header={"source_sha": SRCSHA}))
+    npm.write_text("#!/bin/sh\nexit 3\n")
+    status = rcase("az-status", ["azion", "status", DD + "ls1220-azprep", "--source", SRC])
+    rc, rows, _, _ = drive([status], header={"source_sha": SRCSHA})
+    ok("Azion reads run without npm ci", rc == 0 and rows["az-status"]["status"] == "pass")
+    ok("a failed install refuses the case before CLI launch", row_refused(
+        [az], "az-prep", "npm ci", header={"source_sha": SRCSHA}))
+    ok("preparation leaves neither checkout nor ignored dependencies behind",
+       not list(Path(SCR).glob("cli-matrix-source-*")) and not (runtime / "node_modules").exists()
+       and not (runtime / "vendor").exists())
 dirty = os.path.join(SRC, "dirty.txt")
 with open(dirty, "w") as f:
     f.write("y\n")

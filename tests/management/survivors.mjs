@@ -24,10 +24,11 @@ export function oneMutant(mutants, args = process.argv.slice(2)) {
 }
 
 // Print the output of the test now. The list at the end has only the names.
+// Filter complete streams before slicing. A cut can hide the start of a path.
 export function survived(mutant, test, { status, signal, stdout, stderr, error }) {
   const line = mutant + (error?.code === 'ETIMEDOUT' ? ' timed out in its named test: ' : ' did not fail its named test: ') + test;
   found.push(line);
-  console.error(line + ' (exit ' + (status ?? signal) + ')\n' + stderr + stdout.slice(-1000));
+  console.error(line + ' (exit ' + (status ?? signal) + ')\n' + clean(stderr ?? '').slice(-1000) + '\n' + clean(stdout ?? '').slice(-1000));
 }
 
 // Call this after the last mutant. The error gives exit status 1.
@@ -69,12 +70,13 @@ function failedCases(tap) {
 // Call this with the result of the unmodified tests. The error gives exit status 1.
 export function refuseFailedBaseline(tests, { status, signal, stdout, stderr, error }) {
   if (status === 0) return;
-  const cases = failedCases(stdout);
+  // A launch failure can leave both output pipes unset.
+  const cases = failedCases(stdout ?? '');
   const shown = cases.slice(0, MOST_CASES).map(([name, text]) => 'not ok: ' + cut(clean(name), 200) + '\n' + cut(clean(text), 800));
   if (cases.length > MOST_CASES) shown.push('and ' + (cases.length - MOST_CASES) + ' more failed cases');
   // A file that does not load has no case, or in Node one case with this text. Show the end of what the run wrote.
   // Limit: with TAP output, Deno writes only "Test failed" to stderr for such a file. Run the file by hand for the reason.
-  if (!cases.length || cases.some(([, text]) => text === "'test failed'")) shown.push(clean(stderr).slice(-1000), clean(stdout).slice(-1000));
+  if (!cases.length || cases.some(([, text]) => text === "'test failed'")) shown.push(clean(stderr ?? '').slice(-1000), clean(stdout ?? '').slice(-1000));
   throw new Error('Unmodified tests failed: ' + tests + ' (exit ' + (error?.code ?? status ?? signal) + '), failed cases: ' +
     cases.length + '\n' + shown.join('\n'));
 }

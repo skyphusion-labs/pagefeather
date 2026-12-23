@@ -10,7 +10,7 @@ import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createUndoLog, mayWrite, isDdl, pluginStatusWrite } from '../undo-log.mjs';
+import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
 import { dumpTo, importInto, txnRecover } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
@@ -1381,3 +1381,59 @@ for (const missing of ['_wp_undo_state', '_wp_undo']) {
 		assert.throws(() => run(next, db, "UPDATE t SET v = 'late'"), /stranded/);
 	});
 }
+
+test('#4162 displacesRows: the statements that delete the rows they displace, and no value or function named replace', () => {
+	for (const q of ["REPLACE INTO t VALUES (1)", ' replace  into `t` (a) values (1)', 'INSERT OR REPLACE INTO t VALUES (1)', 'UPDATE OR REPLACE t SET a = 1', 'WITH x AS (SELECT 1) REPLACE INTO t SELECT * FROM x', 'REPLACE /* c */ INTO t VALUES (1)', "REPLACE INTO t VALUES ('it''s')"]) assert.equal(displacesRows(q), true, q);
+	for (const q of ["UPDATE t SET v = REPLACE(v, 'a', 'b')", "INSERT INTO t VALUES ('replace into t')", "UPDATE t SET v = 'x or replace y'", 'INSERT OR IGNORE INTO t VALUES (1)', 'UPDATE `or replace` SET a = 1', 'INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET v = 1', 'SELECT 1', '', null]) assert.equal(displacesRows(q), false, String(q));
+});
+
+const REPLACES = {
+	'REPLACE INTO, primary key': ['CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT)', "REPLACE INTO r (k, v) VALUES ('a', 'new')"],
+	'INSERT OR REPLACE, unique key': ['CREATE TABLE r (id INTEGER PRIMARY KEY, k TEXT UNIQUE, v TEXT)', "INSERT OR REPLACE INTO r (k, v) VALUES ('a', 'new')"],
+	'one REPLACE that displaces two rows': ['CREATE TABLE r (id INTEGER PRIMARY KEY, k TEXT UNIQUE, v TEXT)', "REPLACE INTO r (id, k, v) VALUES (2, 'a', 'new')"],
+	'REPLACE after an update in the same request': ['CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT)', "UPDATE r SET v = 'mid'", "REPLACE INTO r (k, v) VALUES ('a', 'new')", "REPLACE INTO r (k, v) VALUES ('a', 'newer')"],
+};
+for (const [name, [ddl, ...writes]] of Object.entries(REPLACES)) {
+	const setup = () => { const { db } = site(); db.exec(ddl); db.exec("INSERT INTO r (k, v) VALUES ('a', 'old')"); db.exec("INSERT INTO r (k, v) VALUES ('b', 'other')"); return db; };
+	const all = (db) => [...db.exec('SELECT rowid, * FROM r ORDER BY rowid').raw()].map((r) => [...r]);
+	for (const how of ['the frame rollback', 'recovery in a new isolate', "PHP's ROLLBACK"]) test(`#4162 ${name}: ${how} restores every row that was there before`, () => {
+		const db = setup();
+		const before = all(db);
+		const { u } = isolate();
+		u.recover(db, db.storage);
+		u.arm(db, 'r1');
+		if (how === "PHP's ROLLBACK") assert.equal(u.txnOp(db, db.storage, { op: 'begin' }).ok, true);
+		for (const q of writes) run(u, db, q);
+		assert.notDeepEqual(all(db), before);
+		if (how === 'the frame rollback') u.rollbackFrame(db, db.storage);
+		else if (how === 'recovery in a new isolate') isolate().u.recover(db, db.storage);
+		else assert.equal(u.txnOp(db, db.storage, { op: 'rollback' }).ok, true);
+		assert.deepEqual(all(db), before);
+	});
+}
+
+test('#4162 the setting is on for the REPLACE only: off after it, off after one that fails, and the reply is the same', () => {
+	const { db } = site();
+	db.exec('CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+	db.exec("INSERT INTO r VALUES ('a', 'old')");
+	const on = () => db.exec('PRAGMA recursive_triggers').one().recursive_triggers;
+	const { u } = isolate();
+	u.arm(db, 'r1');
+	const q = "REPLACE INTO r VALUES ('a', 'new')";
+	assert.equal(reply(db, q, run(u, db, q)).changes, 1);
+	assert.equal(on(), 0);
+	assert.throws(() => run(u, db, "REPLACE INTO r VALUES ('a', NULL)"), /NOT NULL/);
+	assert.equal(on(), 0);
+});
+
+test("#4162 a site's own trigger that updates its own table does not call itself, in a request with a REPLACE", () => {
+	const { db } = site();
+	db.exec('CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT, n INTEGER DEFAULT 0)');
+	db.exec('CREATE TRIGGER r_touch AFTER UPDATE ON r BEGIN UPDATE r SET n = n + 1 WHERE k = new.k; END');
+	db.exec("INSERT INTO r (k, v) VALUES ('a', 'old')");
+	const { u } = isolate();
+	u.arm(db, 'r1');
+	run(u, db, "REPLACE INTO r (k, v) VALUES ('a', 'new')");
+	run(u, db, "UPDATE r SET v = 'replace into' WHERE k = 'a'");
+	assert.equal(db.exec("SELECT n FROM r WHERE k = 'a'").one().n, 1);
+});
