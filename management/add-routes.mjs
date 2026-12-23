@@ -120,7 +120,9 @@ export async function addReply(route, request, { auth, siteAdd, ready }) {
   try {
     return await replies[route.name](route, request, siteAdd, caller.digest);
   } catch {
-    return refuse(503, 'unavailable');
+    // A write route can throw after the store took the write, so it does not say that
+    // nothing happened.
+    return refuse(503, route.name === 'lookup' ? 'unavailable' : 'unknown');
   }
 }
 
@@ -131,7 +133,8 @@ const json = (description, schema) => ({ description, content: { 'application/js
 const parameter = name => ({ name, in: 'path', required: true, schema: text });
 const body = schema => ({ required: true, content: { 'application/json': { schema } } });
 const failures = { '400': { description: 'Unexpected query or input' }, '501': { description: 'This service cannot run an add' },
-  '503': { description: 'Service or store unavailable, busy, or the result is not known' } };
+  '503': { description: 'Service or store unavailable, busy, or the result is not known. After unknown, look up the ' +
+    'operation or send the same key again' } };
 const hidden = { description: 'No such operation, no grant for it, or another tenant. One reply for all' };
 const tooLarge = { '413': { description: 'Body above ' + MAX_COMMAND_BYTES + ' bytes' },
   '415': { description: 'Content type is not application/json' } };

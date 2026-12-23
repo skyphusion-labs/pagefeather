@@ -273,6 +273,13 @@ All routes need a bearer token. Each path starts with
 - Cancel stops a queued add only. A cancel of a running, partial, unknown or
   ended add gives 409, and no signal goes to the run. A second cancel also
   gives 409.
+- A requester who lost `sites.add` cannot cancel. The add cannot be approved
+  either, and its name is free after it expires.
+- The digest covers the request that is shown (command and site name), and the
+  path names the operation. The service checks the pinned CLI, bundle, account
+  and switches itself at approval and again before the start.
+- A 503 `unknown` reply means that the store can hold the change. Look up the
+  operation, or send the submit again with the same key.
 - On a route with an operation ID, no grant, another tenant and an unknown
   operation give the same 404 reply. A wrong token gives it too.
 - With a switch off, on a tenant with no write profile, or on a host with no

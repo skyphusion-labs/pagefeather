@@ -87,7 +87,7 @@ async function setup(body, { add = switches, document = addMetadata } = {}) {
       siteAdd });
     const handle = handlerFor(service);
     let keys = 0;
-    const f = { dir, data, roots, auth, store, service, tokens, values,
+    const f = { dir, data, roots, auth, store, service, tokens, values, commands,
       handlerFor,
       async call(who, method, target, { body: sent, headers = {}, use = handle } = {}) {
         const all = { host: origin.host, ...(who && { authorization: 'Bearer ' + tokens[who].token }),
@@ -467,4 +467,52 @@ Deno.test('W14 a client that leaves before or after the approve reply does not s
     await f.release();
     await server.shutdown();
   }
+}));
+
+Deno.test('#4330 a throw after a write gives unknown, and the same key shows the add', () => setup(async f => {
+  // A store that does the call and then fails, as when the reply of the write is lost.
+  const lost = (group, method) => {
+    const real = f.store[group];
+    const siteAdd = f.commands.siteAdd({ ...f.store, [group]: { ...real, async [method](...args) {
+      await real[method](...args);
+      throw new Error(CANARY);
+    } } });
+    return { use: f.handlerFor(siteAdd) };
+  };
+  const state = id => f.auth.db.prepare('SELECT state FROM operations WHERE id = ?').get(id)?.state;
+  const only = name => f.auth.db.prepare('SELECT id FROM operations WHERE site = ?').all(name).map(row => row.id);
+  const refused = (reply, kind) => {
+    assert.deepEqual([reply.status, reply.body], [503, { error: { kind } }]);
+  };
+  const again = async (name, key, expected) => {
+    const reply = await f.submit(name, 'dev', { headers: { 'idempotency-key': key } });
+    assert.deepEqual([reply.status, reply.body.kind, reply.body.state], [200, 'existing', expected], reply.text);
+    assert.deepEqual(only(name), [reply.body.operationId]);
+    return reply.body;
+  };
+  const made = async (name, key) => {
+    const reply = await f.submit(name, 'dev', { headers: { 'idempotency-key': key } });
+    assert.equal(reply.status, 201, reply.text);
+    return reply.body;
+  };
+
+  refused(await f.submit('one', 'dev', { headers: { 'idempotency-key': 'one' }, ...lost('operations', 'getAdd') }), 'unknown');
+  assert.equal(only('one').length, 1);
+  await again('one', 'one', 'queued');
+
+  const two = await made('two', 'two');
+  refused(await f.look(two.operationId, 'dev', lost('operations', 'getAdd')), 'unavailable');
+  await again('two', 'two', 'queued');
+
+  const three = await made('three', 'three');
+  refused(await f.cancel(three.operationId, 'dev', lost('operations', 'cancel')), 'unknown');
+  assert.equal(state(three.operationId), 'cancelled');
+  await again('three', 'three', 'cancelled');
+
+  // The claim is stored and no process starts. The next start of the service sets unknown.
+  const four = await made('four', 'four'), before = spawnCount();
+  refused(await f.approve(four, 'lead', four.digest, lost('operations', 'claim')), 'unknown');
+  assert.equal(state(four.operationId), 'running');
+  await again('four', 'four', 'running');
+  assert.equal(spawnCount(), before);
 }));
