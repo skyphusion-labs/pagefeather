@@ -63,7 +63,7 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
         writes[n] = current[n]
         recovered.append(n)
     require(set(current) - set(baseline) == set(writes), 'unexplained receipt')
-    endings, uncommitted = [], []
+    endings, uncommitted, unread = [], [], []
     for slot, (pid, title, content, sku) in enumerate(initial['products']):
         require((title, content, sku) == ('Version6', 'Pair6', 'WC-TRIAL-' + str(slot+1)), 'wrong seed')
         edges, aborted = {}, []
@@ -84,6 +84,11 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
             require(v not in seen, 'commit cycle')
             seen.add(v)
         require(not edges and all(x in seen for x in aborted), 'disconnected history')
+        # The receipts name every committed value, also when the order cannot be checked: no read may show another.
+        values = [e[3] for e in events if e[2] == 'read' and e[4]['slot'] == slot]
+        require(all(x in seen for x in values), 'a read saw a value that was never committed')
+        if not values:
+            unread.append(slot + 1)
         pair = 'Version'+str(v), 'Pair'+str(v)
         require(heads[pid] == pair, 'durable product mismatch')
         require(final['products'][slot] == [pid, *pair, sku], 'WooCommerce readback mismatch')
@@ -91,15 +96,19 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
     audited = False
     if not failed:
         # The serial-order check also validates read intervals and rollback observations.
-        serial = check(run, replicas=replicas, allow_primary=allow_primary)
+        serial = check(run, replicas=replicas, allow_primary=allow_primary, allow_gaps=True)
         require([v for _, v in serial] == endings, 'serial order and database disagree')
         audited = True
-    # Every check above passed. A product that no commit reached proves nothing about writes: never a pass.
-    strict = audited and not fallbacks and not uncommitted
-    return dict(result='coverage incomplete' if uncommitted else 'pass' if strict else 'not strict',
-                coverage=['no committed write on product %d' % n for n in uncommitted], uncommitted=len(uncommitted),
-                receipts=len(writes), unmatched=missing, recovered=recovered, heads=endings,
-                strict=strict, audited=audited, fallbacks=dict(fallbacks))
+    # A product that no commit or no read reached proves nothing: never a pass. Without the order check, neither does
+    # the rest of the window, so "not audited" wins.
+    coverage = (['no committed write on product %d' % n for n in uncommitted]
+                + ['no read on product %d' % n for n in unread])
+    strict = audited and not fallbacks and not coverage
+    result = ('not audited' if not audited else 'not strict' if fallbacks
+              else 'coverage incomplete' if coverage else 'pass')
+    return dict(result=result, coverage=coverage, uncommitted=len(uncommitted), receipts=len(writes),
+                unmatched=missing, recovered=recovered, heads=endings, strict=strict, audited=audited,
+                fallbacks=dict(fallbacks))
 
 
 if __name__ == '__main__':
@@ -113,4 +122,4 @@ if __name__ == '__main__':
     require(not data['quota_stop'] and len(data['runs']) == 1, 'incomplete trial')
     result = reconcile(data['runs'][0], initial, final, args.path == 'b', allow_primary=args.allow_primary)
     print(json.dumps(result))
-    sys.exit(0 if result['audited' if args.allow_primary else 'strict'] and not result['uncommitted'] else 1)
+    sys.exit(0 if result['audited' if args.allow_primary else 'strict'] and not result['coverage'] else 1)

@@ -66,7 +66,7 @@ class Join(unittest.TestCase):
                    event({'m': 'connect-timeout', 'attempt': 1, 'ms': 3000}, 'c9', 4)]
         events += [obs('query', 'start', 'c5', 1), lock('c5', 2, 'queued'), lock('c5', 3, 'granted'), obs('query', 'abort', 'c5', 9, 'query', phaseMs=8000)]
         events += [obs('late', 'start', 'c6', 1), obs('late', 'abort', 'c6', 9, 'query', phaseMs=9000), obs('late', 'settle', 'c6', 20)]
-        events += [obs('gone', 'start', 'c7', 1), lock('c7', 3, 'granted'), obs('gone', 'abort', 'c7', 9)]
+        events += [obs('gone', 'start', 'c7', 1), lock('c7', 3, 'granted'), obs('gone', 'abort', 'c7', 9), perf('c7', lockWaitMs=0)]
         events += [obs('silent', 'start', 'c8', 1)]
         ids = [request('done', 200), request('lost'), request('q1'), request('q2'), request('conn', ms=2500), request('old'), request('query'),
                request('late', number=1005), request('gone'), request('silent'), request('nothing')]
@@ -113,6 +113,16 @@ class Join(unittest.TestCase):
                   obs('a', 'abort', 'c1', 10000), perf('c1', lockWaitMs=9900)]
         row = self.run_join(events, [request('a')])[1]['a']
         self.assertEqual((row['waitedIn'], row['waitedFrom']), ('queue', 'lock'))
+
+    def test_without_the_perf_line_the_lock_lines_give_the_wait(self):
+        events = []
+        for i, call, granted in (('long', 'c1', 9900), ('short', 'c2', 100), ('open', 'c3', None)):
+            events += [obs(i, 'start', call, 1), obs(i, 'abort', call, 10000)]
+            events += [lock(call, 2, 'queued')] * (granted is not None)
+            events += [lock(call, granted or 3, 'granted')]
+        rows = self.run_join(events, [request(i) for i in ('long', 'short', 'open')])[1]
+        self.assertEqual({i: r['waitedIn'] for i, r in rows.items()},
+                         {'long': 'queue', 'short': 'other', 'open': 'unknown'})
 
     def test_totals_name_nothing_without_the_lock_wait(self):
         events = [obs('lost', 'start', 'a', 1), obs('lost', 'settle', 'a', 62000, ageMs=62000, connectMs=0, queryMs=50000)]

@@ -102,3 +102,31 @@ for case in ('read', 'durable'):
         continue
     raise AssertionError('a wrong value passed in a window with a quiet product: ' + case)
 print('a product with no committed write is coverage incomplete; a wrong value still fails')
+
+# One lost reply with no receipt: the order check is skipped, so the window is "not audited", and reads are still checked.
+dropped, dropped_end = deepcopy(quiet), deepcopy(quiet_end)
+dropped['timeline'] = [e for e in dropped['timeline'] if not (e[4]['slot'] == 0 and e[2] == 'abort')]
+dropped.update(valid=22, admitted=23, failures=[dict(version=90000, slot=0, op='abort')], errors={'timeout': 1})
+dropped_end['receipts'] = [r for r in dropped_end['receipts'] if r['intent'] != 90000]
+out = reconcile(dropped, start, dropped_end, True)
+assert out['result'] == 'not audited' and not out['strict'] and not out['audited'], out
+assert out['coverage'] == ['no committed write on product 4'] and out['unmatched'] == [90000]
+next(e for e in dropped['timeline'] if e[4]['slot'] == 1 and e[2] == 'read')[3] = 4242
+try:
+    reconcile(dropped, start, dropped_end, True)
+except ValueError:
+    pass
+else:
+    raise AssertionError('a read of 4242 passed in a window with a failed request')
+
+# A product with an abort and no read, and one with no request at all, are named and not a data fault.
+for events, products in ((('read',), [4]), (('read', 'abort'), [4])):
+    bad, bad_end = deepcopy(quiet), deepcopy(quiet_end)
+    bad['timeline'] = [e for e in bad['timeline'] if not (e[4]['slot'] == 3 and e[2] in events)]
+    bad.update(valid=len(bad['timeline']), admitted=len(bad['timeline']))
+    if 'abort' in events:
+        bad_end['receipts'] = [r for r in bad_end['receipts'] if r['lane'] != 3]
+    out = reconcile(bad, start, bad_end, True)
+    assert out['result'] == 'coverage incomplete' and out['audited'], out
+    assert out['coverage'] == ['no committed write on product %d' % n for n in products] + ['no read on product %d' % n for n in products]
+print('a failed request gives not audited; reads are still checked; an unreached product is named')
