@@ -10,7 +10,7 @@ import { commandService, preflightOf } from './commands.mjs';
 import { spawnCount } from './execution.mjs';
 import { fixturePackage, nodePath } from './fixtures/command-fixture.mjs';
 import { testStore } from './fixtures/store-v2.mjs';
-import { managementHandler, openapi } from './http.mjs';
+import { managementHandler } from './http.mjs';
 import { newClaimId } from './store.mjs';
 
 const node = await nodePath();
@@ -188,7 +188,9 @@ Deno.test('P18 the switch off shows preflight as not served and answers 501', ()
   assert.deepEqual(capabilities.map(item => [item.support, item.reason]), [['unavailable', 'not_served']]);
   assert.equal(json(await f.check('checker')).error.kind, 'capability_unavailable');
   assert.equal(f.starts().length, 0);
-  assert.ok(!('/api/v1/tenants/{tenant}/preflights/site-add' in openapi().paths));
+  const served = json(await f.call('openapi.json')).paths;
+  assert.ok('/api/v1/tenants/{tenant}/capabilities' in served);
+  assert.ok(!('/api/v1/tenants/{tenant}/preflights/site-add' in served));
 }, { preflight: false }));
 
 Deno.test('P18 a tenant with no profile answers 501 before the body is read', () => setup(async f => {
@@ -196,6 +198,9 @@ Deno.test('P18 a tenant with no profile answers 501 before the body is read', ()
   assert.equal(reply.status, 403);
   const own = await f.call('tenants/b/preflights/site-add', { who: 'other', method: 'POST', body: 'not json' });
   assert.deepEqual([own.status, json(own).error.kind], [501, 'capability_unavailable']);
+  const held = json(await f.call('tenants/b/capabilities', { who: 'other' })).capabilities
+    .find(item => item.capability === 'site.add.preflight');
+  assert.deepEqual([held.support, held.reason], ['unavailable', 'not_served']);
 }, { accounts: { a: '1' } }));
 
 Deno.test('P19 the description is the same for other tenants, paths and token names', async () => {
