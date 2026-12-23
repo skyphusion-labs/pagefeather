@@ -24,6 +24,7 @@
             "enum": [
               "read",
               "write",
+              "local-write",
               "destructive",
               "unknown"
             ]

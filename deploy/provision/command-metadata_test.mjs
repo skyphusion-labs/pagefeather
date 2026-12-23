@@ -213,3 +213,9 @@ test('shell options preserve the help descriptions and database choices', async 
     assert.ok(option.description && SITE_USAGE.includes(option.description), option.name);
   }
 });
+
+test('site list describes local writes and cannot run remotely', async () => {
+  assert.throws(() => projectCommand({ id: 'site list', description: 'List sites',
+    declaration: cloudflare.verbs.list, capability: { edge: 'cloudflare' }, exposure: 'remote' }), /local/i);
+  assert.match(await siteVerbUsage(['list']), /missing local record/);
+});

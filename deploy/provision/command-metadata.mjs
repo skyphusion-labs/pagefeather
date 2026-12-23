@@ -14,7 +14,7 @@ export const RESULT_SCHEMA = Object.freeze({
 });
 
 const effects = Object.freeze({
-  list: 'read', status: 'read', check: 'read', jobs: 'unknown',
+  list: 'local-write', status: 'read', check: 'read', jobs: 'unknown',
   add: 'write', update: 'write', rollback: 'write', backup: 'write',
   restore: 'write', remove: 'destructive', hostname: 'write',
 });
@@ -53,6 +53,7 @@ export function projectCommand({ id, description, declaration, capability, expos
   if (!['local', 'remote'].includes(exposure)) throw new TypeError('Invalid exposure');
   const match = /^site ([a-z]+)$/.exec(id);
   const effect = match && Object.hasOwn(effects, match[1]) ? effects[match[1]] : 'unknown';
+  if (effect === 'local-write' && exposure === 'remote') throw new TypeError('Local state writes require local exposure');
   if (!id || !description || !declaration || !capability || effect === 'unknown' && exposure !== 'local') {
     throw new TypeError('Unclassified command');
   }

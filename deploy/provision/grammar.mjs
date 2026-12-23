@@ -82,7 +82,7 @@ export const VERB_HELP = {
   },
   list: {
     args: '[--edge <edge>]',
-    about: ['List the sites on the edge. For cloudflare, these are the Workers on your account that pagefeather made. Changes nothing.'],
+    about: ['List the sites on the edge. For cloudflare, these are the Workers on your account that pagefeather made. For each of these sites, the command creates a missing local record. It skips locked sites.'],
     flags: [], example: 'pagefeather site list',
   },
   status: {

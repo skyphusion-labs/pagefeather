@@ -315,9 +315,14 @@ try {
   const loadList = async () => async (argv, cenv, io) => { io.out('alpha\twp'); io.out('beta\ta'); io.out('gamma\t?'); return 0; };
   const io2 = sink();
   S.writeRecord(listState, { schema: 1, site: 'alpha', edge: 'cloudflare', db: { engine: 'sqlite', note: 'kept' }, credentials: {} });
-  await C.siteMain(['list', '--state', listState], env, io2, { load: loadList });
+  await C.siteMain(['list', '--edge', 'cloudflare', '--state', listState], env, io2, { load: loadList });
   ok('site list rebuilds a missing record (a is MySQL) and leaves an existing one alone, and skips a kind it cannot read',
     S.readRecord(listState, 'beta')?.db.engine === 'mysql' && S.readRecord(listState, 'alpha')?.db.note === 'kept' && S.readRecord(listState, 'gamma') === null);
+
+  const { metadataDocument } = await imp('deploy/provision/discovery.mjs');
+  const list = (await metadataDocument()).commands.find(command => command.id === 'site list');
+  ok('Cloudflare list writes a local record and declares the effect',
+    S.readRecord(listState, 'beta') && list.effect === 'local-write' && list.exposure === 'local');
 
   // db and edge
   const onboardCalls = [];
