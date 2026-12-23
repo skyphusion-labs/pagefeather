@@ -845,10 +845,11 @@ live('#3748 late TLS cannot send a login and direct has no auxiliary socket', as
 	const rec = fakeDirect(hello(), [], () => opened.promise);
 	try {
 		await assert.rejects(real.mysqlOpenAux(directSite),/MYSQL_AUX_UNAVAILABLE/);
-		const response = await guardMysql(directSite, async () => {
+		const { r: response, out } = await captureLog(() => guardMysql(directSite, async () => {
 			await real.mysqlOneShot(directSite,'SELECT 1');
 			return new Response('unexpected');
-		});
+		}));
+		assert.deepEqual(out, [{ '@event':'mysql-direct-failure', reason:'connect_timeout', errno:0 }]);
 		assert.equal(response.status,503);
 		assert.equal(rec.closed(),1);
 		opened.resolve({});
@@ -1018,13 +1019,73 @@ live('#4323 a query timeout still destroys the direct connection and refuses the
 	};
 	const env = { ...directSite, DB_QUERY_TIMEOUT_MS: '20' };
 	try {
-		const response = await guardMysql(env, async () => {
-			const r = await real.mysqlQuery(env, {mysql:'SELECT 1'});
-			assert.deepEqual(r, {ok:false, error:'MYSQL_DIRECT_UNAVAILABLE', errno:2013});
-			return new Response('unexpected');
-		});
-		assert.equal(response.status, 503);
-		assert.equal(rec.closed(), 1);
-		assert.equal(rec.attempts.length, 1);
+		for (const oneShot of [false, true]) {
+			const { r: response, out } = await captureLog(() => guardMysql(env, async () => {
+				const r = oneShot ? await real.mysqlOneShot(env,'SELECT 1') : await real.mysqlQuery(env, {mysql:'SELECT 1'});
+				assert.deepEqual(r, {ok:false, error:'MYSQL_DIRECT_UNAVAILABLE', errno:2013});
+				return new Response('unexpected');
+			}));
+			assert.equal(response.status, 503);
+			assert.deepEqual(out, [{ '@event':'mysql-direct-failure', reason:'query_timeout', errno:2013 }]);
+		}
+		assert.equal(rec.closed(), 2);
+		assert.equal(rec.attempts.length, 2);
 	} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+});
+
+live('#4322 direct failures emit one closed event and the probe gets only a C18 code', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql, connectDirect, directProbeCode } = await import('../mysql-transport.mjs');
+	const marker = 'peer-marker\n::error::synthetic-user';
+	const refused = (code) => Object.assign(new Error(marker), { code, reason: marker, ms: marker });
+	const greetErr = n => wire([255, n & 255, n >> 8, ...Buffer.from(marker)]);
+	const tcp = 'db_tcp_refused_or_timeout';
+	for (const [reason, errno, code, install] of [
+		['name_not_found', 0, 'db_name_not_found', () => { globalThis.__leanSocket = () => { throw refused('ENOTFOUND'); }; }],
+		['name_not_found', 0, 'db_name_not_found', () => {
+			globalThis.__leanSocket = () => ({
+				readable:new ReadableStream(), writable:new WritableStream(), close() {},
+				opened:Promise.reject(refused('ENOTFOUND')),
+			});
+		}],
+		['tcp_refused', 0, tcp, () => { globalThis.__leanSocket = () => { throw refused(marker); }; }],
+		['greeting_invalid', 1045, tcp, () => fakeDirect(directErr(1045))], // wrong sequence
+		['greeting_refused', 1130, tcp, () => fakeDirect(greetErr(1130))],
+		['greeting_refused', 1045, 'db_auth_refused', () => fakeDirect(greetErr(1045))],
+		['no_tls_offered', 0, 'db_no_tls_offered', () => fakeDirect(hello(undefined, 0x82))],
+		['plugin_refused', 0, 'db_auth_refused', () => fakeDirect(hello(marker))],
+		['tls_refused', 0, 'db_tls_refused', () => fakeDirect(hello(), [], async () => { throw refused('ENOTFOUND'); })],
+		['auth_refused', 1045, 'db_auth_refused', () => fakeDirect(hello(), [directErr(1045)])],
+		['query_failed', 2013, tcp, () => fakeDirect(hello(), [directOk, directErr(2013)])],
+	]) {
+		const output = [];
+		const saved = console.log;
+		console.log = (...args) => output.push(args);
+		try {
+			install();
+			const response = await guardMysql(directSite, async () => {
+				const reply = await real.mysqlQuery(directSite, { mysql:'SELECT 1' });
+				assert.deepEqual(reply, { ok:false, error:'MYSQL_DIRECT_UNAVAILABLE', errno });
+				await real.mysqlOneShot(directSite,'SELECT 2'); // the same failed request
+				return new Response('unexpected');
+			});
+			assert.equal(response.status, 503);
+			assert.equal(await response.text(), 'Database unavailable');
+			assert.deepEqual(output, [[JSON.stringify({ '@event':'mysql-direct-failure', reason, errno })]]);
+			if (reason !== 'query_failed') {
+				await assert.rejects(connectDirect(directSite, RealLean, globalThis.__leanSocket), e => {
+					assert.equal(e.message, 'MYSQL_DIRECT_UNAVAILABLE');
+					assert.equal(e.reason, reason);
+					assert.equal(directProbeCode(e), code);
+					return true;
+				});
+			}
+			assert.equal(output.length, 1);
+		} finally {
+			console.log = saved;
+			await real.mysqlEnd();
+			delete globalThis.__leanSocket;
+		}
+	}
+	assert.equal(directProbeCode({ reason:'greeting_refused', errno:1045 }), tcp);
 });

@@ -74,6 +74,18 @@ function statementError(e) {
 	return { ok: false, errno: e.errno, error: 'MYSQL_STATEMENT_ERROR (errno ' + e.errno + ')' };
 }
 
+// A refused connect can reach the run and one-shot bridges through the
+// request guard. Report the underlying failure once, never the peer text.
+const reported = new WeakSet();
+function reportFailure(e) {
+	const error = directFailure(e, 'query_failed');
+	if (!reported.has(error)) {
+		reported.add(error);
+		log({ '@event': 'mysql-direct-failure', reason: error.reason, errno: error.errno });
+	}
+	return error;
+}
+
 async function runOnce(env, sql) {
 	let c = null;
 	try {
@@ -84,7 +96,7 @@ async function runOnce(env, sql) {
 		if (env.MYSQL_TRANSPORT === 'direct') {
 			const statement = c && statementError(e);
 			if (statement) return { ...statement, statement: true };
-			const err = directFailure(e);
+			const err = reportFailure(e);
 			return { ok: false, error: err.message, errno: err.errno, conn: c };
 		}
 		const error = String((e && e.message) || e);
@@ -192,7 +204,7 @@ export async function mysqlOneShot(env, sql) {
 				if (statement) return statement;
 			}
 			if (e && e.timedOut) {
-				log({ '@event': 'query-timeout', m: 'query-timeout', ms: e.ms, oneShot: true });
+				if (env.MYSQL_TRANSPORT !== 'direct') log({ '@event': 'query-timeout', m: 'query-timeout', ms: e.ms, oneShot: true });
 				one.reset();
 				try { if (typeof c.destroy === 'function') c.destroy(); } catch { /* already closed */ }
 			}
@@ -200,7 +212,7 @@ export async function mysqlOneShot(env, sql) {
 		}
 		return replyOf(res);
 	} catch (e) {
-		if (env.MYSQL_TRANSPORT === 'direct') e = directFailure(e);
+		if (env.MYSQL_TRANSPORT === 'direct') e = reportFailure(e);
 		return { ok: false, error: String((e && e.message) || e), errno: e && e.errno };
 	} finally {
 		await one.end();
