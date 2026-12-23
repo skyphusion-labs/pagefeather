@@ -286,6 +286,8 @@ with tempfile.TemporaryDirectory() as d:
     ok("4225: when every run failed, the footer names the newest", "33333333" in b and "22222222" not in b)
     b = block_of(good.replace("v0.7.2", "v\uff10.7.2")) + block_of(good.replace("v0.7.2", "v" + "9" * 60 + ".7.2"))
     ok("4225: an odd release number is not copied", "\uff10" not in b and "9" * 60 not in b)
+    b = block_of(good + bad.replace("JOB_FAILED; 1 expected", "X [click](https://example.invalid) <img src=x>; 1 expected"))
+    ok("4227: free text in a failed cell is not copied to the README", b and "example.invalid" not in b and "<img" not in b)
     ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
 
 # Canary cells come from one round, never from the comparison or another canary.

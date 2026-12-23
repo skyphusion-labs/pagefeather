@@ -136,7 +136,7 @@ def cell(result):
     die("result cell has no bold count or STOP: " + result[:80])
 
 
-FAILED = re.compile(r"^\*\*STOP, box failed: ([^*|]+)\.\*\*")   # the row COLLECT writes for a box whose own job failed (#4079)
+FAILED = re.compile(r"^\*\*STOP, box failed: ([A-Z0-9_]{1,40}(?:; [0-9]{1,7} expected, [0-9]{1,7} unexpected of [0-9]{1,7} seen)?)\.\*\*")   # the row COLLECT writes for a box whose own job failed (#4079)
 RELEASE = r"v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
 
 

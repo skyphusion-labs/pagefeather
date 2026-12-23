@@ -237,6 +237,14 @@ class Pr(unittest.TestCase):
             self.assertIn("| %s, box " % want, text)
             self.assertNotIn("v9.9.9", text)
 
+        class NoTags(FakeApi):   # #4227: the tag list cannot be read, so nothing is published
+            def __call__(self, method, path, body=None):
+                return (500, {}) if "/tags?" in path else super().__call__(method, path, body)
+        api = NoTags()
+        with self.assertRaisesRegex(ValueError, "API_TAGS"):
+            self.go(api=api)
+        self.assertEqual([c for c in api.calls if c[0] == "PUT" or c[1].endswith(("/refs", "/pulls"))], [])
+
     def test_lock_recovery_does_not_publish_the_rows_twice(self):
         from results_test import FakeApi
         st, r, ops = Store().seeded(mode="round")
