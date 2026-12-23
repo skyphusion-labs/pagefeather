@@ -1513,3 +1513,53 @@ test('#4164 a replay that fails turns the setting off too, and a setting that wa
 	assert.throws(() => b.raw.exec('COMMIT'), /FOREIGN KEY/, 'the earlier bad row is still counted');
 	b.raw.exec('ROLLBACK');
 });
+
+// #4338. A serialized Action Scheduler simple schedule stores NULs in the
+// private field names. Only the claim changes before the request is lost.
+const schedule = 'O:30:"ActionScheduler_SimpleSchedule":2:{s:22:"\0*\0scheduled_timestamp";i:1798054892;s:41:"\0ActionScheduler_SimpleSchedule\0timestamp";i:1798054892;}';
+for (const write of ['UPDATE actions SET claim = 1 WHERE id = 2', 'DELETE FROM actions WHERE id = 2']) {
+	test(`#4338 restart after ${write} restores the complete schedule and original storage classes`, () => {
+		const { db, storage } = objectSql();
+		db.exec('CREATE TABLE actions (id INTEGER PRIMARY KEY, claim INTEGER, schedule TEXT, args, extra, data, missing, n, price)');
+		for (const id of [1, 2]) {
+			db.exec('INSERT INTO actions VALUES (?, 0, ?, ?, ?, ?, NULL, -37, 1.25)',
+				id, schedule, '["paid"]', "\0中文'\0x\0", new Uint8Array([0, 39, 255, 0]));
+		}
+		// SQLite length(TEXT) stops at the first NUL, even when the rest is still present.
+		const rows = () => db.exec(`SELECT *, length(CAST(schedule AS BLOB)) AS bytes,
+			typeof(schedule), typeof(args), typeof(extra), typeof(data), typeof(missing), typeof(n), typeof(price)
+			FROM actions ORDER BY id`).toArray();
+		const before = rows();
+		assert.equal(before[1].bytes, 147);
+		assert.equal(before[1].schedule.indexOf('\0'), 47);
+		const { u } = isolate();
+		u.arm(db, 'checkout');
+		run(u, db, write);
+		assert.notDeepEqual(rows(), before);
+		const next = isolate().u;
+		assert.equal(next.recover(db, storage).undone, 1);
+		assert.deepEqual(rows(), before);
+		assert.equal(next.recover(db, storage), null);
+		assert.equal(isolate().u.recover(db, storage), null);
+		assert.deepEqual(rows(), before);
+	});
+}
+
+test('#4338 replace old trigger bodies before the first write, including quoted column names', () => {
+	const { db, raw, storage } = objectSql();
+	db.exec('CREATE TABLE t ("quoted""value" TEXT)');
+	db.exec('INSERT INTO t VALUES (?)', "start\0end'");
+	// Stand-ins for the stale update and delete triggers left by a previous
+	// build. The body hash changes when the value encoding changes.
+	for (const [kind, op] of [['u', 'UPDATE'], ['d', 'DELETE']]) {
+		db.exec(`CREATE TRIGGER _wp_undo_12345678_${kind} AFTER ${op} ON t BEGIN SELECT quote(old."quoted""value"); END`);
+	}
+	const { u } = isolate();
+	u.arm(db, 'upgrade');
+	run(u, db, 'UPDATE t SET "quoted""value" = ?', 'other\0text');
+	run(u, db, 'DELETE FROM t');
+	assert.equal(triggerCount(raw), 3);
+	assert.ok(triggerSql(raw).every(s => !s.includes('_wp_undo_12345678_')));
+	assert.equal(isolate().u.recover(db, storage).undone, 2);
+	assert.equal(db.exec('SELECT * FROM t').one()['quoted"value'], "start\0end'");
+});

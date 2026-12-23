@@ -168,6 +168,13 @@ function sqlId(name) {
 function sqlLit(text) {
 	return "'" + String(text).replace(/'/g, "''") + "'";
 }
+// #4338. SQLite quote(TEXT) stops at the first NUL, including in PHP
+// serialized field names. Quote those bytes as a blob and restore TEXT
+// on replay. Ordinary strings keep the smaller quoted representation.
+function undoValue(column) {
+	const value = `old.${sqlId(column)}`;
+	return `CASE WHEN typeof(${value}) = 'text' AND instr(${value}, char(0)) > 0 THEN 'CAST(' || quote(CAST(${value} AS BLOB)) || ' AS TEXT)' ELSE quote(${value}) END`;
+}
 function shortHash(text) {
 	let h = 5381;
 	for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
@@ -325,8 +332,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const t = sqlId(table);
 			const bodies = {
 				i: `AFTER INSERT ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`DELETE FROM ${t} WHERE rowid = `)} || new.rowid, ${writer}); END`,
-				u: `AFTER UPDATE ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`UPDATE ${t} SET rowid = `)} || old.rowid || ${cols.map((c) => `${sqlLit(`, ${sqlId(c)} = `)} || quote(old.${sqlId(c)})`).join(' || ')} || ${sqlLit(' WHERE rowid = ')} || new.rowid, ${writer}); END`,
-				d: `AFTER DELETE ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`INSERT INTO ${t} (rowid, ${cols.map(sqlId).join(', ')}) VALUES (`)} || old.rowid || ${cols.map((c) => `${sqlLit(', ')} || quote(old.${sqlId(c)})`).join(' || ')} || ')', ${writer}); END`,
+				u: `AFTER UPDATE ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`UPDATE ${t} SET rowid = `)} || old.rowid || ${cols.map((c) => `${sqlLit(`, ${sqlId(c)} = `)} || ${undoValue(c)}`).join(' || ')} || ${sqlLit(' WHERE rowid = ')} || new.rowid, ${writer}); END`,
+				d: `AFTER DELETE ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`INSERT INTO ${t} (rowid, ${cols.map(sqlId).join(', ')}) VALUES (`)} || old.rowid || ${cols.map((c) => `${sqlLit(', ')} || ${undoValue(c)}`).join(' || ')} || ')', ${writer}); END`,
 			};
 			for (const [kind, body] of Object.entries(bodies)) {
 				const name = `_wp_undo_${shortHash(table + '\u0000' + body)}_${kind}`;
