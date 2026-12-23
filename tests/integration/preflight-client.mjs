@@ -143,7 +143,7 @@ globalThis.fetch = async (input, options = {}) => {
     step('capabilities', capabilities.body);
 
     const sites = await operations.listSites({ path: { tenant: 'a' } });
-    assert.deepEqual(sites, { status: 200, body: { sites: [{ siteId: 'blog' }] } });
+    assert.deepEqual(sites, { status: 200, body: { sites: [{ siteId: 'blog', state: 'active' }] } });
     step('site list', sites.body);
 
     const preflight = await operations.preflightSiteAdd({ path: { tenant: 'a' }, body: { name } });

@@ -1,4 +1,5 @@
 import { actions } from './actions.mjs';
+import { addReply, addRoute, addRoutePaths } from './add-routes.mjs';
 import { publicResult } from './public-result.mjs';
 import { authorize } from './authorize.mjs';
 import { clientPaths, clientReply, clientRoute } from './client-routes.mjs';
@@ -39,7 +40,8 @@ const writeRoutes = [
 ];
 
 // preflight is the schemas of the command table, given only when the host switch is on.
-export function openapi({ writes = false, preflight } = {}) {
+// adds is true only when the site add is live.
+export function openapi({ writes = false, preflight, adds = false } = {}) {
   const paths = {};
   for (const route of routes) {
     const parameters = [...route.path.matchAll(/\{(\w+)\}/g)].map(match => ({
@@ -64,7 +66,7 @@ export function openapi({ writes = false, preflight } = {}) {
     '401': { description: 'Invalid token' }, '403': { description: 'Permission denied' },
     '404': { description: 'Site unavailable' }, '503': { description: 'Execution outcome unknown, service unavailable, or busy' },
   };
-  Object.assign(paths, clientPaths(preflight));
+  Object.assign(paths, clientPaths(preflight), adds ? addRoutePaths() : {});
   for (const { path, parameters, ...route } of writes ? writeRoutes : []) {
     const names = [...path.matchAll(/\{(\w+)\}/g)].map(match => ({
       name: match[1], in: 'path', required: true, schema: { type: 'string' },
@@ -104,7 +106,7 @@ function json(status, body, headers = {}) {
 // with an IP address has no RP ID, so it has no passkey routes and no pages.
 // ready throws when the store is not, or is no longer, the store of this service. Each protected route calls it
 // once, before all other work, so a copy of an old service refuses with 503 and never with 401 or 403 (#4076).
-export function managementHandler({ auth, operations, siteStatus, preflight, writeStore, origin, ready = async () => {} }) {
+export function managementHandler({ auth, operations, siteStatus, preflight, writeStore, siteAdd, origin, ready = async () => {} }) {
   const pages = writeStore && origin?.rpId
     ? passkeyPages({ flow: passkeyFlow({ store: writeStore, origin: origin.origin, rpId: origin.rpId }), ready }) : undefined;
   const permitted = async (request, tenant, site, action) => {
@@ -123,9 +125,12 @@ export function managementHandler({ auth, operations, siteStatus, preflight, wri
     if (request.method === 'GET' && path === '/api/v1/health') {
       return json(200, { version: '1', status: 'ok' });
     }
-    if (request.method === 'GET' && path === '/api/v1/openapi.json') return json(200, openapi({ writes: Boolean(writeStore), preflight: preflight?.schema }));
+    if (request.method === 'GET' && path === '/api/v1/openapi.json') return json(200, openapi({ writes: Boolean(writeStore), preflight: preflight?.schema,
+      adds: Boolean(siteAdd?.live) }));
     const client = clientRoute(request);
-    if (client) return json(...await clientReply(client, request, { auth, siteStatus, writeStore, preflight, ready }));
+    if (client) return json(...await clientReply(client, request, { auth, siteStatus, writeStore, preflight, siteAdd, ready }));
+    const add = addRoute(request);
+    if (add) return json(...await addReply(add, request, { auth, siteAdd, ready }));
     const statusMatch = /^\/api\/v1\/tenants\/([a-zA-Z0-9_-]+)\/sites\/([a-zA-Z0-9_-]+)\/status$/.exec(path);
     if (request.method === 'GET' && statusMatch) {
       const [, tenant, site] = statusMatch;

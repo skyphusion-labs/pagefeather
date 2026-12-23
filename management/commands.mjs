@@ -280,7 +280,7 @@ export async function commandService({ packageRoot, version, node, sites, profil
     // a management store with the command 'site-add'.
     siteAdd(store) {
       if (!addOn) return undefined;
-      return siteAddService({ store, launch: launchAdd, pool, profiles: writers, values, log: refused,
+      const service = siteAddService({ store, launch: launchAdd, pool, profiles: writers, values, log: refused,
         // Read before the claim, so a file in the folder leaves the add queued.
         workFolder: async () => await emptyFolder(workDir) || (refused('work_folder_refused'), false),
         // W5: the inputs that the approval holds. The service reads them again before the claim.
@@ -289,6 +289,8 @@ export async function commandService({ packageRoot, version, node, sites, profil
           return pin && { version, tag: pin.tag, bundle: pin.sha256Wp, command: ADD_COMMAND,
             argv: COMMANDS[ADD_COMMAND].argv, writes: add.writes, siteAdd: add.siteAdd };
         } });
+      // Live when one tenant has a valid write profile. OpenAPI lists the add only then (P19).
+      return { ...service, live: writers.size > 0 };
     },
     async run(id, tenant, inputs, { signal } = {}) {
       if (!Object.hasOwn(COMMANDS, id) || id === ADD_COMMAND) return { kind: 'unknown_command' };

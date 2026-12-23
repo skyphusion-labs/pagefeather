@@ -138,7 +138,7 @@ All paths are under `/api/v1/tenants/{tenant}/`. Each needs a bearer token.
 | Route | Grant | Reply |
 | --- | --- | --- |
 | `GET capabilities` | a token of the tenant | the actions of this token |
-| `GET sites` | `sites.read`, for the tenant or a site | `{"sites":[{"siteId"}]}` |
+| `GET sites` | `sites.read`, for the tenant or a site | `{"sites":[{"siteId","state"}]}` |
 | `POST preflights/site-add` | `sites.preflight` for the tenant | the preflight result |
 
 No token, a wrong token, no grant, another tenant and a tenant that does
@@ -152,7 +152,11 @@ entry with `support: "unavailable"` has a `reason`: `not_served`,
 
 `sites` lists the site records of the service, not of the provider, and
 starts no process. A grant for the tenant shows all of them. Site grants
-show those sites only.
+show those sites only. `state` is `active`, or `pending` when an add holds
+the name and the site is not ready.
+
+The routes of a site add are in the
+[service README](../../management/README.md#site-add-routes).
 
 The preflight body is `{"name":"<site name>"}` and nothing else, with
 content type `application/json`, at most 1024 bytes and no query. Status

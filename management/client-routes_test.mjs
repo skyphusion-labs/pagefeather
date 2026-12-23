@@ -156,9 +156,9 @@ Deno.test('P13 a preflight asks no confirmation', () => setup(async f => {
 Deno.test('P15 the site list is from the records of the tenant and starts no process', () => setup(async f => {
   const before = spawnCount();
   const list = async (tenant, who) => json(await f.call(`tenants/${tenant}/sites`, { who }));
-  assert.deepEqual(await list('a', 'wide'), { sites: [{ siteId: 'blog' }, { siteId: 'shop' }] });
-  assert.deepEqual(await list('a', 'reader'), { sites: [{ siteId: 'blog' }] });
-  assert.deepEqual(await list('b', 'other'), { sites: [{ siteId: 'secretshop' }] });
+  assert.deepEqual(await list('a', 'wide'), { sites: [{ siteId: 'blog', state: 'active' }, { siteId: 'shop', state: 'active' }] });
+  assert.deepEqual(await list('a', 'reader'), { sites: [{ siteId: 'blog', state: 'active' }] });
+  assert.deepEqual(await list('b', 'other'), { sites: [{ siteId: 'secretshop', state: 'active' }] });
   assert.equal(spawnCount() - before, 0);
 }));
 

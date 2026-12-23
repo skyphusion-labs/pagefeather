@@ -121,8 +121,9 @@ also at a limit.
 
 The store can hold a request for a new site, and its approval and run (#4327).
 The local service can run it: see
-[site add](../../management/README.md#site-add). No HTTP route submits or
-approves it yet.
+[site add](../../management/README.md#site-add). Its
+[HTTP routes](../../management/README.md#site-add-routes) submit, approve, look
+up and cancel it.
 
 A site has a state, `pending` or `active`. A site that `sites.add` or an
 earlier schema made is `active`. A pending site takes no grant, enrollment,

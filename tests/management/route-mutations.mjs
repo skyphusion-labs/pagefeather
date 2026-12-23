@@ -172,6 +172,28 @@ const mutants = [
   ['R58', guard, "if (!plain) headers.set('strict-transport-security', HSTS);", '', mount, 'cloudflare: off or a wrong value'],
   ['R59', guard, "refusal(503, 'unavailable', plain)", "refusal(503, 'unavailable')", mount, 'HTTPS only is '],
   ['R60', guard, 'if (!plain) headers', 'headers', mount, 'local: off or a wrong value'],
+  // The site add routes (#4330) and the site state in the list (#4375).
+  ['R147', 'add-routes.mjs', 'if (decision.allowed) return { digest: decision.digest, holds: true };', 'return { digest: decision.digest ?? \'\', holds: true };', 'add-routes_test.mjs', 'W18 with a switch off'],
+  ['R148', 'add-routes.mjs', 'return { reply: name === \'submit\' ? refuse(403, \'forbidden\') : notFound() };', 'return { reply: refuse(403, \'forbidden\') };', 'add-routes_test.mjs', 'W20 no grant, another tenant'],
+  ['R149', 'add-routes.mjs', 'if (!siteAdd) return caller.holds ? refuse(501, \'capability_unavailable\') : notFound();', 'if (!siteAdd) return refuse(501, \'capability_unavailable\');', 'add-routes_test.mjs', 'W18 with a switch off'],
+  ['R150', 'add-routes.mjs', 'if (!siteAdd.available(tenant)) return refuse(501, \'capability_unavailable\');\n    const { body, reply } = await bodyOf(request, oneName);', 'const { body, reply } = await bodyOf(request, oneName);', 'add-routes_test.mjs', 'W18 a tenant with no write profile'],
+  ['R151', 'add-routes.mjs', 'if (!siteAdd.available(tenant)) return refuse(501, \'capability_unavailable\');\n    if (!uuid', 'if (!uuid', 'add-routes_test.mjs', 'W18 a tenant with no write profile'],
+  ['R152', 'add-routes.mjs', '  if (new URL(request.url).search) return refuse(400, \'invalid_query\');\n', '', 'add-routes_test.mjs', '#4330 submit takes one closed body'],
+  ['R153', 'add-routes.mjs', 'if (request.headers.get(\'content-type\') !== \'application/json\')', 'if (false)', 'add-routes_test.mjs', 'W4 an approval needs another person'],
+  ['R154', 'add-routes.mjs', 'if (!shape.test(text)) return', 'if (false) return', 'add-routes_test.mjs', '#4330 submit takes one closed body'],
+  ['R155', 'add-routes.mjs', 'if (!idempotencyKey.test(key)) return', 'if (false) return', 'add-routes_test.mjs', '#4330 submit takes one closed body'],
+  ['R156', 'add-routes.mjs', 'String(Math.ceil(result.retryAfter / 1000))', 'String(result.retryAfter - result.retryAfter)', 'add-routes_test.mjs', 'W19 a person at the submit limit'],
+  ['R157', 'add-routes.mjs', 'return refuse(503, kind === \'busy\' || kind === \'unknown\' ? kind : \'unavailable\');', 'return refuse(503, \'unavailable\');', 'add-routes_test.mjs', 'W19 a person at the submit limit'],
+  ['R158', 'add-routes.mjs', 'if (text !== \'\') return', 'if (false) return', 'add-routes_test.mjs', 'W20 the requester cancels'],
+  ['R159', 'add-routes.mjs', 'oneDigest = /^\\s*\\{\\s*"digest"\\s*:\\s*"[0-9a-f]{64}"\\s*\\}\\s*$/;', 'oneDigest = /digest/;', 'add-routes_test.mjs', 'W4 an approval needs another person'],
+  ['R160', 'site-add.mjs', 'return { kind: [\'refused\', \'unknown\'].includes(result.kind) ? result.kind : \'unavailable\' };', 'return { kind: \'cancelled\', operationId };', 'add-routes_test.mjs', 'W20 the requester cancels'],
+  ['R161', 'commands.mjs', 'live: writers.size > 0', 'live: true', 'add-routes_test.mjs', 'P19 OpenAPI lists the add routes'],
+  ['R162', 'http.mjs', 'adds ? addRoutePaths() : {}', 'addRoutePaths()', 'add-routes_test.mjs', 'P19 OpenAPI lists the add routes'],
+  ['R163', 'client-routes.mjs', 'Boolean(siteAdd?.available(tenant)), \'tenant\']],\n    [actions.siteAddApprove]', 'true, \'tenant\']],\n    [actions.siteAddApprove]', 'add-routes_test.mjs', '#4330 capabilities name the add actions'],
+  ['R164', 'client-routes.mjs', '.map(({ id, state }) => ({ siteId: id, state })) }];', '.map(({ id }) => ({ siteId: id, state: \'active\' })) }];', 'add-routes_test.mjs', '#4330 a site add goes from submit'],
+  ['R165', 'store.mjs', "sql`o.state = 'queued' AND ${requester}`", "sql`${requester}`", 'add-routes_test.mjs', 'W20 a cancel on a running add'],
+  ['R166', 'store.mjs', "sql`o.state = 'queued' AND ${requester}`", "sql`${requester}`", 'add-routes_test.mjs', 'W20 a cancel on a partial'],
+  ['R167', 'add-routes.mjs', 'return [200, { kind: \'add\', operationId, site, state,', 'return [200, { kind: \'add\', operationId, site, state: \'completed\',', 'add-routes_test.mjs', '#4330 partial, refused'],
 ];
 
 refuseRepeatedIds(mutants);
