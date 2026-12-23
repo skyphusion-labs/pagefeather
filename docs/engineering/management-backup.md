@@ -42,8 +42,9 @@ code and DNS unchanged during recovery. A backup does not fence a writer.
 
 Use `management/state-snapshot.mjs` from the reviewed controller revision.
 `source` is `{ driver, storeId, host }`: the store driver, the store ID and the
-full host name of the management service. The snapshot has format version 2 and
-reads a schema version 2 store. An archive with a version 1 snapshot is refused.
+full host name of the management service. The snapshot has format version 3 and
+reads a schema version 3 store. An archive with a version 1 or 2 snapshot is
+refused.
 The store can stay in use. If it changes during the read, the backup fails with
 `busy`. Run it again. The snapshot module owns the
 permitted fields, schema checks, sanitized history and replay protection. Never

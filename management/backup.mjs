@@ -3,7 +3,7 @@
 import { BackupError } from './backup-storage.mjs';
 
 // The format of the archived rows. An archive of version 1 is not restorable.
-const SNAPSHOT_VERSION = 2;
+const SNAPSHOT_VERSION = 3;
 const encode = value => new TextEncoder().encode(JSON.stringify(value));
 const decode = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),

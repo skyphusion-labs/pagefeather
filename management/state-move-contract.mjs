@@ -77,11 +77,11 @@ const storeAt = (host, storeId, generation) => managementStore(host.driver, { st
 async function oldWriter(f, storeId, generation, create) {
   assert.notDeepEqual(await writerOf(f), { store_id: storeId, generation, phase: 'active' }, 'this is the current writer');
   await raw(f, "UPDATE tokens SET revoked_at = NULL WHERE digest IN (?, ?)", f.dev.digest, f.lead.digest);
-  return { ...f, store: create(f.driver, { storeId, generation }) };
+  return { ...f, store: create(f.driver, { storeId, generation, commands: ['site-add'] }) };
 }
 const refusesOldWriter = (name, send) => kind(send({ claimId: id() }), 'refused', name);
 // The number of names that everyWrite gives.
-export const WRITE_KINDS = 29;
+export const WRITE_KINDS = 30;
 
 // Each kind of write from a service that has the settings of the old writer. The
 // store must not change. Then the control: the same write wins if this database
@@ -625,7 +625,7 @@ export async function freshNames(f) {
   await raw(f, "UPDATE writer_authority SET phase = 'active'");
   const statements = ['DELETE FROM challenges', 'DELETE FROM pending_registrations', 'DELETE FROM registration_links', 'DELETE FROM passkeys',
     'DELETE FROM approvals', 'DELETE FROM operations', "DELETE FROM policies WHERE site = 's2'", "DELETE FROM enrollments WHERE site = 's2'",
-    "DELETE FROM grants WHERE principal = 'lead' AND action = 'sites.read'", "DELETE FROM sites WHERE tenant = 'v'", "DELETE FROM principals WHERE tenant = 'v'", "DELETE FROM tenants WHERE id = 'v'",
+    "DELETE FROM grants WHERE principal = 'lead' AND action = 'sites.read'", "DELETE FROM grants WHERE action IN ('sites.add', 'sites.add.approve')", "DELETE FROM sites WHERE tenant = 'v'", "DELETE FROM principals WHERE tenant = 'v'", "DELETE FROM tenants WHERE id = 'v'",
     "UPDATE writer_authority SET phase = 'paused'"];
   await f.driver.atomic(statements.map(sql => ({ sql, params: [] })));
   return f;

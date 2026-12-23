@@ -23,7 +23,8 @@ const stepsOf = ({ driver, storeId }, generation) => moveSteps(driver, { storeId
 const missing = (sites, bindings) => {
   if (!Array.isArray(bindings)) transferError('bindings');
   const ready = new Set(bindings.filter(b => b?.ready === true).map(b => canonical([b.tenant, b.site])));
-  return sites.filter(s => !ready.has(canonical([s.tenant, s.id])));
+  // A pending site has no binding yet. Its add did not complete.
+  return sites.filter(s => s.state !== 'pending' && !ready.has(canonical([s.tenant, s.id])));
 };
 // Wait for the loss window, and then expect this writer row on the primary.
 async function confirm(side, generation, phase) {

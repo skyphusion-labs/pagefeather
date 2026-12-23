@@ -10,7 +10,7 @@ test('store restricts grant actions to the declared vocabulary', () => {
   const { db, close } = sqliteStore(':memory:');
   try {
     db.exec(schema);
-    db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'); INSERT INTO sites VALUES ('t','s')");
+    db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'); INSERT INTO sites (tenant, id) VALUES ('t','s')");
     const insert = db.prepare('INSERT INTO grants VALUES (?, ?, ?, ?)');
     for (const action of Object.values(actions)) insert.run('t', 'p', 's', action);
     assert.throws(() => insert.run('t', 'p', 's', 'sites.raed'));
