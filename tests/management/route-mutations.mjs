@@ -194,6 +194,7 @@ const mutants = [
   ['R165', 'store.mjs', "sql`o.state = 'queued' AND ${requester}`", "sql`${requester}`", 'add-routes_test.mjs', 'W20 a cancel on a running add'],
   ['R166', 'store.mjs', "sql`o.state = 'queued' AND ${requester}`", "sql`${requester}`", 'add-routes_test.mjs', 'W20 a cancel on a partial'],
   ['R167', 'add-routes.mjs', 'return [200, { kind: \'add\', operationId, site, state,', 'return [200, { kind: \'add\', operationId, site, state: \'completed\',', 'add-routes_test.mjs', '#4330 partial, refused'],
+  ['R168', 'add-routes.mjs', 'const result = await siteAdd.approve(digest, tenant, id, body.digest);', 'const result = request.signal.aborted ? { kind: \'unavailable\' } : await siteAdd.approve(digest, tenant, id, body.digest);', 'add-routes_test.mjs', 'W14 a client that leaves'],
 ];
 
 refuseRepeatedIds(mutants);

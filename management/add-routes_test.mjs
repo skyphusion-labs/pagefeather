@@ -407,3 +407,64 @@ Deno.test('#4330 capabilities name the add actions with what this service can do
   assert.deepEqual(await list(f.handlerFor(undefined)),
     [['site.add', 'unavailable', 'not_served'], ['site.add.approve', 'unavailable', 'not_served']]);
 }));
+
+Deno.test('W14 a client that leaves before or after the approve reply does not stop the run', () => setup(async f => {
+  // A real local listener, so that the request signal is the one of a real connection.
+  let handle, reached, proceed, gone, held = false;
+  const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }, request => {
+    gone = new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
+    return handle(request);
+  });
+  const local = localOrigin(undefined, server.addr.port);
+  handle = localHandler({ origin: local, auth: f.auth, operations: operationStore(f.auth.db), writeStore: f.store,
+    siteAdd: f.service,
+    async ready() {
+      if (!held) return;
+      reached.resolve();
+      await proceed.promise;
+    } });
+  // Send one approve on its own connection, and give the connection back.
+  const send = async sent => {
+    const connection = await Deno.connect({ hostname: '127.0.0.1', port: server.addr.port });
+    const body = JSON.stringify({ digest: sent.digest });
+    await connection.write(new TextEncoder().encode(['POST ' + base + '/' + sent.operationId + '/approve HTTP/1.1',
+      'Host: ' + local.host, 'Authorization: Bearer ' + f.tokens.lead.token, 'Content-Type: application/json',
+      'Content-Length: ' + body.length, '', body].join('\r\n')));
+    return connection;
+  };
+  try {
+    for (const [name, early] of [['early', true], ['late', false]]) {
+      await f.reply(envelope(name, 0, ['install']));
+      const sent = await f.queued(name);
+      await f.hold();
+      const before = spawnCount();
+      held = early;
+      reached = Promise.withResolvers();
+      proceed = Promise.withResolvers();
+      const connection = await send(sent);
+      if (early) {
+        // The route has the request and has given no reply. The client leaves.
+        await reached.promise;
+        connection.close();
+        await gone;
+        assert.equal(spawnCount() - before, 0);
+        held = false;
+        proceed.resolve();
+      } else {
+        const buffer = new Uint8Array(4096);
+        const read = await connection.read(buffer);
+        assert.match(new TextDecoder().decode(buffer.subarray(0, read)), /^HTTP\/1\.1 202 /);
+        connection.close();
+      }
+      await until(() => spawnCount() - before === 1);
+      await f.release();
+      assert.equal((await f.ended(sent.operationId)).state, 'completed', name);
+      assert.equal(spawnCount() - before, 1, name);
+    }
+  } finally {
+    held = false;
+    proceed?.resolve();
+    await f.release();
+    await server.shutdown();
+  }
+}));
