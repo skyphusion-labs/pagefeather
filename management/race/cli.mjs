@@ -4,7 +4,8 @@
 //   rehearse bunny --sqld <file>             the same, with a local libSQL server
 //   run d1|bunny --record <file> --result <file> [--expect-d1 n] [--expect-workers n]
 // Add --test move to check, rehearse or run for the test of a state move, or
-// --test passkeys for the test of the passkey flow.
+// --test passkeys for the test of the passkey flow. --test operator runs the operator command suite
+// (check, run and down): see operator.mjs.
 //   down --record <file>
 // Keys come from the environment and are never printed.
 import { execFileSync } from 'node:child_process';
@@ -16,8 +17,9 @@ import { MAX_ROWS, PLAN, runRace } from './race.mjs';
 import { FLOW_PLAN, runFlow } from './flow.mjs';
 import { MOVE_PLAN, runMove, runMoveContract } from './move.mjs';
 import { bunny, cloudflare } from './providers.mjs';
+import { operatorTest } from './operator.mjs';
 import { clean, errorType, reason } from './noreply.mjs';
-import { loadRecord, newRecord, outside, Stop, teardown } from './record.mjs';
+import { loadRecord, newRecord, NotRun, outside, Stop, teardown } from './record.mjs';
 import { localBunny, localD1, localSqlite, runContract } from './rehearse.mjs';
 
 const print = line => process.stdout.write(line + '\n');
@@ -57,7 +59,7 @@ export function printTeardown(down, log) {
       : 'NOT everything in the record is gone. Run down again.');
 }
 
-export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, plan = PLAN, log = print }) {
+export async function live(name, provider, { recordPath, revision, date, wait, race = runRace, check = localCheck, plan = PLAN, maxRows = MAX_ROWS, log = print }) {
   const started = Date.now();
   const gate = await check();
   log('local check: ' + gate.verdict + ', control ' + (gate.control?.verdict ?? 'not run'));
@@ -68,10 +70,16 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
   // no delete could be proven, so nothing may be created.
   const control = await provider.control();
   if (control !== 200) throw new Stop('The control call of the teardown does not work with this key, status ' + control + '. Nothing was created');
-  await provider.preflight?.();
+  let checked;
+  try { checked = await provider.preflight?.({ rows: maxRows }); }
+  catch (error) {
+    if (!(error instanceof NotRun)) throw error;
+    log('not run: ' + error.message);
+    return { provider: provider.name, live: true, date, revision, limitOfWrittenRows: maxRows, verdict: 'not run', cause: error.message };
+  }
   const record = newRecord(recordPath, { provider: name, resources: provider.plan().map(r => ({ id: null, ...r, state: 'planned' })) });
   provider.use(record);
-  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: MAX_ROWS, plan, regions: null, race: null, cause: null };
+  const result = { provider: provider.name, live: true, date, revision, limitOfWrittenRows: maxRows, ...checked, plan, regions: null, race: null, cause: null };
   let failure = null;
   try {
     const { target, regions, tokenEndShown } = await provider.up();
@@ -98,10 +106,12 @@ export async function live(name, provider, { recordPath, revision, date, wait, r
 export async function main(args = process.argv.slice(2)) {
   const { positionals: [command, name], values } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
     ['record', 'result', 'wrangler', 'sqld', 'expect-d1', 'expect-workers', 'test'].map(key => [key, { type: 'string' }])) });
-  const test = Object.hasOwn(tests, values.test ?? 'race') ? tests[values.test ?? 'race'] : null;
-  if (!test) throw new Stop('Use --test race, --test move or --test passkeys');
+  const all = { ...tests, operator: operatorTest(process.env) };
+  const test = Object.hasOwn(all, values.test ?? 'race') ? all[values.test ?? 'race'] : null;
+  if (!test) throw new Stop('Use --test race, --test move, --test passkeys or --test operator');
   if (command === 'check') { const { verdict } = await test.check(print); print('local ' + verdict); return verdict === 'pass'; }
   if (command === 'rehearse') {
+    if (values.test === 'operator') throw new Stop('The operator suite has no rehearsal. Use check');
     if (name === 'd1' ? !values.wrangler : name !== 'bunny' || !values.sqld) throw new Stop('Give rehearse d1 --wrangler or rehearse bunny --sqld');
     const target = () => name === 'd1' ? localD1(values.wrangler) : localBunny(values.sqld);
     // The server log helps only if the run did not pass.
@@ -121,7 +131,7 @@ export async function main(args = process.argv.slice(2)) {
   }
   if (command === 'down') {
     const record = loadRecord(values.record ?? '');
-    const provider = providerFor(record.data.provider, process.env);
+    const provider = providerFor(record.data.provider, process.env, test.options);
     provider.use(record);
     const down = await teardown(record, provider);
     printTeardown(down, print);
@@ -131,10 +141,10 @@ export async function main(args = process.argv.slice(2)) {
   const resultPath = outside(values.result);
   const git = (...args) => execFileSync('git', args, { cwd: new URL('.', import.meta.url), encoding: 'utf8' }).trim();
   if (git('status', '--porcelain', '--', '..')) throw new Stop('The management directory has changes that are not committed');
-  const provider = providerFor(name, process.env, name === 'd1'
-    ? { expected: { d1: Number(values['expect-d1'] ?? 0), worker: Number(values['expect-workers'] ?? 0) } } : {});
+  const provider = providerFor(name, process.env, { ...test.options, ...(name === 'd1'
+    ? { expected: { d1: Number(values['expect-d1'] ?? 0), worker: Number(values['expect-workers'] ?? 0) } } : {}) });
   const result = await live(name, provider, { recordPath: values.record, revision: git('rev-parse', 'HEAD'), date: new Date().toISOString(),
-    race: test.race, check: test.check, plan: test.plan });
+    race: test.race, check: test.check, plan: test.plan, maxRows: test.maxRows });
   writeFileSync(resultPath, JSON.stringify(result, null, 2) + '\n');
   print('verdict: ' + result.verdict);
   return result.verdict === 'pass';
