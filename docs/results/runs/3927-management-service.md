@@ -57,7 +57,7 @@ These runs used commit `468b28b28df805f1b3d9e9d6e55f6ea35fac6157` on `main`, on 
 | Workers + D1, run 2 | 40 | 0 | 2 |
 | Bunny Edge Scripting + Bunny Database | 41 | 0 | 1 |
 
-In each run the two seeded failures were reported red. [Record of the final runs](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7973826994).
+In each run the two seeded failures were reported red. During a wait, Workers run 2 and the Bunny run each got 2 replies that the service did not send; the waits then ended as good. [Record of the final runs](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7973826994).
 
 This commit has the fix of [pull request 4112](https://github.com/skyphusion-labs/pagefeather/pull/4112): a copy of the service that keeps an old store check after a move now answers 503. That fault was shown by a test. It is not proven that it caused the failed run at `11ec151b`, and that failure did not come back.
 

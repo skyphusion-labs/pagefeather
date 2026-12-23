@@ -312,7 +312,9 @@ run at the same time, to keep the run short. The control does not test the secon
 part of the check, which compares all rows. An offline test does that.
 
 The pauses are `not valid` if fewer than half of the rounds have a write that won
-and a write that was refused at the time of the pause. For Bunny Database the
+and a write that was refused at the time of the pause. A rehearsal on Bunny Database
+on 2026-12-22 was `not valid` for this reason: 5 of 12 rounds, with no fault
+([#4109](https://github.com/skyphusion-labs/pagefeather/issues/4109)). For Bunny Database the
 whole move uses the real wait of 15 seconds two times. The other cases use no
 wait, so they do not test a write that the provider loses. If a reply is lost in
 one of the first four cases, the case starts again on an empty store, at most 2
@@ -334,7 +336,8 @@ Add `--test passkeys` to `check`, `rehearse` or `run`. It runs each case of
 registration, the confirmation, the refusals, the lifetime of a challenge, a lost
 reply, and the search for secrets in all tables. The newest live
 [pass](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7973826558) is at `468b28b2`:
-18 of 18 cases on D1 and 19 of 19 on Bunny Database, and the control was red. An
+18 of 18 cases on D1 and 19 of 19 on Bunny Database, and the control was red. One D1
+case lost a reply, so it started again one time and then passed. An
 [earlier record](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225) also has two D1 runs that
 failed. In one of them a case gave a single `unknown` with no known cause. Earlier
 passes: [at `32c97d31`](https://github.com/skyphusion-labs/pagefeather/issues/3865#issuecomment-7939649616)
