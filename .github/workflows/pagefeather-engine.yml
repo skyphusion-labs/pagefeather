@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       from_run:
-        description: "The pagefeather-engine run to publish from; it must be the LEAN_BUILD_RUN of the chosen lock (engine-lean-187d5fa1: 43826507687; engine-lean-43d4cb15: 46326241190)"
+        description: "The pagefeather-engine run to publish from; it must be the LEAN_BUILD_RUN of the chosen lock (engine-lean-b640f58b: 51321136756)"
         type: string
         default: ""
       # #1556: which lock the publish job reads. "default" is engine.lock (what builds fetch today); "next" is

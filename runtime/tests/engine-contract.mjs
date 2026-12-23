@@ -4,7 +4,6 @@
 // engine-contract.test.mjs runs every check on the engine under test (they must pass), and on the
 // UNPATCHED upstream 3.1.62 artifact from node_modules (each one that a patch exists for must fail).
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -71,7 +70,7 @@ async function jrun(php, code) {
 
 // The wasm's sections are read by the ONE parser (engine/tools/wasm-sections.mjs, #603).
 export { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
-import { memoryShape, linkShape, sections } from '../../engine/tools/wasm-sections.mjs';
+import { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
 import { createHeapReader } from '../heap-reading.mjs';
 import { OPEN_FILES_LINE } from '../index/runtime-life.mjs';
 // The initial memory (pages) of the wasm, defined or imported.
@@ -94,16 +93,8 @@ export async function asyncTableEntries(e) {
 	return n;
 }
 
-// #3819: engines built before engine/patches/request-objects.patch and the closed redirect in php_wasm.c, by the sha256 of the wasm's code section (prepare.sh
-// rewrites the memory import and one data string, not the code): the lean pin engine-lean-43d4cb15. The npm engine (dylink)
-// cannot be patched here.
-const LEAKS_OBJECTS = new Set(['967a0775d13e1039ca8f5eccced81841cd90a21f3d702ad6135ed4a9e03a87e1']);
-function codeHash(bytes) {
-	const code = sections(bytes).find((s) => s.id === 10);
-	assert.ok(code, 'the wasm has no code section');
-	return createHash('sha256').update(bytes.subarray(code.start, code.end)).digest('hex');
-}
-export const leaksObjects = (e) => (e.expect.static && e.expect.static.dylink === true) || LEAKS_OBJECTS.has(codeHash(e.bytes));
+// Only the unpatched npm engine is a negative control. All lean pins must pass (#4275).
+const leaksObjects = (e) => e.expect.static?.dylink === true;
 
 export const checks = {
 	// workerd has no import.meta.url; the Worker passes the module through instantiateWasm, so the
@@ -456,8 +447,8 @@ trait Pf582T {
 	},
 	// #3819: with USE_ZEND_ALLOC=0 nothing drops the request heap, so an object that is still referenced when the request
 	// ends (a cycle) stayed in memory for good: 26 KB for each trial write, 139 KB for a product read. engine/patches/request-objects.patch
-	// frees it. The engines in LEAKS_OBJECTS were built without the patch: there the check asserts the leak itself, so it proves
-	// that it can see one, and any other engine must keep nothing.
+	// frees it. The raw npm engine lacks this patch. The strict check on those bytes proves
+	// that the test detects a leak.
 	async 'files: the open-file line is below the limit of the engine, and the count sees an open file'(e, { line = OPEN_FILES_LINE } = {}) {
 		const max = Number(/MAX_OPEN_FDS: (\d+)/.exec(e.js)?.[1]);
 		assert.ok(max >= line + 512, 'the engine allows ' + max + ' open files, the line is ' + line);
@@ -479,7 +470,7 @@ trait Pf582T {
 		const before = open().length, runs = 20;
 		for (let i = 0; i < runs; i++) assert.equal(await run(php, code), 'end');
 		const left = open().length - before;
-		if (!strict && leaksObjects(e)) assert.equal(left, 2 * runs, 'this engine is listed as leaking two files a run: correct the list');
+		if (!strict && leaksObjects(e)) assert.equal(left, 2 * runs, 'expected two leaked files per run on the raw npm engine');
 		else assert.equal(left, 0, left + ' files left open: ' + [...new Set(open().slice(before))].join(', '));
 	},
 	async 'memory: a request leaves no objects behind'(e, { strict = false } = {}) {
@@ -498,7 +489,7 @@ trait Pf582T {
 			for (let i = 0; i < runs; i++) await once();
 			const kept = Math.round((inUse() - before) / runs);
 			console.log('@event request-objects ' + JSON.stringify({ engine: e.name, how, keptBytes: kept }));
-			if (!strict && leaksObjects(e)) assert.ok(kept > objects * 50, how + ': this engine is listed as leaking, but it kept only ' + kept + ' bytes a request: take it off the list');
+			if (!strict && leaksObjects(e)) assert.ok(kept > objects * 50, how + ': the raw npm engine kept only ' + kept + ' bytes a request');
 			else assert.ok(kept < 512, how + ': a request left ' + kept + ' bytes behind');
 		}
 		assert.equal(await run(php, '<?php echo 6*7;'), '42', 'the next php.run() failed');
