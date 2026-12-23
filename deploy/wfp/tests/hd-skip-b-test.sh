@@ -7,8 +7,9 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
+WFP="$ROOT/deploy/wfp" # kind-a.sh sources ../lib/grants-guard.sh by $WFP, as under lib.sh
 # shellcheck source=../kind-a.sh
-. "$ROOT/deploy/wfp/kind-a.sh"
+. "$WFP/kind-a.sh"
 LIST_CODE=403; WRITES=0
 api() {
   if [ "$1" = DELETE ]; then WRITES=$((WRITES+1)); printf '{"success":true}\n200'; return 0; fi

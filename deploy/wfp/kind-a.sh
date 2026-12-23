@@ -408,24 +408,28 @@ bindings_site_arg() {
 # kind_a_grants_check <origin> <token>: the grants guard (#1545). GET /_sqlimport?grants=1 answers, through the site's
 # Hyperdrive binding, the grants of the MySQL user the site connects as and its DATABASE(); grants_check.py refuses a
 # user that reaches any schema but MYSQL_DATABASE. FAIL CLOSED: a timeout, a 404, a 409, any non-200 or a body that
-# is not JSON is a refusal (exit 1). Only 5xx and no answer are retried (a cold boot), three tries 10 s apart.
+# is not JSON is a refusal (exit 1). What is asked again is pf_grants_retry (deploy/lib/grants-guard.sh, one rule with
+# deploy.sh): a 5xx or no answer, three tries; a 404 that is not the runtime's own (the edge or the dispatcher does not
+# route the new site yet), ten tries, 90 s of waits.
 # The token reaches curl through -K on stdin, never argv. The reply goes to a mode-600 temp file and is removed.
+# shellcheck source=../lib/grants-guard.sh
+. "$WFP/../lib/grants-guard.sh"
 kind_a_grants_check() {
   local origin=$1 token=$2 f hf code try=0 rc=1 werr snip
   GRANTS_READ_FAILED=0
   f=$(mktemp); chmod 600 "$f"
   hf=$(mktemp); chmod 600 "$hf"
-  while [ "$try" -lt 3 ]; do
+  while :; do
     try=$((try + 1))
     code=$(printf 'header = "x-spike-token: %s"\n' "$token" | curl -q -s -K - -m 90 -A wp-on-cf-grants/1 -D "$hf" -o "$f" -w '%{http_code}' "$origin/_sqlimport?grants=1") || code=000
-    case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
-    break
+    pf_grants_retry "$code" "$try" "$f" || break
+    sleep "${GRANTS_RETRY_S:-10}"
   done
   if [ "$code" != 200 ]; then
     # Diagnostic (mr1214 D2): what the site said. Only the RESPONSE is logged: its status, its x-wfp-error header (a
     # dispatcher code such as no-site or not-deployed), and the first 200 bytes of its body with every non-printable
     # byte turned into a space. No request header, no token, no URL query beyond the fixed path is ever logged.
-    werr=$(tr -d '\r' < "$hf" 2>/dev/null | awk -F': ' 'tolower($1) == "x-wfp-error" { print $2; exit }' | LC_ALL=C tr -cd 'A-Za-z0-9_.-' | head -c 64)
+    werr=$(LC_ALL=C tr -d '\r' < "$hf" 2>/dev/null | awk -F': ' 'tolower($1) == "x-wfp-error" { print $2; exit }' | LC_ALL=C tr -cd 'A-Za-z0-9_.-' | head -c 64)
     snip=$(head -c 200 "$f" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ')
     echo "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries; x-wfp-error: ${werr:-none}; body: $snip" >&2
     echo "grants guard: the grants could not be read, so the site is refused (fail closed)" >&2
