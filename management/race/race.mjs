@@ -208,7 +208,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     const packaged = purpose === 'challenge';
     const action = packaged ? actions.testChange : actions.write;
     const statements = [
-      'INSERT INTO sites VALUES ' + values(list.map(r => ['t', r.site])),
+      'INSERT INTO sites (tenant, id) VALUES ' + values(list.map(r => ['t', r.site])),
       'INSERT INTO tokens VALUES ' + values(list.map(r => [r.token.digest, 't', 'dev', hour, null])),
       'INSERT INTO grants VALUES ' + values(list.flatMap(r => [['t', 'dev', r.site, action], ['t', 'lead', r.site, actions.approve]])),
     ];

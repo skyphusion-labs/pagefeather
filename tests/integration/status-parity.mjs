@@ -39,7 +39,7 @@ await Deno.writeTextFile(wrapper, '#!' + node + '\nimport { appendFileSync } fro
 await Deno.chmod(wrapper, 0o700);
 const auth = sqliteStore(':memory:');
 auth.db.exec(await Deno.readTextFile(new URL('../../management/schema.sql', import.meta.url)));
-auth.db.exec("INSERT INTO tenants VALUES ('tenant'); INSERT INTO principals VALUES ('tenant','operator'); INSERT INTO sites VALUES ('tenant','blogalpha'), ('tenant','missing'), ('tenant','denied'); INSERT INTO grants VALUES ('tenant','operator','blogalpha','sites.read'), ('tenant','operator','missing','sites.read')");
+auth.db.exec("INSERT INTO tenants VALUES ('tenant'); INSERT INTO principals VALUES ('tenant','operator'); INSERT INTO sites (tenant, id) VALUES ('tenant','blogalpha'), ('tenant','missing'), ('tenant','denied'); INSERT INTO grants VALUES ('tenant','operator','blogalpha','sites.read'), ('tenant','operator','missing','sites.read')");
 const token = issueToken();
 auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(token.digest, 'tenant', 'operator', Date.now() + 60000);
 const packageRoot = root + '/install/node_modules/pagefeather';

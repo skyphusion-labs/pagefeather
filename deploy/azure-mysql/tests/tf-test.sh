@@ -29,5 +29,7 @@ run_tests names.tftest.hcl prod.tfvars
 run_tests sprint.tftest.hcl rc1212.tfvars
 for f in mr1214p-mysql-1 mr1214p-mysql-2 mr1214w-mysql-1 mr1214w-mysql-2 mr1214w-mysql-3; do run_tests mr1214.tftest.hcl $f.tfvars; done
 for f in lat1221-hd lat1221-direct; do run_tests lat1221.tftest.hcl $f.tfvars; done
+run_tests pfs4hd1223.tftest.hcl pfs4hd1223.tfvars
+run_tests pfs4direct1223.tftest.hcl pfs4direct1223.tfvars
 run_tests lat1221-window.tftest.hcl lat1221-direct.tfvars
 [ "$fails" = 0 ] && echo "azure-mysql terraform checks: all passed" || { echo "azure-mysql terraform checks: $fails failed"; exit 1; }

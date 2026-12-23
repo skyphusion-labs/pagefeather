@@ -13,6 +13,7 @@ import { brokenStore, contractCases, schemaText } from './store-contract.mjs';
 import { StoreError, sql } from './store-driver.mjs';
 
 const version1 = readFileSync(new URL('./fixtures/schema-v1.sql', import.meta.url), 'utf8');
+const version2 = readFileSync(new URL('./fixtures/schema-v2.sql', import.meta.url), 'utf8');
 
 // Local SQLite on a real file, so a second connection is a second writer.
 async function local(run) {
@@ -102,7 +103,32 @@ test('migration keeps the rows, and a conflict leaves version 1 unchanged', asyn
   } finally { good.db.close(); conflict.db.close(); }
 });
 
-test('N7: a store without the rules of version 2 is refused, and a migration leaves it at version 1', async () => {
+test('a version 2 store moves to version 3, and each site that it has is active', async () => {
+  const rows = `INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p'); INSERT INTO sites VALUES ('t', 's');
+    INSERT INTO grants VALUES ('t', 'p', 's', 'sites.write');
+    INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request)
+      VALUES ('a', 't', 'p', 's', 'k', 'd', 'unknown', 1, 2, '{}');`;
+  const old = memory(version2 + rows), fresh = memory(schemaText), extra = memory(version2 + 'CREATE TABLE extra (x);');
+  const kept = db => JSON.stringify(['grants', 'operations'].map(name => db.prepare('SELECT * FROM ' + name).all()));
+  try {
+    assert.throws(() => old.db.exec("INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add')"), /Unknown grant action/);
+    const before = kept(old.db);
+    assert.deepEqual(await migrateStore(old.driver, schemaText), { from: 2, to: 3 });
+    await verifySchema(old.driver);
+    assert.equal(await schemaDigest(old.driver), await schemaDigest(fresh.driver));
+    assert.equal(kept(old.db), before);
+    assert.deepEqual(old.db.prepare('SELECT * FROM sites').all().map(row => ({ ...row })), [{ tenant: 't', id: 's', state: 'active' }]);
+    assert.deepEqual(old.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [3]);
+    old.db.exec("INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add'), ('t', 'p', NULL, 'sites.add.approve')");
+    assert.throws(() => old.db.exec("UPDATE sites SET state = 'gone'"), /CHECK/);
+    assert.deepEqual(old.db.prepare('PRAGMA foreign_key_check').all(), []);
+    await assert.rejects(migrateStore(extra.driver, schemaText), StoreError);
+    assert.deepEqual(extra.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [2]);
+    assert.equal(extra.db.prepare('PRAGMA table_info(sites)').all().length, 2);
+  } finally { for (const { db } of [old, fresh, extra]) db.close(); }
+});
+
+test('N7: a store without the rules of the current version is refused, and a migration leaves it at version 1', async () => {
   const start = version1.indexOf('CREATE TABLE IF NOT EXISTS grants (');
   const loose = version1.slice(0, start) + 'CREATE TABLE grants (tenant TEXT, principal TEXT, site TEXT, action TEXT);' +
     version1.slice(version1.indexOf(');', start) + 2);
@@ -173,8 +199,8 @@ test('the operator command migrates one existing store', () => {
     const db = new DatabaseSync(path);
     db.exec(version1);
     db.close();
-    assert.match(run(path).stdout, /from version 1 to 2/);
-    assert.match(run(path).stdout, /already has version 2/);
+    assert.match(run(path).stdout, /from version 1 to 3/);
+    assert.match(run(path).stdout, /already has version 3/);
     const other = join(dir, 'other.db');
     const db2 = new DatabaseSync(other);
     db2.exec(version1 + 'CREATE TABLE extra (x);');
@@ -228,7 +254,7 @@ const withoutGate = text => gateTexts.reduce((rest, part) => {
   return rest.replace(part, '');
 }, text);
 
-test('only the store contract and the schema module write to a version 2 store', () => {
+test('only the store contract and the schema module write to a version 3 store', () => {
   for (const text of ['db.exec("UPDATE tokens SET revoked_at = 1")', 'db.exec(`delete from tokens where 1`)',
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
   // state-snapshot.mjs fills an empty store with a copy. Its writes need a store

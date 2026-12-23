@@ -3,7 +3,8 @@
 // this is 16 hex characters of a digest of the API key (bunny.mjs). On Cloudflare it is the account id as
 // given, not a digest (cloudflare.mjs).
 import { randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import process from 'node:process';
 
@@ -66,24 +67,48 @@ export async function locked(path, body) {
   const lock = path + '.lock';
   try { closeSync(openSync(lock, 'wx', 0o600)); }
   catch { refuse(`Another command uses this record. If none runs, delete ${lock}. Nothing was run.`); }
-  // The process of the command is in the lock, so that a lock of a process that is gone can be told.
+  // The process of the command and the name of its machine are in the lock, so that a lock of a process
+  // that is gone can be told.
   try {
-    writeFileSync(lock, String(process.pid));
+    writeFileSync(lock, `${process.pid} ${hostname()}`);
     return await body();
   } finally { unlinkSync(lock); }
 }
 
-// A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
-// process, and a lock that names no process, stay.
-export function removeDeadLock(path) {
-  const lock = path + '.lock';
-  let pid;
-  try { pid = Number(readFileSync(lock, 'utf8')); } catch { return false; }
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+// True only for a lock that names a process of this machine that is gone. A process id says nothing about
+// another machine, so a lock with another host name, or with none, is not dead.
+function deadLock(lock) {
+  let text;
+  try { text = readFileSync(lock, 'utf8'); } catch { return false; }
+  const [, id, host] = /^([0-9]+) (.+)$/.exec(text) ?? [];
+  const pid = Number(id);
+  if (host !== hostname() || !Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return false; }
   catch (error) { if (error.code !== 'ESRCH') return false; }
-  unlinkSync(lock);
   return true;
+}
+
+// A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
+// process, and a lock that names no process, stay. Another run can do the same at the same time, so the lock
+// is taken under a name of its own and read again. One case stays open: a third command takes the lock while
+// the lock of a live command is under that name. Then both of those commands run.
+export function removeDeadLock(path) {
+  const lock = path + '.lock', mine = `${lock}.${process.pid}`;
+  if (!deadLock(lock)) return false;
+  try { renameSync(lock, mine); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  }
+  if (deadLock(mine)) {
+    unlinkSync(mine);
+    return true;
+  }
+  // Not the lock that was read before. Put it back. A link does not replace a newer lock.
+  try { linkSync(mine, lock); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  unlinkSync(mine);
+  return false;
 }
 
 // A store token is about to be made, so an earlier revoke no longer covers every token. The mark goes

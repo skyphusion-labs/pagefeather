@@ -91,7 +91,8 @@ function world(target, pause) {
   }
   const read = async (sql, params = []) => (await (await target.open()).read({ sql, params })).rows;
   const rows = async () => {
-    const all = [];
+    // The names of the tables too, so that a table that appears or goes is a change. Not the provider's own.
+    const all = [await read("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '!_cf!_%' ESCAPE '!' ORDER BY name")];
     for (const table of TABLES) all.push(await read(`SELECT * FROM ${table} ORDER BY rowid`));
     return JSON.stringify(all);
   };

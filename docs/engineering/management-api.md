@@ -79,6 +79,12 @@ argument list is `site add <name> --edge cloudflare --state <dir>
 --preflight --json`, and a second check reads the final list before the
 process starts.
 
+The metadata also gives the same variant the class `remote-add`, for a real
+add of a new SQLite site. The `--json` envelope of that add has the list
+`made` (the
+[operator guide](../guide/operator.md#resume-a-standalone-npm-install) names
+the words).
+
 A tenant gets the preflight only when the host turns it on, gives an empty
 and private work folder, and gives the tenant a profile of its own: account
 id, token variable name and state folder. Two tenants must not share an

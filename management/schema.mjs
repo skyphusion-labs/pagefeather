@@ -1,9 +1,9 @@
 import { StoreError } from './store-driver.mjs';
 
 // The version that schema.sql creates and that the service accepts.
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 // schemaDigest of a store that schema.sql made. A test compares the two.
-export const SCHEMA_DIGEST = '9561d26f68085c7d195f18af006b63f17b17d8d5cf204f851d461bd675e18e10';
+export const SCHEMA_DIGEST = '5491401441bd3b55c698dc300abe143175b91dc7e3b6e5a53db1a8d3f7c1eeb9';
 
 // Each table, index and trigger, with one space for each run of white space. The
 // filter looks at the table, so a trigger with any name on our tables is seen.
@@ -54,8 +54,8 @@ const rebuilt = {
     'digest', 'config_revision', 'action', 'requester_token', 'approver_token'],
 };
 
-// Create a new store, or move a version 1 store to version 2, in one
-// transaction. Only the operator calls this. The service never migrates.
+// Create a new store, or move a version 1 or 2 store to the current version, in
+// one transaction. Only the operator calls this. The service never migrates.
 export async function migrateStore(driver, schemaText) {
   const read = async (sql, params = []) => (await driver.read({ sql, params })).rows;
   const statements = schemaStatements(schemaText);
@@ -72,10 +72,18 @@ export async function migrateStore(driver, schemaText) {
     await driver.atomic([...statements, sameObjects(statements)]);
     return { from: 0, to: SCHEMA_VERSION };
   }
-  if (versions.length !== 1 || versions[0] !== 1) throw new Error('Unsupported management schema');
+  if (versions.length !== 1 || ![1, 2].includes(versions[0])) throw new Error('Unsupported management schema');
+  const [from] = versions;
   // A second migration at the same time stops here on the primary key.
   const before = [{ sql: 'INSERT INTO schema_version VALUES (?)', params: [SCHEMA_VERSION] }], after = [];
-  for (const [table, names] of Object.entries(rebuilt)) {
+  // Version 3 gave each site a state. The sites of an older store are active.
+  // The table is not renamed, because other tables refer to it by name.
+  const siteColumns = (await read('PRAGMA table_info(sites)')).map(row => row.name);
+  if (siteColumns.length && !siteColumns.includes('state')) {
+    before.push({ sql: "ALTER TABLE sites ADD COLUMN state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending', 'active'))",
+      params: [] });
+  }
+  for (const [table, names] of from === 1 ? Object.entries(rebuilt) : []) {
     const columns = (await read('PRAGMA table_info(' + table + ')')).map(row => row.name);
     if (!columns.length) continue;
     if (columns.some(name => !names.includes(name))) throw new Error('Unsupported management schema');
@@ -86,8 +94,8 @@ export async function migrateStore(driver, schemaText) {
       ' FROM ' + table + '_v1', params: [] }, { sql: 'DROP TABLE ' + table + '_v1', params: [] });
   }
   await driver.atomic([...before, ...statements, ...after,
-    { sql: 'DELETE FROM schema_version WHERE version = 1', params: [] }, sameObjects(statements)]);
-  return { from: 1, to: SCHEMA_VERSION };
+    { sql: 'DELETE FROM schema_version WHERE version = ?', params: [from] }, sameObjects(statements)]);
+  return { from, to: SCHEMA_VERSION };
 }
 
 // One digest for the tables, indexes and triggers. Equal digests mean that two
@@ -106,7 +114,7 @@ export async function storedVersion(driver) {
   return rows.length === 1 ? rows[0].version : null;
 }
 
-// Refuse a store that says version 2 but does not have its rules.
+// Refuse a store that says the current version but does not have its rules.
 export async function verifySchema(driver) {
   if (await schemaDigest(driver) !== SCHEMA_DIGEST) {
     throw new Error('Unsupported management schema. The tables, indexes or triggers are not those of version ' + SCHEMA_VERSION);

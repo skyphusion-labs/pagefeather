@@ -111,7 +111,7 @@ test('real store rechecks removed grants and rejects tenant grants on site route
   const auth = sqliteStore(':memory:');
   try {
     auth.db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-    auth.db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'); INSERT INTO sites VALUES ('t','s'); INSERT INTO grants VALUES ('t','p','s','operations.read')");
+    auth.db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'); INSERT INTO sites (tenant, id) VALUES ('t','s'); INSERT INTO grants VALUES ('t','p','s','operations.read')");
     const { token, digest } = issueToken();
     auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(digest, 't', 'p', Date.now() + 10000);
     const handler = managementHandler({ auth, operations: { historyPage: () => ({ operations: [], nextCursor: null }) } });

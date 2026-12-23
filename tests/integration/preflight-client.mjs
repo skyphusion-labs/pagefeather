@@ -12,13 +12,18 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { actions } from '../../management/actions.mjs';
-import { nodePath } from '../../management/fixtures/command-fixture.mjs';
 import { openapiClient } from './openapi-client.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
-async function command(name, args, cwd) {
-  const out = await new Deno.Command(name, { args, cwd }).output();
+// The variables that a child of this file can get. All others stay here, a provider key above all.
+const childEnv = () => Object.fromEntries(['PATH', 'HOME', 'DENO_DIR', 'npm_config_cache']
+  .map(name => [name, Deno.env.get(name)]).filter(([, value]) => value !== undefined));
+
+// env is required: the child gets these variables and no other.
+export async function command(name, args, cwd, env) {
+  if (!env) throw new TypeError('a child needs its list of variables');
+  const out = await new Deno.Command(name, { args, cwd, env, clearEnv: true }).output();
   assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
   return new TextDecoder().decode(out.stdout);
 }
@@ -57,14 +62,14 @@ export async function run({ live, step = () => {} } = {}) {
   const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-preflight-client-' }));
   let service;
   try {
-    const [{ filename }] = JSON.parse(await command('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dir], root));
-    await command('tar', ['-xzf', join(dir, filename), '-C', dir]);
+    const [{ filename }] = JSON.parse(await command('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dir], root, childEnv()));
+    await command('tar', ['-xzf', join(dir, filename), '-C', dir], undefined, childEnv());
     const packageRoot = join(dir, 'package');
     const { version } = JSON.parse(await Deno.readTextFile(join(packageRoot, 'package.json')));
     const stateDir = join(dir, 'state'), otherState = join(dir, 'other-state'), work = join(dir, 'work'), var_ = join(dir, 'var');
     for (const path of [stateDir, otherState, work, var_]) await Deno.mkdir(path, { mode: 0o700 });
 
-    let node = await nodePath();
+    let node = (await command('node', ['-p', 'process.execPath'], undefined, childEnv())).trim();
     const requests = join(dir, 'requests');
     if (!live) {
       const shim = join(dir, 'shim.mjs');
@@ -86,7 +91,7 @@ globalThis.fetch = async (input, options = {}) => {
     // Tenant a has the site and the grants of this client. Tenant b is another tenant.
     const storeFile = join(var_, 'auth.db'), record = join(dir, 'record.json'), listen = port();
     const manage = (...args) => command(node, [join(packageRoot, 'bin/pagefeather.mjs'), 'manage', ...args,
-      '--provider', 'local', '--record', record], packageRoot);
+      '--provider', 'local', '--record', record], packageRoot, childEnv());
     await manage('install', '--port', String(listen), '--store', storeFile);
     const site = ['--tenant', 'a', '--site', 'blog'], mine = ['--tenant', 'a', '--principal', 'client'];
     await manage('tenant', 'add', '--tenant', 'a');

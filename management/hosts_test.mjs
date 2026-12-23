@@ -450,7 +450,7 @@ for (const [name, make] of Object.entries(wired)) {
     assert.equal((await handle(request(hosted + '/api/v1/health'))).status, 200);
     store.db.exec('DROP TRIGGER changed');
     assert.equal((await handle(history(token))).status, 200);
-    store.db.exec('UPDATE schema_version SET version = 3');
+    store.db.exec('UPDATE schema_version SET version = 4');
     assert.equal((await make(store.db, identity)(history(token))).status, 503);
     store.close();
   });

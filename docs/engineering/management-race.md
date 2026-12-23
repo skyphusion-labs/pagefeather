@@ -303,16 +303,16 @@ cases use each kind of work. A host cannot.
 | The copy keeps the history, and repeats nothing | the copy | The rows and the audit record are equal. No token, challenge, approval or queued work of the source works |
 | A passkey of the source is refused | the copy | It is off after the move. The operator can enable it only with the same host name. After that it works |
 | After a write of the copy | the copy | Only a move into a new store goes back |
-| No kind of write from the old writer changes a store | the source | 29 kinds of write are refused, and no row changes. Each kind wins with the current writer |
+| No kind of write from the old writer changes a store | the source | 30 kinds of write are refused, and no row changes. Each kind wins with the current writer |
 | A pause while clients write | the source | In 12 rounds, eight client processes write while the operator pauses the store. No write is stored after the pause. One client keeps generation 1 and stores nothing |
 | A whole move while clients write | the source | The clients also write during the export and after it. Each write that won is in the copy, and no later one is stored |
 | The control | the source | Red |
 
 The control is a store whose writes do not look at the writer row. It must store
-a write after a pause. Then the old writer sends each of the 29 kinds of write to
+a write after a pause. Then the old writer sends each of the 30 kinds of write to
 it. The check of the refusal must be red for each kind, because the write wins.
 The result file gives the number as `redKinds`, and the names of the other kinds
-as `notRed`. With 28 or fewer, the run fails. Kinds that do not need each other
+as `notRed`. With 29 or fewer, the run fails. Kinds that do not need each other
 run at the same time, to keep the run short. The control does not test the second
 part of the check, which compares all rows. An offline test does that.
 
@@ -323,7 +323,7 @@ on 2026-12-22 was `not valid` for this reason: 5 of 12 rounds, with no fault
 whole move uses the real wait of 15 seconds two times. The other cases use no
 wait, so they do not test a write that the provider loses. If a reply is lost in
 one of the first four cases, the case starts again on an empty store, at most 2
-times. The 29 kinds of the control also start again after a lost reply. In the
+times. The 30 kinds of the control also start again after a lost reply. In the
 whole move the operator sends a step again with the same claim ID. A wrong answer
 is never tried again.
 
@@ -470,10 +470,26 @@ databases of the account wrote today, from the GraphQL analytics API
 for the operator suite) is more than 100,000, or if the number cannot be read, the result
 is `not run`. That is not a `fail`.
 
-The analytics can be late. A run that ended a short time before can be missing from the
-number, so do not take it as exact. A reading of 0 is not proven to mean that there are
-no rows: no live run has shown what the API answers to a token that cannot see the data.
-The result file keeps the reading as `rowsWrittenToday`.
+The number is not exact, and it can go down. On 2026-12-23 one account and one UTC day
+gave these written rows with the same query: 20,278 at 15:38, 21,777 at 15:59, 39,730
+at 16:00 and 21,857 at 16:01. The rows read went down too. A total for one day cannot go
+down. The cause is not proven; sampling in the dataset is one possible cause
+([#4293](https://github.com/skyphusion-labs/pagefeather/issues/4293)).
+
+So the command reads the number 3 times, 10 seconds apart, and uses the highest reading.
+The result file keeps it as `rowsWrittenToday`, and all readings as
+`rowsWrittenTodayReadings`. A run that does not start gives the readings in its cause.
+This check cannot promise these things:
+
+- All 3 readings can be too low, so a run can start near the limit and then fail at it.
+  No live run has shown how far apart readings must be to differ.
+- One reading can be too high, so a run that has room does not start. Run it again later.
+- A run that ended a short time before can be missing from each reading.
+- A reading of 0 is not proven to mean that no rows were written.
+
+A token without Account Analytics Read does not give 0. Measured on 2026-12-23: the API
+answers with status 200, `data: null` and the error `not authorized for that account`
+(code `authz`). The command then stops with `not run`.
 
 A full set of D1 runs writes about 18,000 rows: the race 7,000, the state move 4,500, the
 passkey flow 6,200 and the operator suite 640. The end-to-end harness writes more. Its
