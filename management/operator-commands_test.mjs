@@ -12,6 +12,10 @@ import { parseManage, runManage } from './install/command.mjs';
 import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
+import { actions } from './actions.mjs';
+import { managementHandler } from './http.mjs';
+import { loadRecord } from './install/record.mjs';
+import { authStore } from './sql-store.mjs';
 import { freshOf } from './fixtures/fake-providers.mjs';
 
 const where = ['--tenant', 't', '--site', 's'];
@@ -111,6 +115,83 @@ test('grant remove is not confirmed while the grant is there (simulated bunny)',
 const database = w => [...w.cloud.state.databases.values()][0].db;
 const count = (w, table) => database(w).prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
 const enrolled = ['enroll', ...where, '--admin-origin', 'https://wp.example.com'];
+
+// #4246: a route of the tenant needs a grant with no site.
+const tenantOnly = ['--tenant', 't', '--tenant-only', '--principal', 'p'];
+const grantRows = db => db.prepare('SELECT site, action FROM grants ORDER BY action').all().map(row => ({ ...row }));
+
+test('grant with --tenant-only gives a grant for the tenant only', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    for (const action of [actions.preflight, actions.siteRead]) {
+      assert.match(ok(await w.run(['grant', 'add', ...tenantOnly, '--action', action])),
+        new RegExp(`grant added: p ${action} on the tenant t$`));
+    }
+    assert.deepEqual(grantRows(db), [{ site: null, action: actions.preflight }, { site: null, action: actions.siteRead }]);
+    assert.match(ok(await w.run(['list', ...where])), /grant p sites\.preflight: the tenant/);
+    refused(await w.run(['grant', 'add', ...tenantOnly, '--action', actions.preflight]), /there already/);
+    for (const action of [actions.preflight, actions.siteRead]) ok(await w.run(['grant', 'remove', ...tenantOnly, '--action', action]));
+    assert.deepEqual(grantRows(db), []);
+  } finally { db.close(); }
+}));
+
+test('grant refuses both and neither of --site and --tenant-only', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    for (const change of ['add', 'remove']) {
+      refused(await w.run(['grant', change, ...tenantOnly, '--site', 's', '--action', actions.preflight]),
+        /--tenant-only cannot be used with --site/);
+      refused(await w.run(['grant', change, '--tenant', 't', '--principal', 'p', '--action', actions.preflight]),
+        /needs --site, or --tenant-only/);
+    }
+    assert.deepEqual(grantRows(db), []);
+  } finally { db.close(); }
+}));
+
+test('--tenant-only takes only the actions of a route of the tenant', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    const others = Object.values(actions).filter(action => action !== actions.preflight && action !== actions.siteRead);
+    assert.ok(others.length > 5);
+    for (const change of ['add', 'remove']) {
+      for (const action of others) {
+        refused(await w.run(['grant', change, ...tenantOnly, '--action', action]), /--tenant-only takes only these actions/);
+      }
+    }
+    assert.deepEqual(grantRows(db), []);
+  } finally { db.close(); }
+}));
+
+test('a tenant-only sites.read does not open the status of a site', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    ok(await w.run(['grant', 'add', ...tenantOnly, '--action', actions.siteRead]));
+    const [, token] = ok(await w.run(['rotate', '--tenant', 't', '--principal', 'p'])).match(/valid 30 days\): (\S+)/);
+    const started = [];
+    const handler = managementHandler({ auth: authStore(async (sql, params) => db.prepare(sql).all(...params)),
+      siteStatus: async (tenant, site) => { started.push(site); return { kind: 'status' }; } });
+    const status = () => handler(new Request('http://localhost/api/v1/tenants/t/sites/s/status',
+      { headers: { authorization: `Bearer ${token}` } }));
+    assert.equal((await status()).status, 403);
+    assert.deepEqual(started, []);
+    // The control: the same token with the grant of the site.
+    ok(await w.run(['grant', 'add', ...where, '--principal', 'p', '--action', actions.siteRead]));
+    assert.equal((await status()).status, 200);
+    assert.deepEqual(started, ['s']);
+  } finally { db.close(); }
+}));
+
+test('grant remove --tenant-only reads the grant of the tenant back (simulated bunny)', () => withSite('bunny', async w => {
+  const args = [...tenantOnly, '--action', actions.preflight];
+  ok(await w.run(['grant', 'add', ...args]));
+  const lost = await w.run(['grant', 'remove', ...args], { sleep: async () => {
+    database(w).exec("INSERT INTO grants (tenant, principal, site, action) VALUES ('t', 'p', NULL, 'sites.preflight')");
+  } });
+  assert.equal(lost.code, 3, lost.message || lost.text);
+  assert.match(lost.text, /not confirmed/);
+  // The control: the same command with the write kept.
+  assert.doesNotMatch(ok(await w.run(['grant', 'remove', ...args])), /not confirmed/);
+}));
 
 test('tenant list and status show each tenant with its counts', () => withSite('bunny', async w => {
   ok(await w.run(enrolled));

@@ -421,6 +421,12 @@ const operatorMutants = [
   ['O05', operator, 'const rows = await store.sites.list(tenant);', 'const rows = [];', 'the add commands add'],
   ['O06', operator, ', ...await store.grants.list(tenant, site)]) {', ']) {', 'list shows the grants of the site'],
   ['O07', operator, 'row.principal === principal && row.action === options.action', 'false', 'grant remove is not confirmed while the grant is there'],
+  // A grant for the tenant only (#4246).
+  ['O21', operator, "if (options.tenantOnly && options.site !== undefined) refuse", 'if (false) refuse', 'grant refuses both and neither of'],
+  ['O22', operator, '!tenantActions.includes(options.action)', 'false', '--tenant-only takes only the actions'],
+  ['O23', operator, "name !== 'site' || !options.tenantOnly)", "name !== 'site')", 'grant with --tenant-only gives a grant'],
+  ['O24', operator, "if (granting && !options.tenantOnly && options.site === undefined) {", 'if (false) {', 'grant refuses both and neither of'],
+  ['O25', operator, '!(await store.grants.list(tenant, on))', '!(await store.grants.list(tenant, options.site))', 'grant remove --tenant-only reads'],
   ['O08', commands, 'readOnly: !writesStore(options)', 'readOnly: false', 'an operator command that only reads'],
   ['O09', operator, 'out(`pending ${row.id}: ${row.principal}, ` +', 'out(`pending ${row.id}: ${row.principal}, ${row.short_code} ` +', 'passkey pending does not print'],
   ['O10', operator, '!isLinkName(options[made])', 'false', 'a tenant or a site with an id'],
