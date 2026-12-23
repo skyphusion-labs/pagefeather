@@ -106,7 +106,7 @@ function json(status, body, headers = {}) {
 // with an IP address has no RP ID, so it has no passkey routes and no pages.
 // ready throws when the store is not, or is no longer, the store of this service. Each protected route calls it
 // once, before all other work, so a copy of an old service refuses with 503 and never with 401 or 403 (#4076).
-export function managementHandler({ auth, operations, siteStatus, preflight, writeStore, siteAdd, origin, ready = async () => {} }) {
+export function managementHandler({ auth, operations, siteStatus, preflight, writeStore, siteAdd, versions, origin, ready = async () => {} }) {
   const pages = writeStore && origin?.rpId
     ? passkeyPages({ flow: passkeyFlow({ store: writeStore, origin: origin.origin, rpId: origin.rpId }), ready }) : undefined;
   const permitted = async (request, tenant, site, action) => {
@@ -128,7 +128,7 @@ export function managementHandler({ auth, operations, siteStatus, preflight, wri
     if (request.method === 'GET' && path === '/api/v1/openapi.json') return json(200, openapi({ writes: Boolean(writeStore), preflight: preflight?.schema,
       adds: Boolean(siteAdd?.live) }));
     const client = clientRoute(request);
-    if (client) return json(...await clientReply(client, request, { auth, siteStatus, writeStore, preflight, siteAdd, ready }));
+    if (client) return json(...await clientReply(client, request, { auth, siteStatus, writeStore, preflight, siteAdd, versions, ready }));
     const add = addRoute(request);
     if (add) return json(...await addReply(add, request, { auth, siteAdd, ready }));
     const statusMatch = /^\/api\/v1\/tenants\/([a-zA-Z0-9_-]+)\/sites\/([a-zA-Z0-9_-]+)\/status$/.exec(path);

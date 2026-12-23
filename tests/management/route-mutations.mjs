@@ -105,7 +105,7 @@ const mutants = [
   ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
   ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
   ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
-  ['R115', local, 'preflight, writeStore, siteAdd, origin, ready }),', 'preflight, writeStore, siteAdd, origin }),', writer, 'local: ' + coldCopy],
+  ['R115', local, 'preflight, writeStore, siteAdd, versions, origin, ready }),', 'preflight, writeStore, siteAdd, origin }),', writer, 'local: ' + coldCopy],
   // A host with a store and no check of it is not built (#4076).
   ['R116', guard, "adapters.auth && typeof adapters.ready !== 'function'", 'false', writer, notBuilt],
   ['R117', guard, '? checked(createStore(driver)) : {}', '? createStore(driver) : {}', writer, notBuilt],

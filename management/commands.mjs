@@ -4,7 +4,7 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { execute } from './execution.mjs';
+import { execute, nodeVersion } from './execution.mjs';
 import { limitStatus, processPool } from './status-limit.mjs';
 import { projectStatus, outcomes } from './status-result.mjs';
 import { PREFLIGHT_WORDS, projectPreflight, unknownPreflight } from './preflight-result.mjs';
@@ -269,6 +269,12 @@ export async function commandService({ packageRoot, version, node, sites, profil
   }
 
   return {
+    // The pinned CLI version of the configuration, and the version that the Node file
+    // reports. A host reads this one time at its start (#4248).
+    async versions() {
+      const running = await nodeVersion(node);
+      return Object.freeze({ cli: version, ...(running && { nodejs: running }) });
+    },
     // The request and response schemas of the preflight, from the row and the metadata.
     // They follow the host switch only, so no tenant changes them.
     preflightSchema() {

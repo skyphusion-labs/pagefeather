@@ -204,6 +204,10 @@ const mutants = [
   ['O45', ops, ".state === 'completed';", ".state !== 'unknown';", opsTests, 'W8 with no record of the nonce, site_answers'],
   ['O46', ops, 'if ((await lstat(paths.envelope)).mtimeMs < (await lstat(paths.started)).mtimeMs) return false;', '', opsTests, 'W8 with no record of the nonce, site_answers'],
   ['O47', ops, "const held = await secretsOf(paths, id);", "await withRecord(profile.stateDir, id, paths.folder, async () => {});\n  const held = await secretsOf(paths, id);", opsTests, "W21 a refused hand over"],
+  // The versions in the capabilities reply (#4248).
+  ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],
+  ['C91', client, '...(versions && { versions })', 'versions: versions ?? {}', routes, '#4248 capabilities name the CLI'],
+  ['C92', table, '...(running && { nodejs: running })', 'nodejs: node', routes, '#4248 capabilities name the CLI'],
 ];
 
 refuseRepeatedIds(mutants);

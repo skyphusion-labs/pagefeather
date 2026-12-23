@@ -264,3 +264,28 @@ Deno.test('the preflight limit and a store that is not ready have their own repl
   const down = await f.check('checker', { use });
   assert.deepEqual([down.status, down.text], [503, '{"error":{"kind":"store_unavailable"}}']);
 }));
+
+Deno.test('#4248 capabilities name the CLI and Node versions of a host that runs the CLI', () => setup(async f => {
+  const command = await new Deno.Command(node, { args: ['--version'] }).output();
+  const expected = { cli: '0.6.0', nodejs: new TextDecoder().decode(command.stdout).trim().slice(1) };
+  const versions = await f.commands.versions();
+  assert.deepEqual(versions, expected);
+  const before = spawnCount();
+  const read = async use => await f.call('tenants/a/capabilities', { who: 'reader', use });
+  const reply = await read(f.handler({ versions }));
+  assert.deepEqual(json(reply).versions, expected);
+  for (const word of [f.dir, node, 'TOKEN_', '1'.repeat(32)]) assert.ok(!reply.text.includes(word), word);
+  // A host that runs no CLI gives none.
+  assert.equal('versions' in json(await read()), false);
+  assert.equal(spawnCount() - before, 0);
+  const described = json(await f.call('openapi.json', { use: f.handler() }))
+    .paths['/api/v1/tenants/{tenant}/capabilities'].get.responses['200'].content['application/json'].schema;
+  assert.deepEqual(Object.keys(described.properties.versions.properties), ['cli', 'nodejs']);
+  assert.deepEqual(described.required, ['capabilities']);
+}));
+
+Deno.test('#4248 a Node file that gives no version leaves it out of the reply', () => setup(async f => {
+  const commands = await commandService({ packageRoot: f.dir, version: '0.6.0', node: '/usr/bin/false', sites: [],
+    environment: {}, log: () => {} });
+  assert.deepEqual(await commands.versions(), { cli: '0.6.0' });
+}));

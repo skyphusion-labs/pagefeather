@@ -24,9 +24,9 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, siteAdd, ready }) {
+export function localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, siteAdd, versions, ready }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, preflight, writeStore, siteAdd, origin, ready }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, preflight, writeStore, siteAdd, versions, origin, ready }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 
@@ -128,12 +128,13 @@ export async function startLocal() {
   const switches = { writes: read(WRITES_VAR), siteAdd: read(SITE_ADD_VAR) };
   const adds = writesEnabled(switches.writes) && switches.siteAdd === SITE_ADD_SWITCH;
   const configPath = Deno.env.get('PF_MANAGEMENT_STATUS_CONFIG');
-  let siteStatus, preflight, commands;
+  let siteStatus, preflight, commands, versions;
   if (configPath) {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
     commands = await localCommands(config, name => Deno.env.get(name), switches, path);
     siteStatus = statusOf(commands);
     preflight = preflightOf(commands);
+    versions = await commands.versions();
   }
   // The service starts on the store that it is told, and on no other one.
   let named;
@@ -153,7 +154,7 @@ export async function startLocal() {
     catch (error) { auth.close(); throw error; }
   }
   const server = Deno.serve({ hostname: LOCAL_ADDRESS, port },
-    localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, siteAdd: added?.service, ready }));
+    localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, siteAdd: added?.service, versions, ready }));
   if (added) {
     const stop = stopService({ server, service: added.service, lock: added.lock });
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) Deno.addSignalListener(signal, stop);
