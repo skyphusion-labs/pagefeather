@@ -56,6 +56,18 @@ export function createRuntimeLife(rt, ctx) {
 		rt.bootPromise = null;
 		rt.retirer.retire(held);
 	}
+	// #3819: at the end of every PHP run (withPhp). The loader notes a memory growth it was refused (vendor loader,
+	// prepare.sh). A malloc in PHP then failed and PHP can be left damaged: the next request on it died with "null
+	// function". A step retried smaller can still succeed; the memory is at its limit either way. So this runtime serves
+	// nothing more, whatever the answer was, for a request, a cron leg or a command, and with PHP_RECYCLE=off too.
+	function dropRefused(tag) {
+		const M = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null; // exit() deletes it
+		const refused = (M && M.pfGrowRefused) || 0;
+		if (!refused) return false;
+		console.error(JSON.stringify({ m: 'php-grow-refused', wasmMiB: Math.round(M.HEAPU8.length / 1048576), wantedMiB: Math.round(refused / 1048576), rtServed: rt.runtimeServed, tag }));
+		dropRuntime();
+		return true;
+	}
 	// #705 (findings 1, 2): a drop at the START of a request, before it has run anything on that runtime. When this
 	// request's own run is the only one executing, nothing can be using the runtime, so it is released NOW: its memory
 	// can be the spare of the boot that follows in this request, and is not left alive beside it until the request ends.
@@ -65,7 +77,7 @@ export function createRuntimeLife(rt, ctx) {
 		dropRuntime();
 		if (held && reuseActive()) rt.retirer.releaseNow(held); // #724 review, finding 3: with reuse off, queued as main
 	}
-	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRuntimeIdle };
+	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRefused, dropRuntimeIdle };
 }
 
 // One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the

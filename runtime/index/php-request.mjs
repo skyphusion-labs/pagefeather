@@ -711,11 +711,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				workerState.recycleRefusedLogged = true;
 				console.log(JSON.stringify({ m: 'recycle-line-refused', refused: line.refused }));
 			}
-			// #3819: a growth the loader was refused (vendor loader, prepare.sh). A step retried smaller can still succeed; the
-			// memory is at its limit either way, so this runtime serves no other request.
-			const refusedBytes = php[__private__dont__use].pfGrowRefused || 0;
-			if (refusedBytes) console.error(JSON.stringify({ m: 'php-grow-refused', status: r.httpStatusCode, exit: r.exitCode, wasmMiB: Math.round(wasmBytes / 1048576), wantedMiB: Math.round(refusedBytes / 1048576), rtServed: rt.runtimeServed, ...callTag(ctx) }));
-			const recycleWhy = recycleDecision({ crashed, growRefused: refusedBytes > 0, forced: forceRecycle, wasmBytes, ocBytes: oc.objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? rt.runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
+			const recycleWhy = recycleDecision({ crashed, forced: forceRecycle, wasmBytes, ocBytes: oc.objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? rt.runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
 			if (recycleWhy) {
 				workerState.runtimeDrops++;
 				dropRuntime(); // #566: queued (this run is executing); released when the run ends, after the response below is built

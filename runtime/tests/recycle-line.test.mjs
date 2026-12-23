@@ -40,14 +40,6 @@ test('a heap between 100 MiB and the line is KEPT (the pf582t band), over the li
 	assert.equal(recycleDecision({ wasmBytes: 114 * MiB, lineBytes: recycleLine({}).bytes }), 'memory');
 });
 
-test('#3819: a runtime that was refused memory is never reused, under the line and with PHP_RECYCLE=off', () => {
-	const at = { wasmBytes: 121 * MiB, lineBytes: 140 * MiB };
-	assert.equal(recycleDecision(at), null, 'the control: the same heap with no refusal is kept');
-	assert.equal(recycleDecision({ ...at, growRefused: true }), 'grow-refused');
-	assert.equal(recycleDecision({ ...at, growRefused: true, recycleOff: true }), 'grow-refused');
-	assert.equal(recycleDecision({ ...at, growRefused: true, crashed: true }), 'crashed');
-});
-
 test('#603 (A): a memory recycle needs THIS runtime to have grown past the line, not an inherited size', () => {
 	const line = 64 * MiB;
 	// a runtime that booted on a reused 82 MiB memory and grew nothing: no recycle (the loop)

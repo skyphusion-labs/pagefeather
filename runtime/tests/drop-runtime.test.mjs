@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRetirer } from '../runtime-drop.mjs';
 import { applyGate, needGc } from './require-env.mjs';
+import { createRuntimeLife } from '../index/runtime-life.mjs';
+import { __private__dont__use } from '@php-wasm/universal';
 
 const fakePhp = (name) => ({ name });
 
@@ -86,7 +88,7 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	assert.match(drop, /rt\.retirer\.retire\(held\)/);
 	assert.doesNotMatch(drop, /\bawait\b|\.then\(|waitUntil|\bPromise\./, 'no continuation in the drop');
 	// #1087: the run is withDbRun(dbHandler, fn) (approach A's MySQL connection lives the run); the bracket is unchanged.
-	assert.match(code, /rt\.retirer\.runStart\(\);\n\t+try \{\n\t+return await (?:fn\(\)|withDbRun\(dbHandler, fn\));[^\n]*\n\t+\} finally \{\n\t+rt\.retirer\.runEnd\(\);/, 'withPhp brackets every run');
+	assert.match(code, /rt\.retirer\.runStart\(\);\n\t+try \{\n\t+return await (?:fn\(\)|withDbRun\(dbHandler, fn\));[^\n]*\n\t+\} finally \{\n\t+dropRefused\(tag\);[^\n]*\n\t+rt\.retirer\.runEnd\(\);/, 'withPhp brackets every run, and looks for a refused growth (#3819) before the reap');
 	// A boot that finished after a drop: with reuse off it is queued, never released on the spot (a caller may still use
 	// it). With reuse on (#724 review, finding 4) its callers are handed the current runtime instead, so nothing runs
 	// on it, and it is released at once (its memory comes back as the offer).
@@ -99,7 +101,38 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	assert.match(code, /const forceRecycle = spikeOk && req\.headers\.get\('x-runtime-recycle'\) === 'force';/, 'the forced recycle is spike-gated');
 	// #598: the decision is recycle-line.mjs's (tests/recycle-line.test.mjs); it still takes crashed, the forced
 	// recycle and PHP_RECYCLE, and the line is RECYCLE_WASM_MIB's.
-	assert.match(code, /const recycleWhy = recycleDecision\(\{ crashed, growRefused: refusedBytes > 0, forced: forceRecycle, wasmBytes, ocBytes: oc\.objectCacheBytes, lineBytes: line\.bytes, bootBytes: reuseActive\(\) \? rt\.runtimeBootBytes : 0, recycleOff: env\.PHP_RECYCLE === 'off' \}\);/);
+	assert.match(code, /const recycleWhy = recycleDecision\(\{ crashed, forced: forceRecycle, wasmBytes, ocBytes: oc\.objectCacheBytes, lineBytes: line\.bytes, bootBytes: reuseActive\(\) \? rt\.runtimeBootBytes : 0, recycleOff: env\.PHP_RECYCLE === 'off' \}\);/);
 	assert.match(code, /const line = recycleLine\(env, ENGINE_RECYCLE_MIB\);/); // #771: the engine's own default line
 	assert.match(code, /if \(recycleWhy\) \{/);
+});
+
+// #3819: a runtime whose memory was refused a growth can be damaged inside PHP: the next request on it died with "null
+// function". The check is where every PHP run ends (withPhp, checked above), so an early answer or a cron leg cannot skip it.
+function lifeWith(pfGrowRefused) {
+	const exited = [];
+	const php = { exit: () => exited.push('exit'), [__private__dont__use]: { HEAPU8: { length: 121 * 1048576 }, pfGrowRefused } };
+	const rt = { lastBootedPhp: php, bootPromise: Promise.resolve({ php }), bootGen: 0, runtimeSerial: 1, runtimeServed: 9, droppedAtSerial: new WeakMap(), memOf: new WeakMap() };
+	const life = createRuntimeLife(rt, { env: {}, importsMemory: true });
+	rt.retirer = createRetirer(life.releaseRuntime);
+	return { rt, life, exited };
+}
+
+test('#3819: a run that was refused memory drops its runtime when it ends; a run that was not keeps it', (t) => {
+	const lines = [];
+	t.mock.method(console, 'error', (l) => lines.push(JSON.parse(l)));
+	const kept = lifeWith(undefined);
+	kept.rt.retirer.runStart();
+	assert.equal(kept.life.dropRefused('x'), false);
+	kept.rt.retirer.runEnd();
+	assert.ok(kept.rt.bootPromise, 'the control: nothing refused, the runtime stays');
+	assert.deepEqual([kept.exited, lines], [[], []]);
+
+	const bad = lifeWith(122 * 1048576);
+	bad.rt.retirer.runStart();
+	assert.equal(bad.life.dropRefused('cron'), true);
+	assert.equal(bad.rt.bootPromise, null, 'the next run boots a new runtime');
+	assert.deepEqual(bad.exited, [], 'not released while the run executes');
+	bad.rt.retirer.runEnd();
+	assert.deepEqual(bad.exited, ['exit']);
+	assert.deepEqual(lines, [{ m: 'php-grow-refused', wasmMiB: 121, wantedMiB: 122, rtServed: 9, tag: 'cron' }]);
 });

@@ -26,9 +26,7 @@ export function recycleLine(env, def = RECYCLE_DEFAULT_MIB) {
 }
 
 // Why a runtime is dropped after its request, or null to keep it: 'crashed' (php-wasm answered a bare
-// 500; never reuse it), 'grow-refused' (#3819: the memory could not grow in this runtime, so a malloc in PHP failed and
-// PHP can be left damaged: the next request on it died with "null function"; never reuse it, whatever the answer was,
-// and PHP_RECYCLE=off does not keep it), 'forced' (the spike-gated x-runtime-recycle: force), or 'memory' (the heap is OVER
+// 500; never reuse it), 'forced' (the spike-gated x-runtime-recycle: force), or 'memory' (the heap is OVER
 // the line; PHP_RECYCLE=off turns only this one off). The order is the one index.js reported in
 // x-runtime-recycled before this change.
 // bootBytes (#603 A): the memory's size when THIS runtime booted. A runtime that booted on a reused memory inherits
@@ -38,9 +36,8 @@ export function recycleLine(env, def = RECYCLE_DEFAULT_MIB) {
 // ocBytes (#1008): the JS object cache's bytes. It and the wasm heap sit under the one isolate cap, so the line is
 // compared with their sum. A missing or bad value counts as 0 (today's rule), never NaN, which would stop every
 // recycle. The growth test stays on the wasm heap alone: a cache never recycles a runtime that grew nothing.
-export function recycleDecision({ crashed = false, growRefused = false, forced = false, wasmBytes, ocBytes = 0, lineBytes, bootBytes = 0, recycleOff = false }) {
+export function recycleDecision({ crashed = false, forced = false, wasmBytes, ocBytes = 0, lineBytes, bootBytes = 0, recycleOff = false }) {
 	if (crashed) return 'crashed';
-	if (growRefused) return 'grow-refused';
 	if (forced) return 'forced';
 	const oc = Number.isFinite(ocBytes) && ocBytes > 0 ? ocBytes : 0;
 	if (!recycleOff && wasmBytes + oc > lineBytes && wasmBytes > bootBytes) return 'memory';
