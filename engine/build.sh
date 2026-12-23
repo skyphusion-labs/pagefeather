@@ -144,6 +144,36 @@ if n != 1:
 open(p, 'w', encoding='utf-8').write(s.replace(anchor, insert + anchor, 1))
 print('request-objects: patch wired into the Dockerfile')
 PYOBJECTS
+  # #3819: the SAPI opens /request/stdout and /request/stderr for each run and copies them onto the real streams, but
+  # upstream does not close the first descriptor. Two stay open per run, and at 4,096 every later run answers 500.
+  python3 -I - "$compile/php/php_wasm.c" <<'PYFILES'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+old = """	if (-1 == dup2(out, fileno(stream)))
+	{
+		perror("cannot redirect stdout");
+		return -1;
+	}
+
+	return replacement_stream;
+"""
+new = """	int redirected = dup2(out, fileno(stream));
+	close(out); /* pagefeather #3819: the copy stays open, this one must not */
+	if (-1 == redirected)
+	{
+		perror("cannot redirect stdout");
+		return -1;
+	}
+
+	return replacement_stream;
+"""
+n = s.count(old)
+if n != 1:
+    sys.exit('request-files: the redirect_stream_to_file anchor matched %d times, not once' % n)
+open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+print('request-files: php_wasm.c closes the redirected descriptor')
+PYFILES
 fi
 
 # 3. PHP, as build.js runs it (context packages/php-wasm).

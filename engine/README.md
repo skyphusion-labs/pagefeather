@@ -39,6 +39,12 @@ Production runs PHP with `USE_ZEND_ALLOC=0`, because plain malloc needs much les
 
 Limits: after a fatal error that stops PHP (a bailout), an object can be half made. The patch then frees only the object table, so that request still leaves its objects. The npm engine and the WASIX build do not get the patch.
 
+## Files left open by a request (#3819)
+
+The PHP wrapper (`php_wasm.c`) opens `/request/stdout` and `/request/stderr` for each run and copies them onto the real streams. Upstream does not close the first copy, so each run leaves two files open. One runtime can have 4,096 open files. After about 2,040 runs, PHP cannot open any more, and every later request on that runtime gets a 500.
+
+`engine/build.sh` changes that function to close the file, only when `ENGINE_VARIANT=lean`. The check `files: a run leaves no file open` measures it. The npm engine and the WASIX build do not get the change.
+
 ## The fileinfo database (#582 S2b)
 
 WordPress checks every upload with `wp_check_filetype_and_ext()`, and for a file that is not an image it

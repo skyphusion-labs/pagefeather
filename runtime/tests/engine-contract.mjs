@@ -93,7 +93,7 @@ export async function asyncTableEntries(e) {
 	return n;
 }
 
-// #3819: engines built before engine/patches/request-objects.patch, by the sha256 of the wasm's code section (prepare.sh
+// #3819: engines built before engine/patches/request-objects.patch and the closed redirect in php_wasm.c, by the sha256 of the wasm's code section (prepare.sh
 // rewrites the memory import and one data string, not the code): the lean pin engine-lean-43d4cb15. The npm engine (dylink)
 // cannot be patched here.
 const LEAKS_OBJECTS = new Set(['967a0775d13e1039ca8f5eccced81841cd90a21f3d702ad6135ed4a9e03a87e1']);
@@ -448,6 +448,17 @@ trait Pf582T {
 	// ends (a cycle) stayed in memory for good: 26 KB for each trial write, 139 KB for a product read. engine/patches/request-objects.patch
 	// frees it. The engines in LEAKS_OBJECTS were built without the patch: there the check asserts the leak itself, so it proves
 	// that it can see one, and any other engine must keep nothing.
+	async 'files: a run leaves no file open'(e, { strict = false } = {}) {
+		const { php } = await boot(e);
+		const open = () => php[PRIV].FS.streams.filter(Boolean).map((s) => s.path);
+		const code = '<?php file_put_contents("/tmp/n3819", "x"); $f = fopen("/tmp/n3819", "r"); error_log("n3819"); echo "end";';
+		await run(php, code);
+		const before = open().length, runs = 20;
+		for (let i = 0; i < runs; i++) assert.equal(await run(php, code), 'end');
+		const left = open().length - before;
+		if (!strict && leaksObjects(e)) assert.equal(left, 2 * runs, 'this engine is listed as leaking two files a run: correct the list');
+		else assert.equal(left, 0, left + ' files left open: ' + [...new Set(open().slice(before))].join(', '));
+	},
 	async 'memory: a request leaves no objects behind'(e, { strict = false } = {}) {
 		const { php } = await boot(e);
 		const reader = createHeapReader();
