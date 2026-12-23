@@ -1845,6 +1845,8 @@ jobs:
         run: |
           # Wrangler is installed here, once. deploy/wr installs it on first use, and two scripts that do that at once would corrupt each other (#2634).
           [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
+          # Exercise the SQLite limits with the workerd pinned by Wrangler (#4339).
+          node runtime/tests/undo-workerd-test.cjs
           # #2634: the scripts run in parallel (tests/ci/par_run.py), each in its own checkout and its own TMPDIR: one line per script,
           # every failure named, a failed script's log printed in full. The installed Wrangler is linked into each checkout.
           python3 -I tests/ci/par_run.py --private-tree --link deploy/tools/node_modules <<'LIST'
@@ -2350,7 +2352,7 @@ jobs:
         # A new isolate is a new createUndoLog on the same database: lazy open, rollback by recovery, PHP
         # savepoints, commit points, the miss guard, deferred L2 work, row-id reuse, and frames off = #60.
         working-directory: runtime
-        run: node --test tests/undo-log.test.mjs
+        run: node --test tests/undo-log.test.mjs tests/undo-legacy.test.mjs
       - name: A failed frame close is rolled back by the next request in the same object (#3990)
         # Real node:sqlite: the close fails at the seam and at three writes inside it. The next request must read the value
         # before the failed write, and its own good close must not keep that write.

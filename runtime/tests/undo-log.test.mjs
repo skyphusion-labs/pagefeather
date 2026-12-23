@@ -684,10 +684,8 @@ test('undo restores the exact pre-request state, newest first (#577)', () => {
 	a.u.arm(db, 'ord');
 	run(a.u, db, "UPDATE t SET v = 'X' WHERE v = 'seed'");
 	run(a.u, db, "UPDATE t SET v = 'Y' WHERE v = 'X'");
-	const logged = [...db.exec('SELECT sql FROM _wp_undo ORDER BY seq DESC').raw()].map((r) => r[0]);
-	assert.equal(logged.length, 2);
-	assert.match(logged[0], /'X'/, 'the newer undo runs first: it puts the intermediate value back');
-	assert.match(logged[1], /'seed'/, 'then the original');
+	const logged = [...db.exec('SELECT v1 FROM _wp_undo ORDER BY seq DESC').raw()].map((r) => r[0]);
+	assert.deepEqual(logged, ['X', 'seed'], 'restore the intermediate value before the original');
 	isolate().u.recover(db, storage);
 	assert.deepEqual(ids(db), ['seed']);
 });
@@ -704,14 +702,13 @@ test('a cleared undo seq is reused, and the new row is what a later undo applies
 	a.u.txnOp(db, storage, { op: 'savepoint', name: 'p' });
 	run(a.u, db, "DELETE FROM t WHERE v = 'in'");
 	const cleared = db.exec('SELECT MAX(seq) AS s FROM _wp_undo').one().s;
-	assert.match(db.exec('SELECT sql FROM _wp_undo WHERE seq = ?', cleared).one().sql, /'in'/);
+	assert.equal(db.exec('SELECT v1 FROM _wp_undo WHERE seq = ?', cleared).one().v1, 'in');
 	assert.deepEqual(a.u.txnOp(db, storage, { op: 'rollback_to', name: 'p' }), { ok: true, undone: 1 });
 	run(a.u, db, "DELETE FROM t WHERE v = 'pre'");
 	const again = db.exec('SELECT MAX(seq) AS s FROM _wp_undo').one().s;
-	const againSql = db.exec('SELECT sql FROM _wp_undo WHERE seq = ?', again).one().sql;
+	const againValue = db.exec('SELECT v1 FROM _wp_undo WHERE seq = ?', again).one().v1;
 	assert.equal(again, cleared, 'plain rowid reuses the cleared seq');
-	assert.match(againSql, /'pre'/);
-	assert.doesNotMatch(againSql, /'in'/);
+	assert.equal(againValue, 'pre');
 	assert.deepEqual(a.u.txnOp(db, storage, { op: 'rollback_to', name: 'p' }), { ok: true, undone: 1 });
 	assert.deepEqual(ids(db), ['seed', 'pre', 'in'], 'the reused seq undid the new delete, not the old one');
 	isolate().u.recover(db, storage);
@@ -1549,11 +1546,27 @@ test('#4338 replace old trigger bodies before the first write, including quoted 
 	const { db, raw, storage } = objectSql();
 	db.exec('CREATE TABLE t ("quoted""value" TEXT)');
 	db.exec('INSERT INTO t VALUES (?)', "start\0end'");
-	// Stand-ins for the stale update and delete triggers left by a previous
-	// build. The body hash changes when the value encoding changes.
-	for (const [kind, op] of [['u', 'UPDATE'], ['d', 'DELETE']]) {
-		db.exec(`CREATE TRIGGER _wp_undo_12345678_${kind} AFTER ${op} ON t BEGIN SELECT quote(old."quoted""value"); END`);
-	}
+	// A pre-upgrade frame with actual old-format UPDATE and DELETE inverses.
+	raw.exec(`CREATE TABLE _wp_undo (seq INTEGER PRIMARY KEY, sql TEXT NOT NULL, req TEXT);
+		CREATE TABLE _wp_undo_state (id INTEGER PRIMARY KEY, active INTEGER NOT NULL, req TEXT);
+		INSERT INTO _wp_undo_state VALUES (1, 0, 'legacy');
+		CREATE TRIGGER _wp_undo_12345678_u AFTER UPDATE ON t
+			WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1 BEGIN
+			INSERT INTO _wp_undo (sql, req) VALUES ('UPDATE "t" SET rowid = ' || old.rowid ||
+				', "quoted""value" = ' || quote(old."quoted""value") || ' WHERE rowid = ' || new.rowid, 'legacy');
+		END;
+		CREATE TRIGGER _wp_undo_12345678_d AFTER DELETE ON t
+			WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1 BEGIN
+			INSERT INTO _wp_undo (sql, req) VALUES ('INSERT INTO "t" (rowid, "quoted""value") VALUES (' ||
+				old.rowid || ', ' || quote(old."quoted""value") || ')', 'legacy');
+		END;
+		INSERT INTO t VALUES ('old''s value');
+		UPDATE _wp_undo_state SET active = 1;
+		UPDATE t SET "quoted""value" = 'intermediate' WHERE rowid = 2;
+		DELETE FROM t WHERE rowid = 2;`);
+	assert.equal(isolate().u.recover(db, storage).undone, 2);
+	assert.equal(db.exec('SELECT * FROM t WHERE rowid = 2').one()['quoted"value'], "old's value");
+	db.exec('DELETE FROM t WHERE rowid = 2');
 	const { u } = isolate();
 	u.arm(db, 'upgrade');
 	run(u, db, 'UPDATE t SET "quoted""value" = ?', 'other\0text');
@@ -1562,4 +1575,42 @@ test('#4338 replace old trigger bodies before the first write, including quoted 
 	assert.ok(triggerSql(raw).every(s => !s.includes('_wp_undo_12345678_')));
 	assert.equal(isolate().u.recover(db, storage).undone, 2);
 	assert.equal(db.exec('SELECT * FROM t').one()['quoted"value'], "start\0end'");
+});
+
+for (const op of ['rollback', 'rollback_to']) {
+	test(`#4338 PHP ${op} restores binary text, invalid UTF-8 and the original rowid`, () => {
+		const { db, storage } = objectSql();
+		db.exec('CREATE TABLE actions (id INTEGER PRIMARY KEY, schedule TEXT, label TEXT)');
+		db.exec("INSERT INTO actions VALUES (1, ?, CAST(X'80FF61' AS TEXT))", schedule);
+		const { u } = isolate();
+		u.arm(db, 'php');
+		u.txnOp(db, storage, { op: 'begin' });
+		if (op === 'rollback_to') u.txnOp(db, storage, { op: 'savepoint', name: 's' });
+		run(u, db, "UPDATE actions SET id = 4, label = 'changed'");
+		run(u, db, 'DELETE FROM actions');
+		assert.equal(db.exec('SELECT count(*) AS n FROM actions').one().n, 0);
+		assert.equal(u.txnOp(db, storage, { op, name: 's' }).undone, 2);
+		const row = db.exec('SELECT id, schedule, hex(label) AS bytes, typeof(label) AS kind FROM actions').one();
+		assert.equal(row.id, 1);
+		assert.equal(row.schedule, schedule);
+		assert.equal(row.bytes, '80FF61');
+		assert.equal(row.kind, 'text');
+	});
+}
+
+test('#4338 untyped undo slots keep leading NUL, bytes, empty values and integer precision', () => {
+	const { db, storage } = objectSql();
+	db.exec('CREATE TABLE exact (t, b BLOB, n, z, e, x)');
+	db.exec("INSERT INTO exact VALUES (CAST(X'00002761' AS TEXT), X'0027FF', 9223372036854775807, X'', '', NULL)");
+	const read = () => db.exec(`SELECT hex(t) AS t, typeof(t) AS tt, hex(b) AS b, typeof(b) AS bt,
+		CAST(n AS TEXT) AS n, typeof(n) AS nt, typeof(z) AS z, typeof(e) AS e, typeof(x) AS x FROM exact`).one();
+	const before = read();
+	assert.equal(before.t, '00002761');
+	assert.equal(before.n, '9223372036854775807');
+	const { u } = isolate();
+	u.arm(db, 'exact');
+	run(u, db, 'UPDATE exact SET t = 0, b = 0, n = 0, z = NULL, e = NULL, x = 0');
+	run(u, db, 'DELETE FROM exact');
+	assert.equal(isolate().u.recover(db, storage).undone, 2);
+	assert.deepEqual(read(), before);
 });
