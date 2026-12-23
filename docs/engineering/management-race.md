@@ -470,10 +470,26 @@ databases of the account wrote today, from the GraphQL analytics API
 for the operator suite) is more than 100,000, or if the number cannot be read, the result
 is `not run`. That is not a `fail`.
 
-The analytics can be late. A run that ended a short time before can be missing from the
-number, so do not take it as exact. A reading of 0 is not proven to mean that there are
-no rows: no live run has shown what the API answers to a token that cannot see the data.
-The result file keeps the reading as `rowsWrittenToday`.
+The number is not exact, and it can go down. On 2026-12-23 one account and one UTC day
+gave these written rows with the same query: 20,278 at 15:38, 21,777 at 15:59, 39,730
+at 16:00 and 21,857 at 16:01. The rows read went down too. A total for one day cannot go
+down. The cause is not proven; sampling in the dataset is one possible cause
+([#4293](https://github.com/skyphusion-labs/pagefeather/issues/4293)).
+
+So the command reads the number 3 times, 10 seconds apart, and uses the highest reading.
+The result file keeps it as `rowsWrittenToday`, and all readings as
+`rowsWrittenTodayReadings`. A run that does not start gives the readings in its cause.
+This check cannot promise these things:
+
+- All 3 readings can be too low, so a run can start near the limit and then fail at it.
+  No live run has shown how far apart readings must be to differ.
+- One reading can be too high, so a run that has room does not start. Run it again later.
+- A run that ended a short time before can be missing from each reading.
+- A reading of 0 is not proven to mean that no rows were written.
+
+A token without Account Analytics Read does not give 0. Measured on 2026-12-23: the API
+answers with status 200, `data: null` and the error `not authorized for that account`
+(code `authz`). The command then stops with `not run`.
 
 A full set of D1 runs writes about 18,000 rows: the race 7,000, the state move 4,500, the
 passkey flow 6,200 and the operator suite 640. The end-to-end harness writes more. Its

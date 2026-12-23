@@ -298,6 +298,8 @@ const raceMutants = [
   ['R114', 'race/flow.mjs', 'if (!lostBy(caught)) {', 'if (count) {', 'passkey test: a failed case names'],
   ['R115', 'race/noreply.mjs', '=== NOT_OURS ? NOT_OURS_WAIT : 0', '=== NOT_OURS ? 0 : 0', 'a new address: a constant 404 stops'],
   ['R116', 'race/providers.mjs', 'if (used + rows > D1_DAILY_ROWS)', 'if (used > D1_DAILY_ROWS)', 'a D1 run that could pass the daily limit'],
+  ['R141', 'race/providers.mjs', 'used = Math.max(...readings);', 'used = readings[0];', 'the rows written today are read 3 times'],
+  ['R142', 'race/providers.mjs', 'const ROWS_READINGS = 3;', 'const ROWS_READINGS = 1;', 'the rows written today are read 3 times'],
   ['R117', 'race/providers.mjs', 'status !== 200 || body?.errors?.length || !rows', 'status !== 200 || !rows', 'a D1 run that could pass the daily limit'],
   ['R118', 'race/cli.mjs', "maxRows, verdict: 'not run'", "maxRows, verdict: 'fail'", 'a D1 run that could pass the daily limit'],
   ['R119', 'race/operator.mjs', 'if (usage.written + most > limit)', 'if (false)', 'the operator suite stops at its limit'],
