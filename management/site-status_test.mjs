@@ -13,6 +13,7 @@ async function fixture() {
   await Deno.writeTextFile(join(dir, 'package.json'), JSON.stringify({ name: 'pagefeather', version: '0.6.0', bin: { pagefeather: 'bin/pagefeather.mjs' } }));
   await Deno.writeTextFile(join(dir, 'deploy/provision/grammar.mjs'), "export const SITE_VERBS = ['status']; export const WRITE_VERBS = [];");
   await Deno.writeTextFile(join(dir, 'deploy/provision/cloudflare-edges.mjs'), "export const cloudflare = { verbs: { status: true } };");
+  await Deno.writeTextFile(join(dir, 'deploy/provision/discovery.mjs'), "export async function metadataDocument() { return { commands: [{ id: 'site status', exposure: 'remote', capability: { variants: [{ edge: 'cloudflare', exposure: 'remote' }] } }] }; }");
   const node = (await new Deno.Command('node', { args: ['-p', 'process.execPath'] }).output());
   assert.equal(node.success, true);
   const executable = new TextDecoder().decode(node.stdout).trim();
