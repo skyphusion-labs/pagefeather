@@ -19,7 +19,7 @@ PIN = next(line.split('=', 1)[1] for line in (CONFORMANCE / 'pins.env').read_tex
            if line.startswith('WP_DEVELOP_SHA='))
 
 
-def seed_wordpress(origin, password):
+def seed_wordpress(origin, password, user_name='admin', theme_version=None):
     site = runner.Site(origin)
     runner.check_target(site, None)
     status, _, body = site.req('GET', '/wp-json/', cookies=False, keep_path=True)
@@ -33,9 +33,10 @@ def seed_wordpress(origin, password):
     content_type = next((value for key, value in headers.items() if key.lower() == 'content-type'), '')
     if status != 200 or 'javascript' not in content_type:
         raise runner.Stop('WordPress browser assets are missing. Deploy with --public-assets.')
-    site.login('admin', password)
+    site.login(user_name, password)
     status, theme = site.json('GET', '/wp-json/wp/v2/themes/twentytwentyone?context=edit')
-    if status != 200 or not isinstance(theme, dict):
+    if (status != 200 or not isinstance(theme, dict)
+            or (theme_version is not None and theme.get('version') != theme_version)):
         raise runner.Stop('Build the pinned twentytwentyone theme into this throwaway.')
     status, user = site.json('GET', '/wp-json/wp/v2/users/me?context=edit')
     if status != 200 or not isinstance(user, dict) or not user.get('id'):
