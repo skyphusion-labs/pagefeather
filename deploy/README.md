@@ -320,6 +320,8 @@ Each `NAME` has its own Terraform workspace, so two sites never share state.
 
 On approach A, each MySQL query has a time limit on both Hyperdrive and direct connections.
 
+Direct connections are experimental: they have not passed their live test, and no deploy command puts one live yet.
+
 | setting | default | what it bounds |
 |---|---|---|
 | `DB_QUERY_TIMEOUT_MS` | `30000` (unset renders nothing; the engine default stands) | How long one query may take, in milliseconds. Digits only, 1 to 600,000. Rendered when set, on variant `a`, on `deploy/wfp` kind a, and on one-click. A bad value stops the deploy and names this setting. Recorded: a later deploy that leaves it out is refused as a difference. |
