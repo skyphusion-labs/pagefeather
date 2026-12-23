@@ -207,6 +207,14 @@ for (const [label, baseline] of Object.entries(baselines)) {
   });
 }
 
+test('#4098 a missing baseline program reports the launch error', async () => {
+  const { refuseFailedBaseline } = await import('./survivors.mjs');
+  const result = spawnSync(join(here, 'missing-test-program'), [], { encoding: 'utf8' });
+  assert.equal(result.error.code, 'ENOENT');
+  assert.throws(() => refuseFailedBaseline('fixture', result),
+    /Unmodified tests failed: fixture \(exit ENOENT\)/);
+});
+
 test('a mutant that timed out is a survivor, and its line says so', () => {
   const code = `const { refuseSurvivors, survived } = await import(${JSON.stringify(new URL('survivors.mjs', import.meta.url))});
 import { spawnSync } from 'node:child_process';
