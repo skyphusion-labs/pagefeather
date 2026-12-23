@@ -32,4 +32,5 @@ for f in lat1221-hd lat1221-direct; do run_tests lat1221.tftest.hcl $f.tfvars; d
 run_tests pfs4hd1223.tftest.hcl pfs4hd1223.tfvars
 run_tests pfs4direct1223.tftest.hcl pfs4direct1223.tfvars
 run_tests lat1221-window.tftest.hcl lat1221-direct.tfvars
+run_tests pfs4wa1224.tftest.hcl pfs4wa1224.tfvars
 [ "$fails" = 0 ] && echo "azure-mysql terraform checks: all passed" || { echo "azure-mysql terraform checks: $fails failed"; exit 1; }
