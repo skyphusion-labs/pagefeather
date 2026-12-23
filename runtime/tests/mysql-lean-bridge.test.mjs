@@ -1097,7 +1097,9 @@ live('#4322 direct failures emit one closed event and the probe gets only a C18 
 			delete globalThis.__leanSocket;
 		}
 	}
-	assert.equal(directProbeCode({ reason:'greeting_refused', errno:1045 }), tcp);
+	for (const reason of ['greeting_refused', 'no_tls_offered', 'tls_refused', 'name_not_found']) {
+		assert.equal(directProbeCode({ reason, errno:1045 }), tcp);
+	}
 	for (const reason of ['plugin_refused', 'auth_refused']) {
 		assert.equal(directProbeCode(directFailure({ errno:1045 }, reason)), tcp);
 	}
