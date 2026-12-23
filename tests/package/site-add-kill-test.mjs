@@ -81,6 +81,41 @@ const POINTS = [
   { point: 'install', left: ['bucket', 'packs', 'script', 'route', 'install'], files: ['retry.json', 'retry.json.lock', 'retry.json.claim', 'retry.json.upload', 'site.token', 'admin.json'], how: 'resume' },
 ];
 
+const unlock = (c) => {
+  const { pid } = JSON.parse(readFileSync(c.retry + '.lock', 'utf8'));
+  assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  unlinkSync(c.retry + '.lock');
+};
+
+test('a second kill, at the probe of the rerun, is in the list with what the first kill left (claim file)', () => {
+  const c = attempt();
+  assert.equal(c.run([], 'bucket').signal, 'SIGKILL');
+  unlock(c);
+  assert.equal(c.run([], 'probe').signal, 'SIGKILL');
+  assert.deepEqual(holds(c.cloud()), ['probe', 'reservation', 'bucket']);
+  const locked = c.run();
+  assert.equal(locked.status, 2, locked.stderr);
+  for (const word of holds(c.cloud())) assert.ok(locked.envelope.made.includes(word), `${word} is missing from made ${locked.envelope.made}`);
+  unlock(c);
+  const finish = c.run();
+  assert.equal(finish.status, 0, finish.stderr);
+  assert.equal(Object.keys(c.cloud().scripts).join(), 'blog', 'no probe Worker is left');
+});
+
+test('with an upload marker no rerun sends a probe, so the list does not name one', () => {
+  const c = attempt();
+  assert.equal(c.run([], 'script').signal, 'SIGKILL');
+  unlock(c);
+  const plain = c.run([], 'probe'); // the kill point is never reached
+  assert.equal(plain.signal, null);
+  assert.equal(plain.status, 2, plain.stderr);
+  assert.equal(plain.envelope.made.includes('probe'), false, `${plain.envelope.made}`);
+  const finish = c.run(['--resume'], 'probe');
+  assert.equal(finish.signal, null);
+  assert.equal(finish.status, 0, finish.stderr);
+  assert.equal(finish.envelope.made.includes('probe'), false, `${finish.envelope.made}`);
+});
+
 for (const { point, left, files, how } of POINTS) {
   test(`killed at ${point}: ${how === 'cancel' ? 'the refusal names what is left' : `finished by the ${how} command`}`, () => {
     const c = attempt();

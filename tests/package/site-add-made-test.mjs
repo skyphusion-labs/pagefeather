@@ -161,6 +161,59 @@ const prof = fresh();
   ok('--profile: the envelope has the made list of the add', r.code === 0 && same(r, ['reservation', 'bucket', 'script', 'route', 'install']), why(r));
 }
 
+// A claim file is there: each run that is not --resume sends the probe again, so the list names it from the files.
+const claimed = fresh();
+await run(claimed, addArgs(claimed), { fail: (method, url) => method === 'POST' && url.endsWith('/r2/buckets') ? json(403, 10000) : null });
+writeFileSync(paths(claimed).retry + '.lock', '{"pid":999999}\n', { mode: 0o600 });
+const behindLock = await run(claimed, addArgs(claimed));
+ok('with a claim file, a rerun that is refused lists probe, reservation, bucket and packs', existsSync(paths(claimed).retry + '.claim') && behindLock.code === 2 && same(behindLock, ['probe', 'reservation', 'bucket', 'packs']), why(behindLock));
+rmSync(paths(claimed).retry + '.lock');
+
+// A rerun that stops before the retry record is used still lists what the earlier run can have left.
+const early = ['reservation', 'bucket'];
+const listsEarly = (r) => early.every((w) => r.envelope.made.includes(w)) && r.sent.length === 0;
+const noToken = await run(claimed, addArgs(claimed), { extraEnv: { CLOUDFLARE_API_TOKEN: '' } });
+ok('a rerun with an empty API token lists what the earlier run can have left', noToken.code === 2 && listsEarly(noToken), why(noToken));
+const siteHeld = await withLock(join(claimed.dir, 'state'), 'blog', () => run(claimed, addArgs(claimed)));
+ok('a rerun at a held site lock lists what the earlier run can have left', siteHeld.code === 2 && siteHeld.envelope.error.kind === 'locked' && listsEarly(siteHeld), why(siteHeld));
+const badWords = await run(claimed, addArgs(claimed, ['--no-such-flag']));
+ok('a rerun with refused words lists what the earlier run can have left', badWords.code === 2 && listsEarly(badWords), why(badWords));
+const newFolder = fresh();
+const newNoToken = await run(newFolder, addArgs(newFolder), { extraEnv: { CLOUDFLARE_API_TOKEN: '' } });
+ok('a first run with an empty API token has made []', newNoToken.code === 2 && same(newNoToken, []), why(newNoToken));
+
+// A run deletes a private file only when it made it. Attempt A is refused, attempt B installs with the same two
+// private files, then A runs again.
+const two = fresh();
+const attemptB = () => { const args = addArgs(two); args[args.indexOf('--retry-file') + 1] = join(two.dir, 'b.json'); return args; };
+const secrets = () => ['admin', 'token'].map((w) => (existsSync(paths(two)[w]) ? readFileSync(paths(two)[w], 'utf8') : null)).join('|');
+two.state.scripts.blog = { tags: [], bindings: [] };
+const a1 = await run(two, addArgs(two));
+delete two.state.scripts.blog;
+const b1 = await run(two, attemptB());
+const installed = secrets();
+const a2 = await run(two, addArgs(two));
+ok('attempt A again after attempt B installed: refused, and both private files stay as they were', a1.code === 2 && b1.code === 0 && a2.code === 2 && secrets() === installed, `${why(a1)} ${why(b1)} ${why(a2)} kept ${secrets() === installed}`);
+two.state = emptyState();
+const a3 = await run(two, addArgs(two), { fail: (method, url) => method === 'POST' && url.endsWith('/workers/workers') ? json(403, 10000) : null });
+ok('a run that took over both files and then failed before the upload keeps both', a3.code !== 0 && a3.envelope.made.includes('reservation') && secrets() === installed, `${why(a3)} kept ${secrets() === installed}`);
+
+// An admin file at the recorded path that names another site is not this attempt's.
+const otherSite = fresh();
+await run(otherSite, addArgs(otherSite), { fail: (method, url) => method === 'POST' && url.endsWith('/workers/workers') ? json(403, 10000) : null });
+const theirs = `{"user":"admin","password":"${'ab'.repeat(16)}","site":"shop"}\n`;
+writeFileSync(paths(otherSite).admin, theirs, { mode: 0o600 });
+const refusedSite = await run(otherSite, addArgs(otherSite));
+ok('an admin file of another site is refused, unchanged, and no request is a write', refusedSite.code === 2 && readFileSync(paths(otherSite).admin, 'utf8') === theirs && refusedSite.sent.length === 0, why(refusedSite));
+
+// The database held WordPress before: an admin file that this run did not make stays.
+const reused = fresh();
+await run(reused, addArgs(reused), { fail: (method, url) => method === 'POST' && url.endsWith('/workers/workers') ? json(403, 10000) : null });
+const kept = `{"user":"admin","password":"${'cd'.repeat(16)}","site":"blog"}\n`;
+writeFileSync(paths(reused).admin, kept, { mode: 0o600 });
+const already = await run(reused, addArgs(reused), { io: { install: async () => ({ installed: true, already: true }) } });
+ok('WordPress already there: a taken over admin file is kept and reported', already.code === 1 && existsSync(paths(reused).admin) && readFileSync(paths(reused).admin, 'utf8') === kept && already.err.includes('holds a password that does NOT work'), why(already));
+
 // Other commands keep their envelope.
 const pre = fresh();
 const preflight = await run(pre, ['add', 'blog', '--edge', 'cloudflare', '--state', join(pre.dir, 'state'), '--preflight', '--json']);

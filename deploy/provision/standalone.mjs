@@ -535,36 +535,45 @@ function checkRetryTarget(ctx, a, state) {
   }
 }
 
-// What an earlier run of this attempt can have left, read from its files. Nothing is written or sent.
-function noteEarlierRun(io, a, env, path) {
-  try { if (readRetryRecord(path)?.name !== a.name) return; }
+// What an earlier run of this attempt can have left, read from its files. Nothing is written or sent, and it never
+// throws. site-command.mjs calls it before anything can stop the run. name is null when the words do not say it.
+// With a claim file each run that is not --resume sends the probe again. A run writes the upload marker only after its
+// own probe read back gone, and no run sends a probe after that.
+export function noteEarlierRun(io, env, path, name) {
+  let record = null;
+  try { record = readRetryRecord(path); }
   catch (e) { if (e.code === 'ENOENT') return; } // a record that cannot be read proves nothing: the markers below decide
-  const kv = a.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
+  if (record && name && record.name !== name) return;
+  const kv = record?.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
   if (existsSync(`${path}.upload`)) mayExist(io, 'reservation', 'bucket', ...kv, 'packs', 'script', 'route', 'install');
-  else if (existsSync(`${path}.claim`)) mayExist(io, 'reservation', 'bucket', ...kv, 'packs');
+  else if (existsSync(`${path}.claim`)) mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');
   else mayExist(io, 'probe', 'reservation');
 }
 
-// A private file of this attempt, or null when a new one must be written. An empty one is from a stop between its
-// create and its write: it holds nothing, so it is removed. Only called for a file that the retry record names.
+// A private file of this attempt: its text, or null when there is none. Only called for a file that the retry record names.
 function heldFile(path) {
-  let text;
-  try { text = readPrivateRetryFile(path); }
+  try { return readPrivateRetryFile(path); }
   catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  if (text !== '') return text;
-  unlinkSync(path);
-  return null;
+}
+
+// An empty file is from a stop between its create and its write. It is filled where it is: this run did not make it, so
+// this run does not delete it.
+function fillEmptyFile(path, text) {
+  const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW);
+  try {
+    if (fstatSync(fd).size !== 0) refuse(`worker add: ${path} changed while it was read. It is not written over.`);
+    writeSync(fd, text);
+  } finally { closeSync(fd); }
 }
 
 // Exactly what genSecret(16) and genSecret(24) write. Another kind of secret in a recorded path is never taken over.
 const ADMIN_PASSWORD = /^[0-9a-f]{32}$/;
 const SITE_TOKEN = /^[0-9a-f]{48}$/;
 
-async function withRetryFile(ctx, a, env, io, fn) {
+async function withRetryFile(ctx, a, io, fn) {
   if (!a.retryFile) return fn(null);
   const path = a.retryFile;
   const lock = `${path}.lock`, submitted = `${path}.upload`, claim = `${path}.claim`;
-  noteEarlierRun(io, a, env, path); // before the lock: a lock that a killed run left still hides nothing
   try { newRetryRecord(lock, { pid: process.pid }); }
   catch (e) {
     if (e.code === 'EEXIST') refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}.`);
@@ -631,36 +640,39 @@ async function withRetryFile(ctx, a, env, io, fn) {
   }
 }
 
-// The admin password of this add: the one an earlier, killed run of the same attempt saved, or a new one in a new file.
+// The admin password of this add: the one an earlier, killed run of the same attempt saved, or a new one. made says
+// that this run made the file with the exclusive create, and only such a file may this run delete.
 function adminPasswordFor(a, retry) {
-  const held = retry?.heldAdmin();
+  const held = retry?.heldAdmin() ?? null;
   if (held) {
     let saved;
     try { saved = JSON.parse(held); } catch { saved = null; }
-    if (saved?.user === 'admin' && saved.site === a.name && ADMIN_PASSWORD.test(saved.password)) return saved.password;
+    if (saved?.user === 'admin' && saved.site === a.name && ADMIN_PASSWORD.test(saved.password)) return { password: saved.password, made: false };
   }
   const adminPassword = genSecret(16);
+  const line = `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`;
+  if (held === '') { fillEmptyFile(a.adminFile, line); return { password: adminPassword, made: false }; }
   const fd = openAdminFile(a.adminFile); // a file that is there and was not accepted above is refused here
-  try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`); }
+  try { writeSync(fd, line); }
   catch (e) {
     try { closeSync(fd); } catch { /* closed or never usable */ }
     try { unlinkSync(a.adminFile); } catch { /* it is gone */ }
     throw new Refusal(`worker add: the admin password could not be written to ${a.adminFile} (${(e && e.code) || 'error'}). Nothing was made.`);
   }
   closeSync(fd);
-  return adminPassword;
+  return { password: adminPassword, made: true };
 }
 
 async function addCmd(ctx, a, env, io) {
-  if (a.resume) return withRetryFile(ctx, a, env, io, (retry) => resumeInstall(ctx, a, env, io, retry));
+  if (a.resume) return withRetryFile(ctx, a, io, (retry) => resumeInstall(ctx, a, env, io, retry));
   let installStarted = false;
-  let ours = false; // set once this run holds the admin file, so a refusal never removes another file
+  let ours = false; // this run made the admin file, so a refusal may remove it
   const onInstallStart = () => { installStarted = true; };
   try {
-    return await withRetryFile(ctx, a, env, io, (retry) => {
-      const adminPassword = adminPasswordFor(a, retry);
-      ours = true;
-      return addRun(ctx, a, env, io, adminPassword, retry, onInstallStart);
+    return await withRetryFile(ctx, a, io, (retry) => {
+      const admin = adminPasswordFor(a, retry);
+      ours = admin.made;
+      return addRun(ctx, a, env, io, admin, retry, onInstallStart);
     });
   } catch (e) {
     if (installStarted) io.err(`worker add: keep ${a.adminFile}; the saved attempt or WordPress may need that password.`);
@@ -763,7 +775,8 @@ export function applyObjectCache(bindings, { cache, l2, l2Set, packStore }) {
   return out;
 }
 
-async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
+async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
+  const adminPassword = admin?.password ?? null; // a restore passes no admin file
   const out = io.out; const err = io.err;
   const nowOf = io.now || Date.now;
   const own = await ownership(ctx, a.name);
@@ -803,11 +816,17 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     err(ocDefaults.line);
   }
   let onboarded = null; let versionsOn = false;
-  let spike = retry?.heldToken()?.trim();
+  const held = retry?.heldToken() ?? null;
+  let spike = held?.trim();
+  let madeToken = false; // as for the admin file: only a file that this run made may this run delete
   if (!spike || !SITE_TOKEN.test(spike)) {
-    const fd = openTokenFile(a.tokenFile); // a file that is there and was not accepted above is refused here
     spike = genSecret(24);
-    try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
+    if (held === '') fillEmptyFile(a.tokenFile, `${spike}\n`);
+    else {
+      const fd = openTokenFile(a.tokenFile); // a file that is there and was not accepted above is refused here
+      madeToken = true;
+      try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
+    }
   }
   const made = [];
   let uploadStarted = false;
@@ -912,7 +931,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
-    if (!uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
+    if (!uploadStarted && madeToken) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
     if (e instanceof Refusal && made.length === 0) throw e;
     const next = claimed && !uploadStarted
       ? ' Rerun the same add command with the original retry file to continue.'
@@ -944,7 +963,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target. ${cleanup} ${e.message}`);
     }
   }
-  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart });
+  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade: admin?.made, versionsOn, onboarded, onInstallStart });
 }
 
 async function resumeInstall(ctx, a, env, io, retry) {
@@ -995,7 +1014,7 @@ async function resumeInstall(ctx, a, env, io, retry) {
     versionsOn: versionsFlagOn(bindings), onInstallStart: () => {} });
 }
 
-async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart }) {
+async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade, versionsOn, onboarded, onInstallStart }) {
   const { out, err } = io;
   let installed = null;
   try {
@@ -1041,7 +1060,8 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   }
   // #2576: a clean "already" or a rejected login means the original password still applies.
   let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
-  if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
+  if (already && !adminMade) fileLeft = true; // an earlier run wrote this file: it stays
+  else if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
@@ -1069,7 +1089,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   out(io.json === false ? humanLines(addReport).join('\n') : JSON.stringify(addReport, null, 2)); // text: a summary; --json: the object (pagefeather#3306)
   // O4: the site URL and the way in, last.
   if (already) {
-    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} could NOT be removed and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
+    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} ${adminMade ? 'could NOT be removed' : 'is kept, because an earlier run wrote it,'} and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
     return 1;
   }
   err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);

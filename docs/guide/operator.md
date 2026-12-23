@@ -276,13 +276,19 @@ A `site add` that stops at once, for example when you stop the process, keeps
 the retry lock `<retry file>.lock`. The next run refuses. Make sure that the
 process in that file does not run, then delete only the lock file. Use the same
 command with the same files. A run that used a retry file takes over its own
-token and admin files.
+token and admin files. A run deletes a token or admin file only when it made
+that file itself.
 
 With `--json`, a `site add` on `cloudflare` has a top-level list `made`. It
 names each step that can still have something in the account or on the site:
 `probe`, `reservation`, `database`, `bucket`, `kv`, `packs`, `script`,
 `route` and `install`. The list is empty when nothing can remain. It can name
 a step that made nothing, because a lost reply proves nothing.
+
+A rerun adds what the retry files show to be possible from an earlier run, also
+when it stops at once. It reads them from the `--retry-file` words. So an empty
+list from a rerun without `--retry-file`, or with a `--retry-file` that has no
+value or names another file, is not proof that nothing is left.
 
 ### Cancel an empty reservation
 

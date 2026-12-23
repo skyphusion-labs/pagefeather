@@ -176,7 +176,18 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
   return machine(`site ${argv.find((a) => !a.startsWith('-')) ?? ''}`.trim(), argv, env, io, async (cio, ctx) => {
     // pagefeather#4326: a real `site add` on cloudflare always answers with `made`, also when the words are refused.
     const otherEdge = argv.some((a, i) => (a === '--edge' && argv[i + 1] !== 'cloudflare') || (a.startsWith('--edge=') && a !== '--edge=cloudflare'));
-    if (argv[0] === 'add' && !argv.includes('--preflight') && !otherEdge) cio.made = ctx.made = [];
+    // What an earlier run left is read from its retry file here, before anything can stop this run.
+    const retryFiles = argv.flatMap((a, i) => (a === '--retry-file' ? [argv[i + 1]] : a.startsWith('--retry-file=') ? [a.slice('--retry-file='.length)] : []))
+      .filter((path) => path && !path.startsWith('-'));
+    const noteEarlier = async (name) => {
+      if (!retryFiles.length) return;
+      const { noteEarlierRun } = await import('./standalone.mjs');
+      for (const path of retryFiles) noteEarlierRun(cio, env, path, name);
+    };
+    if (argv[0] === 'add' && !argv.includes('--preflight') && !otherEdge) {
+      cio.made = ctx.made = [];
+      await noteEarlier(argv[1]?.startsWith('-') ? null : argv[1]);
+    }
     const p = parseSite(argv);
     const { shell, verb, sub, site } = p;
     ctx.command = `site ${verb}${sub ? ` ${sub}` : ''}`;
@@ -197,8 +208,10 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     }
     edge ??= DEFAULT_EDGE;
     // The record or the flag order can name another edge than the words above did.
-    if (verb === 'add' && edge === 'cloudflare' && !shell.preflight) cio.made = ctx.made ??= [];
-    else delete ctx.made;
+    if (verb === 'add' && edge === 'cloudflare' && !shell.preflight) {
+      cio.made = ctx.made ??= [];
+      await noteEarlier(site); // flags before the verb skip the read above
+    } else delete ctx.made;
     if (verb === 'add' || verb === 'update') {
       const managed = edge === 'bunny' && verb === 'add';
       const unsupported = p.rest.find(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)
