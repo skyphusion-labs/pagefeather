@@ -140,9 +140,12 @@ const mutants = [
   ['R132', harness, "console.error('the run stopped: ' + redact(error.message, [", "console.error('the run stopped: ' + error.message, void redact('', [", 'e2e_test.mjs', 'a package build that fails is printed redacted'],
   ['R133', harness, 'if (teardownOnly && removeDeadLock(recordPath))', 'if (false)', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
   ['R134', 'install/record.mjs', "try { process.kill(pid, 0); return false; }\n  catch (error) { if (error.code !== 'ESRCH') return false; }", '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
-  ['R135', 'install/record.mjs', 'writeFileSync(lock, String(process.pid));', '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
+  ['R135', 'install/record.mjs', 'writeFileSync(lock, `${process.pid} ${hostname()}`);', '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
   ['R136', harness, "try { service.kill('SIGTERM'); } catch { /* it ended */ }\n  }\n  for", "}\n  for", 'e2e_test.mjs', 'what a signal ends includes the local service'],
   ['R137', 'install/record.mjs', "if (error.code !== 'ESRCH') return false;", '', 'e2e_test.mjs', 'a lock of a process of another user stays'],
+  ['R144', 'install/record.mjs', 'host !== hostname() || ', '', 'e2e_test.mjs', 'a lock of another machine stays'],
+  ['R145', 'install/record.mjs', "if (error.code !== 'ENOENT') throw error;", 'throw error;', 'e2e_test.mjs', 'two --teardown runs on one lock do not cross'],
+  ['R146', 'install/record.mjs', 'if (deadLock(mine)) {', 'if (true) {', 'e2e_test.mjs', 'two --teardown runs on one lock do not cross'],
   // The state move in the end-to-end run: each edit takes one check away.
   ['R80', moveSteps, 'if (hosted) return count(await oldCopiesGone(ask, { waits, trail }));', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the cancel is waited out'],
   ['R81', moveSteps, 'must(paused.status === 409 || paused.status === 503,', 'must(true,', 'e2e-move_test.mjs', 'a write is taken while the move is stopped'],
