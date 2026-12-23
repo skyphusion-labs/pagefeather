@@ -338,30 +338,48 @@ async function handOver({ options, profile, paths, out, store, terminal, actor, 
     refuse('Hand over is for a completed add, or for one that is settled as nothing_left. Nothing was changed.');
   }
   if (!await exists(paths.folder)) refuse('This add has no private folder. Nothing was changed.');
-  await withRecord(profile.stateDir, id, paths.folder, () => give({ options, profile, paths, out, store, terminal, actor,
-    tenant, id, operationId }));
+  // Each check that writes nothing comes before the change of the CLI record.
+  const held = await secretsOf(paths, id);
+  const target = await targetOf(options, profile, held.secret, terminal);
+  await withRecord(profile.stateDir, id, paths.folder, () => give({ paths, out, store, actor, tenant, id, operationId,
+    target, ...held }));
   return 0;
 }
 
-async function give({ options, profile, paths, out, store, terminal, actor, tenant, id, operationId }) {
+async function secretsOf(paths, id) {
   const token = await smallFile(paths.token, 4096);
   const admin = await smallFile(paths.admin, 4096);
   const login = admin === null ? null : json(admin) ?? refuse(`${paths.admin} is damaged. Nothing was changed.`);
   const secret = token === null && login === null ? null : JSON.stringify({ site: id,
     ...(token === null ? {} : { siteToken: token.trim() }),
     ...(login === null ? {} : { admin: { user: login.user, password: login.password } }) }, null, 2) + '\n';
+  return { token, login, secret };
+}
 
-  let target = null;
+// The new file of --out, or null when the secrets go to the terminal or there are none.
+async function targetOf(options, profile, secret, terminal) {
   if (secret !== null && options.out !== undefined) {
-    target = resolve(options.out);
+    const target = resolve(options.out);
     const parent = await realpath(dirname(target)).catch(() => refuse('The folder of --out is not there. Nothing was changed.'));
     if (parent === profile.writeRoot || parent.startsWith(profile.writeRoot + sep)) {
       refuse('--out must be outside the write root of the service. Nothing was changed.');
     }
+    if (await exists(target)) refuse('--out must name a new file that can be made. Nothing was changed.');
+    return target;
+  }
+  if (secret !== null && !terminal) refuse('The output is not a terminal. Give --out. Nothing was changed.');
+  return null;
+}
+
+async function give({ paths, out, store, actor, tenant, id, operationId, target, token, login, secret }) {
+  if (target) {
     let file;
-    // A file, a link or a pipe that is there already is refused.
+    // The exclusive create is the guard: a file, a link or a pipe that is there is refused. The
+    // record of the CLI is changed by now, so this text does not say that nothing changed.
     try { file = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch { refuse('--out must name a new file that can be made. Nothing was changed.'); }
+    catch {
+      refuse('The new file of --out could not be made. The folder stays. The CLI record of the site no longer names its files.');
+    }
     try {
       await file.writeFile(secret);
       await file.sync();
@@ -369,8 +387,6 @@ async function give({ options, profile, paths, out, store, terminal, actor, tena
       await unlink(target).catch(() => {});
       stop('The new file was not written. The folder stays.');
     } finally { await file.close(); }
-  } else if (secret !== null) {
-    if (!terminal) refuse('The output is not a terminal. Give --out. Nothing was changed.');
   }
 
   try {
@@ -379,7 +395,8 @@ async function give({ options, profile, paths, out, store, terminal, actor, tena
   } catch (error) {
     // The file is a copy of this command. With no audit row it does not stay.
     if (target) await unlink(target).catch(() => {});
-    throw Object.assign(new Error(`${error.message} The folder stays.`), { exitCode: error.exitCode ?? 3 });
+    const why = error.message.replace('Refused, and nothing changed.', 'Refused.');
+    throw Object.assign(new Error(`${why} The folder stays.`), { exitCode: error.exitCode ?? 3 });
   }
   if (secret === null) out('This add has no secret file.');
   else if (target) out(`written: ${target} (mode 600)`);

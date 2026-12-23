@@ -549,6 +549,31 @@ Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no va
     assert.doesNotMatch(JSON.stringify(audit) + done.text, /canary/);
   }));
 
+Deno.test('W21 a refused hand over leaves the record of the CLI as it was', () =>
+  setup(async f => {
+    await f.old();
+    await f.secrets();
+    await f.records();
+    f.provider.made();
+    await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    await Deno.mkdir(join(f.stateDir, 'sites'), { recursive: true, mode: 0o700 });
+    const site = join(f.stateDir, 'sites/blog.json'), taken = join(f.dir, 'taken');
+    await f.put(site, JSON.stringify({ schema: 1, site: 'blog', edge: 'cloudflare',
+      credentials: { b: 'file:' + f.paths.token } }));
+    await f.put(taken, 'mine');
+    const before = readFileSync(site, 'utf8');
+    const no = async (more, pattern) => {
+      await refused(f.add('hand-over', more), pattern);
+      assert.equal(readFileSync(site, 'utf8'), before);
+    };
+    await no([], /Give --out/);
+    await no(['--out', join(f.dir, 'none/copy')], /folder of --out is not there/);
+    await no(['--out', join(f.paths.folder, 'copy')], /outside the write root/);
+    await no(['--out', taken], /new file that can be made. Nothing was changed/);
+    await f.put(f.paths.admin, '{');
+    await no(['--out', join(f.dir, 'copy')], /is damaged/);
+  }));
+
 Deno.test('W21 hand over to a terminal prints the secrets there, and inspect never does', () =>
   setup(async f => {
     await f.old();

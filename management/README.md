@@ -348,7 +348,7 @@ Limits:
 - A lock file that is empty or damaged, or a process id that another process got
   after a restart of the machine, refuses each command for as long as it is
   there. The refusal names the lock file. Before you remove it by hand, make
-  sure that no run is alive: `ps -ax -o pid,command | grep <operation id>` must
+  sure that no run is alive: `ps -axww -o pid,command | grep <operation id>` must
   show no process but `grep`, and no `pagefeather` command for this site can be
   in progress. Then remove that one file and run the command again.
 - This looks at the process of the CLI. It does not look at a process that the

@@ -192,7 +192,7 @@ const mutants = [
   ['O35', 'management/store.mjs', "AND o.state IN ('completed', 'refused', 'failed')`), () => []);", "`), () => []);", opsTests, "SHOULD 3"],
   ['O36', 'management/install/operator.mjs', "row.state === 'active' ? `site ${row.id}` : `site ${row.id} (${row.state})`", "`site ${row.id}`", opsTests, "W8 settle needs"],
   ['O37', ops, "${(await lstat(join(paths.folder, name))).size} bytes", "${(await lstat(join(paths.folder, name))).size} bytes ${await smallFile(join(paths.folder, name), 4096)}", opsTests, "W21 hand over to a terminal"],
-  ['O38', ops, "await withRecord(profile.stateDir, id, paths.folder, () => give({ options, profile, paths, out, store, terminal, actor,\n    tenant, id, operationId }));", "await give({ options, profile, paths, out, store, terminal, actor,\n    tenant, id, operationId });\n  await withRecord(profile.stateDir, id, paths.folder, async () => {});", opsTests, "SHOULD 3"],
+  ['O38', ops, "await withRecord(profile.stateDir, id, paths.folder, () => give({ paths, out, store, actor, tenant, id, operationId,\n    target, ...held }));", "await give({ paths, out, store, actor, tenant, id, operationId, target, ...held });\n  await withRecord(profile.stateDir, id, paths.folder, async () => {});", opsTests, "SHOULD 3"],
   ['O39', ops, "if (!reading.answered) refuse('The account was not read completely. Nothing was deleted.');", "", opsTests, "W21 remove deletes nothing when"],
   ['O40', ops, "out(`site: ${id}`);", "out(secret);", opsTests, "W21 hand over to a terminal"],
   ['O18', ops, 'nonce ? worker?.ours :', 'nonce ? true :', opsTests, 'W8 site_answers needs the Worker'],
@@ -203,6 +203,7 @@ const mutants = [
   ['O44', ops, 'nonce ? worker?.ours :', 'worker?.ours ||', opsTests, 'W8 with no record of the nonce, site_answers'],
   ['O45', ops, ".state === 'completed';", ".state !== 'unknown';", opsTests, 'W8 with no record of the nonce, site_answers'],
   ['O46', ops, 'if ((await lstat(paths.envelope)).mtimeMs < (await lstat(paths.started)).mtimeMs) return false;', '', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O47', ops, "const held = await secretsOf(paths, id);", "await withRecord(profile.stateDir, id, paths.folder, async () => {});\n  const held = await secretsOf(paths, id);", opsTests, "W21 a refused hand over"],
 ];
 
 refuseRepeatedIds(mutants);
