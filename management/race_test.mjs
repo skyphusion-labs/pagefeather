@@ -990,6 +990,29 @@ test('the cause of a failure: a broken connection is no reply, and an answer is 
     'at <address> and <host>, <host>, <name>, <name>, <name>, <id>, audit.claim_id');
 });
 
+test('race: missing refusals make both first-commit verdicts invalid', async () => {
+  const { openPool } = await import('./race/pool.mjs');
+  const { target, close } = localSqlite();
+  // Let the real clients commit, then lose the refusals in transit (#4219).
+  const clients = async (...args) => {
+    const pool = await openPool(...args);
+    return { ...pool, async run(...call) {
+      const replies = await pool.run(...call);
+      return replies.map(r => r.value?.kind === 'refused' ? { ...r, value: { kind: 'unknown' } } : r);
+    } };
+  };
+  try {
+    const report = await runRace(target, { plan: TINY, clients });
+    for (const subject of ['a revocation', 'a suspension', 'a policy change', 'a new generation']) {
+      const name = subject + ' commits first';
+      const result = report.cases[name];
+      assert.equal(result?.rounds, 1, name + ': ' + report.stopped);
+      assert.equal(result.refusalsValid, false, name);
+      assert.equal(result.verdict, 'not valid', name);
+    }
+  } finally { await close(); }
+});
+
 test('the judge requires refusals when no client can win', () => {
   const operation = { id: 'o', state: 'queued', run_claim: null, used_claim: null };
   const result = refused => {

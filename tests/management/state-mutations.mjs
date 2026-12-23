@@ -301,6 +301,8 @@ const raceMutants = [
   ['R117', 'race/providers.mjs', 'status !== 200 || body?.errors?.length || !rows', 'status !== 200 || !rows', 'a D1 run that could pass the daily limit'],
   ['R118', 'race/cli.mjs', "maxRows, verdict: 'not run'", "maxRows, verdict: 'fail'", 'a D1 run that could pass the daily limit'],
   ['R119', 'race/operator.mjs', 'if (usage.written + most > limit)', 'if (false)', 'the operator suite stops at its limit'],
+  ['R122', 'race/race.mjs', 'result.refusalsValid && result.rounds', 'result.rounds', 'race: missing refusals make both first-commit verdicts invalid'],
+  ['R123', 'race/race.mjs', 'old.refusalsValid && old.rounds', 'old.rounds', 'race: missing refusals make both first-commit verdicts invalid'],
   ['R121', 'race/operator.mjs', 'log, scrub: clean,', 'log,', 'the live operator suite keeps no database name'],
   ['R120', 'race/providers.mjs', 'body?.errors?.length', 'body.errors?.length', 'a D1 run that could pass the daily limit'],
   ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
