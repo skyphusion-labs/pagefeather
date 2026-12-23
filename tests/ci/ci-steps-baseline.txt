@@ -116,6 +116,7 @@ b-dosql the front keeps the object's write-loss kind, no false memory label (iss
 b-dosql a request with lost writes holds its mail (issue #368)
 b-dosql bundle file trace, route classes (issue #394 M0)
 b-dosql file-trace.sh bounds every request and names a hung URL (issue #1316)
+a build step whose local server hangs runs once more on a fresh server (issue #4132)
 b-dosql OPcache split into warm and boot (issue #394 L1)
 b-dosql every OPcache file to packs in cold-boot read order, opcache.zip empty, no boot pack (issue #563)
 The hot set is profiled on the admin screens and the front, and a page that errors stops the build (issue #582 E3)
