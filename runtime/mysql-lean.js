@@ -11,7 +11,8 @@
 // text query at a time (COM_QUERY), text result sets, and close. No prepared
 // statements, no pooling (Hyperdrive pools the real connections), no streaming.
 //
-// Connection is to the Hyperdrive binding's host/port, exactly as mysql2 was.
+// Hyperdrive uses the binding's host and port. Direct MySQL requires the
+// verified TLS upgrade in mysql-transport.mjs before any login bytes.
 // Hyperdrive runs adjacent to the Worker in Cloudflare's network, so the hop is
 // an internal trusted link; caching_sha2_password full auth sends the password
 // over that link the same way Hyperdrive's own documented drivers do.
@@ -106,7 +107,15 @@ function readLenencBytes(buf, pos) {
 	return [buf.subarray(p, p + len), p + len];
 }
 
+// Only the protocol parser can mark a server statement error. An exception
+// from a socket or another layer must not get this treatment.
+const statementErrors = new WeakSet();
+
 export class LeanMysql {
+	static isStatementError(e) {
+		return statementErrors.has(e);
+	}
+
 	constructor(socket) {
 		this.socket = socket;
 		this.writer = socket.writable.getWriter();
@@ -152,7 +161,7 @@ export class LeanMysql {
 	}
 
 	async writePacket(seq, payload, beforeWrite) {
-		if (this.direct && (this.closed || (!this.verified && payload !== this.sslRequest))) {
+		if (this.direct && (this.closed || (this.ending && payload !== this.quitPacket) || (!this.verified && payload !== this.sslRequest))) {
 			throw new Error('MYSQL_DIRECT_UNVERIFIED');
 		}
 		const header = new Uint8Array(4);
@@ -322,7 +331,7 @@ export class LeanMysql {
 		await this.writePacket(0, concat([new Uint8Array([0x03]), te.encode(sql)]), () => { this.querySent = true; });
 		const first = (await this.readPacket()).payload;
 		const tag = first[0];
-		if (tag === 0xff) throw mysqlErr(first);
+		if (tag === 0xff) throw mysqlErr(first, this.direct);
 		if (tag === 0x00 || tag === 0xfe) return this.parseOk(first); // OK (0xfe only as short OK, but a column count of 0xfe is impossible here)
 		if (tag === 0xfb) throw new Error('mysql: LOCAL INFILE is not supported');
 
@@ -339,7 +348,7 @@ export class LeanMysql {
 		while (true) {
 			const p = (await this.readPacket()).payload;
 			if (p[0] === 0xfe && p.length < 9) break; // EOF: end of rows
-			if (p[0] === 0xff) throw mysqlErr(p);
+			if (p[0] === 0xff) throw mysqlErr(p, this.direct);
 			const row = new Array(colCount);
 			let pos = 0;
 			for (let i = 0; i < colCount; i++) {
@@ -375,12 +384,16 @@ export class LeanMysql {
 	}
 
 	async end() {
+		if (this.closed || this.ending) return;
+		// Let only COM_QUIT through while ending. A stalled write must
+		// still allow the bounded connector to call destroy().
+		this.ending = true;
+		this.quitPacket = new Uint8Array([0x01]);
+		try {
+			await this.writePacket(0, this.quitPacket);
+		} catch {}
 		if (this.closed) return;
 		this.closed = true;
-		try {
-			// COM_QUIT = 0x01
-			await this.writePacket(0, new Uint8Array([0x01]));
-		} catch {}
 		try {
 			this.writer.releaseLock();
 		} catch {}
@@ -412,11 +425,21 @@ function skipLenenc(buf, pos) {
 	return len === null ? p : p + len;
 }
 
-function mysqlErr(payload) {
+function mysqlErr(payload, directQuery = false) {
 	// ERR packet: 0xff, errno(2), optional '#'+sqlstate(5), message.
 	const errno = payload[1] | (payload[2] << 8);
 	let pos = 3;
 	if (payload[pos] === 0x23) pos += 6; // '#' + 5-char sqlstate
+	// Only a complete ERR in a COM_QUERY reply qualifies. Never classify
+	// socket exceptions or login failures by their message or errno alone.
+	if (directQuery) {
+		const e = new Error('MYSQL_QUERY_ERROR');
+		e.errno = errno;
+		// SQLSTATE class 08 means a connection exception.
+		const connection = payload[3] === 0x23 && payload[4] === 0x30 && payload[5] === 0x38;
+		if (errno > 0 && payload.length >= pos && !connection) statementErrors.add(e);
+		return e;
+	}
 	const message = td.decode(payload.subarray(pos));
 	const e = new Error(message || ('mysql errno ' + errno));
 	e.errno = errno;
