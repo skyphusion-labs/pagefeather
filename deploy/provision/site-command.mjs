@@ -238,6 +238,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       let code;
       if (shell.preflight) {
         const pre = await import('./preflight-command.mjs');
+        cio.rebuildRecords = edge === 'cloudflare' && verb === 'list';
         code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, { ...cio, summary: true });
       } else {
         const runner = await load(command, { siteCommand: true });
