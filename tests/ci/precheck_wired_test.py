@@ -47,6 +47,10 @@ red("duplicate the sibling instead of the test", pre.replace(results, "python3 -
 red("drop the isolation flag", pre.replace(results, results.replace(" -I", "")), ci, missing + results)
 
 
+for group in ("state", "route", "passkey", "page"):
+    anchor = "node tests/management/%s-mutations.mjs --check" % group
+    red("drop the " + group + " anchor check", pre.replace(anchor, ""), ci, missing + anchor)
+
 name, words = entries[0]
 path = [w for w in words if "/" in w][0]
 red("a ci step renamed", pre, ci.replace("- name: " + name, "- name: " + name + " renamed", 1), "is not a ci step name")

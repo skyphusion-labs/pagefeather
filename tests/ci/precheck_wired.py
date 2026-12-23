@@ -17,6 +17,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 EXEMPT = ("ci", "coverage")
 # Keep the fast local minimum independent of precheck.sh. One CI step may cover multiple commands.
 REQUIRED_COMMANDS = (
+    "node tests/management/state-mutations.mjs --check",
+    "node tests/management/route-mutations.mjs --check",
+    "node tests/management/page-mutations.mjs --check",
+    "node tests/management/passkey-mutations.mjs --check",
     "bash deploy/tests/curl-q-test.sh",
     "bash deploy/tests/curl-argv-test.sh",
     "bash tests/ci/shell-syntax.sh",
