@@ -177,6 +177,80 @@ Run it with Deno permissions for local files, processes and loopback.
 The stub rejects writes and unexpected origins. It exercises a real
 HTTP listener and the installed CLI with simulated provider responses.
 
+## Site add
+
+The local service can add one new SQLite site on `cloudflare` with the npm
+CLI. A tenant submits the request and a second person approves it. The service
+then starts the CLI one time and records how it ended. No HTTP route submits or
+approves an add yet, and no operator command settles one yet.
+
+The add is off by default. It needs all of these:
+
+- `PF_MANAGEMENT_WRITES=test-change`.
+- `PF_MANAGEMENT_SITE_ADD=site-add`.
+- In the status config, `workDir`, the `profiles` of the preflight, and
+  `addProfiles`.
+- A packaged CLI whose metadata gives `site add` the class `remote-add`, and
+  whose bundle pin names the bundle of its own version.
+
+Only the local host can run an add. The Cloudflare and Bunny hosts have no
+executor.
+
+`addProfiles` has one entry for each tenant: `tenant`, `accountId`, `tokenEnv`,
+`stateDir` and `writeRoot`.
+
+- The tenant also needs a preflight profile. `accountId` and `stateDir` must be
+  the same as in that profile.
+- `tokenEnv` names a token that can write. It must not be a token name or token
+  value of a preflight profile or a site entry, or of another tenant.
+- `writeRoot` is a folder of the service user with mode 700, with no link in
+  its path. It must not be the same as, inside or around a state folder, the
+  work folder, the package or another write root.
+
+A profile that fails a rule makes the add unavailable for that tenant. The log
+has a code that starts with `add_`. Status and preflight do not change.
+
+Add `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_SITE_ADD` and each `tokenEnv` to
+`--allow-env`. Add each `writeRoot` to `--allow-read` and `--allow-write`, and
+each `stateDir` and `workDir` to `--allow-read`. Add `--allow-sys=uid`.
+
+For each run the service makes the folder `<writeRoot>/<operation id>` with
+mode 700. It writes one empty file there, `started`. The CLI writes the retry
+file and the secret files of the site: `site.token` and `admin.json`. The
+service does not read them, and it removes nothing. `envelope.json` holds the
+last reply of the CLI, which can hold a secret word. Protect the folder, and
+give the secret files to the owner of the site in a safe way.
+
+The approval holds a digest of the CLI version, the bundle pin, the argument
+list, the write profile and the two switches. The service computes it again
+before the run. A change makes the approval of no use.
+
+A service with the add on takes a lock on `<database>.service-lock`. A second
+service on the same database does not start. At each start, an add that was
+left in the state `running` becomes `unknown`. Nothing starts again.
+
+On `SIGINT`, `SIGTERM` or `SIGHUP` the service takes no new request, waits for
+each run and then ends. It sends no signal to a run.
+
+### Limits of the add
+
+- A run has a time limit of 2400000 ms (40 minutes). The limit is not a
+  promise. At the limit the run is stopped, and the add is `unknown`.
+- A normal stop of the service can wait up to 40 minutes.
+- A tenant cannot start a second add while one is `running` or `unknown`.
+- A service manager that sends a signal to each process of the unit ends the
+  run too. With systemd, use `KillMode=mixed` and a stop time of more than 40
+  minutes.
+- After `SIGKILL` of the service, a run can go on until its own time limit. The
+  add is `unknown` after the next start, also when the run succeeds.
+- The first add of a CLI version needs `github.com`, because the CLI downloads
+  the bundle. The service reads the pin and not the bundle: the CLI makes the
+  check.
+- A package that is packed from a clone has a placeholder pin, so its add is
+  refused.
+- One service uses one database. Two services on two databases must not share
+  a write root or an account.
+
 ## Submission and approval
 
 Each write goes through the contract in `management/store.mjs`. See

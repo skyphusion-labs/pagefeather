@@ -138,9 +138,11 @@ async function setup(body, { document = addMetadata, add = switches, change, wra
   }
 }
 
-const noStart = async (body) => {
+// A run starts after the answer. With `service`, the check first waits for each run to end.
+const noStart = async (body, service) => {
   const before = spawnCount();
   const result = await body();
+  await service?.stop();
   assert.equal(spawnCount(), before, 'a process started');
   return result;
 };
@@ -330,7 +332,7 @@ for (const [label, change] of Object.entries({
 })) {
   Deno.test('W5 a change of ' + label + ' between approval and claim starts nothing', () => setup(async f => {
     const sent = await f.submit();
-    const result = await noStart(() => f.approve(sent));
+    const result = await noStart(() => f.approve(sent), f.service);
     assert.ok(['refused', 'unavailable'].includes(result.kind), result.kind);
     assert.equal(f.rows('operations')[0].state, 'queued');
   }, { wrap: afterApproval(change) }));
@@ -344,7 +346,7 @@ const claims = {
 for (const [label, claim] of Object.entries(claims)) {
   Deno.test('W6 a claim that is ' + label + ' starts nothing', () => setup(async f => {
     const sent = await f.submit();
-    await noStart(() => f.approve(sent));
+    await noStart(() => f.approve(sent), f.service);
     assert.deepEqual(readdirSync(f.addProfiles[0].writeRoot), []);
   }, { wrap: store => ({ ...store, operations: { ...store.operations, claim } }) }));
 }
@@ -365,7 +367,7 @@ Deno.test('W6 a private folder that is already there starts nothing', () => setu
   const end = await noStart(async () => {
     assert.equal((await f.approve(sent)).kind, 'started');
     return f.ended(sent);
-  });
+  }, f.service);
   assert.equal(end.state, 'unknown');
 }));
 

@@ -69,8 +69,9 @@ two environment names and the projector. A request selects an id and gives
 typed values. It cannot give an argument, a path, a flag or a provider id.
 An id that is not in the table starts no process.
 
-The table has two rows: `site status`, and the preflight of `site add` on
-`cloudflare`.
+The table has three rows: `site status`, the preflight of `site add` on
+`cloudflare`, and the add of a new site on `cloudflare`. The add is the one
+row that writes. A status or preflight call cannot start it.
 
 The preflight row is live only when the packaged metadata gives the
 `cloudflare` variant of `site add` the class `remote-preflight`. That class
@@ -83,7 +84,8 @@ The metadata also gives the same variant the class `remote-add`, for a real
 add of a new SQLite site. The `--json` envelope of that add has the list
 `made` (the
 [operator guide](../guide/operator.md#resume-a-standalone-npm-install) names
-the words).
+the words). The add row is live only with that class, and only the local
+service can use it. See [site add](../../management/README.md#site-add).
 
 A tenant gets the preflight only when the host turns it on, gives an empty
 and private work folder, and gives the tenant a profile of its own: account
@@ -114,6 +116,8 @@ each start; if it fails, no process starts and the log has
 | Processes at one time, host and tenant | 4 and 2, no queue, both rows |
 | Time and output of a preflight | 30 seconds, 64 KiB, not joined |
 | Preflight starts in 60 seconds, tenant and host | 10 and 30 |
+| Time and output of an add | 2400000 ms, 1 MiB |
+| Adds at one time, host and tenant | 2 and 1, inside the process limits above |
 
 The limit of starts counts each accepted request, also one that the folder
 check then refuses. A request that gets `busy` is not counted.

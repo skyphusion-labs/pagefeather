@@ -15,6 +15,8 @@ const rate = 'management/preflight-rate.mjs', executor = 'management/execution.m
 const unit = 'management/commands_test.mjs', packed = 'management/preflight-packed_test.mjs';
 const meta = 'deploy/provision/command-metadata_test.mjs';
 const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs', http = 'management/http.mjs';
+const add = 'management/site-add.mjs', runner = 'management/node-runner.mjs', localHost = 'management/hosts/local.mjs';
+const adds = 'management/site-add_test.mjs';
 const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
 const refused = 'P12 each refused caller';
 const projected = 'P16 no text of the CLI', pool = 'P9 one pool of 2', envelope = 'P8 an envelope';
@@ -23,7 +25,7 @@ const countFirst = "      rate.started(tenant);\n      // The disk can change af
 const countLast = "      // The disk can change after the start (#4249). The folder must pass the start checks again\n      // and have the same real path.\n      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);\n      if (current?.real !== profile.real) {\n        refused('preflight_state_folder_changed');\n        return { kind: 'unavailable' };\n      }\n      rate.started(tenant);\n";
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
-  ['C01', table, "if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };", '', unit, 'P1 an id that is not'],
+  ['C01', table, "if (!Object.hasOwn(COMMANDS, id) || id === ADD_COMMAND) return { kind: 'unknown_command' };", "if (id === ADD_COMMAND) return { kind: 'unknown_command' };", unit, 'P1 an id that is not'],
   ['C02', 'management/site-status.mjs', "import { STATUS_COMMAND, commandService } from './commands.mjs';", "import { STATUS_COMMAND, commandService } from './commands.mjs';\nimport './execution.mjs';", unit, 'P1 only the command table'],
   ['C03', table, 'return Object.freeze(value);', 'return value;', unit, 'P1 the table cannot be changed'],
   ['C04', table, "item.preflightExposure === 'remote-preflight'", "item.exposure === 'local'", unit, 'P2 preflight is unavailable'],
@@ -98,6 +100,33 @@ const mutants = [
   ['C64', 'management/write-routes.mjs', "from './actions.mjs';", "from './actions.mjs';\nimport './commands.mjs';", writes, 'N20: no executor is reachable'],
   ['C65', client, "import { actions } from './actions.mjs';", "import { actions } from './actions.mjs';\nimport './commands.mjs';", routes, 'P20 the client routes'],
   ['C66', auth, "return one.allowed ? { ...one, grants } : one;", "return { ...one, allowed: true, grants: grants ?? [] };", routes, refused],
+  // The site add (#4328).
+  ['A01', table, "item.addExposure === 'remote-add'", "item.preflightExposure === 'remote-preflight'", adds, 'W9 the preflight class alone'],
+  ['A02', table, " || id === ADD_COMMAND) return { kind: 'unknown_command' };", ") return { kind: 'unknown_command' };", adds, 'W9 the preflight class alone'],
+  ['A03', table, 'return argv.length === exact.length && exact.every((word, index) => argv[index] === word);', 'return true;', adds, 'W11 the second check'],
+  ['A04', add, '!siteName.test(name)', '!name', adds, 'W11 a site name'],
+  ['A05', profile, 'return (await lstat(path)).uid === process.getuid() && await realpath(path) === path;', 'return (await lstat(path)).uid === process.getuid();', adds, 'W12 a write root that is '],
+  ['A06', profile, 'for (const path of kept) inside ||= await overlaps(profile.writeRoot, path);', '', adds, 'W12 a write root that is '],
+  ['A07', profile, 'if (readNames.has(profile.tokenEnv) || ', 'if (', adds, 'W13 '],
+  ['A08', profile, 'if (readValues.has(value) || ', 'if (', adds, 'W13 '],
+  ['A09', profile, 'if (base.accountId.toLowerCase() !== profile.accountId.toLowerCase() || ', 'if (', adds, 'W13 '],
+  ['A10', table, ' && add.siteAdd === SITE_ADD_SWITCH', '', adds, 'W18 one switch off'],
+  ['A11', add, "tag === 'v' + version && hex64.test(pin.sha256Wp ?? '')", "tag === 'v' + version", adds, 'W5 a pin that names no bundle'],
+  ['A12', add, 'JSON.stringify([version, tag, bundle, ', 'JSON.stringify([version, tag, ', adds, 'W5 each input changes'],
+  ['A13', add, 'configRevision: second }));', 'configRevision: revision }));', adds, 'W5 a change of '],
+  ['A14', add, "if (claimed.kind !== 'won') return { kind: claimed.kind };", '', adds, 'W6 a claim that is '],
+  ['A15', add, 'await mkdir(paths.folder, { mode: 0o700 });', "await mkdir(paths.folder, { mode: 0o700, recursive: true });\n      await writeFile(paths.started, '', { mode: 0o600 });\n      await (await import('node:fs/promises')).rm(paths.started);", adds, 'W6 a private folder that is already there'],
+  ['A16', add, 'const some = made.length > 0;', 'const some = false;', adds, 'W15 exit '],
+  ['A17', add, "code === 0 ? (some ? 'completed' : 'unknown')", "code === 0 ? 'completed'", adds, 'W15 exit '],
+  ['A18', add, 'paths.envelope), name);', 'paths.envelope).then(value => (log(value.result?.error?.message), value)), name);', adds, 'W16 no reply'],
+  ['A19', add, 'if (mine >= TENANT_ADDS || total >= HOST_ADDS) return null;', 'if (total >= HOST_ADDS) return null;', adds, 'W19 one add of a tenant'],
+  ['A20', table, 'maxBytes: row.maxBytes, keep });', 'maxBytes: row.maxBytes });', adds, '#4328 an approved add starts'],
+  ['A21', runner, "process.on('SIGINT', () => {});", '', adds, 'W14 SIGINT and SIGHUP'],
+  ['A22', runner, "for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});", '', adds, 'W14 a supervisor with no parent'],
+  ['A23', add, 'while (active.size) await Promise.allSettled([...active]);', '', adds, 'W14 a stop waits'],
+  ['A24', add, 'export const SITE_ADD_TIMEOUT = 2400000;', 'export const SITE_ADD_TIMEOUT = 2399999;', adds, 'W14 the time limit is above'],
+  ['A25', localHost, "const recovered = await store.operations.recoverAdds({ actor: 'service' });", "const recovered = { kind: 'done', left: [] };", adds, 'W7 at a start'],
+  ['A26', localHost, 'if (!await file.tryLock(true)) {', 'if (false) {', adds, 'W7 a second service'],
 ];
 
 refuseRepeatedIds(mutants);

@@ -120,7 +120,9 @@ also at a limit.
 ## Add a site
 
 The store can hold a request for a new site, and its approval and run (#4327).
-No route and no executor use it yet.
+The local service can run it: see
+[site add](../../management/README.md#site-add). No HTTP route submits or
+approves it yet.
 
 A site has a state, `pending` or `active`. A site that `sites.add` or an
 earlier schema made is `active`. A pending site takes no grant, enrollment,

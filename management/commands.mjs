@@ -219,10 +219,7 @@ export async function commandService({ packageRoot, version, node, sites, profil
     const row = COMMANDS[ADD_COMMAND];
     const args = row.argv.map(part => typeof part === 'string' ? part : words[part.value]);
     if (!checkArgv(ADD_COMMAND, args) || !checkAddArgv(args, words)) return { kind: 'invalid_configuration' };
-    if (!await emptyFolder(workDir)) {
-      refused('work_folder_refused');
-      return { kind: 'work_folder_refused' };
-    }
+    if (!await emptyFolder(workDir)) return refused('work_folder_refused') ?? { kind: 'work_folder_refused' };
     // No signal: a client that leaves stops nothing. Only the time limit of the row does (W14).
     return execute({ node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: workDir, args,
       env: { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: accountId }, timeout: row.timeout,
