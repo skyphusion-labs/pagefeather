@@ -43,6 +43,21 @@ Keep the [0.7.1 results](../../docs/results/runs/3469-ls1220-cli-matrix.md)
 unchanged. Render older rows separately. Ownership records for a new run
 must match the selected version and archive digest.
 
+### Private build inputs (#4158)
+
+Keep the checkout passed to `--source` clean, including ignored files. For
+published 0.7.2 cases that add a Bunny site or run Azion setup, build or
+restore, the driver verifies the source and its temporary clone. In the
+clone's `runtime` directory it runs `npm ci` with lifecycle scripts disabled.
+For Bunny it also runs `bash prepare.sh` to fetch and verify the pinned engine
+and copies the generated loader to `vendor/php_8_3.mjs`.
+
+These steps use separate private tool directories and receive no provider
+variables. They require network access to npm and the pinned engine assets.
+A failed step refuses the case before the CLI starts. The clone and its
+temporary directories are removed on exit. Supply the matching fixture
+archives and public assets separately.
+
 ## Replay a reviewed pull request build (#3755)
 
 For the historical 0.7.1 failure replay only, omit `--version` or specify `--version 0.7.1`. Add

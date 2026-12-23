@@ -1609,6 +1609,30 @@ def run_child(cmd, env, cwd, timeout):
         return None, "", "", time.time() - t0, "could not start: %s" % type(e).__name__
 
 
+def prepare_runtime(p, checkout, tmp):
+    """Build only the inputs the published installer reads from its private source clone (#4158)."""
+    if p.kind != ADD or len(p.pos) < 2:
+        return
+    bunny = p.edge == "bunny" and p.pos[1] == "add"
+    if not bunny and not (p.edge == "azion" and p.pos[1] in ("setup", "build", "restore")):
+        return
+    # No provider variables, inherited npm configuration, engine overrides or operator caches.
+    env = {"PATH": os.environ.get("PATH", ""), **private_env_dirs(tmp)}
+    runtime = os.path.join(checkout, "runtime")
+    cmd = ["npm", "ci", "--ignore-scripts", "--include=optional", "--no-audit", "--no-fund"]
+    if run_child(cmd, env, runtime, 600)[0] != 0:
+        raise CaseRefused("refused: npm ci failed in the case runtime")
+    if bunny:
+        # Same loader as runtime/deno/prepare.sh, without rebuilding the operator's supplied fixture.
+        if run_child(["bash", "prepare.sh"], env, runtime, 600)[0] != 0:
+            raise CaseRefused("refused: preparing the pinned Bunny loader failed")
+        loader = os.path.join(runtime, "vendor", "php_8_3")
+        try:
+            shutil.copyfile(loader + ".js", loader + ".mjs")
+        except OSError:
+            raise CaseRefused("refused: could not stage the Bunny loader")
+
+
 class Run:
     def __init__(self, npx_cmd, scrub, record_sites, version, accounts, header=None):
         # Resolve once from the driver, independent of cwd and the CLI source checkout.
@@ -1734,6 +1758,8 @@ class Run:
                 bad = source_problem(checkout, self.header.get("source_sha"))
                 if bad:
                     raise CaseRefused(bad)
+                if self.version == GRAMMAR_VERSION and self.header["source_sha"] == PINNED_SOURCE_SHA:
+                    prepare_runtime(p, checkout, tmp)
                 args = list(argv)
                 for i, arg in enumerate(args):
                     if arg == "--source":
