@@ -228,9 +228,11 @@ On 23 December a longer load on a test Worker found two leaks in the PHP engine.
 - **Memory.** Each request leaves some PHP objects in memory. Cloudflare can then reset the Worker's isolate for its memory use, and the requests that wait in it fail.
 - **Open files.** Each request leaves two files open. PHP can have 4,096 files open, so after about 2,040 requests every later request on that PHP runtime fails.
 
-Pagefeather now replaces a PHP runtime when it has 3,072 open files. The fix for both leaks is a new engine build ([#4234](https://github.com/skyphusion-labs/pagefeather/pull/4234)). Until a site runs that engine, the memory leak stays.
+Pagefeather now replaces a PHP runtime when it has 3,072 open files. The fix for both leaks is a new engine build ([#4234](https://github.com/skyphusion-labs/pagefeather/pull/4234)). That engine is now the default. Until a site runs it, the memory leak stays.
 
-**What we do not know:** if one of these leaks caused the four failures of the first run. Its logs no longer exist. So [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819) stays open, and it still blocks the 0.8.0 release. Check the stored result before you repeat a write that failed. See the [replay record](../results/runs/3819-writer-replay.md).
+Later on 23 December we ran the trials again with that engine, the current runtime and the reader code that is not on main yet (draft [#3797](https://github.com/skyphusion-labs/pagefeather/pull/3797)). All 4,097 writes passed on both paths. Two of the ten windows failed the full history check, because 87 reads lacked the reader evidence. See the [trial record](../results/runs/3819-main-trials.md).
+
+**What we do not know:** if one of these leaks caused the four failures of the first run. Its logs no longer exist. So [#3819](https://github.com/skyphusion-labs/pagefeather/issues/3819) stays open. It does not block the 0.8.0 release. Check the stored result before you repeat a write that failed. See the [replay record](../results/runs/3819-writer-replay.md).
 
 ### Parallel REST reads can fail on the built-in database option (#1042)
 
