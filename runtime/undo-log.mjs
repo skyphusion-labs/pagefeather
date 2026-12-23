@@ -42,7 +42,7 @@
 
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 
-const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
+const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_replica_dirty']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
 const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))';

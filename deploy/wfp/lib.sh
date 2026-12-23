@@ -848,6 +848,13 @@ render_user_parts() {
   [ -z "$site_remote" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$site_remote
   local rtune; rtune=$(remote_tuning_vars) || return 1
   [ -z "$rtune" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$rtune
+  if [ -n "${DOSQL_READERS:-}" ]; then
+    # shellcheck source=../conformance.sh
+    . "$WFP/../conformance.sh"
+    local readers
+    readers=$(ROOT="$WFP/../.." dosql_readers_var b-dosql "$s") || return 2
+    ts_vars=${ts_vars:+$ts_vars$'\n'}$readers
+  fi
   local rqframes; rqframes=$(request_frames_var) || return 1
   [ -z "$rqframes" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$rqframes
   local site_title; site_title=$(site_title_var) || return 1

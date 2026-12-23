@@ -1,0 +1,61 @@
+{
+  "name": "pf-wide-3793",
+  "main": "harness.mjs",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enable_request_signal"
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "rules": [
+    {
+      "type": "Data",
+      "globs": [
+        "**/*.zip"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "vars": {
+    "PHP_IN_DO": "on",
+    "DB_IN_DO": "on",
+    "REQUEST_FRAMES": "on",
+    "PHP_ENV": "{\"USE_ZEND_ALLOC\":\"0\"}",
+    "OBJECT_CACHE": "on",
+    "SITE_ORIGIN": "https://site.invalid",
+    "DOSQL_READERS": "16",
+    "DOSQL_OBSERVE_YIELD": "on",
+    "DOSQL_READER_METRICS": "on",
+    "PAGE_CACHE_TTL": "0",
+    "OBJECT_CACHE_L2": "off",
+    "SITE_REMOTE": "on",
+    "OPCACHE_REMOTE": "on"
+  },
+  "limits": {
+    "cpu_ms": 30000
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PHP_RUNTIME",
+        "class_name": "PhpRuntime"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PhpRuntime"
+      ]
+    }
+  ],
+  "assets": {
+    "directory": "../../runtime/build/trial-assets",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/_pf/*"
+    ]
+  }
+}

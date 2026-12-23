@@ -63,6 +63,15 @@ render() { # render <out.toml> <variant> [VAR=value ...]
       [ "$VARIANT" != b-dosql ] || remote_pack_defaults
       cd "$APP" && render_conf' > "$dst" 2> "$dst.err"
 }
+# #3793. Read replicas must be a deliberate choice for this run alone.
+ok "named throwaway renders four readers with frames" "$(render "$T/read.toml" b-dosql THROWAWAY=1 DOSQL_READERS=4 && grep -qx 'DOSQL_READERS = "4"' "$T/read.toml" && grep -qx 'REQUEST_FRAMES = "on"' "$T/read.toml" && echo 1 || echo 0)"
+ok "unset omits readers" "$(render "$T/default.toml" b-dosql && ! grep -q DOSQL_READERS "$T/default.toml" && echo 1 || echo 0)"
+for value in 0 17 01 yes; do
+  ok "reject reader count $value" "$(render "$T/no.toml" b-dosql DOSQL_READERS="$value" THROWAWAY=1 && echo 0 || echo 1)"
+done
+ok "reject readers without throwaway" "$(render "$T/no.toml" b-dosql DOSQL_READERS=4 && echo 0 || echo 1)"
+ok "reject readers without frames" "$(render "$T/no.toml" b-dosql DOSQL_READERS=4 THROWAWAY=1 REQUEST_FRAMES=off && echo 0 || echo 1)"
+ok "reject readers on b-do" "$(render "$T/no.toml" b-do DOSQL_READERS=4 THROWAWAY=1 && echo 0 || echo 1)"
 sect() { # sect <toml> <table.key>: the value as Python prints it, or None. A line parser (no tomllib: macOS python3 is
   # 3.9): [table] headers, key = value lines, values read with ast.literal_eval (strings and string arrays only).
   python3 -I -c 'import ast, re, sys

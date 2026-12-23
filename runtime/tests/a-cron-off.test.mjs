@@ -25,7 +25,7 @@ test('#1186 index.js: the alarm checks FIRST, deletes itself and returns, loggin
 	assert.ok(off < body.indexOf('armBeforeRun('), 'before the next tick is armed');
 	assert.ok(off < body.indexOf('CRON_ALARM_BUILD_KEY'), 'before anything is written');
 	assert.match(body.slice(off, off + 400), /await this\.ctx\.storage\.deleteAlarm\(\);[\s\S]*m: 'cron-off'[\s\S]*return;/);
-	assert.match(src, /const armsCron = !url\.pathname\.startsWith\('\/_'\) && !overflowed && !aCronObjectOff\(env\);/);
+	assert.match(src, /const armsCron = !\(env\.DB_IN_DO === 'on' && rendering\.has\(this\.ctx\.storage\.sql\)\) && !url\.pathname\.startsWith\('\/_'\) && !overflowed && !aCronObjectOff\(env\);/);
 });
 // #1186 review of every arm site: the #969 email-due wake armed the alarm through ctx.storage on ANY object, an
 // overflowed pool request included, against "an overflowed request never arms the cron alarm" (#296 (3)). On a
