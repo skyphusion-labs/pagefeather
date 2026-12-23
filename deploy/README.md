@@ -318,18 +318,34 @@ Each `NAME` has its own Terraform workspace, so two sites never share state.
 
 ## When a database query does not answer (#1359)
 
-On approach A (Hyperdrive), each MySQL query is bounded.
+On approach A, each MySQL query has a time limit on both Hyperdrive and direct connections.
+
+Direct connections are experimental: they have not passed their live test, and no deploy command puts one live yet.
 
 | setting | default | what it bounds |
 |---|---|---|
 | `DB_QUERY_TIMEOUT_MS` | `30000` (unset renders nothing; the engine default stands) | How long one query may take, in milliseconds. Digits only, 1 to 600,000. Rendered when set, on variant `a`, on `deploy/wfp` kind a, and on one-click. A bad value stops the deploy and names this setting. Recorded: a later deploy that leaves it out is refused as a difference. |
 
-**On the bound:**
-- the connection is destroyed and never reused;
-- the statement fails as a lost connection (MySQL error 2013), so WordPress gets a database error instead of a request that never ends;
-- the statement is not retried;
-- inside a transaction, the rest of that request fails, as for any lost connection;
-- the Worker logs `@event query-timeout`.
+When the query reaches the limit, the Worker destroys the connection and reports MySQL error 2013 to WordPress. It never retries the statement or reuses the connection. A lost connection inside a transaction also fails the rest of that request.
+
+**Check the Worker log.** Hyperdrive logs `@event` set to `query-timeout`. A direct connection logs `@event` set to `mysql-direct-failure` with `reason` set to `query_timeout` and `errno` set to `2013`. A direct failure returns HTTP 503 to the visitor.
+
+Each direct failure event includes only the event name, a fixed `reason` from the table below and a numeric `errno` (zero when unavailable). It omits `ms`, credentials and server messages.
+
+| Direct reason | What the bridge observed |
+|---|---|
+| `config_invalid` | The transport settings are invalid. No login was attempted. |
+| `name_not_found` | The socket reported `ENOTFOUND`. Whether Cloudflare reports this code is unverified. |
+| `tcp_refused` | The connection failed before a greeting or the cause is unknown. A bad host name and a firewall can look the same. |
+| `greeting_invalid` | The initial handshake was malformed or unsupported. |
+| `greeting_refused` | The server sent an error in its first packet. |
+| `no_tls_offered` | The server did not advertise TLS. |
+| `tls_refused` | The TLS upgrade failed. This alone cannot identify a certificate problem. |
+| `plugin_refused` | The bridge refused the authentication plugin or a plugin switch. |
+| `auth_refused` | The authentication phase failed. This alone does not prove a bad password. |
+| `connect_timeout` | The connection or handshake exceeded its time limit. |
+| `query_timeout` | The query exceeded its time limit. |
+| `query_failed` | The direct query failed and the bridge could no longer use the connection. |
 
 **Why it exists:** a query that never answers held its PHP run, and with it the isolate's PHP lock. Every later request on that isolate was then refused with a 503, for as long as the isolate lived (cf759hl, #1277: one isolate for 56 minutes).
 

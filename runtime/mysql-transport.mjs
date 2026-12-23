@@ -1,7 +1,7 @@
 // #3748. Direct MySQL is opt-in. Never infer a route from a leftover binding.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { directEndpoint } from '../deploy/provision/mysql-endpoint.mjs';
-import { CAP_ERRNOS, CONNECT_MS } from './connector.mjs';
+import { CAP_ERRNOS, CONNECT_MS, QueryTimeout } from './connector.mjs';
 
 const keys = ['MYSQL_DIRECT_HOST', 'MYSQL_DIRECT_DATABASE', 'MYSQL_DIRECT_USER', 'MYSQL_DIRECT_PASSWORD'];
 const context = new AsyncLocalStorage();
@@ -35,9 +35,41 @@ export async function guardMysql(env, serve, lean = true) {
 	});
 }
 
-export function directFailure(e) {
+// #4322, C12/C18. Only our own phase constants cross the boundary. The
+// TLS step cannot distinguish a certificate refusal from another failure
+// during upgrade. An ordinary connection refusal is not proof of a firewall.
+const unavailable = 'db_tcp_refused_or_timeout';
+const probeCodes = new Map([
+	['name_not_found', 'db_name_not_found'],
+	['tcp_refused', unavailable],
+	['greeting_invalid', unavailable],
+	['greeting_refused', unavailable],
+	['no_tls_offered', 'db_no_tls_offered'],
+	['tls_refused', 'db_tls_refused'],
+	['plugin_refused', 'db_auth_refused'],
+	['auth_refused', 'db_auth_refused'],
+	['connect_timeout', unavailable],
+	['query_timeout', unavailable],
+	['query_failed', unavailable],
+	['config_invalid', unavailable],
+]);
+// Azure is the only approved endpoint. No verified Azure firewall number
+// yet. 1130 alone is not evidence. Only a complete first ERR can map here.
+const greetingCodes = new Map([[1045, 'db_auth_refused']]);
+const failures = new WeakSet();
+export function directProbeCode(e) {
+	if (!failures.has(e)) return unavailable;
+	if (e.reason === 'greeting_refused') return greetingCodes.get(e.errno) ?? unavailable;
+	return probeCodes.get(e.reason) ?? unavailable;
+}
+
+export function directFailure(e, reason = 'config_invalid') {
+	if (failures.has(e)) return e;
+	if (!probeCodes.has(reason)) reason = 'tcp_refused';
+	if (e instanceof QueryTimeout) reason = 'query_timeout';
 	const errno = Number.isInteger(e?.errno) && e.errno >= 0 && e.errno <= 65535 ? e.errno : 0;
-	const error = Object.assign(new Error('MYSQL_DIRECT_UNAVAILABLE'), { errno, capFull: CAP_ERRNOS.has(errno), noRetry: true });
+	const error = Object.freeze(Object.assign(new Error('MYSQL_DIRECT_UNAVAILABLE'), { reason, errno, capFull: CAP_ERRNOS.has(errno), noRetry: true }));
+	failures.add(error);
 	const state = context.getStore();
 	if (state && !state.error) state.error = error;
 	return error;
@@ -51,30 +83,37 @@ export async function connectDirect(env, LeanMysql, connect) {
 		tcp = connect(directEndpoint(env.MYSQL_DIRECT_HOST), { secureTransport: 'starttls' });
 		client = new LeanMysql(tcp);
 		client.direct = true;
+		client.directPhase = 'tcp_refused';
 		const handshake = client.handshake(env.MYSQL_DIRECT_USER, env.MYSQL_DIRECT_PASSWORD, env.MYSQL_DIRECT_DATABASE, async () => {
-			if (client.closed) throw directFailure();
+			if (client.closed) throw directFailure(null, 'tls_refused');
 			client.reader.releaseLock();
 			client.writer.releaseLock();
 			const tls = tcp.startTls();
 			client.socket = tls;
-			if (!tls.opened || typeof tls.opened.then !== 'function') throw directFailure();
+			if (!tls.opened || typeof tls.opened.then !== 'function') throw directFailure(null, 'tls_refused');
 			await tls.opened;
-			if (client.closed) throw directFailure();
+			if (client.closed) throw directFailure(null, 'tls_refused');
 			client.inbuf = new Uint8Array(0);
 			client.reader = tls.readable.getReader();
 			client.writer = tls.writable.getWriter();
 			client.verified = true;
+			client.directPhase = 'auth_refused';
 		});
 		// Close even a socket that never answers. The outer connector alone
 		// cannot destroy a client it has not yet received.
-		await Promise.race([handshake, new Promise((_, reject) => {
-			timer = setTimeout(() => reject(new Error('MYSQL_DIRECT_TIMEOUT')), CONNECT_MS - 100);
+		// A resolver error may reach opened while the packet read still waits.
+		await Promise.race([Promise.all([tcp.opened, handshake]), new Promise((_, reject) => {
+			timer = setTimeout(() => reject(directFailure(null, 'connect_timeout')), CONNECT_MS - 100);
 		})]);
-		if (!client.verified) throw directFailure();
+		if (!client.verified) throw directFailure(null, 'tls_refused');
 		return client;
 	} catch (e) {
 		if (client) client.destroy();
 		else if (tcp) { try { tcp.close().catch(() => {}); } catch {} }
-		throw directFailure(e);
+		const phase = client?.directPhase ?? 'tcp_refused';
+		// L3 still needs to measure whether cloudflare:sockets reports
+		// ENOTFOUND. Without that signal the probe returns the generic code.
+		const dns = phase === 'tcp_refused' && e?.code === 'ENOTFOUND';
+		throw directFailure(e, dns ? 'name_not_found' : phase);
 	} finally { clearTimeout(timer); }
 }
