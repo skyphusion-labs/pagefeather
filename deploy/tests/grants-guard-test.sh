@@ -99,7 +99,7 @@ mut "the guard result is ignored" '< "$f" && rc=0' '< "$f"; rc=0'
 # Wiring: deploy.sh runs the guard for variant a, after the origin check and the token, and BEFORE the install.
 oc=$(grep -n '^origin_check "\$URL" "\$SITE_ORIGIN" || exit 1' "$DEPLOY" | tail -1 | cut -d: -f1)
 gg=$(grep -n 'pf_grants_guard "\$URL" "\$SPIKE_TOKEN" "\$MYSQL_DATABASE"' "$DEPLOY" | head -1 | cut -d: -f1)
-ins=$(grep -n '^install_wordpress "\$URL" || exit 1' "$DEPLOY" | head -1 | cut -d: -f1)
+ins=$(grep -n '^install_wordpress "\$URL" || {' "$DEPLOY" | head -1 | cut -d: -f1)
 ok "deploy.sh: the origin check, then the grants guard, then the install" "$([ -n "$oc" ] && [ -n "$gg" ] && [ -n "$ins" ] && [ "$oc" -lt "$gg" ] && [ "$gg" -lt "$ins" ] && echo 1 || echo 0)"
 ok "deploy.sh: the guard is for VARIANT=a only" "$(sed -n "$((gg - 4)),$((gg))p" "$DEPLOY" | grep -q 'if \[ "\$VARIANT" = a \]; then' && echo 1 || echo 0)"
 ok "deploy.sh: a refusal exits 1 (the install never runs)" "$(grep -F 'REFUSED (the grants guard, #2305); nothing was installed' "$DEPLOY" | grep -q 'exit 1' && echo 1 || echo 0)"

@@ -554,11 +554,14 @@ deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite'
 grants_guard() {  # grants_guard <origin> <token> <database>: the grants guard (#1545) for a tier that site add does not guard; FAIL CLOSED (MUST 6, F4)
   local f code try=0 rc=1
   f=$(mktemp); chmod 600 "$f"
-  while [ "$try" -lt 3 ]; do
+  # #2748: the one retry rule (pf_grants_retry), read from the release under test. If it cannot be read there is one try: fail closed.
+  # shellcheck source=../../deploy/lib/grants-guard.sh
+  declare -F pf_grants_retry >/dev/null || . "$PFD/deploy/lib/grants-guard.sh"
+  while :; do
     try=$((try + 1))
     code=$(printf 'header = "x-spike-token: %s"\n' "$2" | curl -q -s -K - -m 90 -A pf-box-grants/1 -o "$f" -w '%{http_code}' "$1/_sqlimport?grants=1") || code=000
-    case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
-    break
+    pf_grants_retry "$code" "$try" "$f" || break
+    sleep "${GRANTS_RETRY_S:-10}"
   done
   if [ "$code" != 200 ]; then
     log "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries: the site is REFUSED (fail closed)"
@@ -983,8 +986,9 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
   return $rc
 }
-upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($PFD) over the site the old release built; non-zero = it failed. Runs at the top level of the job (cwd $PFD)
+upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($PFD) over the site the old release built; non-zero = it failed, with the class word in UPG_CLASS. Runs at the top level of the job (cwd $PFD)
   local s=$1 t=$2 line
+  UPG_CLASS=other   # pagefeather#4108: a failure before the deploy has no deploy log to read
   line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s-new" wc | tail -1) || { log "prepare-content FAILED (upgrade)"; return 1; }
   case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line (upgrade): refused"; return 1;; esac
   case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter (upgrade): refused"; return 1;; esac
@@ -995,8 +999,25 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
       a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site update "$s" ) ;;
       *) deploy/wfp/site update "$s" ;;
     esac ) > "$O/upgrade-deploy.log" 2>&1
-  local rc=$?; log "upgrade_deploy_${s}_exit:$rc"
+  local rc=$? c=""
+  if [ "$rc" != 0 ]; then UPG_CLASS=$(upgrade_log_class "$O/upgrade-deploy.log"); c=" class=$UPG_CLASS"; fi
+  log "upgrade_deploy_exit:$rc site=$s$c"   # the site is its own word: joined to the key it can make a run of 32 characters, which the public log withholds
   return $rc
+}
+upgrade_log_class() {  # <upgrade-deploy.log>: ONE word from a FIXED list for a failed upgrade deploy (pagefeather#4108); no log text ever leaves. data-import | build-not-live | unreachable | home-check | upload | build-failed | install, else the word of add_log_class. The patterns are the fixed stop lines of deploy/deploy.sh, deploy/wfp/site and deploy/wfp/lib.sh (wait_site, wait_build)
+  local f=$1 w
+  # a database that may be PARTIAL outranks the failure that started the rollback
+  if LC_ALL=C grep -aqE '^site [^ ]+: (DATA RESTORE FAILED|the data restore FAILED)' "$f" 2>/dev/null; then echo data-import; return 0; fi
+  # the FIRST stop line wins: a rollback that follows prints its own wait lines
+  w=$(LC_ALL=C awk '
+    /^site [^ ]+: upload failed:/ || /^deploy: the upload failed/ { print "upload"; exit }
+    /^the new (build|worker build) [^ ]+ did not go live in / { print "build-not-live"; exit }
+    /^could not reach [^ ]+ to read / || /^site [^ ]+: could not reach [^ ]+ to read the home page/ || /^the site did not answer in [0-9]+ s/ { print "unreachable"; exit }
+    /^site [^ ]+: the site did not answer 200 after the update/ { print "home-check"; exit }
+    /^build\.sh failed:/ || /^prepare\.sh failed/ || /^opcache\.sh failed/ || /^site [^ ]+: the build failed/ { print "build-failed"; exit }
+    /^deploy: the WordPress install failed/ { print "install"; exit }
+  ' "$f" 2>/dev/null)
+  if [ -n "$w" ]; then echo "$w"; else add_log_class "$f"; fi
 }
 upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP. ernst review 6379340184: on a MySQL tier the failed add stopped the tier and removed the site (failed_site_remove), so the retry first needs (F1) the tier.stop THIS add wrote cleared, and only once (F2) the remove is read back as finished: the site is out of ADDED (addsite and failed_site_remove keep that list; it is never hand-edited here). A remove that did not finish means no second add, and finalize removes the site
   local rc la=$O/add-$SITE_WP.log pre_stop=0 jl ADD_CLASS1   # ADD_CLASS1 is local: addsite reads it only during THIS call
@@ -1056,7 +1077,7 @@ upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content go
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py seed "$O/upgrade-before.json" ) > "$O/upgrade-seed.log" 2>&1
   rc=$?; log "arm upgrade_seed_exit:$rc"
   [ $rc = 0 ] || { jobfail "arm upgrade: the seed on the old release failed (exit $rc)"; return 1; }
-  upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of $PF_SHA over the site failed"; return 1; }
+  upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of ${PF_SHA:0:12} over the site failed class=$UPG_CLASS"; return 1; }   # a full 40-hex sha makes the public line "[withheld: long token]" (#4108)
   ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$UPGRADE_DB_VERSION" EXPECT_DB_MODE="$UPGRADE_DB_MODE"; export ADMIN_PASSWORD B EXPECT_DB_VERSION EXPECT_DB_MODE; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py check "$O/upgrade-before.json" "$O/upgrade-after.json" ) > "$O/upgrade-check.log" 2>&1
   rc=$?; UPG_WIN_END=$(date -u +%FT%TZ); log "arm upgrade_check_exit:$rc window end $UPG_WIN_END"
   [ $rc = 0 ] || jobfail "arm upgrade: the check after the upgrade failed (exit $rc)"
