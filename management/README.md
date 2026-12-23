@@ -181,8 +181,8 @@ HTTP listener and the installed CLI with simulated provider responses.
 
 The local service can add one new SQLite site on `cloudflare` with the npm
 CLI. A tenant submits the request and a second person approves it. The service
-then starts the CLI one time and records how it ended. No operator command
-settles an add yet.
+then starts the CLI one time and records how it ended. The operator commands
+below inspect and settle an add.
 
 The add is off by default. It needs all of these:
 
@@ -294,6 +294,59 @@ All routes need a bearer token. Each path starts with
   add.
 - The list of sites gives each site ID with its state. `pending` means that an
   add holds the name.
+
+### Operator commands of an add
+
+Use these for an add that is `unknown`, `refused`, `failed` or `partial`, and to
+take the secrets of a site from the service machine. They run on that machine,
+as the user of the service. No HTTP route runs them.
+
+Each command starts with `pagefeather manage add` and takes
+`--provider local --tenant <id> --site <name> --operation <id>`. Give
+`--config <file>`, or set `PF_MANAGEMENT_STATUS_CONFIG`. `inspect`, `finish`,
+`settle` and `remove` also need the write token in the variable of `tokenEnv`.
+
+| Command | What it does |
+| --- | --- |
+| `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, and what the account holds for this add. It changes nothing and prints no secret. |
+| `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. |
+| `settle --state <state> --evidence <word>` | Record how the add ended. See the words below. |
+| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. |
+| `hand-over [--out <file>]` | Give the site token and the administrator login, write an audit row with no value, and remove the private folder of the add. `--out` names a new file, with mode 600, outside the write root. Without it, the secrets go to a terminal, never to a pipe. |
+
+| Evidence | States | The command checks |
+| --- | --- | --- |
+| `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. The site name is free again. |
+| `site_answers` | `completed` | The Worker has the tag of this add and the site answers at its `workers.dev` address. |
+| `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
+
+If a run was killed:
+
+1. Start the service one time, so that the add is `unknown` and not `running`.
+2. Run `add inspect`. Wait while it shows `child: can still run`.
+3. Run `add finish --yes`. Then run
+   `add settle --state completed --evidence site_answers`.
+4. If `finish` is refused or does not complete, run `add remove --yes`. Then run
+   `add settle --state failed --evidence nothing_left`.
+5. Run `add hand-over`.
+
+Limits:
+
+- `finish`, `settle`, `remove` and `hand-over` change nothing until something
+  shows that no run of the add is alive: its saved reply, a lock of a process
+  that is gone, or the end of the time limit. When none of these is there, wait
+  up to 41 minutes from the start of the run.
+- This looks at the process of the CLI. It does not look at a process that the
+  CLI itself started.
+- `finish` needs the retry file and its upload record. A run that stopped
+  before the upload cannot be finished: use `remove`.
+- `remove` needs a record of the nonce in the private folder. With no record, it
+  deletes nothing. Delete by hand what `inspect` names, after you check it.
+- With no record of the nonce, a preflight probe Worker of another add also
+  stops `nothing_left`.
+- `hand-over` is for a `completed` add, or for an add that is settled as
+  `nothing_left`. The folder of an add that ended as `left_as_named` stays.
+- These commands were tested with a simulated provider, not with a live account.
 
 ## Submission and approval
 

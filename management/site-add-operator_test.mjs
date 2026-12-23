@@ -423,6 +423,9 @@ Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no va
     await f.secrets();
     const out = join(f.dir, 'secrets.json');
     await refused(f.add('hand-over', ['--out', out]), /completed add/);
+    // The store has the same rule.
+    assert.equal((await f.store.operations.handOver({ claimId: id(), actor: 'op', tenant: 't', site: 'blog',
+      operationId: f.operationId })).kind, 'refused');
     f.provider.made();
     await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
     await refused(f.add('hand-over'), /Give --out/);
@@ -497,6 +500,7 @@ await withLock(after('--state'), args[2], async () => {
   if (existsSync(retry + '.lock')) throw new Error('locked');
   writeFileSync(retry + '.lock', JSON.stringify({ pid: process.pid }), { flag: 'wx', mode: 0o600 });
   if (!args.includes('--resume')) {
+    if (existsSync(retry)) throw new Error('a second add with no --resume');
     writeFileSync(retry, JSON.stringify({ account: process.env.CLOUDFLARE_ACCOUNT_ID, name: args[2], nonce: '${NONCE}' }), mode);
     writeFileSync(retry + '.upload', JSON.stringify({ nonce: '${NONCE}' }), mode);
     writeFileSync(after('--token-file'), '${SITE_TOKEN}\\n', mode);

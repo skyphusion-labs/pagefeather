@@ -2,7 +2,7 @@
 // A read that failed is never read as "not there". Only a resource that holds the nonce or
 // the tag of the add is deleted (SM-18), and each one is read back as gone (SM-20).
 import { cfFetch } from '../../deploy/provision/cf.mjs';
-import { deleteR2Bucket } from '../../deploy/provision/ops.mjs';
+import { deleteSiteResource } from '../../deploy/provision/ops.mjs';
 import { ABSENT_GAP_MS, PROBE_PREFIX, READBACK_BOUND_MS, TAG, listInventory, mediaBucketFor, ocKvTitleFor }
   from '../../deploy/provision/standalone.mjs';
 
@@ -88,23 +88,13 @@ export async function readAccount(ctx, site, nonce) {
 // The order: the Worker first, so that nothing still binds the data when it goes.
 const ORDER = ['worker', 'reservation', 'kv', 'bucket', 'probe'];
 
-async function erase(ctx, item) {
-  const account = `/accounts/${ctx.acct}`;
-  if (item.kind === 'bucket') return void await deleteR2Bucket(ctx, item.name);
-  const path = {
-    worker: `${account}/workers/scripts/${item.name}`, probe: `${account}/workers/scripts/${item.name}`,
-    reservation: `${account}/workers/workers/${item.id}`, kv: `${account}/storage/kv/namespaces/${item.id}`,
-  }[item.kind];
-  await cfFetch(ctx.token, 'DELETE', path, { fetchImpl: ctx.fetchImpl });
-}
-
 // Delete each resource of this add in one reading, then read until none of them is there.
 // The reply of a delete is not the proof. Resolves to the resources that are still there,
 // or null when the account did not answer in the time.
 export async function removeOwn(ctx, site, nonce, reading, sleep) {
   const own = reading.found.filter(item => item.ours).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
   for (const item of own) {
-    try { await erase(ctx, item); } catch { /* The read back decides. */ }
+    try { await deleteSiteResource(ctx, item); } catch { /* The read back decides. */ }
   }
   for (let waited = 0; ; waited += POLL_MS) {
     const now = await readAccount(ctx, site, nonce);

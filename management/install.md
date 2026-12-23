@@ -287,7 +287,8 @@ again to end it. While another command holds the record, a command does not open
 | --- | --- |
 | `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. A tenant or site id has 1 to 256 of `A-Z a-z 0-9 _ -`, so that it fits in a link. |
 | `tenant list` | Show each tenant with its counts. `status` shows the same lines. |
-| `site list` | Show the sites of a tenant. An empty list does not prove that there are none. |
+| `site list` | Show the sites of a tenant, with the state of a site that is not active. An empty list does not prove that there are none. |
+| `add inspect`, `add finish`, `add settle`, `add remove`, `add hand-over` | Local only. End a site add that did not complete, and take its secrets. See [site add](README.md#operator-commands-of-an-add). |
 | `enroll` | Enroll a site with its exact `https` admin origin. It is refused while the site is suspended. |
 | `policy` | Show or set `--self-confirm yes\|no`. |
 | `suspend` | Stop the site. A queued change cannot start. |

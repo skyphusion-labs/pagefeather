@@ -544,6 +544,18 @@ export async function deleteR2Bucket(ctx, name) {
 
 // Delete the proxied originless routing record(s) for a hostname on the SaaS zone.
 // #782: delete a site's Cloudflare for SaaS custom hostname by its id. Absent (404) is done.
+// One resource of a site, by the name or the id that a reading of the account gave (#4331).
+// The reply is not the proof: the caller reads the account again.
+export async function deleteSiteResource(ctx, { kind, name, id }) {
+  if (kind === 'bucket') return void await deleteR2Bucket(ctx, name);
+  const account = `/accounts/${ctx.acct}`;
+  const path = {
+    worker: `${account}/workers/scripts/${name}`, probe: `${account}/workers/scripts/${name}`,
+    reservation: `${account}/workers/workers/${id}`, kv: `${account}/storage/kv/namespaces/${id}`,
+  }[kind];
+  await cfFetch(ctx.token, 'DELETE', path, { fetchImpl: ctx.fetchImpl });
+}
+
 export async function deleteCustomHostname(ctx, { saasZoneId, id }) {
   const r = await cfFetch(ctx.token, 'DELETE', `/zones/${saasZoneId}/custom_hostnames/${id}`, { fetchImpl: ctx.fetchImpl });
   if (r.ok || r.status === 404) return { customHostname: id, deleted: r.ok };
