@@ -55,7 +55,7 @@ for (const [name, adapter] of Object.entries(adapters)) {
     const publicGet = path => handle(new Request('https://example.org/api/v1/' + path));
     assert.equal((await publicGet('health')).status, 200);
     assert.deepEqual(await (await publicGet('openapi.json')).json(), openapi());
-    assert.equal(Object.keys(openapi().paths).length, 5);
+    assert.equal(Object.keys(openapi().paths).length, 7);
     assert.equal((await handle(request('operations'))).status, 200);
     assert.equal((await handle(request('operations/one'))).status, 200);
     assert.equal((await handle(request('status', { headers: {} }))).status, 401);

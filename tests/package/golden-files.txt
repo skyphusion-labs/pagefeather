@@ -71,6 +71,7 @@ management/bundle/dist/local/service.mjs
 management/bundle/manifest.json
 management/bundle/verify.mjs
 management/bunny-driver.mjs
+management/client-routes.mjs
 management/commands.mjs
 management/d1-driver.mjs
 management/execution.mjs

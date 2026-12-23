@@ -14,7 +14,13 @@ const table = 'management/commands.mjs', result = 'management/preflight-result.m
 const rate = 'management/preflight-rate.mjs', executor = 'management/execution.mjs';
 const unit = 'management/commands_test.mjs', packed = 'management/preflight-packed_test.mjs';
 const meta = 'deploy/provision/command-metadata_test.mjs';
+const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs', http = 'management/http.mjs';
+const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
+const refused = 'P12 each refused caller';
 const projected = 'P16 no text of the CLI', pool = 'P9 one pool of 2', envelope = 'P8 an envelope';
+// The count of a start, moved after the wait for the folder check (#4259).
+const countFirst = "      rate.started(tenant);\n      // The disk can change after the start (#4249). The folder must pass the start checks again\n      // and have the same real path.\n      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);\n      if (current?.real !== profile.real) {\n        refused('preflight_state_folder_changed');\n        return { kind: 'unavailable' };\n      }\n";
+const countLast = "      // The disk can change after the start (#4249). The folder must pass the start checks again\n      // and have the same real path.\n      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);\n      if (current?.real !== profile.real) {\n        refused('preflight_state_folder_changed');\n        return { kind: 'unavailable' };\n      }\n      rate.started(tenant);\n";
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
   ['C01', table, "if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };", '', unit, 'P1 an id that is not'],
@@ -64,7 +70,34 @@ const mutants = [
   ['C44', table, "if (await overlaps(workDir, path)) throw", 'if (false) throw', unit, '#4243 a work folder '],
   ['C45', table, '!STATE_DIR.test(site.stateDir)', '!isAbsolute(site.stateDir)', unit, 'P14 a state folder with a control character'],
   ['C46', profile, 'STATE_DIR.test(profile.stateDir);', 'isAbsolute(profile.stateDir);', unit, 'P14 a state folder with a control character'],
-  ['C47', 'management/hosts/local.mjs', 'return siteStatusService({ packageRoot, version, node, sites, environment });', 'return siteStatusService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
+  ['C47', 'management/hosts/local.mjs', 'return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment });', 'return commandService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
+  // The state folders are read again (#4249).
+  ['C67', table, 'if (current?.real !== profile.real) {', 'if (false) {', unit, '#4249 the state folder is read again'],
+  ['C68', table, 'if (current?.real !== profile.real) {', 'if (!current) {', unit, '#4249 the state folder is read again'],
+  ['C69', table, countFirst, countLast, unit, '#4259 two preflights at one time'],
+  ['C70', table, countFirst, countLast, unit, '#4259 a refused state folder'],
+  ['C71', profile, 'real: await exactFolder(profile.stateDir)', 'real: await folder(profile.stateDir)', unit, 'the parent has another case'],
+  ['C72', profile, "catch(() => Symbol('unread folder'))", 'catch(() => null)', unit, '#4260 two reads of a folder'],
+  // The client routes (#3234).
+  ['C48', client, "if (!caller.allowed) return refusal(caller);", 'caller.grants ??= [];', routes, refused],
+  ['C49', client, "if (!decision.allowed) return refusal(decision);", '', routes, 'P12 a bad body with no grant'],
+  ['C50', client, "[403, { error: { kind: 'forbidden' } }];", "[403, { error: { kind } }];", routes, refused],
+  ['C51', client, "if (name === 'sites' && !held.tenantWide && !held.sites.length) return refusal({ kind: 'forbidden' });", '', routes, refused],
+  ['C52', client, 'site: null, action: actions.preflight });', 'site: null, action: actions.siteRead });', routes, 'P13 each grant'],
+  ['C53', client, 'const held = grantsOf(caller.grants, actions.siteRead);', 'const held = grantsOf(caller.grants, caller.grants[0]?.action);', routes, 'P13 each grant'],
+  ['C54', client, 'ids.filter(id => held.tenantWide || held.sites.includes(id))', 'ids', routes, 'P15 the site list'],
+  ['C55', 'management/sql-store.mjs', "'SELECT id FROM sites WHERE tenant = ? ORDER BY id', [tenant]", "'SELECT id FROM sites WHERE tenant = ? OR 1 ORDER BY id', [tenant]", routes, 'P15 the site list'],
+  ['C56', client, "return [200, { kind: 'preflight', ...result.result }];", "return [200, { kind: 'preflight', ...result.result, raw: result }];", routes, 'P16 a reply'],
+  ['C57', client, "needs === 'tenant' && !held.tenantWide", 'false', routes, 'P18 capabilities show'],
+  ['C58', client, "[...new Set(grants.map(grant => grant.action))].sort()", 'Object.values(actions)', routes, 'P18 capabilities show'],
+  ['C59', client, 'Boolean(preflight?.available(tenant))', 'Boolean(preflight)', routes, 'P18 a tenant with no profile'],
+  ['C60', client, "if (!preflight?.available(tenant)) return refuse(501, 'capability_unavailable');", "if (!preflight) return refuse(501, 'capability_unavailable');", routes, 'P18 a tenant with no profile'],
+  ['C61', table, 'if (preflight !== true || !live.has(PREFLIGHT_COMMAND)) return undefined;', 'if (!live.has(PREFLIGHT_COMMAND)) return undefined;', routes, 'P18 the switch off'],
+  ['C62', http, 'preflight: preflight?.schema }));', "preflight: preflight?.schema && { ...preflight.schema, summary: String(Math.random()) } }));", routes, 'P19 the description'],
+  ['C63', client, "const oneName = /^\\s*\\{\\s*\"name\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"\\s*\\}\\s*$/;", "const oneName = /name|attach/;", routes, 'the preflight route takes one name'],
+  ['C64', 'management/write-routes.mjs', "from './actions.mjs';", "from './actions.mjs';\nimport './commands.mjs';", writes, 'N20: no executor is reachable'],
+  ['C65', client, "import { actions } from './actions.mjs';", "import { actions } from './actions.mjs';\nimport './commands.mjs';", routes, 'P20 the client routes'],
+  ['C66', auth, "return one.allowed ? { ...one, grants } : one;", "return { ...one, allowed: true, grants: grants ?? [] };", routes, refused],
 ];
 
 refuseRepeatedIds(mutants);

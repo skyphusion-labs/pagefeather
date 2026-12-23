@@ -1,16 +1,17 @@
 import { actions } from './actions.mjs';
 import { publicResult } from './public-result.mjs';
 import { authorize } from './authorize.mjs';
+import { clientPaths, clientReply, clientRoute } from './client-routes.mjs';
 import { passkeyPages } from './pages.mjs';
 import { passkeyFlow } from './passkeys.mjs';
 import { MAX_COMMAND_BYTES, acceptedCommands, cancelTestChange, isOwnTestChange, submitTestChange } from './write-routes.mjs';
 
 const routes = [
-  { method: 'GET', path: '/api/v1/health', public: true },
-  { method: 'GET', path: '/api/v1/openapi.json', public: true },
-  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/status', action: actions.siteRead },
-  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations', action: actions.operationsRead },
-  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}', action: actions.operationsRead },
+  { method: 'GET', path: '/api/v1/health', public: true, operationId: 'getHealth' },
+  { method: 'GET', path: '/api/v1/openapi.json', public: true, operationId: 'getOpenapi' },
+  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/status', action: actions.siteRead, operationId: 'getSiteStatus' },
+  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations', action: actions.operationsRead, operationId: 'listOperations' },
+  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}', action: actions.operationsRead, operationId: 'getOperation' },
 ];
 
 // Absent unless the host turns them on. Each one takes the test change only.
@@ -23,7 +24,7 @@ const writeResponses = {
 const accepted = description => ({ description,
   content: { 'application/json': { schema: { type: 'object', properties: operation } } } });
 const writeRoutes = [
-  { path: '/api/v1/tenants/{tenant}/sites/{site}/operations', parameters: [{ name: 'Idempotency-Key', in: 'header',
+  { operationId: 'submitOperation', path: '/api/v1/tenants/{tenant}/sites/{site}/operations', parameters: [{ name: 'Idempotency-Key', in: 'header',
     required: true, schema: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' } }],
   requestBody: { required: true, content: { 'application/json': { schema: {
     description: 'The exact text, with no space: ' + acceptedCommands.join(' or '),
@@ -32,12 +33,13 @@ const writeRoutes = [
     '201': accepted('Queued. A passkey must confirm it'), '409': { description: 'Refused, not supported by this store, or another request has this key' },
     '415': { description: 'Content type is not application/json' }, '429': { description: 'The person or the tenant is at a limit',
       headers: { 'Retry-After': { description: 'Seconds until a place is free', schema: { type: 'integer' } } } } } },
-  { path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}/cancel', parameters: [],
+  { operationId: 'cancelOperation', path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}/cancel', parameters: [],
     responses: { ...writeResponses, '200': accepted('Cancelled'), '404': { description: 'No such operation of this person' },
       '409': { description: 'The operation is not queued' } } },
 ];
 
-export function openapi({ writes = false } = {}) {
+// preflight is the schemas of the command table, given only when the host switch is on.
+export function openapi({ writes = false, preflight } = {}) {
   const paths = {};
   for (const route of routes) {
     const parameters = [...route.path.matchAll(/\{(\w+)\}/g)].map(match => ({
@@ -50,7 +52,7 @@ export function openapi({ writes = false } = {}) {
       );
     }
     paths[route.path] = { [route.method.toLowerCase()]: {
-      parameters, security: route.public ? [] : [{ bearer: [] }],
+      operationId: route.operationId, parameters, security: route.public ? [] : [{ bearer: [] }],
       responses: { '200': { description: 'Success' }, '401': { description: 'Invalid token' },
         '403': { description: 'Permission denied' }, '503': { description: 'Store unavailable' } },
     } };
@@ -62,6 +64,7 @@ export function openapi({ writes = false } = {}) {
     '401': { description: 'Invalid token' }, '403': { description: 'Permission denied' },
     '404': { description: 'Site unavailable' }, '503': { description: 'Execution outcome unknown, service unavailable, or busy' },
   };
+  Object.assign(paths, clientPaths(preflight));
   for (const { path, parameters, ...route } of writes ? writeRoutes : []) {
     const names = [...path.matchAll(/\{(\w+)\}/g)].map(match => ({
       name: match[1], in: 'path', required: true, schema: { type: 'string' },
@@ -101,7 +104,7 @@ function json(status, body, headers = {}) {
 // with an IP address has no RP ID, so it has no passkey routes and no pages.
 // ready throws when the store is not, or is no longer, the store of this service. Each protected route calls it
 // once, before all other work, so a copy of an old service refuses with 503 and never with 401 or 403 (#4076).
-export function managementHandler({ auth, operations, siteStatus, writeStore, origin, ready = async () => {} }) {
+export function managementHandler({ auth, operations, siteStatus, preflight, writeStore, origin, ready = async () => {} }) {
   const pages = writeStore && origin?.rpId
     ? passkeyPages({ flow: passkeyFlow({ store: writeStore, origin: origin.origin, rpId: origin.rpId }), ready }) : undefined;
   const permitted = async (request, tenant, site, action) => {
@@ -120,7 +123,9 @@ export function managementHandler({ auth, operations, siteStatus, writeStore, or
     if (request.method === 'GET' && path === '/api/v1/health') {
       return json(200, { version: '1', status: 'ok' });
     }
-    if (request.method === 'GET' && path === '/api/v1/openapi.json') return json(200, openapi({ writes: Boolean(writeStore) }));
+    if (request.method === 'GET' && path === '/api/v1/openapi.json') return json(200, openapi({ writes: Boolean(writeStore), preflight: preflight?.schema }));
+    const client = clientRoute(request);
+    if (client) return json(...await clientReply(client, request, { auth, siteStatus, writeStore, preflight, ready }));
     const statusMatch = /^\/api\/v1\/tenants\/([a-zA-Z0-9_-]+)\/sites\/([a-zA-Z0-9_-]+)\/status$/.exec(path);
     if (request.method === 'GET' && statusMatch) {
       const [, tenant, site] = statusMatch;

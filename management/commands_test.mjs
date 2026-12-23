@@ -8,7 +8,8 @@ import { COMMANDS, PREFLIGHT_COMMAND, STATUS_COMMAND, checkArgv, commandService,
 import { execute, spawnCount } from './execution.mjs';
 import { SITE_NAME_RE } from '../deploy/provision/shared.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
-import { localStatusService } from './hosts/local.mjs';
+import { localCommands, localStatusService } from './hosts/local.mjs';
+import { exactFolder } from './tenant-profile.mjs';
 
 const node = await nodePath();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -265,6 +266,31 @@ Deno.test('P10 the eleventh preflight of a tenant in one window starts no proces
   await oneStart(f);
 }));
 
+Deno.test('#4259 two preflights at one time do not pass the limit', () => setup(async f => {
+  for (let i = 0; i < 9; i++) await oneStart(f);
+  const before = spawnCount();
+  const both = await Promise.all([f.preflight(), f.preflight()]);
+  assert.deepEqual(both.map(reply => reply.kind).sort(), ['limited', 'preflight']);
+  assert.equal(spawnCount() - before, 1);
+}));
+
+Deno.test('#4259 a refused state folder counts against the limit', () => {
+  let folder;
+  return setup(async f => {
+    await Deno.chmod(folder, 0o755);
+    for (let i = 0; i < 10; i++) await noStart(() => f.preflight(), { kind: 'unavailable' });
+    assert.equal(f.logged.length, 10);
+    // A read of this folder writes a line, so the same count of lines shows that there is no read.
+    await noStart(() => f.preflight(), { kind: 'limited' });
+    assert.equal(f.logged.length, 10);
+  }, { profiles: all => { folder = all[0].stateDir; return all; } });
+});
+
+Deno.test('#4260 two reads of a folder that cannot be read are not equal', async () => {
+  const missing = '/pagefeather-no-such-folder';
+  assert.notEqual(await exactFolder(missing), await exactFolder(missing));
+});
+
 Deno.test('P10 the thirty-first preflight of the host in one window starts no process', () => setup(async f => {
   for (const tenant of ['a', 'b', 'c']) {
     for (let i = 0; i < 10; i++) assert.equal((await f.preflight(tenant)).result.state, 'ready');
@@ -458,6 +484,52 @@ console.log(JSON.stringify([[...offered.keys()], logged]));
   } finally { await Deno.remove(dir, { recursive: true }); }
 });
 
+// #4249: tenant a is offered at the start. Then the disk changes.
+const nested = async (all, dir) => {
+  await Deno.mkdir(join(dir, 'held'), { mode: 0o700 });
+  await Deno.mkdir(join(dir, 'held', 'state-a'), { mode: 0o700 });
+  return [{ ...all[0], stateDir: join(dir, 'held', 'state-a') }];
+};
+const diskChanges = {
+  'the folder is a link': async (state, dir) => {
+    await Deno.rename(state, join(dir, 'moved'));
+    await Deno.symlink(join(dir, 'moved'), state);
+  },
+  'the mode is open to the group': state => Deno.chmod(state, 0o750),
+  'the parent is a link to another tree': async (state, dir) => {
+    await Deno.mkdir(join(dir, 'other'), { mode: 0o700 });
+    await Deno.mkdir(join(dir, 'other', 'state-a'), { mode: 0o700 });
+    await Deno.rename(join(dir, 'held'), join(dir, 'kept'));
+    await Deno.symlink(join(dir, 'other'), join(dir, 'held'));
+  },
+  'the parent has another case': async (state, dir) => {
+    await Deno.rename(join(dir, 'held'), join(dir, 'Held'));
+    // On a file system with case the old path is gone: a link gives it back.
+    try { await Deno.symlink(join(dir, 'Held'), join(dir, 'held')); }
+    catch (error) { if (!(error instanceof Deno.errors.AlreadyExists)) throw error; }
+  },
+  'a folder of another tenant is now a link to it': (state, dir) => Deno.symlink(state, join(dir, 'later')),
+};
+for (const [label, change] of Object.entries(diskChanges)) {
+  Deno.test('#4249 the state folder is read again before a preflight: ' + label, () => {
+    let folder;
+    return setup(async f => {
+      await oneStart(f);
+      await change(folder, f.dir);
+      await noStart(() => f.preflight(), { kind: 'unavailable' });
+      assert.deepEqual(f.logged, ['pagefeather management: preflight_state_folder_changed']);
+    }, {
+      profiles: async (all, dir) => {
+        const chosen = await nested(all, dir);
+        folder = chosen[0].stateDir;
+        return chosen;
+      },
+      sites: all => [{ ...all[1], id: 's', name: 'blog', edge: 'cloudflare',
+        stateDir: all[1].stateDir.replace(/state-b$/, 'later') }],
+    });
+  });
+}
+
 const overlapping = {
   'equal to a state folder': all => all[0].stateDir,
   'inside a state folder': async all => {
@@ -512,12 +584,16 @@ for (const [label, change] of Object.entries(changes)) {
 
 Deno.test('#4244 the local host gives named keys only to the command table', () => setup(async f => {
   const { tenant, ...profile } = f.profiles[0];
-  const status = await localStatusService({ packageRoot: f.dir, version: '0.6.0', node,
+  const file = { packageRoot: f.dir, version: '0.6.0', node,
     sites: [{ tenant, id: 's', name: 'blog', edge: 'cloudflare', ...profile }],
-    preflight: true, profiles: f.profiles, workDir: 'not a folder', now: 'x', log: 1, environment: {}, extra: true },
-    name => 'value of ' + name);
+    preflight: true, profiles: f.profiles, workDir: f.work, now: 'x', log: 1, environment: {}, extra: true };
+  const read = name => 'value of ' + name;
+  const status = await localStatusService(file, read);
   const before = spawnCount();
   assert.equal((await status(tenant, 's')).outcome, 'completed');
   assert.equal(spawnCount() - before, 1);
-  assert.equal(JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).cwd, f.dir);
+  assert.equal(JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).cwd, f.work);
+  // A preflight reads the clock. The clock of the file is not a function, so it must not arrive.
+  const commands = await localCommands(file, read);
+  assert.equal((await commands.run(PREFLIGHT_COMMAND, tenant, { name: 'blog' })).result.state, 'ready');
 }));

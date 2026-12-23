@@ -7,6 +7,13 @@ const checkStates = new Set(['verified', 'unverified', 'authentication-rejected'
 // The two words of the preflight report that say that nothing was written.
 const noWrite = new Set(['none', 'unverified']);
 
+// All the words that a reply can hold. The OpenAPI schema is made from them.
+export const PREFLIGHT_WORDS = Object.freeze({
+  states: Object.freeze(['ready', ...[...reports.keys()].filter(state => state !== 'read-checks-passed'), 'unknown']),
+  checkIds: Object.freeze([...checkIds.values()]),
+  checkStates: Object.freeze([...checkStates]),
+});
+
 export const unknownPreflight = site => ({ site, state: 'unknown', checks: [] });
 
 // `result` is a parsed CLI envelope. `site` is the name that the service sent.
