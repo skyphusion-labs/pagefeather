@@ -60,6 +60,7 @@ deploy/lib/lazy-arena.sh
 deploy/lib/live-site.sh
 deploy/lib/cf-api.sh
 deploy/lib/gone-wait.sh
+deploy/lib/grants-guard.sh
 deploy/lib/memory-reuse.sh
 deploy/lib/pack-store.sh
 deploy/lib/provider.sh
