@@ -24,10 +24,11 @@ export function oneMutant(mutants, args = process.argv.slice(2)) {
 }
 
 // Print the output of the test now. The list at the end has only the names.
+// Filter complete streams before slicing. A cut can hide the start of a path.
 export function survived(mutant, test, { status, signal, stdout, stderr, error }) {
   const line = mutant + (error?.code === 'ETIMEDOUT' ? ' timed out in its named test: ' : ' did not fail its named test: ') + test;
   found.push(line);
-  console.error(line + ' (exit ' + (status ?? signal) + ')\n' + stderr + stdout.slice(-1000));
+  console.error(line + ' (exit ' + (status ?? signal) + ')\n' + clean(stderr ?? '').slice(-1000) + '\n' + clean(stdout ?? '').slice(-1000));
 }
 
 // Call this after the last mutant. The error gives exit status 1.
