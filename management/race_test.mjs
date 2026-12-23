@@ -1286,7 +1286,11 @@ function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker =
     if (path === '/client/v4/graphql') {
       assert.deepEqual(JSON.parse(body).variables, { accountTag: ACCOUNT, day: new Date().toISOString().slice(0, 10) });
       if (analyticsBody !== undefined) return new Response(analyticsBody);
-      const groups = rows ? [{ sum: { rowsWritten: rows } }] : [];
+      // A list gives one number for each reading, and the last one stays. null is the answer to a token
+      // without Account Analytics Read, as measured on 2026-12-23 (#4293).
+      const read = Array.isArray(rows) ? (rows.length > 1 ? rows.shift() : rows[0]) : rows;
+      if (read === null) return Response.json({ data: null, errors: [{ message: 'not authorized for that account', extensions: { code: 'authz' } }] });
+      const groups = read ? [{ sum: { rowsWritten: read } }] : [];
       return Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: groups }] } }, errors: null, ...analytics });
     }
     if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
@@ -1336,6 +1340,8 @@ test('a new Worker is ready only after 5 good replies in sequence, with a wait b
     fetcher: (url, options) => { if (new URL(url).hostname.endsWith('.workers.dev')) events.push(options.headers.connection ?? 'later'); return fetcher(url, options); } });
   const { result, lines } = await run(dir, fake, { ...onCloudflare, provider });
   assert.equal(result.verdict, 'pass', lines.join('\n'));
+  // The waits between the readings of the written rows come first.
+  assert.deepEqual(events.splice(0, events.indexOf('close')), [10000, 10000]);
   // 3 good replies, a 404 and 5 good replies.
   assert.deepEqual(events.slice(0, 17), Array.from({ length: 17 }, (_, i) => i % 2 ? 2000 : 'close'));
   assert.ok(!events.slice(17).includes('close'), 'more replies than necessary');
@@ -1449,6 +1455,31 @@ test('a D1 run that could pass the daily limit of rows is "not run", and creates
     assert.equal(result.verdict, 'pass');
     assert.equal(result.limitOfWrittenRows, 20000);
   })();
+});
+
+test('the rows written today are read 3 times, with a wait, and the highest reading counts (#4293)', async () => {
+  await workspace(async dir => {
+    const fake = fakeCloudflare({ rows: [20278, 39730, 21857] }), waits = [];
+    const provider = fetcher => cloudflare({ account: ACCOUNT, token: KEY, fetcher, wait: async ms => { waits.push(ms); } });
+    const { result, lines } = await run(dir, fake, { ...onCloudflare, provider });
+    assert.equal(result.verdict, 'pass', lines.join('\n'));
+    assert.equal(result.rowsWrittenToday, 39730);
+    assert.deepEqual(result.rowsWrittenTodayReadings, [20278, 39730, 21857]);
+    assert.deepEqual(waits.slice(0, 2), [10000, 10000]);
+  })();
+  // Only a later reading is past the limit, or has no permission: the run does not start.
+  for (const [rows, message] of [[[10, 98001, 10], /wrote 98001 D1 rows today.*Readings: 10, 98001, 10/], [[10, 10, 98001], /wrote 98001 D1 rows today/],
+    [[null], /could not be read, status 200.*Account Analytics Read/], [[10, null], /could not be read/]]) {
+    await workspace(async dir => {
+      const fake = fakeCloudflare({ rows }), lines = [];
+      const provider = cloudflare({ account: ACCOUNT, token: KEY, fetcher: fake.fetcher, wait: now, worker: false });
+      const result = await live('d1', provider, { recordPath: join(dir, 'record.json'), revision: 'rev', date: 'today',
+        check: async () => passed, race: async () => assert.fail('the run started'), maxRows: 2000, log: line => lines.push(line) });
+      assert.equal(result.verdict, 'not run', lines.join('\n'));
+      assert.match(result.cause, message);
+      assert.equal(fake.d1.size, 0);
+    })();
+  }
 });
 
 test('a run that made no secret says that none was recorded', async () => {
