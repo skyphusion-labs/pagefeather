@@ -645,7 +645,7 @@ export function requireAbsent(own, a) {
     refuse(`worker restore: ${a.name} already exists and is a Pagefeather site. Restore into a new name with worker restore <new name> and the original backup. Nothing was made.`);
   }
   if (own.state !== 'absent') {
-    refuse(`worker ${a.verb === 'restore' ? 'restore' : 'add'}: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
+    refuse(`worker ${a.verb === 'restore' ? 'restore' : 'add'}: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.${own.emptyReservation ? ' See "Cancel an empty reservation" in docs/guide/operator.md.' : ''}`);
   }
 }
 
