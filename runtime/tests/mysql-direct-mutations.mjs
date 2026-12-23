@@ -9,8 +9,27 @@ const root = mkdtempSync(join(tmpdir(), 'pf-mysql-direct-'));
 const driver = 'runtime/mysql-lean.js';
 const policy = 'runtime/mysql-transport.mjs';
 const test = 'runtime/tests/mysql-lean-bridge.test.mjs';
+const entryTest = 'runtime/tests/mysql-entry.test.mjs';
+const full = 'runtime/index-a.js';
+const lean = 'runtime/index-a-lean.js';
+const bridge = 'runtime/mysql-bridge.js';
+const entries = '#4320 entry fetch guards';
 const matrix = '#3748 only one complete transport';
 const cases = [
+	[policy, " || (mode === 'direct' && !lean)", '', '#4320 full transport matrix'],
+	[full, 'guardMysql(env, () => fetchSite(req, env, ctx), false)', 'fetchSite(req, env, ctx)', entries],
+	[full, 'guardMysql(this.env, () => super.fetch(req), false)', 'super.fetch(req)', entries],
+	[bridge, "mysqlTransport(env) !== 'hyperdrive'", 'false', '#4320 full bridge refuses'],
+	[lean, 'guardMysql(env, () => fetchSite(req, env, ctx))', 'fetchSite(req, env, ctx)', entries],
+	...['Pages', 'PhpRuntime'].map(name => {
+		const prefix = `export class ${name} extends Base${name === 'Pages' ? 'Pages' : 'Runtime'} {\n\tfetch(req) {\n\t\treturn `;
+		return [lean, prefix + 'guardMysql(this.env, () => super.fetch(req))', prefix + 'super.fetch(req)', entries];
+	}),
+	[driver, ' || p.length !== 2', '', '#4320 AuthMoreData length'],
+	['runtime/connector.mjs', ' || e.noRetry', '', '#4320 no retry outside a request'],
+	[driver, ' && !connection', '', '#4320 class 08'],
+	[driver, ' || (this.ending && payload !== this.quitPacket)', '', '#4320 only the pending quit'],
+	['runtime/mysql-lean-bridge.js', ' || lostSession.has(e.errno)', '', '#4323 login, lost connection'],
 	[policy, 'await tls.opened;', 'void tls.opened.catch(() => {});', '#3748 refuse downgrade'],
 	[driver, '!this.verified && payload !== this.sslRequest', 'false', '#3748 a login cannot'],
 	[policy, "'MYSQL_TRANSPORT' in env", 'false', matrix],
@@ -25,7 +44,7 @@ const cases = [
 ];
 function run(name, changed) {
 	const result = spawnSync(process.execPath, ['--import', './runtime/tests/fixtures/lean/register.mjs',
-		'--test', '--test-reporter=tap', '--test-name-pattern=' + name, test],
+		'--test', '--test-reporter=tap', '--test-name-pattern=' + name, name.startsWith('#4320') ? entryTest : test],
 		{ cwd: root, encoding: 'utf8', timeout: 30000 });
 	const line = result.stdout?.split('\n').find(s => /^(not )?ok /.test(s) && s.includes(name));
 	assert.ok(line && !line.includes('# SKIP') && line.startsWith(changed ? 'not ok ' : 'ok ') &&
@@ -35,7 +54,7 @@ function run(name, changed) {
 try {
 	mkdirSync(join(root,'runtime/tests'),{ recursive:true });
 	for (const path of ['deploy','runtime/tests/fixtures']) symlinkSync(resolve(path),join(root,path),'dir');
-	for (const path of [test,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
+	for (const path of [test,entryTest,full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
 		'runtime/connector.mjs','runtime/mysql-lean-bridge.js','runtime/mysql-fault.mjs','runtime/versions-guard.mjs']) {
 		copyFileSync(path,join(root,path));
 	}
