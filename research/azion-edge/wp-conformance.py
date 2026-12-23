@@ -27,7 +27,7 @@ module.loader.exec_module(wp)
 CONFORMANCE, PIN, runner = wp.CONFORMANCE, wp.PIN, wp.runner
 seed_wordpress, run_suite = wp.seed_wordpress, wp.run_suite
 sys.path.insert(0, str(CONFORMANCE / 'round'))
-from classify import expected_total
+from classify import STATS_KEYS, expected_total
 
 HELLO = 'tests/e2e/specs/hello.test.js'
 VERSION = next(line.split()[1] for line in (CONFORMANCE / 'themes-wp.txt').read_text().splitlines()
@@ -142,8 +142,23 @@ def check_inventory(rows, hello):
     if hello:
         if len(rows) != 1 or Path(rows[0]['file']).name != 'hello.test.js' or rows[0]['status'] != 'expected':
             raise runner.Stop('The hello control must run once and pass')
-    elif len(rows) != expected_total('wp', 'azion'):
-        raise runner.Stop(f"Expected {expected_total('wp', 'azion')} tests, received {len(rows)}")
+        return
+    total = expected_total('wp', 'azion')
+    if len(rows) != total:
+        raise runner.Stop(f"Expected {total} tests, received {len(rows)}")
+    seen = set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.get('status') not in STATS_KEYS
+                or not all(isinstance(row.get(k), str) for k in ('file', 'title', 'project'))
+                or not row['file'] or not row['title']):
+            raise runner.Stop('The WordPress inventory contains an invalid result')
+        # runner.walk keeps the full nested title. An unnamed Playwright project is valid.
+        identity = (row['file'], row['title'], row['project'])
+        if identity in seen:
+            raise runner.Stop('The WordPress inventory contains a duplicate result')
+        seen.add(identity)
+    if all(row['status'] == 'skipped' for row in rows):
+        raise runner.Stop('No WordPress test executed')
 
 
 def run(args):

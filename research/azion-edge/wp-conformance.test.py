@@ -162,6 +162,25 @@ class Direct(unittest.TestCase):
             with self.assertRaises(runner.Stop):
                 direct.check_inventory([bad], True)
 
+    def test_full_inventory_requires_unique_results_and_execution(self):
+        # runner.walk preserves the nested title and the project, which can be unnamed.
+        total = direct.expected_total('wp', 'azion')
+        suite = {'file': 'specs/editor.test.js', 'specs': [
+            {'title': f'case {i}', 'tests': [{'status': 'skipped'}]} for i in range(total - 1)]}
+        suite['specs'][0]['tests'].append({'projectName': 'other', 'status': 'skipped'})
+        rows = list(runner.walk(suite))
+        with self.assertRaisesRegex(runner.Stop, 'executed'):
+            direct.check_inventory(rows, False)
+        for status in ('expected', 'unexpected', 'flaky'):
+            rows[0]['status'] = status
+            direct.check_inventory(rows, False)
+        with self.assertRaisesRegex(runner.Stop, 'duplicate'):
+            direct.check_inventory(rows[:-1] + [dict(rows[0], status='unexpected')], False)
+        with self.assertRaisesRegex(runner.Stop, 'invalid'):
+            direct.check_inventory(rows[:-1] + [dict(rows[-1], status='unknown')], False)
+        with self.assertRaisesRegex(runner.Stop, 'invalid'):
+            direct.check_inventory(rows[:-1] + [dict(rows[-1], file=None)], False)
+
     def test_only_masked_results_survive_playwright(self):
         os.environ['CLOUDFLARE_API_TOKEN'] = 'nonfixture-test-value'
         def launch(command, env, **kwargs):
