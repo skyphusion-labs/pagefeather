@@ -39,9 +39,11 @@ The server has a public endpoint, with TLS required, a generated admin password 
 ### Plan the Cloudflare Worker TCP allowlist
 
 Direct MySQL on Azure is experimental. Test results apply only to the builds
-and connection paths named in the run record. The database admits shared
-Cloudflare egress ranges. Other Cloudflare customers and users can send from
-those ranges too. Require a unique password for each site and verified TLS.
+and connection paths named in the run record. Other Cloudflare customers can use
+the same egress addresses. The generator widens each feed entry narrower
+than a /24 to its entire /24. This admits addresses absent from the feed,
+including some in blocks announced by other networks. Require verified TLS
+and a unique site password to control database access.
 
 In the site's saved variable file set `firewall_cloudflare_direct = true`,
 keep `firewall_cloudflare = true` and leave `firewall_open_all = false`.
@@ -59,7 +61,13 @@ in addition to the [standard Cloudflare ranges](https://www.cloudflare.com/ips/)
 It covers the additional IPv4 addresses with /24 blocks and combines adjacent
 blocks when a CIDR covers exactly that set. The module requires a nonempty
 feed with prefixes from /17 to /24 and at most 262,144 additional addresses.
-It counts each CIDR as one Azure rule. Review additions and removals. If a
+It counts each CIDR as one Azure rule. Supply both variable files for each
+plan, apply and destroy. A saved plan already contains both inputs.
+
+Rules use the CIDR as their key. A changed block removes one rule and adds
+another in the same apply. Terraform can do either first. A running site gets
+no notice of a feed change and may lose connectivity. Review additions and
+removals before applying a change. If a
 staged connection is refused, refresh the feed and review the new plan before
 trying again. Never build a rule from a single observed Worker address.
 
@@ -332,7 +340,14 @@ With `resource_group_name` and `server_name` unset (the `test` and `prod` files)
 
 ## Destroy
 
-Teardown is one command:
+Check the state key and server first. For direct MySQL, refresh the feed
+as shown above and pass both files from the repository root.
+
+```sh
+terraform -chdir=deploy/azure-mysql destroy -var-file="$site_tfvars" -var-file="$scratch/cloudflare-direct.tfvars.json"
+```
+
+For other servers, run this from the module directory.
 
 ```sh
 terraform destroy -var-file=<your>.tfvars   # with the state key of that server; needs TF_VAR_admin_password set (any valid value)

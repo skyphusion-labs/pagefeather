@@ -46,13 +46,19 @@ run "only_cloudflare_after_bootstrap" {
   command = plan
   assert {
     condition = (
-      toset(keys(azurerm_mysql_flexible_server_firewall_rule.this)) == toset([
-        "cf-173_245_48_0-20", "cf-103_21_244_0-22", "cf-direct-198_51_100_0-24", "cf-direct-203_0_113_0-24"
-      ]) &&
-      azurerm_mysql_flexible_server_firewall_rule.this["cf-direct-198_51_100_0-24"].start_ip_address == "198.51.100.0" &&
-      azurerm_mysql_flexible_server_firewall_rule.this["cf-direct-198_51_100_0-24"].end_ip_address == "198.51.100.255"
+      azurerm_mysql_flexible_server_configuration.this["tls_version"].value == "TLSv1.2,TLSv1.3" &&
+      length(azurerm_mysql_flexible_server_firewall_rule.this) == 4 &&
+      alltrue([for name, cidr in {
+        "cf-173_245_48_0-20"        = "173.245.48.0/20"
+        "cf-103_21_244_0-22"        = "103.21.244.0/22"
+        "cf-direct-198_51_100_0-24" = "198.51.100.0/24"
+        "cf-direct-203_0_113_0-24"  = "203.0.113.0/24"
+        } : (
+        azurerm_mysql_flexible_server_firewall_rule.this[name].start_ip_address == cidrhost(cidr, 0) &&
+        azurerm_mysql_flexible_server_firewall_rule.this[name].end_ip_address == cidrhost(cidr, -1)
+      )])
     )
-    error_message = "Keep only the published ranges with exact endpoints after bootstrap."
+    error_message = "Require TLS 1.2 and 1.3 and exact endpoints for all four fixture ranges after bootstrap."
   }
 }
 
