@@ -1645,6 +1645,9 @@ jobs:
           python3 research/wasi-edge/site-deploy.test.py
       - name: Azion staging guard tests
         run: |
+          node --test research/azion-edge/conformance-assets.test.mjs
+          node --test research/azion-edge/conformance-auth.test.cjs
+          python3 -I research/azion-edge/wp-conformance.test.py
           node --test research/azion-edge/staging-worker.test.mjs
           python3 -I research/azion-edge/azure-bootstrap.test.py
           python3 -I research/azion-edge/staging-lifecycle.test.py
