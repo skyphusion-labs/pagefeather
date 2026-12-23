@@ -407,15 +407,15 @@ region, the command shows the refusal text of the provider and nothing is made.
 - The end-to-end test on real accounts is the only live test of the `manage` commands (run records:
   [2026-12-22](../docs/results/runs/3927-management-service.md) and
   [2026-12-23](../docs/results/runs/4223-management-api-reads-preflight.md)). Only the second one ran
-  `upgrade`: one time on each host. On 2026-12-22 UTC a probe also ran the provider
+  `upgrade`, in one run on each host. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
 - A second test (#3870) checked the Bunny revoke call alone. The end-to-end test runs it inside
-  `remove` and, since 2026-12-23, one time inside `upgrade --rotate-store-credential`.
+  `remove`, `move-store` and, since 2026-12-23, `upgrade --rotate-store-credential`.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
-- `move-store` ran live in the end-to-end run only ([run record](../docs/results/runs/3927-management-service.md)).
+- `move-store` ran live in the end-to-end runs only (the two run records above).
   The failure cases were tested with simulated providers only.
 - No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
