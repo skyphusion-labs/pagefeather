@@ -1616,7 +1616,9 @@ def prepare_runtime(p, checkout, tmp):
         return
     bunny = p.edge == "bunny"
     adds = ("add",) if bunny else ("setup", "build", "restore", "add")
-    if not (p.kind == ADD and p.pos[1] in adds or p.kind == DELETE and p.pos[1] == "update"):
+    # The classifier strips both words of "wfp site" before reading the verb.
+    verb = p.pos[2] if p.pos[:2] == ["wfp", "site"] and len(p.pos) > 2 else p.pos[1]
+    if not (p.kind == ADD and verb in adds or p.kind == DELETE and verb == "update"):
         return
     # No provider variables, inherited npm configuration, engine overrides or operator caches.
     env = {"PATH": os.environ.get("PATH", ""), **private_env_dirs(tmp)}
@@ -1806,10 +1808,9 @@ class Run:
                 raise CaseRefused("refused: no matching Azion add for this run directory and site.json")
         if step:
             del self.wasmer_steps[case["site"]]  # Consume before dispatch, including on timeout or failure.
-        if p.edge in ("azion", "bunny") and p.pos[1:2] == ["update"]:
-            with self.case_source(p, argv) as args:
-                return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
-        return run_child(self.command(argv + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
+        # All delete-class commands with --source get a fresh private clone (#4169).
+        with self.case_source(p, argv) as args:
+            return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
 def check_envelope(stdout, exit_code):

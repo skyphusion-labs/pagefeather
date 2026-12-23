@@ -25,6 +25,7 @@ function run(script, start, mutants, files, args = [], extra = {}) {
     mkdirSync(join(source, 'fixtures'), { recursive: true });
     // The state script copies these two beside the management folder of each mutant.
     mkdirSync(join(scratch, 'deploy'));
+    mkdirSync(join(scratch, 'bin')); // The command script also copies this one.
     writeFileSync(join(scratch, 'package.json'), '{}');
     for (const name of ['survivors.mjs', 'parses.mjs']) cpSync(join(here, name), join(scripts, name));
     const text = readFileSync(join(here, script), 'utf8');
@@ -120,12 +121,13 @@ test('state mutants: --only runs one mutant, and each other argument is refused'
 test('CI runs the full list of each script', () => {
   const lines = readFileSync(join(here, '../../.github/workflows/ci.yml'), 'utf8').split('\n').map(line => line.trim())
     .filter(line => /tests\/management\/\w+-mutations\.mjs/.test(line));
-  assert.deepEqual(lines, ['state', 'route', 'passkey', 'page'].flatMap(name =>
+  assert.deepEqual(lines, ['state', 'route', 'command', 'passkey', 'page'].flatMap(name =>
     [`node tests/management/${name}-mutations.mjs --check`, `node tests/management/${name}-mutations.mjs`]));
 });
 
-// The other three scripts run their tests in Deno. Each entry gives the start of the
-// runner part, the form of one mutant and the test files that the script reads.
+// The other four scripts run their tests in Deno. Each entry gives the start of the
+// runner part, the form of one mutant, the test files that the script reads and, where
+// the script has other names than these, the lines before its list.
 const seen = checks([['a', 'sees a'], ['c', 'sees c']]);
 const byName = (id, edit, name) => [id, 'store.mjs', ...edit, name];
 const scripts = {
@@ -133,11 +135,17 @@ const scripts = {
     { 'store_test.mjs': seen, 'fixtures/mount.mjs': '' }],
   Passkey: ['passkey-mutations.mjs', 'const tests = ', byName, { 'webauthn_test.mjs': seen, 'passkeys_test.mjs': '', 'fixtures/passkeys-contract.mjs': '' }],
   Page: ['page-mutations.mjs', 'const files = ', byName, { 'pages_test.mjs': seen, 'pages_browser_test.mjs': '' }],
+  // Its paths start at the root of the repository, and one of its test files runs in Node.
+  Command: ['command-mutations.mjs', 'for (const [id, file, from, , tests, name] of mutants) {',
+    (id, edit, name) => [id, 'management/store.mjs', ...edit, 'management/store_test.mjs', name], { 'store_test.mjs': seen },
+    `const source = resolve(import.meta.dirname, '../..'), meta = 'deploy/provision/command-metadata_test.mjs';`],
 };
-for (const [label, [script, start, form, files]] of Object.entries(scripts)) {
-  const part = (mutants, args, extra) => run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
+const inManagement = `const headers = '', source = resolve(import.meta.dirname, '../../management');`;
+const list = (mutants, before = inManagement) => `${before}
 const read = file => readFileSync(join(source, file), 'utf8');
-const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, args, extra);
+const mutants = ${JSON.stringify(mutants)};`;
+for (const [label, [script, start, form, files, before]] of Object.entries(scripts)) {
+  const part = (mutants, args, extra) => run(script, start, list(mutants, before), { 'store.mjs': store, ...files }, args, extra);
 
   test(label + ' mutants: each survivor is named, and the mutants after it run', () => {
     const result = part([form('X1', change('a'), 'sees a'), form('X2', change('b'), 'blind'), form('X3', change('c'), 'sees c'), form('X4', change('b'), 'blind')]);
@@ -150,7 +158,7 @@ const mutants = ${JSON.stringify(mutants)};`, { 'store.mjs': store, ...files }, 
     for (const args of [['--check'], []]) {
       const result = part([form('X1', ['a = 1', 'a = (1'], 'sees a'), form('X3', change('c'), 'sees c')], args);
       assert.equal(result.status, 1);
-      assert.match(result.stderr, new RegExp(`Error: Mutants that do not parse: 1\n${label} rule X1 does not parse: store\\.mjs: SyntaxError: `));
+      assert.match(result.stderr, new RegExp(`Error: Mutants that do not parse: 1\n${label} rule X1 does not parse: (management/)?store\\.mjs: SyntaxError: `));
       assert.equal(result.stdout, '');
     }
   });
@@ -175,11 +183,9 @@ const baselines = {
     .map(list => `const ${list}Mutants = [];`).join('\n') + `\nconst storeMutants = ${JSON.stringify(red)};`, {
     ...Object.fromEntries(Object.values(unused).map(name => [name + '_test.mjs', ''])), 'store.mjs': store, 'schema.sql': '',
     'store-contract.mjs': '', 'store_test.mjs': content, 'race_test.mjs': '', 'state-move_test.mjs': '', 'state-move-contract.mjs': '' }),
-  ...Object.fromEntries(Object.entries(scripts).map(([label, [script, start, form, files]]) => [label, content =>
-    run(script, start, `const headers = '', source = resolve(import.meta.dirname, '../../management');
-const read = file => readFileSync(join(source, file), 'utf8');
-const mutants = ${JSON.stringify([form('X1', change('a'), 'sees a')])};`,
-    { 'store.mjs': store, ...files, [Object.keys(files)[0]]: content })])),
+  ...Object.fromEntries(Object.entries(scripts).map(([label, [script, start, form, files, before]]) => [label, content =>
+    run(script, start, list([form('X1', change('a'), 'sees a')], before),
+      { 'store.mjs': store, ...files, [Object.keys(files)[0]]: content })])),
 };
 for (const [label, baseline] of Object.entries(baselines)) {
   test(label + ' mutants: each failed case of the unmodified tests is named with its message', () => {
@@ -227,14 +233,15 @@ refuseSurvivors();`;
 
 // The real lists, read with --check. In the changed copy the last mutant takes the id of the first one. In the
 // state script these two are in different lists.
-for (const script of ['state', 'route', 'passkey', 'page'].map(name => name + '-mutations.mjs')) {
+for (const script of ['state', 'route', 'command', 'passkey', 'page'].map(name => name + '-mutations.mjs')) {
   test(`${script}: --check refuses a repeated id`, () => {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-ids-'));
     try {
       const scripts = join(scratch, 'tests/management');
       // The route list also reads the harness files beside it.
       cpSync(here, scripts, { recursive: true });
-      symlinkSync(join(here, '../../management'), join(scratch, 'management'));
+      // The command list also reads files in deploy.
+      for (const folder of ['management', 'deploy']) symlinkSync(join(here, '../..', folder), join(scratch, folder));
       const text = readFileSync(join(here, script), 'utf8');
       const check = source => {
         writeFileSync(join(scripts, script), source);

@@ -50,6 +50,10 @@ def case(name, files, rc, has=(), lacks=(), untracked=None):
         print("  ok   " + name)
 
 
+case("mixed table borders", {"README.md": "| A | B |\n| --- | --- |\n`x|y` | z\n"}, 1, ["README.md:3: unescaped pipe"])
+case("pipe without a leading table border", {"README.md": "A | B\n:--- | ---:\n`x|y` | z\n"}, 1, ["README.md:3: unescaped pipe"])
+case("header without a leading border", {"README.md": "`x|y` | z\n--- | ---\nA | B\n"}, 1, ["README.md:1: unescaped pipe"])
+case("table ends at blank line", {"README.md": "A | B\n--- | ---\n`x\\|y` | z\n\nTry `x|y` here\n"}, 0)
 case("pipe splits a code span in a table", {"README.md": "| a | `one` and `x|y` |\n"}, 1, ["unescaped pipe"])
 case("escaped pipe, prose and fenced example", {"README.md": "| a | `x\\|y` |\nUse `x|y`\n```\n| a | `x|y` |\n```\n"}, 0)
 OK = {"docs/a.md": "# A\n", "docs/guide/b.md": "# B\n"}
