@@ -14,7 +14,7 @@
 // A live hosted run is started by hand (N28). No workflow runs it.
 // Exit: 0 all passed, 1 a step failed, 3 a step was not run that had to run,
 // 2 it did not start and touched nothing.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -29,6 +29,8 @@ import { GONE, MOVE_STEPS, OLD_CREDENTIAL, databasesOf, moveSteps } from './e2e-
 import { UPGRADE_STEPS, buildPackages, installPackage, upgradeSteps } from './e2e-upgrade.mjs';
 
 const COMMAND = '{"command":"test-change"}';
+// In the work folder: this harness made the record that is there. "remove" takes no other record.
+export const RUN_MARK = 'e2e-run';
 const SECOND_HOST = 'refused: a request to a second host name';
 const CHALLENGE_LIFE = 300000;
 const root = new URL('../../', import.meta.url);
@@ -99,6 +101,18 @@ export function redact(text, known = []) {
     '<path>');
   return out.replace(/\b[a-z]+:\/\/[^\s'"]+/gi, '<url>').replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>')
     .replace(/\b([a-z0-9-]+\.)+[a-z]{2,}\b/gi, '<host>').slice(0, 300);
+}
+
+// The temporary folders of this process, so that a signal can remove them too.
+const temporaries = new Set();
+function temporary(prefix) {
+  const folder = mkdtempSync(resolve(tmpdir(), prefix));
+  temporaries.add(folder);
+  return folder;
+}
+function removeTemporary(folder) {
+  rmSync(folder, { recursive: true, force: true });
+  temporaries.delete(folder);
 }
 
 export function freePort() {
@@ -286,7 +300,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     try {
       const made = await body();
       // A step that could not judge says why. It is never a pass.
-      results.set(name, made?.notRun ? { status: 'not run', why: made.notRun }
+      results.set(name, made?.notRun ? { status: 'not run', why: redact(made.notRun, known()) }
         : { status: 'pass', ...(made?.note ? { why: made.note } : {}) });
       return true;
     }
@@ -810,12 +824,22 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     return 2;
   }
 
+  const mark = resolve(work, RUN_MARK);
+  if (teardownOnly && !existsSync(mark)) {
+    out('This harness did not make the record in the work directory. Nothing was removed.');
+    return 2;
+  }
+  if (!teardownOnly) {
+    mkdirSync(work, { recursive: true });
+    writeFileSync(mark, 'tests/management/e2e.mjs made record.json in this folder\n');
+  }
+
   // Read before the run, so that a change during the run does not change the report.
   const from = revision(fileURLToPath(root));
   let clean = false;
   try {
     if (!teardownOnly && packages) {
-      apart = mkdtempSync(resolve(tmpdir(), 'pf-package-'));
+      apart = temporary('pf-package-');
       for (const folder of ['prefix', 'home', 'cache']) mkdirSync(apart + '/' + folder);
       installed = install_(packages.from);
     }
@@ -824,8 +848,12 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     if (error.message !== 'stopped') out('the run stopped: ' + redact(error.message, known()));
     results.set('the run', { status: 'FAIL', why: 'it stopped early' });
   } finally {
-    try { clean = await teardown(); }
-    finally { if (apart) rmSync(apart, { recursive: true, force: true }); }
+    try {
+      clean = await teardown();
+      // With no record there is nothing to mark. A hosted "remove" keeps the record, and the mark with it.
+      if (!held()) rmSync(mark, { force: true });
+    }
+    finally { if (apart) removeTemporary(apart); }
   }
 
   // The report: no secret, account id or test host name.
@@ -890,10 +918,24 @@ if (import.meta.main) {
     console.error('--provider and --work are required');
     Deno.exit(2);
   }
+  // A signal ends the run at once, with no teardown. The record stays; the temporary folders do not.
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    Deno.addSignalListener(signal, () => {
+      for (const folder of temporaries) removeTemporary(folder);
+      console.error('stopped by a signal. If a record is in the work directory, run with --teardown.');
+      Deno.exit(code);
+    });
+  }
   if (options.teardownOnly) Deno.exit(await runE2e(options));
-  const built = mkdtempSync(resolve(tmpdir(), 'pf-build-'));
-  let code;
+  const built = temporary('pf-build-');
+  let code = 1;
   try { code = await runE2e({ ...options, packages: buildPackages(built) }); }
-  finally { rmSync(built, { recursive: true, force: true }); }
+  catch (error) {
+    // As a FAIL reason: a child can print a path, and a path holds the user name.
+    const env = Deno.env.toObject();
+    console.error('the run stopped: ' + redact(error.message, [env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN,
+      env.BUNNYNET_API_KEY, built, homedir(), userInfo().username]));
+  }
+  finally { removeTemporary(built); }
   Deno.exit(code);
 }

@@ -1,5 +1,6 @@
 // The parts of the end-to-end run (tests/management/e2e.mjs) that need no provider.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from './bundle/build.mjs';
@@ -154,12 +155,13 @@ const providerEnv = {
 
 // The whole order against a simulated provider whose service is the real host code. It says nothing
 // about the real APIs.
+const GONE_404 = '404 of the provider, which does not show that the name is the real one';
 // What each run asks as a second host name (N17): with the provider name, and with an own name.
 const SECOND = {
-  cloudflare: { '': 'version URL: 404 of the provider',
-    'https://confirm.example.com': 'version URL: 404 of the provider; workers.dev name: 404 of the provider' },
+  cloudflare: { '': `version URL: ${GONE_404}`,
+    'https://confirm.example.com': `version URL: ${GONE_404}; workers-dev name: ${GONE_404}` },
   bunny: { '': 'default name of the Edge Script: 421 wrong_origin',
-    'https://confirm.example.com': 'default name of the Edge Script: 421 wrong_origin; b-cdn.net name: 421 wrong_origin' },
+    'https://confirm.example.com': 'default name of the Edge Script: 421 wrong_origin; b-cdn name: 421 wrong_origin' },
 };
 for (const [provider, origin] of ['cloudflare', 'bunny'].flatMap(name => Object.keys(SECOND[name]).map(own => [name, own]))) {
   Deno.test(`simulated ${provider}${origin && ', own origin'}: e2e runs the whole order`, async () => {
@@ -180,7 +182,7 @@ for (const [provider, origin] of ['cloudflare', 'bunny'].flatMap(name => Object.
       assert.ok(Number(waits) > 0 && Number(reads) >= 20 * Number(waits) && ports === reads, report);
       assert.equal(cloud.state.databases.size + cloud.state.scripts.size + cloud.state.pullzones.size, 0, report);
       // A hosted "remove" keeps the record as the list of what was made. No lock stays.
-      assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name), ['record.json']);
+      assert.deepEqual([...Deno.readDirSync(work)].map(entry => entry.name).sort(), ['e2e-run', 'record.json']);
     } finally { await Deno.remove(work, { recursive: true }); }
   });
 }
@@ -243,6 +245,64 @@ for (const [name, answer, code, line] of [
     } finally { await Deno.remove(work, { recursive: true }); }
   });
 }
+
+// The read of the names fails with an error that holds the account id and the install name (S1 of #4261).
+Deno.test('simulated cloudflare: the reason of a "not run" step is redacted', async () => {
+  const work = await Deno.makeTempDir(), lines = [], cloud = fakeCloud({ app: true });
+  let name = null;
+  const fetchImpl = async (url, init) => {
+    if (!name && String(url).endsWith('/versions')) {
+      name = decodeURIComponent(String(url).split('/').at(-2));
+      throw new Error(`no read of ${name} of account fixture-account`);
+    }
+    return cloud.fetchImpl(url, init);
+  };
+  try {
+    await runE2e({ provider: 'cloudflare', work, env: providerEnv.cloudflare, expiryWait: 0, waits: async () => {},
+      fetchImpl, freshImpl: freshOf(fetchImpl), extra: { store: cloud.store, sleep: async () => {}, bundleDirectory: dist },
+      out: text => lines.push(text) });
+    const report = lines.join('\n');
+    assert.match(report, /^not run  refused: a request to a second host name \(the names could not be read from the provider: no read of <redacted> of account <redacted>\)$/m, report);
+    assert.ok(name && !report.includes(name) && !report.includes('fixture-account'), report);
+  } finally { await Deno.remove(work, { recursive: true }); }
+});
+
+// The harness as a command, with an npm of this test first on PATH (S5 of #4261).
+async function command(shim, during) {
+  const folder = await Deno.realPath(await Deno.makeTempDir()), work = folder + '/work';
+  await Deno.mkdir(folder + '/temporary');
+  await Deno.writeTextFile(folder + '/npm', '#!/bin/sh\n' + shim, { mode: 0o755 });
+  try {
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ['run', '-A', fileURLToPath(new URL('../tests/management/e2e.mjs', import.meta.url)), '--provider', 'local', '--work', work],
+      env: { PATH: folder + ':' + Deno.env.get('PATH'), TMPDIR: folder + '/temporary' }, stdout: 'piped', stderr: 'piped' }).spawn();
+    await during?.(child, folder);
+    const done = await child.output();
+    return { code: done.code, text: new TextDecoder().decode(done.stderr),
+      left: [...Deno.readDirSync(folder + '/temporary')].map(entry => entry.name).filter(name => name.startsWith('pf-')) };
+  } finally { await Deno.remove(folder, { recursive: true }); }
+}
+
+Deno.test('e2e: a package build that fails is printed redacted, and leaves no folder', async () => {
+  const made = await command('echo "no package in $HOME/work of the user" >&2\nexit 1\n');
+  assert.equal(made.code, 1, made.text);
+  assert.match(made.text, /^the run stopped: npm pack failed: no package in <redacted>/m);
+  assert.ok(!made.text.includes(homedir()), made.text);
+  assert.deepEqual(made.left, []);
+});
+
+// The signal comes while the package is installed, so the build folder and the package folder are both there.
+Deno.test('e2e: a signal removes the temporary folders of the run', async () => {
+  const real = Deno.env.get('PATH').split(':').map(item => item + '/npm').find(item => existsSync(item));
+  const made = await command(`exec "${real}" "$@"\n`, async (child, folder) => {
+    const there = () => [...Deno.readDirSync(folder + '/temporary')].map(entry => entry.name.slice(0, -6)).join(' ');
+    for (let left = 1200; left && !there().includes('pf-package-'); left--) await new Promise(done => setTimeout(done, 50));
+    assert.match(there(), /pf-build-.*pf-package-|pf-package-.*pf-build-/, 'the control: both folders are there');
+    child.kill('SIGTERM');
+  });
+  assert.equal(made.code, 143, made.text);
+  assert.deepEqual(made.left, [], made.text);
+});
 
 // An edge of the provider answers in place of the service with its own 404 (#3958), for the reads that
 // "when" picks by their number.
@@ -317,6 +377,14 @@ Deno.test('e2e: a record that is there stops the run, and nothing is touched', a
     assert.deepEqual(lines, ['A record is in the work directory. Run with --teardown first. Nothing was touched.']);
     assert.equal(await Deno.readTextFile(work + '/record.json'), before);
     assert.equal(await found(work + '/management.db'), true);
+    // The record of an operator, which no run of the harness made: "--teardown" does not take it (S2 of #4261).
+    lines.length = 0;
+    assert.equal(await run({ teardownOnly: true }), 2);
+    assert.deepEqual(lines, ['This harness did not make the record in the work directory. Nothing was removed.']);
+    assert.equal(await Deno.readTextFile(work + '/record.json'), before);
+    assert.equal(await found(work + '/management.db'), true);
+    lines.length = 0;
+    await Deno.writeTextFile(work + '/e2e-run', '');
     // The control: "--teardown" removes this install. A second one has nothing to remove, and says so.
     assert.equal(await run({ teardownOnly: true }), 0, lines.join('\n'));
     assert.equal(await found(work + '/management.db'), false);
@@ -332,6 +400,7 @@ Deno.test('simulated cloudflare: e2e names the hand command for a step with no i
     await Deno.writeTextFile(work + '/record.json', JSON.stringify({ record: 1, provider: 'cloudflare', account: 'a',
       name: 'pf-mgmt-aaaaaaaa', origin: null, storeId: 'store-1', generation: 1, store: {}, hostAccepted: null,
       release: null, steps: { database: { state: 'sent', name: 'pf-mgmt-aaaaaaaa' } } }), { mode: 0o600 });
+    await Deno.writeTextFile(work + '/e2e-run', '');
     assert.equal(await runE2e({ provider: 'cloudflare', work, env: {}, teardownOnly: true, out: line => lines.push(line),
       fetchImpl: () => { throw new Error('no network in a test'); } }), 1);
     const report = lines.join('\n');

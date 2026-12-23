@@ -1,5 +1,8 @@
 // The step of the end-to-end run that asks the other host names of a hosted service (N17). The names are read
 // from the provider, with the key of the run. The rule for each: the management service must not answer.
+// A 404 of the provider shows that the service did not answer on the name that was asked. It does not show
+// that the name is the real one: for the first live run a person compares the form of each name with the
+// account (S4 of #4261).
 
 const HOST = /^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/;
 
@@ -23,7 +26,7 @@ export async function secondNames({ provider, record, env, fetchImpl }) {
       .result?.items ?? [];
     const newest = versions.reduce((best, item) => !best || item.number > best.number ? item : best, null);
     const names = [named('version URL', [sub && newest && `${String(newest.id).slice(0, 8)}-${record.name}.${sub}.workers.dev`])];
-    if (custom) names.push(named('workers.dev name', [sub && `${record.name}.${sub}.workers.dev`]));
+    if (custom) names.push(named('workers-dev name', [sub && `${record.name}.${sub}.workers.dev`]));
     return names;
   }
   const headers = { AccessKey: env.BUNNYNET_API_KEY };
@@ -35,7 +38,7 @@ export async function secondNames({ provider, record, env, fetchImpl }) {
   const defaults = [script.DefaultHostname, script.SystemHostname,
     ...(script.LinkedPullZones ?? []).map(item => item.DefaultHostname)];
   if (system.includes(own)) return [named('default name of the Edge Script', [...defaults, ...system])];
-  return [named('default name of the Edge Script', defaults), named('b-cdn.net name', system)];
+  return [named('default name of the Edge Script', defaults), named('b-cdn name', system)];
 }
 
 // One name. A pass needs a refusal of the service for the host, or an answer that is shown not to be the
@@ -53,7 +56,7 @@ export async function askName(host, freshImpl) {
   if (response.status === 200 && json?.status === 'ok') return { verdict: 'FAIL', what: 'a health reply' };
   if (marked && response.status === 421 && kind === 'wrong_origin') return { verdict: 'pass', what: '421 wrong_origin' };
   if (marked && typeof kind === 'string') return { verdict: 'FAIL', what: `the service answered ${response.status}` };
-  if (!marked && !json && response.status === 404) return { verdict: 'pass', what: '404 of the provider' };
+  if (!marked && !json && response.status === 404) return { verdict: 'pass', what: '404 of the provider, which does not show that the name is the real one' };
   return { verdict: 'not run', what: `status ${response.status}, which does not show who answered` };
 }
 

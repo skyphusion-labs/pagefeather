@@ -27,18 +27,23 @@ const manifestOf = folder => JSON.parse(readFileSync(folder + '/management/bundl
 const must = (condition, label) => { if (!condition) throw new Error(label); };
 const same = (actual, wanted, label) => must(JSON.stringify(actual) === JSON.stringify(wanted), label);
 
+// The variables that a child of this file can get. All others stay here, the provider key above all.
+const childEnv = () => Object.fromEntries(['PATH', 'HOME', 'DENO_DIR', 'npm_config_cache']
+  .map(name => [name, Deno.env.get(name)]).filter(([, value]) => value !== undefined));
+
+// env is required: the child gets these variables and no other.
 function call(command, args, cwd, env) {
-  const done = new Deno.Command(command, { args, cwd, ...(env ? { env, clearEnv: true } : {}),
-    stdout: 'piped', stderr: 'piped' }).outputSync();
+  if (!env) throw new TypeError('a child needs its list of variables');
+  const done = new Deno.Command(command, { args, cwd, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
   const text = bytes => new TextDecoder().decode(bytes);
   if (!done.success) throw new Error(`${command} ${args[0]} failed: ${text(done.stderr).slice(0, 2000)}`);
   return text(done.stdout);
 }
 const pack = (folder, into) => into + '/' + JSON.parse(call('npm',
-  ['pack', '--json', '--ignore-scripts', '--pack-destination', into], folder))[0].filename;
+  ['pack', '--json', '--ignore-scripts', '--pack-destination', into], folder, childEnv()))[0].filename;
 
 // into: an empty folder of the caller. It returns the two tarballs and the pinned digests of each.
-export function buildPackages(into) {
+export function buildPackages(into, { deno = Deno.execPath() } = {}) {
   const from = pack(root, into);
   const stage = into + '/stage';
   copyPackage(root, stage);
@@ -54,7 +59,7 @@ export function buildPackages(into) {
   writeFileSync(installer, command.replace(printer, `${printer}  if (verb === 'upgrade') out('${INSTALLER_LINE}');\n`));
   const about = JSON.parse(readFileSync(stage + '/package.json', 'utf8'));
   writeFileSync(stage + '/package.json', JSON.stringify({ ...about, version: about.version + '-upgrade.0' }, null, 2) + '\n');
-  call(Deno.execPath(), ['run', '-A', 'management/bundle/build.mjs'], stage);
+  call(deno, ['run', '-A', 'management/bundle/build.mjs'], stage, childEnv());
   const digests = { from: manifestOf(root), to: manifestOf(stage) };
   for (const host of Object.keys(digests.from)) {
     must(digests.from[host]['service.mjs'] !== digests.to[host]['service.mjs'], `the ${host} bundle did not change`);

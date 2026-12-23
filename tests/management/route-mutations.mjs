@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
+import { copyPackage } from '../package/lib.mjs';
 import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
@@ -118,7 +119,7 @@ const mutants = [
   ['R73', harness, 'if (!teardownOnly && held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
   ['R74', harness, 'if (teardownOnly && !held()) {', 'if (false) {', 'e2e_test.mjs', 'e2e: a record that is there stops the run'],
   ['R75', harness, 'clearEnv: true, env,', '', 'e2e_test.mjs', 'e2e: the local service gets no variable of the run'],
-  ['R76', harness, "...[resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\\//, '')]), userInfo().username,", '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
+  ['R76', harness, "...[...(apart ? [apart] : []), resolve(work), work, homedir()].flatMap(path => [path, path.replace(/^\\//, '')]), userInfo().username,", '', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
   ['R77', harness, "'gi'), '<redacted>')", "'g'), '<redacted>')", 'e2e_test.mjs', 'e2e: the report keeps no home folder'],
   ['R78', harness, "of unknownSteps(record() ?? { steps: {} })) {", 'of []) {', 'e2e_test.mjs', 'simulated cloudflare: e2e names the hand command'],
   ['R104', harness, "[path, path.replace(/^\\//, '')]", '[path]', 'e2e_test.mjs', 'e2e: a failed step redacts the home folder'],
@@ -180,10 +181,14 @@ if (process.argv.includes('--check')) {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-route-mutant-'));
     try {
       const directory = join(scratch, 'management');
+      // The end-to-end run packs the npm package of the copy (#3866), so the copy holds what the package ships.
+      if (tests.startsWith('e2e')) copyPackage(resolve(source, '..'), scratch);
       cpSync(source, directory, { recursive: true });
       // The operator tests also read these, outside the management folder.
       if (tests.startsWith('e2e')) {
-        cpSync(resolve(source, '../tests/management'), join(scratch, 'tests/management'), { recursive: true });
+        for (const name of ['management', 'package']) {
+          cpSync(resolve(source, '../tests', name), join(scratch, 'tests', name), { recursive: true });
+        }
       }
       if (tests === 'operator_test.mjs' || tests.startsWith('e2e')) {
         for (const name of ['deploy', 'package.json']) cpSync(resolve(source, '..', name), join(scratch, name), { recursive: true });
