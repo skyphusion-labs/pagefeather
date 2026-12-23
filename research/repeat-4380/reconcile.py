@@ -86,6 +86,8 @@ def reconcile(run, initial, final, replicas, *, allow_primary=False):
         require(not edges and all(x in seen for x in aborted), 'disconnected history')
         # The receipts name every committed value, also when the order cannot be checked: no read may show another.
         values = [e[3] for e in events if e[2] == 'read' and e[4]['slot'] == slot]
+        old = {n for n, (lane, op, _) in baseline.items() if lane == slot and op != 'abort'}
+        require(all(x in seen or x not in old for x in values), 'a read saw a value from before the window')
         require(all(x in seen for x in values), 'a read saw a value that was never committed')
         if not values:
             unread.append(slot + 1)

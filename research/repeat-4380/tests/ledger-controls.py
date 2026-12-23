@@ -129,4 +129,16 @@ for events, products in ((('read',), [4]), (('read', 'abort'), [4])):
     out = reconcile(bad, start, bad_end, True)
     assert out['result'] == 'coverage incomplete' and out['audited'], out
     assert out['coverage'] == ['no committed write on product %d' % n for n in products] + ['no read on product %d' % n for n in products]
+# A value that a commit before the window left is a stale read, and the error says so.
+earlier, bad = dict(intent=50, lane=1, kind='commit', prior_version=6), deepcopy(run)
+next(e for e in bad['timeline'] if e[4]['slot'] == 1 and e[2] == 'read')[3] = 50
+before, after = deepcopy(start), deepcopy(end)
+before['receipts'].append(earlier)
+after['receipts'].append(earlier)
+try:
+    reconcile(bad, before, after, True)
+except ValueError as error:
+    assert str(error) == 'a read saw a value from before the window', error
+else:
+    raise AssertionError('a read of a value from before the window passed')
 print('a failed request gives not audited; reads are still checked; an unreached product is named')

@@ -85,6 +85,18 @@ and `no read on product N`. The first result that applies wins:
 
 Only `pass` is a pass. A wrong value is an error, not one of these results.
 
+A request whose client left can still commit, and an audit reads receipts and product rows in two statements. So:
+
+1. The result of a window is the reconcile of `final-120.json`.
+2. Keep `final.json`. If its result differs, the record of the window names each write that landed between the two
+   audits.
+3. A fault with `final-120.json` is a data fault, whatever `final.json` shows. A fault only with `final.json` is a
+   late write only when each row that differs has its receipt in `final-120.json`. Else it is a data fault too.
+4. If the receipts of the two audits differ, take one more audit 120 s later and keep it. It can add a fault and
+   cannot remove one.
+
+A write that commits after its client left is counted and named in the result.
+
 `wfp.py deploy` stops unless both scripts read back with every request sampled, invocation logs on and
 query strings redacted. `export.py` saves nothing when an event holds a token of `keys.json`, holds a
 credential header that is not redacted, or has a shape it does not know. It exits 1 when it saw no event.
