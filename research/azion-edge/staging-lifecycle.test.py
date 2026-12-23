@@ -420,6 +420,8 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         for info in (None, {}, {"count": 1}, {"total_pages": 1, "count": 0}, {**valid, "total_count": 2}, {**valid, "total_count": 0},
                      {**valid, "page": True}, {**valid, "page": 2}, {**valid, "count": 0},
                      {**valid, "per_page": 0}, {**valid, "total_pages": None}, {**valid, "total_pages": 0},
+                     {**valid, "total_pages": 1, "per_page": 1, "total_count": 2},
+                     {**valid, "total_pages": 2}, {**valid, "per_page": 1001}, {"total_pages": 10001},
                      {**valid, "total_count": True}, {**valid, "per_page": 1, "total_count": 10001}):
             with self.subTest(info=info):
                 self.site.cloudflare = Mock(return_value=(200, {
