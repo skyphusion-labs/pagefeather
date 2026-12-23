@@ -30,6 +30,7 @@ fails=0
 # As a second layer it replaces each value of this shell's environment, and each test path, by its name. That layer does
 # not cover: (1) a value shorter than 6 characters; (2) a value of more than one line; (3) an encoded form of a value
 # (URL encoding, base64, user info in a URL); (4) a value that Terraform wraps over two lines at the box edge.
+# An explicit assignment after env -i can still pass a job value to the child.
 diag() {
   echo "--- diagnostic (${1##*/}, last 30 lines) ---"
   PF_DIAG_T="$T" python3 -I -c '
@@ -44,6 +45,7 @@ for line in open(sys.argv[1], errors="replace").read().splitlines()[-30:]:
 }
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 # env_i <file> (#4126): the lines that run terraform or the helper, and the numbers of those that are not under `env -i`.
+# Text only. A single &, quoted env -i in an assignment, or a command built from variables can fool it.
 env_i() {
   python3 -I - "$1" <<'PY'
 import re, sys
@@ -56,8 +58,9 @@ for number, line in enumerate(open(sys.argv[1]).read().split("\n"), 1):
         text += line[:-1] + " "
         continue
     for command in re.split(r"&&|\|\||;|\|", text + line):
-        run = re.search(r"terraform[ \t]+init\b|\$\{?HELPER\b", command)
-        if run:
+        run = re.search(r"\bterraform[ \t]+(?:-[^ \t]+[ \t]+)*init\b|\btf-init\.sh\b|\$\{?HELPER\b", command)
+        # Ignore the plain helper definition only. An assignment can prefix a run (#4268).
+        if run and not re.fullmatch(r"HELPER=[\w./${}:-]*", command.strip()):
             runs += 1
             if not re.search(r"\benv -i\b", command[:run.start()]):
                 bare.append(str(first))
@@ -68,7 +71,9 @@ PY
 check "every terraform and helper run in this file is under env -i (#4126)" "$(env_i "$HERE/tf-init-cache-test.sh")" "runs bare="
 tfw=terraform hw='$'HELPER  # split, so the check does not count this line
 printf 'env -i A=1 %s init\n( cd x && %s init )\nenv -i A=1 true; bash "%s" d\nenv HOME=/x \\\n  bash "%s" d\n' "$tfw" "$tfw" "$hw" "$hw" > "$T/planted.sh"
-check "...and that check reports planted runs that are not" "$(env_i "$T/planted.sh")" "runs bare=2,3,4"
+printf '%s -chdir=x init\nbash "$HERE/../lib/%s" d\n' "$tfw" tf-init'.sh' >> "$T/planted.sh"
+printf 'HELPER=/x bash "%s" d\n' "$hw" >> "$T/planted.sh"
+check "...and that check reports planted runs that are not" "$(env_i "$T/planted.sh")" "runs bare=2,3,4,6,7,8"
 mkdir -p "$T/home" "$T/seed"
 printf 'terraform {\n  required_providers {\n    null = { source = "hashicorp/null", version = "3.2.3" }\n  }\n}\n' > "$T/seed/main.tf"
 # The logging proxy: CONNECT only, one host per line in $T/hosts, then a plain tunnel.
