@@ -118,6 +118,15 @@ for (const [kind, make] of Object.entries(copies)) {
     } finally { w.close(); }
   });
 
+  Deno.test(kind + ': same generation on another store refuses each protected route', async () => {
+    const w = await mountWorld();
+    try {
+      const copy = make(w);
+      w.db.exec("UPDATE writer_authority SET store_id = 'other' WHERE singleton = 1");
+      await refuses(w, copy, id, 'different store, unchanged generation');
+    } finally { w.close(); }
+  });
+
   Deno.test(kind + ': a cold copy of an old service answers 503 on each protected route', async () => {
     const w = await mountWorld();
     try {
