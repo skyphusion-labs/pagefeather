@@ -1658,6 +1658,9 @@ jobs:
           python3 -I research/azion-edge/staging-lifecycle.test.py
           node --test research/azion-edge/probe.test.mjs
           python3 -I research/azion-edge/probe.test.py
+      - name: research/repeat-4380 client tests (#4380)
+        # Offline: fake Vultr and R2, and the job against a local server. Named here for tests/ci/tests_wired.py.
+        run: python3 -IB research/repeat-4380/client/test_client.py
   ci-rest-a6:
     # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
