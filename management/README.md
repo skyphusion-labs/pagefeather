@@ -129,6 +129,9 @@ deno run --no-prompt \
   --allow-net=127.0.0.1:8080 management/serve.mjs
 ```
 
+The local host reads `packageRoot`, `version`, `node` and `sites` from this
+file and no other key. It does not turn the preflight on yet.
+
 Match the paths and variable names to the config. Deno loads package
 metadata modules in the service. Trust and protect the installed files.
 Node runs with the OS user's access, including state files and outbound

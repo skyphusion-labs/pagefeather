@@ -83,6 +83,19 @@ and private work folder, and gives the tenant a profile of its own: account
 id, token variable name and state folder. Two tenants must not share an
 account, a token name or a state folder.
 
+The service reads the real path of each state folder of each tenant, so it
+needs read permission for all of them when the preflight is on. Only "not
+found" lets it compare by the parent path. A folder that it cannot resolve
+(no permission, a link loop, a link to a target that is not there, a part
+that is a file) can be any folder: no tenant gets the preflight, the log
+has `preflight_state_folder_unknown`, and `site status` is not changed. A
+state folder with a control character is refused at the start.
+
+The work folder of a child is empty, private, owned by the service user,
+and apart from the package and each state folder. It is read again before
+each start; if it fails, no process starts and the log has
+`work_folder_refused`. Deno needs `--allow-sys=uid` for the owner check.
+
 | Limit | Value |
 | --- | --- |
 | Processes at one time, host and tenant | 4 and 2, no queue, both rows |

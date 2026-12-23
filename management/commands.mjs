@@ -9,7 +9,7 @@ import { limitStatus, processPool } from './status-limit.mjs';
 import { projectStatus, outcomes } from './status-result.mjs';
 import { projectPreflight, unknownPreflight } from './preflight-result.mjs';
 import { preflightRate } from './preflight-rate.mjs';
-import { tenantProfiles } from './tenant-profile.mjs';
+import { STATE_DIR, overlaps, tenantProfiles } from './tenant-profile.mjs';
 
 export const STATUS_COMMAND = 'site status';
 export const PREFLIGHT_COMMAND = 'site add preflight';
@@ -21,14 +21,13 @@ const freeze = value => {
 const serviceName = /^[a-z0-9][a-z0-9-]*$/;
 // The site name pattern of the CLI (deploy/provision/shared.mjs), 30 characters at most.
 const siteName = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
-const stateDir = /^\/[^\x00-\x1f\x7f]*$/;
 const environment = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
 
 export const COMMANDS = freeze({
   [STATUS_COMMAND]: {
     input: ['site'],
     argv: ['site', 'status', { value: 'name' }, '--edge', 'cloudflare', '--state', { value: 'stateDir' }, '--json'],
-    values: { name: serviceName, stateDir },
+    values: { name: serviceName, stateDir: STATE_DIR },
     timeout: 10000, maxBytes: 65536, environment,
     project: (cli, id) => projectStatus({ kind: 'status', siteId: id, outcome: outcomes[cli.code],
       cli: { ...cli, error: cli.error ?? null, state: cli.result?.report?.state } }, id),
@@ -36,7 +35,7 @@ export const COMMANDS = freeze({
   [PREFLIGHT_COMMAND]: {
     input: ['name'],
     argv: ['site', 'add', { value: 'name' }, '--edge', 'cloudflare', '--state', { value: 'stateDir' }, '--preflight', '--json'],
-    values: { name: siteName, stateDir },
+    values: { name: siteName, stateDir: STATE_DIR },
     timeout: 30000, maxBytes: 65536, environment,
     project: projectPreflight,
   },
@@ -68,12 +67,13 @@ export function liveCommands(metadata) {
   return live;
 }
 
-// The working folder of a child: empty, a real folder, and closed to other users.
+// The working folder of a child: empty, a real folder of the service user, and closed to others.
 async function emptyFolder(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return false;
   try {
     const info = await lstat(path);
-    return info.isDirectory() && !info.isSymbolicLink() && (info.mode & 0o077) === 0 && !(await readdir(path)).length;
+    return info.isDirectory() && !info.isSymbolicLink() && (info.mode & 0o077) === 0 &&
+      info.uid === process.getuid() && !(await readdir(path)).length;
   } catch { return false; }
 }
 
@@ -100,7 +100,7 @@ export async function commandService({ packageRoot, version, node, sites, profil
   const targets = new Map();
   for (const site of sites) {
     if (![site.tenant, site.id, site.name].every(value => typeof value === 'string' && serviceName.test(value)) ||
-        !isAbsolute(site.stateDir) || site.edge !== 'cloudflare' ||
+        typeof site.stateDir !== 'string' || !STATE_DIR.test(site.stateDir) || site.edge !== 'cloudflare' ||
         !/^[A-Z][A-Z0-9_]*$/.test(site.tokenEnv) || !/^[a-f0-9]{32}$/i.test(site.accountId)) {
       throw new Error('Invalid site configuration');
     }
@@ -109,7 +109,13 @@ export async function commandService({ packageRoot, version, node, sites, profil
     targets.set(key, { ...site });
   }
   const refused = code => log('pagefeather management: ' + code);
-  if (workDir !== undefined && !await emptyFolder(workDir)) throw new Error('The work folder must be an empty private folder');
+  if (workDir !== undefined) {
+    if (!await emptyFolder(workDir)) throw new Error('The work folder must be an empty private folder of the service user');
+    const kept = [packageRoot, ...[...targets.values(), ...profiles].map(entry => entry?.stateDir)];
+    for (const path of kept.filter(path => typeof path === 'string' && isAbsolute(path))) {
+      if (await overlaps(workDir, path)) throw new Error('The work folder must be apart from the package and each state folder');
+    }
+  }
   let offered = new Map();
   if (preflight === true) {
     if (!live.has(PREFLIGHT_COMMAND)) refused('preflight_cli_unavailable');
@@ -128,6 +134,11 @@ export async function commandService({ packageRoot, version, node, sites, profil
     const row = COMMANDS[id];
     const args = row.argv.map(part => typeof part === 'string' ? part : words[part.value]);
     if (!checkArgv(id, args)) return { kind: 'invalid_configuration' };
+    // All tenants share this folder, so it is read again before each start.
+    if (workDir !== undefined && !await emptyFolder(workDir)) {
+      refused('work_folder_refused');
+      return { kind: 'work_folder_refused' };
+    }
     return execute({ node, entry: join(packageRoot, 'bin/pagefeather.mjs'), cwd: workDir ?? packageRoot, args,
       env: Object.fromEntries(row.environment.map(name => [name, env[name]])),
       timeout: row.timeout, maxBytes: row.maxBytes, signal });
@@ -139,6 +150,7 @@ export async function commandService({ packageRoot, version, node, sites, profil
     const env = credentials(site);
     if (!env) return { kind: 'unavailable' };
     const execution = await start(STATUS_COMMAND, { name: site.name, stateDir: site.stateDir }, env, signal);
+    if (execution.kind === 'work_folder_refused') return { kind: 'unavailable' };
     if (execution.kind !== 'result') return { kind: 'unknown' };
     return COMMANDS[STATUS_COMMAND].project(execution.result, id);
   }, { pool });

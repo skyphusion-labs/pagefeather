@@ -54,6 +54,17 @@ const mutants = [
   ['C35', result, 'const id = checkIds.get(item?.check);', 'const id = checkIds.get(item?.check) ?? item?.check;', unit, projected],
   ['C36', result, '!checkStates.has(item.state) || ', '', unit, projected],
   ['C37', table, 'return preflightSite(tenant, inputs.name, signal);', 'return (this.joined ??= preflightSite(tenant, inputs.name, signal));', unit, 'P17 two preflights'],
+  // The review of #4241 and #4243, #4244.
+  ['C38', profile, "else if (unknown) refused('preflight_state_folder_unknown');", '', unit, 'P14 no preflight when a state folder is not known'],
+  ['C39', profile, 'if (!await absent(head) || dirname(head) === head) return UNKNOWN;', 'if (dirname(head) === head) return text(path);', unit, 'P14 no preflight when a state folder is not known'],
+  ['C40', profile, "return error?.code === 'ENOENT';", 'return true;', unit, 'P14 a state folder outside the read list'],
+  ['C41', table, "refused('work_folder_refused');\n      return { kind: 'work_folder_refused' };", '', unit, '#4243 the work folder is read again'],
+  ['C42', table, "if (execution.kind === 'work_folder_refused') return { kind: 'unavailable' };", '', unit, '#4243 the work folder is read again'],
+  ['C43', table, 'info.uid === process.getuid() && ', '', unit, '#4243 a work folder of another user'],
+  ['C44', table, "if (await overlaps(workDir, path)) throw", 'if (false) throw', unit, '#4243 a work folder '],
+  ['C45', table, '!STATE_DIR.test(site.stateDir)', '!isAbsolute(site.stateDir)', unit, 'P14 a state folder with a control character'],
+  ['C46', profile, 'STATE_DIR.test(profile.stateDir);', 'isAbsolute(profile.stateDir);', unit, 'P14 a state folder with a control character'],
+  ['C47', 'management/hosts/local.mjs', 'return siteStatusService({ packageRoot, version, node, sites, environment });', 'return siteStatusService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
 ];
 
 refuseRepeatedIds(mutants);

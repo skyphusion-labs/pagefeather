@@ -1,5 +1,6 @@
 // The command table (#3232). The names start with the MUST of TM-MS1223 that they test.
 import assert from 'node:assert/strict';
+import process from 'node:process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,18 +8,19 @@ import { COMMANDS, PREFLIGHT_COMMAND, STATUS_COMMAND, checkArgv, commandService,
 import { execute, spawnCount } from './execution.mjs';
 import { SITE_NAME_RE } from '../deploy/provision/shared.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
+import { localStatusService } from './hosts/local.mjs';
 
 const node = await nodePath();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const account = letter => letter.repeat(32);
 
 // Tenants a, b, c and d, each with its own account, token name and state folder.
-async function setup(body, { document, profiles, sites, ...more } = {}) {
+async function setup(body, { document, profiles, sites, workFolder, ...more } = {}) {
   const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-commands-' }));
+  // The work folder is apart from the package, which here is `dir`.
+  const apart = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-commands-work-' }));
   try {
     await fixturePackage(dir, document);
-    const work = join(dir, 'work');
-    await Deno.mkdir(work, { mode: 0o700 });
     const all = [];
     for (const [tenant, letter] of [['a', '1'], ['b', '2'], ['c', '3'], ['d', '4']]) {
       const stateDir = join(dir, 'state-' + tenant);
@@ -26,6 +28,7 @@ async function setup(body, { document, profiles, sites, ...more } = {}) {
       all.push({ tenant, accountId: account(letter), tokenEnv: 'TOKEN_' + tenant.toUpperCase(), stateDir });
     }
     const chosen = profiles ? await profiles(all, dir) : all;
+    const work = workFolder ? await workFolder(all, dir, apart) : apart;
     const logged = [];
     let time = 1000000;
     const service = await commandService({
@@ -45,7 +48,10 @@ async function setup(body, { document, profiles, sites, ...more } = {}) {
       hold: () => Deno.writeTextFile(join(dir, 'hold'), ''), release: () => Deno.remove(join(dir, 'hold')),
       reply: value => Deno.writeTextFile(join(dir, 'reply.json'), JSON.stringify(value)),
       advance: ms => { time += ms; } });
-  } finally { await Deno.remove(dir, { recursive: true }); }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(apart, { recursive: true });
+  }
 }
 // An allowed request starts one process. Each refusal test uses it as its control.
 async function oneStart(f, tenant = 'a') {
@@ -130,15 +136,17 @@ Deno.test('P3 the second check refuses a changed argument list', () => {
   assert.equal(checkArgv('site add', good), false);
 });
 
-// A state folder with a line break passes the folder rules. Only the check of the final list refuses it.
+// The start check refuses a control character, so this entry changes its value after it:
+// the third read is the copy that the service keeps.
+const changing = () => {
+  let reads = 0;
+  const sites = all => [{ tenant: 'a', id: 's', name: 'blog', edge: 'cloudflare', tokenEnv: all[0].tokenEnv,
+    accountId: all[0].accountId, get stateDir() { return ++reads > 2 ? all[0].stateDir + '\nx' : all[0].stateDir; } }];
+  return { sites, preflight: false };
+};
 Deno.test('P3 the second check also reads a value of the server', () => setup(async f => {
-  await noStart(() => f.preflight(), { kind: 'preflight', result: { site: 'blog', state: 'unknown', checks: [] } });
-  await oneStart(f, 'b');
-}, { sites: () => [], profiles: async (all, dir) => {
-  const stateDir = join(dir, 'state\nx');
-  await Deno.mkdir(stateDir, { mode: 0o700 });
-  return [{ ...all[0], stateDir }, all[1]];
-} }));
+  await noStart(() => f.service.run(STATUS_COMMAND, 'a', { site: 's' }), { kind: 'unknown' });
+}, changing()));
 
 Deno.test('P4 an input with one more key is refused', () => setup(async f => {
   for (const extra of ['state', 'env', 'args', 'edge', 'timeout', 'attach']) {
@@ -360,4 +368,144 @@ Deno.test('P17 two preflights at one time are two processes, each with its own n
   await f.release();
   assert.deepEqual((await Promise.all(both)).map(item => item.result.site), ['one', 'two']);
   assert.equal(spawnCount() - before, 2);
+}));
+
+Deno.test('P14 a state folder with a control character is refused at the start', async () => {
+  const bad = all => ({ ...all[0], stateDir: all[0].stateDir + '\nx' });
+  await assert.rejects(setup(() => {}, { sites: all => [{ ...bad(all), id: 's', name: 'blog', edge: 'cloudflare' }] }),
+    /Invalid site configuration/);
+  await setup(async f => {
+    assert.equal(f.service.available(PREFLIGHT_COMMAND, 'a'), false);
+    assert.ok(f.logged.includes('pagefeather management: preflight_profile_invalid'));
+  }, { sites: () => [], profiles: all => [bad(all), all[1]] });
+});
+
+// Tenant b has a status entry only, and its state folder cannot be resolved.
+const unresolved = {
+  'a link through a folder that cannot be read': async (all, dir) => {
+    await Deno.mkdir(join(dir, 'locked'), { mode: 0o700 });
+    await Deno.symlink(all[0].stateDir, join(dir, 'locked/link'));
+    await Deno.chmod(join(dir, 'locked'), 0o000);
+    return join(dir, 'locked/link');
+  },
+  'a link to a target that is not there': async (all, dir) => {
+    await Deno.symlink(join(dir, 'gone'), join(dir, 'dangling'));
+    return join(dir, 'dangling');
+  },
+  'a link loop': async (all, dir) => {
+    await Deno.symlink(join(dir, 'loop'), join(dir, 'loop'));
+    return join(dir, 'loop');
+  },
+  'a part that is a file': async (all, dir) => join(dir, 'package.json', 'state'),
+};
+for (const [label, make] of Object.entries(unresolved)) {
+  Deno.test('P14 no preflight when a state folder is not known: ' + label, async () => {
+    let path, dir;
+    await setup(async f => {
+      try {
+        for (const tenant of ['a', 'c']) assert.equal(f.service.available(PREFLIGHT_COMMAND, tenant), false, tenant);
+        assert.ok(f.logged.length && f.logged.every(line => line === 'pagefeather management: preflight_state_folder_unknown'), f.logged.join());
+        const before = spawnCount();
+        assert.equal((await f.service.run(STATUS_COMMAND, 'b', { site: 's' })).outcome, 'completed');
+        assert.equal(spawnCount() - before, 1);
+      } finally { if (label.includes('cannot be read')) await Deno.chmod(join(dir, 'locked'), 0o700); }
+    }, {
+      profiles: async (all, root) => { dir = root; path = await make(all, root); return [all[0], all[2]]; },
+      sites: all => [{ tenant: 'b', id: 's', name: 'blog', edge: 'cloudflare', tokenEnv: all[1].tokenEnv,
+        accountId: all[1].accountId, get stateDir() { return path; } }],
+    });
+  });
+}
+
+Deno.test('P14 a state folder that is only not there yet is known', () => setup(async f => {
+  assert.equal(f.service.available(PREFLIGHT_COMMAND, 'a'), true);
+}, { sites: all => [{ tenant: 'b', id: 's', name: 'blog', edge: 'cloudflare', stateDir: all[1].stateDir + '/later',
+  tokenEnv: all[1].tokenEnv, accountId: all[1].accountId }] }));
+
+// The documented local host runs with a list in --allow-read.
+Deno.test('P14 a state folder outside the read list of Deno refuses the preflight', async () => {
+  const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-read-list-' }));
+  try {
+    const own = join(dir, 'state-a'), link = join(dir, 'link-b'), script = join(dir, 'probe.mjs');
+    await Deno.mkdir(join(own, 'inner'), { recursive: true, mode: 0o700 });
+    await Deno.symlink(join(own, 'inner'), link);
+    const profile = { tenant: 'a', accountId: account('1'), tokenEnv: 'TOKEN_A', stateDir: own };
+    const site = { tenant: 'b', accountId: account('2'), tokenEnv: 'TOKEN_B', stateDir: link };
+    await Deno.writeTextFile(script, `import { tenantProfiles } from ${JSON.stringify(new URL('./tenant-profile.mjs', import.meta.url).href)};
+const logged = [];
+const offered = await tenantProfiles([${JSON.stringify(profile)}], [${JSON.stringify(site)}], code => logged.push(code));
+console.log(JSON.stringify([[...offered.keys()], logged]));
+`);
+    const probe = async read => {
+      const out = await new Deno.Command(Deno.execPath(), { args: ['run', '--no-prompt', '--allow-read=' + read, script] }).output();
+      assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
+      return JSON.parse(new TextDecoder().decode(out.stdout));
+    };
+    assert.deepEqual(await probe(dir), [[], ['preflight_profile_shared']]);
+    assert.deepEqual(await probe(own), [[], ['preflight_state_folder_unknown']]);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+const overlapping = {
+  'equal to a state folder': all => all[0].stateDir,
+  'inside a state folder': async all => {
+    await Deno.mkdir(join(all[0].stateDir, 'work'), { mode: 0o700 });
+    return join(all[0].stateDir, 'work');
+  },
+  'inside the package': async (all, dir) => {
+    await Deno.mkdir(join(dir, 'work'), { mode: 0o700 });
+    return join(dir, 'work');
+  },
+};
+for (const [label, workFolder] of Object.entries(overlapping)) {
+  Deno.test('#4243 a work folder ' + label + ' is refused at the start', async () => {
+    await assert.rejects(setup(() => {}, { workFolder }), /apart from the package and each state folder/);
+  });
+}
+
+Deno.test('#4243 a work folder around a state folder is refused at the start', async () => {
+  let work;
+  await assert.rejects(setup(() => {}, {
+    workFolder: (all, dir, apart) => { work = apart; return apart; },
+    sites: all => [{ ...all[0], id: 's', name: 'blog', edge: 'cloudflare', get stateDir() { return work + '/later'; } }],
+  }), /apart from the package and each state folder/);
+});
+
+async function asAnotherUser(body) {
+  const real = process.getuid;
+  process.getuid = () => real() + 1;
+  try { return await body(); } finally { process.getuid = real; }
+}
+
+Deno.test('#4243 a work folder of another user is refused at the start', async () => {
+  await asAnotherUser(() => assert.rejects(setup(() => {}), /empty private folder of the service user/));
+});
+
+const changes = {
+  'a file in it': work => Deno.writeTextFile(join(work, 'left'), 'x'),
+  'a mode open to the group': work => Deno.chmod(work, 0o750),
+  'another owner': null,
+};
+for (const [label, change] of Object.entries(changes)) {
+  Deno.test('#4243 the work folder is read again before each start: ' + label, () => setup(async f => {
+    await oneStart(f);
+    const both = async () => {
+      await noStart(() => f.preflight(), unknown);
+      await noStart(() => f.service.run(STATUS_COMMAND, 'a', { site: 's' }), { kind: 'unavailable' });
+    };
+    if (change) { await change(f.work); await both(); } else await asAnotherUser(both);
+    assert.deepEqual(f.logged, Array(2).fill('pagefeather management: work_folder_refused'));
+  }));
+}
+
+Deno.test('#4244 the local host gives named keys only to the command table', () => setup(async f => {
+  const { tenant, ...profile } = f.profiles[0];
+  const status = await localStatusService({ packageRoot: f.dir, version: '0.6.0', node,
+    sites: [{ tenant, id: 's', name: 'blog', edge: 'cloudflare', ...profile }],
+    preflight: true, profiles: f.profiles, workDir: 'not a folder', now: 'x', log: 1, environment: {}, extra: true },
+    name => 'value of ' + name);
+  const before = spawnCount();
+  assert.equal((await status(tenant, 's')).outcome, 'completed');
+  assert.equal(spawnCount() - before, 1);
+  assert.equal(JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).cwd, f.dir);
 }));
