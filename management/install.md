@@ -1,7 +1,7 @@
 # Install the hosted management service
 
-Status: one end-to-end run (#3927) passed on Cloudflare, Bunny and local SQLite on
-2026-12-22. It ran `install`, the operator commands, `move-store` and `remove`. It did
+Status: the end-to-end test (#3927) passed on Cloudflare, Bunny and local SQLite at
+`468b28b2`. It ran `install`, the operator commands, `move-store` and `remove`. It did
 not run `upgrade`. See the [run record](../docs/results/runs/3927-management-service.md) and [Limits](#limits).
 
 ```
@@ -404,7 +404,7 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- The end-to-end run on real accounts ([run record](../docs/results/runs/3927-management-service.md)) is the only live test of the
+- The end-to-end test on real accounts ([run record](../docs/results/runs/3927-management-service.md)) is the only live test of the
   `manage` commands. It did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and

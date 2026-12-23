@@ -24,11 +24,11 @@ Bunny DB also rolls back each read. D1 has no read-only call and no rollback, so
 D1 itself does not prevent a write in a read. If D1 reports a write for a read,
 the driver gives an error, but the change is stored then.
 
-The service uses only the local driver, `sqliteDriver` in
+The local host uses the local driver, `sqliteDriver` in
 `management/sqlite.mjs`. `management/d1-driver.mjs` and
 `management/bunny-driver.mjs` are the drivers for D1 and Bunny DB. Both can write,
-because both passed the live [race test](management-race.md). No host uses them
-yet. On Bunny DB the store takes only the test change
+because both passed the live [race test](management-race.md). The Workers host
+and the Bunny host use them. On Bunny DB the store takes only the test change
 ([why](management-race.md#only-the-test-change-on-bunny-database)).
 
 The first statement of each write decides. It adds the audit row, and its
@@ -241,18 +241,20 @@ the two. The digest covers the schema, not the rows.
 `management/state-move.mjs` moves the state of one store to another store. Each
 of the two can be SQLite, D1 or Bunny DB, because the code uses only the
 [driver](#store-contract). The moves are tested with SQLite. The
-[live move test](management-race.md#the-test-of-a-state-move) passed three times on
-D1 and three times on Bunny DB
-([first result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041),
+[live move test](management-race.md#the-test-of-a-state-move) passed on D1 and on
+Bunny DB, the last time at `468b28b2`
+([newest result](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7973826558),
+[first result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041),
 [second result](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940),
 [third result](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715)).
-The third run used this version of the code. The other side of each move was
+The other side of each move was
 a local SQLite store. The writes of both hosted drivers are
 on. A store on Bunny DB starts
 [only the test change](management-race.md#only-the-test-change-on-bunny-database).
 
-No CLI command, HTTP route or service calls this code. An operator tool calls
-it, from a computer that can reach both stores.
+`pagefeather manage move-store` calls this code, from the computer of the
+operator. It moves only between two stores of the same provider. No HTTP route
+calls it.
 
 ## Steps of a move
 

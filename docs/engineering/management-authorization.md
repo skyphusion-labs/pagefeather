@@ -271,8 +271,9 @@ its WordPress admin host equals the RP ID or is below it.
 - The tests use a software authenticator and fixed vectors from the W3C. No
   physical authenticator is tested yet (#3868). The test of the passkey flow runs on
   local SQLite, D1 and Bunny Database: see
-  [the race test](management-race.md#the-test-of-the-passkey-flow). The flow itself has
-  not run on an installed service.
+  [the race test](management-race.md#the-test-of-the-passkey-flow). The
+  [end-to-end run](../results/runs/3927-management-service.md) also runs the flow on
+  an installed service, with the same kind of software authenticator.
 
 ### CPU time of one check
 
