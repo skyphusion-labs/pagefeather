@@ -42,11 +42,26 @@ A run at commit `11ec151b58f7464147351fadf9797af6d00e6b36` (tree `6a7f1cd52aca8e
 | Bunny | 41 passed, 0 failed, 1 not run |
 | Workers with D1 | 38 passed, 2 failed, 2 not run; both failures came after the store move |
 
-On Workers, after the quiet waits had ended as good, the passkey check after `passkey enable` got 403 and not 200, and the read of the completed change with the new token got 401 `unauthenticated` and not 200. Each unexpected reply was a refusal. The cause is not yet known: [#4076](https://github.com/skyphusion-labs/pagefeather/issues/4076). So Workers did not pass at this commit. [Record of this run](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7961312686).
+On Workers, after the quiet waits had ended as good, the passkey check after `passkey enable` got 403 and not 200, and the read of the completed change with the new token got 401 `unauthenticated` and not 200. Each unexpected reply was a refusal. The cause is not proven: [#4076](https://github.com/skyphusion-labs/pagefeather/issues/4076). So Workers did not pass at this commit. [Record of this run](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7961312686).
 
 A probe on Workers with D1, on 2026-12-22, read the service after three moves of the store, each read on a new connection. The reads of a move started when `move-store` had ended, which was 61.7 to 67.1 s after the publish in the three moves, and went on for 10 minutes. In total 10960 replies came from the new settings and none from old settings. A copy that still names the old store, made on purpose, answered 401 and 403 when it had read its store before the move, and 503 when it had not. Its limits: it read nothing in the first 61 s after a publish, which is the time when an old copy is most likely to answer (one was seen up to 14.1 s after a command had ended, see [install.md](../../../management/install.md)); the probe did not bring the failure back, it did not do a cancelled move first as the end-to-end run does, and all reads came from one place. So it is not proven that an old copy sent the two replies of the failed run. [The probe result](https://github.com/skyphusion-labs/pagefeather/issues/4076#issuecomment-7963062416).
 
-Final live run on the three hosts: not yet recorded. It comes after the fix for #4076, with the pull request of that fix or later, and not with the pull request for #4045.
+### The final runs
+
+These runs used commit `468b28b28df805f1b3d9e9d6e55f6ea35fac6157` on `main`, on 2026-12-22 and 2026-12-23. The commands are the commands of the first table. On Workers the test ran two times, one after the other.
+
+| Host | Passed | Failed | Not run (does not apply) |
+| --- | --- | --- | --- |
+| Local Deno + SQLite | 39 | 0 | 3 |
+| Workers + D1, run 1 | 40 | 0 | 2 |
+| Workers + D1, run 2 | 40 | 0 | 2 |
+| Bunny Edge Scripting + Bunny Database | 41 | 0 | 1 |
+
+In each run the two seeded failures were reported red. During a wait, Workers run 2 and the Bunny run each got 2 replies that the service did not send; the waits then ended as good. [Record of the final runs](https://github.com/skyphusion-labs/pagefeather/issues/3927#issuecomment-7973826994).
+
+This commit has the fix of [pull request 4112](https://github.com/skyphusion-labs/pagefeather/pull/4112): a copy of the service that keeps an old store check after a move now answers 503. That fault was shown by a test. It is not proven that it caused the failed run at `11ec151b`, and that failure did not come back.
+
+The race, passkey and move tests of the two hosted stores ran at the same commit: see [the race test](../../engineering/management-race.md#which-hosted-driver-can-write).
 
 ### Commands
 
@@ -70,7 +85,8 @@ The local run also gave `--port` and `--store`. The Bunny run also gave `tenant 
 - D1 and local have no store credential, so "the store refuses the old service credential" is shown on Bunny Database only, with the store still alive.
 - A decision from before the move is refused after it. This shows that a replay is refused, not that the move is the reason: its operation is already completed or cancelled.
 - The passkey is made by the harness in software. No physical authenticator was used.
-- There was one run on each pair at this commit. No run did `upgrade`.
+- At the final commit there was one run on local and on Bunny, and two on Workers. A rare fault can stay hidden.
+- No run did `upgrade`, and no run moved the state from one provider to another.
 
 ### Resources removed
 

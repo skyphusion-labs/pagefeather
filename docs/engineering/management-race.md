@@ -9,15 +9,14 @@ services. `management/race/cli.mjs` is the command.
 
 | Driver | Constant | Writes | Live result |
 | --- | --- | --- | --- |
-| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225) |
-| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225) |
+| D1, `management/d1-driver.mjs` | `D1_WRITES_ENABLED` | on | [pass, 2026-12-23 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7973826558) |
+| Bunny Database, `management/bunny-driver.mjs` | `BUNNY_WRITES_ENABLED` | on, for the test change only | [pass, 2026-12-22 UTC](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7973826558) |
 
-The D1 run used commit `50b1bb26` and the Bunny run used `7acd107c`. Both are local
-states of [#3949](https://github.com/skyphusion-labs/pagefeather/pull/3949), so they
-are not on GitHub under these ids. Between them only the test tool changed. The
-store, the drivers, the schema, the passkey code and the state move are the files of
-[#4034](https://github.com/skyphusion-labs/pagefeather/pull/4034) at `73fb9b01`.
-The limits:
+Both runs used commit `468b28b28df805f1b3d9e9d6e55f6ea35fac6157` on `main`, and so did the
+[passkey test](#the-test-of-the-passkey-flow) and the
+[move test](#the-test-of-a-state-move). So the store, the drivers, the schema, the
+passkey code and the state move of that commit are the code that ran live. If one of
+these files changes later, this result does not cover the change. The limits:
 
 - It is one run for each provider at its commit, from one computer. A rare fault can
   stay hidden; see the numbers below.
@@ -30,11 +29,15 @@ The limits:
   [test of the passkey flow](#the-test-of-the-passkey-flow) showed one refusal of
   other work live.
 - No run tested a failover of a provider, or the clock of the database after one.
-- Earlier on the same day the D1 run at `ce79e05a` did not start, because the new test
+- The first D1 runs at this commit failed, on 2026-12-22. The account had used up its
+  daily limit of written rows ([#4128](https://github.com/skyphusion-labs/pagefeather/issues/4128)).
+  The D1 runs of this page came after the limit was reset.
+- On 2026-12-22 the D1 run at `ce79e05a` did not start, because the new test
   Worker answered 404 in the first check. The [record](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225)
   lists each failed run ([#3958](https://github.com/skyphusion-labs/pagefeather/issues/3958)).
 - Each provider also passed before, with earlier code: on 2026-12-22
-  ([both, at `c7018efb`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715),
+  ([D1 at `50b1bb26` and Bunny Database at `7acd107c`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225),
+  [both, at `c7018efb`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715),
   [both, at `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7939368514),
   [D1](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938120804),
   [Bunny Database](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7938121500) and
@@ -45,7 +48,8 @@ The limits:
   Two D1 runs before that stopped on a lost reply, and the cause is not known.
 
 A constant that is on lets the driver write. It does not add a route, and it does
-not turn one on. No host uses a hosted driver yet.
+not turn one on. The Workers host uses the D1 driver and the Bunny host uses the
+Bunny Database driver. Both start with the write routes off.
 
 Set a constant to true only in a change that links a live result with the verdict
 `pass` for that provider. Set it to false if the result no longer holds. The gate
@@ -274,11 +278,11 @@ failed and the control was red.
 Add `--test move` to `check`, `rehearse` or `run`. It tests the
 [move of a store](management-state.md#move-the-state-to-another-store) with the
 provider on one side and SQLite in memory on the other side. The newest live
-[pass](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225) is of
-2026-12-22, on D1 at `50b1bb26` and on Bunny Database at `7acd107c`. The record also
-has a D1 run that stopped in its first case. Earlier passes on both providers, on the
-same day:
+[pass](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7973826558) is on both providers at
+`468b28b2`. Earlier passes on both providers, on 2026-12-22:
 
+- [On D1 at `50b1bb26` and on Bunny Database at `7acd107c`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225).
+  That record also has a D1 run that stopped in its first case.
 - [At `c501ec6b`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7937814041).
   That store had no limits on submissions and no end for a test change.
 - [At `4522f008`](https://github.com/skyphusion-labs/pagefeather/issues/3543#issuecomment-7939368940),
@@ -308,7 +312,9 @@ run at the same time, to keep the run short. The control does not test the secon
 part of the check, which compares all rows. An offline test does that.
 
 The pauses are `not valid` if fewer than half of the rounds have a write that won
-and a write that was refused at the time of the pause. For Bunny Database the
+and a write that was refused at the time of the pause. A rehearsal on Bunny Database
+on 2026-12-22 was `not valid` for this reason: 5 of 12 rounds, with no fault
+([#4109](https://github.com/skyphusion-labs/pagefeather/issues/4109)). For Bunny Database the
 whole move uses the real wait of 15 seconds two times. The other cases use no
 wait, so they do not test a write that the provider loses. If a reply is lost in
 one of the first four cases, the case starts again on an empty store, at most 2
@@ -329,9 +335,10 @@ Add `--test passkeys` to `check`, `rehearse` or `run`. It runs each case of
 `management/fixtures/passkeys-contract.mjs` with the store in the provider: the
 registration, the confirmation, the refusals, the lifetime of a challenge, a lost
 reply, and the search for secrets in all tables. The newest live
-[pass](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225) is of
-2026-12-22: 18 of 18 cases on D1 at `50b1bb26` and 19 of 19 on Bunny Database at
-`7acd107c`, and the control was red. The record also has two D1 runs of that day that
+[pass](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7973826558) is at `468b28b2`:
+18 of 18 cases on D1 and 19 of 19 on Bunny Database, and the control was red. One D1
+case lost a reply, so it started again one time and then passed. An
+[earlier record](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7957003225) also has two D1 runs that
 failed. In one of them a case gave a single `unknown` with no known cause. Earlier
 passes: [at `32c97d31`](https://github.com/skyphusion-labs/pagefeather/issues/3865#issuecomment-7939649616)
 and [at `c7018efb`](https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715). See the
