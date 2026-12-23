@@ -1,5 +1,5 @@
 # #4380 (the repeat for #4377). Use only state key azure-mysql/pfs4wa1224.tfstate.
-# Same server shape as pfs4hd1223.tfvars. The operator address is passed at plan time and is never committed.
+# Same server shape as the #3827 trial. The operator address is passed at plan time and is never committed.
 environment           = "sprint"
 resource_group_name   = "rg-pfs4wa1224"
 server_name           = "pfs4wa1224"
