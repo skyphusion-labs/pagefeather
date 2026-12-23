@@ -32,6 +32,12 @@ def instrument(source):
                 """ + anchor)
 
 
+def check_throwaway(name):
+    subprocess.run(["bash", "-c", '. ./deploy/boot-sql-prefetch.sh && boot_sql_prefetch_check a "$1"',
+                    "stage", name], check=True, cwd=ROOT,
+                   env={"PATH": "/usr/bin:/bin", "THROWAWAY": "1", "BOOT_SQL_PREFETCH": "on"})
+
+
 def configs(prefix, hd, sub, profile, region, control):
     if os.environ.get("THROWAWAY") != "1":
         raise ValueError("THROWAWAY=1 required")
@@ -46,14 +52,14 @@ def configs(prefix, hd, sub, profile, region, control):
     arms = {}
     for arm in (PREFETCH if profile == "prefetch" else PLACEMENT):
         name = prefix + "-" + arm
-        subprocess.run(["bash", "-c", '. ./deploy/boot-sql-prefetch.sh && boot_sql_prefetch_check a "$1"',
-                        "stage", name], check=True, cwd=ROOT,
-                       env={"PATH": "/usr/bin:/bin", "THROWAWAY": "1", "BOOT_SQL_PREFETCH": "on"})
+        check_throwaway(name)
         origin = f"https://{name}.{sub}.workers.dev"
         variables = dict(PHP_ENV='{"USE_ZEND_ALLOC":"0"}', OBJECT_CACHE="off", PAGE_CACHE_TTL="0",
                          SITE_ORIGIN="https://site.invalid", THROWAWAY="1", TRIAL_ORIGIN=origin,
                          HYPERDRIVE_SQL_MODE="ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
                          TRIAL_WARM="on" if arm == "warm" else "off")
+        if arm == "base":
+            variables["TRIAL_INSTALL"] = "on"
         if arm in ("cold", "warm"):
             variables["BOOT_SQL_PREFETCH"] = "on"
         cfg = dict(name=name, main="harness.mjs", compatibility_date="2026-07-01",
@@ -175,6 +181,7 @@ def stage(dest, configs, runtime, remote=False):
                             conf, dest / "runtime"], check=True)
         else:
             (dest / (arm + ".jsonc")).write_text(json.dumps(cfg, indent=2) + "\n")
+    (dest / "setup-origin").write_text(client["base"] + "\n")
     (dest / "client.json").write_text(json.dumps(client, indent=2) + "\n")
 
 

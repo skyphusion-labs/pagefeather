@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare as C
 import store_replay as R
 import stage
+import wfp
+import install_once as I
 
 CONFIG = {"base": "https://base.lab.workers.dev", "cold": "https://cold.lab.workers.dev",
           "warm": "https://warm.lab.workers.dev", "marker": "First post"}
@@ -238,6 +240,100 @@ class StageTests(unittest.TestCase):
                                          config, app], capture_output=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_private_dispatch_renderer(self):
+        args = ("pf-s4-check", "1" * 32, "lab", "pf-s4-trial", "2" * 32)
+        with patch.dict(os.environ, {"THROWAWAY": "0"}), self.assertRaises(ValueError):
+            wfp.configs(*args)
+        with patch.dict(os.environ, {"THROWAWAY": "1"}):
+            for ns, kv in [("production", args[-1]), (args[-2], args[1]), (args[-2], "bad")]:
+                with self.assertRaises(ValueError):
+                    wfp.configs(*args[:3], ns, kv)
+            with tempfile.TemporaryDirectory() as tmp, patch.object(stage, "stage") as build:
+                dest = Path(tmp)
+                runtime = Path("packed")
+                wfp.render(dest, runtime, *args)
+                arms = build.call_args.args[1]
+                build.assert_called_once_with(dest, arms, runtime, remote=True)
+                self.assertEqual(tuple(arms), stage.PREFETCH)
+                mapping = json.loads((dest / "site-map.json").read_text())
+                self.assertEqual(len(mapping), 3)
+                for arm, guest in arms.items():
+                    dispatcher = json.loads((dest / (arm + "-dispatcher.jsonc")).read_text())
+                    self.assertFalse(guest["workers_dev"])
+                    self.assertFalse(guest["preview_urls"])
+                    self.assertNotIn("placement", guest)
+                    self.assertNotIn("vars", dispatcher)
+                    self.assertNotIn("hyperdrive", dispatcher)
+                    self.assertTrue(dispatcher["workers_dev"])
+                    self.assertFalse(dispatcher["preview_urls"])
+                    self.assertEqual(dispatcher["dispatch_namespaces"], [dict(binding="DISPATCHER", namespace=args[3])])
+                    self.assertEqual(dispatcher["kv_namespaces"], [dict(binding="SITES", id=args[4])])
+                    host = dispatcher["name"] + ".lab.workers.dev"
+                    self.assertEqual(guest["vars"]["TRIAL_ORIGIN"], "https://" + host)
+                    self.assertEqual(guest["vars"].get("BOOT_SQL_PREFETCH") == "on", arm != "base")
+                    self.assertEqual(guest["name"], "site-" + arm)
+                    self.assertEqual(json.loads(next(v["value"] for v in mapping if v["key"] == host)),
+                                     dict(script=guest["name"], outbound=False))
+                program = """
+                import assert from 'node:assert/strict';
+                import dispatcher from './dispatcher.mjs';
+                import {readFileSync} from 'node:fs';
+                const mapping = JSON.parse(readFileSync('site-map.json'));
+                const env = {
+                  SITES: {get: async key => mapping.find(record => key === record.key)?.value ?? null},
+                  DISPATCHER: {get: name => ({fetch: req => Response.json([name,req.url,req.method])})}
+                };
+                for (const {key,value} of mapping) {
+                  const req = new Request('https://'+key+'/');
+                  assert.deepEqual(await (await dispatcher.fetch(req,env)).json(),
+                    [JSON.parse(value).script,req.url,'GET']);
+                }
+                assert.equal((await dispatcher.fetch(new Request('https://unknown.invalid'),env)).status,404);
+                """
+                subprocess.run(["node", "--input-type=module", "-e", program], cwd=dest, check=True)
+
+    def test_setup_claim_survives_lost_reply(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(I.http.client, "HTTPSConnection") as connect:
+            dest = Path(tmp)
+            origin = "https://pf-s4-check-base.lab.workers.dev"
+            key = dest / "key"
+            key.write_text("a" * 64)
+            key.chmod(0o600)
+            record = dest / "setup.jsonl"
+            (dest / "setup-origin").write_text(origin + "\n")
+            with self.assertRaises(ValueError):
+                I.attempt(dest, origin.replace("check", "other"), key)
+            connect.assert_not_called()
+
+            def lost():
+                self.assertEqual(json.loads(record.read_text()), {"setup": "started"})
+                raise TimeoutError("private response")
+
+            conn = connect.return_value
+            conn.getresponse.side_effect = lost
+            self.assertEqual(I.attempt(dest, origin, key), "no_reply")
+            with self.assertRaises(FileExistsError):
+                I.attempt(dest, origin, key)
+            conn.request.assert_called_once_with("POST", "/_install",
+                                                 headers={"Authorization": "Bearer " + key.read_text()})
+            self.assertEqual([json.loads(line) for line in record.read_text().splitlines()],
+                             [{"setup": "started"}, {"setup": "no_reply"}])
+
+    def test_setup_client_only_returns_fixed_codes(self):
+        with patch.object(I.http.client, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            for status, report, expected in (
+                (200, {"installed": True}, "installed"),
+                (502, {"installed": False, "reason": "already_installed"}, "already_installed"),
+                (502, {"installed": False, "reason": "private"}, "unexpected_reply"),
+                (200, {"installed": 1}, "unexpected_reply"),
+                (200, {"installed": True, "error": "private"}, "unexpected_reply"),
+                (302, {"installed": True}, "unexpected_reply"),
+            ):
+                response.status = status
+                response.read.return_value = json.dumps(report).encode()
+                self.assertEqual(I.submit("host.invalid", "dummy"), expected)
+
     def test_staged_arms_gate_and_telemetry(self):
         with patch.dict(os.environ, {"THROWAWAY": "1"}):
             arms = self.cfg()
@@ -255,7 +351,9 @@ class StageTests(unittest.TestCase):
               if (req.headers.has('authorization') || req.headers.has('cookie')) throw Error('forwarded');
               if (req.method === 'POST') {
                 if (req.headers.get('x-spike-token') !== env.SPIKE_TOKEN) throw Error('admin');
-                return Response.json({out: JSON.stringify({installed:true}), errors:'private'});
+                if (env.REPLY === 'throw') throw Error(env.SPIKE_TOKEN);
+                if (env.REPLY) return env.REPLY;
+                return Response.json({out: JSON.stringify({installed:true,password_set:true}), errors:'private'});
               }
               if (req.headers.has('x-spike-token')) throw Error('operator header');
               const booted = env.BOOT, out = new Headers(), d = {calls: 5};
@@ -285,7 +383,38 @@ class StageTests(unittest.TestCase):
             assert.equal((await run(env.LOAD_KEY,'/?var')).status,404);
             assert.equal((await run(env.LOAD_KEY,'/_pf/trial/site-hot.zip')).status,404);
             assert.equal((await run(env.SPIKE_TOKEN)).status,404);
-            assert.deepEqual(await (await run(env.SPIKE_TOKEN,'/_install','POST')).json(),{installed:true});
+            const post = () => run(env.SPIKE_TOKEN,'/_install','POST');
+            if (env.TRIAL_INSTALL === 'on') {
+              const completed = await post();
+              assert.equal(completed.status,200);
+              assert.deepEqual(await completed.json(),{installed:true});
+              const detail = (inner,status=200) => Response.json({
+                out: JSON.stringify(inner), errors:env.SPIKE_TOKEN
+              },{status,headers:{'x-debug':env.SPIKE_TOKEN,'set-cookie':'private'}});
+              for (const [response,reason] of [
+                [detail({installed:'already'}),'already_installed'],
+                [detail({installed:false,error:env.LOAD_KEY}),'install_refused'],
+                [detail({installed:true,password_set:false}),'password_not_set'],
+                [detail({installed:1}),'unexpected_result'],
+                [detail(null),'unexpected_result'],
+                [detail({installed:true},503),'upstream_reported_installed'],
+                [new Response(env.SPIKE_TOKEN,{status:503}),'upstream_status'],
+                [new Response(env.SPIKE_TOKEN),'invalid_envelope'],
+                [Response.json({out:{installed:true}}),'invalid_envelope'],
+                [Response.json({out:env.SPIKE_TOKEN}),'invalid_output'],
+                ['throw','no_reply']
+              ]) {
+                env.REPLY = response;
+                const result = await post();
+                assert.equal(result.status,502);
+                assert.deepEqual(await result.json(),{installed:false,reason});
+                assert.deepEqual([...result.headers.keys()].sort(),['cache-control','content-type']);
+                assert.equal(result.headers.get('cache-control'),'private, no-store');
+              }
+              delete env.REPLY;
+            } else {
+              assert.equal((await post()).status,404);
+            }
             for (const boot of [true,false]) {
               env.BOOT = boot;
               const res = await run(env.LOAD_KEY);
@@ -296,6 +425,7 @@ class StageTests(unittest.TestCase):
             env.SPIKE_TOKEN = env.LOAD_KEY;
             assert.equal((await run(env.LOAD_KEY)).status,404);
             """
+            self.assertEqual([k for k, v in arms.items() if v["vars"].get("TRIAL_INSTALL") == "on"], ["base"])
             for arm, expected in {"base": [0, 0], "cold": [1, 0], "warm": [1, 1]}.items():
                 result = subprocess.check_output(["node", "--input-type=module", "-e", program,
                                                   json.dumps(arms[arm]["vars"])], cwd=folder, text=True)

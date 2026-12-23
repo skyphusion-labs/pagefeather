@@ -1,7 +1,8 @@
 # Path A comparison clients
 
-These research clients make no requests without `--run`. Use only on a dedicated
-Linux load client against disposable test sites. Never use a customer site or a
+These research clients make no requests without `--run`. Run the load clients
+on a dedicated Linux machine against disposable sites. Run the one-time
+installer only on the operator machine. Never use a customer site or a
 conformance box. They neither create a deployment nor authorize one. Keep all
 input and output files private. Run from the repository root with Python 3.10+
 and use the same checkout for every arm.
@@ -186,6 +187,30 @@ GET to the actual `/_pf/<build-id>/site-hot.zip` returns 404 before load.
 Record this build mode independently. Do not mix packed and embedded
 arms or pool the two experiments.
 
+### Isolated Workers for Platforms prefetch comparison
+
+Use `wfp.py` only for the disposable research arms. The production WfP
+renderer still refuses boot prefetch. Reserve a new empty dispatch namespace
+named with a `pf-s4-` prefix, a new private KV namespace and three unused
+dispatcher names. Keep this trial separate from standalone placement tests.
+Use the same verified packed runtime build for all three arms.
+
+```sh
+THROWAWAY=1 python3 -IB research/path-a/wfp.py "$NEW_DIR" "$PREFIX" "$HD_ID" \
+  --sub "$SUB" --namespace "$NS" --kv "$KV_ID" --packed-runtime "$PACK_TREE/runtime"
+for arm in base cold warm; do
+  deploy/wr deploy --dry-run --dispatch-namespace "$NS" --config "$NEW_DIR/$arm.toml" || exit 1
+  deploy/wr deploy --dry-run --config "$NEW_DIR/$arm-dispatcher.jsonc" || exit 1
+done
+```
+
+Review the rendered files. The guest scripts `site-base`, `site-cold` and
+`site-warm` have no placement hint or public route. Each public dispatcher
+uses the repository dispatcher with only SITES and DISPATCHER bindings.
+The KV bulk file `site-map.json` maps each exact public hostname to one
+guest with outbound routing disabled. The guest gate checks that origin.
+A dry run cannot verify hosting or resource isolation.
+
 ### Hosted operation
 
 Use only the accounts, resources and time window covered by the approved
@@ -202,18 +227,65 @@ Use at least 32 random bytes encoded as hex for each. Keep the operator key
 off the load client. Supply only the load key through the client's token file.
 After authorization, review, the prerequisite checks and secret scan, deploy
 each arm with the pinned wrapper and read its deployed version and settings
-back. Use the following command for one arm at a time.
+back. For standalone arms use the following command one arm at a time.
 
 ```sh
 deploy/wr deploy --config "$NEW_DIR/$arm.jsonc" --secrets-file "$PRIVATE_SECRETS_JSON"
 ```
 
-The private gate accepts an operator Bearer token only on POST /_install.
-Install exactly once through base on an empty database. Require HTTP 200
-and `{"installed":true}`. Verify the schema and post with independent SQL.
-A prior installation or a failed install needs investigation before load.
-Check that missing authorization and a load credential on the install path
-return 404. The only load operation is GET / with the load Bearer token.
+For WfP use the following commands for each arm. Keep the two secrets
+on the guest only. Confirm the isolated namespace and private KV ID before
+any write. After all uploads, import `site-map.json` into that KV with
+the KV bulk API and verify each record. Verify that anonymous access and
+direct pack access return 404 on all three dispatchers. Also require positive
+authenticated checks after setup so a missing mapping cannot pass as a
+working gate. Record dispatcher and guest versions separately. At teardown,
+also remove and verify the absence of the dispatchers, guest scripts,
+trial map and both private namespaces.
+
+```sh
+deploy/wr deploy --dispatch-namespace "$NS" --config "$NEW_DIR/$arm.toml" \
+  --secrets-file "$PRIVATE_SECRETS_JSON"
+deploy/wr deploy --config "$NEW_DIR/$arm-dispatcher.jsonc"
+```
+
+### One-time setup (#4312)
+
+Verify independently that the database is empty. Only the base arm accepts
+an operator Bearer token on POST `/_install`. Check that missing authorization
+and a load credential on the install path both return 404. Store the operator
+key alone in a private owner-only file outside the stage. On the operator
+machine, supply the exact base origin you verified during deployment.
+
+```sh
+python3 -IB research/path-a/install_once.py "$NEW_DIR" "$BASE_ORIGIN" \
+  --operator-key-file "$OPERATOR_KEY_FILE" --run
+```
+
+The client compares the origin with the staged `setup-origin`, creates
+`setup.jsonl` exclusively and records `started` before sending one POST.
+Preserve that file separately from the timed windows. The client refuses
+another attempt in this directory even if the first reply was lost. This
+guard is local to the original directory. Do not delete the record, restage
+the same database or retry manually. A lone `started` record means the
+outcome is unknown.
+
+Require HTTP 200 with `{"installed":true}` and independent SQL checks of
+the schema, site URLs, user and published marker post. Stop on any other
+outcome and inspect the database without repeating setup. HTTP 502 can
+follow a committed write. The gate returns only `installed:false` and a
+fixed reason for setup failures.
+
+| Reason | Observation |
+| --- | --- |
+| `already_installed`, `password_not_set` | Existing installation or unchanged admin password |
+| `install_refused` | Installer reported false |
+| `invalid_envelope`, `invalid_output`, `unexpected_result` | Unreadable outer response, malformed inner JSON or unexpected install fields |
+| `upstream_reported_installed` | Runtime returned a non-200 status with a completed or existing installation in its report |
+| `upstream_status` | Other non-200 runtime response |
+| `no_reply`, `unexpected_reply` | The gate or client lost the reply, or the client could not validate it |
+
+The only load operation is GET / with the load Bearer token.
 Verify the marker and `x-trial` with one request per arm before a full run.
 Use the generated client.json and follow the window instructions above.
 Never print the authorization headers, use a token on a command line or
