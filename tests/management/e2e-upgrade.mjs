@@ -3,7 +3,8 @@
 //
 // The two packages: the first is "npm pack" of this checkout. The second is a copy of its source with one
 // changed reply of the health route, built with the same bundler, with its own manifest. So the digest
-// check of N14 stays as it is: each package is checked against the manifest that is inside it.
+// check of N14 stays as it is: each package is checked against the manifest that is inside it. Its
+// installer also prints one line more, so the run shows which installer code did the upgrade.
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { providerFor } from '../../management/install/command.mjs';
@@ -18,6 +19,8 @@ export const SEEDED_UPGRADE = 'seeded failure: an upgrade that rotates a secret 
 export const UPGRADE_STEPS = Object.freeze([UPGRADE, KEPT, PASSKEY_AFTER, REPEAT, SEEDED_UPGRADE]);
 // What the health route of the second package says more than the route of the first.
 export const MARKER = 'upgrade-test';
+// What "upgrade" of the second package prints more than the first.
+export const INSTALLER_LINE = 'installer: ' + MARKER;
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const manifestOf = folder => JSON.parse(readFileSync(folder + '/management/bundle/manifest.json', 'utf8')).hosts;
@@ -45,6 +48,10 @@ export function buildPackages(into) {
   const source = readFileSync(service, 'utf8');
   must(source.split(health).length === 2, 'the health reply is not once in http.mjs, so no second package was made');
   writeFileSync(service, source.replace(health, `{ version: '1', status: 'ok', build: '${MARKER}' }`));
+  const installer = stage + '/management/install/command.mjs', printer = '  const out = line => io.out(line);\n';
+  const command = readFileSync(installer, 'utf8');
+  must(command.split(printer).length === 2, 'the output line is not once in command.mjs, so no second package was made');
+  writeFileSync(installer, command.replace(printer, `${printer}  if (verb === 'upgrade') out('${INSTALLER_LINE}');\n`));
   const about = JSON.parse(readFileSync(stage + '/package.json', 'utf8'));
   writeFileSync(stage + '/package.json', JSON.stringify({ ...about, version: about.version + '-upgrade.0' }, null, 2) + '\n');
   call(Deno.execPath(), ['run', '-A', 'management/bundle/build.mjs'], stage);
@@ -147,7 +154,7 @@ export async function upgradeSteps(run, { owner }) {
     before = await take();
     if (!hosted) await stop();
     upgradePackage();
-    await manage(['upgrade']);
+    const printed = await manage(['upgrade']);
     if (hosted) {
       await settle();
       same(await served(), packages.digests.to[provider]['service.mjs'],
@@ -156,6 +163,7 @@ export async function upgradeSteps(run, { owner }) {
     } else await restart();
     // The simulated provider runs the host code of this checkout, so its health reply proves nothing.
     if (!simulated) same(await marker(), MARKER, 'the running service is not the one of the second package');
+    must(printed.split('\n').includes(INSTALLER_LINE), 'the upgrade was not run by the installer of the second package');
     return { note: hosted ? 'the provider holds the bundle of the second package' : 'the local service runs the second package' };
   });
   await step(KEPT, async () => { await unchanged(before); });

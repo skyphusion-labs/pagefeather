@@ -216,8 +216,11 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
   const record = () => { try { return JSON.parse(readFileSync(recordPath, 'utf8')); } catch { return null; } };
   // Where the package is installed. It is outside the work folder, which holds what the install made.
   let apart = null, installed = null;
-  const install_ = tarball => installPackage(tarball,
-    { prefix: apart + '/prefix', home: apart + '/home', cache: apart + '/cache' });
+  const install_ = (tarball, folder = 'prefix') => installPackage(tarball,
+    { prefix: apart + '/' + folder, home: apart + '/home', cache: apart + '/cache' });
+  // A local command is a new process each time, so the package is replaced in place. A hosted command is a
+  // module in this process: at the same file URL it would stay the first one, so the second has its own folder.
+  const upgradePackage = () => { installed = install_(packages.to, hosted ? 'upgraded' : 'prefix'); };
   const source = () => installed ? pathToFileURL(installed + '/') : root;
 
   // The service token and database address of Bunny, as install sends them. In memory only.
@@ -726,7 +729,7 @@ export async function runE2e({ provider, work, origin: wantedOrigin, env = Deno.
     await until(async () => (await submit('main', null, 'on')).status === 401, 'the write route does not answer');
     if (packages) {
       await upgradeSteps({ provider, hosted, simulated, packages, step, needed, manage, send, want, base, submit, queued,
-        stateOf, rotate, decide, settle, restart, stop, upgradePackage: () => { installed = install_(packages.to); },
+        stateOf, rotate, decide, settle, restart, stop, upgradePackage,
         record, credential, storeStatus, holds, env, extra, fetchImpl }, { owner });
     }
     await moveSteps({ provider, hosted, recordPath, record, env, extra, fetchImpl, waits, results, step, manage, up, send,
