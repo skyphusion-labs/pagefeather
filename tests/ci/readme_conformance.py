@@ -136,11 +136,22 @@ def cell(result):
     die("result cell has no bold count or STOP: " + result[:80])
 
 
-# The rows COLLECT writes for a box or arm that did not end cleanly: a failed job (#4079), the deadline, the time cap, a stopped canary (#4273). Strict, the same forms as
-# tests/conformance/round/results.py: the text after "**STOP, " or "**NOT RUN, " is copied to the README. A NOT RUN row in other words is a person's statement and does blank the cell.
-_SEEN = r"[0-9]{1,7} expected, [0-9]{1,7} unexpected of [0-9]{1,7} seen"
-UNCLEAN = re.compile(r"^\*\*(?:STOP|NOT RUN), (box failed: [A-Z0-9_]{1,40}(?:; %s)?|deadline(?=: the box was removed at its deadline without being read\.\*\*)"
-                     r"|arm cut by the [0-9]{1,6} s time cap(?:; %s)?|aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40})(?:\.|: [a-z ]+\.)\*\*" % (_SEEN, _SEEN))
+# The rows COLLECT writes for a box or arm that did not end cleanly: a failed job (#4079), the deadline, the time cap, a stopped canary (#4273). Each pattern is the same text as in
+# _RESULT of tests/conformance/round/results.py (the test compares them, #4281). A row in any other words is a person's statement: it blanks the cell and its text is not copied.
+_N = r"[0-9]{1,7}"
+UNCLEAN = (r"\*\*NOT RUN, deadline: the box was removed at its deadline without being read\.\*\*",
+           r"\*\*NOT RUN, arm cut by the [0-9]{1,6} s time cap(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N),
+           r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*",
+           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N))
+
+
+def unclean(result):
+    """The reason in a row COLLECT wrote for a run that did not end cleanly, with any counts it saw; "" for every other row."""
+    if not any(re.fullmatch(p, result) for p in UNCLEAN):
+        return ""
+    return result.split(", ", 1)[1][:-len(".**")].split(": the box was removed", 1)[0]
+
+
 RELEASE = r"v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
 
 
@@ -241,14 +252,14 @@ def build(results_text, tags, failures_dir=None):
             rel_ran = not main_ran and any(is_release(r) and not STOP.match(r["result"]) for r in mine)   # then a main row that did not run hides nothing (#4272); a failed box is still named below
             for _t, rows in per:  # later runs overwrite earlier ones
                 cand = [r for r in rows if r["plan"] == p and s in r["suites"] and not (main_ran and is_release(r))
-                        and not (rel_ran and not is_release(r) and STOP.match(r["result"]) and not UNCLEAN.match(r["result"]))]
+                        and not (rel_ran and not is_release(r) and STOP.match(r["result"]) and not unclean(r["result"]))]
                 if cand:
                     last = cand[-1]
-                    ran = [r for r in cand if not UNCLEAN.match(r["result"])]
-                    if ran or pick is None or UNCLEAN.match(pick["result"]):   # no clean run yet: the newest one
+                    ran = [r for r in cand if not unclean(r["result"])]
+                    if ran or pick is None or unclean(pick["result"]):   # no clean run yet: the newest one
                         pick = ([r for r in ran if r["repeat"]] or ran or cand)[-1]
-            if last is not None and UNCLEAN.match(last["result"]) and not UNCLEAN.match(pick["result"]):
-                failed.append("%s (%s)" % (SUITE_NAMES[s], UNCLEAN.match(last["result"]).group(1)))   # the code and any counts it saw, so a worse newer count is not hidden
+            if last is not None and unclean(last["result"]) and not STOP.match(pick["result"]):   # only when the cell has a count (#4281)
+                failed.append("%s (%s)" % (SUITE_NAMES[s], unclean(last["result"])))   # the code and any counts it saw, so a worse newer count is not hidden
             if pick:
                 by[s] = cell(pick["result"])
                 if pick not in chosen:
