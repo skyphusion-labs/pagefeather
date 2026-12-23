@@ -254,8 +254,25 @@ else
   port1=
 fi
 
+# #3666: the kernel can return the same port twice after close.
+distinct_port() {
+  local candidate tries=0
+  while [ "$tries" -lt 10 ]; do
+    candidate=$("$2") || return 1
+    if [ "$candidate" != "$1" ]; then echo "$candidate"; return 0; fi
+    tries=$((tries + 1))
+  done
+  echo "Could not pick a port distinct from $1" >&2
+  return 1
+}
+repeat_first() {
+  if [ -f "$T/first" ]; then echo 10002; else touch "$T/first"; echo 10001; fi
+}
+first=10001
+second=$(distinct_port "$first" repeat_first)
+ok "retry a repeated port" "$([ "$first" = 10001 ] && [ "$second" = 10002 ] && echo 1 || echo 0)"
 FREE=$(free_port)
-P4=$(free_port)
+P4=$(distinct_port "$FREE" free_port) || exit 1
 set +e
 invoke "$FREE" "$P4" "$T/explicit.log" "$T/explicit.out"
 rc4=$?
