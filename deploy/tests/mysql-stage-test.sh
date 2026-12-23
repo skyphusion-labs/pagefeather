@@ -41,6 +41,7 @@ run good "${stage[@]}"
 grep -qx 'MYSQL_TRANSPORT = "direct"' "$T/out"
 grep -qx 'workers_dev = false' "$T/out"
 grep -qx 'preview_urls = false' "$T/out"
+if grep -Eiq '(^|[^a-z0-9_])(routes?|custom_domains?)([^a-z0-9_]|$)' "$T/out"; then exit 1; fi
 grep -qx 'crons = \[\]' "$T/out"
 exposure=$(cd "$ROOT" && node --input-type=module -e 'import {DIRECT_EXPOSURE} from "./deploy/provision/mysql-transport.mjs"; console.log(DIRECT_EXPOSURE)')
 [ -n "$exposure" ] && grep -Fqx "$exposure" "$T/err" || exit 1
@@ -134,6 +135,7 @@ cf_curl() {
       echo bindings >> "$ROOT/events"
       case "$SCENARIO" in
         second-error) if grep -qx apply "$ROOT/events"; then printf 'private-provider-message\n403'; return; fi ;;
+        extra) bindings='{"name":"REPORTING","type":"hyperdrive"},'"$bindings" ;;
         duplicate) bindings="$bindings,$bindings" ;;
         direct) bindings='{"name":"MYSQL_TRANSPORT","type":"plain_text","text":"direct"},{"name":"MYSQL_DIRECT_HOST","type":"secret_text"},{"name":"MYSQL_DIRECT_USER","type":"secret_text"},{"name":"MYSQL_DIRECT_DATABASE","type":"secret_text"},{"name":"MYSQL_DIRECT_PASSWORD","type":"secret_text"}' ;;
         selector) bindings="$bindings,"'{"name":"MYSQL_TRANSPORT","type":"plain_text","text":"direct"}' ;;
@@ -162,6 +164,7 @@ deploy_case() {
 }
 reads='settings deployments bindings'
 deploy_case same 0 "$reads apply $reads upload" ''
+deploy_case extra 0 "$reads apply $reads upload" ''
 deploy_case absent 0 'settings apply settings upload' ''
 deploy_case changed 2 "$reads apply $reads" 'serving version changed'
 deploy_case forbidden 2 settings 'HTTP 403'
@@ -171,10 +174,10 @@ deploy_case malformed 2 'settings deployments' 'invalid JSON'
 deploy_case rejected 2 'settings deployments' 'API rejected'
 deploy_case split 2 'settings deployments' 'single version at 100%'
 deploy_case interrupted 2 "$reads" 'timed out'
-deploy_case duplicate 2 "$reads" 'requires a single Hyperdrive binding'
-deploy_case direct 2 "$reads" 'requires a single Hyperdrive binding'
-deploy_case selector 2 "$reads" 'requires a single Hyperdrive binding'
-deploy_case mixed 2 "$reads" 'requires a single Hyperdrive binding'
-deploy_case other 2 "$reads" 'requires a single Hyperdrive binding'
+deploy_case duplicate 2 "$reads" 'requires exactly one binding named HYPERDRIVE'
+deploy_case direct 2 "$reads" 'requires exactly one binding named HYPERDRIVE'
+deploy_case selector 2 "$reads" 'requires exactly one binding named HYPERDRIVE'
+deploy_case mixed 2 "$reads" 'requires exactly one binding named HYPERDRIVE'
+deploy_case other 2 "$reads" 'requires exactly one binding named HYPERDRIVE'
 deploy_case second-error 2 "$reads apply $reads" 'HTTP 403'
 echo 'Direct staging and serving-version guards passed'

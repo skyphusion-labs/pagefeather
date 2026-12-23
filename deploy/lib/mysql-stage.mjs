@@ -64,7 +64,7 @@ function run(action) {
     const bindings = reply.result?.resources?.bindings;
     requireValid(Array.isArray(bindings), readHelp);
     requireValid(mysqlTransport(bindings) === 'hyperdrive',
-      'mysql_transport_refused: this deploy requires a single Hyperdrive binding and no direct secrets. Check NAME, the Worker variant and its live bindings.');
+      'mysql_transport_refused: this deploy requires exactly one binding named HYPERDRIVE of type hyperdrive and no direct secrets. Check NAME, the Worker variant and its live bindings.');
     return 'hyperdrive';
   }
   const deps = reply.result?.deployments;

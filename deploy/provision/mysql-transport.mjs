@@ -4,15 +4,17 @@ export const DIRECT_NAMES = Object.freeze(['HOST', 'DATABASE', 'USER', 'PASSWORD
 
 export function mysqlTransport(bindings) {
   const selectors = bindings.filter(b => b.name === 'MYSQL_TRANSPORT');
-  const hd = bindings.filter(b => b.type === 'hyperdrive' || b.name === 'HYPERDRIVE');
+  // Other Hyperdrive bindings can serve unrelated code on the same Worker.
+  const hd = bindings.filter(b => b.name === 'HYPERDRIVE');
   const direct = bindings.filter(b => b.name?.startsWith('MYSQL_DIRECT_'));
   if (selectors.length > 1 || (selectors.length && selectors[0].type !== 'plain_text')) return null;
   const transport = selectors.length ? selectors[0].text : 'hyperdrive';
   if (transport === 'hyperdrive') {
-    return hd.length === 1 && hd[0].name === 'HYPERDRIVE' && hd[0].type === 'hyperdrive'
+    return hd.length === 1 && hd[0].type === 'hyperdrive'
       && !direct.length ? transport : null;
   }
-  if (transport !== 'direct' || hd.length || direct.length !== DIRECT_NAMES.length) return null;
+  if (transport !== 'direct' || hd.length || bindings.some(b => b.type === 'hyperdrive')
+    || direct.length !== DIRECT_NAMES.length) return null;
   return DIRECT_NAMES.every(name => direct.some(b => b.name === name && b.type === 'secret_text'))
     ? transport : null;
 }

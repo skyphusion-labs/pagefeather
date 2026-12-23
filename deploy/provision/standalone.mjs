@@ -1162,7 +1162,7 @@ async function statusCmd(ctx, a, io) {
     ? { type: 'durable-object-sqlite', className: 'PhpRuntime',
       namespaceId: active.bindings.find((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime').namespace_id || null }
     : mysqlTransport(active.bindings) === 'direct' ? { type: 'mysql-direct', transport: 'direct' }
-    : { type: 'mysql-hyperdrive', transport: 'hyperdrive', hyperdriveId: active.bindings.find((b) => b.type === 'hyperdrive').id || null };
+    : { type: 'mysql-hyperdrive', transport: 'hyperdrive', hyperdriveId: liveHyperdrive(active.bindings, kind) || null };
   const deployment = { id: active.deploymentId, versionId: active.id, createdAt: active.deployedAt };
   const { response, subdomain } = await lookupSubdomain(ctx);
   const url = subdomain ? `https://${a.name}.${subdomain}.workers.dev/` : null;
@@ -1664,7 +1664,7 @@ async function previewAdd(ctx, a, env, io) {
 }
 
 function liveHyperdrive(live, kind) {
-  return kind === 'a' ? live.find((b) => b.type === 'hyperdrive')?.id : null;
+  return kind === 'a' ? live.find((b) => b.name === 'HYPERDRIVE' && b.type === 'hyperdrive')?.id : null;
 }
 
 async function readHyperdriveOrigin(ctx, id) {

@@ -7,11 +7,15 @@ const secrets = ['HOST', 'DATABASE', 'USER', 'PASSWORD'].map(field => ({
   name: 'MYSQL_DIRECT_' + field, type: 'secret_text',
 }));
 const direct = [select('direct'), ...secrets];
+const extra = { name: 'REPORTING', type: 'hyperdrive' };
 assert.equal(mysqlTransport([hd]), 'hyperdrive');
+assert.equal(mysqlTransport([extra, hd]), 'hyperdrive');
+assert.equal(mysqlTransport([select('hyperdrive'), hd, extra]), 'hyperdrive');
 assert.equal(mysqlTransport([select('hyperdrive'), hd]), 'hyperdrive');
 assert.equal(mysqlTransport(direct), 'direct');
 for (const bad of [
-  [], [hd, hd], [hd, ...direct], [hd, select('direct')], [hd, select('other')],
+  [], [extra], [extra, select('hyperdrive')], [extra, { name: 'HYPERDRIVE', type: 'plain_text' }],
+  [hd, { name: 'HYPERDRIVE', type: 'plain_text' }], [hd, hd], [hd, ...direct], [hd, select('direct')], [hd, select('other')],
   [hd, select('hyperdrive'), select('hyperdrive')], [hd, secrets[0]], secrets,
   [...direct, secrets[0]], [...direct, { type: 'secret_text', name: 'MYSQL_DIRECT_OTHER' }],
   [...direct, { name: 'HYPERDRIVE', type: 'plain_text' }],
