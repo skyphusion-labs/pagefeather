@@ -50,6 +50,8 @@ def case(name, files, rc, has=(), lacks=(), untracked=None):
         print("  ok   " + name)
 
 
+case("pipe splits a code span in a table", {"README.md": "| a | `one` and `x|y` |\n"}, 1, ["unescaped pipe"])
+case("escaped pipe, prose and fenced example", {"README.md": "| a | `x\\|y` |\nUse `x|y`\n```\n| a | `x|y` |\n```\n"}, 0)
 OK = {"docs/a.md": "# A\n", "docs/guide/b.md": "# B\n"}
 
 # 1. relative links
