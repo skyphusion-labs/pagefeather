@@ -147,13 +147,11 @@ test('purgeZoneOp degrades when fetch times out', async (t) => {
 
 test('purgeZoneOp refuses a redirect before contacting its target (#3784)', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
-	let followed = false;
-	t.mock.method(globalThis, 'fetch', async (url, init) => {
-		if (init.redirect === 'error') throw new TypeError('redirect refused');
-		followed = true;
-		return Response.json({ success: true });
-	});
+	// workerd requires manual mode to return a redirect without following it.
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://other.example/', 307));
 	const result = await purgeZoneOp({ everything: true }, purgeEnv, {});
-	assert.equal(followed, false);
-	assert.deepEqual(result, { ok: true, degraded: 'redirect refused' });
+	assert.equal(fetch.mock.callCount(), 1);
+	assert.equal(fetch.mock.calls[0].arguments[1].redirect, 'manual');
+	assert.equal(result.purged, false);
+	assert.equal(result.status, 307);
 });
