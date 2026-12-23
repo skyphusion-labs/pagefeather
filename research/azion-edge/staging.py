@@ -459,15 +459,42 @@ class Staging:
 
     def namespaces(self):
         rows = []
+        seen = set()
+        inventory = None
+        error = "Cannot verify Durable Object namespace inventory"
         for page in range(1, 10001):
             code, body = self.cloudflare(f"/workers/durable_objects/namespaces?page={page}&per_page=1000")
-            info = body.get("result_info", {})
+            if (code != 200 or not isinstance(body, dict) or body.get("success") is not True
+                    or not isinstance(body.get("result"), list) or not isinstance(body.get("result_info"), dict)):
+                raise RuntimeError(error)
+            info, batch = body["result_info"], body["result"]
+            if (type(info.get("page", page)) is not int or info.get("page", page) != page
+                    or type(info.get("count", len(batch))) is not int or info.get("count", len(batch)) != len(batch)):
+                raise RuntimeError(error)
             total = info.get("total_pages")
-            if (code != 200 or body.get("success") is not True or not isinstance(body.get("result"), list)
-                    or type(total) is not int or total < 0 or total > 10000
-                    or info.get("page", page) != page):
-                raise RuntimeError("Cannot verify Durable Object namespace inventory")
-            rows.extend(body["result"])
+            size, count = info.get("per_page"), info.get("total_count")
+            # The namespace API can omit total_pages. Only infer it from a complete,
+            # consistent set of counts. Never infer absence from a short page alone.
+            if "total_pages" not in info or "total_count" in info:
+                if ("page" not in info or "count" not in info or type(size) is not int or type(count) is not int
+                        or not 1 <= size <= 1000 or count < 0
+                        or len(batch) != min(size, count - len(rows))):
+                    raise RuntimeError(error)
+                pages = (count + size - 1) // size
+                if "total_pages" not in info:
+                    total = pages
+                elif total != pages and not (count == 0 and total == 1):
+                    raise RuntimeError(error)
+            if (type(total) is not int or not 0 <= total <= 10000 or (total == 0 and batch)
+                    or (inventory is not None and inventory != (total, size, count))):
+                raise RuntimeError(error)
+            inventory = (total, size, count)
+            for row in batch:
+                key = row.get("id") if isinstance(row, dict) else None
+                if not isinstance(key, str) or not key or key in seen:
+                    raise RuntimeError(error)
+                seen.add(key)
+            rows.extend(batch)
             if page >= total:
                 return rows
         raise RuntimeError("Durable Object namespace inventory exceeded the page limit")
