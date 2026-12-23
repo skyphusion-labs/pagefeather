@@ -8,4 +8,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def opener_for_context(context):
+    return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context)).open
+
+
 urlopen_no_redirect = urllib.request.build_opener(NoRedirect()).open
