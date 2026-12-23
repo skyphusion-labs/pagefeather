@@ -37,7 +37,8 @@ schema and exit code before returning the result.
 For an add preflight, validate the typed inputs against the published
 metadata and the caller's preflight grant. Select credentials on the
 server. Invoke the CLI preflight without supplying a write confirmation.
-Return the CLI result with its version and error kind intact.
+Return the closed preflight result of the command table. No text or field
+of the CLI result is passed on.
 
 For a destructive request, check the action grant and any independent
 approval bound to the principal, tenant, site, inputs and expiry.
@@ -69,7 +70,7 @@ typed values. It cannot give an argument, a path, a flag or a provider id.
 An id that is not in the table starts no process.
 
 The table has two rows: `site status`, and the preflight of `site add` on
-`cloudflare`. No route serves the preflight yet.
+`cloudflare`.
 
 The preflight row is live only when the packaged metadata gives the
 `cloudflare` variant of `site add` the class `remote-preflight`. That class
@@ -106,6 +107,57 @@ The result is made again from fixed lists: the site name that was sent, one
 state word and the id and state of each check. An unknown value gives the
 state `unknown`. The reply, the log and the record never hold text from the
 CLI.
+
+## Client routes
+
+All paths are under `/api/v1/tenants/{tenant}/`. Each needs a bearer token.
+
+| Route | Grant | Reply |
+| --- | --- | --- |
+| `GET capabilities` | a token of the tenant | the actions of this token |
+| `GET sites` | `sites.read`, for the tenant or a site | `{"sites":[{"siteId"}]}` |
+| `POST preflights/site-add` | `sites.preflight` for the tenant | the preflight result |
+
+No token, a wrong token, no grant, another tenant and a tenant that does
+not exist get the same status 403 and the same body. No body is read
+before the grant check.
+
+`capabilities` gives one entry for each capability of each action of the
+token: `capability`, `action`, `tenantWide`, `sites` and `support`. An
+entry with `support: "unavailable"` has a `reason`: `not_served`,
+`tenant_grant_needed` or `site_grant_needed`.
+
+`sites` lists the site records of the service, not of the provider, and
+starts no process. A grant for the tenant shows all of them. Site grants
+show those sites only.
+
+The preflight body is `{"name":"<site name>"}` and nothing else, with
+content type `application/json`, at most 1024 bytes and no query. Status
+200 has `kind`, `site`, `state` and `checks`. Other replies are 400, 413,
+415, 429 (`limited`), 503 (`busy` or `unavailable`) and 501
+(`capability_unavailable`: the host switch is off, the tenant has no
+profile, or the host starts no process, as the Workers and Bunny hosts).
+The service makes no operation record for a preflight, and keeps no
+earlier result. A preflight that did not finish has the state `unknown`.
+
+The operator commands cannot yet give a grant for the tenant only, so an
+install made with them gives no caller the preflight.
+
+The OpenAPI description comes from the routes, the command table and the
+packaged metadata. It lists the preflight only when the host switch is on
+and the command is live. It holds no tenant, site, path or account.
+
+`tests/integration/preflight-client.mjs` is a client that reads the served
+description at run time. It runs the local service with the packed CLI:
+capabilities, site list, preflight, one test change that it submits and
+reads, and a refusal for a second tenant. By default the provider is a
+fixture, so it proves no real account. For a live run, give a token that
+can only read the one test account:
+
+```sh
+deno run -A tests/integration/preflight-client.mjs --live \
+  --account <account id> --token-file <mode 600 file> --name <new site name>
+```
 
 ## Versioning and exposure
 

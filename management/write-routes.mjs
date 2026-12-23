@@ -13,7 +13,7 @@ export const TEST_CHANGE_TTL = 3600000;
 const refuse = (status, kind) => [status, { error: { kind } }];
 
 // The body as text, or null if it is too large. It never reads past the limit.
-async function readText(request) {
+export async function readText(request) {
   const reader = request.body?.getReader(), bytes = new Uint8Array(MAX_COMMAND_BYTES);
   let size = 0;
   while (reader) {

@@ -446,6 +446,46 @@ console.log(JSON.stringify([[...offered.keys()], logged]));
   } finally { await Deno.remove(dir, { recursive: true }); }
 });
 
+// #4249: tenant a is offered at the start. Then the disk changes.
+const nested = async (all, dir) => {
+  await Deno.mkdir(join(dir, 'held'), { mode: 0o700 });
+  await Deno.mkdir(join(dir, 'held', 'state-a'), { mode: 0o700 });
+  return [{ ...all[0], stateDir: join(dir, 'held', 'state-a') }];
+};
+const diskChanges = {
+  'the folder is a link': async (state, dir) => {
+    await Deno.rename(state, join(dir, 'moved'));
+    await Deno.symlink(join(dir, 'moved'), state);
+  },
+  'the mode is open to the group': state => Deno.chmod(state, 0o750),
+  'the parent is a link to another tree': async (state, dir) => {
+    await Deno.mkdir(join(dir, 'other'), { mode: 0o700 });
+    await Deno.mkdir(join(dir, 'other', 'state-a'), { mode: 0o700 });
+    await Deno.rename(join(dir, 'held'), join(dir, 'kept'));
+    await Deno.symlink(join(dir, 'other'), join(dir, 'held'));
+  },
+  'a folder of another tenant is now a link to it': (state, dir) => Deno.symlink(state, join(dir, 'later')),
+};
+for (const [label, change] of Object.entries(diskChanges)) {
+  Deno.test('#4249 the state folder is read again before a preflight: ' + label, () => {
+    let folder;
+    return setup(async f => {
+      await oneStart(f);
+      await change(folder, f.dir);
+      await noStart(() => f.preflight(), { kind: 'unavailable' });
+      assert.deepEqual(f.logged, ['pagefeather management: preflight_state_folder_changed']);
+    }, {
+      profiles: async (all, dir) => {
+        const chosen = await nested(all, dir);
+        folder = chosen[0].stateDir;
+        return chosen;
+      },
+      sites: all => [{ ...all[1], id: 's', name: 'blog', edge: 'cloudflare',
+        stateDir: all[1].stateDir.replace(/state-b$/, 'later') }],
+    });
+  });
+}
+
 const overlapping = {
   'equal to a state folder': all => all[0].stateDir,
   'inside a state folder': async all => {

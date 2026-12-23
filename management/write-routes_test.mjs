@@ -385,7 +385,7 @@ test('test change: a completion with a stored but lost reply is completed', () =
 
 test('the document of the write routes names the one command', () => {
   const { paths } = openapi({ writes: true });
-  assert.equal(Object.keys(paths).length, 6);
+  assert.equal(Object.keys(paths).length, 8);
   const { post, get } = paths['/api/v1/tenants/{tenant}/sites/{site}/operations'];
   assert.ok(get);
   assert.deepEqual(post.requestBody.content['application/json'].schema.enum, [{ command: 'test-change' }]);

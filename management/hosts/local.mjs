@@ -1,6 +1,7 @@
 // Local Deno host, on loopback only: configuration and wiring only.
 import { readFile } from 'node:fs/promises';
-import { siteStatusService } from '../site-status.mjs';
+import { commandService, preflightOf } from '../commands.mjs';
+import { statusOf } from '../site-status.mjs';
 import { sqliteDriver, sqliteStore } from '../sqlite.mjs';
 import { operationStore } from '../operations.mjs';
 import { managementHandler } from '../http.mjs';
@@ -20,9 +21,9 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus, writeStore, ready }) {
+export function localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, ready }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, writeStore, origin, ready }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, preflight, writeStore, origin, ready }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 
@@ -45,13 +46,15 @@ export function localWriteStore(db, read = name => Deno.env.get(name)) {
   return managementStore(sqliteDriver(db), storeIdentity(read));
 }
 
-// The keys of the status file that reach the command table. A file gives no switch,
-// clock or log function (#4244).
-export function localStatusService(file, read) {
-  const { packageRoot, version, node, sites } = file;
-  const environment = Object.fromEntries(sites.map(site => [site.tokenEnv, read(site.tokenEnv)]));
-  return siteStatusService({ packageRoot, version, node, sites, environment });
+// The keys of the status file that reach the command table. A file gives no
+// clock or log function (#4244). Only the listed token names are read.
+export function localCommands(file, read) {
+  const { packageRoot, version, node, sites, preflight, profiles, workDir } = file;
+  const named = [...sites, ...(preflight === true ? profiles ?? [] : [])];
+  const environment = Object.fromEntries(named.map(entry => [entry.tokenEnv, read(entry.tokenEnv)]));
+  return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment });
 }
+export const localStatusService = async (file, read) => statusOf(await localCommands(file, read));
 
 export async function startLocal() {
   const path = Deno.env.get('PF_MANAGEMENT_SQLITE');
@@ -71,10 +74,12 @@ export async function startLocal() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
   const origin = localOrigin(Deno.env.get('PF_MANAGEMENT_ORIGIN'), port);
   const configPath = Deno.env.get('PF_MANAGEMENT_STATUS_CONFIG');
-  let siteStatus;
+  let siteStatus, preflight;
   if (configPath) {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
-    siteStatus = await localStatusService(config, name => Deno.env.get(name));
+    const commands = await localCommands(config, name => Deno.env.get(name));
+    siteStatus = statusOf(commands);
+    preflight = preflightOf(commands);
   }
   // The service starts on the store that it is told, and on no other one.
   // A launch that gives no access to one of the two variables gives no value.
@@ -90,5 +95,5 @@ export async function startLocal() {
   const operations = operationStore(auth.db);
   const writeStore = localWriteStore(auth.db);
   const ready = () => verifyWriter(sqliteDriver(auth.db), named);
-  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, writeStore, ready }));
+  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, ready }));
 }
