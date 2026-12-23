@@ -41,8 +41,14 @@ export function refuseSurvivors() {
 const MOST_CASES = 20;
 const cut = (text, most) => text.length > most ? text.slice(0, most) + ' [cut]' : text;
 // The log is public: no folder or address before a last slash, and no long random text (an id, a digest, a token).
-const clean = text => text.replace(/\x1b\[[0-9;]*m/g, '')
-  .split(/([\s'"()])/).map(word => word.slice(word.lastIndexOf('/') + 1)).join('')
+const clean = (text, name = false) => text.replace(/\x1b\[[0-9;]*m/g, '')
+  .split(/([\s'"()])/).map(word => {
+    const slash = word.lastIndexOf('/');
+    if (slash < 0 || /^(?:\d+\/\d+|(?:application|text|image|audio|video|font|multipart|message|model)\/[\w.+-]+)[,;:.!?]?$/i.test(word)) return word;
+    // Keep the API operation in the test title. Relative paths can also have one slash.
+    if (name && word === 'auth/invalidate') return word;
+    return '[path]/' + word.slice(slash + 1);
+  }).join('')
   .replace(/[\w-]{32,}|(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}/g, '[id]');
 
 // Deno writes the message as one line of JSON. Node writes YAML: take the value of "error".
@@ -72,7 +78,7 @@ export function refuseFailedBaseline(tests, { status, signal, stdout, stderr, er
   if (status === 0) return;
   // A launch failure can leave both output pipes unset.
   const cases = failedCases(stdout ?? '');
-  const shown = cases.slice(0, MOST_CASES).map(([name, text]) => 'not ok: ' + cut(clean(name), 200) + '\n' + cut(clean(text), 800));
+  const shown = cases.slice(0, MOST_CASES).map(([name, text]) => 'not ok: ' + cut(clean(name, true), 200) + '\n' + cut(clean(text), 800));
   if (cases.length > MOST_CASES) shown.push('and ' + (cases.length - MOST_CASES) + ' more failed cases');
   // A file that does not load has no case, or in Node one case with this text. Show the end of what the run wrote.
   // Limit: with TAP output, Deno writes only "Test failed" to stderr for such a file. Run the file by hand for the reason.
