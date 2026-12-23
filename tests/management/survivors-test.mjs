@@ -188,7 +188,7 @@ for (const [label, baseline] of Object.entries(baselines)) {
     const result = baseline(names + early);
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /Error: Unmodified tests failed: \S+ \(exit 1\), failed cases: 2\nnot ok: fails early\n/);
-    assert.match(result.stderr, /the seeded reason in case\.mjs with \[id\] and up\.mjs in  and a'?\n/);
+    assert.match(result.stderr, /the seeded reason in \[path\]\/case\.mjs with \[id\] and \[path\]\/up\.mjs in \[path\]\/ and \[path\]\/a'?\n/);
     assert.match(result.stderr, /\nnot ok: fails too\n[^]*the second reason [^]* \[cut\]\n/);
     assert.doesNotMatch(result.stderr, /Zx9|person|a case that passes/);
     assert.ok(result.stderr.length < 4000, String(result.stderr.length));
@@ -273,4 +273,27 @@ survived('X1', 'fixture', { status: 0, stderr: 'reason /home/person/a.js ' + id 
   assert.match(result.stderr, /reason .*a\.js \[id\]/);
   assert.match(result.stderr, /detail .*b\.js \[id\]/);
   assert.doesNotMatch(result.stderr, /person|private|Zx9/);
+});
+
+test('#4099 mark hidden paths without changing status pairs, ratios, media types or case names', async () => {
+  const { refuseFailedBaseline } = await import('./survivors.mjs');
+  const move = 'a move that lands during decision/finish changes no row of the two stores, and the next request gets 503';
+  const stdout = `not ok 1 - the version 2 API has no auth/invalidate
+  ---
+  error: 401/403 and 3/5 application/json text/html /home/person/file.mjs /api/v1/tenants/t1
+  ...
+not ok 2 - ${move}
+  ---
+  error: private/folder
+  ...
+`;
+  assert.throws(() => refuseFailedBaseline('fixture', { status: 1, stdout }), error => {
+    assert.ok(error.message.includes('the version 2 API has no auth/invalidate'));
+    assert.ok(error.message.includes(move));
+    assert.ok(error.message.includes('[path]/folder'));
+    assert.doesNotMatch(error.message, /private/);
+    assert.ok(error.message.includes('401/403 and 3/5 application/json text/html [path]/file.mjs [path]/t1'));
+    assert.doesNotMatch(error.message, /person|tenants/);
+    return true;
+  });
 });
