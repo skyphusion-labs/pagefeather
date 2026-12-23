@@ -199,21 +199,6 @@ test('remote strings require a nonempty list of valid choices', () => {
   }
 });
 
-test('shell options preserve the help descriptions and database choices', async () => {
-  const { VERB_HELP, SITE_USAGE } = await import('./grammar.mjs');
-  const { commands } = await metadataDocument();
-  const add = commands.find(c => c.id === 'site add');
-  const status = commands.find(c => c.id === 'site status');
-  for (const [flag, description] of VERB_HELP.add.flags) {
-    const name = flag.split(' ')[0];
-    assert.equal(add.options.find(o => o.name === name).description, description, name);
-  }
-  assert.deepEqual(add.options.find(o => o.name === '--db').choices, ['sqlite', 'mysql']);
-  for (const option of status.options) {
-    assert.ok(option.description && SITE_USAGE.includes(option.description), option.name);
-  }
-});
-
 test('P2 only the sqlite preflight of add on cloudflare has the preflight class, and add stays local', async () => {
   const doc = await metadataDocument();
   const marked = doc.commands.flatMap(command => (command.capability.variants ?? [])
@@ -227,4 +212,19 @@ test('P2 only the sqlite preflight of add on cloudflare has the preflight class,
   widened.commands.find(command => command.id === 'site add').capability.variants
     .find(variant => variant.preflightExposure).preflightExposure = 'remote';
   assert.equal(matchesSchema(widened, schema), false);
+});
+
+test('shell options preserve the help descriptions and database choices', async () => {
+  const { VERB_HELP, SITE_USAGE } = await import('./grammar.mjs');
+  const { commands } = await metadataDocument();
+  const add = commands.find(c => c.id === 'site add');
+  const status = commands.find(c => c.id === 'site status');
+  for (const [flag, description] of VERB_HELP.add.flags) {
+    const name = flag.split(' ')[0];
+    assert.equal(add.options.find(o => o.name === name).description, description, name);
+  }
+  assert.deepEqual(add.options.find(o => o.name === '--db').choices, ['sqlite', 'mysql']);
+  for (const option of status.options) {
+    assert.ok(option.description && SITE_USAGE.includes(option.description), option.name);
+  }
 });
