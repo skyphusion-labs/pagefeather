@@ -52,7 +52,8 @@ export async function readAccount(ctx, site, nonce) {
     const settings = await get(ctx, `${account}/workers/scripts/${site}/settings`);
     const tags = settings.ok && Array.isArray(settings.result?.tags) ? settings.result.tags : null;
     if (!tags) problems.push('the tags of the Worker');
-    found.push({ kind: 'worker', name: site, ours: tagged(tags, nonce), mark: Boolean(tags?.includes(TAG)) });
+    const attempts = (tags ?? []).filter(tag => new RegExp(`^${attemptTag(NONCE)}$`).test(tag)).length;
+    found.push({ kind: 'worker', name: site, ours: tagged(tags, nonce), mark: Boolean(tags?.includes(TAG)), attempts });
   }
   for (const script of scripts ?? []) {
     const name = script?.id;

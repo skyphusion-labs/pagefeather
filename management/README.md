@@ -317,12 +317,14 @@ Each command starts with `pagefeather manage add` and takes
 | Evidence | States | The command checks |
 | --- | --- | --- |
 | `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. The site name is free again. |
-| `site_answers` | `completed` | The Worker has the tag of this add and the site answers at its `workers.dev` address. |
+| `site_answers` | `completed` | The site answers at its `workers.dev` address, the Worker has the Pagefeather mark, and the Worker is shown to be of this add (see Limits). |
 | `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
 
 If a run was killed:
 
 1. Start the service one time, so that the add is `unknown` and not `running`.
+   If the service does not start, repair its configuration first. No operator
+   command changes a `running` add.
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`.
@@ -336,6 +338,19 @@ Limits:
   shows that no run of the add is alive: its saved reply, a lock of a process
   that is gone, or the end of the time limit. When none of these is there, wait
   up to 41 minutes from the start of the run.
+- The CLI removes its retry records when an add succeeds. Then `site_answers`
+  needs the saved reply of the add, which must say completed and be no older than
+  the start of the run, and one attempt tag on the Worker.
+- If the machine stops after the CLI removed the records and before the reply was
+  saved, `site_answers` is refused. Settle the add with `left_as_named`, or
+  remove what is left by hand and then settle it with `nothing_left`. `add
+  remove` is refused with no record of the nonce.
+- A lock file that is empty or damaged, or a process id that another process got
+  after a restart of the machine, refuses each command for as long as it is
+  there. The refusal names the lock file. Before you remove it by hand, make
+  sure that no run is alive: `ps -ax -o pid,command | grep <operation id>` must
+  show no process but `grep`, and no `pagefeather` command for this site can be
+  in progress. Then remove that one file and run the command again.
 - This looks at the process of the CLI. It does not look at a process that the
   CLI itself started.
 - `finish` needs the retry file and its upload record. A run that stopped

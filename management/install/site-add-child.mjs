@@ -49,24 +49,26 @@ export async function childState({ stateDir, site, folder, now = Date.now(), sta
   const since = marker && marker.mtimeMs - SAME_START_MS;
   let proof = null;
 
-  const held = await lock(join(stateDir, 'sites', `${site}.lock`));
+  // A refusal names the lock, so that the operator can find it.
+  const siteLock = join(stateDir, 'sites', `${site}.lock`), retryLock = join(folder, 'retry.json.lock');
+  const held = await lock(siteLock);
   if (held) {
     const { pid, start } = siteHolder(held.text);
-    if (!pid) return { alive: true, why: 'the site lock cannot be read' };
+    if (!pid) return { alive: true, why: `the site lock ${siteLock} cannot be read` };
     const actual = running(pid) ? startTime(pid) : null;
     if (actual !== null && (Number.isNaN(start) || Number.isNaN(actual) || Math.abs(actual - start) <= SAME_START_MS)) {
-      return { alive: true, why: `process ${pid} holds the site lock` };
+      return { alive: true, why: `process ${pid} holds the site lock ${siteLock}` };
     }
     if (marker && start >= since) proof = `process ${pid} of the site lock is gone`;
   }
-  const retry = await lock(join(folder, 'retry.json.lock'));
+  const retry = await lock(retryLock);
   if (retry) {
     const pid = retryHolder(retry.text);
-    if (!pid) return { alive: true, why: 'the retry lock cannot be read' };
+    if (!pid) return { alive: true, why: `the retry lock ${retryLock} cannot be read` };
     if (running(pid)) {
       const actual = startTime(pid);
       // A process that started before the add was started is not a child of it.
-      if (!marker || Number.isNaN(actual) || actual >= since) return { alive: true, why: `process ${pid} is in the retry lock` };
+      if (!marker || Number.isNaN(actual) || actual >= since) return { alive: true, why: `process ${pid} is in the retry lock ${retryLock}` };
     } else if (marker && retry.written >= since) proof = `process ${pid} of the retry lock is gone`;
   }
 

@@ -12,6 +12,7 @@ import { actions, siteAddRequest } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { runManage } from './install/command.mjs';
 import { childState } from './install/site-add-child.mjs';
+import { withLock } from '../deploy/provision/site-state.mjs';
 import { addPaths } from './site-add-paths.mjs';
 import { SITE_ADD_TIMEOUT } from './site-add.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -230,6 +231,7 @@ Deno.test('W21 what shows that a child is gone, and what does not', () =>
     await f.put(lock, 'x');
     await f.old();
     assert.equal((await state()).alive, true);
+    assert.ok((await state()).why.includes(lock));
     await Deno.remove(lock);
     assert.equal((await state()).alive, false);
     // A live pid in the retry lock that started after the marker is a child.
@@ -237,6 +239,7 @@ Deno.test('W21 what shows that a child is gone, and what does not', () =>
     assert.equal((await state({ startTime: () => Date.now() })).alive, true);
     await f.put(retry, '{');
     assert.equal((await state()).alive, true);
+    assert.ok((await state()).why.includes(retry));
     // A saved reply shows that the supervisor saw its child close. An older reply does not.
     await Deno.remove(retry);
     await f.put(f.paths.started, '');
@@ -345,6 +348,46 @@ Deno.test('W8 site_answers needs the Worker of this add and an answer of the sit
     assert.equal(await f.siteRow(), 'active');
   }));
 
+const STEPS = ['probe', 'reservation', 'bucket', 'kv', 'script', 'route', 'install'];
+const replyOf = (code, made) => JSON.stringify({ command: 'site add', site: 'blog', code, made });
+
+Deno.test('W8 with no record of the nonce, site_answers needs the completed reply and one attempt tag', () =>
+  setup(async f => {
+    await f.old();
+    const settle = () => f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    const no = async tags => {
+      f.provider.scripts.set('blog', tags);
+      await refused(settle(), /not shown to be of this add/);
+    };
+    // No reply: the mark is on each Worker of the CLI.
+    f.provider.made([MARK]);
+    await no([MARK]);
+    await no([MARK, ATTEMPT]);
+    // A reply that does not say completed: partial, refused, failed or torn.
+    for (const reply of [replyOf(3, STEPS), replyOf(2, []), replyOf(1, []), replyOf(0, STEPS).slice(0, 40)]) {
+      await f.put(f.paths.envelope, reply);
+      await no([MARK, ATTEMPT]);
+    }
+    // A completed reply of an earlier child.
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    await Deno.utime(f.paths.envelope, new Date(1000), new Date(1000));
+    await no([MARK, ATTEMPT]);
+    // The reply is good: no attempt tag, two of them, and no mark.
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    await no([MARK]);
+    await no([MARK, ATTEMPT, 'pagefeather-add-' + OTHER]);
+    await no([ATTEMPT]);
+    // A nonce on disk that does not match is a refusal, whatever the reply says.
+    await f.records();
+    await no([MARK, 'pagefeather-add-' + OTHER]);
+    assert.equal((await f.row()).state, 'unknown');
+    assert.equal(await f.siteRow(), 'pending');
+    for (const suffix of ['', '.upload']) await Deno.remove(f.paths.retry + suffix);
+    f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+    assert.equal((await settle()).code, 0);
+    assert.equal(await f.siteRow(), 'active');
+  }));
+
 Deno.test('W21 remove deletes only what holds the nonce or the tag, and reads it back', () =>
   setup(async f => {
     await f.old();
@@ -382,8 +425,19 @@ Deno.test('W21 remove: a reservation is deleted by its tag, and a delete that do
     f.provider.stuck = false;
     assert.equal((await f.add('remove', ['--yes'])).code, 0);
     assert.deepEqual(f.provider.reservations, []);
-    f.provider.broken = 'GET /r2/buckets';
-    await refused(f.add('remove', ['--yes']), /Nothing was deleted/);
+  }));
+
+Deno.test('W21 remove deletes nothing when the account was not read completely', () =>
+  setup(async f => {
+    await f.old();
+    await f.records();
+    f.provider.made();
+    // A list that fails, and the tags of the Worker that fail.
+    for (const part of ['GET /r2/buckets', 'GET /workers/scripts/blog/settings']) {
+      f.provider.broken = part;
+      await refused(f.add('remove', ['--yes']), /not read completely. Nothing was deleted/);
+    }
+    assert.deepEqual(f.provider.calls.filter(call => call.startsWith('DELETE')), []);
   }));
 
 Deno.test('SM-18 a retry record of another site or account names no nonce', () =>
@@ -410,7 +464,7 @@ Deno.test('W21 finish removes a retry lock only when its pid is gone and --yes i
     await Deno.utime(f.paths.started, later, later);
     await f.put(f.paths.envelope, '{}');
     await Deno.utime(f.paths.envelope, later, later);
-    await refused(f.add('finish', ['--yes']), new RegExp(`Process ${process.pid} of the retry lock runs`));
+    await refused(f.add('finish', ['--yes']), new RegExp(`Process ${process.pid} of the retry lock .*retry\\.json\\.lock runs`));
     assert.ok(existsSync(lock));
     await f.put(lock, JSON.stringify({ pid: 2 ** 22 + 12345 }));
     await refused(f.add('finish'), /Add --yes/);
@@ -427,6 +481,7 @@ Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no va
     assert.equal((await f.store.operations.handOver({ claimId: id(), actor: 'op', tenant: 't', site: 'blog',
       operationId: f.operationId })).kind, 'refused');
     f.provider.made();
+    await f.records();
     await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
     await refused(f.add('hand-over'), /Give --out/);
     await f.put(out, 'mine');
@@ -450,11 +505,38 @@ Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no va
     await assert.rejects(f.add('hand-over', ['--out', out], { openDriver }), /folder stays/);
     assert.ok(existsSync(f.paths.token) && !existsSync(out));
 
-    // A record of the CLI that names a file in the folder loses that name only.
+    // A record that cannot be written, and a site lock that another command holds: no copy
+    // of a secret and no audit row.
+    const unchanged = async () => {
+      assert.ok(existsSync(f.paths.token) && !existsSync(out));
+      assert.ok(!(await f.audit()).some(row => row.event === 'operation.handover'));
+    };
     await Deno.mkdir(join(f.stateDir, 'sites'), { recursive: true, mode: 0o700 });
     const site = join(f.stateDir, 'sites/blog.json');
-    await f.put(site, JSON.stringify({ schema: 1, site: 'blog', edge: 'cloudflare',
-      credentials: { a: 'env:CLOUDFLARE_API_TOKEN', b: 'file:' + f.paths.token } }));
+    const credentials = extra => f.put(site, JSON.stringify({ schema: 1, site: 'blog', edge: 'cloudflare',
+      credentials: { a: 'env:CLOUDFLARE_API_TOKEN', b: 'file:' + f.paths.token, ...extra } }));
+    await credentials({ c: 5 });
+    await refused(f.add('hand-over', ['--out', out]), /credential c is not a reference.*Nothing was changed/);
+    await unchanged();
+    await credentials({});
+    // The lock is taken after the check for a child, as by a command that starts just then.
+    let release, held, reads = 0;
+    const taken = () => {
+      const db = new DatabaseSync(record.storePath), driver = sqliteDriver(db);
+      return { close: () => db.close(), driver: { ...driver, work: driver.work, atomic: list => driver.atomic(list),
+        read: statement => {
+          if (/FROM sites/.test(JSON.stringify(statement)) && ++reads === 3) {
+            held = withLock(f.stateDir, 'blog', () => new Promise(done => { release = done; }));
+          }
+          return driver.read(statement);
+        } } };
+    };
+    await refused(f.add('hand-over', ['--out', out], { openDriver: taken }), /holds the lock for blog.*Nothing was changed/);
+    await unchanged();
+    release();
+    await held;
+
+    // A record of the CLI that names a file in the folder loses that name only.
     const done = await f.add('hand-over', ['--out', out]);
     assert.equal(done.code, 0);
     assert.equal(statSync(out).mode & 0o777, 0o600);
@@ -483,8 +565,12 @@ Deno.test('W21 hand over to a terminal prints the secrets there, and inspect nev
     await refused(f.add('inspect', ['--verbose']), /does not take/);
     f.provider.made();
     await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    await f.put(f.paths.admin, JSON.stringify({ user: 'ad\u001bmin', password: PASSWORD }));
     const shown = await f.add('hand-over', [], { terminal: true });
-    assert.match(shown.text, new RegExp(PASSWORD));
+    // Each value on a line of its own, and no control character of a value reaches the terminal.
+    assert.deepEqual(f.lines.slice(0, 4), ['site: blog', 'site token: ' + SITE_TOKEN, 'administrator user: ad?min',
+      'administrator password: ' + PASSWORD]);
+    assert.doesNotMatch(shown.text, /\u001b/);
     assert.equal(existsSync(f.paths.folder), false);
   }));
 
@@ -507,6 +593,7 @@ await withLock(after('--state'), args[2], async () => {
     writeFileSync(after('--admin-file'), JSON.stringify({ user: 'admin', password: '${PASSWORD}' }), mode);
     await new Promise(() => setInterval(() => {}, 1000));
   }
+  // As the CLI does on success: the retry record, the upload record and the lock go.
   for (const file of [retry, retry + '.upload', retry + '.lock']) rmSync(file);
 });
 console.log(JSON.stringify({ schema: 1, command: 'site add', site: args[2], code: 0, ok: true, error: null, made }));

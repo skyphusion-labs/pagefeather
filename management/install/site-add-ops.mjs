@@ -209,7 +209,7 @@ async function finish({ options, profile, paths, out, id }, { row }) {
   const retryLock = paths.retry + '.lock';
   const held = await smallFile(retryLock, 4096);
   const pid = held === null ? null : json(held)?.pid;
-  if (held !== null && running(pid)) refuse(`Process ${pid} of the retry lock runs. The lock stays. Nothing was changed.`);
+  if (held !== null && running(pid)) refuse(`Process ${pid} of the retry lock ${retryLock} runs. The lock stays. Nothing was changed.`);
   if (!options.yes) {
     out(`This runs the CLI again with --resume for the site ${id}.`);
     if (held !== null) out(`It first removes the retry lock of process ${pid}, which is gone.`);
@@ -244,6 +244,15 @@ async function answers(ctx, site) {
   } catch { return false; }
 }
 
+// The saved reply of the last child of this add says "completed". "finish" removes the
+// reply before it starts a child, and a reply older than the start of the child is not read.
+async function saidCompleted(paths, site) {
+  if (!await exists(paths.envelope) || !await exists(paths.started)) return false;
+  if ((await lstat(paths.envelope)).mtimeMs < (await lstat(paths.started)).mtimeMs) return false;
+  const reply = json(await smallFile(paths.envelope, 1048576));
+  return reply !== null && addOutcome({ kind: 'result', result: reply }, site).state === 'completed';
+}
+
 async function settle({ options, profile, paths, out, store, actor, sleep, ctx, tenant, id, operationId }, { row, site }) {
   const { state, evidence } = options;
   if (!['unknown', 'refused', 'failed', 'partial'].includes(row.state) || site?.state !== 'pending') {
@@ -266,7 +275,11 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
   } else if (evidence === 'site_answers') {
     const reading = await read();
     const worker = reading.found.find(item => item.kind === 'worker');
-    if (!worker?.mark || (nonce && !worker.ours)) refuse('The Worker of this name is not shown to be of this add. Nothing was changed.');
+    // The mark alone is on each Worker of the CLI, also on one of another person or tenant.
+    // The CLI removes its records when an add succeeds. Then the saved reply of the add and
+    // one attempt tag on the Worker take their place. A nonce that is there must match.
+    const ofThisAdd = nonce ? worker?.ours : worker?.attempts === 1 && await saidCompleted(paths, id);
+    if (!worker?.mark || !ofThisAdd) refuse('The Worker of this name is not shown to be of this add. Nothing was changed.');
     if (!await answers(ctx, id)) refuse('The site did not answer at its workers.dev address. Nothing was changed.');
   } else {
     await read();
@@ -298,16 +311,25 @@ async function remove({ options, profile, paths, out, ctx, id, sleep }, { row, s
   return 0;
 }
 
-// The CLI record of a site must not name a file that hand over removes.
-async function dropReferences(stateDir, site, folder) {
-  if (!await exists(join(stateDir, 'sites', `${site}.json`))) return;
-  await withLock(stateDir, site, async () => {
-    const record = readRecord(stateDir, site);
-    const kept = Object.entries(record?.credentials ?? {}).filter(([, ref]) => !ref.startsWith(`file:${folder}${sep}`));
-    if (record && kept.length !== Object.keys(record.credentials ?? {}).length) {
-      writeRecord(stateDir, { ...record, credentials: Object.fromEntries(kept) });
-    }
-  });
+// Runs "give" with the site lock of the CLI held. The record of the site loses each name of
+// a file that hand over removes. That is done first: a held lock or a record that cannot be
+// written stops the command before a copy of a secret or an audit row is made.
+async function withRecord(stateDir, site, folder, give) {
+  if (!await exists(join(stateDir, 'sites', `${site}.json`))) return give();
+  let ready = false;
+  try {
+    return await withLock(stateDir, site, async () => {
+      const record = readRecord(stateDir, site);
+      const all = Object.entries(record?.credentials ?? {});
+      const kept = all.filter(([, ref]) => typeof ref !== 'string' || !ref.startsWith(`file:${folder}${sep}`));
+      if (kept.length !== all.length) writeRecord(stateDir, { ...record, credentials: Object.fromEntries(kept) });
+      ready = true;
+      return give();
+    });
+  } catch (error) {
+    if (ready) throw error;
+    refuse(`${error.message.replace(' Nothing was run.', '')} Nothing was changed.`);
+  }
 }
 
 async function handOver({ options, profile, paths, out, store, terminal, actor, tenant, id, operationId }, { row, site }) {
@@ -316,6 +338,12 @@ async function handOver({ options, profile, paths, out, store, terminal, actor, 
     refuse('Hand over is for a completed add, or for one that is settled as nothing_left. Nothing was changed.');
   }
   if (!await exists(paths.folder)) refuse('This add has no private folder. Nothing was changed.');
+  await withRecord(profile.stateDir, id, paths.folder, () => give({ options, profile, paths, out, store, terminal, actor,
+    tenant, id, operationId }));
+  return 0;
+}
+
+async function give({ options, profile, paths, out, store, terminal, actor, tenant, id, operationId }) {
   const token = await smallFile(paths.token, 4096);
   const admin = await smallFile(paths.admin, 4096);
   const login = admin === null ? null : json(admin) ?? refuse(`${paths.admin} is damaged. Nothing was changed.`);
@@ -355,12 +383,18 @@ async function handOver({ options, profile, paths, out, store, terminal, actor, 
   }
   if (secret === null) out('This add has no secret file.');
   else if (target) out(`written: ${target} (mode 600)`);
-  // The one line that holds the secrets, and it goes to a terminal only.
-  else out(secret.trimEnd());
+  else {
+    // The only lines that hold a secret, and they go to a terminal only. Each value is filtered
+    // as every line is, so a value cannot move or hide text.
+    out(`site: ${id}`);
+    if (token !== null) out(`site token: ${token.trim()}`);
+    if (login !== null) {
+      out(`administrator user: ${login.user}`);
+      out(`administrator password: ${login.password}`);
+    }
+  }
 
-  await dropReferences(profile.stateDir, id, paths.folder);
   await rm(paths.folder, { recursive: true, force: true });
   if (await exists(paths.folder)) stop(`not confirmed: ${paths.folder} is still there.`);
   out('removed the private folder of the add, and read it back as gone');
-  return 0;
 }
