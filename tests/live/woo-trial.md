@@ -1,0 +1,118 @@
+# Disposable checkout trial (#3828)
+
+Use only a new b-dosql store on workers.dev with a disposable database,
+no real customers, no payment or mail credentials, guest checkout, active
+WooCommerce, no page cache or L2, and working cron alarms. The trial creates
+orders, forces a primary restart and invokes WooCommerce's site-wide expired
+draft cleanup. Never aim it at a shared store. The fixture refuses to start
+when expired drafts are already present.
+
+## Setup
+
+1. Publish `woo-sink.mjs` as a separate Worker with the SQLite Durable Object
+   class `WooLedger`, migration `new_sqlite_classes` and binding `LEDGER`.
+   Bind a temporary secret `WOO_KEY`. Allow the store's HTTP bridge to call
+   the sink host. Include no other test origin in that exception.
+2. Install only `woo-fixture.php` from this directory as an MU plugin before
+   building the private site. Supply PHP constants `PF_WOO_TEST=true`,
+   `PF_WOO_ORIGIN` (store HTTPS origin), `PF_WOO_SINK` (sink HTTPS origin)
+   and `PF_WOO_KEY` (the sink key) privately at runtime. Never embed a key
+   in a package, tracked config or static asset.
+3. Wrap the store fetch handler in `gate(site)` from `woo-gate.mjs`. Export
+   the normal bindings including the primary PHP object. The throwaway
+   subclass needs `trialIdentity()` returning a UUID unique per instance
+   and `trialAbort()` calling `this.ctx.abort()`, as in the #3833 trial.
+   Preserve scheduled handlers. Disable static asset bypass. Bind
+   `SPIKE_TOKEN`, `LOAD_KEY` and `WOO_KEY` separately. Both reservation
+   controls require `FAULT_INJECT=sql-fail` on this disposable store.
+4. Leave both `CRON_INTERVAL_MS` and `CRON_AS_ACTIONS` unset. Never invoke
+   `/_runcron` during grading. In the trial subclass, run the inherited
+   alarm inside `alarmWithKill(() => this.ctx.abort(), () => super.alarm())`.
+   In the staged HTTP bridge only, call
+   `afterSinkResponse(url, res, ctx.env.TRIAL_SINK)` immediately after fetch.
+   Both functions come from the same `woo-gate.mjs` module. Only the first
+   acknowledged kill marker from this sink aborts the active alarm. Retain
+   the kill log, the sink marker and the instance change together.
+5. Use a private file (mode 0600) on a dedicated Linux client with fields
+   `site`, `sink`, `admin_key`, `load_key`, `woo_key`. Use distinct HTTPS
+   origins without trailing slashes. Each key is an independent 32-byte
+   random secret encoded as lowercase hex. Transfer no provider credentials
+   to the client. Verify a private run, an unauthenticated rejection and the
+   configured account, cron and host before any load.
+
+## Run
+
+Supply the unmodified #3832 `research/checkout-reconcile/reconcile.py` as
+the verifier. Start a fresh store for every case and client count. Without
+`--run` this command emits only a workload plan.
+
+```sh
+python3 -IB tests/live/woo_checkout.py --mode plain --clients 1 \
+  --config "$PRIVATE_CONFIG" \
+  --verifier "$VERIFIER" --out "$NEW_RESULT" --run
+```
+
+Set `PF_QUOTA_STOP` to the same initially absent marker path for all
+clients on the host. A 402 or 429 stops the run, writes that marker and
+exits 75. An existing marker prevents new requests. Requests already in
+flight may still finish. Stop all other work on a provider quota alert.
+
+Exercise `plain` at 1, 10, 50 and 100 clients. Use `contention` at 10,
+50 and 100 to race twice as many shoppers as available units. Every shopper
+adds exactly one unit before any submits. A single client has no concurrent
+stock race. Use one client for each of `lost`, `reserve-get` and
+`reserve-post`. The first drops a successful checkout response at the gate.
+The others record a reservation before injecting a failed frame close.
+Each records the independent inventory and external events before one
+controlled retry with the same intent and cart. This is a fault experiment.
+Any extra purchase, reservation, payment decision or notification fails
+reconciliation. Do not automatically replay a failed run.
+
+The fixture observes the COD processing transition and the customer
+processing email callback. It suppresses all outbound mail. A second
+Worker records every arrival before acknowledging it. A trial job
+explicitly schedules one replacement
+before failing. A native cleanup job exercises one aged and one fresh
+checkout draft. Check that the old draft disappears and the fresh draft
+survives. Additional current checkout drafts are reported separately.
+The primary restarts after submissions. Observe two matching inventory
+and event samples five seconds apart within budget, including the restart.
+This does not bound effects after the observation window.
+
+Use the [amended grading rule](https://github.com/skyphusion-labs/pagefeather/issues/3828#issuecomment-8005254626).
+The first post-submission inventory fixes the correctness limit at 15 minutes
+plus 90 seconds per due action, capped at eight hours. Report the time to
+the first settled sample, confirmed by the second. A drain over ten minutes
+fails speed even when reconciliation passes. If the limit arrives first,
+correctness is incomplete. Both grades must pass. Each store counts all
+due and running actions, including competing setup work. Future actions
+appear separately. The maximum email wait uses the scheduled and last
+attempt times, or the current time for a pending email. Keep the per-leg
+alarm log with `as_due`, `as_pending`, `as_actions`, oldest due age,
+dead and skipped legs. In the staged cron query record seconds since the
+minimum pending due UTC date on each leg, or zero if none. An absent
+measurement is unknown. Keep this evidence separate from the client file.
+
+Use one client and a separate store for each abandonment case. `claimed`
+leaves a pending claim without starting the action. Expect recovery under
+a new claim and one effect. `kill-before` and `kill-after` stop the primary
+during the running job on either side of its effect. Observe each for
+30 minutes after the first kill marker. Record status transitions, actual
+attempt count and effects. A failed action with a lost effect still fails
+the trial. Report a missing transition separately. Idle and busy stores
+can both delay the cleaner past its five-minute timeout.
+
+The driver measures host CPU over the checkout window using Linux
+/proc/stat. A missing CPU sample is null. Keep client telemetry and logs
+of unexplained failures separately. The result file is private even on
+failure. Compare stock and orders independently against the database,
+retain sanitized evidence and destroy both Workers, storage and client.
+Record absence and token revocation.
+
+## Offline checks
+
+```sh
+python3 -IB tests/live/woo_checkout_test.py
+node --test tests/live/woo-gate.test.mjs tests/live/woo-sink.test.mjs
+php tests/live/woo-fixture.test.php
+```

@@ -2253,6 +2253,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
+      - name: WooCommerce checkout and scheduler controls offline (#3828)
+        run: |
+          python3 -IB tests/live/woo_checkout_test.py
+          php tests/live/woo-fixture.test.php
+          node --test tests/live/woo-gate.test.mjs tests/live/woo-sink.test.mjs
       - name: PHP heap views past the 128 MiB ArrayBuffer limit (issue #518)
         # prepare.sh builds the loader with the heap subarray patch; the test boots it with an
         # injected limit, and a copy without the patch must fail as production did.

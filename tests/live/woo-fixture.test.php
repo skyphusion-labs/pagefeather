@@ -1,0 +1,71 @@
+<?php
+// Offline Woo hook/transport control. No wp-load and no network.
+define( 'PF_WOO_TEST', true );
+define( 'PF_WOO_KEY', bin2hex( random_bytes( 32 ) ) );
+define( 'PF_WOO_ORIGIN', 'https://shop.example.workers.dev' );
+define( 'PF_WOO_SINK', 'https://ledger.example.workers.dev' );
+$hooks = array();
+$events = array();
+$mode = 'reserve-get';
+function add_action( $hook, $fn ) {
+	$GLOBALS['hooks'][ $hook ] = $fn;
+}
+function add_filter( $hook, $fn ) {
+	add_action( $hook, $fn );
+}
+function get_option( $name ) {
+	check( 'pf_woo_0123456789abcdef' === $name );
+	return array( 'mode' => $GLOBALS['mode'] );
+}
+function wp_remote_request( $url, $args ) {
+	check( PF_WOO_KEY === $args['headers']['X-PF-Woo-Key'] );
+	check( 0 === $args['redirection'] );
+	check( ! isset( $args['body'] ) );
+	$GLOBALS['events'][] = array( $url, $args['method'] );
+	return array( 'status' => 204 );
+}
+function wp_remote_retrieve_response_code( $response ) {
+	return $response['status'];
+}
+function check( $ok ) {
+	if ( ! $ok ) {
+		throw new RuntimeException( 'Woo fixture contract failed' );
+	}
+}
+class WC_Order {
+	public $email = 'pf0123456789abcdef-7@example.invalid';
+	public function get_id() {
+		return 9;
+	}
+	public function get_billing_email() {
+		return $this->email;
+	}
+	public function get_payment_method() {
+		return 'cod';
+	}
+}
+
+require __DIR__ . '/woo-fixture.php';
+$order = new WC_Order();
+$reserve = $hooks['woocommerce_store_api_checkout_order_processed'];
+$reserve( $order );
+$mode = 'reserve-post';
+$reserve( $order );
+$mode = 'plain';
+$reserve( $order );
+$hooks['woocommerce_order_status_processing']( 9, $order );
+$email = (object) array( 'id' => 'customer_processing_order', 'object' => $order );
+check( '__return_true' === $hooks['woocommerce_mail_callback']( 'wp_mail', $email ) );
+check( '__return_true' === $hooks['pre_wp_mail'] );
+check( array( 'cod' => 1 ) === $hooks['woocommerce_available_payment_gateways']( array( 'other' => 1, 'cod' => 1 ) ) );
+$order->email = 'unknown@example.invalid';
+$hooks['woocommerce_order_status_processing']( 9, $order );
+check( '__return_true' === $hooks['woocommerce_mail_callback']( 'wp_mail', $email ) );
+$base = PF_WOO_SINK . '/v1/0123456789abcdef/';
+check( $events === array(
+	array( $base . 'reserve-get/7/9', 'GET' ),
+	array( $base . 'reserve-post/7/9', 'POST' ),
+	array( $base . 'payment/7/9', 'POST' ),
+	array( $base . 'notification/7/9', 'POST' ),
+) );
+echo "WooCommerce isolated hook controls passed\n";
