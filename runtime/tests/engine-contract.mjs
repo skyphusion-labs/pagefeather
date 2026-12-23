@@ -453,7 +453,9 @@ trait Pf582T {
 		const reader = createHeapReader();
 		const inUse = () => { const r = reader.read(php[PRIV].HEAPU8); assert.ok(r.ok, 'no heap reading: ' + r.reason); return r.inUseBytes; };
 		const objects = 500, runs = 20;
-		const code = '<?php class N3819 { public $peer; public $fn; } for ($i = 0; $i < ' + objects + '; $i++) { $a = new N3819; $a->peer = $a; $a->fn = function () use ($a) {}; } ';
+		const code = '<?php class N3819 { public $peer; public $fn; } class D3819 extends DateTime { public $me; } for ($i = 0; $i < ' + objects + '; $i++) { $a = new N3819; $a->peer = $a; $a->fn = function () use ($a) {}; } '
+			// Built-in classes that keep their own data in front of the object (a non-zero offset), each in a cycle.
+			+ 'for ($i = 0; $i < 50; $i++) { $o = new ArrayObject; $o[] = $o; $d = new D3819; $d->me = $d; $s = new SplObjectStorage; $s[$s] = 1; } ';
 		// Every way a request ends without a bailout: the last line, exit, and an uncaught exception.
 		for (const [how, end, want] of [['the last line', 'echo "end";', /^end$/], ['exit', 'echo "end"; exit;', /^end$/], ['an uncaught exception', 'throw new Exception("end");', /Uncaught Exception: end/]]) {
 			const once = async () => { let out; try { out = await run(php, code + end); } catch (err) { out = String((err && err.message) || err); } assert.match(out, want, how); };
