@@ -2690,6 +2690,10 @@ def preflight():
         if isinstance(cfg_, dict) and cfg_.get("azure") is True:
             with _coded("azure-host"):
                 par.host_for_box(rin, stem_)   # Refused: an azure job with no sprint host
+                # Format 3 binds the Azure provider through the host map
+                # (preflight.host_problems). The receipt kind is SITE_KIND.
+                if rin["kinds"].get(j_) not in ("a", "approach-a"):
+                    raise Refused("job %s (box %s) needs a MySQL tier for Azure" % (j_, stem_), code="azure-host")
         elif j_ in (rin.get("hosts") or {}):
             raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, kind_), code="azure-host")
     if any(c.get("azure") for c in kinds.values()):

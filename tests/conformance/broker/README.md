@@ -121,8 +121,23 @@ Historical, before #2760. Lead files (`lead_dir`): `baseline_<account8>.json` pe
 Each job is checked again when it is taken: the file must be a job of the receipt (the attempt id is the job name) and its sha256 must be the receipt's. A changed job is refused. The box
 of a job is the receipt's `boxes[job]`; a job of another lane is skipped.
 
-What the broker does not check from the receipt: `kinds` (the preflight's `SITE_KIND` values are not the lead's `kinds.json` rows; the rows are bound by `kinds_sha256`), `fixtures_sha256`
-(the broker has no fixture inventory; it checks the shape only), and `round`.
+The receipt's `kinds` map records each job's `SITE_KIND`. The assignment
+selects a row in the lead's `kinds.json`. Several rows can use the same
+site kind. The `kinds_sha256` check covers the file bytes. It does not
+tell the broker whether a job can use Azure.
+
+For each Azure assignment in this lane, startup checks the receipt's
+`SITE_KIND` and requires a host (#2841). Only `a` and `approach-a` pass.
+The broker refuses both SQLite tiers and unknown tiers before minting.
+A plain assignment cannot carry a host.
+
+Format 3 has no separate provider field. In `preflight.py`, `host_problems`
+requires a host for `MYSQL_PROVIDER=azure` and refuses one for other
+providers. Run `python3 -I tests/conformance/broker/run_tests.py` to
+check the two allowed tiers and the three refusals.
+
+The broker checks only the shape of `fixtures_sha256` because it has no
+fixture inventory. It does not check `round`.
 
 The preflight (#2552) writes this format since #2562: it reads the lead's `lanes.json` with `read_lanes`, takes the lane letters, full account ids, prefixes and caps from it, and runs `verify_receipt` itself before it writes the receipt (`preflight.py`, check `broker-accepts-receipt`).
 
