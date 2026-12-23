@@ -416,6 +416,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
   // cannot query the database itself (it has no Hyperdrive binding), so the check
   // is the site's own install answer ("already"), read before the front door
   // exists; the store is then undone like any other failure.
+  // A lost reply leaves ownership of the tables uncertain even after Cloudflare cleanup.
   let r;
   let taken = false;
   try {
@@ -431,7 +432,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
     const left = await undoStore(ctx, { name: req.name, kvId, namespace, hostname });
     const leftText = left.length ? `These could not be removed, remove them in Cloudflare: ${left.join('; ')}.` : 'Everything it had made in Cloudflare was removed.';
     if (taken) {
-      throw new BadRequest(`The store was not made: the database already holds a WordPress site under the table prefix ${aOpts.tablePrefix}. Choose a database with no WordPress tables under that prefix (a separate database per store is best), or pick another site name, or remove those tables first. The site manager did not change those tables. ${leftText} (reference ${ref})`);
+      throw new BadRequest(`The store was not made: the database already holds a WordPress site under the table prefix ${aOpts.tablePrefix}. Choose a database with no WordPress tables under that prefix (a separate database per store is best), or pick another site name, or remove those tables first. ${r.earlierReplyUncertain ? "An earlier try of this request may have made the tables." : "The site manager did not change those tables."} ${leftText} (reference ${ref})`);
     }
     throw new BadRequest(`The store was not made (reference ${ref}). ${left.length ? `These could not be removed, remove them in Cloudflare: ${left.join('; ')}.` : 'Everything it had made in Cloudflare was removed.'} Your database was not changed by the removal; tables WordPress already wrote stay in it under the prefix ${aOpts.tablePrefix}.`);
   }

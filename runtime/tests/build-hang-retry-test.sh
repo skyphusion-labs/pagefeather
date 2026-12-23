@@ -11,15 +11,15 @@ fails=0
 ok() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
 
 cat > "$T/server.py" <<'PY'
-import http.server, io, sys, zipfile
+import http.server, io, os, sys, zipfile
 hang = sys.argv[2] == "hang"
 b = io.BytesIO()
 with zipfile.ZipFile(b, "w") as z:
     z.writestr("a.php.bin", "x"); z.writestr("a.php.bin.hot", "x")
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if hang and "wp-login" in self.path:
-            import time; time.sleep(60); return
+        if hang and os.environ.get("HANG_PATH", "wp-login") in self.path:
+            import time; time.sleep(4 if "HANG_PATH" in os.environ else 60); return
         body = b.getvalue() if "opcache-dump" in self.path else b'{"on": true, "requests": [], "dropped": 0}' if "_trace" in self.path else b"{}"
         self.send_response(404 if "wc/store" in self.path else 200)
         self.send_header("x-isolate", "iso1"); self.send_header("x-runtime-drops", "0"); self.send_header("x-files", "2")
@@ -77,6 +77,17 @@ echo "opcache.sh, the profile pass (start 1 is the priming pass, start 2 the fir
 app op-ok 0; run opcache.sh
 ok "no hang: passes" "$RC" 0; ok "no hang: two servers" "$(lines "$A/starts")" 2; ok "no hang: no retry line" "$(notes)" 0
 [ "$RC" = 0 ] || cat "$A/out"
+for endpoint in _opcache-dump _mem; do
+  app "op-$endpoint" 1
+  if [ "$endpoint" = _mem ]; then
+    # Only the lazy engine reads shared memory after the dump.
+    echo "export const PHP_ENGINE = 'lean';" > "$A/vendor/engine.mjs"
+    echo 'import json; print(json.dumps(dict(mc=1, cached=2, shm_used_mib=1, shm_free_mib=1, fallbacks=0)))' > "$A/tests/opcache-shm.py"
+  fi
+  run opcache.sh HANG_FROM=2 HANG_PATH="$endpoint"
+  ok "$endpoint timeout retries once" "$(notes)" 1
+  ok "$endpoint retry succeeds" "$RC" 0
+done
 app op-once 1; run opcache.sh HANG_FROM=2
 ok "one hang: passes" "$RC" 0; ok "one hang: three servers" "$(lines "$A/starts")" 3; ok "one hang: one retry line" "$(notes)" 1
 ok "one hang: every server had its own state" "$(sort -u "$A/starts" | wc -l | tr -d ' ')" 3

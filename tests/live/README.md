@@ -45,6 +45,9 @@ must match the selected version and archive digest.
 
 ### Private build inputs (#4158)
 
+All delete-class commands with `--source` use a private clone (#4169).
+The `wfp site` spelling follows the same preparation steps as `site`.
+
 Keep the checkout passed to `--source` clean, including ignored files. For
 published 0.7.2 cases that add or update a Bunny or Azion site, or run
 Azion setup, build or restore, the driver verifies the source and its
