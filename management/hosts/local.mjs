@@ -90,8 +90,9 @@ export async function openSiteAdds({ path, db, identity, commands }) {
   }
 }
 
-// A stop takes no new request and no new run, and waits for each run. No child gets a
-// signal. The wait is at most the time limit of one add.
+// A stop takes no new request and no new run, and waits for each open request and each
+// run. No child gets a signal. A run ends at its time limit. An open request, such as an
+// approve whose store call never returns, has no limit, so the stop has none.
 export function stopService({ server, service, lock, exit = code => Deno.exit(code) }) {
   let stopping;
   return () => stopping ??= (async () => {

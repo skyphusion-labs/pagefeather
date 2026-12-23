@@ -151,6 +151,9 @@ const mutants = [
   ['A48', profile, '(await lstat(path)).uid === process.getuid() && await realpath(path) === path', '(await lstat(path)).uid === process.getuid()', adds, 'W12 a write root that is '],
   ['A49', profile, '      list.filter(other => other?.tenant === profile.tenant).length === 1;', '      true;', adds, 'add_profile_invalid: two entries of one tenant'],
   ['A50', localHost, "if (recovered.kind !== 'done' || recovered.left.length) {", "if (recovered.kind !== 'done') {", adds, 'W7 a recovery that does not succeed'],
+  ['A51', 'management/execution.mjs', "      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\\0')) ||\n", '', adds, 'W14 the executor refuses a reply file'],
+  ['A52', table, 'available: (id, tenant) => id !== ADD_COMMAND && live.has(id) &&', 'available: (id, tenant) => live.has(id) &&', adds, 'W9 available() never gives the add'],
+  ['A53', localHost, '    void service?.stop();\n', '', adds, 'W14 no new run is accepted while the server drains'],
 ];
 
 refuseRepeatedIds(mutants);

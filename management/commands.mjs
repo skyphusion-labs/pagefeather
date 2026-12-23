@@ -275,7 +275,7 @@ export async function commandService({ packageRoot, version, node, sites, profil
       if (preflight !== true || !live.has(PREFLIGHT_COMMAND)) return undefined;
       return preflightSchema(metadata.commands.find(item => item.id === 'site add'));
     },
-    available: (id, tenant) => live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
+    available: (id, tenant) => id !== ADD_COMMAND && live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
     // The site add service of the local host, or undefined when a switch is off. `store` is
     // a management store with the command 'site-add'.
     siteAdd(store) {

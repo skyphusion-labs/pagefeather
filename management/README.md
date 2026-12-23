@@ -238,7 +238,9 @@ each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
 
 - A run has a time limit of 2400000 ms (40 minutes). The limit is not a
   promise. At the limit the run is stopped, and the add is `unknown`.
-- A normal stop of the service can wait up to 40 minutes.
+- A normal stop of the service can wait up to 40 minutes for a run. It also
+  waits for each open request, with no limit: an approve whose store call never
+  returns holds the stop.
 - A tenant cannot start a second add while one is `running` or `unknown`.
 - A service manager that sends a signal to each process of the unit ends the
   run too. With systemd, use `KillMode=mixed` and a stop time of more than 40

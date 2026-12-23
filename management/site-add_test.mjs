@@ -893,3 +893,40 @@ Deno.test('W12 the local host gives the folder of its database to the write root
   addProfiles[0].writeRoot = join(data, 'beside');
   await Deno.mkdir(addProfiles[0].writeRoot, { mode: 0o700 });
 } }));
+
+Deno.test('W14 no new run is accepted while the server drains', () => setup(async f => {
+  const sent = await f.submit();
+  let drained;
+  const draining = new Promise(done => { drained = done; });
+  const stopped = stopService({ service: f.service, server: { shutdown: () => draining }, lock: { close: () => {} },
+    exit: () => {} })();
+  try {
+    assert.deepEqual(await noStart(() => f.approve(sent)), { kind: 'unavailable' });
+    assert.equal(f.rows('operations')[0].state, 'queued');
+  } finally {
+    drained();
+    await stopped;
+  }
+}));
+
+Deno.test('W14 the executor refuses a reply file that is not an absolute path', async () => {
+  const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-keep-' }));
+  try {
+    const entry = join(dir, 'cli.mjs');
+    await Deno.writeTextFile(entry, '');
+    const before = spawnCount();
+    for (const keep of ['envelope.json', join(dir, 'a\0b'), 1]) {
+      assert.deepEqual(await execute({ node, entry, args: [], cwd: dir, env: {}, keep }), { kind: 'invalid_configuration' });
+    }
+    assert.equal(spawnCount(), before);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+Deno.test('W9 available() never gives the add, with the add on or off', async () => {
+  for (const add of [switches, null]) {
+    await setup(f => {
+      assert.equal(f.commands.available(ADD_COMMAND, 'a'), false, JSON.stringify(add));
+      assert.equal(f.commands.available(PREFLIGHT_COMMAND, 'a'), true);
+    }, { add });
+  }
+});
