@@ -288,6 +288,14 @@ with tempfile.TemporaryDirectory() as d:
     ok("4225: an odd release number is not copied", "\uff10" not in b and "9" * 60 not in b)
     b = block_of(good + bad.replace("JOB_FAILED; 1 expected", "X [click](https://example.invalid) <img src=x>; 1 expected"))
     ok("4227: free text in a failed cell is not copied to the README", b and "example.invalid" not in b and "<img" not in b)
+    main1 = fx % (1, "Main", "44444444", "dddd", "**5 expected, 3 unexpected of 8**, skipped 0.")
+    rel2 = good.replace("02-01", "02-02")
+    for name, b in (("one run tag", block_of(main1 + rel2)), ("two run tags", block_of(main1 + rel2.replace("#9 ", "#10 "), "#9,#10"))):
+        ok("a later release never replaces main, " + name, "| 5 of 8 |" in b and "44444444" in b and "v0.7.2" not in b)
+    b = block_of(main1 + rel2.replace("**7 expected, 1 unexpected of 8**, skipped 0.", "**STOP, box failed: JOB_FAILED.**"))
+    ok("a failed release says nothing about main", "| 5 of 8 |" in b and "a later run failed" not in b)
+    b = block_of(main1 + rel2 + bad.replace("02-02", "02-03"))
+    ok("a later failed main is still named", "| 5 of 8 |" in b and "a later run failed" in b)
     ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
 
 # Canary cells come from one round, never from the comparison or another canary.
