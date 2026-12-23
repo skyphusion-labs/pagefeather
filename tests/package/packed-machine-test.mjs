@@ -360,7 +360,7 @@ test('installed discovery agrees with the packed capability table and fails clos
   assert.ifError(result.error);
   assert.equal(result.status, 0);
   const doc = JSON.parse(result.stdout);
-  assert.equal(doc.metadataVersion, 1);
+  assert.equal(doc.metadataVersion, 2);
   assert.equal(new Set(doc.commands.map(command => command.id)).size, doc.commands.length);
   for (const row of capabilities.capabilityRows()) {
     const command = doc.commands.find(c => c.id === 'site ' + row.verb);

@@ -3,7 +3,7 @@ import { SITE_NAME_RE } from './shared.mjs';
 
 export const SITE_POSITIONAL = Object.freeze({ name: 'site', pattern: SITE_NAME_RE.source });
 export const ARGV_RULE = 'Place flags first, then --, then positionals. Refuse positionals beginning with -.';
-export const METADATA_VERSION = 1;
+export const METADATA_VERSION = 2;
 export const RESULT_SCHEMA = Object.freeze({
   type: 'object', required: ['schema', 'command', 'ok', 'code'],
   properties: {
