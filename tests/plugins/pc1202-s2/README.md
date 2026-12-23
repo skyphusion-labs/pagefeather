@@ -72,6 +72,8 @@ Record run and plugin activation names in the resource ledger. Never put
 credential values there. Separately record resources created outside the
 runner.
 
-For the bindings check, use a jq version that returns a failure for
-`jq -e . </dev/null`. Version 1.8.1 returns 4 here. Version 1.6 can
-return 0 for an empty reply. Do not use it for this job.
+The bindings guard reads the entire reply as a list of JSON documents
+(#4004). It requires one document with an array and one SPIKE_TOKEN
+binding. Only then can the job check for absent mail settings.
+An empty stream can pass a plain jq 1.6 exit check. Counting documents
+also rejects a second reply on jq 1.8.1.

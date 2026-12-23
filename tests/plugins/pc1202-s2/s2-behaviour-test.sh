@@ -629,6 +629,12 @@ suite_sweep() {  # the "absent only" sweep: every absence is read from a reply t
   for k in '{"result":[],"success":true}' '{"result":null,"success":false,"errors":[{"code":10000}]}' '{}' '' 'garbage[1,2' "{\"result\":[$sn]}" "{\"result\":{\"x\":$sp}}" "{\"result\":[$sp,$sp]}"; do
     g=$(run_bind "$D" bindings_read_ok "$k"); [ "$g" != 0 ] || echo "FAIL bindings_read_ok: an empty, error, odd or doubled reply was accepted as real: '$k'"; done
   g=$(run_bind "$D" bindings_read_ok NOFILE); [ "$g" != 0 ] || echo "FAIL bindings_read_ok: no reply file was accepted"
+  for k in '' '{"result":[' '{"result":[]}' "$good$nl$good" "$good$nl{"; do
+    for predicate in bindings_read_ok mail_from_absent; do
+      g=$(run_bind "$D" "$predicate" "$k")
+      [ "$g" != 0 ] || echo "FAIL $predicate: accepted incomplete or repeated JSON: '$k'"
+    done
+  done
   # http_allow_read: absent only when the binding is not there; a binding without a text value is NOT absent
   g=$(run_bind "$D" http_allow_read "$good");                                   [ "$g" = "absent (engine default)" ] || echo "FAIL http_allow_read: no binding: want absent got '$g'"
   g=$(run_bind "$D" http_allow_read "{\"result\":[$sp,$hh]}");                  [ "$g" = "x.org" ] || echo "FAIL http_allow_read: the text value: got '$g'"
