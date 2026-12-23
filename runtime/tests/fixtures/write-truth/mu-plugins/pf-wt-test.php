@@ -12,6 +12,17 @@ add_action( 'init', function () {
 	if ( 'setup' === $op ) { $wpdb->query( 'CREATE TABLE IF NOT EXISTS wp_pf_wt (k VARCHAR(40) NOT NULL PRIMARY KEY, v VARCHAR(100))' ); $out( 'setup' ); }
 	if ( 'get' === $op ) { $out( 'v=' . (string) $wpdb->get_var( $wpdb->prepare( 'SELECT v FROM wp_pf_wt WHERE k = %s', $k ) ) ); }
 	if ( 'put' === $op ) { $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('$k', '$v')" ); $out( 'put' ); }
+	// #4164: a parent row that a child row references. 'fkbad' writes a child with no parent: the foreign key must refuse it.
+	if ( 'fksetup' === $op ) {
+		$wpdb->query( 'CREATE TABLE wp_pf_fkp (id INT NOT NULL PRIMARY KEY, v VARCHAR(100))' );
+		$wpdb->query( 'CREATE TABLE wp_pf_fkc (id INT NOT NULL PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES wp_pf_fkp (id))' );
+		$wpdb->query( "INSERT INTO wp_pf_fkp (id, v) VALUES (1, 'before')" );
+		$wpdb->query( 'INSERT INTO wp_pf_fkc (id, p) VALUES (10, 1)' );
+		$out( 'fksetup' );
+	}
+	if ( 'fkbad' === $op ) { $wpdb->suppress_errors( true ); $out( 'bad=' . var_export( $wpdb->query( 'INSERT INTO wp_pf_fkc (id, p) VALUES (11, 99)' ), true ) ); }
+	if ( 'fkput' === $op ) { $wpdb->query( "REPLACE INTO wp_pf_fkp (id, v) VALUES (1, '$v')" ); $out( 'fkput' ); }
+	if ( 'fkget' === $op ) { $out( 'v=' . (string) $wpdb->get_var( 'SELECT v FROM wp_pf_fkp WHERE id = 1' ) . ' child=' . (string) $wpdb->get_var( 'SELECT p FROM wp_pf_fkc WHERE id = 10' ) ); }
 	if ( 'commit' === $op ) { $wpdb->query( 'START TRANSACTION' ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('$k', '$v')" ); $wpdb->query( 'COMMIT' ); $out( 'committed' ); }
 	if ( 'getwrites' === $op ) {
 		// A GET that writes, with a commit point (the DDL) between its two writes: g1 is kept at the point, g2 is not.
