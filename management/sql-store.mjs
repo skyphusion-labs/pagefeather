@@ -2,6 +2,10 @@
 // live is an optional fixed SQL condition that the token must also meet.
 export function authStore(query, live = '') {
   return {
+    // The site records of one tenant.
+    async sites(tenant) {
+      return (await query('SELECT id FROM sites WHERE tenant = ? ORDER BY id', [tenant])).map(row => row.id);
+    },
     async lookup(digest) {
       const rows = await query(
         'SELECT tenant, principal, expires_at, revoked_at FROM tokens WHERE digest = ?' + live,

@@ -84,6 +84,7 @@
     "management/actions.mjs",
     "management/auth.mjs",
     "management/authorize.mjs",
+    "management/client-routes.mjs",
     "management/bundle/manifest.json",
     "management/bundle/verify.mjs",
     "management/history.mjs",

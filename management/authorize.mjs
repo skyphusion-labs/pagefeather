@@ -12,6 +12,19 @@ export async function authorize(store, token, scope, now) {
   }
 }
 
+// The caller of a token in one tenant, with all its grants there. A route that needs no
+// one grant uses this. Another tenant and an unknown tenant give the same kind.
+export async function callerGrants(store, token, tenant, now) {
+  let grants;
+  const one = await authorize({ async lookup(digest) {
+    const record = await store.lookup(digest);
+    grants = record?.grants;
+    // A grant of the tenant that no store holds, so that each valid token of it passes.
+    return Array.isArray(grants) ? { ...record, grants: [...grants, { site: null, action: 'caller' }] } : record;
+  } }, token, { tenant, site: null, action: 'caller' }, now);
+  return one.allowed ? { ...one, grants } : one;
+}
+
 // Internal only. A digest is never a public authentication mechanism.
 export async function authorizeDigest(store, digest, { tenant, site, action }, now) {
   let record;

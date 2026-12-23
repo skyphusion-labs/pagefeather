@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { execute } from './execution.mjs';
 import { limitStatus, processPool } from './status-limit.mjs';
 import { projectStatus, outcomes } from './status-result.mjs';
-import { projectPreflight, unknownPreflight } from './preflight-result.mjs';
+import { PREFLIGHT_WORDS, projectPreflight, unknownPreflight } from './preflight-result.mjs';
 import { preflightRate } from './preflight-rate.mjs';
 import { STATE_DIR, overlaps, tenantProfiles } from './tenant-profile.mjs';
 
@@ -67,6 +67,28 @@ export function liveCommands(metadata) {
   return live;
 }
 
+function preflightSchema(command) {
+  const row = COMMANDS[PREFLIGHT_COMMAND];
+  const name = { type: 'string', pattern: row.values.name.source };
+  const object = properties => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
+  return {
+    summary: command.description + ' (preflight)',
+    request: object(Object.fromEntries(row.input.map(key => [key, name]))),
+    response: object({ kind: { const: 'preflight' }, site: name, state: { enum: PREFLIGHT_WORDS.states },
+      checks: { type: 'array', items: object({ id: { enum: PREFLIGHT_WORDS.checkIds }, state: { enum: PREFLIGHT_WORDS.checkStates } }) } }),
+  };
+}
+
+// The preflight adapter of a host, or undefined when its switch is off.
+export function preflightOf(commands) {
+  const schema = commands.preflightSchema();
+  return schema && {
+    schema,
+    available: tenant => commands.available(PREFLIGHT_COMMAND, tenant),
+    run: (tenant, inputs, options) => commands.run(PREFLIGHT_COMMAND, tenant, inputs, options),
+  };
+}
+
 // The working folder of a child: empty, a real folder of the service user, and closed to others.
 async function emptyFolder(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return false;
@@ -92,7 +114,8 @@ export async function commandService({ packageRoot, version, node, sites, profil
   const grammar = await load('deploy/provision/grammar.mjs');
   const { cloudflare } = await load('deploy/provision/cloudflare-edges.mjs');
   const { metadataDocument } = await load('deploy/provision/discovery.mjs');
-  const live = liveCommands(await metadataDocument());
+  const metadata = await metadataDocument();
+  const live = liveCommands(metadata);
   if (!grammar.SITE_VERBS?.includes('status') || !Array.isArray(grammar.WRITE_VERBS) ||
       grammar.WRITE_VERBS.includes('status') || !cloudflare.verbs.status || !live.has(STATUS_COMMAND)) {
     throw new Error('CLI status metadata unavailable');
@@ -164,6 +187,13 @@ export async function commandService({ packageRoot, version, node, sites, profil
     const release = pool.take(tenant);
     if (!release) return { kind: 'busy' };
     try {
+      // The disk can change after the start (#4249). The folder must pass the start checks again
+      // and have the same real path.
+      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);
+      if (current?.real !== profile.real) {
+        refused('preflight_state_folder_changed');
+        return { kind: 'unavailable' };
+      }
       rate.started(tenant);
       const execution = await start(PREFLIGHT_COMMAND, { name, stateDir: profile.stateDir }, env, signal);
       return { kind: 'preflight', result: execution.kind === 'result'
@@ -172,6 +202,12 @@ export async function commandService({ packageRoot, version, node, sites, profil
   }
 
   return {
+    // The request and response schemas of the preflight, from the row and the metadata.
+    // They follow the host switch only, so no tenant changes them.
+    preflightSchema() {
+      if (preflight !== true || !live.has(PREFLIGHT_COMMAND)) return undefined;
+      return preflightSchema(metadata.commands.find(item => item.id === 'site add'));
+    },
     available: (id, tenant) => live.has(id) && (id !== PREFLIGHT_COMMAND || offered.has(tenant)),
     async run(id, tenant, inputs, { signal } = {}) {
       if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };

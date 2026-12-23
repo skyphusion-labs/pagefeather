@@ -80,7 +80,7 @@ export async function tenantProfiles(profiles, sites, refused) {
     else if (shares(profile.tenant)) refused('preflight_profile_shared');
     else if (!agrees()) refused('preflight_site_disagrees');
     else if (!await privateFolder(profile.stateDir)) refused('preflight_state_folder_refused');
-    else offered.set(profile.tenant, { ...profile });
+    else offered.set(profile.tenant, { ...profile, real: await folder(profile.stateDir) });
   }
   return offered;
 }
