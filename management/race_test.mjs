@@ -988,6 +988,20 @@ test('the cause of a failure: a broken connection is no reply, and an answer is 
     'at <address> and <host>, <host>, <name>, <name>, <id>, audit.claim_id');
 });
 
+test('the judge requires refusals when no client can win', () => {
+  const operation = { id: 'o', state: 'queued', run_claim: null, used_claim: null };
+  const result = refused => {
+    const replies = Array.from({ length: 8 }, (_, client) => ({ client, start: 0, end: 1,
+      value: { kind: client < refused ? 'refused' : 'unknown' } }));
+    return judge([{ operationId: 'o', replies, expected: 0 }], { claims: [], operations: [operation] });
+  };
+  assert.deepEqual(result(0).faults, []);
+  assert.equal(result(0).refusalsValid, false);
+  assert.equal(result(3).refusalsValid, false);
+  assert.equal(result(4).refusalsValid, true);
+  assert.equal(result(8).refusalsValid, true);
+});
+
 test('the judge reads the stored rows, not the replies', () => {
   const reply = (client, kind, claimId) => ({ client, start: client, end: 10, value: { kind, claimId } });
   const round = (replies, expected = 1) => ({ operationId: 'o', replies, expected, revoked: 'd', revoker: reply(7, 'won', 'r') });

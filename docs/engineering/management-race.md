@@ -120,6 +120,11 @@ run under the limit, and so does each confirmation of the test change. `work` in
 the result shows the declared limit and the methods for which the test lifts it. A test
 refuses each import of the race files outside the race test.
 
+When a change must stop every claim, at least half the replies in each
+round must be explicit refusals (#4044). With fewer refusals the case is
+`not valid`. A stored claim still fails the case. This check also covers
+the old generation after a generation change.
+
 The claim races on Bunny Database are evidence about the transactions of the
 database. They are not evidence about a path that a Bunny host runs. In the store
 as shipped, `operations.claim` on Bunny Database always refuses: a claim needs an

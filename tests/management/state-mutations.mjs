@@ -202,6 +202,7 @@ const storeMutants = [
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
 const raceMutants = [
+  ['R96', 'race/race.mjs', 'if (refused < Math.max(1, Math.ceil(round.replies.length / 2)))', 'if (false)', 'the judge requires refusals'],
   ['R01', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', 'hosted writes: a gate that is not'],
   ['R02', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (!enabled) throw', 'hosted writes: a gate that is not'],
   ['R50', 'store-driver.mjs', 'gated(driver, enabled)', 'gated(driver, enabled = true)', 'hosted writes: a gate that is not'],
