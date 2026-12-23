@@ -10,6 +10,10 @@ locals {
     for c in flatten(data.cloudflare_ip_ranges.this[*].ipv4_cidrs) :
     "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
+  cf_direct_rules = {
+    for c in var.cloudflare_direct_ipv4_cidrs :
+    "cf-direct-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
+  }
   bunny_rules = {
     for ip in var.bunny_ipv4_addresses :
     "bunny-${replace(ip, ".", "_")}" => { start = ip, end = ip }
@@ -22,7 +26,7 @@ locals {
     for ip in var.additional_firewall_ipv4 :
     "additional-${replace(ip, ".", "-")}" => { start = ip, end = ip }
   }
-  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : merge(local.cf_rules, local.bunny_rules, local.bunny_range_rules, local.additional_rules)
+  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : merge(local.cf_rules, local.cf_direct_rules, local.bunny_rules, local.bunny_range_rules, local.additional_rules)
 
   # Server parameters the runtime needs.
   parameters = merge({
@@ -92,7 +96,7 @@ resource "azurerm_mysql_flexible_server" "this" {
 
     precondition {
       condition     = length(local.firewall_rules) > 0
-      error_message = "The firewall plan must include at least one IPv4 rule. Supply an allowlist or explicitly set firewall_open_all."
+      error_message = "The firewall plan must include at least one IPv4 rule. Supply an allowlist."
     }
 
     precondition {
