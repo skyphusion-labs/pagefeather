@@ -524,12 +524,13 @@ exit "$(cat "$AR/site.rc" 2>/dev/null || echo 0)"
 STUB
   chmod +x "$AR/pf/deploy/wfp/site" "$AR/pf/deploy/deploy.sh"
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$gj" > "$AR/grants.json"
+  mkdir -p "$AR/pf/deploy/lib"; cp "$here/../../deploy/lib/grants-guard.sh" "$AR/pf/deploy/lib/"
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=${TEST_MP:-planetscale}; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; SITE_STORE=bl1203d; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
     for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm store_needed jobfail failed_site_remove addsite add_log_class; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
-    curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *bl1203d*) sed 's/bl1203a/bl1203d/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; printf %s "$GRANTS_CODE"; }
+    curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *bl1203d*) sed 's/bl1203a/bl1203d/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; echo x >> "$AR/asks"; if [ "$(wc -l < "$AR/asks")" -le "${TEST_404_FIRST:-0}" ]; then echo "No site at this address." > "$o"; printf 404; else printf %s "$GRANTS_CODE"; fi; }
     addsite bl1203a "wp wc"; echo $? > "$AR/rc1"
     addsite bl1203b wc; echo $? > "$AR/rc2"
     addsite bl1203d "wp wc"; echo $? > "$AR/rc3"
@@ -548,6 +549,16 @@ ok "MUST 6: approach A, the grants answer names a second schema (pc1202): the si
 ok "MUST 6: the stopped tier adds no second site (deploy.sh ran once, the next addsite refused)" "$([ "$(cat "$A/rc2")" != 0 ] && [ "$(grep -c deploy.sh "$A/deploys")" = 1 ] && echo 0 || echo 1)"
 A=$T/aa-404; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 404
 ok "MUST 6: approach A, the grants endpoint answers 404: fail closed (refused, tier stopped)" "$([ "$(cat "$A/rc1")" != 0 ] && [ -e "$A/tier.stop" ] && echo 0 || echo 1)"
+ok "#2748: a 404 on every try is asked 10 times, then refused (a good grants body does not turn a 404 into a pass)" "$([ "$(wc -l < "$A/asks" | tr -d ' ')" = 10 ] && echo 0 || echo 1)"
+A=$T/aa-404t; TEST_404_FIRST=3 TEST_ARMS=wp addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+ok "#2748: three transient 404s, then good grants: the site passes" "$([ "$(cat "$A/rc1")" = 0 ] && [ ! -e "$A/tier.stop" ] && echo 0 || echo 1)"
+A=$T/aa-404w; TEST_404_FIRST=3 addrun "$here/box-job.sh" "$A" approach-a "$BADG" 200
+ok "#2748: transient 404s, then wide grants: still refused" "$([ "$(cat "$A/rc1")" != 0 ] && [ -e "$A/tier.stop" ] && echo 0 || echo 1)"
+A=$T/aa-404r; addrun "$here/box-job.sh" "$A" approach-a '/_sqlimport is for variant a only (MySQL through Hyperdrive)' 404
+ok "#2748: the 404 of the runtime itself is final: one ask" "$([ "$(cat "$A/rc1")" != 0 ] && [ "$(wc -l < "$A/asks" | tr -d ' ')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/a-404.sh" 'pf_grants_retry "$code" "$try" "$f" || break' 'break'
+A=$T/m-aa-404; TEST_404_FIRST=3 TEST_ARMS=wp addrun "$T/m/a-404.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the box guard never asks again: the transient 404 case goes red" "$([ "$(cat "$A/rc1")" != 0 ] && echo 0 || echo 1)"
 A=$T/ka-ok; addrun "$here/box-job.sh" "$A" a "$GOODG" 200
 ok "kind a: site add runs with KIND=a and the password in its own env; the password is in no job-level env" "$(grep -q 'site add bl1203a kind=a pwset=yes' "$A/deploys" && [ "$(cat "$A/parent-pw-names")" = 0 ] && [ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
 A=$T/ka-bad; addrun "$here/box-job.sh" "$A" a "$BADG" 200
@@ -2149,13 +2160,13 @@ redeploy() {  # redeploy <script> <dir> <kind>: the real upgrade_redeploy and de
   local sc=$1 D=$2 kind=$3
   mkdir -p "$D/pf/deploy/wfp" "$D/stage"
   printf '#!/bin/bash\necho "wfp-site $*" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/wfp/site"
-  printf '#!/bin/bash\necho "deploy.sh VARIANT=${VARIANT:-} NAME=${NAME:-}" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/deploy.sh"
+  printf '#!/bin/bash\necho "deploy.sh VARIANT=${VARIANT:-} NAME=${NAME:-}" >> "%s/calls"\ncat "%s/deploy.out" 2>/dev/null\nexit "$(cat "%s/deploy.rc" 2>/dev/null || echo 0)"\n' "$D" "$D" "$D" > "$D/pf/deploy/deploy.sh"
   chmod +x "$D/pf/deploy/wfp/site" "$D/pf/deploy/deploy.sh"
   ( ROOT=$D; PFD=$D/pf; O=$D/stage; C=tests/conformance; SITE_KIND=$kind; TS=""; PF_SHA=$P40; UPGRADE_FROM_SHA=1111111111111111111111111111111111111111
     STATE_BUCKET_NAME=x-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; MYSQL_PROVIDER=planetscale
-    for f in upgrade_redeploy deploy_site cred mysql_pw mysql_env az_box; do eval "$(fn "$sc" $f)"; done
-    log() { :; }; bash() { echo IMPORT_CONTENT=/x; }
-    cd "$D/pf" && upgrade_redeploy bl1203a WP; echo $? > "$D/rc" ) > "$D/harness.out" 2>&1
+    for f in upgrade_redeploy upgrade_log_class add_log_class deploy_site cred mysql_pw mysql_env az_box; do eval "$(fn "$sc" $f)"; done
+    log() { echo "$*" >> "$D/log"; }; bash() { echo IMPORT_CONTENT=/x; }
+    cd "$D/pf" && upgrade_redeploy bl1203a WP; echo $? > "$D/rc"; echo "$UPG_CLASS" > "$D/class" ) > "$D/harness.out" 2>&1
 }
 for k in approach-a paid-dosql; do
   D=$T/upg-$k; redeploy "$here/box-job.sh" "$D" $k
@@ -2166,6 +2177,64 @@ ok "UPG2: the paid-dosql redeploy is VARIANT=b-dosql on the site's own NAME" "$(
 mutate "$here/box-job.sh" "$T/m/upg1.sh" '      approach-a|paid-dosql) deploy_site' '      approach-a) deploy_site'
 D=$T/m-upg; redeploy "$T/m/upg1.sh" "$D" paid-dosql
 ok "MUTANT paid-dosql falls to the default arm again: UPG1 goes red (deploy/wfp/site update runs, deploy.sh does not)" "$(grep -q '^wfp-site update' "$D/calls" && ! grep -q '^deploy.sh ' "$D/calls" && echo 0 || echo 1)"
+echo "-- pagefeather#4108: a failed upgrade deploy names a FIXED CLASS of its log"
+ulc() {  # ulc <script> <printf format of one log>: the real upgrade_log_class
+  printf "$2" > "$T/ulc.log"
+  ( eval "$(fn "$1" add_log_class)"; eval "$(fn "$1" upgrade_log_class)"; upgrade_log_class "$T/ulc.log" )
+}
+UL_SEC=https://secret-host.example.net/SECRETcanary_q7Wm2
+ulc_case() { ok "ULC $1: $2" "$([ "$(ulc "$here/box-job.sh" "$3")" = "$2" ] && echo 0 || echo 1)"; }
+ulc_case wait-build build-not-live "the new build abc123 did not go live in 60 s (last: old)\nsite s: ROLLING BACK to old.\n"
+ulc_case wait-worker build-not-live "the new worker build abc123 did not go live in 180 s (last: none)\n"
+ulc_case home-code home-check "site s: the site did not answer 200 after the update\n"
+ulc_case no-reach unreachable "could not reach $UL_SEC to read build (exit status 7 from curl)\n"
+ulc_case no-reach-home unreachable "site s: could not reach $UL_SEC to read the home page (exit status 6 from curl)\n"
+ulc_case no-answer unreachable "the site did not answer in 300 s; last: HTTP 000, body: \n"
+ulc_case upload-wfp upload "site s: upload failed:\n X [ERROR] A request to the Cloudflare API failed.\n"
+ulc_case upload-deploy upload " X [ERROR] wrangler\ndeploy: the upload failed; the deploy stops\n"
+ulc_case import data-import "the new build abc did not go live in 60 s (last: old)\nsite s: the data restore FAILED; the snapshot is $UL_SEC\n"
+ulc_case import-partial data-import "site s: DATA RESTORE FAILED: the database is PARTIAL.\n"
+ulc_case build build-failed "build.sh failed:\nnpm ERR x\n"
+ulc_case prepare build-failed "prepare.sh failed: the loader was not rebuilt\n"
+ulc_case install install "install: status 503 is not installed yet; retrying\ndeploy: the WordPress install failed; the deploy stops\n"
+ulc_case first-wins upload "site s: upload failed:\nthe new build abc did not go live in 60 s (last: old)\n"
+ulc_case grants grants-404 "grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after 10 tries (body: x)\ndeploy: the MySQL user is REFUSED (the grants guard, #2305)\n"
+ulc_case unknown other "something new and odd at $UL_SEC\n"
+ulc_case empty-log empty ""
+# every pattern is a line its script really prints: a reworded stop line must fail here, not become "other" in a round
+ulc_src() { ok "ULC source: $1 still prints: $2" "$(grep -qF -- "$2" "$here/../../$1" && echo 0 || echo 1)"; }
+ulc_src deploy/wfp/lib.sh 'echo "the new $6 $3 did not go live in'
+ulc_src deploy/wfp/lib.sh 'echo "could not reach $1 to read $6'
+ulc_src deploy/wfp/lib.sh 'echo "the site did not answer in ${cap} s'
+ulc_src deploy/wfp/site 'echo "site $s: the site did not answer 200 after the update"'
+ulc_src deploy/wfp/site 'to read the home page'
+ulc_src deploy/wfp/site 'echo "site $s: upload failed:"'
+ulc_src deploy/wfp/site 'echo "site $s: the data restore FAILED;'
+ulc_src deploy/wfp/site 'echo "site $s: DATA RESTORE FAILED:'
+ulc_src deploy/wfp/site 'echo "site $s: the build failed;'
+ulc_src deploy/deploy.sh 'echo "deploy: the upload failed; the deploy stops"'
+ulc_src deploy/deploy.sh 'echo "deploy: the WordPress install failed; the deploy stops"'
+ulc_src deploy/deploy.sh 'echo "build.sh failed:"'
+ulc_src deploy/deploy.sh 'echo "prepare.sh failed:'
+ulc_src deploy/deploy.sh 'echo "opcache.sh failed;'
+D=$T/upg-cls; mkdir -p "$D"; echo 1 > "$D/deploy.rc"; echo "deploy: the upload failed; the deploy stops" > "$D/deploy.out"; redeploy "$here/box-job.sh" "$D" approach-a
+ok "#4108: a failed redeploy returns non-zero, sets UPG_CLASS=upload and logs the class, the site as its own word" "$([ "$(cat "$D/rc")" = 1 ] && [ "$(cat "$D/class")" = upload ] && grep -qx 'upgrade_deploy_exit:1 site=bl1203a class=upload' "$D/log" && echo 0 || echo 1)"
+ok "#4108: the public lines of a failed upgrade pass the box log filter; with the full sha the job line is withheld" "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$here" python3 - <<'PYF' && echo 0 || echo 1
+import sys, boxlog_ship as b
+ok = lambda s: b.filter_line(s, [])[1] == "ok"
+line = "2026-12-23T00:00:00Z job FAILED: arm upgrade: the deploy of %s over the site failed class=build-not-live;"
+full = "a1b2c3d4" * 5
+sys.exit(0 if ok(line % full[:12]) and not ok(line % full) and ok("2026-12-23T00:00:00Z upgrade_deploy_exit:1 site=cqdfh0pb03wp class=build-not-live") else 1)
+PYF
+)"
+ok "#4108: the jobfail line carries the short sha and the class" "$(grep -qF 'jobfail "arm upgrade: the deploy of ${PF_SHA:0:12} over the site failed class=$UPG_CLASS"' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/ulc1.sh" '{ print "build-not-live"; exit }' '{ exit }'
+ok "MUTANT the build stop line is not read: ULC wait-build goes red" "$([ "$(ulc "$T/m/ulc1.sh" "the new build a did not go live in 60 s\n")" = build-not-live ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/ulc2.sh" 'then echo data-import; return 0; fi' 'then :; fi'
+ok "MUTANT a failed restore is not read first: ULC import goes red" "$([ "$(ulc "$T/m/ulc2.sh" "the new build a did not go live in 60 s\nsite s: the data restore FAILED;\n")" = data-import ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/ulc3.sh" 'else add_log_class "$f"; fi' 'else tail -n 1 "$f"; fi'
+ok "MUTANT an unknown log echoes its text: ULC unknown goes red" "$([ "$(ulc "$T/m/ulc3.sh" "odd $UL_SEC\n")" = other ] && echo 1 || echo 0)"
+
 echo "-- mr1214 import arm (c15, 2026-12-16): the updates carry CONFORMANCE=on, the Turnstile pair and WOO_ACTIVE=1, and the plain update the recorded secret"
 imparm() {  # imparm <script> <dir>: the real import_arm_run; edges stubbed; deploy/wfp/site is a stand-in that applies the REAL deploy/conformance.sh check, a recorded-secret rule and a woocommerce-in-the-build rule
   local sc=$1 D=$2
@@ -2810,6 +2879,7 @@ STUB
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$GOODG" > "$AR/grants.json"
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; PFD_OLD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=planetscale; SITE_KIND=$kind; ARMS="wp wc wc-api upgrade"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=; OBJECT_CACHE_L2=; BOOT_SQL_PREFETCH=
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=200; STATE_CODE=200; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
+    . "$here/../../deploy/lib/grants-guard.sh"
     for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite add_log_class upgrade_old_add; do eval "$(fn "$sc" $f)"; done
     log() { echo "LOG $*" >> "$AR/log"; }; sleep() { echo "sleep $1" >> "$AR/calls"; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }

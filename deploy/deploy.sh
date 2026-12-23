@@ -529,7 +529,7 @@ fi
 log "deploy"
 # #754: the URL on wrangler's trigger line, never the first workers.dev URL in the output (a var such as
 # a var holding a workers.dev URL prints one in the bindings). deploy/deploy-url.sh. The origin check runs below, after the redaction.
-deploy_code_and_secrets || exit 1
+deploy_code_and_secrets || { echo "deploy: the upload failed; the deploy stops" >&2; exit 1; }
 # #1428: the upload succeeded, and the data-plane apply already did. Record this run's inputs now.
 # CODE_ONLY never touches Terraform state, so it does not record.
 if [ "$CODE_ONLY" != 1 ]; then
@@ -575,11 +575,11 @@ fi
 # The failure prints the last status and the body's first bytes. When the retries
 # run out it also names the current deployment, read with the deploy token.
 log "install"
-install_wordpress "$URL" || exit 1
+install_wordpress "$URL" || { echo "deploy: the WordPress install failed; the deploy stops" >&2; exit 1; }
 
 if [ "${WOO_ACTIVE:-0}" = 1 ]; then
   log "activate WooCommerce"
-  activate_woocommerce "$URL" || exit 1
+  activate_woocommerce "$URL" || { echo "deploy: the WordPress install failed (WooCommerce did not activate); the deploy stops" >&2; exit 1; }
 fi
 
 # #734: OBJECT_CACHE_VERSIONS is on by default for variant a; its versions table is installed here and read back.
