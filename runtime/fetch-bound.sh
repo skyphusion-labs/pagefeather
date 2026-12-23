@@ -18,3 +18,15 @@ bcurl() {
   fi
   return "$rc"
 }
+# #4132: the local dev server can stop answering in the middle of a build (1 of 60 builds, 2026-12-22: a page that took
+# 0.5 s earlier in the same build got no answer in 180 s). hang_retry runs a build step, and runs it once more only when it
+# ended with exit 28, the timeout of bcurl. The step stops its own server and starts a fresh one, so the second run shares
+# nothing with the hung one. Any other failure, and a second hang, is returned as it is.
+hang_retry() { # <step name> <command> [args]
+  local step=$1 rc=0
+  shift
+  "$@" || rc=$?
+  [ "$rc" = 28 ] || return "$rc"
+  echo "$step: the local dev server stopped answering; running this step once more on a fresh server (#4132)" >&2
+  "$@"
+}

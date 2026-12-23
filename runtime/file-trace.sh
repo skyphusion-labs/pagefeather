@@ -16,6 +16,12 @@ local_creds
 # #1316: every request below is bounded (bcurl): a local endpoint that never answers stops the build with a reason.
 # shellcheck source=fetch-bound.sh
 . ./fetch-bound.sh
+# #4132: the trace itself runs in a child, so a hung dev server gets one more run on a fresh server and state.
+if [ "${PF_FILE_TRACE_RUN:-0}" = 0 ]; then
+  rc=0
+  PF_FILE_TRACE_RUN=1 hang_retry file-trace.sh ./file-trace.sh "$@" || rc=$?
+  exit "$rc"
+fi
 [ -s build/opcache.zip ] || { echo "build/opcache.zip is missing or empty: run ./opcache.sh first"; exit 1; }
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/file-trace-state.XXXXXX")
 export PERSIST_TO=$STATE

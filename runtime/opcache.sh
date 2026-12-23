@@ -120,7 +120,10 @@ fi
 # #582 E3: in the profile pass the hot set is profiled on more than e2e.sh and woo.py: the admin screens of a store and the
 # front, cold-boot pages included (profile-pages.sh). Its own step here, so the hot set rebuilds the same way every time.
 if [ "${PF_PROFILE_PASS:-0}" = 1 ]; then
-  ./profile-pages.sh "$P" > build/profile-pages.out 2>&1 || { echo "profile-pages.sh failed; no OPcache files saved. Last lines:"; tail -8 build/profile-pages.out; exit 1; }
+  ./profile-pages.sh "$P" > build/profile-pages.out 2>&1 || { echo "profile-pages.sh failed; no OPcache files saved. Last lines:"; tail -8 build/profile-pages.out
+    # #4132: exit 28 tells the caller below that the dev server hung, so the pass may run once more.
+    if grep -q 'STOP: no answer from ' build/profile-pages.out; then exit 28; fi
+    exit 1; }
   tail -1 build/profile-pages.out
 fi
 # The dump must come from the server that ran the pages above.
@@ -169,5 +172,10 @@ elif [ "${PROFILE_HOT:-0}" = 1 ]; then
   ./run.sh --stop > /dev/null 2>&1 || true
   rm -rf "$STATE"
   trap - EXIT
-  PF_PROFILE_PASS=1 exec ./opcache.sh
+  # #4132: only this pass runs again after a hang. Until it succeeds, build/opcache.zip stays the primed zip it reads.
+  # shellcheck source=fetch-bound.sh
+  . ./fetch-bound.sh
+  rc=0
+  PF_PROFILE_PASS=1 hang_retry "opcache.sh profile pass" ./opcache.sh || rc=$?
+  exit "$rc"
 fi
