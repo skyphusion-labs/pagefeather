@@ -268,13 +268,21 @@ survived('X1', 'fixture', { status: 0, stderr: 'reason /home/person/a.js ' + id 
 
 test('#4099 mark hidden paths without changing status pairs, ratios, media types or case names', async () => {
   const { refuseFailedBaseline } = await import('./survivors.mjs');
+  const move = 'a move that lands during decision/finish changes no row of the two stores, and the next request gets 503';
   const stdout = `not ok 1 - the version 2 API has no auth/invalidate
   ---
   error: 401/403 and 3/5 application/json text/html /home/person/file.mjs /api/v1/tenants/t1
   ...
+not ok 2 - ${move}
+  ---
+  error: private/folder
+  ...
 `;
   assert.throws(() => refuseFailedBaseline('fixture', { status: 1, stdout }), error => {
     assert.ok(error.message.includes('the version 2 API has no auth/invalidate'));
+    assert.ok(error.message.includes(move));
+    assert.ok(error.message.includes('[path]/folder'));
+    assert.doesNotMatch(error.message, /private/);
     assert.ok(error.message.includes('401/403 and 3/5 application/json text/html [path]/file.mjs [path]/t1'));
     assert.doesNotMatch(error.message, /person|tenants/);
     return true;

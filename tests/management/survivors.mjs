@@ -45,8 +45,8 @@ const clean = (text, name = false) => text.replace(/\x1b\[[0-9;]*m/g, '')
   .split(/([\s'"()])/).map(word => {
     const slash = word.lastIndexOf('/');
     if (slash < 0 || /^(?:\d+\/\d+|(?:application|text|image|audio|video|font|multipart|message|model)\/[\w.+-]+)[,;:.!?]?$/i.test(word)) return word;
-    // Keep the API operation in the test title. Relative paths can also have one slash.
-    if (name && word === 'auth/invalidate') return word;
+    // In titles only, keep two alphabetic words joined by one slash. A relative path of this form also passes.
+    if (name && /^[a-z]+\/[a-z]+$/i.test(word)) return word;
     return '[path]/' + word.slice(slash + 1);
   }).join('')
   .replace(/[\w-]{32,}|(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}/g, '[id]');
