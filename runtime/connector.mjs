@@ -59,7 +59,7 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 				return c;
 			} catch (e) {
 				last = e;
-				if (e && e.capFull) break;
+				if (e && (e.capFull || e.noRetry)) break;
 				if (e && CAP_ERRNOS.has(e.errno)) {
 					log({ '@event': 'connect-capped', m: 'connect-capped', errno: e.errno, attempt: i + 1 });
 					e.capFull = true;

@@ -152,6 +152,9 @@ export class LeanMysql {
 	}
 
 	async writePacket(seq, payload, beforeWrite) {
+		if (this.direct && (this.closed || (!this.verified && payload !== this.sslRequest))) {
+			throw new Error('MYSQL_DIRECT_UNVERIFIED');
+		}
 		const header = new Uint8Array(4);
 		const len = payload.length;
 		header[0] = len & 0xff;
@@ -204,6 +207,12 @@ export class LeanMysql {
 		const salt = concat([salt1, salt2]);
 		this.serverCaps = caps;
 
+		let switched = false;
+		let more = false;
+		const allowed = name => name === 'mysql_native_password' || name === 'caching_sha2_password';
+		if (this.direct && (!upgrade || !(caps & CLIENT_PLUGIN_AUTH) || !allowed(pluginName) || salt.length !== 20)) {
+			throw new Error('MYSQL_DIRECT_AUTH');
+		}
 		let authResp;
 		if (pluginName === 'caching_sha2_password') authResp = await scrambleCachingSha2(password, salt);
 		else authResp = await scrambleNative(password, salt);
@@ -228,6 +237,11 @@ export class LeanMysql {
 				const e = p.indexOf(0, 1);
 				if (e < 0) throw new Error('mysql: invalid auth switch packet');
 				const newPlugin = td.decode(p.subarray(1, e));
+				if (this.direct) {
+					if (switched || more || !allowed(newPlugin)) throw new Error('MYSQL_DIRECT_AUTH');
+					switched = true;
+					pluginName = newPlugin;
+				}
 				const newSalt0 = p.subarray(e + 1);
 				const newSalt = newSalt0.length && newSalt0[newSalt0.length - 1] === 0x00 ? newSalt0.subarray(0, newSalt0.length - 1) : newSalt0;
 				let r2;
@@ -241,6 +255,8 @@ export class LeanMysql {
 			}
 			if (tag === 0x01) {
 				// AuthMoreData for caching_sha2_password.
+				if (this.direct && (more || pluginName !== 'caching_sha2_password' || p.length !== 2)) throw new Error('MYSQL_DIRECT_AUTH');
+				more = true;
 				const status = p[1];
 				if (status === 0x03) {
 					// fast auth success; an OK packet follows.
@@ -288,7 +304,9 @@ export class LeanMysql {
 		parts.push(te.encode(pluginName), new Uint8Array([0]));
 		if (upgrade) {
 			// Send the fixed SSLRequest header over TCP. Credentials follow only after verified TLS.
+			this.sslRequest = head;
 			await this.writePacket(1, head);
+			this.sslRequest = null;
 			await upgrade();
 		}
 		await this.writePacket(upgrade ? 2 : 1, concat(parts));

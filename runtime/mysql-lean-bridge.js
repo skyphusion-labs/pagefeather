@@ -8,6 +8,7 @@
 // Values come back as php/hyperdrive-db.php expects: a text column as a UTF-8
 // string, a binary-charset column (63) as {"$b": base64}, NULL as null.
 import { connect } from 'cloudflare:sockets';
+import { mysqlTransport, connectDirect, directFailure } from './mysql-transport.mjs';
 import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
@@ -18,14 +19,18 @@ import { isConnectionFault, retryableRead, retryVerdict, tempTableName, isCreate
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
 // socket can neither poison a run's statements nor hang the post-response waitUntil (cf759hx, #1101).
 const log = (o) => console.log(JSON.stringify(o));
-const openLean = (env) => () =>
-	LeanMysql.connect({
+const openLean = (env) => () => {
+	const mode = mysqlTransport(env);
+	if (!mode) throw directFailure();
+	if (mode === 'direct') return connectDirect(env, LeanMysql, connect);
+	return LeanMysql.connect({
 		host: env.HYPERDRIVE.host,
 		user: env.HYPERDRIVE.user,
 		password: env.HYPERDRIVE.password,
 		database: env.HYPERDRIVE.database,
 		port: env.HYPERDRIVE.port,
 	}, connect);
+};
 let ENV_FOR_CONNECT = null;
 // #1169: the run connections' opens, counted for the perf line (dbConnN, dbConnMs: the first MySQL connect of a booted
 // isolate hid inside its first statement's time).
@@ -44,6 +49,9 @@ function connection(env) {
 let inTx = false;
 let manualCommit = false;
 let lostInTx = false;
+// The PHP lock serialises these runs. Cron may run without a fetch context.
+// Never open another direct socket in this run after a failed open or query.
+let directFailed = false;
 // #1179 review: the TEMPORARY tables this run created: a new connection does not have them, so their reads are not retried.
 const tempTables = new Set();
 let unknownTempTable = false;
@@ -65,6 +73,10 @@ async function runOnce(env, sql) {
 		const res = await boundedQuery(c.query(sql), queryTimeoutMs(env)); // #1359 (a)
 		return replyOf(res);
 	} catch (e) {
+		if (env.MYSQL_TRANSPORT === 'direct') {
+			const err = directFailure(e);
+			return { ok: false, error: err.message, errno: err.errno, conn: c };
+		}
 		const error = String((e && e.message) || e);
 		// #1810: unsent is true only on proof the query packet never reached writer.write(): no connection was made, or the
 		// client says so (querySent === false). A client that does not report the flag is never taken as proof.
@@ -101,6 +113,8 @@ export async function mysqlQuery(env, m) {
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
 	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
+	if (!mysqlTransport(env)) return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
+	if (directFailed) return { ok: false, error: 'MYSQL_DIRECT_UNAVAILABLE' };
 	const first = await runOnce(env, sql);
 	if (first.ok) {
 		recordSessionState(sql);
@@ -109,6 +123,11 @@ export async function mysqlQuery(env, m) {
 	const { conn, timedOut, ms, unsent, ...reply } = first;
 	// #1359 (a): a query past the bound. Its connection is destroyed and never reused; the statement is never retried (it
 	// could wait the bound again); inside a transaction the run fails, as for a lost connection.
+	if (env.MYSQL_TRANSPORT === 'direct') {
+		directFailed = true;
+		if (conn) dropDead(conn);
+		return reply;
+	}
 	if (timedOut) {
 		dropDead(conn);
 		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx: inTx || manualCommit, write: !retryableRead(sql, tempTables) });
@@ -166,6 +185,7 @@ export async function mysqlOneShot(env, sql) {
 		}
 		return replyOf(res);
 	} catch (e) {
+		if (env.MYSQL_TRANSPORT === 'direct') e = directFailure(e);
 		return { ok: false, error: String((e && e.message) || e), errno: e && e.errno };
 	} finally {
 		await one.end();
@@ -176,6 +196,7 @@ export async function mysqlOneShot(env, sql) {
 // Its own connector: the connect and the close are bounded (3 s, 2 s) as everywhere; it never touches the run's connection. query()
 // answers the reply shape of mysqlQuery and never throws (a failure is { ok: false }); a timed out query destroys the connection.
 export async function mysqlOpenAux(env) {
+	if (mysqlTransport(env) !== 'hyperdrive') throw new Error('MYSQL_AUX_UNAVAILABLE');
 	const one = createConnector(openLean(env), { log });
 	const c = await one.get();
 	let closed = false;
@@ -210,6 +231,7 @@ export function mysqlReset() {
 	inTx = false;
 	manualCommit = false;
 	lostInTx = false;
+	directFailed = false;
 	tempTables.clear();
 	unknownTempTable = false;
 }
@@ -219,6 +241,7 @@ export async function mysqlEnd() {
 	inTx = false;
 	manualCommit = false;
 	lostInTx = false;
+	directFailed = false;
 	tempTables.clear();
 	unknownTempTable = false;
 	await connector.end();
