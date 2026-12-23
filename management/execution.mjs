@@ -12,7 +12,11 @@ function validEnvironment(env, cwd) {
     providerEnv.has(key) && typeof value === 'string' && !value.includes('\0'));
 }
 
-// Internal executor. Only a server-owned command compiler may supply args.
+// The number of processes this module has started. Deno.Command is called in one place only, below.
+let started = 0;
+export const spawnCount = () => started;
+
+// Internal executor. Only commands.mjs may import this module (#3232).
 export function validateResult(text, exitCode) {
   let result;
   try { result = JSON.parse(text); } catch { return { kind: 'invalid_result' }; }
@@ -44,6 +48,7 @@ export async function execute(config) {
     if (!(await Deno.stat(entry)).isFile) return { kind: 'spawn_failed' };
     if (signal?.aborted) return { kind: 'unknown' };
     const runner = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
+    started++;
     child = new Deno.Command(node, {
       args: [runner, String(timeout), entry, ...args], cwd, clearEnv: true, env,
       stdin: 'null', stdout: 'piped', stderr: 'piped',

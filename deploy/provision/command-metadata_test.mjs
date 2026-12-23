@@ -213,3 +213,18 @@ test('shell options preserve the help descriptions and database choices', async 
     assert.ok(option.description && SITE_USAGE.includes(option.description), option.name);
   }
 });
+
+test('P2 only the sqlite preflight of add on cloudflare has the preflight class, and add stays local', async () => {
+  const doc = await metadataDocument();
+  const marked = doc.commands.flatMap(command => (command.capability.variants ?? [])
+    .filter(variant => Object.hasOwn(variant, 'preflightExposure'))
+    .map(variant => [command.id, variant.edge, variant.db, variant.exposure, variant.preflightExposure]));
+  assert.deepEqual(marked, [['site add', 'cloudflare', 'sqlite', 'local', 'remote-preflight']]);
+  assert.equal(doc.commands.find(command => command.id === 'site add').exposure, 'local');
+  const { readFile } = await import('node:fs/promises');
+  const schema = JSON.parse(await readFile(new URL('./command-metadata.schema.json', import.meta.url)));
+  const widened = structuredClone(doc);
+  widened.commands.find(command => command.id === 'site add').capability.variants
+    .find(variant => variant.preflightExposure).preflightExposure = 'remote';
+  assert.equal(matchesSchema(widened, schema), false);
+});

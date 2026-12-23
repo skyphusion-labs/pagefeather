@@ -1,0 +1,96 @@
+// Named mutants for the command table and the preflight (#3232). Each edit removes one
+// rule, and the named test must then fail. CI runs all of them. --check reads the
+// anchors only. --only=<id> runs one mutant.
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { refuseUnparsed } from './parses.mjs';
+import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+
+const source = resolve(import.meta.dirname, '../..');
+const read = file => readFileSync(join(source, file), 'utf8');
+const table = 'management/commands.mjs', result = 'management/preflight-result.mjs', profile = 'management/tenant-profile.mjs';
+const rate = 'management/preflight-rate.mjs', executor = 'management/execution.mjs';
+const unit = 'management/commands_test.mjs', packed = 'management/preflight-packed_test.mjs';
+const meta = 'deploy/provision/command-metadata_test.mjs';
+const projected = 'P16 no text of the CLI', pool = 'P9 one pool of 2', envelope = 'P8 an envelope';
+// [id, file, from, to, test file, part of the test name]
+const mutants = [
+  ['C01', table, "if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };", '', unit, 'P1 an id that is not'],
+  ['C02', 'management/site-status.mjs', "import { STATUS_COMMAND, commandService } from './commands.mjs';", "import { STATUS_COMMAND, commandService } from './commands.mjs';\nimport './execution.mjs';", unit, 'P1 only the command table'],
+  ['C03', table, 'return Object.freeze(value);', 'return value;', unit, 'P1 the table cannot be changed'],
+  ['C04', table, "item.preflightExposure === 'remote-preflight'", "item.exposure === 'local'", unit, 'P2 preflight is unavailable'],
+  ['C05', table, "item.preflightExposure === 'remote-preflight'", 'item.preflightExposure', unit, 'P2 the class of the preflight'],
+  ['C06', 'deploy/provision/discovery.mjs', "row.db === 'sqlite' && ", '', meta, 'P2 only the sqlite preflight'],
+  ['C07', table, "if (typeof part === 'string') return word === part;", "if (typeof part === 'string') return true;", unit, 'P3 the second check refuses'],
+  ['C08', table, 'argv.length === row.argv.length && ', '', unit, 'P3 the second check refuses'],
+  ['C09', table, "if (!checkArgv(id, args)) return { kind: 'invalid_configuration' };", '', unit, 'P3 the second check also reads'],
+  ['C10', table, "if (!row.values.name.test(inputs.name)) return { kind: 'invalid_input' };", '', unit, 'P3 a name that is not'],
+  ['C11', table, 'Object.keys(inputs).length !== row.input.length ||', '', unit, 'P4 an input with one more key'],
+  ['C12', table, 'cwd: workDir ?? packageRoot', 'cwd: packageRoot', unit, 'P5 the child gets'],
+  ['C13', executor, "'CLOUDFLARE_ACCOUNT_ID']);", "'CLOUDFLARE_ACCOUNT_ID', 'WFP_KV_ID']);", unit, 'P5 the executor takes no third'],
+  ['C14', result, '!noWrite.has(report.writes) || ', '', unit, 'P7 the result is ready only'],
+  ['C15', 'deploy/provision/preflight-command.mjs', "      const sub = await read('workers.dev subdomain'", "      await fetch(`https://api.cloudflare.com/client/v4${base}/workers/subdomain`, { method: 'POST' });\n      const sub = await read('workers.dev subdomain'", packed, 'P7 a preflight of the packed CLI'],
+  ['C16', 'deploy/provision/site-command.mjs', 'if (shell.preflight || !site) return code;', "if (shell.preflight) writeRecord(dir, { schema: 1, site, edge, db: { engine: 'sqlite' }, credentials: {} });\n      if (shell.preflight || !site) return code;", packed, 'P7 a preflight of the packed CLI'],
+  ['C17', result, ' || result.site !== site', '', unit, envelope],
+  ['C18', result, "result?.command !== 'site add' || ", '', unit, envelope],
+  ['C19', result, "result.code !== reports.get(report.state) || ", '', unit, envelope],
+  ['C20', table, 'timeout: 30000,', 'timeout: 60000,', unit, 'P9 the limits of a preflight'],
+  ['C21', table, 'const release = pool.take(tenant);\n    if (!release)', 'const release = pool.take(tenant) ?? (() => {});\n    if (!release)', unit, pool],
+  ['C22', table, '}, { pool });', '});', unit, pool],
+  ['C23', table, '} finally { release(); }', '} finally {}', unit, pool],
+  ['C24', table, 'return preflightSite(tenant, inputs.name, signal);', 'return preflightSite(tenant, inputs.name);', unit, 'P9 a caller that leaves'],
+  ['C25', table, "if (rate.full(tenant)) return { kind: 'limited' };", '', unit, 'P10 the eleventh preflight'],
+  ['C26', rate, 'PREFLIGHT_HOST_STARTS = 30', 'PREFLIGHT_HOST_STARTS = 31', unit, 'P10 the thirty-first preflight'],
+  ['C27', 'management/hosts/cloudflare.mjs', "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../commands.mjs';", unit, 'P11 the hosted entry files'],
+  ['C28', profile, 'mine.accountId === their.accountId ||', '', unit, 'the same account'],
+  ['C29', profile, 'mine.tokenEnv === their.tokenEnv ||', '', unit, 'the same token name'],
+  ['C30', profile, ' || within(their.dir, mine.dir)', '', unit, 'a state folder inside another'],
+  ['C31', profile, 'const info = await lstat(path);', 'const info = await lstat(await realpath(path));', unit, 'a link as the state folder'],
+  ['C32', profile, '(info.mode & 0o077) === 0', 'true', unit, 'a state folder open'],
+  ['C33', profile, 'else if (!agrees())', 'else if (false)', unit, 'P14 a site entry that disagrees'],
+  ['C34', table, 'if (preflight === true) {', 'if (preflight !== false) {', unit, 'P14 preflight is off unless'],
+  ['C35', result, 'const id = checkIds.get(item?.check);', 'const id = checkIds.get(item?.check) ?? item?.check;', unit, projected],
+  ['C36', result, '!checkStates.has(item.state) || ', '', unit, projected],
+  ['C37', table, 'return preflightSite(tenant, inputs.name, signal);', 'return (this.joined ??= preflightSite(tenant, inputs.name, signal));', unit, 'P17 two preflights'],
+];
+
+refuseRepeatedIds(mutants);
+for (const [id, file, from, , tests, name] of mutants) {
+  if (read(file).split(from).length !== 2 || !read(tests).includes(name)) throw new Error('Invalid mutation anchor or test: ' + id);
+}
+const only = oneMutant(mutants);
+const chosen = mutants.filter(([id]) => !only || id === only);
+refuseUnparsed(chosen.map(([id, file, from, to]) => ['Command rule ' + id, file, read(file).split(from).join(to)]));
+
+function run(root, tests, name) {
+  const args = tests === meta
+    ? ['node', ['--test', '--test-reporter=tap', ...name ? ['--test-name-pattern=' + name] : [], join(root, tests)]]
+    : ['deno', ['test', '-A', '--reporter=tap', ...name ? ['--filter=' + name] : [], join(root, tests)]];
+  return spawnSync(...args, { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1' } });
+}
+const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + name, 'm');
+if (process.argv.includes('--check')) {
+  console.log('Verified ' + mutants.length + ' unique command mutation anchors and named tests');
+} else {
+  const baselines = {};
+  for (const [id, file, from, to, tests, name] of chosen) {
+    baselines[tests] ??= run(source, tests, only && name);
+    const baseline = baselines[tests];
+    refuseFailedBaseline(tests, baseline);
+    if (!line('ok', name).test(baseline.stdout)) throw new Error('The test for ' + id + ' did not run');
+    const scratch = mkdtempSync(join(tmpdir(), 'pf-command-mutant-'));
+    try {
+      for (const part of ['management', 'deploy', 'bin', 'package.json']) {
+        cpSync(join(source, part), join(scratch, part), { recursive: true, filter: path => !path.endsWith('/node_modules') });
+      }
+      writeFileSync(join(scratch, file), read(file).split(from).join(to));
+      const changed = run(scratch, tests, name);
+      if (changed.status !== 1 || !line('not ok', name).test(changed.stdout)) {
+        survived('Command rule ' + id, name, changed);
+      } else console.log('Command rule ' + id + ' failed as expected');
+    } finally { rmSync(scratch, { recursive: true }); }
+  }
+  refuseSurvivors();
+}

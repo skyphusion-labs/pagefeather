@@ -71,6 +71,7 @@ management/bundle/dist/local/service.mjs
 management/bundle/manifest.json
 management/bundle/verify.mjs
 management/bunny-driver.mjs
+management/commands.mjs
 management/d1-driver.mjs
 management/execution.mjs
 management/history.mjs
@@ -101,6 +102,8 @@ management/page-paths.mjs
 management/pages-assets.mjs
 management/pages.mjs
 management/passkeys.mjs
+management/preflight-rate.mjs
+management/preflight-result.mjs
 management/public-result.mjs
 management/schema.mjs
 management/schema.sql
@@ -114,6 +117,7 @@ management/status-limit.mjs
 management/status-result.mjs
 management/store-driver.mjs
 management/store.mjs
+management/tenant-profile.mjs
 management/test-change.mjs
 management/webauthn.mjs
 management/write-routes.mjs
