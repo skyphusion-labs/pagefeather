@@ -72,7 +72,7 @@ PS_ALLOWED_ACCESS = ("create_databases",)          # never delete_databases (TM-
 SLEEP = time.sleep
 CLOCK = time.time   # injectable, like SLEEP: the inventory deadline reads it
 RUN_RE = par.STEM_RE                                                # the PlanetScale helpers (unused this sprint) read these two names
-RUN_TOKEN_NAME = re.compile(par.TAG_PAT + r"[a-z]-b\d\d-(?:cf|ps)")
+RUN_TOKEN_NAME = re.compile(par.TAG_PAT + r"[a-z]-b[0-9]{2}-(?:cf|ps)")
 
 
 class _PerBox:
@@ -1314,7 +1314,7 @@ def parse_iso(s):
 def check_token_body(body, now):
     """The body the broker is about to POST: named for the sprint, ends in 24 h or less, in the future."""
     nm = str(body.get("name", ""))
-    m = re.fullmatch(r"(" + par.TAG_PAT + r"[a-z]-b\d\d)-cf", nm)
+    m = re.fullmatch(r"(" + par.TAG_PAT + r"[a-z]-b[0-9]{2})-cf", nm)
     if not m or not PREFIX or not m.group(1).startswith(PREFIX):
         raise Refused("token name %r is not <stem>-cf of a box of this lane" % nm)
     exp = body.get("expires_on")
