@@ -28,7 +28,7 @@ import { DIRECT_CONNECTIONS } from '../mysql-transport.mjs';
 // #4445: `worker update` and `worker rollback` do not check the connection limit, so a new number must be said.
 assert.deepEqual({ ...DIRECT_CONNECTIONS }, { isolate: 2, cronObject: 4, poolObject: 1 },
   'DIRECT_CONNECTIONS changed: put a line in the release notes that tells the operator of a direct site to run '
-  + 'the stage check again before `worker update`');
+  + 'the stage check of the new release before `worker update`');
 
 // #4438: what one site needs, the number the stage command prints.
 assert.equal(siteConnections({ isolates: 1, cronObject: false, poolObjects: 0 }), 2);

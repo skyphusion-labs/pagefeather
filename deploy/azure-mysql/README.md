@@ -98,7 +98,8 @@ not a forecast. Only the database limits the real number. The check is made at
 this time only: the upload by hand is not checked again, and `worker update` and
 `worker rollback` keep a direct site without this check.
 When a release raises the connections that the code can open, its release notes tell
-the operator of a direct site to run the stage check again before `worker update`.
+the operator of a direct site to run the stage check of the new release before
+`worker update`.
 
 **What a direct site does not have.** It has no page versions:
 `PAGE_CACHE_VERSIONS` is off, and the render refuses any other value. Page
