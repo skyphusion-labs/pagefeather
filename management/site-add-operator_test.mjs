@@ -11,6 +11,7 @@ import { nodePath } from './fixtures/command-fixture.mjs';
 import { actions, siteAddRequest } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { runManage } from './install/command.mjs';
+import { CLI_SENTENCES } from './install/site-add-ops.mjs';
 import { childState, LIMIT_MARGIN_MS } from './install/site-add-child.mjs';
 import { withLock } from '../deploy/provision/site-state.mjs';
 import { addPaths } from './site-add-paths.mjs';
@@ -65,6 +66,15 @@ function account() {
       state.asked = options;
       if (state.lost) return Promise.reject(new TypeError(`bad header ${options.headers.authorization}`));
       return Promise.resolve(reply({ subdomain: state.subdomain }));
+    }
+    // A name that is not in the Worker list: the settings read answers 404, with code 10222 for a reserved name and
+    // 10007 otherwise. state.reserved gives another answer for each such name, and null gives none.
+    if (second === 'scripts' && !state.scripts.has(third)) {
+      if (state.reserved === null) return Promise.reject(new TypeError('fetch failed'));
+      const { status, code } = state.reserved ??
+        { status: 404, code: state.reservations.some(item => item.name === third) ? 10222 : 10007 };
+      return Promise.resolve(new Response(JSON.stringify({ success: status < 300, result: status < 300 ? { tags: [] } : null,
+        errors: code ? [{ code, message: 'fixture' }] : [] }), { status }));
     }
     if (second === 'scripts') return Promise.resolve(reply({ tags: state.scripts.get(third) }));
     if (path === '/workers/workers') return Promise.resolve(reply(state.reservations));
@@ -550,6 +560,148 @@ Deno.test('W8 with no record of the nonce, site_answers needs the completed repl
     assert.equal(await f.siteRow(), 'active');
   }));
 
+// A "finish" whose CLI ends with code 2 and this reply.
+const ends = async (f, reply) => {
+  await f.put(join(f.dir, 'package/bin/pagefeather.mjs'),
+    `process.stdout.write(${JSON.stringify(reply)});\nprocess.exitCode = 2;\n`);
+  return f.add('finish', ['--yes']);
+};
+const failed = (error, more = {}) => JSON.stringify({ schema: 1, command: 'site add', site: 'blog', code: 2, made: STEPS, error, ...more });
+const INSTALLED = 'error: WordPress is already installed. Resume could not verify the saved admin login, so the retry and credential files were kept.';
+const why = text => text.split('\n').filter(row => row.startsWith('why:'));
+const next = text => text.split('\n').filter(row => row.startsWith('Next:'));
+const NO_DEPLOYMENT = 'error: Cloudflare reports no deployment for this reservation. Keep all files and retry --resume.';
+const PRINTED = [
+  'WordPress is already installed, and the run could not verify the saved administrator login. "add finish" ends the same way until the site takes that login.',
+  'the Worker was made, and the WordPress install did not finish.',
+  'Cloudflare reports no deployment for the reserved Worker.',
+  'the uploaded Worker was not shown to be of this add.',
+  'the bindings of the Worker are not the bindings of this add.',
+  'the bucket and the KV namespace of this add were not verified.',
+  'the token file or the administrator file of this add is missing or not valid.',
+  'the version of the Worker changed during the run.',
+  'the reservation of the Worker name was not verified as of this add.',
+  'the record of the reserved Worker is missing.',
+  'the site was added, and the check after the install failed.',
+  'the site was added, and the check after the install could not reach it.',
+  'the retry file is locked by another run.',
+];
+
+Deno.test('#4503 each known sentence prints its own line', () =>
+  setup(async f => {
+    await ready(f);
+    assert.equal(CLI_SENTENCES.length, PRINTED.length);
+    for (const [at, { said }] of CLI_SENTENCES.entries()) {
+      await f.put(f.paths.envelope, failed({ kind: 'refused', message: 'error: ' + said }));
+      assert.deepEqual(why((await f.add('inspect')).text), ['why: ' + PRINTED[at]], said);
+    }
+    await f.put(f.paths.envelope, failed({ kind: 'refused', message: INSTALLED }, { command: 'worker add' }));
+    assert.match(why((await f.add('inspect')).text)[0], /no known reason/);
+  }));
+
+Deno.test('#4503 the next step of a reservation with no deployment follows the state of the add', () =>
+  setup(async f => {
+    await ready(f);
+    const said = await ends(f, failed({ kind: 'refused', message: NO_DEPLOYMENT }));
+    const stops = ' When a bucket or a KV namespace of this add is listed, that command says if a deployment is there and stops: use "add remove --delete-site --yes" only if it says that there is none and you do not need the data.';
+    const again = ['Next: run "add finish --yes" one more time after 3 minutes. If it ends the same way, run "add remove --yes".' + stops];
+    assert.deepEqual(next(said.text), again);
+    assert.deepEqual(next((await f.add('inspect')).text), again);
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named'])).code, 0);
+    await f.put(f.paths.envelope, failed({ kind: 'refused', message: NO_DEPLOYMENT }));
+    const ended = (await f.add('inspect')).text;
+    assert.deepEqual(next(ended), ['Next: run "add remove --yes".' + stops]);
+    assert.doesNotMatch(why(ended)[0], /finish|3 minutes/);
+    f.provider.scripts.clear();
+    f.provider.buckets.length = f.provider.kv.length = 0;
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left'])).code, 0);
+    // The row is one that "settle" takes, and the site is not pending: the add is closed.
+    const closed = (await f.add('inspect')).text;
+    assert.equal(why(closed).length, 1);
+    assert.deepEqual(next(closed), []);
+  }));
+
+Deno.test('#4503 a running add gets no next step', () =>
+  setup(async f => {
+    await f.put(f.paths.envelope, failed({ kind: 'refused', message: NO_DEPLOYMENT }));
+    const seen = (await f.add('inspect')).text;
+    assert.equal(why(seen).length, 1);
+    assert.deepEqual(next(seen), []);
+  }, { recover: false }));
+
+Deno.test('#4503 after the already installed reply, an unconfirmed login does not name finish', () =>
+  setup(async f => {
+    await ready(f);
+    await ends(f, failed({ kind: 'refused', message: INSTALLED }));
+    f.provider.login = { status: 503 };
+    await assert.rejects(f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']), error => {
+      assert.match(error.message, /did not confirm.*Try again later, or keep the add.*left_as_named/);
+      assert.doesNotMatch(error.message, /add finish/);
+      return true;
+    });
+  }));
+
+Deno.test('#4503 a locked site names both lock files', () =>
+  setup(async f => {
+    await ready(f);
+    const lock = join(f.stateDir, 'sites', 'blog.lock');
+    const [line] = why((await ends(f, failed({ kind: 'locked', message: 'canary-4503' }))).text);
+    for (const part of ['another command holds it, or a left-over guard file', `${lock} and ${lock}.steal`,
+      'only when no pagefeather command runs']) assert.ok(line.includes(part), line);
+    assert.ok(!line.includes('canary'));
+  }));
+
+Deno.test('#4503 finish and inspect say why, and the next step ends the add', () =>
+  setup(async f => {
+    await ready(f);
+    f.provider.login = { status: 200 };
+    const said = await ends(f, failed({ kind: 'refused', message: 'a line of the run\n' + INSTALLED }));
+    assert.equal(said.code, 3);
+    assert.match(said.text, /why: WordPress is already installed.*"add finish" ends the same way.*\nNext: "add settle --state completed --evidence site_answers"/);
+    const seen = (await f.add('inspect')).text;
+    assert.deepEqual(why(seen), why(said.text));
+    assert.match(seen, /Next: "add settle/);
+    // The next step, as printed.
+    await unsettled(f, /did not accept.*left_as_named/);
+    f.provider.login = ACCEPTED;
+    assert.equal((await settled(f)).code, 0);
+    // The add is not open any more: the reason stays, and no next step is named.
+    const after = (await f.add('inspect')).text;
+    assert.deepEqual(why(after), why(said.text));
+    assert.doesNotMatch(after, /Next:/);
+  }));
+
+Deno.test('#4503 no text of the reply is printed or stored', () =>
+  setup(async f => {
+    await ready(f);
+    const canary = 'canary-provider-4503';
+    const unknown = `why: the CLI gave no known reason; see ${f.paths.envelope}`;
+    for (const reply of [failed({ kind: 'provider', message: canary }), failed({ kind: canary, message: [canary] }),
+      failed({ kind: 'toString', message: canary }), failed(null), failed({ message: INSTALLED }, { site: 'other' }), canary]) {
+      const said = await ends(f, reply);
+      assert.equal(said.code, 3);
+      assert.deepEqual(why(said.text), [unknown], reply);
+      for (const text of [said.text, (await f.add('inspect')).text]) assert.ok(!text.includes(canary), text);
+    }
+    // A known sentence with more text around it prints the fixed text only.
+    const said = await ends(f, failed({ kind: 'refused', message: canary + ' ' + INSTALLED + ' ' + canary }));
+    assert.ok(!said.text.includes(canary));
+    for (const [kind, pattern] of [['locked', /could not take the lock/], ['auth', /no Cloudflare credential/]]) {
+      assert.match((await ends(f, failed({ kind, message: canary }))).text, pattern);
+    }
+    // No reply at all.
+    await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), '');
+    assert.deepEqual(why((await f.add('finish', ['--yes'])).text), ['why: the CLI saved no reply']);
+    // The reason is not in the store.
+    const stored = JSON.stringify([await f.row(), await f.siteRow(), await f.audit()]);
+    for (const word of [canary, 'already installed']) assert.ok(!stored.includes(word), word);
+  }));
+
+Deno.test('#4503 each known sentence is a sentence of the CLI', () => {
+  const cli = readFileSync(join(here, '../deploy/provision/standalone.mjs'), 'utf8');
+  for (const { said } of CLI_SENTENCES) assert.ok(cli.includes(said), said);
+});
+
 // pagefeather#4419: a finished install removes the records that hold the nonce. The reading then cannot show the owner,
 // and it must say so; settle says what it took as proof.
 Deno.test('#4419 with no record of the nonce, inspect and settle say why the owner is not shown', () =>
@@ -613,6 +765,337 @@ Deno.test('W21 remove: a reservation is deleted by its tag, and a delete that do
     f.provider.stuck = false;
     assert.equal((await f.add('remove', ['--yes'])).code, 0);
     assert.deepEqual(f.provider.reservations, []);
+  }));
+
+const SETTINGS = 'GET /client/v4/accounts/' + ACCOUNT + '/workers/scripts/blog/settings';
+const DEPLOYED = { status: 200 };
+// An add with a reservation of its tag and no listed Worker.
+const reservedOnly = async f => {
+  await f.old();
+  await f.records(['']);
+  f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [ATTEMPT] });
+};
+
+Deno.test('#4505 a reservation whose settings answer is 200 is kept as a Worker', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    f.provider.reserved = DEPLOYED;
+    const said = new RegExp('Cloudflare answers that a Worker blog is deployed\\. ' + KEPT.source);
+    for (const more of [[], ['--yes']]) await refused(f.add('remove', more), said);
+    assert.deepEqual([deletes(f), f.waits], [[], []]);
+    // The advice of the refusal ends the add.
+    await f.secrets();
+    await refused(f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']), /not shown to be of this add/);
+    assert.equal((await f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named'])).code, 0);
+    // With the flag the operator decides: the settings are not read.
+    f.provider.calls.length = 0;
+    assert.equal((await f.add('remove', ['--delete-site', '--yes'])).code, 0);
+    assert.deepEqual(deletes(f), ['/workers/workers/r1']);
+    assert.ok(!f.provider.calls.includes(SETTINGS));
+    assert.deepEqual(f.waits, []);
+  }));
+
+Deno.test('#4505 a reservation with no confirmed answer is kept, and the flag is not named', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    const tries = Deno.env.get('CF_RETRY_TRIES');
+    Deno.env.set('CF_RETRY_TRIES', '1'); // no wait between the tries of one read
+    try {
+      const unsure = /did not confirm that the reserved Worker blog has no deployment.*again later.*add settle --state partial --evidence left_as_named.*Nothing was deleted/;
+      for (const answer of [{ status: 403, code: 10000 }, { status: 429 }, { status: 500 }, { status: 404, code: 10007 },
+        { status: 404 }, { status: 400, code: 10222 }, null]) {
+        f.provider.reserved = answer;
+        for (const more of [[], ['--yes']]) {
+          await assert.rejects(f.add('remove', more), error => {
+            assert.equal(error.exitCode, 2, error.message);
+            assert.match(error.message, unsure);
+            assert.doesNotMatch(error.message, /--delete-site/);
+            return true;
+          });
+        }
+      }
+    } finally {
+      tries === undefined ? Deno.env.delete('CF_RETRY_TRIES') : Deno.env.set('CF_RETRY_TRIES', tries);
+    }
+    assert.deepEqual([deletes(f), f.waits], [[], []]);
+    assert.equal((await f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named'])).code, 0);
+  }));
+
+Deno.test('#4505 an empty reservation goes after two answers, 120 seconds apart', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    await refused(f.add('remove'), /Add --yes/);
+    assert.equal(f.provider.calls.filter(call => call === SETTINGS).length, 1);
+    f.provider.calls.length = 0;
+    const done = await f.add('remove', ['--yes']);
+    assert.equal(done.code, 0);
+    assert.match(done.text, /Waiting 120 seconds, then reading again/);
+    assert.deepEqual(f.waits, [120000]);
+    const at = f.provider.calls.findIndex(call => call.startsWith('DELETE'));
+    assert.equal(f.provider.calls[at - 1], SETTINGS);
+    assert.equal(f.provider.calls.slice(0, at).filter(call => call === SETTINGS).length, 2);
+    assert.deepEqual(deletes(f), ['/workers/workers/r1']);
+  }));
+
+Deno.test('#4505 the second reading refuses what changed in the gap', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    for (const [change, undo, pattern] of [
+      [() => f.provider.reserved = DEPLOYED, () => f.provider.reserved = undefined, KEPT],
+      [() => f.provider.reserved = { status: 403 }, () => f.provider.reserved = undefined, /did not confirm/],
+      [() => f.provider.scripts.set('blog', [MARK, ATTEMPT]), () => f.provider.scripts.clear(), KEPT],
+      [() => f.provider.broken = 'GET /workers/workers', () => f.provider.broken = null, /not read completely/],
+    ]) {
+      await refused(f.add('remove', ['--yes'], { during: change }), pattern);
+      undo();
+    }
+    assert.deepEqual(deletes(f), []);
+  }));
+
+const withData = async f => {
+  await reservedOnly(f);
+  f.provider.buckets.push(BUCKET);
+  f.provider.kv.push({ id: 'k1', title: TITLE });
+};
+
+Deno.test('#4505 a reservation with its bucket and KV namespace is read as a reservation', () =>
+  setup(async f => {
+    await withData(f);
+    f.provider.reserved = DEPLOYED;
+    for (const more of [[], ['--yes']]) await refused(f.add('remove', more), KEPT);
+    assert.deepEqual(deletes(f), []);
+    f.provider.reserved = undefined;
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+    assert.equal(f.waits[0], 120000);
+  }));
+
+Deno.test('#4505 an upload record made in the wait keeps the data', () =>
+  setup(async f => {
+    await withData(f);
+    await refused(f.add('remove', ['--yes'], { during: () => f.put(f.paths.retry + '.upload', JSON.stringify({ nonce: NONCE })) }), KEPT);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+Deno.test('#4505 a run that starts in the wait stops the delete', () =>
+  setup(async f => {
+    await withData(f);
+    let child;
+    await refused(f.add('remove', ['--yes'], { during: async () => child = await orphan(f) }),
+      /A child of this add can still run.*Nothing was deleted/);
+    assert.deepEqual(deletes(f), []);
+    await child.kill();
+  }));
+
+Deno.test('#4505 the site lock of the CLI is held while a delete is sent, and is free after it', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    const lock = join(f.stateDir, 'sites/blog.lock'), seen = [];
+    const fetchImpl = (url, options) => {
+      if (options?.method === 'DELETE') seen.push(existsSync(lock));
+      return f.provider.fetch(url, options);
+    };
+    f.provider.stuck = true;
+    await assert.rejects(f.add('remove', ['--yes'], { fetchImpl }), /still there/);
+    assert.ok(!existsSync(lock));
+    f.provider.stuck = false;
+    assert.equal((await f.add('remove', ['--yes'], { fetchImpl })).code, 0);
+    assert.deepEqual(seen, [true, true]);
+    assert.ok(!existsSync(lock));
+  }));
+
+Deno.test('#4505 what is deleted is what the second reading found', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    const done = await f.add('remove', ['--yes'], { during: () => f.provider.reservations[0] &&
+      (f.provider.reservations[0].id = 'r2') });
+    assert.equal(done.code, 0);
+    assert.deepEqual(deletes(f), ['/workers/workers/r2']);
+  }));
+
+Deno.test('#4505 data of this add stays when the site name answers and no list shows it', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['']);
+    f.provider.buckets.push(BUCKET);
+    for (const [answer, pattern] of [[DEPLOYED, KEPT], [{ status: 403, code: 10000 }, /did not confirm that no Worker with the name blog is deployed/]]) {
+      f.provider.reserved = answer;
+      for (const more of [[], ['--yes']]) await refused(f.add('remove', more), pattern);
+    }
+    assert.deepEqual(deletes(f), []);
+    for (const code of [10222, 10007]) {
+      f.provider.reserved = { status: 404, code };
+      await refused(f.add('remove'), /Add --yes/);
+    }
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+    assert.deepEqual(f.waits, []);
+  }));
+
+const CHANGED = /A run changed the records of this add.*Nothing was deleted.*add inspect/;
+// What the printed line of "remove" says to run.
+const SETTLE = ['--state', 'failed', '--evidence', 'nothing_left'];
+const settleAsPrinted = async (f, text) => {
+  assert.ok(text.split('\n').includes(`Next: "add settle ${SETTLE.join(' ')}".`), text);
+  assert.equal((await f.add('settle', SETTLE)).code, 0);
+};
+
+Deno.test('#4505 a run that removed its records in the wait stops the delete', () =>
+  setup(async f => {
+    await withData(f);
+    await refused(f.add('remove', ['--yes'], { during: () => Deno.remove(f.paths.retry) }), CHANGED);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+Deno.test('#4505 a records change at the first account request stops the delete of a bucket', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    f.provider.reservations.length = 0;
+    f.provider.buckets.push(BUCKET);
+    const fetchImpl = async (url, options) => {
+      await f.put(f.paths.envelope, '{}');
+      return f.provider.fetch(url, options);
+    };
+    await refused(f.add('remove', ['--yes'], { fetchImpl }), CHANGED);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+for (const [name, file, text] of [['a saved reply', paths => paths.envelope, '{}'],
+  ['a claim record', paths => paths.retry + '.claim', JSON.stringify({ nonce: NONCE })]]) {
+  Deno.test(`#4505 ${name} alone, made in the wait, stops the delete`, () =>
+    setup(async f => {
+      await reservedOnly(f);
+      await refused(f.add('remove', ['--yes'], { during: () => f.put(file(f.paths), text) }), CHANGED);
+      assert.deepEqual(deletes(f), []);
+    }));
+}
+
+Deno.test('#4505 nothing_left reads the settings of the name too', () =>
+  setup(async f => {
+    await f.records();
+    await f.old();
+    const settle = deps => f.add('settle', SETTLE, deps);
+    const keep = '.*add settle --state failed --evidence left_as_named.*Nothing was changed';
+    const deployed = new RegExp('Cloudflare answers that a Worker blog is deployed, although the lists do not name it' + keep);
+    const unsure = new RegExp('Cloudflare did not confirm that no Worker blog is deployed' + keep);
+    for (const [answer, pattern] of [[DEPLOYED, deployed], [{ status: 403, code: 10000 }, unsure], [{ status: 404, code: 10000 }, unsure], [null, unsure]]) {
+      f.provider.reserved = answer;
+      await refused(settle(), pattern);
+    }
+    // The first answer is good and the second is not.
+    f.provider.reserved = undefined;
+    await refused(settle({ during: () => { f.provider.reserved = DEPLOYED; } }), deployed);
+    assert.equal(await f.siteRow(), 'pending');
+    f.provider.reserved = { status: 404, code: 10222 };
+    assert.equal((await settle()).code, 0);
+    assert.equal(await f.siteRow(), 'absent');
+  }));
+
+Deno.test('#4505 with a thing of the name that stays, remove prints a step that settle takes', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    f.provider.buckets.push('pf-sa-blog-media');
+    const done = await f.add('remove', ['--yes']);
+    assert.match(done.text, /not shown to be of this add, and still there: bucket pf-sa-blog-media/);
+    const step = ['--state', 'failed', '--evidence', 'left_as_named'];
+    assert.deepEqual(next(done.text), [`Next: "add settle ${step.join(' ')}".`]);
+    assert.equal((await f.add('settle', step)).code, 0);
+  }));
+
+Deno.test('#4505 an upload record made in the wait stops the delete of a reservation', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    await refused(f.add('remove', ['--yes'], { during: () => f.put(f.paths.retry + '.upload', JSON.stringify({ nonce: NONCE })) }), CHANGED);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+// Runs "act" at the second settings read of "remove", which is after the last look for a run.
+const lastRead = (f, act) => {
+  let reads = 0;
+  return async (url, options) => {
+    if (new URL(url).pathname.endsWith('/scripts/blog/settings') && ++reads === 2) await act();
+    return f.provider.fetch(url, options);
+  };
+};
+
+Deno.test('#4505 a retry lock that comes after the last look for a run stops the delete', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    const lock = f.paths.retry + '.lock';
+    for (const [text, pattern] of [[JSON.stringify({ pid: process.pid }), /Process \d+ of the retry lock .*retry\.json\.lock runs.*Nothing was deleted/],
+      ['', /retry lock .*retry\.json\.lock came in this run.*Nothing was deleted/]]) {
+      await refused(f.add('remove', ['--yes'], { fetchImpl: lastRead(f, () => f.put(lock, text)) }), pattern);
+      await Deno.remove(lock);
+    }
+    assert.deepEqual(deletes(f), []);
+    // A damaged lock from before, after the time limit of the add, is judged by the first look.
+    await f.put(lock, '');
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+  }));
+
+Deno.test('#4505 with --delete-site too, a live process in the retry lock stops the delete', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    // This process started before the add: the look for a child does not take it as one.
+    await f.put(f.paths.envelope, '');
+    for (const [path, ahead] of [[f.paths.started, 100000], [f.paths.envelope, 200000]]) {
+      const time = new Date(Date.now() + ahead);
+      await Deno.utime(path, time, time);
+    }
+    const fetchImpl = async (url, options) => {
+      await f.put(f.paths.retry + '.lock', JSON.stringify({ pid: process.pid }));
+      return f.provider.fetch(url, options);
+    };
+    await refused(f.add('remove', ['--delete-site', '--yes'], { fetchImpl }), /of the retry lock .* runs.*Nothing was deleted/);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+const NONE = /Cloudflare reports no deployment for blog\. A site can be there/;
+
+Deno.test('#4505 the refusal that keeps data says what the settings read answered', () =>
+  setup(async f => {
+    await withData(f);
+    await f.put(f.paths.retry + '.upload', JSON.stringify({ nonce: NONCE }));
+    for (const [answer, pattern] of [[undefined, NONE], [DEPLOYED, /Cloudflare answers that a Worker blog is deployed\. A site/],
+      [{ status: 403, code: 10000 }, /Cloudflare did not confirm if a Worker blog is deployed\. A site/],
+      [{ status: 404, code: 10007 }, /did not confirm if a Worker blog is deployed/]]) {
+      f.provider.reserved = answer;
+      await refused(f.add('remove', ['--yes']), pattern);
+    }
+    assert.deepEqual([deletes(f), f.waits], [[], []]);
+  }));
+
+Deno.test('#4505 the printed step after no deployment, run with an upload record, ends the add', () =>
+  setup(async f => {
+    await ready(f);
+    f.provider.scripts.clear();
+    f.provider.kv.length = 0;
+    f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [ATTEMPT] });
+    f.provider.buckets.length = 0;
+    f.provider.buckets.push(BUCKET);
+    const said = await ends(f, failed({ kind: 'refused', message: NO_DEPLOYMENT }));
+    assert.match(next(said.text)[0], /run "add remove --yes"\..*stops/);
+    await refused(f.add('remove', ['--yes']), NONE);
+    const done = await f.add('remove', ['--delete-site', '--yes']);
+    assert.equal(done.code, 0);
+    await settleAsPrinted(f, done.text);
+  }));
+
+Deno.test('#4505 the printed step of a finished install with a reservation and a bucket ends the add', () =>
+  setup(async f => {
+    await f.old();
+    await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
+    f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [ATTEMPT] });
+    f.provider.buckets.push(BUCKET);
+    await refused(f.add('finish', ['--yes']), /add remove --yes" without --delete-site.*says if a deployment is there and stops/);
+    await refused(f.add('remove', ['--yes']), NONE);
+    const done = await f.add('remove', ['--delete-site', '--yes']);
+    assert.equal(done.code, 0);
+    await settleAsPrinted(f, done.text);
+  }));
+
+Deno.test('#4505 the printed step after remove is one that settle takes', () =>
+  setup(async f => {
+    await reservedOnly(f);
+    await settleAsPrinted(f, (await f.add('remove', ['--yes'])).text);
   }));
 
 Deno.test('W21 remove deletes nothing when the account was not read completely', () =>
@@ -691,7 +1174,7 @@ Deno.test('#4459 finish with a mark and no retry file names settle, not remove',
     await f.secrets();
     for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
       for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
-      await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed --evidence site_answers" first.*Only when "add inspect" lists no Worker.*add remove --yes.*nothing_left.*bucket or a KV namespace.*--delete-site.*do not need the data/);
+      await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed --evidence site_answers" first.*Only when "add inspect" lists no Worker.*add remove --yes.*bucket or a KV namespace.*says if a deployment is there and stops.*--delete-site --yes" only if it says that there is none and you do not need the data.*the step that "remove" prints.*nothing_left/);
       for (const suffix of marks) await Deno.remove(f.paths.retry + suffix);
     }
     await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
@@ -725,6 +1208,10 @@ Deno.test('#4485 remove refuses a finished install for each set of marks, and se
       f.provider.made();
       assert.match((await f.add('inspect')).text, FINISHED_LINE);
       for (const more of [[], ['--yes']]) await refused(f.add('remove', more), KEPT);
+      // The data alone stays too, when no answer shows a Worker of the site (#4505).
+      f.provider.scripts.delete('blog');
+      await refused(f.add('remove', ['--yes']), KEPT);
+      f.provider.scripts.set('blog', [MARK, ATTEMPT]);
       assert.deepEqual(deletes(f), []);
       assert.ok(f.provider.scripts.has('blog') && f.provider.buckets.length === 1 && f.provider.kv.length === 1);
       assert.equal((await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers'])).code, 0);
@@ -755,6 +1242,12 @@ Deno.test('#4485 a deployed Worker always needs the flag', () =>
     await f.records(['']);
     f.provider.scripts.set('blog', [MARK, ATTEMPT]);
     await refused(f.add('remove', ['--yes']), KEPT);
+    // A listed Worker is kept also when a later settings read says that no such name is there (#4505).
+    let reads = 0;
+    const fetchImpl = (url, options) => new URL(url).pathname.endsWith('/scripts/blog/settings') && reads++
+      ? Promise.resolve(new Response(JSON.stringify({ success: false, errors: [{ code: 10007 }] }), { status: 404 }))
+      : f.provider.fetch(url, options);
+    await refused(f.add('remove', ['--yes'], { fetchImpl }), KEPT);
     assert.deepEqual(deletes(f), []);
     assert.equal((await f.add('remove', ['--delete-site', '--yes'])).code, 0);
     assert.deepEqual(deletes(f), ['/workers/scripts/blog']);
@@ -782,6 +1275,10 @@ Deno.test('#4485 a live site with its records and no completed reply is kept', (
     f.provider.made();
     f.provider.scripts.set('pf-plancheck-' + NONCE, []);
     await refused(f.add('remove', ['--yes']), KEPT);
+    // With no answer that shows the Worker, the data keeps the refusal, also beside a probe (#4505).
+    f.provider.scripts.delete('blog');
+    await refused(f.add('remove', ['--yes']), KEPT);
+    f.provider.scripts.set('blog', [MARK, ATTEMPT]);
     // A --resume that ends with code 2 each time, as when the saved admin login is not verified.
     await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), `
 process.stdout.write(${JSON.stringify(replyOf(2, STEPS))});

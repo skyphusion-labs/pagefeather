@@ -3,7 +3,7 @@
 // the tag of the add is deleted (SM-18), and each one is read back as gone (SM-20).
 import { cfFetch } from '../../deploy/provision/cf.mjs';
 import { deleteSiteResource } from '../../deploy/provision/ops.mjs';
-import { ABSENT_GAP_MS, PROBE_PREFIX, READBACK_BOUND_MS, TAG, listInventory, mediaBucketFor, ocKvTitleFor }
+import { ABSENT_GAP_MS, PROBE_PREFIX, READBACK_BOUND_MS, TAG, isEmptyReservation, listInventory, mediaBucketFor, ocKvTitleFor }
   from '../../deploy/provision/standalone.mjs';
 
 export { ABSENT_GAP_MS };
@@ -14,6 +14,15 @@ const POLL_MS = 2000;
 async function get(ctx, path) {
   try { return await cfFetch(ctx.token, 'GET', path, { fetchImpl: ctx.fetchImpl }); }
   catch { return { status: 0, ok: false, result: null, json: null }; }
+}
+
+// pagefeather#4505: the lists can omit a Worker that is deployed, so the site name can be a live site. Its settings read
+// says "empty" (a reserved name, the rule of the CLI), "absent" (no such name), "deployed", or nothing sure.
+export async function settingsState(ctx, site) {
+  const reply = await get(ctx, `/accounts/${ctx.acct}/workers/scripts/${site}/settings`);
+  if (isEmptyReservation(reply)) return 'empty';
+  if (reply.status === 404 && reply.json?.errors?.some(item => item.code === 10007)) return 'absent';
+  return reply.status === 200 ? 'deployed' : 'unconfirmed';
 }
 
 // Every page of the bucket list, or null. R2 gives the list inside "buckets" and a cursor.

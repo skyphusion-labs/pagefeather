@@ -339,15 +339,15 @@ Each command starts with `pagefeather manage add` and takes
 
 | Command | What it does |
 | --- | --- |
-| `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, and what the account holds for this add. It changes nothing and prints no secret. |
-| `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. |
+| `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, what the account holds for this add, and why the saved run did not complete. It changes nothing and prints no secret. |
+| `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. When the run does not complete, it says why. |
 | `settle --state <state> --evidence <word>` | Record how the add ended. See the words below. |
-| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. It deletes a Worker only with `--delete-site` too, and a KV namespace or a bucket also only with it when the install can have run (see Limits). |
+| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. It deletes a Worker only with `--delete-site` too, and a KV namespace or a bucket also only with it when the install can have run. Without `--delete-site`, it deletes nothing while the site name can have a deployment (see Limits). When something of the name that is not shown to be of the add stays, it prints the `left_as_named` step, not `nothing_left`. |
 | `hand-over [--out <file>]` | Give the site token and the administrator login, write an audit row with no value, and remove the private folder of the add. `--out` names a new file, with mode 600, outside the write root. Without it, the secrets go to a terminal, never to a pipe. |
 
 | Evidence | States | The command checks |
 | --- | --- | --- |
-| `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. The site name is free again. |
+| `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. Both times, the settings of the site name answer 404 with code 10007 or 10222. The site name is free again. |
 | `site_answers` | `completed` | The Worker has the Pagefeather mark and is shown to be of this add (see Limits). Then the site takes the saved administrator login: `wp-login.php` at its `workers.dev` address answers with a redirect and a login cookie. The home page is not read. |
 | `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
 
@@ -364,20 +364,23 @@ If a run was killed:
 4. If `finish` says that the install is shown as finished, run
    `add settle --state completed --evidence site_answers` first. It checks that
    the site takes the saved login, and it changes nothing when it refuses.
-   Only when `add inspect` lists no
-   Worker with the site name, run `add remove --yes`, then
-   `add settle --state failed --evidence nothing_left`. When `inspect` lists a
-   bucket or a KV namespace of this add, `remove` also needs `--delete-site`: add
-   it only when you do not need the data. To keep the data, run
-   `add settle --state failed --evidence left_as_named`. When the records of the
-   add are gone, `inspect` shows the Worker as
+   Only when `add inspect` lists no Worker and no reservation with the site
+   name, run `add remove --yes`, then use the step that `remove` prints. To keep
+   the data, run `add settle --state failed --evidence left_as_named`. When the
+   records of the add are gone, `inspect` shows the Worker as
    `worker <site> (not shown to be of this add)`. That Worker still counts.
+   For a listed reservation, run `add remove --yes` without `--delete-site`
+   first: it reads if a deployment is there. When `inspect` lists a bucket or a
+   KV namespace of this add, `add remove --yes` says if a deployment is there
+   and stops. Use `add remove --delete-site --yes` only when both are true: the
+   command reports no deployment, and you do not need the data. Then use the
+   step that `remove` prints.
 5. If `finish` does not complete, run it once more first: a run that was killed
    can have ended the install. If `finish` is refused for another reason, or
-   does not complete again, run `add remove --yes`. Then run
-   `add settle --state failed --evidence nothing_left`. When `remove` refuses, it
-   lists what is left, which can be data with no Worker. If there is a Worker,
-   open the site. Then use one of these:
+   does not complete again, run `add remove --yes`. Then use the step that
+   `remove` prints. When `remove` refuses, it
+   lists what is left, which can be data with no Worker, and says if a deployment
+   is there. If there is a Worker, open the site. Then use one of these:
    - It is the finished site: run
      `add settle --state completed --evidence site_answers`.
    - `settle` says that the site did not accept the login: the install is not
@@ -387,14 +390,16 @@ If a run was killed:
    - `settle` says that the site did not confirm the login, for example because
      it does not answer. Do not delete it. Run `add finish --yes` when all of
      these are true: the add is `unknown` or `partial`, the retry file and its
-     upload record are there, and the install is not shown as finished. It can
+     upload record are there, the install is not shown as finished, and `why:`
+     does not say that WordPress is already installed. It can
      install WordPress and turn on the route. Then run `settle` again. In each
      other case, try again later. To keep the add for later, run
      `add settle --state partial --evidence left_as_named`.
    - You are sure that the site and its data are not needed: run
-     `add remove --delete-site --yes`, then
-     `add settle --state failed --evidence nothing_left`.
-6. Run `add hand-over`.
+     `add remove --delete-site --yes`, then use the step that `remove` prints.
+6. Run `add hand-over`, but only for an add that the command accepts: a
+   `completed` add, or one that is settled as `nothing_left`. Do not run it
+   after `left_as_named`: it is refused.
 
 Limits:
 
@@ -447,6 +452,22 @@ Limits:
   for the flag for a KV namespace and a bucket too when the install can have run:
   the upload record is there, the retry file is gone and a `.claim` file is
   there, or a saved reply says completed.
+- The Worker list can omit a deployed Worker. So without `--delete-site`,
+  `remove` first reads the settings of the site name, and deletes nothing when
+  the answer is 200. A reservation of the name goes only on 404 with code 10222,
+  and with `--yes` the account and that answer are read again after 120 seconds.
+  With no reservation, 404 with code 10222 or 10007 goes on. With another answer,
+  nothing is deleted: run the command again later, or keep what is there with
+  `left_as_named`. When it keeps a Worker, a KV namespace or a bucket, the
+  refusal says what that answer was.
+- `remove` holds the site lock of the CLI while it deletes. It refuses when a run
+  of the add can have started since its first look, and without `--delete-site`
+  also when the retry records or the saved reply changed since then. A run that
+  starts after that last check, with no site lock, is not seen.
+- The `why:` line of `finish` and `inspect` is a fixed text of this command,
+  chosen by the saved reply. No text of the reply is printed, stored or sent over
+  HTTP. When no text is known, the line gives the path of the reply. That file can
+  hold a reply of the provider: do not share it unread.
 - `inspect` and `finish` take an install as finished when a `.claim` or
   `.upload` file is there with no retry file, or when a saved reply says
   completed. `finish` then refuses. If the site does not answer, or does not
