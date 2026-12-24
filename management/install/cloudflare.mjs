@@ -5,6 +5,7 @@ import { ORIGIN_VAR, checkWorkerBindings, workerBindings } from '../hosts/cloudf
 import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 import { apiClient, required } from './api.mjs';
+import { safeText } from './provider-reason.mjs';
 import { switchDiffers } from './record.mjs';
 
 const COMPATIBILITY_DATE = '2025-09-01';
@@ -32,7 +33,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
 
   const kinds = {
     database: {
-      create: async name => required((await call('POST', `${root}/d1/database`, { json: { name } })).result?.uuid),
+      // The body holds a name only, so the refusal text can be shown, without the account id.
+      create: async name => required((await call('POST', `${root}/d1/database`, {
+        reason: text => safeText(text, { secrets: [token], ids: [account] }), json: { name } })).result?.uuid),
       read: async value => {
         const found = await call('GET', `${root}/d1/database/${id(value)}`, { absent: true });
         return found && { name: found.result?.name };

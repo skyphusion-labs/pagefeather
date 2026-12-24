@@ -171,6 +171,16 @@ for (const host of ['cloudflare', 'bunny']) {
     assert.equal((await run('install')).code, 0);
   });
 
+  // #4092: the reply is simulated. The reply of a real full account is not recorded here.
+  if (host === 'cloudflare') test('a refused database create shows the text of the provider', async ({ state, run }) => {
+    state.refuseWrite.add('POST /d1/database');
+    state.refusedBody = { success: false, errors: [{ code: 1,
+      message: 'no room for one more database in account fake-account for fake-operator-credential' }] };
+    const result = await run('install');
+    assert.match(result.text, /HTTP 403\). Nothing was made. The provider said: .*no room for one more database/);
+    for (const hidden of ['fake-account', 'fake-operator-credential']) assert.ok(!result.text.includes(hidden), result.text);
+  });
+
   test('a recorded resource that is gone or renamed is never made again or deleted', async ({ state, run }) => {
     await run('install');
     const [[id, database]] = [...state.databases];
