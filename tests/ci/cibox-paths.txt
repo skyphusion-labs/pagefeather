@@ -62,6 +62,7 @@ deploy/lib/cf-api.sh
 deploy/lib/gone-wait.sh
 deploy/lib/grants-guard.sh
 deploy/lib/memory-reuse.sh
+deploy/lib/mysql-transport.sh
 deploy/lib/pack-store.sh
 deploy/lib/provider.sh
 deploy/lib/remote-packs.sh

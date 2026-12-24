@@ -61,7 +61,13 @@ a_placement_lines() {
     *) echo "region = \"${PLACEMENT}\"" ;;
   esac
 }
+# shellcheck source=SCRIPTDIR/lib/mysql-transport.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/mysql-transport.sh"
 render_conf() {
+  mysql_transport_check || { echo "mysql_transport_refused: check VARIANT and MYSQL_TRANSPORT. Remove direct inputs for Hyperdrive or Workers for Platforms." >&2; return 2; }
+  if [ "${MYSQL_TRANSPORT-}" = direct ]; then
+    [ "$(node "$ROOT/deploy/lib/mysql-stage.mjs" stage)" = checked ] || return 2
+  fi
   # #1258: refuse DEV_LOCAL, the local spike token, and the three seam vars
   # before any line is written. deploy.sh checks the same function first.
   wp_cli_local_seam_check || return 2
@@ -92,7 +98,12 @@ render_conf() {
   echo "compatibility_date = \"$COMPAT\""
   # enable_request_signal (#721): the specific flag, never a compatibility-date bump.
   echo 'compatibility_flags = ["nodejs_compat", "enable_request_signal"]'
-  [ "${RENDER_WFP:-0}" = 1 ] || echo 'workers_dev = true'
+  if [ "${MYSQL_TRANSPORT-}" = direct ]; then
+    echo 'workers_dev = false'
+    echo 'preview_urls = false'
+  else
+    [ "${RENDER_WFP:-0}" = 1 ] || echo 'workers_dev = true'
+  fi
   echo 'rules = [{ type = "Data", globs = ["**/*.zip"], fallthrough = false }]'
   # #1262: CUSTOM_DOMAIN puts the Worker on that hostname as a Workers Custom Domain. wrangler deploy creates it (its DNS
   # record and certificate) with the version, so it exists only once the Worker does. deploy.sh checked the hostname
@@ -113,6 +124,7 @@ render_conf() {
   # Workers Logs (deploy/observability.sh). Nothing when OBSERVABILITY is unset.
   [ "${RENDER_WFP:-0}" = 1 ] || obs_block
   echo '[vars]'
+  if [ -n "${MYSQL_TRANSPORT+x}" ]; then echo "MYSQL_TRANSPORT = \"${MYSQL_TRANSPORT}\""; fi
   echo "PHP_ENV = '{\"USE_ZEND_ALLOC\":\"0\"}'"
   echo "SITE_ORIGIN = \"$SITE_ORIGIN\""
   # #1098: SITE_NAME is the deploy name. /_install uses it when SITE_TITLE is unset.
@@ -230,7 +242,14 @@ render_conf() {
     echo '[[migrations]]'; echo 'tag = "v1"'; echo 'new_sqlite_classes = ["PhpRuntime"]'
     cron_triggers_none   # #1186: no Cron Trigger on a DO tier; clears one left by an earlier approach A deploy
   else
-    echo '[[hyperdrive]]'; echo 'binding = "HYPERDRIVE"'; echo "id = \"$(out hyperdrive_id)\""
+    if [ "${MYSQL_TRANSPORT-hyperdrive}" = hyperdrive ]; then
+      local hd_id
+      if ! hd_id=$(out hyperdrive_id) || ! [[ "$hd_id" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+        echo "mysql_transport_refused: invalid or missing hyperdrive_id. Check the Hyperdrive configuration for this site." >&2
+        return 2
+      fi
+      echo '[[hyperdrive]]'; echo 'binding = "HYPERDRIVE"'; echo "id = \"$hd_id\""
+    fi
     # Workers Paid: 30 s of CPU per request, and the Worker runs near the database (#1054).
     echo '[limits]'; echo 'cpu_ms = 30000'
     a_placement_lines || return 1

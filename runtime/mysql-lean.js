@@ -176,10 +176,14 @@ export class LeanMysql {
 	}
 
 	async handshake(user, password, database, upgrade = null) {
-		const { payload } = await this.readPacket();
+		const { payload, seq: greetingSeq } = await this.readPacket();
 		let pos = 0;
 		const protocol = payload[pos++];
-		if (protocol === 0xff) throw mysqlErr(payload); // server rejected before handshake
+		if (this.direct) this.directPhase = 'greeting_invalid';
+		if (protocol === 0xff) {
+			if (this.direct && greetingSeq === 0 && payload.length >= 3) this.directPhase = 'greeting_refused';
+			throw mysqlErr(payload, false, this.direct);
+		}
 		// server version, NUL-terminated
 		if (protocol !== 10) throw new Error('mysql: unexpected greeting protocol');
 		pos = payload.indexOf(0, pos);
@@ -219,7 +223,9 @@ export class LeanMysql {
 		let switched = false;
 		let more = false;
 		const allowed = name => name === 'mysql_native_password' || name === 'caching_sha2_password';
+		if (this.direct && !(caps & CLIENT_SSL)) this.directPhase = 'no_tls_offered';
 		if (this.direct && (!upgrade || !(caps & CLIENT_PLUGIN_AUTH) || !allowed(pluginName) || salt.length !== 20)) {
+			if ((caps & CLIENT_SSL) && (!(caps & CLIENT_PLUGIN_AUTH) || !allowed(pluginName))) this.directPhase = 'plugin_refused';
 			throw new Error('MYSQL_DIRECT_AUTH');
 		}
 		let authResp;
@@ -228,6 +234,7 @@ export class LeanMysql {
 
 		if (upgrade) {
 			if (!(caps & CLIENT_SSL)) throw new Error('mysql: server did not offer TLS');
+			if (this.direct) this.directPhase = 'tls_refused';
 			if (this.inbuf.length) throw new Error('mysql: unexpected data before TLS upgrade');
 		}
 		await this.sendHandshakeResponse(user, database, authResp, pluginName, upgrade);
@@ -240,14 +247,20 @@ export class LeanMysql {
 			const p = resp.payload;
 			const tag = p[0];
 			if (tag === 0x00) return; // OK, authenticated
-			if (tag === 0xff) throw mysqlErr(p);
+			if (tag === 0xff) {
+				if (this.direct && p.length >= (p[3] === 0x23 ? 9 : 3) && (p[1] || p[2])) this.directPhase = 'auth_refused';
+				throw mysqlErr(p, false, this.direct);
+			}
 			if (tag === 0xfe) {
 				// AuthSwitchRequest: plugin name NUL-terminated, then new salt.
 				const e = p.indexOf(0, 1);
 				if (e < 0) throw new Error('mysql: invalid auth switch packet');
 				const newPlugin = td.decode(p.subarray(1, e));
 				if (this.direct) {
-					if (switched || more || !allowed(newPlugin)) throw new Error('MYSQL_DIRECT_AUTH');
+					if (switched || more || !allowed(newPlugin)) {
+						this.directPhase = 'plugin_refused';
+						throw new Error('MYSQL_DIRECT_AUTH');
+					}
 					switched = true;
 					pluginName = newPlugin;
 				}
@@ -319,6 +332,7 @@ export class LeanMysql {
 			await upgrade();
 		}
 		await this.writePacket(upgrade ? 2 : 1, concat(parts));
+		if (this.direct) this.loginSent = true;
 	}
 
 	// Run one text query. Returns either
@@ -425,7 +439,7 @@ function skipLenenc(buf, pos) {
 	return len === null ? p : p + len;
 }
 
-function mysqlErr(payload, directQuery = false) {
+function mysqlErr(payload, directQuery = false, directLogin = false) {
 	// ERR packet: 0xff, errno(2), optional '#'+sqlstate(5), message.
 	const errno = payload[1] | (payload[2] << 8);
 	let pos = 3;
@@ -440,6 +454,7 @@ function mysqlErr(payload, directQuery = false) {
 		if (errno > 0 && payload.length >= pos && !connection) statementErrors.add(e);
 		return e;
 	}
+	if (directLogin) return Object.assign(new Error('MYSQL_DIRECT_REJECTED'), { errno });
 	const message = td.decode(payload.subarray(pos));
 	const e = new Error(message || ('mysql errno ' + errno));
 	e.errno = errno;

@@ -18,9 +18,9 @@ run "hyperdrive_bootstrap" {
   assert {
     condition = (
       var.environment == "sprint" &&
-      var.tags.arm == "hd" && var.tags.sprint == "r080s4" &&
-      azurerm_mysql_flexible_server.this.name == "pfs4hd1223" &&
-      azurerm_resource_group.this.name == "rg-pfs4hd1223" &&
+      var.tags.arm == "wfp-a" && var.tags.sprint == "r080s4" && var.tags.cr == "4380" &&
+      azurerm_mysql_flexible_server.this.name == "pfs4wa1224" &&
+      azurerm_resource_group.this.name == "rg-pfs4wa1224" &&
       azurerm_resource_group.this.location == "eastus" &&
       azurerm_mysql_flexible_server.this.sku_name == "GP_Standard_D2ds_v4" &&
       azurerm_mysql_flexible_server.this.storage[0].size_gb == 128 &&
