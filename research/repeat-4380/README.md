@@ -11,7 +11,7 @@ It is a research tool: keep it out of normal deployments.
 |---|---|
 | `entry.mjs` | The Worker entry: observer outside, gate inside, the arm's runtime unchanged |
 | `observer.mjs` | One line at request start, at response, and at client disconnect |
-| `gate.mjs`, `ledger.php` | The only Worker routes: the product read, the ledger writes, the audit |
+| `gate.mjs`, `ledger.php` | The only Worker routes: the product read, the ledger writes, the audit. See "Two forms of the gate" |
 | `fixture.py`, `db_setup.py` | SQL for a fresh private copy of the sample store |
 | `prepare-arm.sh`, `seed.py`, `check_arm.py` | The build of one arm, the proof that its runtime files are unchanged, and the files that differ between the arms |
 | `wfp.py` | Render, deploy with read-back, remove. The settings are those of the failed run; a test pins them |
@@ -50,6 +50,24 @@ that run, the asset folder holds only the `_pf` tree: `prepare-arm.sh` makes `ru
 and `wfp.py deploy` stops if a file in it is outside `_pf/`. Four things
 are added on both arms, so name them in the result: the observer, the observability block,
 `DISPATCH_PERF_LOG` and `enable_request_signal` on the dispatcher.
+
+## Two forms of the gate
+
+`wfp.py deploy` takes `--client-signal`. It sets `GATE_CLIENT_SIGNAL = "on"` on the site script and changes
+nothing else. Name the form in the record of each window.
+
+| | Default (no flag) | `--client-signal` |
+|---|---|---|
+| The runtime's request | Its own, with no client signal | Follows the client's abort signal, as a real client's request does |
+| Can test | The failed run of #4377 in its own form. What the runtime does when it does not learn that a client left | What a runtime that passes `request.signal` to the PHP lock does on a disconnect |
+| Cannot test | Any path of the runtime that starts from the client's signal | The form of the failed run: a result here does not compare with those windows |
+
+The flag is needed but not enough: it only gives the runtime the signal. A runtime that does not pass
+`request.signal` to the lock does the same in both forms on the request path. The arms of #4380 are such
+runtimes. A test of a waiter that leaves the queue needs that part of the #1359 fix.
+
+Neither form changes what the platform does: it can cancel the invocation of a request whose client left
+in both.
 
 ## One window
 
@@ -127,7 +145,9 @@ The table was the prediction. The live proof of the old build on 2026-12-24 diff
 client left have the platform outcome `canceled`, an `abort` line and no `settle` line, so `outcome` is
 `cancelled`, not `finished-late`. The site script stopped; it did not run to its end. The PHP lock of a
 cancelled run was not released, so later requests on that isolate queued behind it, and case c was answered
-503 (`shed`, `stuck`) after 1 s. See #1359. `waitedFrom` says whether an `abort` line decided (it arrived through the dispatcher) or the settle totals and lock wait.
+503 (`shed`, `stuck`) after 1 s. See #1359. In the default form the gate hides the disconnect from the runtime;
+the platform can still cancel a request whose client left. `waitedFrom` says whether an `abort` line decided (it
+arrived through the dispatcher) or the settle totals and lock wait.
 If no `abort` line arrives for any case, state that in the result.
 
 For case b, `caseB` in the summary gives each burst: how many of the 24 ran on each isolate, and how many
@@ -179,9 +199,9 @@ explain #4377. The observer and the log settings are on every arm, so they are a
   (`tests/observer.test.mjs`, and the same `tools_test.py` test).
 - Local `workerd` reports a client disconnect to the Worker only for a TCP reset, not for a normal close.
   Whether the edge reports the load client's close is measured by `forced.py`, not known before.
-- The gate builds its own request without the client's signal, as in the failed run. The runtime
-  therefore does not see a disconnect and does not drop an abandoned waiter. The observer listens on the
-  client's request and does see it.
+- In the default form the gate builds its own request without the client's signal, as in the failed run.
+  The runtime therefore does not see a disconnect and does not drop an abandoned waiter. The observer
+  listens on the client's request and does see it in both forms.
 - Anonymous GET pages run in the cached `Pages` entrypoint and would be unattributed. The load uses only
   `/wp-json` reads and POSTs, which run in the default entrypoint.
 - Lock lines carry no client id. They are joined by the invocation id of the log export.

@@ -290,6 +290,13 @@ class Forced(unittest.TestCase):
 class Render(unittest.TestCase):
     a = SimpleNamespace(namespace='ns1', dispatcher='d1', kv='kv1', hyperdrive='hd1', subdomain='sub', window='c1')
 
+    def test_the_client_signal_is_one_added_site_var_and_off_by_default(self):
+        on = SimpleNamespace(**vars(self.a), client_signal=True)
+        with_it, without = tomllib.loads(wfp.site_toml(on)), tomllib.loads(wfp.site_toml(self.a))
+        self.assertEqual(with_it['vars'].pop('GATE_CLIENT_SIGNAL'), 'on')
+        self.assertEqual(with_it, without)
+        self.assertEqual(wfp.dispatcher_toml(on), wfp.dispatcher_toml(self.a))
+
     def test_both_scripts_log_every_request(self):
         for text in (wfp.site_toml(self.a), wfp.dispatcher_toml(self.a)):
             self.assertIn('head_sampling_rate = 1', text)

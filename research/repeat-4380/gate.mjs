@@ -1,6 +1,7 @@
 // The approach A part of the #3827 trial gate. It admits the ledger writes, the audit and the product read,
-// and it builds the inner request the same way as in the failed run of #4377: its own headers only.
-// So the runtime sees no client header and no client disconnect signal through this gate, as in that run.
+// and it builds the inner request with its own headers only, so the runtime sees no client header.
+// GATE_CLIENT_SIGNAL unset: no client disconnect signal either, the form of the failed run of #4377.
+// GATE_CLIENT_SIGNAL "on": the inner request follows the client's signal, as a real client's request does (#4404).
 export function gate(site) {
 	return {
 		async fetch(req, env, ctx) {
@@ -19,7 +20,8 @@ export function gate(site) {
 				headers.set('x-trial-slot', tx?.[3] || '0');
 				url.pathname = '/';
 			} else if (req.method !== 'GET' || !/^\/wp-json\/wc\/store\/v1\/products\/\d+$/.test(url.pathname)) return miss();
-			const result = await site.fetch(new Request(url, { method: req.method, headers }), env, ctx);
+			const signal = env.GATE_CLIENT_SIGNAL === 'on' ? { signal: req.signal } : {};
+			const result = await site.fetch(new Request(url, { method: req.method, headers, ...signal }), env, ctx);
 			if (admin && req.headers.get('x-discard-response') === '1' && result.ok && req.method === 'POST') {
 				await result.arrayBuffer();
 				return new Response(null, { status: 504 });
