@@ -117,7 +117,7 @@ mutant "cancel is a no-op" 'cancel ends the drain at once' \
   'cancel() { if (since !== null) { since = null; gen++; } },' 'cancel() {},'
 # F6: the cron version abort leaves the drain set.
 rmutant "the version abort keeps the drain" 'the cron version abort cancels the drain first' \
-  "			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
+  "					evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
 " ""
 # F7: the cron gate ignores the drain.
 rmutant "a cron leg starts while draining" 'no cron leg starts while the object drains' \

@@ -58,9 +58,7 @@ if (m) {
 // REVIEW-3312-ERNST F6, F7: the cron version abort ends a drain (its own abort must not follow), and no cron leg starts while the
 // object drains. The next tick is armed before the leg (armBeforeRun), so a skipped leg runs at the next alarm.
 {
-	const va = src.indexOf("this.ctx.abort('cron-version');");
-	const before = va > 0 ? src.slice(src.lastIndexOf('if (vp && this.#engine.phpPending === 0', va), va) : '';
-	ok('the cron version abort cancels the drain first', /evictDrain\.cancel\(\);/.test(before));
+	ok('the cron version abort cancels the drain first', /evictDrain\.cancel\(\);[^\n]*\n\s*this\.ctx\.abort\('cron-version'\);/.test(src));
 	ok('the alarm context carries the drain', /const runtimeAlarmContext = \{[^}]*\n\tevictDrain,/.test(src));
 	const go = src.indexOf('const cronGo = (legDue || emailRush)');
 	const decl = src.lastIndexOf('const evicting = !!(workerState.evictDrain && workerState.evictDrain.draining);', go);
