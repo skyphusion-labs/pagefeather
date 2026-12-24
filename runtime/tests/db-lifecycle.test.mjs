@@ -9,7 +9,8 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDbRun, endDbRun, runBound, operatorRun } from '../db-lifecycle.mjs';
+import { withDbRun, endDbRun, runBound, operatorRun, CLOSERS_MAX } from '../db-lifecycle.mjs';
+import { createConnector } from '../connector.mjs';
 
 // A fake mysql-bridge with workerd's rule: a socket belongs to the I/O context that opened it.
 function fakeBridge() {
@@ -119,6 +120,79 @@ test('#1359: an ended run that settles closes its own connection once more', asy
 	assert.deepEqual(closed, ['again']);
 	await withDbRun(db, async () => {});
 	assert.deepEqual(closed, ['again']);
+});
+
+// The real connector over fake connections: each counts the calls that close it.
+function connected() {
+	const made = [];
+	const connector = createConnector(async () => {
+		const c = { closes: 0, destroys: 0, ends: 0, socket: { close() { c.closes++; } }, destroy() { c.destroys++; }, async end() { c.ends++; } };
+		made.push(c);
+		return c;
+	});
+	return { made, connector, db: { reset: connector.reset, end: connector.end, abandon: connector.abandon } };
+}
+
+// A run that opens its connection and then waits until the test lets it settle.
+async function openRun(db, connector) {
+	let finish;
+	const done = withDbRun(db, async () => {
+		await connector.get();
+		await new Promise((r) => { finish = r; });
+	});
+	while (!finish) await new Promise((r) => setImmediate(r));
+	return { done, async settle() { finish(); await done; } };
+}
+
+test('#4412: the second close of an ended run does not touch the connection of the live next run', async () => {
+	const { made, connector, db } = connected();
+	const a = await openRun(db, connector);
+	endDbRun(db);
+	const b = await openRun(db, connector);
+	await a.settle();
+	assert.equal(made[0].closes, 1);
+	assert.deepEqual([made[1].closes, made[1].destroys, made[1].ends], [0, 0, 0]);
+	assert.equal(await connector.get(), made[1]);
+	await b.settle();
+});
+
+for (const [order, first] of [['reverse', 1], ['start', 0]]) {
+	test(`#4412: two ended runs that settle in ${order} order each close their own connection`, async () => {
+		const { made, connector, db } = connected();
+		const runs = [];
+		for (let i = 0; i < 2; i++) {
+			runs.push(await openRun(db, connector));
+			endDbRun(db);
+		}
+		await runs[first].settle();
+		assert.deepEqual(made.map((c) => c.closes), [first === 0 ? 1 : 0, first === 1 ? 1 : 0]);
+		await runs[1 - first].settle();
+		assert.deepEqual(made.map((c) => c.closes), [1, 1]);
+	});
+}
+
+test('#4412: past the cap the oldest ended run loses its second close, and only it', async () => {
+	const { made, connector, db } = connected();
+	const runs = [];
+	for (let i = 0; i <= CLOSERS_MAX; i++) {
+		runs.push(await openRun(db, connector));
+		endDbRun(db);
+	}
+	for (const r of runs) await r.settle();
+	assert.deepEqual(made.map((c) => c.closes), [0, ...Array(CLOSERS_MAX).fill(1)]);
+});
+
+test('#4412: an ended run that settled no longer takes a place under the cap', async () => {
+	const { made, connector, db } = connected();
+	const first = await openRun(db, connector);
+	endDbRun(db);
+	for (let i = 0; i < CLOSERS_MAX; i++) {
+		const r = await openRun(db, connector);
+		endDbRun(db);
+		await r.settle();
+	}
+	await first.settle();
+	assert.equal(made[0].closes, 1);
 });
 
 // The log lines of one call.

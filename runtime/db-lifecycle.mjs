@@ -11,6 +11,7 @@
 const generations = new WeakMap();
 const generationOf = (h) => generations.get(h) || 0;
 const closers = new WeakMap(); // handler -> Map(run generation -> the second close of that ended run's connection)
+export const CLOSERS_MAX = 4;
 const tracked = new WeakMap(); // handler -> the counts of the operator run that holds it (#4412)
 
 /** The run that used dbHandler was ended while it may still be in a query: destroy its connection, and fence its handle. */
@@ -29,7 +30,11 @@ export function endDbRun(dbHandler) {
 		const again = typeof dbHandler.abandon === 'function' ? dbHandler.abandon() : undefined;
 		if (typeof again === 'function') {
 			if (!closers.has(dbHandler)) closers.set(dbHandler, new Map());
-			closers.get(dbHandler).set(ended, again);
+			const waiting = closers.get(dbHandler);
+			waiting.set(ended, again);
+			// A run that never settles would keep its connection object for the life of the isolate. Past the cap the oldest
+			// entry is dropped: it loses only the second close.
+			if (waiting.size > CLOSERS_MAX) waiting.delete(waiting.keys().next().value);
 		}
 	} catch {
 		// the connection is another context's and cannot be closed from here: it is forgotten all the same

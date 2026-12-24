@@ -111,8 +111,12 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 			destroy(c);
 			if (pending) pending.then(destroy, () => {});
 			// The close above can fail without a sound from another request's context. The run's own context calls this later.
+			// With no connection yet, there is nothing to close again: one that lands later is closed where it lands (above,
+			// and the bridge's own check), with no second close. On the lean client the second close is socket.close()
+			// (destroy() returns at once). A mysql2 connection has no `socket` field: there it is destroy() once more.
+			if (!c) return undefined;
 			return () => {
-				try { c?.socket?.close?.()?.catch?.(() => {}); } catch { /* already closed */ }
+				try { c.socket?.close?.()?.catch?.(() => {}); } catch { /* already closed */ }
 				destroy(c);
 			};
 		},

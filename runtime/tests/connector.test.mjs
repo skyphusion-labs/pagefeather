@@ -194,3 +194,13 @@ test('#1359 queryTimeoutMs: 30 s by default; DB_QUERY_TIMEOUT_MS overrides; inva
 	assert.equal(c.queryTimeoutMs({ DB_QUERY_TIMEOUT_MS: '0' }), 30000);
 	assert.equal(c.queryTimeoutMs({ DB_QUERY_TIMEOUT_MS: '9999999' }), 600000, 'at most 10 minutes');
 });
+
+test('#4412: abandon() gives a second close only when there was a connection', async () => {
+	const k = createConnector(async () => ({ destroy() {} }));
+	assert.equal(k.abandon(), undefined);
+	const connecting = k.get();
+	assert.equal(k.abandon(), undefined);
+	await connecting;
+	await k.get();
+	assert.equal(typeof k.abandon(), 'function');
+});
