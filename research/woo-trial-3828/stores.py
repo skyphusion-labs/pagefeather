@@ -106,7 +106,7 @@ def replace_line(text, pattern, new):
 def store_config(template, name, origin, sink, fault):
     """The rendered b-dosql config (deploy/render-conf.sh) with the changes the trial needs, and no other."""
     host = sink.removeprefix('https://')
-    text = replace_line(template, r'^name = ".*"$', f'name = "{name}"')
+    text = replace_line(template, r'^name = "(?!PHP_RUNTIME")[^"]*"$', f'name = "{name}"')
     text = replace_line(text, r'^main = "index\.js"$', 'main = "woo-entry.js"')
     # Without global_fetch_strictly_public a fetch to another workers.dev Worker on the account fails (error 1042).
     text = replace_line(text, r'^compatibility_flags = .*$',

@@ -136,6 +136,8 @@ run_worker_first = ["/_pf/*"]
 SITE_ORIGIN = "https://pfwoo.example.workers.dev"
 SITE_NAME = "pfwoo"
 HTTP_ALLOW_HOSTS = "api.wordpress.org"
+[[durable_objects.bindings]]
+name = "PHP_RUNTIME"
 '''
 
 
@@ -145,6 +147,7 @@ class Staging(unittest.TestCase):
         for line in ('run_worker_first = true', 'global_fetch_strictly_public', 'FAULT_INJECT = "sql-fail"',
                      'HTTP_ALLOW_HOSTS = "api.wordpress.org,s.b.workers.dev"', 'main = "woo-entry.js"'):
             self.assertIn(line, text)
+        self.assertIn('name = "PHP_RUNTIME"', text)
         self.assertNotIn('FAULT_INJECT', stores.store_config(TEMPLATE, NAME, 'https://a.b.workers.dev',
                                                              'https://s.b.workers.dev', False))
         with self.assertRaises(stores.Refused):
