@@ -23,6 +23,8 @@ export const OBSERVABILITY = Object.freeze({
 });
 
 export class Refusal extends Error {}
+// No readable reply: a write that was sent may have arrived.
+class NoReply extends Refusal {}
 const refuse = message => { throw new Refusal(message); };
 
 export function readSecrets(path) {
@@ -62,7 +64,7 @@ function client({ token, account, name, fetchImpl }) {
       response = await fetchImpl(API + script + path, init);
       reply = await response.json();
     } catch {
-      refuse(`${method} ${label}: no readable reply`);
+      throw new NoReply(`${method} ${label}: no readable reply`);
     }
     if (!response.ok || reply?.success !== true) {
       const codes = (reply?.errors ?? []).map(e => e?.code).filter(Number.isInteger).join(',');
@@ -120,7 +122,10 @@ export async function switchToDirect(options, { fetchImpl = fetch, say = console
   const form = new FormData();
   form.append('settings', new Blob([JSON.stringify({ bindings: [...kept.map(b => ({ type: 'inherit', name: b.name })), ...added] })], { type: 'application/json' }));
   say(`before: version ${before.version}, ${before.bindings.length} bindings`);
-  await call('PATCH', '/settings', 'settings', form);
+  await call('PATCH', '/settings', 'settings', form).catch(error => {
+    if (error instanceof NoReply) refuse(`${error.message}. The write may have arrived, so the Worker can be changed; the version before was ${before.version}.`); // guard:noreply
+    throw error;
+  });
 
   // From here the Worker is changed. A failed read back names the version to go back to.
   const changed = message => refuse(`${message}. The Worker WAS changed; the version before was ${before.version}.`);
@@ -135,7 +140,10 @@ export async function switchToDirect(options, { fetchImpl = fetch, say = console
   const moved = changedBindings(before.bindings, after.bindings);
   if (moved.length) changed(`bindings lost or changed: ${moved.join(', ')}`); // guard:lost
 
-  await call('PATCH', '/script-settings', 'script settings', { observability: OBSERVABILITY });
+  await call('PATCH', '/script-settings', 'script settings', { observability: OBSERVABILITY }).catch(error => {
+    changed(error.message); // guard:logswrite
+    throw error;
+  });
   const logs = await call('GET', '/script-settings', 'script settings');
   if (logs?.observability?.logs?.invocation_logs !== true || logs.observability.enabled !== true) changed('Workers Logs with invocation logs does not read back');
   if (!isDeepStrictEqual(logs.tags ?? null, scriptSettings?.tags ?? null)) changed('the Worker tags moved');

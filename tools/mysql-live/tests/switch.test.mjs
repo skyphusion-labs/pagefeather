@@ -44,6 +44,8 @@ function cloudflare(fault = {}) {
     const path = url.slice(url.indexOf('/site1') + 6);
     const ok = result => new Response(JSON.stringify({ success: true, result }));
     if (init.method === 'PATCH') {
+      // The write arrives, and then the reply is lost.
+      const reply = () => { if (fault.noReply === path) throw new TypeError(`cut ${PASSWORD}`); return ok({}); };
       if (fault.fail === path) return new Response(JSON.stringify({ success: false, errors: [{ code: 10021, message: `bad ${PASSWORD}` }] }), { status: 400 });
       if (path === '/settings') {
         const sent = JSON.parse(await init.body.get('settings').text());
@@ -57,7 +59,7 @@ function cloudflare(fault = {}) {
         state.writes.push(JSON.parse(init.body));
         if (!fault.logsOff) state.script.observability = JSON.parse(init.body).observability;
       }
-      return ok({});
+      return reply();
     }
     if (path === '/deployments') return ok({ deployments: [{ created_on: '2026-12-24T00:00:00Z', versions: [{ version_id: version(state.n), percentage: 100 }] }] });
     if (path.startsWith('/versions/')) return ok({ resources: { bindings: state.bindings } });
@@ -156,6 +158,16 @@ test('refuses on read back: placement moved, no new version, logs not on', async
 
 test('an error reply that echoes the password is not printed', async () => {
   refused(await run({ fail: '/settings' }), /PATCH settings: HTTP 400 code 10021/, 0);
+});
+
+test('a write with no readable reply says the Worker can be changed and names the version before', async () => {
+  refused(await run({ noReply: '/settings' }), new RegExp(`PATCH settings: no readable reply.*can be changed; the version before was ${version(1)}`), 1);
+});
+
+test('a lost or refused logs write says the Worker was changed and names the version before', async () => {
+  const before = new RegExp(`PATCH script settings: .*WAS changed; the version before was ${version(1)}`);
+  refused(await run({ noReply: '/script-settings' }), before, 2);
+  refused(await run({ fail: '/script-settings' }), before, 1);
 });
 
 test('the command line prints no secret and refuses a wrong account', () => {

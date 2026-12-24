@@ -20,6 +20,11 @@ FAKE_LOAD = '''import json, os, time
 mode, level = os.environ["LOAD_MODE"], int(os.environ["LEVELS"])
 with open(os.environ["CALLS"], "a") as f:
     f.write("%s %d setup=%s seconds=%s woo=%s\\n" % (mode, level, os.environ["SETUP"], os.environ["SECONDS"], os.environ["WOO"]))
+if os.environ.get("UNREADABLE"):
+    locked = os.path.join(os.path.dirname(os.environ["ERRLOG"]), "locked")
+    if not os.path.exists(locked):
+        open(locked, "w").close()
+        os.chmod(locked, 0)
 bad = os.environ.get("FAIL_STEP") == "%s-%d" % (mode, level)
 with open(os.environ["ERRLOG"], "a") as f:
     f.write(json.dumps({"users": level, "k": "browse", "c": 503, "t0": 1798070400.0, "s": 1.5, "h": {"cf-ray": "abc123-LAX"}}) + "\\n")
@@ -40,7 +45,11 @@ echo " 1  0      0      1      1      1    0    0     0     0    1    1 40  7 53
 '''
 # The stand-in makes its own dummy values, so this test holds none and writes none.
 MAKE_CREDS = '''umask 077
-printf 'B=%s\\nADMIN_PASSWORD=Admin%s%s\\nSPIKE_TOKEN=Spike%s%s\\n' "$1" $RANDOM $RANDOM $RANDOM $RANDOM > "$2"
+printf 'B=%s\\nADMIN_PASSWORD=Admin%05d%05d\\nSPIKE_TOKEN=Spike%05d%05d\\n' "$1" $RANDOM $RANDOM $RANDOM $RANDOM > "$2"
+'''
+# Puts one character at the end of one value, as written.
+APPEND = '''while IFS= read -r l; do case $l in "$1="*) printf '%s%s\\n' "$l" "$2" ;; *) printf '%s\\n' "$l" ;; esac; done < "$3" > "$3.new"
+mv "$3.new" "$3"
 '''
 
 
@@ -68,7 +77,7 @@ class Job(unittest.TestCase):
             os.chmod(path, 0o755)
         self.repo = repo
 
-    def run_job(self, sha=None, site='https://site1.acct.workers.dev', **env):
+    def run_job(self, sha=None, site='https://site1.acct.workers.dev', bad=None, **env):
         with open(os.path.join(TOOL, 'load-job.sh')) as f:
             text = f.read().replace('\nPF_SHA=__PF_SHA__\n', '\nPF_SHA=%s\n' % (sha or self.sha))
         job = os.path.join(self.d, 'job.sh')
@@ -76,13 +85,17 @@ class Job(unittest.TestCase):
             f.write(text)
         creds = os.path.join(self.rt, 'creds.env')
         subprocess.run(['bash', '-c', MAKE_CREDS, 'make-creds', site, creds], check=True)
+        if bad:  # one character outside the safe set, at the end of one value
+            subprocess.run(['bash', '-c', APPEND, 'append', bad[0], bad[1], creds], check=True)
         made = dict(line.split('=', 1) for line in self.read(creds).splitlines())
+        if bad:
+            self.assertTrue(made[bad[0]].endswith(bad[1]), 'the bad character did not reach the file')
         self.calls = os.path.join(self.d, 'calls')
         full = dict(PATH=self.bin + ':' + os.environ['PATH'], BOX_ROOT=self.rt, PF_REPO_URL=self.repo, CALLS=self.calls, ACT_PAUSE_S='0', **env)
         r = subprocess.run(['bash', job], env=full, capture_output=True, text=True, timeout=120)
         self.token = made['SPIKE_TOKEN']
         for value in (made['ADMIN_PASSWORD'], self.token):
-            self.assertGreater(len(value), 8)
+            self.assertGreaterEqual(len(value), 15)
             self.assertNotIn(value, r.stdout + r.stderr)
         return r
 
@@ -137,6 +150,28 @@ class Job(unittest.TestCase):
     def test_ships_nothing_when_a_secret_is_in_the_output(self):
         self.refused(23, LEAK='1')
         self.assertFalse(os.path.exists(os.path.join(self.rt, 'out', 'out.tgz')))
+
+    def test_ships_nothing_when_the_scan_cannot_read_a_file(self):
+        # A real read error from grep: one staged file has mode 0.
+        r = self.refused(23, UNREADABLE='1')
+        self.assertFalse(os.path.exists(os.path.join(self.rt, 'out', 'out.tgz')))
+        self.assertIn('the secret scan failed (grep exit 2); nothing shipped', r.stdout)
+
+    def test_refuses_a_value_outside_the_safe_set_before_the_job_starts(self):
+        # A space, a plus, an ampersand, a quote and a backslash: each has another written form somewhere.
+        for name in ('ADMIN_PASSWORD', 'SPIKE_TOKEN'):
+            for char in (' ', '+', '&', '"', '\\'):
+                shutil.rmtree(self.rt)
+                os.makedirs(self.rt)
+                r = self.refused(9, bad=(name, char))
+                self.assertIn(name + ' has a character outside', r.stdout)
+                self.assertEqual(self.read(self.calls + '.curl'), '')
+
+    def test_the_dummy_values_have_a_fixed_length(self):
+        # RANDOM as an ordinary variable with a small number, the case that was too short.
+        path = os.path.join(self.d, 'small.env')
+        subprocess.run(['bash', '-c', 'unset RANDOM; RANDOM=7\n' + MAKE_CREDS, 'make-creds', 'x', path], check=True)
+        self.assertEqual([len(line.split('=', 1)[1]) for line in self.read(path).splitlines()[1:]], [15, 15])
 
 
 class Join(unittest.TestCase):

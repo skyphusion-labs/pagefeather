@@ -10,7 +10,7 @@ run() { SWITCH_UNDER_TEST="file://$PWD/$mutant" node --test tests/switch.test.mj
 cp switch.mjs "$mutant"
 run || { echo "FAIL: the unchanged copy does not pass, so a red result would prove nothing"; exit 1; }
 failed=0
-for guard in account mode host source stale stays stayed lost settings; do
+for guard in account mode host source stale stays stayed lost settings noreply logswrite; do
   [ "$(grep -c "// guard:$guard\$" switch.mjs)" = 1 ] || { echo "FAIL: guard:$guard is not on exactly one line"; failed=1; continue; }
   grep -v "// guard:$guard\$" switch.mjs > "$mutant"
   node --check "$mutant" || { echo "FAIL: guard:$guard leaves a file that does not parse"; failed=1; continue; }

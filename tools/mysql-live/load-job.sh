@@ -9,7 +9,10 @@
 # Order: activate WooCommerce and read it back, then cached-sbjs, cached and nocache, each at 1 and 100 users for 60 s,
 # with the client CPU of every second. It writes products and orders into the site: test sites only.
 # Exit: 9 bad PF_SHA or creds; 10 tools; 12 clone; 13 activation; 14 read back; 22 a step failed or every request of a
-# step failed; 23 a secret was found in the output (nothing is shipped). What was measured before a stop still ships.
+# step failed; 23 the secret scan found a secret or did not work (nothing is shipped). What was measured before a stop
+# still ships, but only after a scan that answered "nothing found".
+# ADMIN_PASSWORD and SPIKE_TOKEN may hold only A-Z a-z 0-9 . _ ~ - (the generated ones are hex). No such value has an
+# escaped or URL-encoded second form, so the scan of the written form is enough (#4519).
 set -uo pipefail
 umask 077
 PF_SHA=__PF_SHA__
@@ -25,15 +28,26 @@ stop() { echo "$2" > "$OUT/STOP.txt"; echo "stop $1: $2"; exit "$1"; }
 finish() {
   local rc=$?
   [ -z "$VMSTAT_PID" ] || kill "$VMSTAT_PID" 2>/dev/null
-  # The positive control: the pattern file must find itself, or the scan proves nothing.
-  if [ -s "$PATTERNS" ] && ! grep -qF -f "$PATTERNS" "$PATTERNS"; then rc=23; fi
-  if [ -s "$PATTERNS" ] && grep -rqF -f "$PATTERNS" "$ST"; then
-    echo "a secret is in the output; nothing shipped" > "$OUT/STOP.txt"; rc=23
-  elif [ "$rc" != 23 ]; then
-    tar -czf "$OUT/out.tgz" -C "$ST" . || rc=22
-  fi
+  # With no patterns the job stopped before it measured anything, and there is nothing to ship.
+  if [ -s "$PATTERNS" ]; then scan_and_ship; fi
   rm -f "$PATTERNS"
   exit "$rc"
+}
+
+withhold() { echo "$1; nothing shipped" >> "$OUT/STOP.txt"; echo "$1; nothing shipped"; rc=23; }
+
+# Ships only when grep answers exactly 1, "nothing found". 0 is a match, anything else is a scan that did not work.
+scan_and_ship() {
+  local found
+  # The positive control: the pattern file must find itself, or the scan proves nothing.
+  grep -qF -f "$PATTERNS" "$PATTERNS"; found=$?
+  [ "$found" = 0 ] || { withhold "the secret scan could not find its own values (grep exit $found)"; return; }
+  grep -rqF -f "$PATTERNS" "$ST"; found=$?
+  case $found in
+    1) tar -czf "$OUT/out.tgz" -C "$ST" . || rc=22 ;;
+    0) withhold "a secret is in the output" ;;
+    *) withhold "the secret scan failed (grep exit $found)" ;;
+  esac
 }
 trap finish EXIT
 
@@ -45,6 +59,9 @@ done < "$RT/creds.env"
 # The admin password and the token go only to a workers.dev site.
 [[ $B =~ ^https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]] || stop 9 "B is not an https workers.dev site without a path"
 [ -n "$ADMIN_PASSWORD" ] && [ -n "$SPIKE_TOKEN" ] || stop 9 "ADMIN_PASSWORD or SPIKE_TOKEN is empty"
+SAFE='^[A-Za-z0-9._~-]+$'
+[[ $ADMIN_PASSWORD =~ $SAFE ]] || stop 9 "ADMIN_PASSWORD has a character outside A-Za-z0-9._~-"
+[[ $SPIKE_TOKEN =~ $SAFE ]] || stop 9 "SPIKE_TOKEN has a character outside A-Za-z0-9._~-"
 printf '%s\n%s\n' "$ADMIN_PASSWORD" "$SPIKE_TOKEN" > "$PATTERNS"
 
 for tool in git python3 curl vmstat; do
