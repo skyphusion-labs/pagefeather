@@ -239,6 +239,9 @@ const mutants = [
   ['O66', ops, "if (!worker?.mark || !ofThisAdd) refuse(", "await takesLogin(ctx, paths, id); if (!worker?.mark || !ofThisAdd) refuse(", opsTests, '#4488 no password goes'],
   ['O67', ops, "redirect: 'manual', signal: AbortSignal.timeout(30000) });", "redirect: 'manual' });", opsTests, '#4488 the subdomain read'],
   ['O68', ops, "|| !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)", "", opsTests, '#4488 the subdomain read'],
+  ['O69', ops, "${finishable", "${false", opsTests, '#4488 an unconfirmed login names finish'],
+  ['O70', ops, "['unknown', 'partial'].includes(state) && ", "", opsTests, '#4488 an unconfirmed login with no way to finish'],
+  ['O71', ops, "} catch { /* refused below: an error can hold a header value */ }", "} catch (error) { throw error; }", opsTests, '#4488 a failed subdomain read'],
   ['O51', ops, "catch (error) { if (error.code === 'ENOENT') continue; throw error; }", "catch (error) { throw error; }", opsTests, "#4350 finish gets past"],
   // The versions in the capabilities reply (#4248).
   ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],

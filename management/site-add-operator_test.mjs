@@ -61,7 +61,11 @@ function account() {
       return Promise.resolve(reply(null));
     }
     if (path === '/workers/scripts') return Promise.resolve(reply([...state.scripts.keys()].map(name => ({ id: name }))));
-    if (path === '/workers/subdomain') { state.signal = options.signal; return Promise.resolve(reply({ subdomain: state.subdomain })); }
+    if (path === '/workers/subdomain') {
+      state.asked = options;
+      if (state.lost) return Promise.reject(new TypeError(`bad header ${options.headers.authorization}`));
+      return Promise.resolve(reply({ subdomain: state.subdomain }));
+    }
     if (second === 'scripts') return Promise.resolve(reply({ tags: state.scripts.get(third) }));
     if (path === '/workers/workers') return Promise.resolve(reply(state.reservations));
     if (path === '/storage/kv/namespaces') return Promise.resolve(reply(state.kv));
@@ -392,7 +396,7 @@ Deno.test('#4488 only an accepted login settles the add', () =>
     await ready(f);
     const cookie = 'wordpress_logged_in_x=1; path=/';
     for (const [login, pattern] of [
-      [{ status: 302, location: '/wp-admin/install.php' }, /did not confirm.*HTTP 302.*Try again later/],
+      [{ status: 302, location: '/wp-admin/install.php' }, /did not confirm.*HTTP 302.*add finish --yes/],
       [{ status: 302, cookie: 'wordpress_logged_in_x=%20; path=/' }, /did not confirm/],
       [{ status: 302, cookie: 'wordpress_logged_in_x=1; Max-Age=0' }, /did not confirm/],
       [{ status: 200 }, /did not accept.*not finished, or the password was changed.*left_as_named/],
@@ -448,8 +452,61 @@ Deno.test('#4488 the subdomain read has a time limit, and only a checked name ma
       f.provider.subdomain = subdomain;
       await unsettled(f, /subdomain of the account was not read/);
     }
-    assert.ok(f.provider.signal instanceof AbortSignal);
+    assert.ok(f.provider.asked.signal instanceof AbortSignal);
+    assert.equal(f.provider.asked.redirect, 'manual');
     assert.deepEqual(f.provider.sent, []);
+  }));
+
+Deno.test('#4488 a failed subdomain read shows no token', () =>
+  setup(async f => {
+    await ready(f);
+    f.provider.lost = true;
+    await unsettled(f, /subdomain of the account was not read/);
+    await assert.rejects(settled(f), error => !error.message.includes(TOKEN) && !String(error.cause).includes(TOKEN));
+    assert.ok(!f.lines.join('\n').includes(TOKEN));
+    assert.deepEqual(f.provider.sent, []);
+  }));
+
+const ACCEPTED = { status: 302, cookie: 'wordpress_logged_in_x=1; path=/' };
+for (const [kind, login] of [['a redirect to the installer', { status: 302, location: '/wp-admin/install.php' }],
+  ['a 404', { status: 404 }], ['no answer', null]]) {
+  Deno.test('#4488 an unconfirmed login names finish, and finish then settle work: ' + kind, () =>
+    setup(async f => {
+      await ready(f);
+      f.provider.login = login;
+      await unsettled(f, /did not confirm.*Run "add finish --yes".*add settle --state partial --evidence left_as_named/);
+      // The CLI removes its records when the resume ends well.
+      await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), `
+import { rmSync } from 'node:fs';
+for (const suffix of ['', '.upload']) rmSync(${JSON.stringify(f.paths.retry)} + suffix);
+process.stdout.write(${JSON.stringify(replyOf(0, STEPS))});
+`);
+      assert.equal((await f.add('finish', ['--yes'])).code, 0);
+      f.provider.login = ACCEPTED;
+      assert.equal((await settled(f)).code, 0);
+      assert.equal(await f.siteRow(), 'active');
+    }));
+}
+
+Deno.test('#4488 an unconfirmed login with no way to finish does not name it', () =>
+  setup(async f => {
+    await f.secrets();
+    await f.old();
+    f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+    f.provider.login = { status: 404 };
+    const later = /did not confirm(?!.*add finish).*Try again later.*add settle --state partial --evidence left_as_named/;
+    // No retry file, and a completed reply.
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    await unsettled(f, later);
+    // The records are there, and the reply says completed.
+    await f.records();
+    await unsettled(f, later);
+    // The records are there, and "finish" is not for a failed add.
+    await Deno.remove(f.paths.envelope);
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named'])).code, 0);
+    await refused(settled(f), later);
+    assert.equal((await f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named'])).code, 0);
+    await refused(settled(f), /Run "add finish --yes"/);
   }));
 
 const STEPS = ['probe', 'reservation', 'bucket', 'kv', 'script', 'route', 'install'];

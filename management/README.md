@@ -359,11 +359,12 @@ If a run was killed:
    configuration first. No operator command changes a `running` add.
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
-   `add settle --state completed --evidence site_answers`. It logs in to the site
-   as `admin` with the saved password.
+   `add settle --state completed --evidence site_answers`. It logs in to the
+   site as `admin` with the saved password.
 4. If `finish` says that the install is shown as finished, run
    `add settle --state completed --evidence site_answers` first. It checks that
-   the site takes the saved login, and it changes nothing when it refuses. Only when `add inspect` lists no
+   the site takes the saved login, and it changes nothing when it refuses.
+   Only when `add inspect` lists no
    Worker with the site name, run `add remove --yes`, then
    `add settle --state failed --evidence nothing_left`. When `inspect` lists a
    bucket or a KV namespace of this add, `remove` also needs `--delete-site`: add
@@ -380,12 +381,16 @@ If a run was killed:
    - It is the finished site: run
      `add settle --state completed --evidence site_answers`.
    - `settle` says that the site did not accept the login: the install is not
-     finished, or the password was changed. Do not delete it for this reason. Set
-     the saved password again and run `settle` again, or keep the site with
+     finished, or the password was changed. Do not delete it for this reason.
+     Set the saved password again and run `settle` again, or keep the site with
      `add settle --state failed --evidence left_as_named`.
-   - The site does not answer: do not delete it. Try again later, or keep it with
-     `add settle --state partial --evidence left_as_named`. `finish` can then run
-     again.
+   - `settle` says that the site did not confirm the login, for example because
+     it does not answer. Do not delete it. Run `add finish --yes` when all of
+     these are true: the add is `unknown` or `partial`, the retry file and its
+     upload record are there, and the install is not shown as finished. It can
+     install WordPress and turn on the route. Then run `settle` again. In each
+     other case, try again later. To keep the add for later, run
+     `add settle --state partial --evidence left_as_named`.
    - You are sure that the site and its data are not needed: run
      `add remove --delete-site --yes`, then
      `add settle --state failed --evidence nothing_left`.
@@ -405,10 +410,11 @@ Limits:
   `<write root>/<operation id>/admin.json`.
 - A login that needs more than the password, or that is not at `wp-login.php`,
   makes `site_answers` refuse.
-- A half-finished install is refused. WordPress writes its options before it
-  makes the administrator user, so such a site can show a login page, and no
-  login works. `finish` does not repair it. Keep it with `left_as_named`, or
-  remove it with `remove --delete-site --yes` when its data is not needed.
+- An install that stopped before the administrator user was made is refused,
+  because no login works. An install that stopped after that can be accepted, as
+  the resume of the CLI accepts it. When the site does not accept the login,
+  `finish` does not repair it: keep it with `left_as_named`, or remove it with
+  `remove --delete-site --yes` when its data is not needed.
 - If the machine stops after the CLI removed the records and before the reply was
   saved, `site_answers` is refused. Settle the add with `left_as_named`, or
   remove what is left by hand and then settle it with `nothing_left`. `add

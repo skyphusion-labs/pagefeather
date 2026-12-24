@@ -45,10 +45,12 @@ grep -qiE 'WordPress.{0,12}Installation|already installed|Success' "$A" && { ech
 [ "$G" = 0 ] || exit 1
 # #4488: what a site answers before its install, with no token. "add settle --evidence site_answers" of the management
 # command takes only a login (verifyAdminLogin of the CLI). The answers are printed, and the login must not succeed.
+# A change of deploy/provision/standalone.mjs alone does not run this job (the paths filter of opcache-build.yml).
 ask() { # <label> <path> [curl arguments]
   local label=$1 u=$2 c; shift 2
   c=$(curl -q -s --path-as-is -o /dev/null -D "$H" -w '%{http_code}' --max-time 120 "$@" "$B$u")
   echo "deploy-flow: empty database: $label answered $c, Location: $(sed -n 's/^[Ll]ocation: *//p' "$H" | tr -d '\r')"
+  case "$c" in 000|5??) echo "deploy-flow: FAIL: empty database: $label answered $c, so nothing was measured"; exit 1 ;; esac
 }
 saved_login() { # prints what the check of the CLI says about the operator login
   PW="$PW" ORIGIN="$B" node --input-type=module -e "import { verifyAdminLogin } from '../deploy/provision/standalone.mjs';
@@ -65,6 +67,7 @@ grep -iE '^set-cookie:[[:space:]]*wordpress_logged_in_[^=;]*=[^;[:space:]]' "$H"
   && { echo "deploy-flow: FAIL: the login POST on an empty database sets a login cookie"; exit 1; }
 v=$(saved_login) || { echo "deploy-flow: FAIL: verifyAdminLogin did not run"; exit 1; }
 echo "deploy-flow: empty database: verifyAdminLogin $v"
+case "$v" in *'no answer'*) echo "deploy-flow: FAIL: verifyAdminLogin got no answer on the empty database"; exit 1 ;; esac
 case "$v" in refused:*) ;; *) echo "deploy-flow: FAIL: verifyAdminLogin accepts a login on an empty database"; exit 1 ;; esac
 # The operator's install, right after those refusals, must be the FIRST install: "already" here means a stranger got in.
 curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" -o "$A" || { echo "deploy-flow: /_install failed"; exit 1; }

@@ -275,13 +275,19 @@ async function siteOrigin(ctx, site) {
 
 // The site must take the saved login. A page that answers does not show a finished install:
 // WordPress writes its options before it makes the administrator user (#4488).
-async function takesLogin(ctx, paths, site) {
+async function takesLogin(ctx, paths, site, state) {
   const password = await savedPassword(paths, site);
   const login = await verifyAdminLogin({ origin: await siteOrigin(ctx, site), password, fetchImpl: ctx.fetchImpl });
   if (!login.ok) {
-    refuse(login.rejected
-      ? `The site did not accept the saved administrator login: the install is not finished, or the password was changed. Set the password in ${paths.admin} again for the user admin, or end the add with "add settle --state failed --evidence left_as_named", which keeps what is there. Nothing was changed.`
-      : `The site did not confirm the saved administrator login. ${login.reason}. Try again later. If it stays so, the install can be unfinished: end the add with "add settle --state failed --evidence left_as_named", which keeps what is there. Nothing was changed.`);
+    if (login.rejected) {
+      refuse(`The site did not accept the saved administrator login: the install is not finished, or the password was changed. Set the password in ${paths.admin} again for the user admin, or end the add with "add settle --state failed --evidence left_as_named", which keeps what is there. Nothing was changed.`);
+    }
+    // "finish" can still install the site when it runs on this add: keep that way open.
+    const finishable = ['unknown', 'partial'].includes(state) && await exists(paths.retry) &&
+      await exists(paths.retry + '.upload') && !await finished(paths, site);
+    refuse(`The site did not confirm the saved administrator login. ${login.reason}. ${finishable
+      ? 'Run "add finish --yes": it can install WordPress and turn on the route. To keep the add for later,'
+      : 'Try again later, or keep the add:'} use "add settle --state partial --evidence left_as_named". Nothing was changed.`);
   }
 }
 
@@ -329,7 +335,7 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
     // one attempt tag on the Worker take their place. A nonce that is there must match.
     const ofThisAdd = nonce ? worker?.ours : worker?.attempts === 1 && await saidCompleted(paths, id);
     if (!worker?.mark || !ofThisAdd) refuse('The Worker of this name is not shown to be of this add. Nothing was changed.');
-    await takesLogin(ctx, paths, id);
+    await takesLogin(ctx, paths, id, row.state);
   } else {
     await read();
     out('What is listed above stays in the account. The site name stays held.');
@@ -356,7 +362,7 @@ async function remove({ options, profile, paths, out, ctx, id, sleep }, { row, s
   const ran = await exists(paths.retry + '.upload') || await finished(paths, id);
   const held = own.some(item => item.kind === 'worker' || (ran && (item.kind === 'kv' || item.kind === 'bucket')));
   if (!options.deleteSite && held) {
-    refuse('A site can be there: what was found is listed above and stays. If the site works, use "add settle --state completed --evidence site_answers". To keep what is listed when that command is refused or there is no Worker, use "add settle --state failed --evidence left_as_named". To delete it with its data, add --delete-site --yes. Nothing was deleted.');
+    refuse('A site can be there: what was found is listed above and stays. If the site works, use "add settle --state completed --evidence site_answers". To keep what is listed when that command is refused or there is no Worker, use "add settle --state partial --evidence left_as_named". To delete it with its data, add --delete-site --yes. Nothing was deleted.');
   }
   if (!options.yes) refuse(`Add --yes to delete the ${own.length} of this add, with their data. Nothing was deleted.`);
   const left = await removeOwn(ctx, id, nonce, reading, sleep);
