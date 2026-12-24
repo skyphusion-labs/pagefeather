@@ -72,13 +72,15 @@ async function remove(item) {
 }
 
 async function cleanup(file, control) {
+  if (!control) return { lines: ['give a control bucket, so nothing was deleted'], good: false };
   const { resources } = JSON.parse(readFileSync(file, 'utf8'));
   const accounts = [...new Set(resources.map(item => item.account))];
   if (!resources.length) return { lines: ['nothing is recorded, so nothing was read or deleted'], good: true };
   if (resources.some(item => item.name === control)) return { lines: ['the control is a resource of the run'], good: false };
   const held = async () => {
     for (const account of accounts) {
-      if (!(await read(account, `/r2/buckets/${control}`)).ok) return false;
+      const found = await read(account, `/r2/buckets/${control}`);
+      if (!found.ok || found.result?.name !== control) return false;
     }
     return true;
   };

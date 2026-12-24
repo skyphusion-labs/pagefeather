@@ -33,7 +33,8 @@ Deno.test('the site add client fails when the provider refuses the reservation',
   const one = await steps('refuse-reserve');
   await assert.rejects(one.done, /The add did not complete/);
   assert.deepEqual(one.names(), upToApprove);
-  assert.deepEqual(one.provider().workers, {});
+  const { workers, scripts, buckets } = one.provider();
+  assert.deepEqual([workers, scripts, buckets], [{}, {}, []]);
 });
 
 Deno.test('the cleanup deletes what the run recorded and nothing else', async () => {
@@ -58,6 +59,8 @@ Deno.test('the cleanup deletes what the run recorded and nothing else', async ()
     await write('resources.json', { resources: [...resources, { kind: 'worker', account, name: 'foreign' },
       { kind: 'bucket', account, name: 'reused', created: '2025-01-01T00:00:00Z' }] });
 
+    const noName = await cleanup({ dir, token: 'offline-write-token', control: '' });
+    assert.deepEqual(noName, { good: false, line: ['give a control bucket, so nothing was deleted'] });
     const refusedControl = await cleanup({ dir, token: 'offline-write-token', control: 'absent' });
     assert.equal(refusedControl.good, false);
     assert.deepEqual(Object.keys((await json('provider.json')).workers).sort(), ['foreign', 'pf-client-add']);
@@ -73,5 +76,86 @@ Deno.test('the cleanup deletes what the run recorded and nothing else', async ()
     const left = await json('provider.json');
     assert.deepEqual(Object.keys(left.workers), ['foreign']);
     assert.deepEqual(left.buckets.sort(), ['control', 'reused']);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+const providerUrl = new URL('../tests/integration/site-add-provider.mjs', import.meta.url).href;
+const api = 'https://api.cloudflare.com/client/v4/accounts/' + 'a'.repeat(32);
+const moduleUrl = code => 'data:text/javascript,' + encodeURIComponent(code);
+
+// node with the preload, under a shell: the kill fault also kills the parent of the CLI.
+async function preloaded(env, code, before = []) {
+  const done = await new Deno.Command('/bin/sh', { args: ['-c', 'node "$@"; status=$?; exit $status', 'sh',
+    ...before.map(one => '--import=' + moduleUrl(one)), '--import=' + providerUrl, '--input-type=module', '-e', code],
+    env, stdout: 'piped', stderr: 'piped' }).output();
+  const text = bytes => new TextDecoder().decode(bytes);
+  return { success: done.success, out: text(done.stdout), err: text(done.stderr) };
+}
+
+Deno.test('the kill fault kills one time, and a later upload goes through', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'pf-add-kill-' });
+  const sleepers = [];
+  try {
+    const state = join(dir, 'provider.json'), pidFile = join(dir, 'service.pid');
+    await Deno.writeTextFile(state, JSON.stringify({ workers: {}, scripts: {}, buckets: [] }));
+    const env = { PF_CLIENT_PROVIDER: state, PF_CLIENT_FAULT: 'kill-after-upload', PF_CLIENT_SERVICE_PID: pidFile };
+    const upload = async () => {
+      const service = new Deno.Command('sleep', { args: ['60'] }).spawn();
+      sleepers.push(service);
+      await Deno.writeTextFile(pidFile, String(service.pid));
+      return preloaded(env, `const form = new FormData();
+        form.append('metadata', new Blob(['{}']));
+        console.log((await fetch('${api}/workers/scripts/one', { method: 'PUT', body: form })).status);`);
+    };
+    const first = await upload();
+    assert.deepEqual([first.success, first.out], [false, '']);
+    assert.equal((await sleepers[0].status).signal, 'SIGKILL');
+    const second = await upload();
+    assert.deepEqual([second.success, second.out], [true, '200\n'], second.err);
+    // Still there: signal 0 throws for a process that has ended.
+    const alive = await new Deno.Command('/bin/ps', { args: ['-o', 'stat=', '-p', String(sleepers[1].pid)] }).output();
+    assert.match(new TextDecoder().decode(alive.stdout), /^[^Z]/);
+  } finally {
+    for (const one of sleepers) {
+      try { one.kill('SIGKILL'); } catch { /* already ended */ }
+      await one.status;
+    }
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('a record error after a create does not change the answer, and before a create stops it', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'pf-add-record-' });
+  try {
+    const record = join(dir, 'resources.json');
+    // The "real" fetch of the preload. BROKEN says what goes wrong after the create is sent.
+    const provider = `import { mkdirSync } from 'node:fs';
+      globalThis.fetch = async (input, options = {}) => {
+        const method = options.method ?? 'GET';
+        process.stdout.write('sent ' + method + '\\n');
+        if (method === 'GET') throw new Error('no read');
+        if (process.env.BROKEN === 'write') mkdirSync(process.env.PF_CLIENT_RESOURCES + '.tmp');
+        const body = process.env.BROKEN === 'answer' ? 'secret-in-body' : JSON.stringify({ result: { id: 'i' } });
+        return new Response(body, { status: 200 });
+      };`;
+    const create = async (broken, path) => {
+      await Deno.writeTextFile(record, JSON.stringify({ resources: [] }));
+      await Deno.remove(record + '.tmp', { recursive: true }).catch(() => {});
+      if (broken === 'before') await Deno.mkdir(record + '.tmp');
+      return preloaded({ PF_CLIENT_RESOURCES: record, BROKEN: broken }, `const response = await fetch('${api}${path}',
+        { method: 'POST', body: JSON.stringify({ name: 'one' }) });
+        console.log('answer ' + response.status);`, [provider]);
+    };
+    for (const [broken, path, kind, sent] of [['answer', '/workers/workers', 'worker', 'sent POST\n'],
+      ['write', '/workers/workers', 'worker', 'sent POST\n'],
+      ['read', '/r2/buckets', 'bucket', 'sent POST\nsent GET\n']]) {
+      const done = await create(broken, path);
+      assert.deepEqual([done.success, done.out], [true, sent + 'answer 200\n'], broken + ' ' + done.err);
+      assert.equal(done.err, `site-add record: the identity of ${kind} one is not recorded\n`, broken);
+      assert.deepEqual(JSON.parse(await Deno.readTextFile(record)).resources,
+        [{ kind, account: 'a'.repeat(32), name: 'one' }], broken);
+    }
+    const stopped = await create('before', '/workers/workers');
+    assert.deepEqual([stopped.success, stopped.out], [false, ''], 'the create was sent with no record');
   } finally { await Deno.remove(dir, { recursive: true }); }
 });

@@ -7,13 +7,16 @@
 //
 // PF_CLIENT_FAULT seeds one fault, with the stand-in or with a real account:
 //   kill-after-upload  after the answer to the site script upload, SIGKILL the process in
-//                      the file PF_CLIENT_SERVICE_PID, the supervisor and this process
+//                      the file PF_CLIENT_SERVICE_PID, the supervisor and this process. One
+//                      time only: not when the file <pid file>.killed is there
 //   refuse-reserve     the reservation of the site name is answered 403 and is not sent
 //
 // PF_CLIENT_RESOURCES names a file of mode 600. Each create of this process is written there
 // before it is sent (kind and name) and after the answer (the exact id, or the creation date
-// of a bucket), so that the cleanup needs no search by name.
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+// of a bucket), so that the cleanup needs no search by name. If the write before the create
+// fails, the create is not sent. An error after the answer does not change the answer: it is
+// one line on stderr, and the record keeps the name only.
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const stateFile = process.env.PF_CLIENT_PROVIDER, fault = process.env.PF_CLIENT_FAULT;
 const recordFile = process.env.PF_CLIENT_RESOURCES;
@@ -149,20 +152,27 @@ if (stateFile || fault || recordFile) {
     if (made) note(made);
     const response = await send();
     if (made && made.kind !== 'probe' && response.ok) {
-      const result = (await response.clone().json()).result ?? {};
-      if (made.kind !== 'bucket') note(made, { id: result.id });
-      else {
-        // An answer with no date is followed by one read of the bucket that was just made.
-        let created = result.creation_date;
-        if (!created) {
-          const one = new URL(url + '/' + made.name);
-          const read = stateFile ? await account(one, 'GET') : await real(one, { headers: options.headers, redirect: 'manual' });
-          created = (await read.json()).result?.creation_date;
+      // The resource is there now. A rejected fetch would tell the CLI that it is not.
+      try {
+        const result = (await response.clone().json()).result ?? {};
+        if (made.kind !== 'bucket') note(made, { id: result.id });
+        else {
+          // An answer with no date is followed by one read of the bucket that was just made.
+          let created = result.creation_date;
+          if (!created) {
+            const one = new URL(url + '/' + made.name);
+            const read = stateFile ? await account(one, 'GET') : await real(one, { headers: options.headers, redirect: 'manual' });
+            created = (await read.json()).result?.creation_date;
+          }
+          note(made, { created });
         }
-        note(made, { created });
+      } catch {
+        // No message of the error: it can hold a part of the answer.
+        process.stderr.write(`site-add record: the identity of ${made.kind} ${made.name} is not recorded\n`);
       }
     }
     if (fault === 'kill-after-upload' && method === 'PUT' && response.ok &&
+        !existsSync(process.env.PF_CLIENT_SERVICE_PID + '.killed') &&
         /\/workers\/scripts\/(?!pf-plancheck-)[^/]+$/.test(url.pathname)) {
       // The pids first, so that the client can show that the two are gone.
       writeFileSync(process.env.PF_CLIENT_SERVICE_PID + '.killed',
