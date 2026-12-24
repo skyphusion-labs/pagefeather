@@ -44,12 +44,18 @@ function paxPath(body) {
   return path;
 }
 
-// _headers goes into the Worker config: it is small, and each rule is for a WordPress folder.
+// _headers goes into the Worker config: it is small, each rule is for a WordPress folder, and it sets only these headers.
+const HEADER_NAMES = new Set(['cache-control', 'x-content-type-options']);
 function headerRules(body, limits) {
   if (body.length > limits.headersBytes) throw bad('_headers is larger than allowed');
   const rules = text(body);
   for (const line of rules.split('\n')) {
-    if (line.trim() === '' || /^[\s#]/.test(line)) continue;
+    const set = line.trim();
+    if (set === '' || set.startsWith('#')) continue;
+    if (/^\s/.test(line)) { // a header of the path above it; "! Name" takes a header away
+      if (!HEADER_NAMES.has(set.replace(/^!\s*/, '').split(':')[0].trim().toLowerCase())) throw bad('_headers sets a header that is not allowed');
+      continue;
+    }
     if (!/^\/wp-(admin|includes|content)\//.test(line)) throw bad('_headers has a rule for a path outside the WordPress folders');
   }
   return rules;
