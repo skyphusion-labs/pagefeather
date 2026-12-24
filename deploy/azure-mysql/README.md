@@ -36,6 +36,43 @@ The server has a public endpoint, with TLS required, a generated admin password 
 - **Rule limit:** Azure allows at most **500** IP firewall rules per flexible server, and rules are IPv4 only (Microsoft Learn, "Public Network Access Overview", read 2026-12-12). The limit counts the combined plan, including temporary operator addresses. A plan fails above `firewall_rule_limit` (default 480), so 20 rules stay free for the temporary operator and box rules. If Cloudflare ever publishes more than 480 ranges, the plan fails: that is the signal to decide, not to raise the limit blind.
 - Rule changes can take up to 5 minutes to take effect (same page).
 
+### Connections of a direct site
+
+Direct MySQL has no pool. Each connection below is a TCP connect, a TLS
+handshake and a login on your server.
+
+| What connects | Where | Logins | Open at the same time |
+|---|---|---|---|
+| A PHP run that reads or writes the database | Worker | 1 | 1 |
+| The upload sweep at the start of a media upload, at most about once in 10 minutes | Worker | 1 for each old upload marker, up to 200, one after the other | 1 |
+| A PHP run in the cron object, such as a cron leg | cron object | 1 | 1 |
+| The upload sweep of the cron tick | cron object | 1 for each old upload marker, up to 200, one after the other | 1 |
+| The idle check of the cron tick | cron object | 2 | 1 |
+| The idle check before a cron leg | cron object | 2 | 1 |
+
+So a site has at most 6 connections at the same time from one Worker isolate
+and its cron object together: 6 is the sum over both. In normal serving it is
+at most 5, because the alarm makes its idle check before its cron leg. The sixth
+needs an operator action that runs PHP in the cron object during that check.
+One upload sweep runs at a time in an isolate, and one idle check of the tick
+at a time. A sweep reads no more markers after 10 minutes; the next sweep takes
+the rest. A sweep that never ends gives up its place after 21 minutes.
+
+Not counted: a run that the site ended and that is still closing, and a connect
+that passed its time limit and lands later (it is closed where it lands). The
+number is from the code; a live direct site has not been measured.
+
+Isolates cannot count each other, so only the database limits a whole site. Set
+`MAX_USER_CONNECTIONS` for the site user. At that limit (MySQL errors 1040,
+1203 and 1226) the Worker does not try again, and a page request gets a fixed
+503 answer.
+
+**What a direct site does not have.** It has no page versions:
+`PAGE_CACHE_VERSIONS` is off, and the render refuses any other value. Page
+versions make a new page visible at the next request after a change. Without
+them a cached guest page can show old stock or an old price until a purge or
+the end of its cache time. This is also the default on a site with Hyperdrive.
+
 ### Plan the Cloudflare Worker TCP allowlist
 
 Direct MySQL on Azure is experimental. Test results apply only to the builds

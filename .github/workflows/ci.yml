@@ -689,6 +689,7 @@ jobs:
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/pure.test.mjs
           node --test runtime/tests/entrypoints.test.mjs
+          node --test runtime/tests/cron-tick-places.test.mjs
           node --test runtime/tests/runtime-support.test.mjs
           node --test runtime/tests/lazy-fs.test.mjs
           node --test runtime/tests/packs.test.mjs
@@ -1306,6 +1307,7 @@ jobs:
         run: |
           node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
           node --test runtime/tests/mysql-entry.test.mjs
+          node --test runtime/tests/mysql-direct-connections.test.mjs
           node runtime/tests/mysql-direct-mutations.mjs
       - name: The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
         run: node --test runtime/tests/php-lock.test.mjs

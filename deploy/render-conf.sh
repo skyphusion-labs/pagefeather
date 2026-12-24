@@ -125,6 +125,7 @@ render_conf() {
   [ "${RENDER_WFP:-0}" = 1 ] || obs_block
   echo '[vars]'
   if [ -n "${MYSQL_TRANSPORT+x}" ]; then echo "MYSQL_TRANSPORT = \"${MYSQL_TRANSPORT}\""; fi
+  if [ "${MYSQL_TRANSPORT-}" = direct ]; then echo 'PAGE_CACHE_VERSIONS = "off"'; fi # #4321
   echo "PHP_ENV = '{\"USE_ZEND_ALLOC\":\"0\"}'"
   echo "SITE_ORIGIN = \"$SITE_ORIGIN\""
   # #1098: SITE_NAME is the deploy name. /_install uses it when SITE_TITLE is unset.

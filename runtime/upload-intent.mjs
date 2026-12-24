@@ -223,3 +223,46 @@ export async function sweepUploadOrphans({ bucket, query, prefix = 'wp_', now = 
 	log(sweepLine(out));
 	return out;
 }
+
+/**
+ * #4321: one holder at a time in an isolate. claim() answers null while another holds the place. A holder whose request
+ * context is gone runs no finally, so the place is free again after holdMs: no later caller is blocked for the life of
+ * the isolate.
+ */
+export function onePlace(holdMs, clock = Date.now) {
+	let held = null;
+	return {
+		claim(ms = holdMs) {
+			if (held !== null && clock() - held.since < held.ms) return null;
+			return (held = { since: clock(), ms });
+		},
+		release(mine) {
+			if (mine !== null && held === mine) held = null;
+		},
+	};
+}
+
+// #4321: each marker is one oneShot read, on direct MySQL one login each. A sweep asks no new question after SWEEP_ASK_MS
+// (the rest keep their file and marker). The place is held longer than that plus the longest single read
+// (DB_QUERY_TIMEOUT_MS is at most 10 minutes, plus connect and close), so a second sweep does not overlap the first.
+export const SWEEP_ASK_MS = 10 * 60 * 1000;
+export const SWEEP_HOLD_MS = SWEEP_ASK_MS + 11 * 60 * 1000;
+
+/** One place for the sweeps of this isolate. A caller that finds it taken returns at once: { ran: false, reason: 'running' }. */
+export function sweeper(clock = Date.now) {
+	const place = onePlace(SWEEP_HOLD_MS, clock);
+	return async ({ query, ...rest }) => {
+		const mine = place.claim();
+		if (mine === null) {
+			if (rest.log) rest.log({ m: 'media-sweep-skipped', reason: 'running' });
+			return { ran: false, reason: 'running' };
+		}
+		try {
+			const out = await sweepUploadOrphans({ ...rest, query: async (sql) => (clock() - mine.since < SWEEP_ASK_MS ? query(sql) : { ok: false }) });
+			return { ran: true, ...out };
+		} finally {
+			place.release(mine);
+		}
+	};
+}
+export const sweepOnce = sweeper();
