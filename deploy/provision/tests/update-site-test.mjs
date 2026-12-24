@@ -44,6 +44,7 @@ function bundleDir() {
 // flag list that are not WFP_COMPAT and not the bundle's wrangler.toml.
 const LIVE_DATE = '2024-03-01';
 const LIVE_FLAGS = ['nodejs_compat'];
+const ADDED_FLAGS = [...LIVE_FLAGS, 'enable_request_signal']; // #4408
 const DISK_DATE = '2025-01-15';
 const DEFAULT_SCRIPT = { script: { id: 'site-acme', compatibility_date: LIVE_DATE, compatibility_flags: LIVE_FLAGS } };
 
@@ -351,7 +352,7 @@ for (const [label, extra, env, want, line] of [
 //    --compat-date and --compat-flags change them on purpose and print old and new.
 function compatBundle() {
   const dir = bundleDir();
-  writeFileSync(join(dir, 'wrangler.toml'), `compatibility_date = "${DISK_DATE}"\ncompatibility_flags = ["nodejs_compat", "enable_request_signal"]\n`);
+  writeFileSync(join(dir, 'wrangler.toml'), `compatibility_date = "${DISK_DATE}"\ncompatibility_flags = ["nodejs_compat", "disk_only_flag"]\n`);
   writeFileSync(join(dir, 'index-a-lean.js'), 'export default { fetch() { return new Response("a"); } }\n');
   return dir;
 }
@@ -372,14 +373,14 @@ async function metaOf(uploaded) {
   const meta = await metaOf(A.uploaded);
   const txt = lines.join('\n');
   ok('update: compatibility_date and compatibility_flags come from the live script, not from WFP_COMPAT or the bundle',
-    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS)
+    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(ADDED_FLAGS)
     && meta.compatibility_date !== ENV.WFP_COMPAT && meta.compatibility_date !== DISK_DATE
-    && !JSON.stringify(meta.compatibility_flags).includes('enable_request_signal'));
+    && !JSON.stringify(meta.compatibility_flags).includes('disk_only_flag'));
   ok('#1778 update: the re-upload carries the Workers Cache config again (a PUT replaces the script)', meta && meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false);
   ok('update: the output names the live script as the source',
     threw === null && txt.includes(`compatibility_date: ${LIVE_DATE} (from the live script)`)
-    && txt.includes('compatibility_flags: nodejs_compat (from the live script)')
-    && !txt.includes(ENV.WFP_COMPAT) && !txt.includes(DISK_DATE) && !txt.includes('->'));
+    && txt.includes('compatibility_flags: nodejs_compat -> nodejs_compat enable_request_signal (enable_request_signal added, #721)')
+    && !txt.includes(ENV.WFP_COMPAT) && !txt.includes(DISK_DATE) && !txt.includes('warning:'));
 }
 {
   const dir = compatBundle();
@@ -393,9 +394,9 @@ async function metaOf(uploaded) {
   const meta = await metaOf(A.uploaded);
   const txt = lines.join('\n');
   ok('update: --compat-date changes the date and prints the old and new values',
-    threw === null && meta && meta.compatibility_date === '2025-11-02' && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS)
+    threw === null && meta && meta.compatibility_date === '2025-11-02' && JSON.stringify(meta.compatibility_flags) === JSON.stringify(ADDED_FLAGS)
     && txt.includes(`compatibility_date: ${LIVE_DATE} -> 2025-11-02 (--compat-date)`)
-    && txt.includes('compatibility_flags: nodejs_compat (from the live script)'));
+    && txt.includes('compatibility_flags: nodejs_compat -> nodejs_compat enable_request_signal'));
 }
 {
   const dir = compatBundle();
@@ -424,8 +425,23 @@ async function metaOf(uploaded) {
   } catch (e) { threw = e; }
   finally { rmSync(dir, { recursive: true, force: true }); }
   const meta = await metaOf(A.uploaded);
-  ok('update kind a: compatibility_date and compatibility_flags come from the live script',
-    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS));
+  ok('update kind a: compatibility_date and compatibility_flags come from the live script, plus enable_request_signal (#4408)',
+    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(ADDED_FLAGS));
+}
+// #4408: when enable_request_signal is not added.
+for (const [what, args, flags, warns] of [
+  ['a live script that has it gets it once', [], ['nodejs_compat', 'enable_request_signal'], false],
+  ['disable_request_signal is kept, and warned about', ['--compat-flags', 'nodejs_compat,disable_request_signal'], ['nodejs_compat', 'disable_request_signal'], true],
+  ['a --compat-flags list without it is sent as given, and warned about', ['--compat-flags', 'nodejs_compat'], ['nodejs_compat'], true],
+  ['a date that has it by default needs nothing', ['--compat-date', '2026-11-17'], ['nodejs_compat'], false],
+]) {
+  const dir = compatBundle();
+  const A = account(what.startsWith('a live script') ? { scriptResult: { script: { ...DEFAULT_SCRIPT.script, compatibility_flags: flags } } } : {});
+  const lines = [];
+  await updateCommand(A.ctx, parseArgs(['update', 'acme', ...args]), { ...ENV, BDOSQL_BUNDLE_DIR: dir }, { out: (x) => lines.push(String(x)) });
+  rmSync(dir, { recursive: true, force: true });
+  const meta = await metaOf(A.uploaded);
+  ok(`update #4408: ${what}`, JSON.stringify(meta?.compatibility_flags) === JSON.stringify(flags) && lines.join('\n').includes('warning: without enable_request_signal') === warns);
 }
 {
   const dir = compatBundle();

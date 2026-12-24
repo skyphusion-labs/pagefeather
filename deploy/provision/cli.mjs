@@ -71,6 +71,9 @@ function assertCompatFlags(s) {
   }
   return flags;
 }
+// #4408: without enable_request_signal a Worker never learns that its client left (#721). The flag is on by default from
+// this compatibility date, so a Worker with this date or a later one needs nothing.
+const REQUEST_SIGNAL_DEFAULT_DATE = '2026-11-17';
 function compatLine(label, oldValue, newValue, changed) {
   const oldText = oldValue || '(none)';
   const newText = newValue || '(none)';
@@ -739,6 +742,8 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
 // compatibility_date and compatibility_flags come from the live script details
 // (namespaceScriptCompat). They are not taken from WFP_COMPAT or from a file in
 // the bundle directory. --compat-date and --compat-flags change them on purpose.
+// One flag is added to the live ones: enable_request_signal (#4408), which every new site has. It is not added to a
+// --compat-flags list, nor beside disable_request_signal; the command warns then.
 export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {} } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw refused('site update: set WFP_KV_ID and WFP_NAMESPACE. Nothing was uploaded.');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781
@@ -812,6 +817,10 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   }
   const compatibilityDate = parsed.compatDate !== undefined ? parsed.compatDate : liveDate;
   const compatibilityFlags = parsed.compatFlags !== undefined ? parsed.compatFlags : liveFlags.slice();
+  const disabled = compatibilityFlags.includes('disable_request_signal');
+  const noSignal = !compatibilityFlags.includes('enable_request_signal') && (disabled || compatibilityDate < REQUEST_SIGNAL_DEFAULT_DATE);
+  const addSignal = noSignal && !disabled && parsed.compatFlags === undefined;
+  if (addSignal) compatibilityFlags.push('enable_request_signal');
   const useFetched = kind === 'a' && !env.A_BUNDLE_DIR && fetched;
   const dir = kind === 'wp' ? env.BDOSQL_BUNDLE_DIR : env.A_BUNDLE_DIR;
   const mainModule = useFetched ? fetched.mainModule : kind === 'wp' ? (env.WP_MAIN || 'index.js') : (env.A_MAIN || 'index-a-lean.js');
@@ -841,7 +850,9 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   out(`  kept bindings: ${r.bindings.map((b) => b.name).join(' ')}`);
   out(`  kept secrets: ${r.secrets.join(' ')} (names only; the values were not sent)`);
   out(compatLine('compatibility_date', liveDate, compatibilityDate, parsed.compatDate !== undefined ? '--compat-date' : ''));
-  out(compatLine('compatibility_flags', liveFlags.join(' '), compatibilityFlags.join(' '), parsed.compatFlags !== undefined ? '--compat-flags' : ''));
+  const flagSource = parsed.compatFlags !== undefined ? '--compat-flags' : addSignal ? 'enable_request_signal added, #721' : '';
+  out(compatLine('compatibility_flags', liveFlags.join(' '), compatibilityFlags.join(' '), flagSource));
+  if (noSignal && !addSignal) out('  warning: without enable_request_signal this site never learns that a client left (#721).');
   if (placementNote) out(placementNote);
   return r;
 }
