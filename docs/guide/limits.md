@@ -315,7 +315,7 @@ Use `worker add ... --retry-file ./site.retry.json` to retry a failed add before
 
 A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` without a service binding (error 1042, `workers.dev` included). The PHP runtime that asks is also busy with the request that asks. So a `wp_remote_get()` of the site's own URL (a "self-fetch") is answered in one of these ways, in this order:
 
-1. **The overflow pool is on** (approach A, `PHP_OVERFLOW` on): the request runs on one named pool object (`ovf-self`), one hop deep (#1170).
+1. **The overflow pool is on** (approach A, `PHP_OVERFLOW` on): the request runs on one named pool object (`ovf-self`), one hop deep (#1170). That road gets the public road's checks on every hop, redirects included: a path under `/_` is answered 403, `xmlrpc.php` is answered 403 while `XMLRPC` is off, and `x-pf-*`, `x-wp-public-origin`, `x-perf-sent` and `x-spike-token` request headers are dropped.
 2. **The pool is off, and the page is in the front page cache:** a guest GET is answered from the cache (#1326).
 3. **Otherwise:** the request is refused. PHP gets a `WP_Error` ("a request to this site itself is refused ..."). A refused self-fetch logs one `self-fetch` line with `outcome: "refused"`.
 

@@ -6,6 +6,7 @@ import { pageCacheRoute } from '../page-copy.mjs';
 import { pageVersionsOn } from '../page-versions.mjs';
 import { schedulePurge, versionedPagesRequest } from './page-cache.mjs';
 import { b64decode, b64encode } from './pure.mjs';
+import { namesInternalPath, xmlrpcOff } from '../access-gate.mjs';
 import { hostIsPublic, isPublicAddress, literalAddress } from '../dns-public.mjs';
 
 // Outbound HTTP for PHP (php/http-bridge.php, issue #26). WordPress's wp_remote_*()
@@ -96,8 +97,26 @@ async function selfFetchCacheOrRefuse(url, method, headers, signal, missWhy, ctx
 	console.log(JSON.stringify({ m: 'self-fetch', outcome: 'refused', why: missWhy, method, path: url.pathname, iso: ctx.isolateId, parent: ctx.runCallId }));
 	throw new Error(missWhy);
 }
+// PHP's request to its own site reaches a pool object without passing the public road (serve() in index.js), so each hop
+// gets that road's checks here: no internal /_ path, the XML-RPC switch, and no header only the Worker may set.
+const WORKER_ONLY_HEADERS = ['x-wp-public-origin', 'x-perf-sent', 'x-spike-token'];
+function selfRefusal(url, env) {
+	if (namesInternalPath(url.href)) return new Response('forbidden', { status: 403 });
+	if (xmlrpcOff(url.href, env)) return new Response('XML-RPC is off', { status: 403 });
+	return null;
+}
+function selfHeaders(headers) {
+	const h = new Headers(headers);
+	for (const k of Array.from(h.keys())) if (k.startsWith('x-pf-') || WORKER_ONLY_HEADERS.includes(k)) h.delete(k);
+	return h;
+}
 async function selfFetchOnPool(url, method, headers, body, signal, ctx) {
 	const { oc } = ctx;
+	const refused = selfRefusal(url, ctx.env);
+	if (refused) {
+		console.log(JSON.stringify({ m: 'self-fetch-refused', method, path: url.pathname, iso: ctx.isolateId, parent: ctx.runCallId }));
+		return refused;
+	}
 	const ovs = overflowSettings(ctx.env);
 	const callId = crypto.randomUUID();
 	const t0 = Date.now();
@@ -106,7 +125,7 @@ async function selfFetchOnPool(url, method, headers, body, signal, ctx) {
 	let r = null;
 	let err = null;
 	try {
-		r = await ctx.toPhpObject(new Request(url, { method, headers, body, signal, redirect: 'manual' }), ctx.env, url, null, { name: SELF_FETCH_OBJECT, hint: ovs.hint, overflow: true, callId });
+		r = await ctx.toPhpObject(new Request(url, { method, headers: selfHeaders(headers), body, signal, redirect: 'manual' }), ctx.env, url, null, { name: SELF_FETCH_OBJECT, hint: ovs.hint, overflow: true, callId });
 	} catch (e) {
 		err = e;
 	} finally {
