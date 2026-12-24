@@ -110,6 +110,7 @@
     "management/install/site-add-child.mjs",
     "management/install/site-add-ops.mjs",
     "management/install/store-ops.mjs",
+    "management/bundle/THIRD-PARTY-NOTICES.txt",
     "management/bundle/dist/bunny/service.mjs",
     "management/bundle/dist/cloudflare/service.mjs",
     "management/bundle/dist/local/node-runner.mjs",
