@@ -603,15 +603,16 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const f = ocReqForget(oc, () => workerState.ENV);
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					let rb = null;
+					let undoFailed = false; // #4543: a failed write whose rollback threw: the frame is kept, so the answer is unknown
 					// #4543: a failed write rolls the frame back too, so the request is not kept in half. The exception: something
 					// already left this request (a sent POST, an R2 copy or delete). The writes after it can be the only record of
 					// it (an order marked paid), so a failed write alone keeps them, as before. A failed read rolls back as before.
 					if (readFailed(d.failures) || !(dbState.undoLog && dbState.undoLog.sentOutside())) {
-						try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+						try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { keepOnFailure: !readFailed(d.failures) }) : null; } catch (e) { undoFailed = !readFailed(d.failures); console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 					}
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true; // #1039
-					const saved = (rb ? !(filesGone && frameProvesRollback(fr)) : wrote) || writeOutcomeUnknown(d.failures); // #1178
+					const saved = (rb ? !(filesGone && frameProvesRollback(fr)) : wrote || undoFailed || Boolean(dbState.undoLog && dbState.undoLog.ddlStayed())) || writeOutcomeUnknown(d.failures); // #1178
 					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
 					console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'platform', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					if (purgeRetry && saved) purgeRetry(); // #1007: a saved write changed pages, so their purge is asked again
@@ -640,7 +641,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
-					const saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote;
+					const saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote || Boolean(dbState.undoLog && dbState.undoLog.ddlStayed()); // #4569
 					const sr = refusedReadResponse(wrefusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved);
 					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: wrefusal, write: true, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					return new Response(sr.body, { status: sr.status, headers: sr.headers });

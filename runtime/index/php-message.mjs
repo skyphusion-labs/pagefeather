@@ -34,7 +34,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	if (m.pluginSmtp) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });
-		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial)); } finally { stopKeep(); }
+		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial, () => dbState.undoLog && dbState.undoLog.markSentOutside())); } finally { stopKeep(); }
 	}
 	if (m.http) {
 		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
