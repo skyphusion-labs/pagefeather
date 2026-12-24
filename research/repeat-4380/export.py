@@ -15,7 +15,7 @@ import urllib.request
 
 LIMIT = 2000
 KEEP_META = ('id', 'requestId', 'service', 'type', 'level')
-KEEP_WORKERS = ('requestId', 'outcome', 'wallTimeMs', 'cpuTimeMs', 'scriptName', 'eventType')
+KEEP_WORKERS = ('requestId', 'outcome', 'wallTimeMs', 'cpuTimeMs', 'scriptName', 'eventType', 'entrypoint')
 
 
 def project(event):
@@ -30,7 +30,9 @@ def project(event):
         except ValueError:
             src = None
     if isinstance(src, dict):
-        if src.get('m') in ('obs', 'disp-req'):
+        if src.get('m') in ('pages', 'beat'):  # #4408 probe.mjs: an id, counts and times only
+            out['source'] = {k: src[k] for k in ('m', 'at', 'id', 'entry', 'iso', 't', 'n', 'ageMs', 'done', 'status') if k in src}
+        elif src.get('m') in ('obs', 'disp-req'):
             # disp-req has a path: the gate admits no query string, and the path holds only the operation.
             out['source'] = src
         elif src.get('m') == 'php-lock':

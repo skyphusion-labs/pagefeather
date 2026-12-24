@@ -11,7 +11,7 @@ import os
 import subprocess
 import sys
 
-HARNESS = ('entry.mjs', 'observer.mjs', 'gate.mjs', 'ledger.php')
+HARNESS = ('entry.mjs', 'observer.mjs', 'gate.mjs', 'probe.mjs', 'ledger.php')
 
 
 def git(root, *args):

@@ -20,6 +20,7 @@ import export  # noqa: E402
 import forced  # noqa: E402
 import join  # noqa: E402
 import load  # noqa: E402
+import pages  # noqa: E402
 import seed  # noqa: E402
 import wfp  # noqa: E402
 
@@ -287,6 +288,28 @@ class Forced(unittest.TestCase):
         self.assertEqual(forced.CASES['a'], (20, 10, 1))
 
 
+class PagesCheck(unittest.TestCase):
+    def test_the_routes_and_the_report(self):
+        self.assertRegex(pages.path_of('pages', 0), r'^/\?pf4408=[0-9a-f]{32}$')
+        self.assertNotEqual(pages.path_of('pages', 0), pages.path_of('pages', 0))
+        self.assertIn('/wp-json/', pages.path_of('default', 1))
+
+        def ev(call, outcome, **source):
+            return {'timestamp': 1, '$metadata': {'requestId': call}, '$workers': {'outcome': outcome}, 'source': source}
+
+        row = dict(route='pages', kind='left', status=None, ms=1000, limit=1, entrypoint=None, cache=None)
+        client = dict(requests=[dict(row, id=i) for i in ('not-cancelled', 'not-told', 'shed')])
+        events = [ev('a', 'ok', m='pages', at='start', id='not-cancelled'), ev('a', 'ok', m='pages', at='settle', id='not-cancelled'),
+                  ev('b', 'canceled', m='pages', at='start', id='not-told'), ev('b', 'canceled', m='php-lock', event='queued'),
+                  ev('c', 'canceled', m='pages', at='start', id='shed'), ev('c', 'canceled', m='php-lock', event='queued'),
+                  ev('c', 'canceled', m='php-lock', event='shed', why='disconnect', waitMs=900)]
+        summary, _ = pages.report(client, [export.project(e) for e in events])
+        got = summary['pages']
+        self.assertEqual(got['pages'], dict(start=3, signalFired=0, ranToEnd=1, outcome={'ok': 1, 'canceled': 2}))
+        self.assertEqual(got['cancelledLockNotTold'], 1)
+        self.assertEqual(got['maxShedWaitMs'], 900)
+
+
 class Render(unittest.TestCase):
     a = SimpleNamespace(namespace='ns1', dispatcher='d1', kv='kv1', hyperdrive='hd1', subdomain='sub', window='c1')
 
@@ -296,6 +319,30 @@ class Render(unittest.TestCase):
         self.assertEqual(with_it['vars'].pop('GATE_CLIENT_SIGNAL'), 'on')
         self.assertEqual(with_it, without)
         self.assertEqual(wfp.dispatcher_toml(on), wfp.dispatcher_toml(self.a))
+
+    def test_the_pages_form_is_the_page_cache_of_a_real_site(self):
+        real = json.loads(subprocess.check_output(['node', '--input-type=module', '-e',
+                          "import { pageCacheMetadata } from './deploy/provision/ops.mjs'; console.log(JSON.stringify(pageCacheMetadata()))"], cwd=wfp.ROOT))
+        a = SimpleNamespace(**vars(self.a), client_signal=True, pages='unredacted')
+        site = tomllib.loads(wfp.site_toml(a))
+        self.assertEqual(site['cache'], real['cache_options'])
+        self.assertEqual(site['exports'], real['exports'])
+        with open(os.path.join(wfp.ROOT, 'deploy', 'provision', 'wrangler-toml.mjs')) as f:
+            text = f.read()
+        self.assertIn(''.join("  out += `%s\\n`;\n" % l for l in wfp.PAGE_CACHE_TOML.splitlines()), text)
+        self.assertEqual(site['vars']['GATE_PAGES'], 'on')
+        self.assertNotIn('PAGE_CACHE_TTL', site['vars'])
+        default = tomllib.loads(wfp.site_toml(SimpleNamespace(**vars(self.a), client_signal=True)))
+        for key in ('cache', 'exports'):
+            self.assertNotIn(key, default)
+        self.assertTrue(wfp.page_cache_ok(real['exports'], real['cache_options']))
+        self.assertFalse(wfp.page_cache_ok(real['exports'], None))
+        self.assertFalse(wfp.page_cache_ok(None, real['cache_options']))
+        logs = dict(enabled=True, head_sampling_rate=1, logs=dict(enabled=True, invocation_logs=True))
+        self.assertTrue(wfp.unredacted_ok(logs))
+        self.assertFalse(wfp.unredacted_ok(dict(logs, redact_query_string=True)))
+        with self.assertRaisesRegex(SystemExit, 'needs --client-signal'):
+            wfp.main(['render', '--run', 'x', '--pages', 'redacted'] + [w for k, v in vars(self.a).items() for w in ('--' + k, v)])
 
     def test_both_scripts_log_every_request(self):
         for text in (wfp.site_toml(self.a), wfp.dispatcher_toml(self.a)):
