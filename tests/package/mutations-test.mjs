@@ -605,13 +605,17 @@ mutant('site add does not list the probe before its upload (pagefeather#4326)', 
 mutant('the probe name does not hold the nonce of the attempt (pagefeather#4326)', MD, [[SF4, '${nonce || randomBytes(6)', '${randomBytes(6)']]);
 mutant('site add does not list the reservation before its request (pagefeather#4326)', MD, [[SF4, "        mayExist(io, 'reservation');\n", '']]);
 mutant('site add does not list the bucket before its request (pagefeather#4326)', MD, [[SF4, "    mayExist(io, 'bucket');\n", '']]);
-mutant('a refused rerun does not list what an earlier run left (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'for (const path of retryFiles) noteEarlierRun(cio, env, path, name);', '']]);
+mutant('a refused rerun does not list what an earlier run left (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'for (const path of retryFiles) noteEarlierRun(cio, path, name);', '']]);
+mutant('a finished or started upload does not list the KV namespace (pagefeather#4358)', MD, [['deploy/provision/standalone.mjs', "const done = ['reservation', 'bucket', 'kv', ", "const done = ['reservation', 'bucket', "]]);
+mutant('worker remove: a second Hyperdrive binding hides the retained ID (pagefeather#4363)', SA, [[SF, "const named = configs.filter(b => b.name === 'HYPERDRIVE');", 'const named = configs.length === 1 ? configs.filter(b => b.name === \'HYPERDRIVE\') : [];']]);
+mutant('worker remove: the other Hyperdrive bindings are not named as retained (pagefeather#4363)', SA, [[SF, '...(configs.length > 1 ? [', '...(configs.length > 99 ? [']]);
+mutant('worker remove: a binding of another name gives the deletion target (pagefeather#4363)', SA, [[SF, "const named = configs.filter(b => b.name === 'HYPERDRIVE');", 'const named = configs.slice(0, 1);']]);
 mutant('a new retry record is written beside a private file that is already there (pagefeather#4326)', MD, [[SF4, 'open(file); // refuses', '; // refuses']]);
 mutant('a rerun does not take over its empty admin file (pagefeather#4326)', MD, [[SF4, 'heldAdmin: () => (earlier && ', 'heldAdmin: () => (false && ']]);
 mutant('a rerun does not take over its empty token file (pagefeather#4326)', MD, [[SF4, 'heldToken: () => (earlier && ', 'heldToken: () => (false && ']]);
 mutant('a rerun takes over any secret at its token path (pagefeather#4326)', MD, [[SF4, 'const SITE_TOKEN = /^[0-9a-f]{48}$/;', 'const SITE_TOKEN = /^\\S{16,}$/;']]);
 mutant('the made list is lost on the --profile path (pagefeather#4326)', MD, [['bin/cloudflare-auth.mjs', '{ ...streams, made: io.made }', 'streams']]);
-mutant('the list of a claim file has no probe (pagefeather#4326)', MD, [[SF4, "mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');", "mayExist(io, 'reservation', 'bucket', ...kv, 'packs');"]]);
+mutant('the list of a claim file has no probe (pagefeather#4326)', MD, [[SF4, "mayExist(io, 'probe', 'reservation', 'bucket', 'kv', 'packs');", "mayExist(io, 'reservation', 'bucket', 'kv', 'packs');"]]);
 mutant('a refused run deletes an admin file that it took over (pagefeather#4326)', MD, [[SF4, 'ours = admin.made;', 'ours = true;']]);
 mutant('a refused run deletes a token file that it took over (pagefeather#4326)', MD, [[SF4, 'if (!uploadStarted && madeToken) {', 'if (!uploadStarted) {']]);
 mutant('a taken over admin file is removed when WordPress was already there (pagefeather#4326)', MD, [[SF4, 'if (already && !adminMade) fileLeft = true;', 'if (false) fileLeft = true;']]);
@@ -661,7 +665,7 @@ killMutant('the upload record is removed before the claim (pagefeather#4459)', A
 killMutant('add writes a new retry file beside a mark of a finished install (pagefeather#4459)', A + 'a claim with no admin file', "    refuseFinished(path, 'worker add');", "    //");
 killMutant('preview reads a mark with no retry file as a run to resume (pagefeather#4459)', A + 'the claim alone', "    refuseFinished(path, 'worker preview');\n", '');
 killMutant('an absent retry file lists nothing from an earlier run (pagefeather#4459)', A + 'killed after each', "catch (e) { absent = e.code === 'ENOENT'; }", "catch (e) { if (e.code === 'ENOENT') return; }");
-killMutant('with no record the list has no KV namespace (pagefeather#4459)', A + 'killed after each', "const kv = !record || record.kind === 'a' ||", "const kv = record?.kind === 'a' ||");
+killMutant('with no record the list has no KV namespace (pagefeather#4459)', A + 'killed after each', "const done = ['reservation', 'bucket', 'kv', ", "const done = ['reservation', 'bucket', ");
 killMutant('a claim alone lists no probe (pagefeather#4459)', A + 'a claim with no admin file', "else if (absent) mayExist(io, 'probe', ...done);", "else if (absent) mayExist(io, ...done);");
 mutant('add writes the retry record before it checks the credential folders (pagefeather#4461)', 'standalone-test.mjs', [[SF4, "      checkFolder(a.adminFile, '--admin-file', 'worker add');\n      checkFolder(a.tokenFile, '--token-file', 'worker add');\n", '']]);
 killMutant('the admin file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.tokenFile]);');
