@@ -111,6 +111,8 @@ main(import.meta, () => {
 	const log = readFileSync(a.endpoint, 'utf8');
 	const all = connections(log);
 	const result = report(runs, all, json(a.record), { e: a.e });
+	const bookings = [...new Set(runs.map((r) => r.booking).filter(Boolean))];
+	if (bookings.length) console.log(`Booking: ${bookings.join(' ')}`);
 	console.log(`${firewall(json(a.egress))}\n${certificates(json(a.certs), log, { e: a.e })}\n\n${table(result.rows)}`);
 	console.log(`\nanswered: requests with the expected reason. ownCase: connections of the case. Expected in a T run: ${REQUESTS} and ${REQUESTS}.`);
 	if (a.e === 'later') console.log('\nCase E: not asked for in this report.');

@@ -1,12 +1,13 @@
-// #4368: the test deploy of the bad certificate proof. workers.dev only, dummy secrets, a throwaway account outside
-// conformance. It uploads a bundle build.mjs made (no second bundle step) and reads the content back.
+// #4368: the test deploy of the bad certificate proof. workers.dev only, dummy secrets, a throwaway account, or Paid
+// Test (32ce15b8) inside a window booked on #4039. It uploads a bundle build.mjs made (no second bundle step) and reads the content back.
 // NOTHING here runs before the change request for the live parts is approved.
 // The one allowed account is named by its full id, and the token must reach that account and no other.
 //
 //   node tools/mysql-l3/worker.mjs run --out <build folder> --variant P|T --case g|n|u|s|e|nx
 //   node tools/mysql-l3/worker.mjs destroy
 //   node tools/mysql-l3/worker.mjs clean --out <build folder>      removes T from the build folder, keeps the records
-// Environment: PF_L3_ACCOUNT (the account id in the change request) and CLOUDFLARE_API_TOKEN.
+// Environment: PF_L3_ACCOUNT (the account id in the change request) and CLOUDFLARE_API_TOKEN. For Paid Test also
+// PF_L3_BOOKING, the link to the booking comment on #4039.
 import { randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,10 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MAIN, NAME, args, buildEnv, bundleHash, main, modules, need, refuseRelease, render, sha256 } from './build.mjs';
 
-// Accounts by id prefix: the two conformance accounts, and production. None of the three ever gets the test Worker.
+// Accounts by id prefix: the two conformance accounts, and production. Paid Test is the one exception, and only for the
+// Worker: named by its full id in PF_L3_ACCOUNT, with a booking. The zone is never on any of the three.
+export const BOOKED = '32ce15b8';
+const BOOKING = /^https:\/\/github\.com\/skyphusion-labs\/pagefeather\/issues\/4039#issuecomment-\d+$/;
 export const CONFORMANCE = ['b7fc7545', '32ce15b8'];
 export const PRODUCTION = 'fabcb25d';
 const CASES = { P: ['g', 'n', 'u', 's', 'e', 'nx'], T: ['g', 'n', 'u', 's', 'e'] };
@@ -26,7 +30,8 @@ export function checkEnv(env) {
 	need(!real.length, `refused: a real database variable is set (${real.join(', ')})`);
 	const account = env.PF_L3_ACCOUNT ?? '';
 	need(/^[0-9a-f]{32}$/.test(account) && env.CLOUDFLARE_API_TOKEN, 'refused: set PF_L3_ACCOUNT (the full id in the change request) and CLOUDFLARE_API_TOKEN');
-	need(![...CONFORMANCE, PRODUCTION].some((p) => account.startsWith(p)), 'refused: that is production or a conformance account');
+	need(![...CONFORMANCE, PRODUCTION].some((p) => p !== BOOKED && account.startsWith(p)), 'refused: that is production or a conformance account');
+	need(!account.startsWith(BOOKED) || BOOKING.test(env.PF_L3_BOOKING ?? ''), 'refused: that conformance account needs PF_L3_BOOKING, the link to its booking comment on #4039');
 	need(!env.CLOUDFLARE_ACCOUNT_ID || env.CLOUDFLARE_ACCOUNT_ID === account, 'refused: CLOUDFLARE_ACCOUNT_ID names another account');
 	return account;
 }
@@ -222,7 +227,7 @@ async function run({ out, variant, case: kase }, env = process.env) {
 	} finally {
 		tail.kill('SIGINT');
 	}
-	const result = { variant, case: kase, start, end: new Date().toISOString(), statuses, requests: perRequest(text, marks), reasons: reasons(text), sha256: built[variant].sha256, workersBefore: before, workersAfter: await scripts(cf, account) };
+	const result = { variant, case: kase, booking: env.PF_L3_BOOKING, start, end: new Date().toISOString(), statuses, requests: perRequest(text, marks), reasons: reasons(text), sha256: built[variant].sha256, workersBefore: before, workersAfter: await scripts(cf, account) };
 	appendFileSync(join(out, 'requests.jsonl'), JSON.stringify(result) + '\n');
 	console.log(JSON.stringify(result));
 }

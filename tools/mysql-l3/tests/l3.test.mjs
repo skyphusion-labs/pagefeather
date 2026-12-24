@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { X509Certificate, createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -104,11 +104,18 @@ test('the test deploy: the one named account, no real database variable, hosts u
 	assert.equal(checkEnv(env), env.PF_L3_ACCOUNT);
 	for (const extra of [
 		{ MYSQL_DIRECT_SECRETS_FILE: '/x' }, { MYSQL_PASSWORD: 'x' }, { NPM_TOKEN: 'x' },
-		{ PF_L3_ACCOUNT: `fabcb25d${'0'.repeat(24)}` }, { PF_L3_ACCOUNT: `b7fc7545${'0'.repeat(24)}` }, { PF_L3_ACCOUNT: `32ce15b8${'0'.repeat(24)}` },
+		{ PF_L3_ACCOUNT: `fabcb25d${'0'.repeat(24)}` }, { PF_L3_ACCOUNT: `b7fc7545${'0'.repeat(24)}` },
 		{ PF_L3_ACCOUNT: 'aaaaaaaa' }, { CLOUDFLARE_ACCOUNT_ID: 'b'.repeat(32) },
 	]) {
 		assert.throws(() => checkEnv({ ...env, ...extra }), /refused/, JSON.stringify(extra));
 	}
+	const booking = 'https://github.com/skyphusion-labs/pagefeather/issues/4039#issuecomment-1234';
+	const paid = `32ce15b8${'0'.repeat(24)}`;
+	assert.equal(checkEnv({ ...env, PF_L3_ACCOUNT: paid, PF_L3_BOOKING: booking }), paid);
+	for (const extra of [{}, { PF_L3_BOOKING: '' }, { PF_L3_BOOKING: booking.replace('4039', '4040') }]) assert.throws(() => checkEnv({ ...env, PF_L3_ACCOUNT: paid, ...extra }), /PF_L3_BOOKING/);
+	assert.throws(() => checkEnv({ CLOUDFLARE_ACCOUNT_ID: paid, CLOUDFLARE_API_TOKEN: 't', PF_L3_BOOKING: booking }), /PF_L3_ACCOUNT/);
+	assert.throws(() => checkEnv({ ...env, PF_L3_ACCOUNT: '32ce15b8', PF_L3_BOOKING: booking }), /full id/);
+	for (const other of ['b7fc7545', 'fabcb25d']) assert.throws(() => checkEnv({ ...env, PF_L3_ACCOUNT: `${other}${'0'.repeat(24)}`, PF_L3_BOOKING: booking }), /production or a conformance/, other);
 	for (const name of ['HYPERDRIVE_ID', 'TF_VAR_password', 'AZURE_SECRETS_FILE']) assert.throws(() => checkEnv({ ...env, [name]: 'x' }), /real database variable/, name);
 	const child = childEnv({ ...env, HOME: '/h', PATH: '/p', TMPDIR: '/t', LANG: 'C', NPM_TOKEN: 'x', MYSQL_PASSWORD: 'x' }, env.PF_L3_ACCOUNT);
 	assert.deepEqual(Object.keys(child).sort(), ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'HOME', 'LANG', 'PATH', 'TMPDIR']);
@@ -209,6 +216,11 @@ test('DNS: the named zone, unproxied records with the run mark, and only those a
 			return r ? [r] : [];
 		},
 	};
+	for (const name of [`_acme-challenge.g.${Z}`, `_acme-challenge.e.${Z}`]) {
+		records.set(name, { id: name, name });
+		await assert.rejects(down(cf, zone, Z, 'run-1'), /is still there, remove it by hand/, name);
+		records.delete(name);
+	}
 	await up(cf, zone, Z, '192.0.2.1', 'run-1');
 	assert.deepEqual([...records.keys()], names(Z));
 	assert.equal(records.get(`g.${Z}`).comment, 'pf-l3 run-1');
@@ -495,7 +507,20 @@ test('the certificate check: G good now, E run out but good inside its life, key
 	mkdirSync(join(work, 'co', '.git'), { recursive: true });
 	assert.throws(() => make({ dir: join(work, 'co', 'certs'), case: 'g', subZone: Z }, { PF_L3_ZONE_ID: 'c'.repeat(32), PF_L3_ZONE_ACCOUNT: 'a'.repeat(32), PF_L3_DNS_TOKEN: 't' }), /inside a checkout/);
 	assert.throws(() => remove({ dir: work }), /not made by certs/);
-	remove({ dir });
+	const bin = join(work, 'revokebin');
+	mkdirSync(bin);
+	const revokes = join(work, 'revoke.calls');
+	writeFileSync(join(bin, 'acme.sh'), `#!/bin/sh\n[ -z "$FAIL" ] || exit 1\necho "$*" >> ${revokes}\n`);
+	chmodSync(join(bin, 'acme.sh'), 0o755);
+	const env = { HOME: work, PATH: `${bin}:${process.env.PATH}` };
+	const link = join(work, 'certs-link');
+	symlinkSync(dir, link);
+	for (const path of [link, `${link}/`]) assert.throws(() => remove({ dir: path }, env), /symbolic link/);
+	assert.ok(existsSync(dir) && !existsSync(revokes));
+	assert.throws(() => remove({ dir }, { ...env, PATH: join(work, 'nowhere') }), /ENOENT/);
+	assert.ok(existsSync(dir), 'no revoke, no removal');
+	remove({ dir }, env);
+	assert.match(readFileSync(revokes, 'utf8'), new RegExp(`--revoke -d g\\.${Z} --ecc`));
 	assert.ok(!existsSync(dir));
 });
 
@@ -523,7 +548,7 @@ test('make asks for both names through the DNS proof, and E for one day, with ev
 	assert.equal(lines.length, 3, 'one registration, two certificates');
 	assert.ok(lines.every((l) => l.includes(`--config-home ${dir}/acme --cert-home ${dir}/acme/certs --server https://dv.acme-v02.api.pki.goog/directory`)));
 	assert.match(lines[1], new RegExp(`--issue --dns dns_cf -d e\\.${Z} .*--valid-to \\+1d`));
-	assert.doesNotMatch(lines[2], /valid-to/);
+	assert.match(lines[2], /--keylength ec-256 --valid-to \+3d/);
 	assert.equal(statSync(dir).mode & 0o777, 0o700);
 	assert.equal(statSync(join(dir, 'g.key')).mode & 0o777, 0o600);
 });

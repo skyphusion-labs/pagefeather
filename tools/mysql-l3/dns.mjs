@@ -10,6 +10,7 @@ import { args, checkSubZone, main, need } from './build.mjs';
 import { CONFORMANCE, api } from './worker.mjs';
 
 export const names = (zone) => ['g', 'n', 'u', 's', 'e'].map((c) => `${c}.${zone}`);
+export const challenges = (zone) => ['g', 'e'].map((c) => `_acme-challenge.${c}.${zone}`);
 const comment = (mark) => `pf-l3 ${mark}`;
 
 export function checkZoneEnv(env) {
@@ -47,6 +48,8 @@ export async function down(cf, zone, subZone, mark) {
 	need(!foreign.length, `refused: nothing was deleted, these records do not carry this run's mark: ${foreign.join(', ')}`);
 	for (const r of records) await cf.json(`/zones/${zone.id}/dns_records/${r.id}`, { method: 'DELETE' });
 	for (const name of names(subZone)) need((await found(cf, zone.id, name)).length === 0, `refused: ${name} is still there`);
+	// The certificate proofs of G and E. acme.sh removes its own; this reads that it did.
+	for (const name of challenges(subZone)) need((await found(cf, zone.id, name)).length === 0, `refused: ${name} is still there, remove it by hand and run down again`);
 }
 
 main(import.meta, async () => {
@@ -60,5 +63,5 @@ main(import.meta, async () => {
 		need(/^(\d{1,3}\.){3}\d{1,3}$/.test(a.ip ?? ''), 'refused: --ip');
 		await up(cf, zone, subZone, a.ip, a.mark);
 	} else await down(cf, zone, subZone, a.mark);
-	console.log(`read back: ${command === 'up' ? 'made' : 'removed'} the records of ${names(subZone).length} names`);
+	console.log(`read back: ${command === 'up' ? 'made' : 'removed'} the records of ${names(subZone).length} names${command === 'down' ? ', and no certificate proof record' : ''}`);
 });

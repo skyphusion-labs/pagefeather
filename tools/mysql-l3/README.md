@@ -26,7 +26,9 @@ change request first.
 
 The change request names the Worker account by its full id (`PF_L3_ACCOUNT`), and the zone and its account
 (`PF_L3_ZONE_ID`, `PF_L3_ZONE_ACCOUNT`). The scripts ask the API what the token really reaches and stop on anything
-else. Production and the conformance accounts never get the test Worker.
+else. Production and Free Test 1 never get the test Worker. Paid Test (`32ce15b8`), a conformance account, gets it
+only when `PF_L3_ACCOUNT` names it and `PF_L3_BOOKING` links its booked window on #4039; each run records the link. The
+zone is on no conformance account.
 
 Port 3306 is open to Cloudflare's published IPv4 ranges only, the standard list and the Worker TCP list, the same as a
 direct site ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)). The box has no IPv6 address. Never widen the
@@ -35,7 +37,7 @@ rule to make a case pass.
 ## Certificates
 
 `certs.mjs make --case g` asks Google Trust Services for a public certificate for `g.<sub-zone>`; `--case e` asks for one
-that lasts 1 day. The folder is outside every checkout, mode 0700, and holds all that acme.sh writes. `box.sh up` runs
+that lasts 1 day (G: 3 days). The folder is outside every checkout, mode 0700, and holds all that acme.sh writes. `box.sh up` runs
 `certs.mjs check` first: name, key, folder modes, G verifies against the public roots now, E has run out and verified
 inside its life. The box prints each certificate's fingerprint, and the report compares it with the checked one.
 
@@ -43,14 +45,20 @@ The project is made for this test (`pf-l3-...`) and holds nothing before `up`: d
 network's firewall rules first. The certificate keys travel in instance metadata, so every reader of the project can
 read them until the instance is gone.
 
+acme.sh keeps the DNS token in plain text in `<folder>/acme` until `remove`, so use one DNS token for each day and
+revoke the first one as soon as E is made. The external account key is an argument of acme.sh, so the process list
+shows it for that moment; it is good for one registration only.
+
 ## Teardown, in this order, also after a failure
 
 1. `worker.mjs destroy`: reads the Worker list back.
-2. `dns.mjs down`: reads the zone's records back. No `_acme-challenge` record stays.
+2. `dns.mjs down`: reads the zone's records back, also the `_acme-challenge` names of G and E.
 3. `box.sh down <out>`: reads instance, address, disk, firewall rule, subnet and network back.
-4. `certs.mjs remove --dir <folder>` and `worker.mjs clean --out <out>`: no key and no T stays on the machine.
+4. `certs.mjs remove --dir <folder>` (revokes G first) and `worker.mjs clean --out <out>`: no key and no T stays on the machine.
 
 ## Pass rules
+
+A failed run stays in `requests.jsonl` and fails the report. To repeat, build into a new out folder; do not edit the file.
 
 - Every run is there: T `g n u s e`, P `g n u s e nx` (`--e later` leaves out E until its certificate has run out).
 - Each run used the recorded bundle, and the log tail delivered its three requests.
