@@ -344,6 +344,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const resumed = await go(['preview', 'add', '--kind', 'wp', 'blog', '--retry-file', markedRetry, '--admin-file', join(work, 'preview-marked.admin.json'),
     '--token-file', join(work, 'preview-marked.token'), '--resume'], makeCf());
   ok('preview names --resume as not previewed', resumed.code === 2 && /--resume is not previewed/.test(resumed.err), resumed.err);
+  const apart = join(work, 'preview-apart.retry.json');
+  const clash = await go(['preview', 'add', '--kind', 'wp', 'blog', '--retry-file', apart, '--admin-file', apart + '.claim'], makeCf());
+  ok('preview refuses an admin file at a name of the retry records (#4350)', clash.code === 2 && /use separate paths/.test(clash.err), clash.err);
   const claimRetry = join(work, 'preview-claim.retry.json'); saved('resv', claimRetry);
   const reserved = makeCf(); seed(reserved, 'resv', ['pagefeather-add-' + nonce], WP);
   const unclaimed = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json')], reserved);

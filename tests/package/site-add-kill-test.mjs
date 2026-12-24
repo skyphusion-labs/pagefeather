@@ -188,3 +188,184 @@ for (const { point, left, files, how } of POINTS) {
     for (const word of holds(s)) assert.ok(finish.envelope.made.includes(word), `${word} is missing from made ${finish.envelope.made}`);
   });
 }
+
+// pagefeather#4350: a record of an add is complete or absent, whatever file step the run dies at.
+const DONE = ['admin.json', 'provider.json', 'site.token', 'state'];
+const left = (c) => readdirSync(c.dir).sort();
+
+for (const record of ['retry.json', 'retry.json.claim', 'retry.json.upload', 'retry.json.lock']) {
+  for (const step of ['create', 'partial', 'full', 'link', 'unlink']) {
+    test(`#4350 killed at the ${step} step of ${record}: the record is complete or absent, and the add goes on`, () => {
+      const c = attempt(), final = join(c.dir, record);
+      const killed = c.run([], undefined, { PF_FS_KILL: `${step} ${record}` });
+      assert.equal(killed.signal, 'SIGKILL', killed.stderr || killed.stdout);
+      const linked = step === 'link' || step === 'unlink';
+      assert.equal(existsSync(final), linked, 'the final name is there only after the link');
+      if (linked) JSON.parse(readFileSync(final, 'utf8'));
+      if (existsSync(c.retry + '.lock')) unlock(c);
+      let finish = c.run();
+      if (record === 'retry.json.upload' && linked) {
+        // The upload record is there and nothing was sent: the same outcome as a lost upload request.
+        assert.equal(finish.status, 2, finish.stdout);
+        assert.match(finish.envelope.error.message, /--resume/);
+        finish = c.run(['--resume']);
+        assert.equal(finish.status, 2, finish.stdout);
+        assert.match(finish.envelope.error.message, /cancel-an-empty-reservation/);
+        return;
+      }
+      assert.equal(finish.status, 0, finish.stdout);
+      assert.deepEqual(left(c), DONE, 'no record and no temporary file is left');
+      assert.equal(c.cloud().log.filter((line) => line.startsWith('POST ') && line.endsWith('/workers/workers')).length, 1, 'one reservation request in all');
+    });
+  }
+}
+
+// What an older version can leave: an empty record. The refusal names it, and the step of the guide finishes the add.
+for (const [record, point, part] of [['retry.json', undefined, ''], ['retry.json.claim', 'bucket', '{"id":"'], ['retry.json.upload', 'packs-upload', '']]) {
+  test(`#4350 an empty or partial ${record} is refused by name, and the add goes on when it is deleted`, () => {
+    const c = attempt(), final = join(c.dir, record);
+    if (point) { assert.equal(c.run([], point).signal, 'SIGKILL'); unlock(c); }
+    writeFileSync(final, part, { mode: 0o600 });
+    const refused = c.run();
+    assert.equal(refused.status, 2, refused.stdout);
+    const { message } = refused.envelope.error;
+    assert.ok(message.includes(`${final} is empty or not valid JSON`) && message.includes('docs/guide/operator.md'), message);
+    unlinkSync(final);
+    const finish = c.run();
+    assert.equal(finish.status, 0, finish.stdout);
+    assert.deepEqual(left(c), DONE);
+  });
+}
+
+test('#4350 an empty lock file is refused with the guide step, and the add goes on when it is deleted', () => {
+  const c = attempt();
+  writeFileSync(c.retry + '.lock', '', { mode: 0o600 });
+  const refused = c.run();
+  assert.equal(refused.status, 2, refused.stdout);
+  assert.match(refused.envelope.error.message, /is locked.*For an empty lock file, see "Files of an add that stopped" in docs\/guide\/operator\.md/s);
+  assert.equal(readFileSync(c.retry + '.lock', 'utf8'), '', 'nothing is written over');
+  unlinkSync(c.retry + '.lock');
+  assert.equal(c.run().status, 0);
+});
+
+test('#4350 a leftover temporary file is removed and never read', () => {
+  const c = attempt();
+  for (const name of ['', '.claim', '.upload']) writeFileSync(`${c.retry}${name}.pagefeather-new`, 'not json', { mode: 0o600 });
+  writeFileSync(`${c.retry}.lock.1.0123456789ab.pagefeather-new`, '', { mode: 0o600 });
+  const finish = c.run();
+  assert.equal(finish.status, 0, finish.stdout);
+  assert.deepEqual(left(c), DONE);
+});
+
+test('#4350 a temporary name that is a link or a folder is refused', () => {
+  for (const [name, make] of [['', (temp, c) => symlinkSync(join(c.dir, 'other'), temp)], ['.claim', (temp) => mkdirSync(temp)]]) {
+    const c = attempt(), temp = `${c.retry}${name}.pagefeather-new`;
+    writeFileSync(join(c.dir, 'other'), 'kept');
+    make(temp, c);
+    const refused = c.run();
+    assert.equal(refused.status, 2, refused.stdout);
+    assert.ok(refused.envelope.error.message.includes(`${temp} is a name that the retry records use`), refused.stdout);
+    assert.ok(left(c).includes(temp.slice(c.dir.length + 1)), 'it is kept');
+    assert.equal(readFileSync(join(c.dir, 'other'), 'utf8'), 'kept');
+  }
+});
+
+test('#4350 an admin or token path that the retry records use is refused before any removal and request', () => {
+  const names = ['.claim.pagefeather-new', '.pagefeather-new', '.lock.1.0123456789ab.pagefeather-new', '.upload', '.lock', '.claim', ''];
+  for (const [at, name] of names.map((n, i) => [i % 2 ? 'token' : 'admin', n])) {
+    const c = attempt();
+    c[at] = c.retry + name;
+    writeFileSync(c[at], 'kept', { mode: 0o600 });
+    const refused = c.run();
+    assert.equal(refused.status, 2, `${at} ${name}: ${refused.stdout}`);
+    assert.match(refused.envelope.error.message, /use separate paths/, `${at} ${name}`);
+    assert.equal(existsSync(c[at]) && readFileSync(c[at], 'utf8'), 'kept', `${at} ${name}`);
+    assert.equal(existsSync(c.provider), false, 'no request');
+  }
+});
+
+test('#4350 a write error leaves no empty lock and no temporary file', () => {
+  for (const record of ['retry.json.lock', 'retry.json.upload']) {
+    const c = attempt();
+    const failed = c.run([], undefined, { PF_WRITE_ERROR: record });
+    assert.notEqual(failed.status, 0, failed.stdout);
+    assert.deepEqual(left(c).filter((n) => n.startsWith(record) || n.endsWith('.pagefeather-new')), [], record);
+    const again = c.run();
+    assert.equal(again.status, 0, again.stdout);
+    assert.deepEqual(left(c), DONE);
+  }
+});
+
+test('#4350 a temporary name that cannot be removed does not fail the add', () => {
+  const c = attempt();
+  const run = c.run([], undefined, { PF_UNLINK_ERROR: 'retry.json.upload.pagefeather-new' });
+  assert.equal(run.status, 0, run.stdout);
+  assert.ok(run.stderr.includes(`${c.retry}.upload.pagefeather-new`), run.stderr);
+});
+
+test('#4350 a folder with no hard link, and a long retry file name, keep the direct write', () => {
+  for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
+    const c = attempt();
+    const run = c.run([], undefined, { PF_LINK_ERROR: `${code} retry.json.claim` });
+    assert.equal(run.status, 0, `${code}: ${run.stdout}`);
+    assert.deepEqual(left(c), DONE);
+  }
+  const long = attempt();
+  long.retry = join(long.dir, 'r'.repeat(240));
+  const two = long.run();
+  assert.equal(two.status, 0, two.stdout);
+  assert.deepEqual(left(long), DONE);
+  assert.doesNotMatch(two.stderr, /by hand/);
+});
+
+test('#4350 another link error gives no direct write: EEXIST writes nothing, ENOENT and EIO refuse', () => {
+  for (const [code, said] of [['EEXIST', /EEXIST/], ['ENOENT', /another run removed .*retry\.json\.claim\.pagefeather-new/], ['EIO', /EIO/]]) {
+    const c = attempt();
+    const run = c.run([], undefined, { PF_LINK_ERROR: `${code} retry.json.claim` });
+    assert.notEqual(run.status, 0, `${code}: ${run.stdout}`);
+    assert.match(run.stdout + run.stderr, said, code);
+    assert.equal(existsSync(c.retry + '.claim'), false, `${code}: nothing is written`);
+  }
+});
+
+test('#4350 a link does not write over a lock that is there', () => {
+  const c = attempt();
+  writeFileSync(c.retry + '.lock', '{"pid":1}', { mode: 0o600 });
+  const refused = c.run();
+  assert.equal(refused.status, 2, refused.stdout);
+  assert.match(refused.envelope.error.message, /is locked/);
+  assert.equal(readFileSync(c.retry + '.lock', 'utf8'), '{"pid":1}');
+});
+
+test('#4350 a folder that cannot be synced does not fail the add; another sync error refuses before the upload', () => {
+  for (const [code, call] of [['EINVAL', 'sync'], ['ENOTSUP', 'sync'], ['EISDIR', 'open'], ['EPERM', 'open']]) {
+    const c = attempt();
+    const run = c.run([], undefined, { PF_SYNC_ERROR: `${code} ${call} retry.json.upload` });
+    assert.equal(run.status, 0, `${code} ${call}: ${run.stdout}`);
+  }
+  const c = attempt();
+  const run = c.run([], undefined, { PF_SYNC_ERROR: 'EIO sync retry.json.upload' });
+  assert.equal(run.status, 2, run.stdout);
+  assert.match(run.envelope.error.message, /could not be synced \(EIO\), so the record was removed/);
+  assert.equal(existsSync(c.retry + '.upload'), false);
+  assert.equal(c.cloud().log.some((line) => line.startsWith('PUT ') && line.endsWith('/workers/scripts/blog')), false, 'no upload');
+  const again = c.run();
+  assert.equal(again.status, 0, again.stdout);
+  assert.deepEqual(left(c), DONE);
+});
+
+test('#4350 the message about files to remove by hand names the temporary files', () => {
+  const c = attempt();
+  const run = c.run([], undefined, { PF_UNLINK_ERROR: 'retry.json' });
+  assert.equal(run.status, 0, run.stdout);
+  assert.ok(run.stderr.includes(`${c.retry}.pagefeather-new`) && run.stderr.includes(`${c.retry}.claim.pagefeather-new`), run.stderr);
+});
+
+test('#4350 the folder of the upload record is synced before the upload request', () => {
+  const c = attempt(), log = join(c.dir, 'order');
+  assert.equal(c.run([], undefined, { PF_ORDER_LOG: log }).status, 0);
+  const lines = readFileSync(log, 'utf8').split('\n');
+  const linked = lines.indexOf('linked retry.json.upload');
+  assert.ok(linked >= 0, `${lines}`);
+  assert.ok(lines.slice(linked, lines.indexOf('script', linked)).includes('folder-synced'), `${lines}`);
+});

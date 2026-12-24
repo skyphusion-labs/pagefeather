@@ -323,9 +323,10 @@ Each command starts with `pagefeather manage add` and takes
 
 If a run was killed:
 
-1. Start the service one time, so that the add is `unknown` and not `running`.
-   If the service does not start, repair its configuration first. No operator
-   command changes a `running` add.
+1. Start the service one time with the write switch and the site add on, so
+   that the add is `unknown` and not `running`. With one of them off, the start
+   does not change the add. If the service does not start, repair its
+   configuration first. No operator command changes a `running` add.
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`.
@@ -346,7 +347,10 @@ Limits:
   saved, `site_answers` is refused. Settle the add with `left_as_named`, or
   remove what is left by hand and then settle it with `nothing_left`. `add
   remove` is refused with no record of the nonce.
-- A lock file that is empty or damaged, or a process id that another process got
+- A retry lock that is empty or damaged names no process. It counts until the
+  time limit of the add. After that the commands go on, and `finish --yes`
+  removes it.
+- A site lock that is empty or damaged, or a process id that another process got
   after a restart of the machine, refuses each command for as long as it is
   there. The refusal names the lock file. Before you remove it by hand, make
   sure that no run is alive: `ps -axww -o pid,command | grep <operation id>` must
