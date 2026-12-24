@@ -1,5 +1,6 @@
 """Offline tests of the trial scripts. No network. python3 -IB research/woo-trial-3828/test_trial.py"""
 import copy
+import os
 import shutil
 import sys
 import tempfile
@@ -75,7 +76,9 @@ class StopRule(unittest.TestCase):
 
 
 NAME = 'pfwoo1224-plain1'
-LEDGER = dict(account=stores.ACCOUNT, workers={NAME: dict(versions=['v1'])})
+ACCOUNT = stores.ACCOUNT_PREFIX + '0' * 24
+os.environ['CLOUDFLARE_ACCOUNT_ID'] = ACCOUNT
+LEDGER = dict(account=ACCOUNT, workers={NAME: dict(versions=['v1'])})
 
 
 class RemovalGuard(unittest.TestCase):
@@ -84,13 +87,22 @@ class RemovalGuard(unittest.TestCase):
 
     def test_refusals(self):
         other = dict(LEDGER, account='0' * 32)
-        foreign = dict(account=stores.ACCOUNT, workers={'vivijure-studio': dict(versions=['v1'])})
-        empty = dict(account=stores.ACCOUNT, workers={NAME: dict(versions=[])})
+        foreign = dict(account=ACCOUNT, workers={'vivijure-studio': dict(versions=['v1'])})
+        empty = dict(account=ACCOUNT, workers={NAME: dict(versions=[])})
         for ledger, name, now in ((other, NAME, {'v1'}), (foreign, 'vivijure-studio', {'v1'}),
                                   (LEDGER, 'pfwoo1224-plain10', {'v1'}), (empty, NAME, {'v1'}),
                                   (LEDGER, NAME, {'v2'}), (LEDGER, NAME, {'v1', 'v2'}), (LEDGER, NAME, None)):
             with self.assertRaises(stores.Refused):
                 stores.may_delete(ledger, name, now)
+
+    def test_another_account_is_refused_before_any_call(self):
+        saved = os.environ['CLOUDFLARE_ACCOUNT_ID']
+        os.environ['CLOUDFLARE_ACCOUNT_ID'] = '0' * 32
+        try:
+            with self.assertRaises(stores.Refused):
+                stores.account()
+        finally:
+            os.environ['CLOUDFLARE_ACCOUNT_ID'] = saved
 
     def test_remove_does_not_delete_a_replaced_worker(self):
         calls = []

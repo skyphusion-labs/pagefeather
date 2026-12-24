@@ -13,7 +13,8 @@ Every step below runs from a checkout of this branch at the commit the change re
    (cd <tree>/runtime && npm ci)
    ```
 
-2. Make the sink and the eleven stores. `CLOUDFLARE_API_TOKEN` is the trial token.
+2. Make the sink and the eleven stores. `CLOUDFLARE_API_TOKEN` is the trial token and
+   `CLOUDFLARE_ACCOUNT_ID` is Paid Test.
    `<state>` is a new private directory outside any checkout.
 
    ```sh

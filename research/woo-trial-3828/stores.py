@@ -4,7 +4,7 @@
   stores.py remove  --state <dir>
   stores.py check   --state <dir>      (reads only)
 
-Needs CLOUDFLARE_API_TOKEN. The ledger in <dir> records a name before the create and the version id after it.
+Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (Paid Test). The ledger in <dir> records a name before the create and the version id after it.
 remove deletes only a name in that ledger, and only while the Worker still serves a version recorded there."""
 import argparse
 import json
@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from campaign import CASES  # noqa: E402
 
-ACCOUNT = '32ce15b80622da2b81e1f42ca7a10c80'
+ACCOUNT_PREFIX = '32ce15b8'  # Paid Test. Any other account is refused.
 PREFIX = 'pfwoo1224-'
 SINK = PREFIX + 'sink'
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -30,8 +30,15 @@ class Refused(Exception):
     pass
 
 
+def account():
+    value = os.environ.get('CLOUDFLARE_ACCOUNT_ID', '')
+    if not re.fullmatch(ACCOUNT_PREFIX + '[0-9a-f]{24}', value):
+        raise Refused('CLOUDFLARE_ACCOUNT_ID is not the Paid Test account')
+    return value
+
+
 def api(method, path, ok=(200,)):
-    request = urllib.request.Request(f'https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}{path}', method=method,
+    request = urllib.request.Request(f'https://api.cloudflare.com/client/v4/accounts/{account()}{path}', method=method,
                                      headers={'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']})
     try:
         with urllib.request.urlopen(request, timeout=60) as reply:
@@ -61,7 +68,7 @@ def serving(name):
 
 def may_delete(ledger, name, now_serving):
     """Raise unless this run made `name` and the Worker there is still the one it made."""
-    if ledger.get('account') != ACCOUNT:
+    if ledger.get('account') != account():
         raise Refused('the ledger is for another account')
     if not name.startswith(PREFIX):
         raise Refused(name + ': not a name of this run')
@@ -79,7 +86,7 @@ class State:
         self.dir = Path(path).resolve()
         if new:
             self.dir.mkdir(mode=0o700)
-            self.ledger = dict(account=ACCOUNT, workers={})
+            self.ledger = dict(account=account(), workers={})
             self.save()
         else:
             self.ledger = json.loads((self.dir / 'ledger.json').read_text())
@@ -147,7 +154,7 @@ def deploy(state, tree, name, config, values):
     try:
         result = subprocess.run([str(tree / 'deploy/wr'), 'deploy', '--config', str(config), '--secrets-file',
                                  str(secrets_file)], cwd=config.parent, capture_output=True, text=True,
-                                env={**os.environ, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT})
+                                env={**os.environ, 'CLOUDFLARE_ACCOUNT_ID': account()})
     finally:
         secrets_file.unlink()
     (state.dir / (name + '.deploy.log')).write_text(result.stdout + result.stderr)
@@ -199,7 +206,7 @@ def up(tree, state_path):
 def install(state, tree, case, origin):
     """The product's own install and activate steps (deploy/install.sh). Secrets go by environment, never argv."""
     env = {**os.environ, 'SPIKE_TOKEN': state.secret(case + '.SPIKE_TOKEN'),
-           'ADMIN_PASSWORD': state.secret(case + '.ADMIN_PASSWORD'), 'ACCOUNT_ID': ACCOUNT, 'NAME': PREFIX + case}
+           'ADMIN_PASSWORD': state.secret(case + '.ADMIN_PASSWORD'), 'ACCOUNT_ID': account(), 'NAME': PREFIX + case}
     script = 'set -euo pipefail; . "$1/deploy/install.sh"; install_wordpress "$2"; activate_woocommerce "$2"'
     with open(state.dir / (case + '.install.log'), 'wb') as log:
         result = subprocess.run(['bash', '-c', script, 'install', str(tree), origin], env=env, stdout=log, stderr=log)
