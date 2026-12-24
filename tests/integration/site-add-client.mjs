@@ -22,6 +22,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeStatic } from '../../deploy/provision/tests/static-fixture.mjs';
 import { actions } from '../../management/actions.mjs';
 import { openapiClient } from './openapi-client.mjs';
 import { childEnv, command, healthy, liveToken, port } from './preflight-client.mjs';
@@ -90,6 +91,7 @@ export async function run({ live, fault, keep, step = () => {}, inspect = () => 
       await Deno.writeTextFile(join(packageRoot, 'deploy/provision/bundle-pin.json'),
         JSON.stringify({ tag: 'v' + version, sha256: '0'.repeat(64), sha256Wp: '0'.repeat(64) }));
       await Deno.writeTextFile(join(bundle, 'index.js'), 'export default {};\n');
+      writeStatic(join(dir, 'release'), ''); // the static files of the local bundle (pagefeather#4489)
       await Deno.writeTextFile(state, JSON.stringify({ workers: {}, scripts: {}, buckets: [] }));
       Object.assign(set, { PF_CLIENT_PROVIDER: state, BDOSQL_BUNDLE_DIR: bundle });
     }
