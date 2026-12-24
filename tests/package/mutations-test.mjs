@@ -646,6 +646,24 @@ killMutant('a linked folder hides a record name (pagefeather#4350)', F + 'an adm
 killMutant('another letter case hides a record name (pagefeather#4350)', F + 'an admin path that names', 'basename(path)).toLowerCase();', 'basename(path));');
 killMutant('the admin file is sent to the record section of the guide (pagefeather#4350)', F + 'a damaged admin file', 'readRetryRecord(a.adminFile, false)', 'readRetryRecord(a.adminFile)');
 killMutant('the files to remove by hand have no temporary names (pagefeather#4350)', F + 'the message about files', '      files.push(...files.map((file) => `${file}${RECORD_TEMP}`));\n', '');
+
+// pagefeather#4459, #4460, #4461, #4464: the retry records, the credential files and a rerun of them.
+const A = '#4459 ', B = '#4460 ', D = '#4464 ';
+killMutant('the upload record is removed before the claim (pagefeather#4459)', A + 'killed after each', 'const files = [path, claim, submitted];', 'const files = [path, submitted, claim];');
+killMutant('add writes a new retry file beside a mark of a finished install (pagefeather#4459)', A + 'the claim alone', "    refuseFinished(path, 'worker add');", "    //");
+killMutant('preview reads a mark with no retry file as a run to resume (pagefeather#4459)', A + 'the claim alone', "    refuseFinished(path, 'worker preview');\n", '');
+killMutant('an absent retry file lists nothing from an earlier run (pagefeather#4459)', A + 'killed after each', "catch (e) { absent = e.code === 'ENOENT'; }", "catch (e) { if (e.code === 'ENOENT') return; }");
+killMutant('with no record the list has no KV namespace (pagefeather#4459)', A + 'killed after each', "const kv = !record || record.kind === 'a' ||", "const kv = record?.kind === 'a' ||");
+killMutant('the admin file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.tokenFile]);');
+killMutant('the token file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.adminFile]);');
+killMutant('the folders of the credential files are not synced (pagefeather#4460)', B + 'the admin file, the token file', '      syncFolder(resolve(file));\n', '');
+const EVERY = 'recorded.every(([key]) => state[key] === resolve(a[key]))';
+mutant('a rerun may name another admin file (pagefeather#4461)', 'standalone-test.mjs', [[SF4, EVERY, "recorded.every(([key]) => key === 'adminFile' || state[key] === resolve(a[key]))"]]);
+mutant('a rerun may name another token file (pagefeather#4461)', 'standalone-test.mjs', [[SF4, EVERY, "recorded.every(([key]) => key === 'tokenFile' || state[key] === resolve(a[key]))"]]);
+mutant('preview accepts a recorded file whatever it holds (pagefeather#4461)', 'standalone-test.mjs', [[SF4, 'if (recorded && attemptFile(recorded, accepts) !== null) continue;', 'if (recorded && isThere(recorded)) continue;']]);
+killMutant('a temporary name that is there is a raw error (pagefeather#4464)', D + 'a temporary file', "    if (e.code === 'EEXIST') refuse(`worker add: the temporary file", "    if (e.code === 'NONE') refuse(`worker add: the temporary file");
+killMutant('a record that is there is a raw error (pagefeather#4464)', D + 'a record that is there', "if (e.code !== 'EEXIST' || !durable) throw e;", 'throw e;');
+killMutant('a removed temporary lock is reported as a removed temporary file (pagefeather#4464)', D + 'the temporary lock', "if (e.code === 'ENOENT' && !durable) {", 'if (false) {');
 killTests = 'each write step|#4350';
 mutant('the removal report is sent to the record section of the guide (pagefeather#4350)', SA, [[SF4, 'readRetryRecord(resolve(a.report), false)', 'readRetryRecord(resolve(a.report))']]);
 mutant('preview takes a credential path that the records use (pagefeather#4350)', SA, [[SF4, "|| usesRetryName(a)) refuse('worker preview", "|| false) refuse('worker preview"]]);

@@ -272,6 +272,23 @@ Keep the original admin file too. For the example above the three retry files
 are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
 `blog.retry.json.upload` (the upload marker).
 
+The retry file records the paths of the token file and of the admin file. A
+rerun with another path stops before any request and names the recorded paths.
+This also stops a run from another folder, because a default path depends on the
+current folder. A record from an earlier release can have no token path. Then
+that path is not compared.
+
+When a file is at a recorded path and it is not what this add wrote, the run
+does not write over it. Move that file away, then run the same command again. Do
+not move a file away before a run with `--resume`: that run needs both files.
+
+`worker preview add` with `--retry-file` uses the same rules for the paths and
+for the two files.
+
+Before the upload, the run syncs the admin file, the token file and their
+folders to disk. When a sync fails, the run sends no upload and names the file.
+Correct the disk or the file, then run the same command again.
+
 A `site add` that stops at once, for example when you stop the process, keeps
 the retry lock `<retry file>.lock`. The next run refuses. Make sure that the
 process in that file does not run, then delete only the lock file. Use the same
@@ -312,6 +329,23 @@ the temporary name. Then the run names the file and refuses. Make sure that no
 | `<retry file>.claim` | The ID of the reserved Worker. | Delete the file. Run the same command again. The run finds the reservation by its tag. |
 | `<retry file>.upload` | The mark that the upload can have started. The run sends no upload before this file is complete. | Delete the file. Run the same command again, without `--resume`. |
 | `<retry file>.lock` | The process that uses the retry file. An empty lock names no process. | Delete only the lock file. Run the same command again. |
+
+A run can also find a temporary file at the name that it must use, when two
+commands use one retry file. The refusal names the file. Make sure that no other
+command uses the retry file, delete the temporary file, then run again.
+
+A successful add removes its records in this order: the retry file, the
+`.claim` file, the `.upload` file. So when the retry file is absent and one of
+the other two is there, an earlier run finished the install and stopped while it
+removed its records, or somebody removed the retry file. The run and
+`worker preview add` then stop, with or without `--resume`. They send no request
+and write nothing. Do not add the site again. Check the site, then remove the
+files that the message names.
+
+When a run stopped after it removed all the records, only the lock can be left.
+The refusal says that no record file is beside the lock. Check whether the site
+exists before you delete the lock. After the records and the lock are gone, no
+file shows the earlier run.
 
 If a run stops after the `.upload` file is complete and before the upload
 request, no upload was sent, but the run cannot know that. `--resume` finds no
