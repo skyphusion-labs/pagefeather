@@ -278,6 +278,7 @@ All routes need a bearer token. Each path starts with
 - The digest covers the request that is shown (command and site name), and the
   path names the operation. The service checks the pinned CLI, bundle, account
   and switches itself at approval and again before the start.
+  The capabilities reply gives the CLI version.
 - A 503 `unknown` reply means that the store can hold the change. Look up the
   operation, or send the submit again with the same key.
 - On a route with an operation ID, no grant, another tenant and an unknown
