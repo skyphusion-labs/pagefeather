@@ -504,6 +504,32 @@ Deno.test('#4350 finish gets past an empty retry lock, and inspect and finish ac
     assert.ok(!existsSync(f.paths.retry + '.lock'));
   }));
 
+// pagefeather#4459: a mark without the retry file is what a finished install leaves. "add remove" would delete that site.
+Deno.test('#4459 finish with a mark and no retry file names settle, not remove', () =>
+  setup(async f => {
+    await f.old();
+    for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
+      for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
+      await refused(f.add('finish', ['--yes']), /finished the install.*add settle --state completed --evidence site_answers.*do not use "add remove".*If there is no site, use "add remove", then "add settle --state failed --evidence nothing_left"/);
+      for (const suffix of marks) await Deno.remove(f.paths.retry + suffix);
+    }
+    await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
+    f.provider.made();
+    assert.equal((await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers'])).code, 0);
+    assert.equal((await f.row()).state, 'completed');
+  }));
+
+Deno.test('#4459 with a claim alone and no site, remove and then settle end the add', () =>
+  setup(async f => {
+    await f.old();
+    await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
+    f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [ATTEMPT] });
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left'])).code, 0);
+    assert.equal((await f.row()).state, 'failed');
+    assert.equal(await f.siteRow(), 'absent');
+  }));
+
 Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no value, and removes the folder', () =>
   setup(async f => {
     await f.old();
