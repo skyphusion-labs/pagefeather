@@ -36,6 +36,30 @@ The server has a public endpoint, with TLS required, a generated admin password 
 - **Rule limit:** Azure allows at most **500** IP firewall rules per flexible server, and rules are IPv4 only (Microsoft Learn, "Public Network Access Overview", read 2026-12-12). The limit counts the combined plan, including temporary operator addresses. A plan fails above `firewall_rule_limit` (default 480), so 20 rules stay free for the temporary operator and box rules. If Cloudflare ever publishes more than 480 ranges, the plan fails: that is the signal to decide, not to raise the limit blind.
 - Rule changes can take up to 5 minutes to take effect (same page).
 
+### Connections of a direct site
+
+Direct MySQL has no pool. Each connection below is a TCP connect, a TLS
+handshake and a login on your server.
+
+| What connects | Logins | Open at the same time |
+|---|---|---|
+| A PHP run that reads or writes the database | 1 | 1 |
+| The upload sweep at the start of a media upload, at most about once in 10 minutes | 1 for each old upload marker, up to 200, one after the other | 1 |
+| The cron tick: the idle check, then the upload sweep | 2, then up to 200 | 1 |
+| The idle check before a cron leg | 2 | 1 |
+
+So one isolate of a site has at most 4 connections at the same time, with one
+of each row in flight. A run that the site ended and that is still closing is
+not counted. This is from the code; a live direct site has not been measured. Isolates cannot count
+each other, so only the database limits a whole site. Set
+`MAX_USER_CONNECTIONS` for the site user.
+
+**What a direct site does not have.** It has no page versions:
+`PAGE_CACHE_VERSIONS` is off, and the render refuses any other value. Page
+versions make a new page visible at the next request after a change. Without
+them a cached guest page can show old stock or an old price until a purge or
+the end of its cache time. This is also the default on a site with Hyperdrive.
+
 ### Plan the Cloudflare Worker TCP allowlist
 
 Direct MySQL on Azure is experimental. Test results apply only to the builds

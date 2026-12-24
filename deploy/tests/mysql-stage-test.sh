@@ -39,6 +39,7 @@ refuse() {
 }
 run good "${stage[@]}"
 grep -qx 'MYSQL_TRANSPORT = "direct"' "$T/out"
+grep -qx 'PAGE_CACHE_VERSIONS = "off"' "$T/out" # #4321
 grep -qx 'workers_dev = false' "$T/out"
 grep -qx 'preview_urls = false' "$T/out"
 if grep -Eiq '(^|[^a-z0-9_])(routes?|custom_domains?)([^a-z0-9_]|$)' "$T/out"; then exit 1; fi
@@ -72,6 +73,10 @@ grep -q 'exactly four' "$T/err"
 refuse host "${stage[@]}"
 grep -q 'Azure MySQL hostname' "$T/err"
 refuse good RENDER_WFP=1 "${stage[@]}"
+# #4321: the pair is refused, with its own message; off is accepted.
+refuse good PAGE_CACHE_VERSIONS=on "${stage[@]}"
+grep -q 'cannot use PAGE_CACHE_VERSIONS' "$T/err"
+run good PAGE_CACHE_VERSIONS=off "${stage[@]}"
 cp "$T/good" "$T/private"
 ln "$T/private" "$T/hard"
 refuse hard "${stage[@]}"

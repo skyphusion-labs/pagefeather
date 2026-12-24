@@ -15,7 +15,12 @@ mysql_transport_check() {
         [ -n "${MYSQL_DIRECT_SECRETS_FILE:-}" ] && [ "${RENDER_WFP:-0}" = 0 ] &&
         [ -z "${HYPERDRIVE+x}${HYPERDRIVE_ID+x}${MYSQL_PORT+x}${MYSQL_HOST+x}${MYSQL_USER+x}${MYSQL_DATABASE+x}" ] &&
         [ -z "${MYSQL_PASSWORD+x}${MYSQL_ACCESS_CLIENT_ID+x}${MYSQL_ACCESS_CLIENT_SECRET+x}${TF_VAR_mysql_password+x}" ] ||
-        return 2 ;;
+        return 2
+      # #4321: the page version read would be a login for each request, cached ones too. Direct has no pool.
+      [ "${PAGE_CACHE_VERSIONS:-off}" = off ] || {
+        echo "mysql_transport_refused: MYSQL_TRANSPORT=direct cannot use PAGE_CACHE_VERSIONS. Unset it, or set it to off." >&2
+        return 2
+      } ;;
     *) return 2 ;;
   esac
 }

@@ -13,6 +13,8 @@ const entryTest = 'runtime/tests/mysql-entry.test.mjs';
 const full = 'runtime/index-a.js';
 const lean = 'runtime/index-a-lean.js';
 const bridge = 'runtime/mysql-bridge.js';
+const counts = 'runtime/tests/mysql-direct-connections.test.mjs';
+const versions = 'runtime/page-versions.mjs';
 const entries = '#4320 entry fetch guards';
 const matrix = '#3748 only one complete transport';
 const cases = [
@@ -44,11 +46,12 @@ const cases = [
 	[policy, "if (!probeCodes.has(reason)) reason = 'tcp_refused';", '', '#4322 configuration and closed reason set'],
 	[policy, 'if (!failures.has(e)) return unavailable;', '', '#4322 direct failures'],
 	[driver, 'greetingSeq === 0 && ', '', '#4322 direct failures'],
+	[versions, " && env.MYSQL_TRANSPORT !== 'direct'", '', '#4321 page versions are off'],
 	['runtime/mysql-lean-bridge.js', 'if (!reported.has(error))', 'if (true)', '#4322 direct failures'],
 ];
 function run(name, changed) {
 	const result = spawnSync(process.execPath, ['--import', './runtime/tests/fixtures/lean/register.mjs',
-		'--test', '--test-reporter=tap', '--test-name-pattern=' + name, name.startsWith('#4320') ? entryTest : test],
+		'--test', '--test-reporter=tap', '--test-name-pattern=' + name, name.startsWith('#4320') ? entryTest : name.startsWith('#4321') ? counts : test],
 		{ cwd: root, encoding: 'utf8', timeout: 30000 });
 	const line = result.stdout?.split('\n').find(s => /^(not )?ok /.test(s) && s.includes(name));
 	assert.ok(line && !line.includes('# SKIP') && line.startsWith(changed ? 'not ok ' : 'ok ') &&
@@ -58,7 +61,7 @@ function run(name, changed) {
 try {
 	mkdirSync(join(root,'runtime/tests'),{ recursive:true });
 	for (const path of ['deploy','runtime/tests/fixtures']) symlinkSync(resolve(path),join(root,path),'dir');
-	for (const path of [test,entryTest,full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
+	for (const path of [test,entryTest,counts,versions,'runtime/upload-intent.mjs',full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
 		'runtime/connector.mjs','runtime/mysql-lean-bridge.js','runtime/mysql-fault.mjs','runtime/versions-guard.mjs']) {
 		copyFileSync(path,join(root,path));
 	}
