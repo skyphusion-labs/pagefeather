@@ -892,10 +892,10 @@ await ok('the add form: the store type, and the database select; no password fie
 await ok('Site Health: the Hyperdrive rows are optional, so a blog-only owner still reads Everything is ready', async () => {
   const cf = fakeCloudflare({ hyperdriveStatus: 403 });
   const body = await (await call(get('/health'), makeEnv(), access(), cf)).text();
-  assert(body.includes('Optional') && body.includes('Everything is ready'), 'optional rows block ready');
+  assert(body.includes('For a store</span>') && body.includes('You can add a blog. Before you add a store') && !/optional/i.test(body.replace(/badge optional|\.badge\.optional/g, '')), 'store rows block a blog, or read as optional');
   const cf2 = fakeCloudflare({ hyperdrive: { [HD]: hdConfig() } });
   const body2 = await (await call(get('/health'), makeEnv({ BUNDLES: bucket(aBundle()) }), access(), cf2)).text();
-  assert(!body2.includes('Optional</span>'), 'rows not done when they should be');
+  assert(!body2.includes('For a store</span>') && body2.includes('Everything is ready'), 'rows not done when they should be');
 });
 
 await ok('the bundle download: the a. bundle is fetched only with its pin, checked, and written under bundles/a/<version>/', async () => {
@@ -958,6 +958,32 @@ await ok('#4548 the page script always sends the tier, and a MySQL store with no
   assert(sent({ store: true, tier: 'a', database: HD }) === JSON.stringify([{ name: 'myshop', store: true, tier: 'a', database: HD }]), sent({ store: true, tier: 'a', database: HD }));
   assert(sent({ store: true, tier: 'wp' }) === JSON.stringify([{ name: 'myshop', store: true, tier: 'wp' }]), sent({ store: true, tier: 'wp' }));
   assert(sent({ store: false, tier: 'a' }) === JSON.stringify([{ name: 'myshop', store: false, tier: 'wp' }]), sent({ store: false, tier: 'a' }));
+});
+
+await ok('#4551 a MySQL store with no store files is refused before anything is made; with them it goes through; a blog does not need them', async () => {
+  const noStoreFiles = { 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }' };
+  for (const [pin, want] of [['', /set A_BUNDLE_MANIFEST_SHA256/], ['a'.repeat(64), /select Get WordPress files/]]) {
+    const { cf, env } = await connectedEnv();
+    env.BUNDLES = bucket(noStoreFiles); env.A_BUNDLE_MANIFEST_SHA256 = pin;
+    const before = cf.calls.length;
+    const res = await call(post('/api/sites', { name: 'myshop', store: true, tier: 'a', database: HD }), env, access(), cf);
+    const r = await res.json();
+    assert(res.status === 400 && /nothing was made/.test(r.error) && want.test(r.error), `pin ${pin.length}: ${res.status} ${r.error}`);
+    const writes = cf.calls.slice(before).filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
+    assert(!writes.length && !cf.nsScripts.has('site-myshop'), `something was made: ${JSON.stringify(writes)}`);
+    const blog = await call(post('/api/sites', { name: 'blog', store: false, tier: 'wp' }), env, access(), cf);
+    assert(blog.status === 200 && (await blog.json()).ok, `blog ${blog.status}`);
+  }
+  const { cf, env } = await connectedEnv();
+  const res = await call(post('/api/sites', { name: 'myshop', store: true, tier: 'a', database: HD }), env, access(), cf);
+  const r = await res.json();
+  assert(res.status === 200 && r.ok && r.tier === 'a', `with files: ${res.status} ${JSON.stringify(r)}`);
+});
+
+await ok('#4551 Site Health offers Get WordPress files when only the store files are missing', async () => {
+  const cf = fakeCloudflare();
+  const body = await (await call(get('/health'), makeEnv({ BUNDLES: bucket({ 'bundles/b-dosql/v0.1.0/index.js': 'x' }) }), access(), cf)).text();
+  assert((body.match(/id="get-files"/g) || []).length === 1 && body.includes('A_BUNDLE_MANIFEST_SHA256 is not set'), 'no button, or the missing setting is not named');
 });
 
 // ---- the core change: a workers.dev base ---------------------------------------

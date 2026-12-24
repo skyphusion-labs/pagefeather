@@ -349,6 +349,10 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
   let db = null;
   if (kind === 'a') {
     const id = typeof body.database === 'string' ? body.database : '';
+    // #4551: without the store files the add fails part way. Refuse before anything is made; never fall back to the built-in database.
+    if (!ours && !(await storeFilesReady(env))) throw new BadRequest(env.A_BUNDLE_MANIFEST_SHA256
+      ? 'The files for a Hyperdrive store are not here yet, so nothing was made. In Site Health, select Get WordPress files. Then add the store again.'
+      : 'The files for a Hyperdrive store are not set up, so nothing was made. In wrangler.toml, set A_BUNDLE_MANIFEST_SHA256 for your release and deploy again. Then, in Site Health, select Get WordPress files. The steps are in the site manager README, under "Get the WordPress files".');
     db = HYPERDRIVE_ID_RE.test(id) ? await readSite(ctx, { kvId, hostname: DB_KEY_PREFIX + id }) : null;
     if (!db || db.id !== id) throw new BadRequest('Choose a connected database. Connect one in Databases first.');
     // #1063: a NEW store needs its database's region, so its Worker runs next to the database. An existing store
@@ -479,14 +483,17 @@ export async function health(env, { fetchImpl }) {
   } else {
     checks.push({ id: 'hyperdrive', ok: false, detail: 'the key is needed first', optional: true });
   }
-  let filesA = false;
-  try { const l = env.BUNDLES ? await env.BUNDLES.list({ prefix: aBundlePrefix(env), limit: 1 }) : null; filesA = !!(l && l.objects && l.objects.length); } catch { filesA = false; }
-  checks.push({ id: 'filesA', ok: filesA, detail: '', optional: true });
+  const filesA = await storeFilesReady(env);
+  checks.push({ id: 'filesA', ok: filesA, detail: filesA || env.A_BUNDLE_MANIFEST_SHA256 ? '' : 'A_BUNDLE_MANIFEST_SHA256 is not set', optional: true });
   return checks;
 }
 
 export function bundlePrefix(env) {
   return env.WP_BUNDLE_PREFIX || `bundles/b-dosql/${env.BUNDLE_VERSION || 'current'}/`;
+}
+
+async function storeFilesReady(env) {
+  try { const l = env.BUNDLES ? await env.BUNDLES.list({ prefix: aBundlePrefix(env), limit: 1 }) : null; return !!(l && l.objects && l.objects.length); } catch { return false; }
 }
 
 // The approach-A bundle for the Hyperdrive store (#431), beside the b-dosql one.
