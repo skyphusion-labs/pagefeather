@@ -556,6 +556,20 @@ For such a request, the gateway does not send it to the site again after an isol
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
+### Do not leave a site on an older release after a rollback from 0.8.0 (#4356)
+
+From 0.8.0, the undo log rows of an UPDATE or a DELETE use a new format (#4342). An older release (v0.7.2, or a build from `main` before #4342) cannot replay them.
+
+This matters only when a frame is stranded with such a row and the site then runs the older release. Recovery fails with `Wrong number of parameter bindings for SQL query.` on every request, and the site stays blocked. Nothing is changed and no NULL is written: the log is kept.
+
+**What to do:** deploy the new release again (roll forward). Recovery then works. Do not edit or delete `_wp_undo`.
+
+The same can happen while one site's Durable Object moves between the two versions during a rollout. A frame that holds only INSERT rows also recovers on the older release. Measured in local workerd 1.20261208.1, not on a hosted site.
+
+### A very large row cannot be updated or deleted inside a request (#4356)
+
+A stored row whose values total more than 1,950,000 bytes cannot be updated or deleted while a request frame or a PHP transaction is open. The statement fails with `undo row too large: SQLITE_TOOBIG`, because the old values do not fit in one undo log row.
+
 ## The persistent object cache is off by default (#2648)
 
 This is about the built-in database. The persistent object cache is the second level of the object cache, in KV or Redis (`OBJECT_CACHE_L2`). It is off unless you turn it on.
