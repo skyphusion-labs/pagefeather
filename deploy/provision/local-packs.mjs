@@ -110,7 +110,7 @@ export async function wpPackProblems(modulesDir) {
   const empty = await emptyZipModules(modulesDir);
   if (!empty.length) return [];
   return [`${modulesDir} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, and this command does not upload the packs of a kind wp (b-dosql) bundle. The site would answer 503. `
-    + `Use deploy/wfp/site from a clone of the repository, which uploads them, or build the bundle with OPCACHE_REMOTE=0`];
+    + `Build the bundle with OPCACHE_REMOTE=0. A new site can also be made with deploy/wfp/site from a clone of the repository, which uploads the packs`];
 }
 
 // Problems (strings) for the preflight: [] when the bundle is whole.
