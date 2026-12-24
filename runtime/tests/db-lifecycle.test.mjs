@@ -9,7 +9,8 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDbRun, endDbRun, runBound } from '../db-lifecycle.mjs';
+import { withDbRun, endDbRun, runBound, operatorRun, CLOSERS_MAX } from '../db-lifecycle.mjs';
+import { createConnector } from '../connector.mjs';
 
 // A fake mysql-bridge with workerd's rule: a socket belongs to the I/O context that opened it.
 function fakeBridge() {
@@ -62,8 +63,8 @@ test('index.js: every locked PHP run goes through withDbRun; no reset outside th
 	assert.match(src, /rt\.retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');
 	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx, dbHandler\)\) : d1pingRun\(req, env, url, ctx, dbHandler\);/);
-	assert.match(src, /const out = await withPhp\(\(\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\);/); // the versions ops run under the same lock
-	assert.match(src, /const out = await withPhp\(\(\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
+	assert.match(src, /const out = await withPhp\(operatorRun\(dbHandler, `ocversions \$\{op\}`, env, \(q\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\)\);/); // the versions ops run under the same lock
+	assert.match(src, /const out = await withPhp\(operatorRun\(dbHandler, `pcversions \$\{op\}`, env, \(q\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\)\);/);
 });
 
 // skyphusion-labs/pagefeather#2307: the seqlock wrapper is gone. These are SOURCE invariants (index.js cannot run under node): the
@@ -105,4 +106,150 @@ test('#1359: a statement an ended run sends later is refused, not sent', async (
 	assert.equal((await bound.query({}, { mysql: 'late' })).ok, false);
 	assert.deepEqual(db.log.sent, ['one']);
 	assert.equal(runBound(null), null);
+});
+
+test('#1359: an ended run that settles closes its own connection once more', async () => {
+	const closed = [];
+	const db = { reset() {}, async end() {}, abandon: () => () => closed.push('again'), async query() { return { ok: true }; } };
+	let finish;
+	const run = withDbRun(db, () => new Promise((r) => { finish = r; }));
+	endDbRun(db);
+	assert.deepEqual(closed, []);
+	finish();
+	await run;
+	assert.deepEqual(closed, ['again']);
+	await withDbRun(db, async () => {});
+	assert.deepEqual(closed, ['again']);
+});
+
+// The real connector over fake connections: each counts the calls that close it.
+function connected() {
+	const made = [];
+	const connector = createConnector(async () => {
+		const c = { closes: 0, destroys: 0, ends: 0, socket: { close() { c.closes++; } }, destroy() { c.destroys++; }, async end() { c.ends++; } };
+		made.push(c);
+		return c;
+	});
+	return { made, connector, db: { reset: connector.reset, end: connector.end, abandon: connector.abandon } };
+}
+
+// A run that opens its connection and then waits until the test lets it settle.
+async function openRun(db, connector) {
+	let finish;
+	const done = withDbRun(db, async () => {
+		await connector.get();
+		await new Promise((r) => { finish = r; });
+	});
+	while (!finish) await new Promise((r) => setImmediate(r));
+	return { done, async settle() { finish(); await done; } };
+}
+
+test('#4412: the second close of an ended run does not touch the connection of the live next run', async () => {
+	const { made, connector, db } = connected();
+	const a = await openRun(db, connector);
+	endDbRun(db);
+	const b = await openRun(db, connector);
+	await a.settle();
+	assert.equal(made[0].closes, 1);
+	assert.deepEqual([made[1].closes, made[1].destroys, made[1].ends], [0, 0, 0]);
+	assert.equal(await connector.get(), made[1]);
+	await b.settle();
+});
+
+for (const [order, first] of [['reverse', 1], ['start', 0]]) {
+	test(`#4412: two ended runs that settle in ${order} order each close their own connection`, async () => {
+		const { made, connector, db } = connected();
+		const runs = [];
+		for (let i = 0; i < 2; i++) {
+			runs.push(await openRun(db, connector));
+			endDbRun(db);
+		}
+		await runs[first].settle();
+		assert.deepEqual(made.map((c) => c.closes), [first === 0 ? 1 : 0, first === 1 ? 1 : 0]);
+		await runs[1 - first].settle();
+		assert.deepEqual(made.map((c) => c.closes), [1, 1]);
+	});
+}
+
+test('#4412: past the cap the oldest ended run loses its second close, and only it', async () => {
+	const { made, connector, db } = connected();
+	const runs = [];
+	for (let i = 0; i <= CLOSERS_MAX; i++) {
+		runs.push(await openRun(db, connector));
+		endDbRun(db);
+	}
+	for (const r of runs) await r.settle();
+	assert.deepEqual(made.map((c) => c.closes), [0, ...Array(CLOSERS_MAX).fill(1)]);
+});
+
+test('#4412: an ended run that settled no longer takes a place under the cap', async () => {
+	const { made, connector, db } = connected();
+	const first = await openRun(db, connector);
+	endDbRun(db);
+	for (let i = 0; i < CLOSERS_MAX; i++) {
+		const r = await openRun(db, connector);
+		endDbRun(db);
+		await r.settle();
+	}
+	await first.settle();
+	assert.equal(made[0].closes, 1);
+});
+
+// The log lines of one call.
+function logged(fn) {
+	const was = console.log, lines = [];
+	console.log = (x) => lines.push(x);
+	try { fn(); } finally { console.log = was; }
+	return lines.map((x) => JSON.parse(x));
+}
+
+test('#4412: an ended operator run logs how far it got, once, and no SQL', async () => {
+	const db = abandonable();
+	let finish;
+	const run = withDbRun(db, async () => {
+		const bound = runBound(db, 'sqlimport');
+		await bound.query({}, { mysql: 'SELECT secret' });
+		bound.progress(2, 5);
+		await new Promise((r) => { finish = r; });
+	});
+	await new Promise((r) => setImmediate(r));
+	const lines = logged(() => { endDbRun(db); endDbRun(db); });
+	assert.deepEqual(lines, [{ '@event': 'db-run-ended', m: 'db-run-ended', caller: 'sqlimport', statements: 2, total: 5, queries: 1 }]);
+	finish();
+	await run;
+});
+
+test('#4412: a run that finished, or one with no caller name, logs nothing when a later run is ended', async () => {
+	const db = abandonable();
+	await withDbRun(db, async () => { runBound(db, 'sqlimport'); });
+	await withDbRun(db, async () => { runBound(db); });
+	let finish;
+	const run = withDbRun(db, () => new Promise((r) => { finish = r; }));
+	assert.deepEqual(logged(() => endDbRun(db)), []);
+	finish();
+	await run;
+});
+
+test('#4412: a handle belongs to the run that made it, also before its first statement', async () => {
+	const db = abandonable();
+	const bound = runBound(db);
+	endDbRun(db);
+	assert.equal((await bound.query({}, { mysql: 'late' })).ok, false);
+	assert.deepEqual(db.log.sent, []);
+});
+
+test('#4412: a run ended before its first statement sends nothing, also with the next run already there', async () => {
+	const db = abandonable();
+	let go, answer;
+	const old = withDbRun(db, operatorRun(db, 'ocversions install', {}, async (q) => {
+		await new Promise((r) => { go = r; });
+		answer = await q('late');
+	}));
+	await new Promise((r) => setImmediate(r));
+	logged(() => endDbRun(db));
+	await withDbRun(db, async () => {});
+	go();
+	await old;
+	assert.equal(answer.ok, false);
+	assert.deepEqual(db.log.sent, []);
 });

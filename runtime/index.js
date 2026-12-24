@@ -46,7 +46,7 @@ import { createSpare, moduleImportsMemory } from './memory-reuse.mjs'; // #598 /
 import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
 import { createEvictDrain } from './evict.mjs'; // #3294
 import { withDbRun } from './db-lifecycle.mjs';
-import { endDbRun, runBound } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
+import { endDbRun, operatorRun, runBound } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
 import { createDbClock } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
 import { tokensEqual } from './token-equal.mjs';
@@ -643,9 +643,8 @@ const site = {
 			const op = url.searchParams.get('op') || 'status';
 			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
-			const db = runBound(dbHandler); // #1359
-			const q = (sql) => db.query(env, { mysql: sql });
-			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			// #1087: under the lock, its own connection. #1359: its handle is made before the first statement.
+			const out = await withPhp(operatorRun(dbHandler, `ocversions ${op}`, env, (q) => cacheVersions[op](q, tablePrefix(env))));
 			if (out === PHP_SHED) return phpShedResponse(); // #1359: the caller left while this waited
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
 			// #1840: the site's own flag, so deploy/doctor --check judges a no-table answer against the site, not a default.
@@ -660,9 +659,8 @@ const site = {
 			const op = url.searchParams.get('op') || 'status';
 			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
-			const db = runBound(dbHandler); // #1359
-			const q = (sql) => db.query(env, { mysql: sql });
-			const out = await withPhp(() => pageVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			// #1087: under the lock, its own connection. #1359: its handle is made before the first statement.
+			const out = await withPhp(operatorRun(dbHandler, `pcversions ${op}`, env, (q) => pageVersions[op](q, tablePrefix(env))));
 			if (out === PHP_SHED) return phpShedResponse(); // #1359: the caller left while this waited
 			return Response.json(out, { status: out.ok ? 200 : 500 });
 		}

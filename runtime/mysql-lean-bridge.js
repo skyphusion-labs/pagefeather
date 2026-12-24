@@ -278,8 +278,9 @@ export function mysqlReset() {
 
 // #1359: the run was ended: its connection is destroyed, so the server rolls back what it had not committed.
 export function mysqlAbandon() {
-	connector.abandon();
+	const closeAgain = connector.abandon();
 	mysqlReset();
+	return closeAgain;
 }
 
 // The end of a PHP run: references cleared first, then a bounded close (destroy() past the bound).

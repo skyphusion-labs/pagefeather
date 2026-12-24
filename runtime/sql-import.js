@@ -442,6 +442,7 @@ export async function sqlImport(req, env, url, db) {
 			if (url.searchParams.get('preflight') === '1' && !ownTable(`${prefix}impchk_${i}`, prefix, db0.installs)) return json({ ok: false, line: i + 1, error: "refused: the scratch table name is not this site's", ran: 0 }, 400);
 		}
 		if (url.searchParams.get('preflight') === '1') {
+			db.progress?.(0, sqls.length); // #4412: how far an ended run got
 			for (let i = 0; i < sqls.length; i++) {
 				if (!CREATE_RE.test(sqls[i])) return json({ ok: false, line: i + 1, error: 'preflight takes CREATE TABLE only' }, 400);
 				const scratch = `${prefix}impchk_${i}`;
@@ -450,6 +451,7 @@ export async function sqlImport(req, env, url, db) {
 				const r = await ddl(db, env, sql);
 				await db.query(env, { mysql: `DROP TABLE IF EXISTS \`${scratch}\`` });
 				if (!r.ok) return json({ ok: false, line: i + 1, error: r.error, errno: r.errno, preflight: true }, 400);
+				db.progress?.(i + 1, sqls.length);
 			}
 			return json({ ok: true, preflight: sqls.length });
 		}
@@ -460,9 +462,11 @@ export async function sqlImport(req, env, url, db) {
 				dropped++;
 			}
 		}
+		db.progress?.(0, sqls.length);
 		for (let i = 0; i < sqls.length; i++) {
 			const r = await run(db, env, sqls[i]);
 			if (!r.ok) return json({ ok: false, line: i + 1, ran: i, dropped, error: r.error, errno: r.errno }, 400);
+			db.progress?.(i + 1, sqls.length);
 		}
 		return json({ ok: true, statements: sqls.length, dropped });
 	} catch (e) {

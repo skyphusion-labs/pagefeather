@@ -349,7 +349,13 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 
 **Why it exists:** a query that never answers held its PHP run, and with it the isolate's PHP lock. Every later request on that isolate was then refused with a 503, for as long as the isolate lived (cf759hl, #1277: one isolate for 56 minutes).
 
-**What it does not cover yet:** the bound runs in the request's own context. When a client hangs up mid-request, the platform may stop that context's work, and then this bound cannot fire either. That case is being measured, with a second fix planned (#1359).
+**What it does not cover:** the bound runs in the request's own context. When a request is cancelled, the platform may stop that context's work, and then this bound cannot fire either. Where the Worker gets the cancel, such a run is ended 25 s after it (#1359).
+
+**When a PHP run is ended (#1359).** The Worker destroys the run's database connection, but the database server may not stop at once.
+
+- A transaction whose statement waits for a row lock stays open until the wait ends, and its rows stay locked until then (`innodb_lock_wait_timeout` bounds it). Measured through Hyperdrive on MySQL 8.0.
+- A statement outside a transaction that still waits when the run is ended: not measured. The server can finish and commit it later, so treat its result as unknown.
+- An SQL import (`/_sqlimport`) or a versions install or remove (`/_ocversions`, `/_pcversions`) stops part way, and applied statements stay. The Worker logs `@event` set to `db-run-ended` with the caller, the import or preflight statements done and their total (null when not counted), and the queries answered. After a versions install, read `op=status` (`complete: false` means part done). A preflight can leave a scratch table named `<prefix>impchk_<n>`.
 
 **Why 30 s:** in three full WooCommerce suite runs (12,175 requests), no request came near it. The highest average per query in any request was 214 ms. The longest requests (product batches, 46 to 49 s of database time) are thousands of queries of about 14 ms each. Those totals cannot rule out one long query inside a batch, which is why the bound can be raised.
 
