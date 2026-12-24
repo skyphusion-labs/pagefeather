@@ -77,7 +77,8 @@ var k=Object.freeze({operationsRead:"operations.read",siteRead:"sites.read",pref
           result = CASE WHEN result IS NULL OR result = 'null' THEN result ELSE json_set(result, '$.state', ${m}) END
           WHERE id = ${p} AND ${_}`,...A==="nothing_left"?[c`DELETE FROM sites
           WHERE tenant = ${r} AND id = ${l} AND state = 'pending' AND ${_}`]:[],...A==="site_answers"?[c`UPDATE sites SET state = 'active'
-          WHERE tenant = ${r} AND id = ${l} AND ${_}`]:[]])},async getAdd({tenant:o,operationId:s,callerDigest:r}){return S({tenant:o,operationId:s,callerDigest:r},{tenant:"id",operationId:"uuid",callerDigest:"digest"}),f(c`SELECT o.id, o.tenant, o.site, o.state, o.digest, o.request, o.result, o.created, o.updated, o.expires_at
+          WHERE tenant = ${r} AND id = ${l} AND ${_}`]:[]])},handOver({claimId:o,actor:s,tenant:r,site:l,operationId:p}){return S({actor:s,tenant:r,site:l,operationId:p},{actor:"id",...w,operationId:"uuid"}),h({claimId:o,event:"operation.handover",tenant:r,site:l,subject:p,actor:s},T(r,l,p,c`o.required_action = ${k.siteAdd}
+          AND o.state IN ('completed', 'refused', 'failed')`),()=>[])},async getAdd({tenant:o,operationId:s,callerDigest:r}){return S({tenant:o,operationId:s,callerDigest:r},{tenant:"id",operationId:"uuid",callerDigest:"digest"}),f(c`SELECT o.id, o.tenant, o.site, o.state, o.digest, o.request, o.result, o.created, o.updated, o.expires_at
         FROM operations o WHERE o.id = ${s} AND o.tenant = ${o} AND o.required_action = ${k.siteAdd}
           AND EXISTS (SELECT 1 FROM tokens t WHERE t.digest = ${r} AND t.tenant = o.tenant
             AND t.revoked_at IS NULL AND t.expires_at > ${R}
