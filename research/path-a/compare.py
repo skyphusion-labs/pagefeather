@@ -21,6 +21,43 @@ ARMS = {"prefetch": ("base", "cold", "warm"), "placement": ("base", "placed"),
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 ORIGIN = re.compile(rf"https://({LABEL})\.({LABEL})\.workers\.dev")
 MAX_BODY = 2 * 1024 * 1024
+# Stage times that stage.py adds to x-trial, in ms, and the queue depth at arrival.
+STAGES = ("lockMs", "bootMs", "phpMs", "dbMs", "dbConnMs", "dbWaitMax", "wallMs", "depth")
+TIMEOUT = 30  # seconds for each socket operation, not for the whole request
+
+
+class Connection(http.client.HTTPSConnection):
+    """An HTTPS connection that says which phase it is in: connect, tls, send, headers or body."""
+
+    phase = "send"
+
+    def __init__(self, host, timeout, context):
+        super().__init__(host, timeout=timeout, context=context)
+        self.context = context
+
+    def connect(self):
+        self.phase = "connect"
+        http.client.HTTPConnection.connect(self)
+        self.phase = "tls"
+        self.sock = self.context.wrap_socket(self.sock, server_hostname=self.host)
+        self.phase = "send"
+
+
+def fault(error, phase):
+    """The fixed reason code of a failed request. No text of the error leaves this function."""
+    if isinstance(error, TimeoutError) and error.errno is None:  # our own TIMEOUT; the system's carries an errno
+        return "timeout"
+    if isinstance(error, (http.client.RemoteDisconnected, http.client.IncompleteRead)):
+        return "closed_early"
+    if isinstance(error, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+        return "reset"
+    if phase in ("connect", "tls"):
+        return phase
+    if isinstance(error, ssl.SSLEOFError):
+        return "closed_early"
+    if isinstance(error, http.client.HTTPException) and not isinstance(error, http.client.ImproperConnectionState):
+        return "bad_http"
+    return "other"
 
 
 def targets(config, profile):
@@ -72,8 +109,12 @@ def reading(status, header, body, marker):
     if (not isinstance(trial, dict) or any(type(trial.get(k)) is not int for k in ("boot", "served", "n"))
             or trial["boot"] not in (0, 1) or trial["served"] < 0 or trial["n"] <= 0):
         return dict(item, error="telemetry")
+    # A stage that is absent or has another form is left out. It does not fail the request.
+    stages = {k: trial[k] for k in STAGES if type(trial.get(k)) is int and trial[k] >= 0}
+    if isinstance(trial.get("iso"), str) and re.fullmatch(r"[a-z0-9]{1,8}", trial["iso"]):
+        stages["iso"] = trial["iso"]
     return dict(item, valid=True, boot=trial["boot"], served=trial["served"],
-                calls=trial["n"], body_bytes=len(body))
+                calls=trial["n"], body_bytes=len(body), stages=stages)
 
 
 def distribution(values):
@@ -89,7 +130,9 @@ def summarize(rows, cpu, seconds, elapsed):
     errors = [r for r in rows if not r["valid"]]
     peak = max(cpu, default=None)
     return dict(
-        sent=len(rows), valid=len(valid), errors=errors,
+        sent=len(rows), valid=len(valid), failed=len(errors), errors=errors,
+        requests=[dict(ended=r["ended"], ms=r["ms"], boot=r["boot"], ray_hash=r["ray_hash"], **r["stages"])
+                  for r in valid],
         valid_rps=sum(r["ended"] <= seconds for r in valid) / seconds,
         elapsed_s=elapsed, drain_s=max(0, elapsed - seconds),
         cpu_pct=cpu, cpu_peak_pct=peak,
@@ -143,7 +186,7 @@ def window(host, marker, token, count, seconds):
     cpu = []
 
     def issue():
-        conn = http.client.HTTPSConnection(host, timeout=30, context=ctx)
+        conn = Connection(host, timeout=TIMEOUT, context=ctx)
         headers = {"Authorization": "Bearer " + token, "Cache-Control": "no-cache",
                    "Accept-Encoding": "identity"}
         local = []
@@ -153,16 +196,24 @@ def window(host, marker, token, count, seconds):
                 tick = time.monotonic()
                 if tick >= deadline:
                     break
-                response = None
+                response, body, failure = None, b"", None
                 try:
+                    conn.phase = "send"  # connect() changes it when the request has to open a connection
                     conn.request("GET", "/", headers=headers)
+                    conn.phase = "headers"
                     response = conn.getresponse()
-                    item = reading(response.status, response.getheader,
-                                   response.read(MAX_BODY + 1) if response.status == 200 else b"", marker)
-                except (OSError, http.client.HTTPException):
-                    item = (reading(response.status, response.getheader, b"", marker)
-                            if response is not None else dict(status=None, valid=False))
-                    item["error"] = "transport"
+                    if response.status == 200:
+                        conn.phase = "body"
+                        body = response.read(MAX_BODY + 1)
+                        # read(n) says nothing when the connection closes early: what is left of Content-Length does.
+                        if len(body) <= MAX_BODY and isinstance(response.length, int) and response.length > 0:
+                            raise http.client.IncompleteRead(b"")
+                except Exception as error:  # every fault is counted; one with no name here is "other"
+                    failure, body = dict(error="transport", reason=fault(error, conn.phase), phase=conn.phase), b""
+                item = (reading(response.status, response.getheader, body, marker)
+                        if response is not None else dict(status=None, valid=False))
+                if failure:
+                    item.update(failure, valid=False)
                 end = time.monotonic()
                 item.update(ended=end - begin, ms=(end - tick) * 1000)
                 local.append(item)
@@ -229,7 +280,7 @@ def main(argv):
         raise ValueError("invalid window bounds")
     plan = list(schedule(opts.profile, opts.seed, opts.pairs, clients))
     token = load_key(opts.token_file) if opts.run else None
-    print(json.dumps(dict(profile=opts.profile, seed=opts.seed, seconds=opts.seconds,
+    print(json.dumps(dict(profile=opts.profile, seed=opts.seed, seconds=opts.seconds, timeout_s=TIMEOUT,
                           run=opts.run, schedule=plan)), flush=True)
     if opts.run:
         for count, pair, arm in plan:

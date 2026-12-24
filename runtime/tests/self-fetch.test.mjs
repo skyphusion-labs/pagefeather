@@ -281,3 +281,10 @@ test('a failed pool hop releases the shared held count and the in-flight call ID
 	assert.equal(held, 2);
 	assert.equal(selfFetchSameIsolate(true, forwarded.options.callId), false);
 });
+
+// #4447: every road to a pool object, PHP's own request included, marks the request overflowed.
+test('#4447 a pool object never starts the upload sweep', () => {
+	const src = engineSrc();
+	assert.equal([...src.matchAll(/await uploadSweepThrottled\(/g)].length, 1, 'one place starts the sweep of a request');
+	assert.match(src, /!\(ctx && ctx\.overflowed\) && isMediaUploadRequest\(req\.method, url\.pathname, url\.search\)\) await uploadSweepThrottled\(/);
+});

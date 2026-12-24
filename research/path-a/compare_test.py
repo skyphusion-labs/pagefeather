@@ -4,10 +4,15 @@ import io
 import zipfile
 import json
 import os
+import re
 from pathlib import Path
+import socket
+import ssl
+import struct
 import sys
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch, Mock
 
@@ -105,7 +110,7 @@ class Tests(unittest.TestCase):
         conn = Mock()
         conn.getresponse.return_value = response
         token = os.urandom(24).hex()
-        with patch.object(C.http.client, "HTTPSConnection", return_value=conn), \
+        with patch.object(C, "Connection", return_value=conn), \
                 patch.object(C, "cpu_ticks", side_effect=[(500, 400), (600, 480)]):
             result = C.window("example.invalid", b"First post", token, 1, 5)
         self.assertFalse(result["usable"])
@@ -122,13 +127,24 @@ class Tests(unittest.TestCase):
     def test_window_transport_error(self):
         conn = Mock()
         conn.request.side_effect = TimeoutError("private address")
-        with patch.object(C.http.client, "HTTPSConnection", return_value=conn), \
+        with patch.object(C, "Connection", return_value=conn), \
                 patch.object(C, "cpu_ticks", side_effect=[(100, 40), (101, 41)]):
             result = C.window("example.invalid", b"First post", os.urandom(24).hex(), 1, 5)
         self.assertEqual(result["errors"][0]["error"], "transport")
+        self.assertEqual(result["errors"][0]["reason"], "timeout")
         self.assertIsNone(result["errors"][0]["status"])
         self.assertNotIn("private address", json.dumps(result))
         self.assertFalse(result["usable"])
+
+    def test_unknown_fault_is_other_and_counted(self):
+        conn = Mock()
+        conn.request.side_effect = RuntimeError("private address")
+        with patch.object(C, "Connection", return_value=conn), \
+                patch.object(C, "cpu_ticks", side_effect=[(100, 40), (101, 41)]):
+            result = C.window("example.invalid", b"First post", os.urandom(24).hex(), 1, 5)
+        self.assertEqual((result["sent"], result["valid"], result["failed"]), (1, 0, 1))
+        self.assertEqual(result["errors"][0]["reason"], "other")
+        self.assertNotIn("private address", json.dumps(result))
 
     def test_complete_window_accounts_for_drain(self):
         response = Mock(status=200)
@@ -136,7 +152,7 @@ class Tests(unittest.TestCase):
         response.read.return_value = BODY
         conn = Mock()
         conn.getresponse.return_value = response
-        with patch.object(C.http.client, "HTTPSConnection", return_value=conn), \
+        with patch.object(C, "Connection", return_value=conn), \
                 patch.object(C, "cpu_ticks", side_effect=[(100, 40), (101, 41)]), \
                 patch.object(C, "time") as clock:
             clock.monotonic.side_effect = [0, 0.01, 0.3, 0.4, 1.2, 1.3, 1.5]
@@ -215,6 +231,95 @@ class Tests(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(call.call_count, 1)
                 self.assertNotIn(key.read_text(), out.getvalue())
+
+
+class FaultTests(unittest.TestCase):
+    """Each reason code, made by a real server on the loopback address. The certificate is made for this run only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cert, key = os.path.join(cls.tmp.name, "cert.pem"), os.path.join(cls.tmp.name, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cls.cert],
+                       check=True, capture_output=True)
+        cls.server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.server.load_cert_chain(cls.cert, key)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_window(self, serve, tls=True):
+        listener = socket.create_server(("127.0.0.1", 0))
+        done = threading.Event()
+
+        def accept():
+            raw = listener.accept()[0]
+            raw.settimeout(10)
+            try:
+                with (self.server.wrap_socket(raw, server_side=True) if tls else raw) as sock:
+                    sock.recv(65536)
+                    serve(sock, done)
+            except OSError:
+                pass
+
+        thread = None
+        if serve is None:
+            port = listener.getsockname()[1]
+            listener.close()
+        else:
+            port = listener.getsockname()[1]
+            thread = threading.Thread(target=accept, daemon=True)
+            thread.start()
+        context = ssl.create_default_context(cafile=self.cert)
+        try:
+            with patch.object(C.ssl, "create_default_context", return_value=context), \
+                    patch.object(C, "TIMEOUT", 0.5), patch.object(C, "cpu_ticks", return_value=(1, 1)):
+                result = C.window("127.0.0.1:%d" % port, b"First post", os.urandom(24).hex(), 1, 5)
+        finally:
+            done.set()
+            if thread:
+                thread.join(10)
+            listener.close()
+        self.assertEqual((result["sent"], result["valid"], result["failed"]), (1, 0, 1))
+        text = json.dumps(result)
+        self.assertNotIn("127.0.0.1", text)
+        self.assertNotIn("http", text.replace("bad_http", ""))
+        row = result["errors"][0]
+        self.assertEqual(row["error"], "transport")
+        self.assertGreaterEqual(row["ms"], 0)
+        return row
+
+    def check(self, row, reason, phase, status=None):
+        self.assertEqual((row["reason"], row["phase"], row["status"]), (reason, phase, status))
+
+    def test_connect(self):
+        self.check(self.run_window(None), "connect", "connect")
+
+    def test_tls(self):
+        self.check(self.run_window(lambda sock, done: sock.sendall(b"not TLS at all\r\n" * 4), tls=False), "tls", "tls")
+
+    def test_read_timeout(self):
+        row = self.run_window(lambda sock, done: done.wait(10))
+        self.check(row, "timeout", "headers")
+        self.assertGreaterEqual(row["ms"], 450)
+
+    def test_reset(self):
+        def serve(sock, done):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.check(self.run_window(serve), "reset", "headers")
+
+    def test_closed_before_the_reply(self):
+        self.check(self.run_window(lambda sock, done: None), "closed_early", "headers")
+
+    def test_closed_in_the_body(self):
+        def serve(sock, done):
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+        self.check(self.run_window(serve), "closed_early", "body", 200)
+
+    def test_bad_http(self):
+        self.check(self.run_window(lambda sock, done: sock.sendall(b"nonsense\r\n\r\n")), "bad_http", "headers")
 
 
 class StageTests(unittest.TestCase):
@@ -395,7 +500,10 @@ class StageTests(unittest.TestCase):
               if (req.headers.has('x-spike-token')) throw Error('operator header');
               const booted = env.BOOT, out = new Headers(), d = {calls: 5};
               let on = false, served = 7;
-              const workerState = {dbHandler: {
+              const bootWaitMs = 4, phpOnlyMs = 9, tBoot = Date.now(), ISOLATE_ID = 'abc123', conn0 = {ms: 2};
+              const dbConnStats = () => ({ms: 5});
+              d.ms = 6;
+              const workerState = {runLockWaitMs: 3, dbClockCur: {summary: () => ({waitMax: 7})}, dbHandler: {
                 prefetchStart(env) { on = env.BOOT_SQL_PREFETCH === 'on'; },
                 prefetchStats() { return {served}; }
               }};
@@ -471,6 +579,68 @@ class StageTests(unittest.TestCase):
                             for r in rows]
                 self.assertEqual([r["served"] for r in accepted], expected)
                 self.assertEqual([r["boot"] for r in accepted], [1, 0])
+                for r in accepted:
+                    self.assertLessEqual(r["stages"].pop("wallMs"), 1000)
+                    self.assertEqual(r["stages"], dict(lockMs=3, bootMs=4, phpMs=9, dbMs=6, dbConnMs=3,
+                                                       dbWaitMax=7, iso="abc123"))
+
+    def test_stage_times_are_saved_per_request(self):
+        trial = dict(boot=0, served=0, n=5, lockMs=120, wallMs=80, depth=3, iso="ab12",
+                     dbMs=-1, phpMs="9", bootMs=True, other="private")
+        item = C.reading(200, {"x-trial": json.dumps(trial)}.get, BODY, b"First post")
+        self.assertEqual(item["stages"], dict(lockMs=120, wallMs=80, depth=3, iso="ab12"))
+        result = C.summarize([dict(item, ms=250, ended=1)], [10], 1, 1)
+        self.assertEqual(result["requests"], [dict(ended=1, ms=250, boot=0, ray_hash=None, **item["stages"])])
+
+    def test_queue_hook_reports_the_depth_at_arrival(self):
+        source = (stage.ROOT / "runtime/index.js").read_text()
+        with self.assertRaises(ValueError):
+            stage.instrument_queue(source + source)
+        program = '''
+        import assert from 'node:assert/strict';
+        const PHP_SHED = Symbol(), phpShedResponse = () => 'shed', tagCallId = r => r, callId = 'c';
+        for (const [workerRun, expected] of [
+          [new Response('', {headers: {'x-trial': '{"boot":0}'}}), '{"boot":0,"depth":3}'],
+          [new Response(''), null]]) {
+          const phpLock = {waiting: 2, running: 1};
+          const out = (() => { HOOKS })();
+          assert.equal(out.headers.get('x-trial'), expected);
+        }
+        '''
+        hooked = stage.instrument_queue("const lockT0 = Date.now();\n        "
+                                        "return tagCallId(workerRun === PHP_SHED ? phpShedResponse() : workerRun, callId);")
+        subprocess.run(["node", "--input-type=module", "-e", program.replace("HOOKS", hooked)], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp, "index.js")
+            staged.write_text(stage.instrument_queue(source))
+            Path(tmp, "package.json").write_text('{"type":"module"}')
+            subprocess.run(["node", "--check", staged], check=True)
+            staged = Path(tmp, "php-request.js")
+            staged.write_text(stage.instrument((stage.ROOT / "runtime/index/php-request.mjs").read_text()))
+            subprocess.run(["node", "--check", staged], check=True)
+
+    def test_stage_copies_every_deploy_import_of_the_runtime(self):
+        wanted, queue = set(), [p for p in (stage.ROOT / "runtime").glob("**/*.*js")
+                                if p.parent.name in ("runtime", "index")]
+        while queue:
+            path = queue.pop()
+            for target in re.findall(r"(?:from|import)\s+'(\.[^']+)'", path.read_text()):
+                found = (path.parent / target).resolve()
+                if found.parent == stage.ROOT / "deploy/provision" and found.name not in wanted:
+                    wanted.add(found.name)
+                    if found.suffix == ".mjs":
+                        queue.append(found)
+        self.assertGreaterEqual(wanted, {"mysql-endpoint.mjs", "provider-caps.mjs"})
+        self.assertLessEqual(wanted, set(stage.DEPLOY_FILES))
+
+    def test_every_arm_keeps_logs_and_times_statements(self):
+        with patch.dict(os.environ, {"THROWAWAY": "1"}):
+            for profile in ("prefetch", "placement"):
+                for cfg in self.cfg(profile).values():
+                    self.assertEqual(cfg["vars"]["DB_CLOCK_TICK"], "on")
+                    self.assertEqual(cfg["observability"], dict(enabled=True, head_sampling_rate=1))
+                    text = stage.packed_config(cfg)
+                    self.assertIn("[observability]\nenabled = true\nhead_sampling_rate = 1\n[vars]", text)
 
 
 class StoreReplayTests(unittest.TestCase):

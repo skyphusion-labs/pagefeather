@@ -27,9 +27,31 @@ def instrument(source):
     return source.replace(start, start.replace("booted", "(booted || env.TRIAL_WARM === 'on')")).replace(
         anchor, """const pf = workerState.dbHandler?.prefetchStats?.();
                 if (pf && pf0) {
-                    out.set('x-trial', JSON.stringify({boot:+booted, served:pf.served-pf0.served, n:d.calls}));
+                    // Stage times in ms. The clock of a Worker moves only at I/O.
+                    const conn = dbConnStats(workerState.dbHandler);
+                    out.set('x-trial', JSON.stringify({boot:+booted, served:pf.served-pf0.served, n:d.calls,
+                        lockMs:workerState.runLockWaitMs, bootMs:bootWaitMs, phpMs:phpOnlyMs, dbMs:d.ms,
+                        dbConnMs:conn && conn0 ? conn.ms-conn0.ms : null,
+                        dbWaitMax:workerState.dbClockCur ? workerState.dbClockCur.summary().waitMax : null,
+                        wallMs:Date.now()-tBoot, iso:ISOLATE_ID}));
                 }
                 """ + anchor)
+
+
+def instrument_queue(source):
+    """Add the queue depth at arrival, known only where the PHP lock is taken, to x-trial."""
+    before = "const lockT0 = Date.now();"
+    after = "return tagCallId(workerRun === PHP_SHED ? phpShedResponse() : workerRun, callId);"
+    if any(source.count(s) != 1 for s in (before, after)) or source.index(before) > source.index(after):
+        raise ValueError("runtime queue hooks changed")
+    return source.replace(before, before + """
+        const trialDepth = phpLock.waiting + phpLock.running;""").replace(after, """const trial = workerRun === PHP_SHED ? null : workerRun.headers.get('x-trial');
+        if (trial) workerRun.headers.set('x-trial', JSON.stringify({...JSON.parse(trial), depth:trialDepth}));
+        """ + after)
+
+
+# The files under deploy/provision that the runtime imports.
+DEPLOY_FILES = ("mysql-endpoint.mjs", "provider-caps.mjs", "hyperdrive-sql-modes.json")
 
 
 def check_throwaway(name):
@@ -57,7 +79,7 @@ def configs(prefix, hd, sub, profile, region, control):
         variables = dict(PHP_ENV='{"USE_ZEND_ALLOC":"0"}', OBJECT_CACHE="off", PAGE_CACHE_TTL="0",
                          SITE_ORIGIN="https://site.invalid", THROWAWAY="1", TRIAL_ORIGIN=origin,
                          HYPERDRIVE_SQL_MODE="ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
-                         TRIAL_WARM="on" if arm == "warm" else "off")
+                         TRIAL_WARM="on" if arm == "warm" else "off", DB_CLOCK_TICK="on")
         if arm == "base":
             variables["TRIAL_INSTALL"] = "on"
         if arm in ("cold", "warm"):
@@ -66,7 +88,8 @@ def configs(prefix, hd, sub, profile, region, control):
                    compatibility_flags=["nodejs_compat", "enable_request_signal"], workers_dev=True,
                    preview_urls=False, hyperdrive=[dict(binding="HYPERDRIVE", id=hd)],
                    rules=[dict(type="Data", globs=["**/*.zip"], fallthrough=False)],
-                   limits=dict(cpu_ms=30000), vars=variables)
+                   limits=dict(cpu_ms=30000), vars=variables,
+                   observability=dict(enabled=True, head_sampling_rate=1))
         where = control if profile == "placement" and arm == "base" else region
         if where != "none":
             cfg["placement"] = {"region": where}
@@ -115,7 +138,7 @@ def packed_config(cfg):
         "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls")]
     lines.extend(['[assets]', 'directory = "runtime/build/public"', 'binding = "ASSETS"',
                   'not_found_handling = "none"', 'run_worker_first = ["/_pf/*"]'])
-    for key in ("rules", "hyperdrive", "limits", "placement", "vars"):
+    for key in ("rules", "hyperdrive", "limits", "placement", "observability", "vars"):
         if key not in cfg:
             continue
         array = isinstance(cfg[key], list)
@@ -143,6 +166,7 @@ def stage(dest, configs, runtime, remote=False):
     if db != [(ROOT / "runtime/php/hyperdrive-db.php").read_bytes()]:
         raise ValueError("requires ENGINE=a")
     modified = instrument((runtime / "index/php-request.mjs").read_text())
+    queued = instrument_queue((runtime / "index.js").read_text())
     if "export const PHP_ENGINE = 'lean';" not in (runtime / "vendor/engine.mjs").read_text():
         raise ValueError("requires lean engine")
     tracked = subprocess.check_output(
@@ -166,9 +190,10 @@ def stage(dest, configs, runtime, remote=False):
         output.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(f, output)
     (dest / "runtime/index/php-request.mjs").write_text(modified)
+    (dest / "runtime/index.js").write_text(queued)
     (dest / "runtime/node_modules").symlink_to(runtime / "node_modules", target_is_directory=True)
     (dest / "deploy/provision").mkdir(parents=True)
-    for name in ("provider-caps.mjs", "hyperdrive-sql-modes.json"):
+    for name in DEPLOY_FILES:
         shutil.copyfile(ROOT / "deploy/provision" / name, dest / "deploy/provision" / name)
     shutil.copyfile(ROOT / "research/path-a/harness.mjs", dest / "harness.mjs")
     client = {"marker": "Hello world!"}
