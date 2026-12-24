@@ -4,7 +4,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, chmodSync, symlinkSync, unlinkSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -284,6 +284,35 @@ test('#4350 an admin or token path that the retry records use is refused before 
   }
 });
 
+test('#4350 an admin path that names a record through a linked folder or another letter case is refused', () => {
+  const linked = (c) => { symlinkSync(c.dir, `${c.dir}-link`); return `${c.dir}-link`; };
+  for (const change of [
+    (c) => { c.admin = join(linked(c), 'retry.json.claim.pagefeather-new'); },
+    (c) => { c.admin = join(c.dir, 'retry.json.pagefeather-new'); c.retry = join(linked(c), 'retry.json'); },
+    (c) => { c.admin = join(c.dir, 'RETRY.JSON.pagefeather-new'); },
+  ]) {
+    const c = attempt();
+    change(c);
+    writeFileSync(c.admin, 'kept', { mode: 0o600 });
+    const refused = c.run();
+    assert.equal(refused.status, 2, `${c.admin}: ${refused.stdout}`);
+    assert.match(refused.envelope.error.message, /use separate paths/, c.admin);
+    assert.equal(readFileSync(c.admin, 'utf8'), 'kept', c.admin);
+    assert.equal(existsSync(c.provider), false, 'no request');
+  }
+});
+
+test('#4350 a damaged admin file is refused with no pointer to the record section of the guide', () => {
+  const c = attempt();
+  assert.equal(c.run([], 'script').signal, 'SIGKILL');
+  unlock(c);
+  writeFileSync(c.admin, '{');
+  const refused = c.run(['--resume']);
+  assert.equal(refused.status, 2, refused.stdout);
+  const { message } = refused.envelope.error;
+  assert.ok(message.includes(`${c.admin} is empty or not valid JSON`) && !message.includes('docs/guide'), message);
+});
+
 test('#4350 a write error leaves no empty lock and no temporary file', () => {
   for (const record of ['retry.json.lock', 'retry.json.upload']) {
     const c = attempt();
@@ -304,7 +333,7 @@ test('#4350 a temporary name that cannot be removed does not fail the add', () =
 });
 
 test('#4350 a folder with no hard link, and a long retry file name, keep the direct write', () => {
-  for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
+  for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']) {
     const c = attempt();
     const run = c.run([], undefined, { PF_LINK_ERROR: `${code} retry.json.claim` });
     assert.equal(run.status, 0, `${code}: ${run.stdout}`);
@@ -338,11 +367,23 @@ test('#4350 a link does not write over a lock that is there', () => {
 });
 
 test('#4350 a folder that cannot be synced does not fail the add; another sync error refuses before the upload', () => {
-  for (const [code, call] of [['EINVAL', 'sync'], ['ENOTSUP', 'sync'], ['EISDIR', 'open'], ['EPERM', 'open']]) {
+  for (const [code, call] of [['EINVAL', 'sync'], ['ENOTSUP', 'sync'], ['EISDIR', 'open'], ['EPERM', 'open'], ['EACCES', 'open']]) {
     const c = attempt();
     const run = c.run([], undefined, { PF_SYNC_ERROR: `${code} ${call} retry.json.upload` });
     assert.equal(run.status, 0, `${code} ${call}: ${run.stdout}`);
   }
+  const writeOnly = attempt(); // a real folder that can be written and not read
+  chmodSync(writeOnly.dir, 0o300);
+  try { const run = writeOnly.run(); assert.equal(run.status, 0, run.stdout); }
+  finally { chmodSync(writeOnly.dir, 0o700); }
+  assert.deepEqual(left(writeOnly), DONE);
+  const stuck = attempt(), upload = stuck.retry + '.upload';
+  const kept = stuck.run([], undefined, { PF_SYNC_ERROR: 'EIO sync retry.json.upload', PF_UNLINK_ERROR: 'retry.json.upload' });
+  assert.equal(kept.status, 2, kept.stdout);
+  assert.ok(kept.envelope.error.message.includes(`could not be synced (EIO), and the record could not be removed. Delete ${upload} before the next run.`), kept.envelope.error.message);
+  unlinkSync(upload);
+  const after = stuck.run();
+  assert.equal(after.status, 0, after.stdout);
   const c = attempt();
   const run = c.run([], undefined, { PF_SYNC_ERROR: 'EIO sync retry.json.upload' });
   assert.equal(run.status, 2, run.stdout);

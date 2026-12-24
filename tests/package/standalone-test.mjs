@@ -1100,6 +1100,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     'a wrong kind': { ...good, kind: 'x' },
   };
   const put = (name, obj) => { const f = join(work, `rs-${name.replaceAll(' ', '-')}.json`); writeFileSync(f, JSON.stringify(obj), { mode: 0o600 }); return f; };
+  const partial = join(work, 'rs-partial.json'); writeFileSync(partial, '{', { mode: 0o600 });
+  const damaged = await go(['remove-status', 'blog', '--report', partial], cf);
+  ok('a damaged removal report is refused with no pointer to the record section of the guide (#4350)',
+    damaged.code === 2 && /rs-partial\.json is empty or not valid JSON/.test(damaged.err) && !/docs\/guide/.test(damaged.err), damaged.err);
   const control = await go(['remove-status', 'blog', '--report', put('good', good)], cf);
   ok('remove-status accepts a well formed report (the control: the guard can say yes)', control.code !== 2 && !!control.out, `${control.code} ${control.err}`);
   for (const [why2, obj] of Object.entries(bads)) {

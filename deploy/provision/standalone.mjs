@@ -34,7 +34,7 @@
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
-import { openSync, writeSync, writeFileSync, closeSync, linkSync, readdirSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, constants as fsConstants } from 'node:fs';
+import { openSync, writeSync, writeFileSync, closeSync, linkSync, readdirSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, realpathSync, constants as fsConstants } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
@@ -508,15 +508,19 @@ function writeNewFile(path, text) {
 
 // Errors of a folder that cannot be synced at all. Windows gives EPERM for the sync of a folder.
 const NO_FOLDER_SYNC = new Set(['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM']);
-// Errors of a link that mean the folder cannot hold a hard link.
-const NO_HARD_LINK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+// Errors of a link that mean the folder cannot hold a hard link. libuv is expected to give EISDIR for a hard link on
+// exFAT and FAT32 on Windows (not measured). The direct write is exclusive, so it cannot write over a file.
+const NO_HARD_LINK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']);
 
 function syncFolder(path) {
   let fd;
   try {
     fd = openSync(dirname(path), fsConstants.O_RDONLY);
     fsyncSync(fd);
-  } catch (e) { if (!NO_FOLDER_SYNC.has(e.code)) throw e; }
+  } catch (e) {
+    // A folder that the user can write and not read gives EACCES on the open, and an add works there.
+    if (!NO_FOLDER_SYNC.has(e.code) && !(e.code === 'EACCES' && fd === undefined)) throw e;
+  }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
@@ -547,18 +551,29 @@ function newRetryRecord(path, value, { temp = `${path}${RECORD_TEMP}`, durable =
   if (!durable) return;
   try { syncFolder(path); }
   catch (e) {
-    try { unlinkRetryFile(path); } catch { /* the refusal below still says what failed */ }
-    refuse(`worker add: the folder of ${path} could not be synced (${e.code}), so the record was removed.`);
+    let removed = true;
+    try { unlinkRetryFile(path); } catch { removed = false; }
+    refuse(`worker add: the folder of ${path} could not be synced (${e.code}), ${removed
+      ? 'so the record was removed.' : `and the record could not be removed. Delete ${path} before the next run.`}`);
   }
+}
+
+// The form of a path for the comparison below: the real path of its folder, in lower case. A linked folder, and another
+// letter case on a file system that ignores case, name the same file.
+function nameKey(file) {
+  const path = resolve(file);
+  let folder = dirname(path);
+  try { folder = realpathSync.native(folder); } catch { /* a folder that is not there has only its text */ }
+  return join(folder, basename(path)).toLowerCase();
 }
 
 // Whether the admin or the token path is a name that the retry records use. A run removes some of these names, and a
 // credential file there could be the only copy of a password.
 function usesRetryName(a) {
   if (!a.retryFile) return false;
-  const retry = resolve(a.retryFile);
+  const retry = nameKey(a.retryFile);
   const names = ['', '.lock', '.claim', '.upload'].flatMap((suffix) => [retry + suffix, `${retry}${suffix}${RECORD_TEMP}`]);
-  return [a.adminFile, a.tokenFile].filter(Boolean).map((file) => resolve(file))
+  return [a.adminFile, a.tokenFile].filter(Boolean).map(nameKey)
     .some((file) => names.includes(file) || (file.startsWith(`${retry}.lock.`) && file.endsWith(RECORD_TEMP)));
 }
 
@@ -595,10 +610,15 @@ function readPrivateRetryFile(path) {
   } finally { closeSync(fd); }
 }
 
-function readRetryRecord(path) {
+// guide is false for the admin file and the removal report: the section of the guide does not cover them.
+function readRetryRecord(path, guide = true) {
   const text = readPrivateRetryFile(path);
   try { return JSON.parse(text); }
-  catch { refuse(`The record file ${path} is empty or not valid JSON. Its contents were withheld. See "Files of an add that stopped" in docs/guide/operator.md.`); }
+  catch {
+    refuse(guide
+      ? `The record file ${path} is empty or not valid JSON. Its contents were withheld. See "Files of an add that stopped" in docs/guide/operator.md.`
+      : `The file ${path} is empty or not valid JSON. Its contents were withheld.`);
+  }
 }
 
 const retryNonce = /^[a-f0-9]{20}$/;
@@ -1087,7 +1107,7 @@ async function resumeInstall(ctx, a, env, io, retry) {
   if (!media.ok || media.result?.name !== bucket || !cache.ok || cache.result?.title !== kvTitle) {
     refuse('Resume could not verify the original media bucket and cache namespace.');
   }
-  const admin = readRetryRecord(a.adminFile);
+  const admin = readRetryRecord(a.adminFile, false);
   const spike = readPrivateRetryFile(a.tokenFile).trim();
   if (admin?.user !== 'admin' || admin.site !== a.name || typeof admin.password !== 'string' ||
       !/^[A-Za-z0-9_-]{12,128}$/.test(admin.password) || !/^[A-Za-z0-9_-]{16,128}$/.test(spike)) {
@@ -1567,7 +1587,7 @@ function removalResourcePath(ctx, item) {
 }
 
 async function removeStatus(ctx, a, io) {
-  const report = readRetryRecord(resolve(a.report));
+  const report = readRetryRecord(resolve(a.report), false);
   if (report?.version !== 1 || report.account !== ctx.acct || report.name !== a.name ||
       !['wp', 'a'].includes(report.kind) || !Array.isArray(report.resources) || report.resources.length > 2 ||
       report.resources.some((item) => !item || !Object.hasOwn(removalResourceTypes, item.part) ||

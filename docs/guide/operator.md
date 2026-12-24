@@ -318,9 +318,11 @@ request, no upload was sent, but the run cannot know that. `--resume` finds no
 deployment and refuses. Use
 [Cancel an empty reservation](#cancel-an-empty-reservation).
 
-The run also syncs the folder of each record. A folder that cannot be synced
-does not stop the run. Another error of that sync removes the record and stops
-the run before the upload. Run the same command again.
+The run also syncs the folder of each record. A folder that cannot be synced,
+or that you can write and not read, does not stop the run. Another error of
+that sync removes the record and stops the run before the upload. Run the same
+command again. If the run cannot remove the record, the message names the file:
+delete it, then run again.
 
 In a folder that other users can write to, such as a shared folder with the
 sticky bit, another user can put a file at a record name or a temporary name.
