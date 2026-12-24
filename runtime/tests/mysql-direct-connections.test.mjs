@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { pageVersionsOn } from '../page-versions.mjs';
+import { DIRECT_CONNECTIONS } from '../../deploy/provision/mysql-transport.mjs';
 import { sweepUploadOrphans, sweeper, onePlace, MARKER_PREFIX, SWEEP_MAX, SWEEP_ASK_MS, SWEEP_HOLD_MS } from '../upload-intent.mjs';
 
 const runtime = fileURLToPath(new URL('..', import.meta.url));
@@ -27,8 +28,8 @@ function uses(word) {
 	return found;
 }
 
-// Chains that can be in flight at the same time for a site: one Worker isolate and its cron object. Each holds at most one
-// connection at a time.
+// Chains that can be in flight at the same time for a site: one Worker isolate, its cron object and each overflow pool
+// object. Each holds at most one connection at a time.
 const CHAINS = {
 	'Worker: the PHP run (PHP lock)': 1,
 	'Worker: the upload sweep at the start of a media upload (index/r2-ops.mjs)': 1,
@@ -38,9 +39,12 @@ const CHAINS = {
 	'cron object: the idle check of the alarm (index/alarm-driver.mjs)': 1,
 	'the page version read (index/page-cache.mjs): off on direct': 0,
 };
-// The written number. Isolates cannot count each other, so only the database bounds a site (C17). The alarm makes its check
-// before its own leg, so the two last rows of the object need a PHP run that the alarm did not start (an operator action).
-const AT_ONCE = 6;
+// An overflow pool object (PHP_OVERFLOW) runs PHP only: uploads never move there, and it ticks no cron.
+const POOL_CHAINS = { 'pool object: a PHP run (PHP lock of that isolate)': 1 };
+const held = (chains, where) => Object.entries(chains).reduce((a, [name, n]) => a + (name.startsWith(where) ? n : 0), 0);
+// #4428: the numbers connectionBudget reads. Their sum is the written number, an upper limit from the code: the alarm makes
+// its idle check before its own leg, and no call from the Worker runs PHP in the cron object.
+const AT_ONCE = DIRECT_CONNECTIONS.isolate + DIRECT_CONNECTIONS.cronObject;
 
 test('#4321 every place that can open a connection outside the PHP run is listed', () => {
 	assert.deepEqual(uses(/\b(?:oneShot|mysqlOneShot)\b/g), {
@@ -64,9 +68,14 @@ test('#4321 every place that makes a connector or a second connection is listed'
 });
 
 test('#4321 the worst case of one isolate is the written number', () => {
-	assert.equal(Object.values(CHAINS).reduce((a, b) => a + b, 0), AT_ONCE);
+	assert.equal(held(CHAINS, 'Worker:'), DIRECT_CONNECTIONS.isolate, 'the number connectionBudget counts for each isolate');
+	assert.equal(held(CHAINS, 'cron object:'), DIRECT_CONNECTIONS.cronObject, 'the number connectionBudget counts for the cron object');
+	assert.equal(held(POOL_CHAINS, 'pool object:'), DIRECT_CONNECTIONS.poolObject, 'the number connectionBudget counts for a pool object');
+	assert.equal(Object.values(CHAINS).reduce((a, b) => a + b, 0), AT_ONCE, 'no chain outside the two places');
 	const page = readFileSync(runtime + '../deploy/azure-mysql/README.md', 'utf8');
 	assert.ok(page.includes(`at most ${AT_ONCE} connections at the same time`), 'the provider page states the number');
+	const { isolate, cronObject } = DIRECT_CONNECTIONS;
+	assert.ok(page.replace(/\s+/g, ' ').includes(`${isolate} for each Worker isolate, and ${cronObject} once for the site`), 'and its two parts');
 });
 
 test('#4321 page versions are off on a direct site, whatever the flag says', () => {

@@ -19,12 +19,23 @@ export function mysqlTransport(bindings) {
     ? transport : null;
 }
 
+// #4428: the connections a direct site can have open at once, from the code (#4321).
+// runtime/tests/mysql-direct-connections.test.mjs counts the places and reads these.
+export const DIRECT_CONNECTIONS = Object.freeze({
+  isolate: 2,     // each Worker isolate: the PHP run and the upload sweep
+  cronObject: 4,  // once for the site, with the cron object on
+  poolObject: 1,  // each overflow pool object (PHP_OVERFLOW): its PHP run. Not measured on direct.
+});
+
 // Count the old user as well as the staged one until the old one is revoked.
 // MySQL interprets a zero user cap as unlimited.
-export function connectionBudget({ maximum, reserve, otherCaps, siteCap, isolates }) {
+export function connectionBudget({ maximum, reserve, otherCaps, siteCap, isolates, cronObject, poolObjects }) {
   const positive = value => Number.isSafeInteger(value) && value > 0;
   if (!Array.isArray(otherCaps) || ![maximum, reserve, siteCap, isolates, ...otherCaps].every(positive)
-    || isolates > siteCap) return false;
+    || typeof cronObject !== 'boolean' || !Number.isSafeInteger(poolObjects) || poolObjects < 0) return false;
+  const site = isolates * DIRECT_CONNECTIONS.isolate + (cronObject ? DIRECT_CONNECTIONS.cronObject : 0)
+    + poolObjects * DIRECT_CONNECTIONS.poolObject;
+  if (site > siteCap) return false;
   return otherCaps.reduce((sum, cap) => sum + cap, siteCap + reserve) <= maximum;
 }
 
