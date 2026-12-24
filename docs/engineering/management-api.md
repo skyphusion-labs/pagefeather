@@ -150,6 +150,11 @@ token: `capability`, `action`, `tenantWide`, `sites` and `support`. An
 entry with `support: "unavailable"` has a `reason`: `not_served`,
 `tenant_grant_needed` or `site_grant_needed`.
 
+A host that runs the CLI also gives `versions`: `cli`, the pinned CLI version,
+and `nodejs`, the version of the Node executable. The service reads `nodejs` one
+time at its start, and leaves it out if the executable gives no version within 5
+seconds. The Workers and Bunny hosts run no CLI and give no `versions`.
+
 `sites` lists the site records of the service, not of the provider, and
 starts no process. A grant for the tenant shows all of them. Site grants
 show those sites only. `state` is `active`, or `pending` when an add holds

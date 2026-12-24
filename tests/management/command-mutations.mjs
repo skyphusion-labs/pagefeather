@@ -204,6 +204,14 @@ const mutants = [
   ['O45', ops, ".state === 'completed';", ".state !== 'unknown';", opsTests, 'W8 with no record of the nonce, site_answers'],
   ['O46', ops, 'if ((await lstat(paths.envelope)).mtimeMs < (await lstat(paths.started)).mtimeMs) return false;', '', opsTests, 'W8 with no record of the nonce, site_answers'],
   ['O47', ops, "const held = await secretsOf(paths, id);", "await withRecord(profile.stateDir, id, paths.folder, async () => {});\n  const held = await secretsOf(paths, id);", opsTests, "W21 a refused hand over"],
+  // The versions in the capabilities reply (#4248).
+  ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],
+  ['C91', client, '...(versions && { versions })', 'versions: versions ?? {}', routes, '#4248 capabilities name the CLI'],
+  ['C92', table, '...(running && { nodejs: running })', 'nodejs: node', routes, '#4248 capabilities name the CLI'],
+  ['C93', 'management/execution.mjs', "child.kill('SIGKILL'); } catch { /* already exited */ }\n      await reader?.cancel()", "child.kill('SIGTERM'); } catch { /* already exited */ }\n      await reader?.cancel()", routes, '#4248 a Node file that never ends'],
+  ['C94', 'management/execution.mjs', '\\n$/.exec(text)', '/.exec(text)', routes, '#4248 a Node file that gives no version'],
+  ['C95', 'management/execution.mjs', '\\.[0-9]{1,4})\\n$', '\\.[0-9]+)\\n$', routes, '#4248 a Node file that gives no version'],
+  ['C96', 'management/execution.mjs', 'if (text.length > VERSION_BYTES) return undefined;', '', routes, '#4248 a Node file with endless output'],
 ];
 
 refuseRepeatedIds(mutants);
