@@ -158,6 +158,22 @@ def readback_paths(a):
     return (dispatcher + '/settings', key, site)
 
 
+def there(path):
+    """The status of a thing that exists, else None. A GET of a script that a dispatch namespace does
+    not have answers 200 with "script": null, as deploy/provision/ops.mjs also handles."""
+    status, body = api('GET', path)
+    if status == 404:
+        return None
+    if status == 200:
+        try:
+            result = json.loads(body)['result']
+            if 'dispatch_namespace' in result and 'script' in result and result['script'] is None:
+                return None
+        except (ValueError, KeyError, TypeError):
+            pass
+    return status
+
+
 def target(a):
     return dict(account=os.environ.get('CLOUDFLARE_ACCOUNT_ID', ''), namespace=a.namespace, dispatcher=a.dispatcher,
                 kv=a.kv, host=host(a))
@@ -172,8 +188,8 @@ def deploy(a):
         raise SystemExit('the Hyperdrive config is not readable, or its query cache is on')
     print('hyperdrive: query cache off, origin_connection_limit %s' % conf.get('origin_connection_limit'))
     for path in readback_paths(a):
-        status, _ = api('GET', path)
-        if status != 404:
+        status = there(path)
+        if status is not None:
             raise SystemExit('nothing is written over what is there: HTTP %d for %s' % (status, path))
     private(os.path.join(a.run, 'target.json'), target(a))
     render(a)
@@ -205,10 +221,10 @@ def remove(a):
     for path in (dispatcher + '?force=true', key, site + '?force=true'):
         status, _ = api('DELETE', path)
         print('DELETE', path.split('?')[0], status)
-    left = [path for path in readback_paths(a) if api('GET', path)[0] != 404]
+    left = [path for path in readback_paths(a) if there(path) is not None]
     if left:
         raise SystemExit('still there after removal: ' + ', '.join(left))
-    print('removed: dispatcher, site map entry and site script all read back 404')
+    print('removed: dispatcher, site map entry and site script all read back absent')
     for name in ('keys.json', 'client.config.json', 'operator.config.json'):
         if os.path.exists(os.path.join(a.run, name)):
             os.remove(os.path.join(a.run, name))
