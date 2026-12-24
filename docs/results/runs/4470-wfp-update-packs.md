@@ -11,7 +11,7 @@ Two approach A sites were made with the published 0.7.2 package. `site update` w
 | Step 5, site B | Workers Paid | 2026-12-24, 14:16 | n/a, API | `pagefeather@0.7.2 site update <site> --edge cloudflare-wfp --placement azure:eastus`, same bundle | exit 1: `10305 Cannot use an assets binding without assets`. The site kept its old build and answered its pages |
 | Step 6, site B | Workers Paid | 2026-12-24, 14:22 | n/a, API | the command of step 3 | exit 0; 3 of 3 pass |
 
-After each good update, five reads in a row gave the new build ID within 13 to 18 seconds. Before that, old and new answers mixed. The first single round on site A ran in that time and saw the old build in its first read; the wait was added after it, and then the three rounds ran.
+**One round on site A failed before step 3 was judged.** It ran at 14:15:25, right after the update: its first `/_cron-build` read gave the old build and its last read gave the new one. All other rules passed. After that round, each judging waits until five reads in a row give the new build ID. The wait took 13 seconds on site A and 18 seconds on site B. The raw result of the round is on the [change request](https://github.com/skyphusion-labs/pagefeather/issues/4480).
 
 ### Pass rules
 
@@ -49,4 +49,4 @@ Bindings with their targets, secret names, compatibility settings, placement and
 
 ### Cleanup
 
-The cleanup and its read-back are recorded on the [change request](https://github.com/skyphusion-labs/pagefeather/issues/4480).
+The cleanup was not done when this record was written: the two sites stay for the live test of #4489. The cleanup and its read-back go on the [change request](https://github.com/skyphusion-labs/pagefeather/issues/4480).
