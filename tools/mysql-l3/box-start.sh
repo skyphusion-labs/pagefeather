@@ -2,7 +2,7 @@
 # #4368: start script of the throwaway endpoint box (box.sh puts it in the instance metadata). No inbound port but
 # 3306 is open, so there is no SSH: the listener's lines go to the serial console.
 set -euo pipefail
-attr() { curl -sf -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1"; }
+attr() { curl -q -sf -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1"; }
 install -d -m 0755 /opt/l3
 install -d -m 0700 -o nobody /opt/l3/certs
 attr l3-listener > /opt/l3/listener.py
