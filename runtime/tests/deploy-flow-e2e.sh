@@ -44,7 +44,8 @@ case "$c" in 2??) echo "deploy-flow: FAIL: POST $u answered $c, a 2xx"; G=1 ;; e
 grep -qiE 'WordPress.{0,12}Installation|already installed|Success' "$A" && { echo "deploy-flow: FAIL: POST $u shows the installer"; G=1; }
 [ "$G" = 0 ] || exit 1
 # #4488: what a site answers before its install, with no token. "add settle --evidence site_answers" of the management
-# command takes only a login (verifyAdminLogin of the CLI). The answers are printed, and the login must not succeed.
+# command takes only a login (verifyAdminLogin of the CLI). The answers are printed. The login POST must answer 302 to
+# the installer with no login cookie, and verifyAdminLogin must refuse.
 # A change of deploy/provision/standalone.mjs alone does not run this job (the paths filter of opcache-build.yml).
 ask() { # <label> <path> [curl arguments]
   local label=$1 u=$2 c; shift 2
@@ -61,6 +62,11 @@ ask 'GET /' /
 ask 'GET /wp-login.php' /wp-login.php
 ask 'the login POST' /wp-login.php -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' -A pagefeather-site-check/1 \
   --data-urlencode 'log=admin' --data-urlencode "pwd=$PW" --data-urlencode "redirect_to=$B/wp-admin/" --data 'wp-submit=Log+In&testcookie=1'
+# The login POST goes to the installer. A check that takes each status from 200 to 399 would accept this answer.
+c=$(awk '/^HTTP\//{s=$2} END{print s}' "$H")
+l=$(sed -n 's/^[Ll]ocation: *//p' "$H" | tr -d '\r'); l=${l%%\?*}
+case "$l" in http://*|https://*) l=${l#*://}; l=/${l#*/} ;; esac
+[ "$c $l" = '302 /wp-admin/install.php' ] || { echo "deploy-flow: FAIL: the login POST on an empty database answered $c, Location path $l, not 302 /wp-admin/install.php"; exit 1; }
 # A cookie that is cleared has a space or nothing as its value, or Max-Age=0.
 grep -iE '^set-cookie:[[:space:]]*wordpress_logged_in_[^=;]*=[^;[:space:]]' "$H" \
   | grep -qivE 'wordpress_logged_in_[^=;]*=(%20|\+|deleted)(;|[[:space:]]|$)|max-age=0' \
