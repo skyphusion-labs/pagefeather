@@ -10,7 +10,13 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/npm-pack-check-test.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
 fail=0
 mkdir "$work/tree"
-git ls-files -z | xargs -0 tar -cf - | tar -xf - -C "$work/tree" || exit 1
+# One tar reads the whole list. xargs can split it, and the reader stops after the first archive.
+set -o pipefail
+git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$work/tree" || { echo "FAIL the copy of the tracked tree failed"; exit 1; }
+set +o pipefail
+tracked=$(git ls-files | wc -l | tr -d ' ')
+copied=$(find "$work/tree" ! -type d | wc -l | tr -d ' ')
+[ "$copied" = "$tracked" ] || { echo "FAIL the copy of the tree has $copied files, and git tracks $tracked"; exit 1; }
 cp "$check" "$work/tree/deploy/release/npm-pack-check.sh" || exit 1
 
 v=$(tr -d '[:space:]' < VERSION)
@@ -30,17 +36,26 @@ case_of "a sha256Wp of 63 hex digits is refused" 1 "\"sha256Wp\": \"${d%?}\""
 case_of "a sha256Wp of 65 hex digits is refused" 1 "\"sha256Wp\": \"${d}0\""
 case_of "a sha256Wp with a character that is not hex is refused" 1 "\"sha256Wp\": \"${d%?}g\""
 
-# Mutations: each weakens the sha256Wp check in a copy of the script. Run only at the top level (NPM_PACK_CHECK unset).
-if [ -z "${NPM_PACK_CHECK:-}" ]; then
-  mutate() { # name, old, new
-    local m="$work/mutant-$1.sh" s; s=$(cat "$check")
+# Mutations: each weakens the sha256Wp check in a copy of the script, and must fail exactly its own cases. Run only at the
+# top level (NPM_PACK_CHECK unset), and only when every case above passed: in a broken setup a mutant proves nothing.
+if [ -z "${NPM_PACK_CHECK:-}" ] && [ "$fail" = 0 ]; then
+  mutate() { # name, old, new, then the names of the cases that must fail
+    local name=$1 m="$work/mutant-$1.sh" s wanted got; s=$(cat "$check")
     printf '%s\n' "${s//"$2"/"$3"}" > "$m"
-    if cmp -s "$check" "$m"; then echo "FAIL mutation $1: the edit did not change the script"; fail=1; return; fi
+    if cmp -s "$check" "$m"; then echo "FAIL mutation $name: the edit did not change the script"; fail=1; return; fi
+    shift 3
+    wanted=$(printf '%s\n' "$@")
     NPM_PACK_CHECK="$m" bash "$0" > "$work/mut.out" 2>&1
-    if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/mut.out") case(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi
+    got=$(sed -n 's/^FAIL \(.*\) (.*)$/\1/p' "$work/mut.out")
+    if [ "$got" = "$wanted" ]; then echo "PASS mutation $name fails its own case(s)"; else echo "FAIL mutation $name: wanted failures of [$wanted], got [$got]"; tail -n 8 "$work/mut.out"; fail=1; fi
   }
-  mutate no-wp-check '!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")' 'false'
-  mutate wp-only-present '!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")' '!p.sha256Wp'
-  mutate wp-no-end '!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")' '!/^[0-9a-f]{64}/.test(p.sha256Wp || "")'
+  re='!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")'
+  missing="a pin with no sha256Wp is refused"
+  short="a sha256Wp of 63 hex digits is refused"
+  long="a sha256Wp of 65 hex digits is refused"
+  nothex="a sha256Wp with a character that is not hex is refused"
+  mutate no-wp-check "$re" 'false' "$missing" "$short" "$long" "$nothex"
+  mutate wp-only-present "$re" '!p.sha256Wp' "$short" "$long" "$nothex"
+  mutate wp-no-end "$re" '!/^[0-9a-f]{64}/.test(p.sha256Wp || "")' "$long"
 fi
 exit "$fail"
