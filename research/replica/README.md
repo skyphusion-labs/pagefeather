@@ -35,6 +35,16 @@ Store API cart and cash-on-delivery checkout using `python3 shop.py HOST`.
 This buys two units of SKU 9 and checks order state, total and remaining stock.
 Run `python3 prime.py HOST` to set the first eight SKUs to Version6 and warm the pool.
 
+Before a load window run `S=$S python3 warm.py HOST warm.jsonl` (#4379). A reader
+keeps its object cache only in memory, and an idle object can lose it after about
+10 s, so the reads go at the same time, one for each reader. Each line holds the
+time, duration, reader, object id and hits of one read. Go on only if it exits 0:
+a read had a cache hit on an object that had served an earlier read, no read
+failed or fell back to the primary, and each reader served a read. Check also
+that `longestIdle` is a few seconds. The cron settings stay as they ship; a cron
+write empties each reader cache once, so a few reads without hits are expected.
+`python3 warm_test.py` tests the client with no network.
+
 The client provides hosts (woo and wide to hostname), product_ids (the JSON list
 in S/HOST.ids), product_id (the first id), reader_count, key, plan and temporary
 write-only result URLs to load.py. Use a separate client per deployment. Plan
