@@ -796,3 +796,37 @@ test('#1359: without endOnCancel (a Durable Object run) a caller that leaves doe
 	await h.c.advance(60000);
 	assert.equal(h.ended.length, 0);
 });
+
+test('#1359: the end of a cancelled run frees the lock once, also when it awaits after the release', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	let resume;
+	// As abandonRun does with frame files to delete: the lock is freed, then more work is awaited.
+	const onStuck = async () => { h.lock.forceRelease(); await new Promise((r) => { resume = r; }); };
+	h.run(never, gone, { onStuck });
+	await turns(h.c);
+	let running = false;
+	h.run(() => { running = true; return never(); }, h.caller());
+	let beside = false;
+	h.run(async () => { beside = true; }, h.caller());
+	gone.leave();
+	await h.c.advance(25000);
+	assert.equal(running, true, 'the next run started while the end still waits');
+	resume();
+	await turns(h.c);
+	await h.c.advance(2000);
+	assert.equal(beside, false, 'never two PHP runs');
+});
+
+test('#1359: the timer of a cancelled run that no longer holds the lock ends nothing', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	h.run(never, gone);
+	await turns(h.c);
+	gone.leave();
+	assert.equal(h.lock.forceRelease(), true, 'another path freed the lock first');
+	h.run(never, h.caller());
+	await turns(h.c);
+	await h.c.advance(25000);
+	assert.equal(h.ended.length, 0, 'the run that holds the lock now is not ended');
+});
