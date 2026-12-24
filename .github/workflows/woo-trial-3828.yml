@@ -1,0 +1,54 @@
+# #3828. Builds the staged trial store from this branch. No secret, no deploy, no Cloudflare account.
+# It lives on the trial branch only and is not for main.
+name: woo-trial-3828
+on:
+  push:
+    branches: [woo-trial-3828]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Offline tests of the trial scripts and the harness
+        run: |
+          set -euo pipefail
+          python3 -IB research/woo-trial-3828/test_trial.py
+          python3 -IB tests/live/woo_checkout_test.py
+          python3 -B research/checkout-reconcile/checks.py
+          node --test tests/live/woo-gate.test.mjs tests/live/woo-sink.test.mjs
+      - name: Stage and build (dry run, dummy account)
+        env:
+          VARIANT: b-dosql
+          CODE_ONLY: '1'
+          DRY_RUN: '1'
+          PACK_STORE: 'off'
+          PURGE_BUDGET_BIND: '0'
+          WOO_ACTIVE: '1'
+          CLOUDFLARE_API_TOKEN: dummy
+          ACCOUNT_ID: '00000000000000000000000000000000'
+          NAME: pfwoo1224-build
+          SITE_ORIGIN: https://pfwoo1224-build.example.workers.dev
+        run: |
+          set -euo pipefail
+          python3 -I research/woo-trial-3828/stage.py .
+          ./deploy/deploy.sh
+      - name: Pack the built runtime
+        run: |
+          set -euo pipefail
+          tar --exclude=node_modules --exclude=.wrangler -czf woo-runtime.tgz runtime
+          sha256sum woo-runtime.tgz | tee woo-runtime.tgz.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: woo-runtime
+          path: |
+            woo-runtime.tgz
+            woo-runtime.tgz.sha256
+          retention-days: 14
+      - name: Boot the staged store locally
+        run: bash research/woo-trial-3828/smoke.sh

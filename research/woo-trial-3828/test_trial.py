@@ -1,0 +1,169 @@
+"""Offline tests of the trial scripts. No network. python3 -IB research/woo-trial-3828/test_trial.py"""
+import copy
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import campaign  # noqa: E402
+import stage  # noqa: E402
+import stores  # noqa: E402
+from reconcile_abandon import reconcile  # noqa: E402
+
+
+class Done:
+    def __init__(self, code=0):
+        self.returncode = code
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self):
+        return self.returncode
+
+
+class StopRule(unittest.TestCase):
+    def campaign(self, grades, codes=None):
+        with tempfile.TemporaryDirectory() as temp:
+            creds, out = Path(temp) / 'creds', Path(temp) / 'out'
+            creds.write_text('WOO_KEY=x\n')
+            started = []
+
+            def start(case, mode, clients):
+                started.append(case)
+                result = grades.get(case, {'correctness': 'pass'})
+                if result is not None:
+                    (out / (case + '.json')).write_text(__import__('json').dumps(result))
+                return Done((codes or {}).get(case, 0))
+
+            return campaign.run(creds, out, start, poll=0), started
+
+    def test_all_cases_in_order(self):
+        stop, started = self.campaign({})
+        self.assertIsNone(stop)
+        self.assertEqual(started, [c[0] for c in campaign.CASES])
+        self.assertEqual(started[0], 'plain1')
+
+    def test_plain_one_failure_stops_everything(self):
+        for grade in ({'correctness': 'fail'}, {'correctness': 'incomplete'}, None, {'correctness': 'pass', 'quota_stop': True}):
+            stop, started = self.campaign({'plain1': grade}, {'plain1': 1})
+            self.assertIsNotNone(stop)
+            self.assertEqual(started, ['plain1'], grade)
+
+    def test_speed_failure_alone_does_not_stop(self):
+        stop, started = self.campaign({'plain1': {'correctness': 'pass', 'speed': 'fail'}}, {'plain1': 1})
+        self.assertIsNone(stop)
+        self.assertEqual(len(started), len(campaign.CASES))
+
+    def test_later_failure_is_a_result_and_quota_stops(self):
+        stop, started = self.campaign({'killb': {'correctness': 'fail'}}, {'killb': 1})
+        self.assertIsNone(stop)
+        self.assertEqual(len(started), len(campaign.CASES))
+        stop, started = self.campaign({}, {'plain1': 75})
+        self.assertEqual((stop, started), ('quota', ['plain1']))
+
+    def test_schedule_change_is_seen(self):
+        row = dict(id=7, status='pending', bytes=147)
+        self.assertEqual(campaign.schedule_changes(dict(before=[row], after=[row])), [])
+        self.assertEqual(campaign.schedule_changes(dict(before=[row], after=[dict(row, bytes=47)])),
+                         [dict(id=7, before=147, after=47)])
+        self.assertIsNone(campaign.schedule_changes(dict(before='unreadable', after=[row])))
+
+
+NAME = 'pfwoo1224-plain1'
+LEDGER = dict(account=stores.ACCOUNT, workers={NAME: dict(versions=['v1'])})
+
+
+class RemovalGuard(unittest.TestCase):
+    def test_own_worker(self):
+        stores.may_delete(LEDGER, NAME, {'v1'})
+
+    def test_refusals(self):
+        other = dict(LEDGER, account='0' * 32)
+        foreign = dict(account=stores.ACCOUNT, workers={'vivijure-studio': dict(versions=['v1'])})
+        empty = dict(account=stores.ACCOUNT, workers={NAME: dict(versions=[])})
+        for ledger, name, now in ((other, NAME, {'v1'}), (foreign, 'vivijure-studio', {'v1'}),
+                                  (LEDGER, 'pfwoo1224-plain10', {'v1'}), (empty, NAME, {'v1'}),
+                                  (LEDGER, NAME, {'v2'}), (LEDGER, NAME, {'v1', 'v2'}), (LEDGER, NAME, None)):
+            with self.assertRaises(stores.Refused):
+                stores.may_delete(ledger, name, now)
+
+    def test_remove_does_not_delete_a_replaced_worker(self):
+        calls = []
+        saved = stores.api, stores.serving
+        stores.api = lambda method, path, ok=(200,): calls.append((method, path))
+        stores.serving = lambda name: {'someone-else'}
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                state = stores.State(Path(temp) / 's', new=True)
+                state.ledger['workers'] = copy.deepcopy(LEDGER['workers'])
+                state.save()
+                with self.assertRaises(stores.Refused):
+                    stores.remove(state.dir)
+        finally:
+            stores.api, stores.serving = saved
+        self.assertEqual(calls, [])
+
+
+class Abandon(unittest.TestCase):
+    def record(self, mode):
+        kill = mode != 'claimed'
+        events = ([dict(kind='kill')] if kill else []) + ([] if mode == 'kill-before' else [dict(kind='job')])
+        return dict(mode=mode, orders=[], final=2, initial=2, initial_job=dict(id=3), restarted=True,
+                    final_job=dict(id=3, attempts=1, status='failed' if kill else 'complete'),
+                    effects=sum(e['kind'] == 'job' for e in events), events=events, failed_actions=int(kill))
+
+    def test_good_and_bad(self):
+        for mode in ('claimed', 'kill-before', 'kill-after'):
+            good = self.record(mode)
+            self.assertEqual(reconcile(good), [], mode)
+            for change in (dict(orders=[{}]), dict(final=1), dict(failed_actions=9),
+                           dict(final_job=dict(good['final_job'], attempts=2)),
+                           dict(events=good['events'] + [dict(kind='job')])):
+                self.assertNotEqual(reconcile(dict(good, **change)), [], (mode, change))
+        self.assertNotEqual(reconcile({'mode': 'claimed'}), [])
+
+
+TEMPLATE = '''name = "pfwoo"
+main = "index.js"
+compatibility_flags = ["nodejs_compat", "enable_request_signal"]
+run_worker_first = ["/_pf/*"]
+[vars]
+SITE_ORIGIN = "https://pfwoo.example.workers.dev"
+SITE_NAME = "pfwoo"
+HTTP_ALLOW_HOSTS = "api.wordpress.org"
+'''
+
+
+class Staging(unittest.TestCase):
+    def test_store_config(self):
+        text = stores.store_config(TEMPLATE, NAME, 'https://a.b.workers.dev', 'https://s.b.workers.dev', True)
+        for line in ('run_worker_first = true', 'global_fetch_strictly_public', 'FAULT_INJECT = "sql-fail"',
+                     'HTTP_ALLOW_HOSTS = "api.wordpress.org,s.b.workers.dev"', 'main = "woo-entry.js"'):
+            self.assertIn(line, text)
+        self.assertNotIn('FAULT_INJECT', stores.store_config(TEMPLATE, NAME, 'https://a.b.workers.dev',
+                                                             'https://s.b.workers.dev', False))
+        with self.assertRaises(stores.Refused):
+            stores.store_config(TEMPLATE.replace('run_worker_first', 'x'), NAME, 'a', 'b', False)
+
+    def test_stage_the_real_tree_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ('runtime/index/boot.mjs', 'runtime/index/http-op.mjs', 'runtime/build.sh',
+                         'tests/live/woo-gate.mjs', 'tests/live/woo-fixture.php', 'research/woo-trial-3828/woo-entry.js'):
+                target = Path(temp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+            (Path(temp) / 'runtime/php').mkdir()
+            stage.stage(temp)
+            self.assertIn('PF_WOO_KEY', (Path(temp) / 'runtime/index/boot.mjs').read_text())
+            self.assertIn('afterSinkResponse(url, res', (Path(temp) / 'runtime/index/http-op.mjs').read_text())
+        with self.assertRaises(SystemExit):
+            stage.patch('nothing here', 'anchor', 'new', 'x')
+
+
+if __name__ == '__main__':
+    unittest.main()

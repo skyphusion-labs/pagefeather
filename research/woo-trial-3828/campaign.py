@@ -1,0 +1,111 @@
+"""Run the cases in order on the dedicated client (#3828). One submission window at a time; drains overlap.
+
+Input: a KEY=value file (WOO_KEY, SINK, and SITE_<case>, ADMIN_<case>, LOAD_<case> per case).
+Stop rule: plain 1 must record correctness "pass", else nothing else starts. A quota stop ends all."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+from reconcile_abandon import EFFECTS, reconcile  # noqa: E402
+
+CASES = (('plain1', 'plain', 1), ('cont10', 'contention', 10), ('plain10', 'plain', 10), ('lost', 'lost', 1),
+         ('claimed', 'claimed', 1), ('killb', 'kill-before', 1), ('killa', 'kill-after', 1),
+         ('resg', 'reserve-get', 1), ('resp', 'reserve-post', 1), ('plain50', 'plain', 50), ('plain100', 'plain', 100))
+GATE = 'plain1'
+
+
+def gate_allows(result):
+    """May the other cases start? The grade read is correctness, not the exit code: speed is not a gate."""
+    return isinstance(result, dict) and result.get('correctness') == 'pass' and not result.get('quota_stop')
+
+
+def quota_hit(marker, code, result):
+    return code == 75 or os.path.lexists(marker) or bool(isinstance(result, dict) and result.get('quota_stop'))
+
+
+def schedule_changes(record):
+    """Email actions whose stored schedule length differs after the restart. None means not measured."""
+    if not isinstance(record, dict) or not all(isinstance(record.get(k), list) for k in ('before', 'after')):
+        return None
+    after = {r['id']: r['bytes'] for r in record['after']}
+    return [dict(id=r['id'], before=r['bytes'], after=after[r['id']])
+            for r in record['before'] if r['id'] in after and after[r['id']] != r['bytes']]
+
+
+def load(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def secret_file(path, text):
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as handle:
+        handle.write(text)
+
+
+def run(creds, out, start=None, poll=5):
+    values = dict(line.split('=', 1) for line in Path(creds).read_text().splitlines() if '=' in line)
+    out = Path(out)
+    out.mkdir(mode=0o700)
+    private = out.parent / (out.name + '.private')
+    private.mkdir(mode=0o700)
+    quota = str(private / 'quota')
+
+    def launch(case, mode, clients):
+        config = private / (case + '.json')
+        secret_file(config, json.dumps(dict(site=values['SITE_' + case], sink=values['SINK'], woo_key=values['WOO_KEY'],
+                                            admin_key=values['ADMIN_' + case], load_key=values['LOAD_' + case])))
+        command = [sys.executable, '-IB', str(HERE / 'run_case.py'), '--mode', mode, '--clients', str(clients),
+                   '--config', str(config), '--verifier', str(ROOT / 'research/checkout-reconcile/reconcile.py'),
+                   '--out', str(out / (case + '.json')), '--run']
+        if case == GATE:
+            command.append('--email-diagnostics')
+        with open(out / (case + '.log'), 'wb') as log:
+            return subprocess.Popen(command, stdout=log, stderr=log, env={**os.environ, 'PF_QUOTA_STOP': quota})
+
+    start = start or launch
+    running, rows, stop = {}, {}, None
+    for case, mode, clients in CASES:
+        if os.path.lexists(quota):
+            stop = stop or 'quota'
+        if stop:
+            rows[case] = dict(mode=mode, clients=clients, started=False, reason=stop)
+            continue
+        process = start(case, mode, clients)
+        running[case] = process
+        rows[case] = dict(mode=mode, clients=clients, started=True)
+        while process.poll() is None and (case == GATE or not (out / (case + '.json.submitted')).exists()):
+            time.sleep(poll)
+        if case == GATE:
+            result = load(out / (case + '.json'))
+            if quota_hit(quota, process.returncode, result):
+                stop = 'quota'
+            elif not gate_allows(result):
+                stop = 'plain 1 did not pass correctness'
+    for case, process in running.items():
+        process.wait()
+        result = load(out / (case + '.json'))
+        row = rows[case]
+        row.update(exit=process.returncode, correctness=result.get('correctness') if result else 'no result')
+        if quota_hit(quota, process.returncode, result):
+            stop = 'quota'
+        if result:
+            row.update(speed=result.get('speed'), drain_ms=result.get('drain_ms'), budget_ms=result.get('budget_ms'),
+                       due_at_submit=result.get('due_at_submit'),
+                       schedule_changes=schedule_changes(result.get('schedule_bytes')))
+            if row['mode'] in EFFECTS:
+                row['reconcile_faults'] = reconcile(result)
+    (out / 'summary.json').write_text(json.dumps(dict(stop=stop, cases=rows), indent=1, sort_keys=True) + '\n')
+    return stop
+
+
+if __name__ == '__main__':
+    stopped = run(sys.argv[1], sys.argv[2])
+    sys.exit(75 if stopped == 'quota' else 1 if stopped else 0)

@@ -1,0 +1,17 @@
+#!/bin/bash
+# The job of the throwaway client box (tools/box). It holds only the trial's own keys, from creds.env.
+# Replace __TRIAL_SHA__ with the 40-hex head of the trial branch, then read the file back.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq git python3 >/dev/null
+git clone -q https://github.com/skyphusion-labs/pagefeather /root/pf
+git -C /root/pf checkout -q __TRIAL_SHA__
+mkdir -p /root/out
+for _ in $(seq 1 240); do [ -f /root/creds.env ] && break; sleep 15; done
+[ -f /root/creds.env ]
+rc=0
+python3 -I /root/pf/research/woo-trial-3828/campaign.py /root/creds.env /root/results || rc=$?
+# Results and logs only. The configs with the keys are in /root/results.private and are not packed.
+tar -C /root -czf /root/out/results.tgz results
+exit "$rc"

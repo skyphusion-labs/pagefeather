@@ -1,0 +1,42 @@
+"""Stage a b-dosql tree for the hosted checkout trials (#3828). Edits the tree it runs in: use a throwaway checkout."""
+import shutil
+import sys
+from pathlib import Path
+
+DEFINES = ("\tif (ctx.env.WOO_KEY) lines.push(\"define('PF_WOO_TEST', true);\", "
+           "`define('PF_WOO_ORIGIN', ${JSON.stringify(ctx.env.SITE_ORIGIN)});`, "
+           "`define('PF_WOO_SINK', ${JSON.stringify(ctx.env.TRIAL_SINK)});`, "
+           "`define('PF_WOO_KEY', ${JSON.stringify(ctx.env.WOO_KEY)});`);\n")
+
+
+def patch(text, anchor, new, where):
+    """Insert `new` in front of the one `anchor`. Any other count stops the stage."""
+    if text.count(anchor) != 1:
+        raise SystemExit(f'stage: {where}: expected one anchor, found {text.count(anchor)}')
+    return text.replace(anchor, new + anchor)
+
+
+def stage(root):
+    root = Path(root)
+    here = root / 'research/woo-trial-3828'
+    edits = {
+        'runtime/index/boot.mjs': ("\tphp.writeFile(DOCROOT + '/wp-runtime.php'", DEFINES),
+        'runtime/index/http-op.mjs': ("\t\t\tconst loc = res.headers.get('location');\n",
+                                      "\t\t\tafterSinkResponse(url, res, ctx.env.TRIAL_SINK);\n"),
+        'runtime/build.sh': (')\ncp "${MU_PLUGINS[@]}"', '\tphp/woo-fixture.php\n'),
+    }
+    out = {}
+    for name, (anchor, new) in edits.items():
+        out[name] = patch((root / name).read_text(), anchor, new, name)
+    out['runtime/index/http-op.mjs'] = ("import { afterSinkResponse } from '../woo-gate.mjs';\n"
+                                        + out['runtime/index/http-op.mjs'])
+    for name, text in out.items():
+        (root / name).write_text(text)
+    for source, target in ((root / 'tests/live/woo-gate.mjs', 'runtime/woo-gate.mjs'),
+                           (root / 'tests/live/woo-fixture.php', 'runtime/php/woo-fixture.php'),
+                           (here / 'woo-entry.js', 'runtime/woo-entry.js')):
+        shutil.copyfile(source, root / target)
+
+
+if __name__ == '__main__':
+    stage(sys.argv[1] if len(sys.argv) > 1 else '.')
