@@ -55,9 +55,24 @@ Releases before this change also stored your QStash API token in the site
 secret `QSTASH_WAKE_TOKEN`. Run `bunny update` on that site. It deletes the
 secret, reads back that it is gone, and removes the copy in `site.env`. If it
 cannot delete the secret, it fails before it switches the release. Run it
-again. Then rotate the QStash token in Upstash, because the old site held it.
-Give the new token to your later commands. If you replace the signing keys too,
-the site's copies of the old keys no longer verify a tick.
+again. Then rotate the QStash token, because the old site held it.
+
+If `bunny update` cannot run on that site, or it is refused, rotate the token
+now. Do not wait for the update.
+
+To rotate, open **Reset Token** in Upstash and finish with **Rotate Tokens**.
+The first button, **Reset...**, only shows the next token, and the old token
+keeps working. The immediate reset of their Developer API (`rotate-token`) also
+ends the old token. See [Reset Token](https://upstash.com/docs/qstash/howto/reset-token).
+Prove it: run `bunny-jobs check` (below) with the old token in `QSTASH_TOKEN`.
+The schedule read must be refused. Then set the new token and run the check
+again.
+
+Later `bunny update` and `bunny-jobs` commands need the new token. You do not
+rotate again after the update. Until an update removes the old entry, a 0.7.2
+site only loses its early wake: it logs `cron-wake-failed`, and due work waits
+for the next tick. If you replace the signing keys too, the site's copies of
+the old keys no longer verify a tick.
 
 The packaged CLI can reconcile schedules on an installed example using its
 private `run.json` ledger. Set `QSTASH_TOKEN` through your local secret store.

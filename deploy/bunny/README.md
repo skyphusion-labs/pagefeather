@@ -387,6 +387,10 @@ resources in place. Terraform protects the private media zone from deletion.
   passed 17 of 22 cases with Azure MySQL and 7 of 22 with Bunny Database.
   Failures covered editor, post management, settings, and media flows.
   WooCommerce and Gutenberg upstream conformance still need runs.
+- **Media screens.** The managed firewall that the installer turns on blocked two
+  WordPress core scripts, `js/plupload/moxie.min.js` and
+  `js/dist/script-modules/vips/worker.min.js` under `/wp-includes/`, so media
+  screens can fail (#4011).
 - **Plugins.** After focused retries, 29 of 30 plugins on MySQL and 26 of 30
   on SQLite completed install, activation, and deactivation. These checks
   cover the plugin lifecycle only. Separate mail tests confirmed WP Mail

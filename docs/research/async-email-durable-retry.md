@@ -51,6 +51,8 @@ from (`php/wp-mail-queue.php`, runCron):
   is never picked again, and this is its one send. It is always handed off.
 - `wp_cron` is 1 when the WP-Cron event's unschedule (and reschedule) was saved, and -1 when it was
   not. A 1 is handed off. A -1 is held, because the event runs again and that run sends it.
+  On b-dosql a saved unschedule can still be undone with the cron run's frame; the event then runs
+  again and can send the same mail again (#4264).
 - Other mail is held after a reset in the tick, and handed off before one.
 
 The dedupe key is enforced at the handoff (#370). A message from an action is keyed by the action id

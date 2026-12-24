@@ -226,6 +226,11 @@ Stop each of those yourself first.
 `move-store` makes a new database, copies the management state into it, and gives it to the same
 service with the same host name. The old database is kept. Writes stop during the move.
 
+The account needs room for one more database. The Workers Free plan allows
+[10 databases for each account](https://developers.cloudflare.com/d1/platform/limits/) (read
+2026-12-24). If the provider refuses to make the database, the command prints the error code and
+message of the provider, and nothing is made.
+
 1. It makes a new database with the schema and no other row.
 2. It pauses the old store. Work that is still queued is cancelled by the move.
 3. It copies the state into a snapshot file beside the record (mode 600), and stages it in the new
@@ -251,6 +256,12 @@ that names its earlier writer.
 
 A run that stops can be repeated. It reads what is done from the two stores, and not only from the
 record. While a move is not finished, `install` with writes on and `upgrade` are refused.
+
+Step 2 is refused while an operation is running, and the message does not name the site. Wait for
+live work to end, then run `move-store` again. A test change that a stopped service left running
+ends at the next submit or confirm on its site. A site add that was left running becomes `unknown`
+at the next start of the service and then does not block the move;
+[settle it](README.md#operator-commands-of-an-add).
 
 `move-store --cancel` goes back to the old store. It is possible until the new store is open and in
 the record. The new database then takes no write, and it cannot be used again. If the old store is

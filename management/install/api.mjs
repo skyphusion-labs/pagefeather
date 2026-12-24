@@ -62,10 +62,12 @@ export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new 
       }
       if (response.status < 200 || response.status >= 300) {
         const kind = response.status < 400 || unclear(response.status) ? 'lost' : 'refused';
-        // Only a caller whose request holds no secret asks for the refusal text.
+        // Only a caller whose request holds no secret asks for the refusal text. A function makes it safe itself.
         let said = '';
-        if (reason && kind === 'refused') said = plain(await response.text().catch(() => ''), headers);
-        else await response.body?.cancel();
+        if (reason && kind === 'refused') {
+          const text = await response.text().catch(() => '');
+          said = typeof reason === 'function' ? reason(text, response.status) : plain(text, headers);
+        } else await response.body?.cancel();
         throw new ProviderError(kind, response.status, said);
       }
       if (raw) return response;

@@ -385,7 +385,7 @@ export function fakeCloud({ app = false } = {}) {
     const path = pathname.replace(/^\/client\/v4/, '') + search;
     state.calls.push(`${method} ${path}`);
     if (hostname === 'api.cloudflare.com' || hostname === 'api.bunny.net') {
-      if (matches(state.refuseWrite, method, path)) return reply(403);
+      if (matches(state.refuseWrite, method, path)) return reply(403, state.refusedBody);
       const response = await (hostname === 'api.bunny.net' ? bunny : cloudflare)(method, path, init);
       if (matches(state.lose, method, path)) throw new TypeError('connection reset');
       return response;

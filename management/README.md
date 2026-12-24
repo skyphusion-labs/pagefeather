@@ -360,9 +360,16 @@ If a run was killed:
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`.
-4. If `finish` is refused or does not complete, run `add remove --yes`. Then run
+4. If `finish` says that an earlier run finished the install, check whether the
+   site is there. If it is, run
+   `add settle --state completed --evidence site_answers`, and do not run
+   `add remove`: it deletes the site with its data. If there is no site, run
+   `add remove --yes`, then
    `add settle --state failed --evidence nothing_left`.
-5. Run `add hand-over`.
+5. If `finish` is refused for another reason or does not complete, run
+   `add remove --yes`. Then run
+   `add settle --state failed --evidence nothing_left`.
+6. Run `add hand-over`.
 
 Limits:
 
@@ -380,6 +387,12 @@ Limits:
 - A retry lock that is empty or damaged names no process. It counts until the
   time limit of the add. After that the commands go on, and `finish --yes`
   removes it.
+- The time limit starts at the `started` file of the add. When a retry lock
+  names no process and that file is not there, the lock counts with no end, and
+  each command that changes something refuses. First make sure that no run is
+  alive: `ps -axww -o pid,command | grep <operation id>` must show no process but
+  `grep`. Then delete only `<write root>/<operation id>/retry.json.lock` and run
+  the command again.
 - A site lock that is empty or damaged, or a process id that another process got
   after a restart of the machine, refuses each command for as long as it is
   there. The refusal names the lock file. Before you remove it by hand, make
@@ -389,7 +402,9 @@ Limits:
 - This looks at the process of the CLI. It does not look at a process that the
   CLI itself started.
 - `finish` needs the retry file and its upload record. A run that stopped
-  before the upload cannot be finished: use `remove`.
+  before the upload cannot be finished: use `remove`. A `.claim` or `.upload`
+  file with no retry file can be what a finished install leaves. `remove` does
+  not detect this state and deletes a site that is there: then use `settle`.
 - `remove` needs a record of the nonce in the private folder. With no record, it
   deletes nothing. Delete by hand what `inspect` names, after you check it.
 - With no record of the nonce, a preflight probe Worker of another add also

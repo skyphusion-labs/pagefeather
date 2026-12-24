@@ -8,6 +8,11 @@
 // <open|sync> <record>" fails the folder sync after it, PF_UNLINK_ERROR="<file name>" fails that removal,
 // PF_WRITE_ERROR="<record>" fails its write with ENOSPC, and
 // PF_ORDER_LOG=<file> lists the links, the folder syncs and the write requests in order.
+// PF_FS_KILL="removed <file name>" kills after the removal of that file. For the credential files (pagefeather#4460):
+// PF_SYNC_ERROR="<code> fsync <file>" fails the sync of that file before the upload record, "<code> sync credentials"
+// fails the folder sync after it, and PF_ORDER_LOG names each such file sync. PF_RACE_CREATE="<file name>" and
+// PF_RACE_LINK="<file name>" put a file at a name before this process makes it, as a second command does
+// (pagefeather#4464). A temporary lock file is named without its process and random part.
 'use strict';
 
 const fs = require('node:fs');
@@ -149,6 +154,7 @@ function fileSteps() {
   const { openSync, writeSync, writeFileSync, fsyncSync, linkSync, unlinkSync, fstatSync } = fs;
   const die = () => process.kill(process.pid, 'SIGKILL');
   const made = new Set(), linked = new Set();
+  const folders = new Map(); // the folders that are open for a sync
   const [linkCode, linkRecord] = (process.env.PF_LINK_ERROR || '').split(' ');
   const [syncCode, syncCall, syncRecord] = (process.env.PF_SYNC_ERROR || '').split(' ');
   const fail = (code) => { throw Object.assign(new Error(code), { code }); };
@@ -158,13 +164,21 @@ function fileSteps() {
   const full = new Set(); // the files of the record that PF_WRITE_ERROR names
   const write = (fd) => { if (full.has(fd)) fail('ENOSPC'); };
   const half = (fd, text) => { writeSync(fd, String(text).slice(0, String(text).length >> 1)); die(); };
+  const credentials = new Map(); // the files that the run opens again only to sync them
+  const plant = (p) => writeFileSync(p, 'another command\n', { mode: 0o600 });
   fs.openSync = (p, flags, ...rest) => {
-    if (flags === fs.constants.O_RDONLY && fs.existsSync(p) && fs.statSync(p).isDirectory()) folderSync('open');
+    const creates = flags === 'wx' || (typeof flags === 'number' && flags & fs.constants.O_CREAT);
+    if (creates && basename(String(p)).replace(/\.\d+\.[0-9a-f]{12}(?=\.pagefeather-new$)/, '') === process.env.PF_RACE_CREATE) plant(p);
+    const folder = flags === fs.constants.O_RDONLY && fs.existsSync(p) && fs.statSync(p).isDirectory();
+    if (folder) folderSync('open');
     const fd = openSync(p, flags, ...rest);
+    if (folder) folders.set(fd, String(p)); else folders.delete(fd);
     made.delete(fd);
     full.delete(fd);
     if (typeof flags === 'number' && flags & fs.constants.O_CREAT && recordOf(p) === process.env.PF_WRITE_ERROR) full.add(fd);
     if (typeof flags === 'number' && flags & fs.constants.O_CREAT && recordOf(p) === record) made.add(fd);
+    credentials.delete(fd);
+    if (typeof flags === 'number' && flags & fs.constants.O_WRONLY && flags & fs.constants.O_NONBLOCK) credentials.set(fd, basename(String(p)));
     if (hit('create', fd)) die();
     return fd;
   };
@@ -172,12 +186,20 @@ function fileSteps() {
   fs.writeFileSync = (fd, text, ...rest) => { write(fd); return hit('partial', fd) ? half(fd, text) : writeFileSync(fd, text, ...rest); };
   fs.fsyncSync = (fd) => {
     if (fstatSync(fd).isDirectory()) folderSync('sync');
+    const credential = credentials.get(fd);
+    if (credential !== undefined) {
+      if (syncCall === 'fsync' && credential === syncRecord) fail(syncCode);
+      last = 'credentials';
+      order(`credential-synced ${credential}`);
+    }
     fsyncSync(fd);
-    if (fstatSync(fd).isDirectory()) order('folder-synced');
+    // After the sync of a credential file the folder is named: it holds a credential file (pagefeather#4460).
+    if (fstatSync(fd).isDirectory()) order(last === 'credentials' ? `folder-synced ${folders.get(fd)}` : 'folder-synced');
     if (hit('full', fd)) die();
   };
   fs.linkSync = (from, to) => {
     if (basename(String(to)) === linkRecord) { last = linkRecord; fail(linkCode); }
+    if (basename(String(to)) === process.env.PF_RACE_LINK) plant(to);
     linkSync(from, to);
     last = basename(String(to));
     linked.add(String(from));
@@ -188,6 +210,7 @@ function fileSteps() {
     if (basename(String(p)) === process.env.PF_UNLINK_ERROR) fail('EPERM');
     unlinkSync(p);
     if (step === 'unlink' && linked.has(String(p)) && recordOf(p) === record) die();
+    if (step === 'removed' && basename(String(p)) === record) die();
   };
   require('node:module').syncBuiltinESMExports();
 }
