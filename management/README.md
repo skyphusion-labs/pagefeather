@@ -342,7 +342,7 @@ Each command starts with `pagefeather manage add` and takes
 | `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, and what the account holds for this add. It changes nothing and prints no secret. |
 | `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. |
 | `settle --state <state> --evidence <word>` | Record how the add ended. See the words below. |
-| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. For a finished install, it deletes no Worker, KV namespace or bucket unless `--delete-finished-site` is given too. |
+| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. It deletes a Worker only with `--delete-site` too, and a KV namespace or a bucket also only with it when the install can have run (see Limits). |
 | `hand-over [--out <file>]` | Give the site token and the administrator login, write an audit row with no value, and remove the private folder of the add. `--out` names a new file, with mode 600, outside the write root. Without it, the secrets go to a terminal, never to a pipe. |
 
 | Evidence | States | The command checks |
@@ -360,15 +360,20 @@ If a run was killed:
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`.
-4. If `finish` says that an earlier run finished the install, run `add inspect`.
-   The site is there when the account list has `worker <site> (of this add)`.
-   Then run `add settle --state completed --evidence site_answers`. If that
-   line is not there, run `add remove --yes`, then
-   `add settle --state failed --evidence nothing_left`. When `remove` refuses,
-   it names what is left and the flag that deletes it.
+4. If `finish` says that the install is shown as finished, run
+   `add settle --state completed --evidence site_answers` first. It checks the
+   site, and it changes nothing when it refuses. Only when `add inspect` lists no
+   Worker with the site name, run `add remove --yes`, then
+   `add settle --state failed --evidence nothing_left`. When the records of the
+   add are gone, `inspect` shows the Worker as
+   `worker <site> (not shown to be of this add)`. That Worker still counts.
 5. If `finish` does not complete, run it once more first: a run that was killed
    can have ended the install. If `finish` is refused for another reason, or
    does not complete again, run `add remove --yes`. Then run
+   `add settle --state failed --evidence nothing_left`. When `remove` refuses
+   because a Worker is there, open the site. If it is the finished site, run
+   `add settle --state completed --evidence site_answers`. If it is not, run
+   `add remove --delete-site --yes`, then
    `add settle --state failed --evidence nothing_left`.
 6. Run `add hand-over`.
 
@@ -404,18 +409,18 @@ Limits:
   CLI itself started.
 - `finish` needs the retry file and its upload record. A run that stopped
   before the upload cannot be finished: use `remove`.
-- `inspect` and `remove` take an install as finished when a `.claim` or
-  `.upload` file is there with no retry file, or when the saved reply says
-  completed. `remove` then keeps a Worker, a KV namespace and a bucket unless
-  `--delete-finished-site --yes` is given. When the retry file and its upload
-  record are both there and no completed reply is saved, `remove` cannot know
-  that the install ended: run `finish` first.
-- `finish` refuses an install that it takes as finished. If the site then does
-  not answer, `site_answers` is refused. End the add with `left_as_named`, which
-  keeps what is there, or with `remove --delete-finished-site --yes` and then
-  `nothing_left`.
+- `remove` deletes a Worker of this add only with `--delete-site --yes`. It asks
+  for the flag for a KV namespace and a bucket too when the install can have run:
+  the upload record is there, the retry file is gone and a `.claim` file is
+  there, or a saved reply says completed.
+- `inspect` and `finish` take an install as finished when a `.claim` or
+  `.upload` file is there with no retry file, or when a saved reply says
+  completed. `finish` then refuses. If the site does not answer, `site_answers`
+  is refused: end the add with `left_as_named`, which keeps what is there.
+  `remove --delete-site --yes` works only while a record of the nonce is there.
 - `remove` needs a record of the nonce in the private folder. With no record, it
-  deletes nothing. Delete by hand what `inspect` names, after you check it.
+  deletes nothing. Delete by hand what `inspect` names, after you check it. A
+  Worker that it lists can be the live site: open the site first.
 - With no record of the nonce, a preflight probe Worker of another add also
   stops `nothing_left`.
 - `hand-over` is for a `completed` add, or for an add that is settled as
