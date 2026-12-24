@@ -2,7 +2,9 @@
 import copy
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+import bucket  # noqa: E402
 import campaign  # noqa: E402
 import stage  # noqa: E402
 import stores  # noqa: E402
@@ -207,6 +210,7 @@ class Inventory(unittest.TestCase):
 
 TEMPLATE = '''name = "pfwoo"
 main = "index.js"
+workers_dev = true
 compatibility_flags = ["nodejs_compat", "enable_request_signal"]
 run_worker_first = ["/_pf/*"]
 [vars]
@@ -218,9 +222,106 @@ name = "PHP_RUNTIME"
 '''
 
 
+class Scope(unittest.TestCase):
+    OWN, OTHER = stores.ACCOUNT_PREFIX + '0' * 24, 'a' * 32
+
+    def scope(self, answers, other=OTHER):
+        saved, env = stores.read, os.environ.get('CLOUDFLARE_ACCOUNT_ID')
+        os.environ['CLOUDFLARE_ACCOUNT_ID'] = self.OWN
+        stores.read = lambda path: answers[0 if self.OWN in path else 1 if other in path else 2]
+        try:
+            stores.scope(other)
+        finally:
+            stores.read = saved
+            if env is None:
+                del os.environ['CLOUDFLARE_ACCOUNT_ID']
+            else:
+                os.environ['CLOUDFLARE_ACCOUNT_ID'] = env
+
+    def test_both_refused_passes(self):
+        self.scope([(200, 3), (403, 0), (200, 0)])
+        self.scope([(200, 3), (401, 0), (403, 0)])
+
+    def test_a_wide_or_dead_token_is_refused(self):
+        for answers in ([(401, 0), (403, 0), (403, 0)], [(200, 3), (200, 0), (403, 0)], [(200, 3), (403, 0), (200, 1)]):
+            with self.assertRaises(stores.Refused, msg=answers):
+                self.scope(answers)
+        with self.assertRaises(stores.Refused):
+            self.scope([(200, 3), (403, 0), (403, 0)], other=self.OWN)
+
+
+class Leaks(unittest.TestCase):
+    KEY, ADMIN = 'k' * 64, 'p' * 48
+
+    def leaks(self, log):
+        with tempfile.TemporaryDirectory() as temp:
+            state, results, tree = Path(temp) / 's', Path(temp) / 'r', Path(temp) / 'results'
+            for directory in (state, results, tree):
+                directory.mkdir()
+            (state / 'box-creds.env').write_text(f'WOO_KEY={self.KEY}\nSINK=https://s.b.workers.dev\n')
+            (state / 'plain1.ADMIN_PASSWORD').write_text(self.ADMIN)
+            (tree / 'plain1.log').write_text(log)
+            with tarfile.open(results / 'out_results.tgz', 'w:gz') as archive:
+                archive.add(tree, 'results')
+            stores.leaks(state, results)
+
+    def test_clean_results_pass_and_an_address_is_not_a_key(self):
+        self.leaks('order placed at https://s.b.workers.dev\n')
+
+    def test_a_key_inside_the_archive_is_refused(self):
+        for key in (self.KEY, self.ADMIN):
+            with self.assertRaises(stores.Refused):
+                self.leaks(f'x {key} y\n')
+
+    def test_nothing_to_search_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(stores.Refused):
+                stores.leaks(temp, temp)
+
+
+class Bucket(unittest.TestCase):
+    class Store:
+        def __init__(self, stuck=()):
+            self.stuck, self.deleted = stuck, []
+
+        def delete(self, key):
+            self.deleted.append(key)
+            return 204
+
+        def head(self, key):
+            return 200 if key in self.stuck else 404
+
+    def test_empty_deletes_by_name_and_reads_back(self):
+        store = self.Store()
+        self.assertEqual(bucket.main(['empty'], store), 0)
+        self.assertIn('box/woo1224/progress.json', store.deleted)
+        self.assertIn('box/woo1224/out/results.tgz', store.deleted)
+        self.assertEqual(bucket.main(['empty'], self.Store(['box/woo1224/box.log'])), 1)
+
+
+class Pin(unittest.TestCase):
+    def test_only_the_full_commit_id_passes(self):
+        lines = (HERE / 'box-job.sh').read_text().splitlines()
+        a = lines.index('PIN=__TRIAL_SHA__')
+        b = next(i for i in range(a, len(lines)) if 'not the pinned commit' in lines[i])
+        with tempfile.TemporaryDirectory() as temp:
+            def git(*args):
+                return subprocess.run(['git', '-C', temp, *args], check=True, capture_output=True, text=True,
+                                      env={**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}).stdout.strip()
+            git('init', '-q', '-b', 'trial')
+            git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x')
+            head = git('rev-parse', 'HEAD')
+            script = 'set -euo pipefail\n' + '\n'.join(lines[a:b + 1]).replace('/root/pf', temp)
+            for pin, passes in ((head, True), (head[:12], False), ('trial', False)):
+                run = subprocess.run(['bash', '-c', script.replace('__TRIAL_SHA__', pin)], capture_output=True)
+                self.assertEqual(run.returncode == 0, passes, pin)
+
+
 class Staging(unittest.TestCase):
     def test_store_config(self):
         text = stores.store_config(TEMPLATE, NAME, 'https://a.b.workers.dev', 'https://s.b.workers.dev', True)
+        self.assertIn('\npreview_urls = false\n', text)
+        self.assertIn('\npreview_urls = false\n', stores.SINK_CONFIG)
         for line in ('run_worker_first = true', 'PAGE_CACHE_TTL = "0"', 'global_fetch_strictly_public', 'FAULT_INJECT = "sql-fail"',
                      'HTTP_ALLOW_HOSTS = "api.wordpress.org,s.b.workers.dev"', 'main = "woo-entry.js"'):
             self.assertIn(line, text)

@@ -3,6 +3,8 @@ import shutil
 import sys
 from pathlib import Path
 
+# JSON.stringify writes a double-quoted PHP string, where PHP would read "$name". The values are a
+# host, a host and 64 hex characters, so none can hold "$".
 DEFINES = ("\tif (ctx.env.WOO_KEY) lines.push(\"define('PF_WOO_TEST', true);\", "
            "`define('PF_WOO_ORIGIN', ${JSON.stringify(ctx.env.SITE_ORIGIN)});`, "
            "`define('PF_WOO_SINK', ${JSON.stringify(ctx.env.TRIAL_SINK)});`, "

@@ -31,11 +31,24 @@ export default { ...site, async fetch(request, env, ctx) {
 		// Setup: the gate 404s these two, and the store cannot be installed without them.
 		const setup = url.pathname === '/_install' && !url.search ||
 			url.pathname === '/_activate' && url.search === '?plugin=woocommerce/woocommerce.php';
-		if (setup && same(request.headers.get('x-spike-token') ?? '', env.SPIKE_TOKEN)) return site.fetch(request, env, ctx);
+		if (setup && same(request.headers.get('x-spike-token') ?? '', env.SPIKE_TOKEN)) {
+			// Only the two headers the install and activate steps send, as the gate does for every other path.
+			const headers = new Headers();
+			for (const name of ['x-spike-token', 'x-admin-password']) {
+				if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+			}
+			return site.fetch(new Request(request.url, { method: 'POST', headers }), env, ctx);
+		}
 		if (url.pathname === '/schedule-bytes/primary' && !url.search && url.origin === env.SITE_ORIGIN &&
 			same(request.headers.get('authorization') ?? '', 'Bearer ' + env.SPIKE_TOKEN)) {
 			const ns = env.PHP_RUNTIME;
-			return Response.json(await ns.get(ns.idFromName('php-0')).trialScheduleBytes(), { headers: { 'cache-control': 'private, no-store' } });
+			const headers = { 'cache-control': 'private, no-store' };
+			try {
+				return Response.json(await ns.get(ns.idFromName('php-0')).trialScheduleBytes(), { headers });
+			} catch {
+				// The table is not there yet. The client records this as unreadable.
+				return Response.json({ error: 'unreadable' }, { status: 503, headers });
+			}
 		}
 	}
 	return gated.fetch(request, env, ctx);

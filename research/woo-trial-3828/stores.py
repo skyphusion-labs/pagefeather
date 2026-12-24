@@ -3,6 +3,8 @@
   stores.py up      --tree <built staged checkout> --state <private new dir>
   stores.py remove  --state <dir>
   stores.py check   --state <dir>      (reads only)
+  stores.py scope   --other-account <id>              (reads only: what the token must be refused)
+  stores.py leaks   --state <dir> --results <dir>     (no network: state values in the results)
 
 Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (Paid Test). The ledger in <dir> records a name before the create and the version id after it.
 remove deletes only a name in that ledger, and only while the Worker still serves a version recorded there."""
@@ -13,6 +15,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -154,6 +157,8 @@ def store_config(template, name, origin, sink, fault):
     host = sink.removeprefix('https://')
     text = replace_line(template, r'^name = "(?!PHP_RUNTIME")[^"]*"$', f'name = "{name}"')
     text = replace_line(text, r'^main = "index\.js"$', 'main = "woo-entry.js"')
+    # One public name for each Worker.
+    text = replace_line(text, r'^workers_dev = true$', 'workers_dev = true\npreview_urls = false')
     # Without global_fetch_strictly_public a fetch to another workers.dev Worker on the account fails (error 1042).
     text = replace_line(text, r'^compatibility_flags = .*$',
                         'compatibility_flags = ["nodejs_compat", "enable_request_signal", "global_fetch_strictly_public"]')
@@ -173,6 +178,7 @@ SINK_CONFIG = '''name = "%s"
 main = "woo-sink.mjs"
 compatibility_date = "%s"
 workers_dev = true
+preview_urls = false
 [[durable_objects.bindings]]
 name = "LEDGER"
 class_name = "WooLedger"
@@ -291,11 +297,90 @@ def check(state_path):
         raise Refused('read-back is not clean')
 
 
+def read(path):
+    """GET an API path outside the run's account. Returns the status and the count of results."""
+    request = urllib.request.Request('https://api.cloudflare.com/client/v4' + path,
+                                     headers={'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            return reply.status, len(json.loads(reply.read()).get('result') or [])
+    except urllib.error.HTTPError as exc:
+        return exc.code, 0
+
+
+def scope(other):
+    """Two reads the token must be refused. Its own Workers list is read first, so a dead token cannot pass."""
+    own = account()
+    if not re.fullmatch('[0-9a-f]{32}', other or '') or other == own:
+        raise Refused('--other-account must be the id of a different account')
+    status, count = read(f'/accounts/{own}/workers/scripts')
+    print(f'own account Workers list: HTTP {status}, {count} rows')
+    if status != 200:
+        raise Refused('the token cannot read its own account')
+    status, count = read(f'/accounts/{other}/workers/scripts')
+    print(f'other account Workers list: HTTP {status}, {count} rows')
+    zones, found = read('/zones')
+    print(f'zones: HTTP {zones}, {found} rows')
+    if status not in (401, 403) or not (zones in (401, 403) or (zones == 200 and not found)):
+        raise Refused('the token reaches more than the run needs')
+
+
+def state_values(state_dir):
+    """The keys in the state directory, and apart from them the store addresses in box-creds.env."""
+    keys, addresses = set(), set()
+    for path in sorted(Path(state_dir).iterdir()):
+        if path.name == 'box-creds.env':
+            for line in path.read_text().splitlines():
+                value = line.partition('=')[2].strip()
+                if value:
+                    (addresses if value.startswith('https://') else keys).add(value)
+        elif path.name == 'woo.key' or path.suffix in ('.SPIKE_TOKEN', '.LOAD_KEY', '.WP_SALT', '.ADMIN_PASSWORD'):
+            keys.add(path.read_text().strip())
+    return {v.encode() for v in keys if v}, {v.encode() for v in addresses}
+
+
+def contents(results):
+    """(name, bytes) of every file under results. Archives are read in memory, never unpacked to disk."""
+    for path in sorted(Path(results).rglob('*')):
+        if not path.is_file():
+            continue
+        if not path.name.endswith('.tgz'):
+            yield path.name, path.read_bytes()
+            continue
+        with tarfile.open(path, 'r:gz') as archive:
+            for member in archive:
+                if member.isfile():
+                    yield f'{path.name}:{member.name}', archive.extractfile(member).read()
+
+
+def leaks(state_dir, results):
+    """Counts and file names only. A value is never printed."""
+    keys, addresses = state_values(state_dir)
+    if not keys:
+        raise Refused('the state directory holds no key, so a count of 0 would mean nothing')
+    files, found, public = 0, 0, []
+    for name, data in contents(results):
+        files += 1
+        hits = sum(data.count(value) for value in keys)
+        if hits:
+            found += hits
+            print(f'KEY in {name}: {hits}')
+        if b'.workers.dev' in data or any(value in data for value in addresses):
+            public.append(name)
+    for name in public:
+        print('workers.dev address in ' + name)
+    print(json.dumps(dict(keys_searched=len(keys), files_searched=files, key_hits=found, files_with_addresses=len(public))))
+    if not files or found:
+        raise Refused('the results are not clear to publish')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('up', 'remove', 'check'))
+    parser.add_argument('command', choices=('up', 'remove', 'check', 'scope', 'leaks'))
     parser.add_argument('--tree')
-    parser.add_argument('--state', required=True)
+    parser.add_argument('--state')
+    parser.add_argument('--results')
+    parser.add_argument('--other-account')
     args = parser.parse_args()
     try:
         if args.command == 'up':
