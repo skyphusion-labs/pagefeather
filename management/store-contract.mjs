@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { actions, requiredAction, siteAddRequest, testChangeRequest as testRequest } from './actions.mjs';
+import { actions, requiredAction, siteAddRequest, testChangeRequest as testRequest, tenantActions } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
 import { StoreError, WORK } from './store-driver.mjs';
@@ -712,7 +712,7 @@ export const contractCases = {
 
   async 'site add: only the two tenant actions give it, and they give nothing else'(host, create) {
     const f = await setup(anyWork(host), create);
-    const tenantOnly = [actions.siteAdd, actions.siteAddApprove];
+    const tenantOnly = tenantActions;
     const tenant = { tenant: 't', site: null };
     const person = async (principal, grants) => {
       const token = issueToken();

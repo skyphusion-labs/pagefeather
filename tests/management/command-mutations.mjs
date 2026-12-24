@@ -17,6 +17,8 @@ const meta = 'deploy/provision/command-metadata_test.mjs';
 const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs', http = 'management/http.mjs';
 const add = 'management/site-add.mjs', runner = 'management/node-runner.mjs', localHost = 'management/hosts/local.mjs';
 const adds = 'management/site-add_test.mjs';
+const ops = 'management/install/site-add-ops.mjs', alive = 'management/install/site-add-child.mjs';
+const account = 'management/install/site-add-account.mjs', opsTests = 'management/site-add-operator_test.mjs';
 const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
 const refused = 'P12 each refused caller';
 const projected = 'P16 no text of the CLI', pool = 'P9 one pool of 2', envelope = 'P8 an envelope';
@@ -154,6 +156,54 @@ const mutants = [
   ['A51', 'management/execution.mjs', "      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\\0')) ||\n", '', adds, 'W14 the executor refuses a reply file'],
   ['A52', table, 'available: (id, tenant) => id !== ADD_COMMAND && live.has(id) &&', 'available: (id, tenant) => live.has(id) &&', adds, 'W9 available() never gives the add'],
   ['A53', localHost, '    void service?.stop();\n', '', adds, 'W14 no new run is accepted while the server drains'],
+  // The operator commands of a site add (#4331).
+  ['O01', alive, "return { alive: true, why: `process ${pid} holds the site lock ${siteLock}` };", "", opsTests, "W21 what shows"],
+  ['O02', alive, "Math.abs(actual - start) <= SAME_START_MS", "true", opsTests, "W21 what shows"],
+  ['O03', alive, "return { alive: true, why: `the site lock ${siteLock} cannot be read` };", "return { alive: false };", opsTests, "W21 what shows"],
+  ['O04', alive, "if (marker && start >= since) proof", "if (marker) proof", opsTests, "W21 what shows"],
+  ['O05', alive, "return { alive: true, why: `process ${pid} is in the retry lock ${retryLock}` };", ";", opsTests, "W21 what shows"],
+  ['O06', alive, "Number.isNaN(actual) || actual >= since", "true", opsTests, "W21 finish removes"],
+  ['O07', alive, "reply && reply.mtimeMs >= marker.mtimeMs", "reply", opsTests, "W21 what shows"],
+  ['O08', alive, "if (now > end)", "if (true)", opsTests, "W21 a child with no lock yet"],
+  ['O09', ops, "if (state.alive) refuse(", "if (false) refuse(", opsTests, "W21 while a child"],
+  ['O10', ops, "if ((await rows()).row.state === 'running') {", "if (false) {", opsTests, "W21 an add that the store shows"],
+  ['O11', ops, "return locked(mine, async () => {", "return (async (_, work) => work())(mine, async () => {", opsTests, "W21 one operator command"],
+  ['O12', ops, "if (verb === 'settle' && !(", "if (false && !(", opsTests, "W8 settle needs"],
+  ['O13', ops, "await sleep(ABSENT_GAP_MS);\n    empty(await read());", "await sleep(ABSENT_GAP_MS);", opsTests, "W8 nothing_left"],
+  ['O14', ops, "if (!reading.answered) refuse('The account was not read completely. Nothing was changed.');", "", opsTests, "W8 nothing_left"],
+  ['O15', ops, "const empty = reading => reading.found.length === 0 ||", "const empty = reading => true ||", opsTests, "W8 nothing_left"],
+  ['O16', account, "answered: problems.length === 0", "answered: true", opsTests, "W8 nothing_left"],
+  ['O17', account, "if (nonce && name !== PROBE_PREFIX + nonce) continue;", "if (name !== PROBE_PREFIX + nonce) continue;", opsTests, "W8 with no record of the nonce"],
+  ['O20', ops, "if (!await answers(ctx, id)) refuse(", "if (false) refuse(", opsTests, "W8 site_answers"],
+  ['O21', account, "reading.found.filter(item => item.ours).sort(", "reading.found.slice().sort(", opsTests, "W21 remove deletes only"],
+  ['O22', account, "ours: tagged(tags, nonce),", "ours: true,", opsTests, "W21 remove deletes only"],
+  ['O23', account, "ours: tagged(item.tags, nonce) &&", "ours: true &&", opsTests, "W21 remove: a reservation"],
+  ['O24', ops, "if (left.length) stop(", "if (false) stop(", opsTests, "W21 remove: a reservation"],
+  ['O25', ops, "if (!options.yes) refuse(`Add --yes to delete", "if (false) refuse(`Add --yes to delete", opsTests, "W21 remove deletes only"],
+  ['O26', ops, "suffix === '' && (value.name !== site || value.account !== accountId)", "false", opsTests, "SM-18 a retry record"],
+  ['O27', ops, "if (held !== null && running(pid)) refuse(", "if (false) refuse(", opsTests, "W21 finish removes"],
+  ['O28', ops, "if (!options.yes) {", "if (false) {", opsTests, "W21 finish removes"],
+  ['O29', ops, "args: [...args, '--resume'],", "args,", opsTests, "the guide path"],
+  ['O30', ops, "if (row.state !== 'completed' && site !== null) {", "if (false) {", opsTests, "SHOULD 3"],
+  ['O31', ops, "parent === profile.writeRoot || parent.startsWith(profile.writeRoot + sep)", "false", opsTests, "SHOULD 3"],
+  ['O32', ops, "| constants.O_EXCL ", "", opsTests, "SHOULD 3"],
+  ['O33', ops, "// The file is a copy of this command. With no audit row it does not stay.\n    if (target) await unlink(target).catch(() => {});", "", opsTests, "SHOULD 3"],
+  ['O34', ops, "if (kept.length !== all.length) writeRecord(", "if (false) writeRecord(", opsTests, "SHOULD 3"],
+  ['O35', 'management/store.mjs', "AND o.state IN ('completed', 'refused', 'failed')`), () => []);", "`), () => []);", opsTests, "SHOULD 3"],
+  ['O36', 'management/install/operator.mjs', "row.state === 'active' ? `site ${row.id}` : `site ${row.id} (${row.state})`", "`site ${row.id}`", opsTests, "W8 settle needs"],
+  ['O37', ops, "${(await lstat(join(paths.folder, name))).size} bytes", "${(await lstat(join(paths.folder, name))).size} bytes ${await smallFile(join(paths.folder, name), 4096)}", opsTests, "W21 hand over to a terminal"],
+  ['O38', ops, "await withRecord(profile.stateDir, id, paths.folder, () => give({ paths, out, store, actor, tenant, id, operationId,\n    target, ...held }));", "await give({ paths, out, store, actor, tenant, id, operationId, target, ...held });\n  await withRecord(profile.stateDir, id, paths.folder, async () => {});", opsTests, "SHOULD 3"],
+  ['O39', ops, "if (!reading.answered) refuse('The account was not read completely. Nothing was deleted.');", "", opsTests, "W21 remove deletes nothing when"],
+  ['O40', ops, "out(`site: ${id}`);", "out(secret);", opsTests, "W21 hand over to a terminal"],
+  ['O18', ops, 'nonce ? worker?.ours :', 'nonce ? true :', opsTests, 'W8 site_answers needs the Worker'],
+  ['O19', ops, '!worker?.mark || !ofThisAdd', '!ofThisAdd', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O41', ops, 'worker?.attempts === 1 && await saidCompleted(paths, id);', 'worker?.attempts === 1;', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O42', ops, 'worker?.attempts === 1 && await saidCompleted(paths, id);', 'await saidCompleted(paths, id);', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O43', ops, 'worker?.attempts === 1 &&', 'worker?.attempts > 0 &&', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O44', ops, 'nonce ? worker?.ours :', 'worker?.ours ||', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O45', ops, ".state === 'completed';", ".state !== 'unknown';", opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O46', ops, 'if ((await lstat(paths.envelope)).mtimeMs < (await lstat(paths.started)).mtimeMs) return false;', '', opsTests, 'W8 with no record of the nonce, site_answers'],
+  ['O47', ops, "const held = await secretsOf(paths, id);", "await withRecord(profile.stateDir, id, paths.folder, async () => {});\n  const held = await secretsOf(paths, id);", opsTests, "W21 a refused hand over"],
 ];
 
 refuseRepeatedIds(mutants);

@@ -99,6 +99,9 @@ management/install/passkey-enable.mjs
 management/install/provider-reason.mjs
 management/install/quiet.mjs
 management/install/record.mjs
+management/install/site-add-account.mjs
+management/install/site-add-child.mjs
+management/install/site-add-ops.mjs
 management/install/store-ops.mjs
 management/node-runner.mjs
 management/operations.mjs

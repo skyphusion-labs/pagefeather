@@ -661,6 +661,14 @@ function parts(driver, { storeId, generation, commands = [] }) {
         ...(evidence === 'site_answers' ? [sql`UPDATE sites SET state = 'active'
           WHERE tenant = ${tenant} AND id = ${site} AND ${won}`] : [])]);
     },
+    // The operator takes the secrets of an add from the service machine. The row holds no
+    // value of them.
+    handOver({ claimId, actor, tenant, site, operationId }) {
+      check({ actor, tenant, site, operationId }, { actor: 'id', ...scope, operationId: 'uuid' });
+      return write({ claimId, event: 'operation.handover', tenant, site, subject: operationId, actor },
+        operationRow(tenant, site, operationId, sql`o.required_action = ${actions.siteAdd}
+          AND o.state IN ('completed', 'refused', 'failed')`), () => []);
+    },
     // One site add, for its requester or a holder of an add action of the tenant.
     // Not found and not permitted give the same null.
     async getAdd({ tenant, operationId, callerDigest }) {
