@@ -14,17 +14,22 @@ const { ok, done } = harness();
 const ANCHORS_ONLY = process.argv.includes('--anchors-only');
 const STATIC = ANCHORS_ONLY || process.env.PF_MUTANTS_STATIC === '1';
 export const mutants = [];
+// --only=<words> runs the mutants whose label holds these words, with no control run. For a check by hand.
+const ONLY = process.argv.find((word) => word.startsWith('--only='))?.slice('--only='.length);
+let ran = 0;
 const T = (f) => join(repoRoot, 'tests', 'package', f);
-// site-add-kill-test.mjs uses node:test. Only its test of the step list runs here, with TAP output.
+// site-add-kill-test.mjs uses node:test, with TAP output. Each mutant of it names the tests that run (killMutant).
 const KILL = 'site-add-kill-test.mjs';
-const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', '--test-name-pattern=each write step'] : []);
+let killTests = 'each write step|#4350'; // the control runs all of these
+const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', `--test-name-pattern=${killTests}`] : []);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [...nodeOptions(file), T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 const failed = (file) => (file === KILL ? /^not ok \d+ - /m : /^FAIL /m);
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra, expectedFailures = []) {
   mutants.push({ label, file, edits });
-  if (STATIC) return;
+  if (STATIC || (ONLY && !label.includes(ONLY))) return;
+  ran += 1;
   const copy = mkdtempSync(join(tmpdir(), 'pf-mut-'));
   try {
     copyPackage(repoRoot, copy);
@@ -44,7 +49,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
+for (const f of STATIC || ONLY ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -609,9 +614,48 @@ mutant('site add runs under a held site lock (pagefeather#4421)', MD, [['deploy/
   undefined, ['a held site lock: exit 2, made [], no non-GET request, no secret file']);
 mutant('the CLI has a step with no kill case (pagefeather#4421)', KILL, [[SF4, "'route', 'install']);", "'route', 'install', 'queue']);"]]);
 
+// pagefeather#4350: a record of an add is complete or absent. Each mutant runs only the tests that its pattern names.
+function killMutant(label, pattern, from, to) {
+  killTests = pattern;
+  mutant(label, KILL, [[SF4, from, to]]);
+}
+const F = '#4350 ';
+killMutant('a record is written at its final name (pagefeather#4350)', F + 'killed at the partial step of retry.json:', "  let whole = true;\n", "  writeNewFile(path, text); return;\n  let whole = true;\n");
+killMutant('a link writes over a name that is there (pagefeather#4350)', F + 'a link does not write over', 'try { linkSync(temp, path); }', 'try { unlinkRetryFile(path); linkSync(temp, path); }');
+killMutant('any link error gives the direct write (pagefeather#4350)', F + 'another link error', '      if (!NO_HARD_LINK.has(e.code)) throw e;\n', '');
+killMutant('EEXIST gives the direct write (pagefeather#4350)', F + 'another link error', "new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR'])", "new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EEXIST'])");
+killMutant('EISDIR from a link gives no direct write (pagefeather#4350)', F + 'a folder with no hard link', "'ENOSYS', 'EISDIR'])", "'ENOSYS'])");
+killMutant('a removed temporary file is not named (pagefeather#4350)', F + 'another link error', "      if (e.code === 'ENOENT') refuse(", '      if (false) refuse(');
+killMutant('a folder with no hard link fails the add (pagefeather#4350)', F + 'a folder with no hard link', "      writeNewFile(path, text);\n    } finally {", "      throw e;\n    } finally {");
+killMutant('a long retry file name fails the add (pagefeather#4350)', F + 'a folder with no hard link', "if (e.code !== 'ENAMETOOLONG') throw e;", 'throw e;');
+killMutant('a temporary name that cannot be removed fails the add (pagefeather#4350)', F + 'a temporary name that cannot be removed', 'try { unlinkRetryFile(temp); } catch { /* the record is complete; the next run removes this */ }', 'unlinkRetryFile(temp);');
+killMutant('a write error leaves the file (pagefeather#4350)', F + 'a write error', "    try { unlinkSync(path); } catch { /* the next run removes a temporary file, and the guide says what a record is */ }\n", '');
+killMutant('the folder of a record is not synced (pagefeather#4350)', F + 'the folder of the upload record', '  try { syncFolder(path); }', '  try { }');
+killMutant('a folder sync error is ignored (pagefeather#4350)', F + 'a folder that cannot be synced', "    if (!NO_FOLDER_SYNC.has(e.code) && !(e.code === 'EACCES' && fd === undefined)) throw e;\n", '');
+killMutant('a folder that cannot be read fails the add (pagefeather#4350)', F + 'a folder that cannot be synced', " && !(e.code === 'EACCES' && fd === undefined)", '');
+killMutant('a folder that cannot be synced fails the add (pagefeather#4350)', F + 'a folder that cannot be synced', "new Set(['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'])", 'new Set([])');
+killMutant('a record stays after its folder sync failed (pagefeather#4350)', F + 'a folder that cannot be synced', '    try { unlinkRetryFile(path); } catch { removed = false; }\n', '');
+killMutant('a record that stays is reported as removed (pagefeather#4350)', F + 'a folder that cannot be synced', '${removed\n', '${true\n');
+killMutant('a stale temporary file stays (pagefeather#4350)', F + 'a leftover temporary file', '    clearStaleTemps(path);\n', '');
+killMutant('a stale temporary file of the lock stays (pagefeather#4350)', F + 'a leftover temporary file', '        unlinkRetryFile(join(dirname(path), name));\n', '');
+killMutant('a temporary name that is not a regular file is removed (pagefeather#4350)', F + 'a temporary name that is a link', 'if (!found.isFile()) refuse(', 'if (false) refuse(');
+killMutant('site add takes a credential path that the records use (pagefeather#4350)', F + 'an admin or token path', 'if (usesRetryName(a)) refuse(`worker add', 'if (false) refuse(`worker add');
+killMutant('a temporary name is not among the record names (pagefeather#4350)', F + 'an admin or token path', '[retry + suffix, `${retry}${suffix}${RECORD_TEMP}`]', '[retry + suffix]');
+killMutant('a lock temporary name is not among the record names (pagefeather#4350)', F + 'an admin or token path', ' || (file.startsWith(`${retry}.lock.`) && file.endsWith(RECORD_TEMP))', '');
+killMutant('a linked folder hides a record name (pagefeather#4350)', F + 'an admin path that names', 'folder = realpathSync.native(folder);', '');
+killMutant('another letter case hides a record name (pagefeather#4350)', F + 'an admin path that names', 'basename(path)).toLowerCase();', 'basename(path));');
+killMutant('the admin file is sent to the record section of the guide (pagefeather#4350)', F + 'a damaged admin file', 'readRetryRecord(a.adminFile, false)', 'readRetryRecord(a.adminFile)');
+killMutant('the files to remove by hand have no temporary names (pagefeather#4350)', F + 'the message about files', '      files.push(...files.map((file) => `${file}${RECORD_TEMP}`));\n', '');
+killTests = 'each write step|#4350';
+mutant('the removal report is sent to the record section of the guide (pagefeather#4350)', SA, [[SF4, 'readRetryRecord(resolve(a.report), false)', 'readRetryRecord(resolve(a.report))']]);
+mutant('preview takes a credential path that the records use (pagefeather#4350)', SA, [[SF4, "|| usesRetryName(a)) refuse('worker preview", "|| false) refuse('worker preview"]]);
+
 if (ANCHORS_ONLY) {
   const { checkAnchors, anchorsPassed, reportAnchors } = await import('./mutants-anchors.mjs');
   const result = checkAnchors(mutants, repoRoot);
   reportAnchors(result);
   process.exitCode = anchorsPassed(result) ? 0 : 1;
-} else if (!STATIC) done();
+} else if (!STATIC) {
+  if (ONLY) ok(`--only=${ONLY} names a mutant`, ran > 0);
+  done();
+}

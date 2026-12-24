@@ -3,7 +3,7 @@
 // account. No request leaves this machine.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { lstatSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ import { nodePath } from './fixtures/command-fixture.mjs';
 import { actions, siteAddRequest } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { runManage } from './install/command.mjs';
-import { childState } from './install/site-add-child.mjs';
+import { childState, LIMIT_MARGIN_MS } from './install/site-add-child.mjs';
 import { withLock } from '../deploy/provision/site-state.mjs';
 import { addPaths } from './site-add-paths.mjs';
 import { SITE_ADD_TIMEOUT } from './site-add.mjs';
@@ -237,9 +237,15 @@ Deno.test('W21 what shows that a child is gone, and what does not', () =>
     // A live pid in the retry lock that started after the marker is a child.
     await f.put(retry, JSON.stringify({ pid: process.pid }));
     assert.equal((await state({ startTime: () => Date.now() })).alive, true);
-    await f.put(retry, '{');
-    assert.equal((await state()).alive, true);
-    assert.ok((await state()).why.includes(retry));
+    // A retry lock that names no process counts until the time limit of the add, not after.
+    const limit = statSync(f.paths.started).mtimeMs + SITE_ADD_TIMEOUT + LIMIT_MARGIN_MS;
+    for (const text of ['{', '']) {
+      await f.put(retry, text);
+      const early = await state({ now: limit });
+      assert.equal(early.alive, true, text);
+      assert.ok(early.why.includes(retry));
+      assert.equal((await state({ now: limit + 1 })).alive, false, text);
+    }
     // A saved reply shows that the supervisor saw its child close. An older reply does not.
     await Deno.remove(retry);
     await f.put(f.paths.started, '');
@@ -253,7 +259,7 @@ Deno.test('W21 what shows that a child is gone, and what does not', () =>
 Deno.test('W21 an add that the store shows as running is not touched', () =>
   setup(async f => {
     await f.old();
-    for (const [verb, more] of writers(f.paths)) await refused(f.add(verb, more), /shows this add as running/);
+    for (const [verb, more] of writers(f.paths)) await refused(f.add(verb, more), /shows this add as running.*write switch and the site add on/);
     assert.equal((await f.row()).state, 'running');
     assert.equal((await f.add('inspect')).code, 0);
   }, { recover: false }));
@@ -469,6 +475,31 @@ Deno.test('W21 finish removes a retry lock only when its pid is gone and --yes i
     await f.put(lock, JSON.stringify({ pid: 2 ** 22 + 12345 }));
     await refused(f.add('finish'), /Add --yes/);
     assert.ok(existsSync(lock));
+  }));
+
+// pagefeather#4350: an empty lock of a CLI that was killed, and the temporary names that a kill between the link and the
+// removal leaves.
+Deno.test('#4350 finish gets past an empty retry lock, and inspect and finish accept a leftover temporary file', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['', '.claim', '.upload']);
+    for (const suffix of ['', '.claim', '.upload']) await f.put(`${f.paths.retry}${suffix}.pagefeather-new`, 'SECRET-TEXT');
+    await f.put(f.paths.retry + '.lock', '');
+    // A name that the child removed during the listing is skipped.
+    const gone = async path => {
+      if (path.endsWith('.claim.pagefeather-new')) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      return lstatSync(path);
+    };
+    const listed = await f.add('inspect', [], { stat: gone });
+    assert.equal(listed.code, 0);
+    assert.ok(!listed.text.includes('.claim.pagefeather-new'));
+    const seen = await f.add('inspect');
+    assert.match(seen.text, /retry\.json\.upload\.pagefeather-new 11 bytes/);
+    assert.ok(!seen.text.includes('SECRET-TEXT'));
+    await refused(f.add('finish'), /Add --yes/);
+    assert.match(f.lines.join('\n'), /names no process/);
+    assert.notEqual((await f.add('finish', ['--yes'])).code, 2);
+    assert.ok(!existsSync(f.paths.retry + '.lock'));
   }));
 
 Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no value, and removes the folder', () =>

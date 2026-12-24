@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { rootCertificates } from 'node:tls';
-import { args, checkSubZone, main, need } from './build.mjs';
+import { Refusal, args, checkSubZone, main, need } from './build.mjs';
 import { checkZoneEnv } from './dns.mjs';
 
 export const SERVER = 'https://dv.acme-v02.api.pki.goog/directory';
@@ -32,6 +32,15 @@ function folder(dir) {
 	need((statSync(dir).mode & 0o077) === 0, 'refused: the certificate folder is open to others (0700)');
 }
 
+// The error of a failed call holds the whole command line, with the external account key. Only this much is passed on.
+function acmeSh(step, args, env) {
+	try {
+		execFileSync('acme.sh', args, { env, stdio: 'inherit' });
+	} catch (e) {
+		throw new Refusal(`refused: acme.sh ${step} failed (${e.status ?? e.signal ?? e.code})`);
+	}
+}
+
 export function make({ dir, case: kase, subZone }, env = process.env) {
 	need(kase === 'g' || kase === 'e', 'refused: --case g or e');
 	checkSubZone(subZone);
@@ -49,13 +58,12 @@ export function make({ dir, case: kase, subZone }, env = process.env) {
 	const home = join(resolve(dir), 'acme');
 	const common = ['--config-home', home, '--cert-home', join(home, 'certs'), '--server', SERVER];
 	const childEnv = { HOME: env.HOME, PATH: env.PATH, CF_Token: env.PF_L3_DNS_TOKEN, CF_Zone_ID: zone.id };
-	const acme = (...a) => execFileSync('acme.sh', a, { env: childEnv, stdio: 'inherit' });
 	if (!existsSync(join(home, 'ca'))) {
 		need(env.PF_L3_ACME_EMAIL && env.PF_L3_EAB_KID && env.PF_L3_EAB_HMAC, 'refused: set PF_L3_ACME_EMAIL, PF_L3_EAB_KID and PF_L3_EAB_HMAC');
-		acme(...common, '--register-account', '-m', env.PF_L3_ACME_EMAIL, '--eab-kid', env.PF_L3_EAB_KID, '--eab-hmac-key', env.PF_L3_EAB_HMAC);
+		acmeSh('register', [...common, '--register-account', '-m', env.PF_L3_ACME_EMAIL, '--eab-kid', env.PF_L3_EAB_KID, '--eab-hmac-key', env.PF_L3_EAB_HMAC], childEnv);
 	}
 	const key = join(resolve(dir), `${kase}.key`);
-	acme(...common, '--issue', '--dns', 'dns_cf', '-d', `${kase}.${subZone}`, '--key-file', key, '--fullchain-file', join(resolve(dir), `${kase}.pem`), '--keylength', 'ec-256', '--valid-to', kase === 'e' ? '+1d' : '+3d');
+	acmeSh('issue', [...common, '--issue', '--dns', 'dns_cf', '-d', `${kase}.${subZone}`, '--key-file', key, '--fullchain-file', join(resolve(dir), `${kase}.pem`), '--keylength', 'ec-384', '--valid-to', kase === 'e' ? '+1d' : '+3d'], childEnv);
 	chmodSync(key, 0o600);
 }
 
@@ -108,7 +116,7 @@ export function remove({ dir }, env = process.env) {
 	if (existsSync(pem)) {
 		const home = join(resolve(dir), 'acme');
 		const domain = new X509Certificate(readFileSync(pem)).subjectAltName.replace(/^DNS:/, '');
-		execFileSync('acme.sh', ['--config-home', home, '--cert-home', join(home, 'certs'), '--server', SERVER, '--revoke', '-d', domain, '--ecc'], { env: { HOME: env.HOME, PATH: env.PATH }, stdio: 'inherit' });
+		acmeSh('revoke', ['--config-home', home, '--cert-home', join(home, 'certs'), '--server', SERVER, '--revoke', '-d', domain, '--ecc'], { HOME: env.HOME, PATH: env.PATH });
 	}
 	rmSync(dir, { recursive: true });
 	need(!existsSync(dir), 'refused: the certificate folder is still there');

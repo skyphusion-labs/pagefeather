@@ -10,7 +10,8 @@ import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
-import { ENDPOINT, addRow, checkClean, checkSubZone, proveBundles, proveOneRow, refuseRelease, render, rowTo } from '../build.mjs';
+import { inspect } from 'node:util';
+import { ENDPOINT, Refusal, addRow, checkClean, checkSubZone, proveBundles, proveOneRow, refuseRelease, render, rowTo } from '../build.mjs';
 import { checkZoneEnv, down, names, up } from '../dns.mjs';
 import { certificates, connections, firewall, judge, report } from '../report.mjs';
 import { chains, check, make, remove } from '../certs.mjs';
@@ -550,9 +551,24 @@ test('make asks for both names through the DNS proof, and E for one day, with ev
 	assert.ok(lines.every((l) => l.includes(`--config-home ${dir}/acme --cert-home ${dir}/acme/certs --server https://dv.acme-v02.api.pki.goog/directory`)));
 	assert.ok(lines[1].includes(`--issue --dns dns_cf -d e.${Z} `));
 	assert.match(lines[1], /--valid-to \+1d/);
-	assert.match(lines[2], /--keylength ec-256 --valid-to \+3d/);
+	assert.match(lines[2], /--keylength ec-384 --valid-to \+3d/);
 	assert.equal(statSync(dir).mode & 0o777, 0o700);
 	assert.equal(statSync(join(dir, 'g.key')).mode & 0o777, 0o600);
+});
+
+test('a failed acme.sh call reports the step and the exit status, and no argument', () => {
+	const bin = join(work, 'failbin');
+	mkdirSync(bin);
+	writeFileSync(join(bin, 'acme.sh'), '#!/bin/sh\nexit 7\n');
+	chmodSync(join(bin, 'acme.sh'), 0o755);
+	const env = { HOME: work, PATH: `${bin}:${process.env.PATH}`, PF_L3_ZONE_ID: 'c'.repeat(32), PF_L3_ZONE_ACCOUNT: 'a'.repeat(32), PF_L3_DNS_TOKEN: 'fake-dns-token', PF_L3_ACME_EMAIL: 'a@example.org', PF_L3_EAB_KID: 'fake-kid', PF_L3_EAB_HMAC: 'fake-hmac' };
+	assert.throws(() => make({ dir: join(work, 'failed'), case: 'g', subZone: Z }, env), (e) => {
+		assert.ok(e instanceof Refusal);
+		assert.equal(e.message, 'refused: acme.sh register failed (7)');
+		// What an uncaught error would print: the message, the stack and every property.
+		assert.doesNotMatch(inspect(e, { depth: 5 }), /fake-hmac|fake-kid|fake-dns-token/);
+		return true;
+	});
 });
 
 test('clean takes T out of the build folder and keeps the records', () => {

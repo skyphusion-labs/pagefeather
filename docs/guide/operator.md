@@ -277,7 +277,8 @@ the retry lock `<retry file>.lock`. The next run refuses. Make sure that the
 process in that file does not run, then delete only the lock file. Use the same
 command with the same files. A run that used a retry file takes over its own
 token and admin files. A run deletes a token or admin file only when it made
-that file itself.
+that file itself. The next section tells what each file of the retry record
+means.
 
 With `--json`, a `site add` on `cloudflare` has a top-level list `made`. It
 names each step that can still have something in the account or on the site:
@@ -289,6 +290,43 @@ A rerun adds what the retry files show to be possible from an earlier run, also
 when it stops at once. It reads them from the `--retry-file` words. So an empty
 list from a rerun without `--retry-file`, or with a `--retry-file` that has no
 value or names another file, is not proof that nothing is left.
+
+### Files of an add that stopped
+
+A run writes each record to a temporary file and then links it to its name. So
+a stop leaves the record complete or absent. The temporary names are
+`<record>.pagefeather-new`, and for the lock
+`<retry file>.lock.<process>.<random>.pagefeather-new`. A run never reads a
+temporary file. The next run with the same retry file removes it. Do not give
+the admin file or the token file a name that the records use: the run refuses
+it.
+
+A record can be empty or not complete in these cases: an earlier release wrote
+it, the folder cannot hold a hard link, or the retry file name is too long for
+the temporary name. Then the run names the file and refuses. Make sure that no
+`pagefeather` command for the site runs. Then do the step for that file:
+
+| File | What it holds | Step for an empty or partial file |
+|---|---|---|
+| `<retry file>` | The nonce and the target of the add. The run made nothing in the account before this file was complete. | Delete the file. Run the same command again. |
+| `<retry file>.claim` | The ID of the reserved Worker. | Delete the file. Run the same command again. The run finds the reservation by its tag. |
+| `<retry file>.upload` | The mark that the upload can have started. The run sends no upload before this file is complete. | Delete the file. Run the same command again, without `--resume`. |
+| `<retry file>.lock` | The process that uses the retry file. An empty lock names no process. | Delete only the lock file. Run the same command again. |
+
+If a run stops after the `.upload` file is complete and before the upload
+request, no upload was sent, but the run cannot know that. `--resume` finds no
+deployment and refuses. Use
+[Cancel an empty reservation](#cancel-an-empty-reservation).
+
+The run also syncs the folder of each record. A folder that cannot be synced,
+or that you can write and not read, does not stop the run. Another error of
+that sync removes the record and stops the run before the upload. Run the same
+command again. If the run cannot remove the record, the message names the file:
+delete it, then run again.
+
+In a folder that other users can write to, such as a shared folder with the
+sticky bit, another user can put a file at a record name or a temporary name.
+Then the add refuses. Keep the retry file in a private folder.
 
 ### Cancel an empty reservation
 

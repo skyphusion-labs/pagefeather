@@ -293,7 +293,7 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
     try {
       const code = add
         ? await addOperator({ verb: add, options, record, driver: opened.driver, env, out, terminal, actor,
-          fetchImpl: extra.fetchImpl, sleep: extra.sleep })
+          fetchImpl: extra.fetchImpl, sleep: extra.sleep, stat: extra.stat })
         : await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
       if (verb !== 'status' || !snapshotLeft(recordPath)) return code;
       out(snapshotLine(recordPath));
