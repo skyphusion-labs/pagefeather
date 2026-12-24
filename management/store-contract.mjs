@@ -430,6 +430,25 @@ export const contractCases = {
     await kind(f.store.operations.claim({ ...input, claimId: id() }), 'won');
   },
 
+  // The site add looks at a lost claim later (#4393). No second run of a row can start,
+  // because only a queued row becomes running.
+  async 'only a queued row becomes running, by a claim or by a passkey confirm'(host, create) {
+    const f = await setup(anyWork(host), create);
+    const claim = await approved(f, 'k'), confirm = await confirmable(f);
+    const starts = [[claim, () => f.store.operations.claim({ ...claim, claimId: id() })],
+      [confirm, () => f.store.challenges.confirm({ ...confirm, claimId: id() })]];
+    const set = (input, state) => raw(f, 'UPDATE operations SET state = ? WHERE id = ?', state, input.operationId);
+    for (const [input, start] of starts) {
+      for (const state of ['running', 'completed', 'refused', 'failed', 'partial', 'unknown', 'cancelled', 'expired']) {
+        await set(input, state);
+        await unchanged(f, start, 'refused', state);
+      }
+      await set(input, 'queued');
+      await kind(start(), 'won', 'control');
+      await set(input, 'completed');
+    }
+  },
+
   async 'N2: if the second statement fails, the first is not visible'(host, create) {
     const f = await setup(host, create);
     const input = await confirmable(f);

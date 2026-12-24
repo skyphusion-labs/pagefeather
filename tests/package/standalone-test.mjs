@@ -344,6 +344,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const resumed = await go(['preview', 'add', '--kind', 'wp', 'blog', '--retry-file', markedRetry, '--admin-file', join(work, 'preview-marked.admin.json'),
     '--token-file', join(work, 'preview-marked.token'), '--resume'], makeCf());
   ok('preview names --resume as not previewed', resumed.code === 2 && /--resume is not previewed/.test(resumed.err), resumed.err);
+  const apart = join(work, 'preview-apart.retry.json');
+  const clash = await go(['preview', 'add', '--kind', 'wp', 'blog', '--retry-file', apart, '--admin-file', apart + '.claim'], makeCf());
+  ok('preview refuses an admin file at a name of the retry records (#4350)', clash.code === 2 && /use separate paths/.test(clash.err), clash.err);
   const claimRetry = join(work, 'preview-claim.retry.json'); saved('resv', claimRetry);
   const reserved = makeCf(); seed(reserved, 'resv', ['pagefeather-add-' + nonce], WP);
   const unclaimed = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json')], reserved);
@@ -1097,6 +1100,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     'a wrong kind': { ...good, kind: 'x' },
   };
   const put = (name, obj) => { const f = join(work, `rs-${name.replaceAll(' ', '-')}.json`); writeFileSync(f, JSON.stringify(obj), { mode: 0o600 }); return f; };
+  const partial = join(work, 'rs-partial.json'); writeFileSync(partial, '{', { mode: 0o600 });
+  const damaged = await go(['remove-status', 'blog', '--report', partial], cf);
+  ok('a damaged removal report is refused with no pointer to the record section of the guide (#4350)',
+    damaged.code === 2 && /rs-partial\.json is empty or not valid JSON/.test(damaged.err) && !/docs\/guide/.test(damaged.err), damaged.err);
   const control = await go(['remove-status', 'blog', '--report', put('good', good)], cf);
   ok('remove-status accepts a well formed report (the control: the guard can say yes)', control.code !== 2 && !!control.out, `${control.code} ${control.err}`);
   for (const [why2, obj] of Object.entries(bads)) {

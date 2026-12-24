@@ -34,8 +34,8 @@
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
-import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, constants as fsConstants } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { openSync, writeSync, writeFileSync, closeSync, linkSync, readdirSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, realpathSync, constants as fsConstants } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
@@ -504,12 +504,111 @@ async function onboardFor(ctx, a, env, io, err, made) {
   return r;
 }
 
-function newRetryRecord(path, value) {
+// A new private file. The exclusive create refuses a name that is there, a link included.
+function writeNewFile(path, text) {
   const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
   try {
-    writeSync(fd, JSON.stringify(value) + '\n');
+    writeFileSync(fd, text);
     fsyncSync(fd);
+  } catch (e) {
+    try { unlinkSync(path); } catch { /* the next run removes a temporary file, and the guide says what a record is */ }
+    throw e;
   } finally { closeSync(fd); }
+}
+
+// Errors of a folder that cannot be synced at all. Windows gives EPERM for the sync of a folder.
+const NO_FOLDER_SYNC = new Set(['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM']);
+// Errors of a link that mean the folder cannot hold a hard link. libuv is expected to give EISDIR for a hard link on
+// exFAT and FAT32 on Windows (not measured). The direct write is exclusive, so it cannot write over a file.
+const NO_HARD_LINK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']);
+
+function syncFolder(path) {
+  let fd;
+  try {
+    fd = openSync(dirname(path), fsConstants.O_RDONLY);
+    fsyncSync(fd);
+  } catch (e) {
+    // A folder that the user can write and not read gives EACCES on the open, and an add works there.
+    if (!NO_FOLDER_SYNC.has(e.code) && !(e.code === 'EACCES' && fd === undefined)) throw e;
+  }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
+// A record of an add is complete or absent (pagefeather#4350): the full text goes to a temporary name in the same folder,
+// is synced, and is then linked to the final name. A final name that is there gives EEXIST: nothing is written over.
+// A folder that cannot hold a hard link, or a name too long for the suffix, keeps the direct exclusive write.
+// durable is false for the lock: it means nothing after the system stops.
+const RECORD_TEMP = '.pagefeather-new';
+function newRetryRecord(path, value, { temp = `${path}${RECORD_TEMP}`, durable = true } = {}) {
+  const text = JSON.stringify(value) + '\n';
+  let whole = true;
+  try { writeNewFile(temp, text); } // a temporary file that a stopped write leaves is removed by the next run
+  catch (e) {
+    if (e.code !== 'ENAMETOOLONG') throw e;
+    whole = false;
+    writeNewFile(path, text);
+  }
+  if (whole) {
+    try { linkSync(temp, path); }
+    catch (e) {
+      if (e.code === 'ENOENT') refuse(`worker add: another run removed ${temp}, so ${path} was not written. Make sure that only one command uses this retry file, then run again.`);
+      if (!NO_HARD_LINK.has(e.code)) throw e;
+      writeNewFile(path, text);
+    } finally {
+      try { unlinkRetryFile(temp); } catch { /* the record is complete; the next run removes this */ }
+    }
+  }
+  if (!durable) return;
+  try { syncFolder(path); }
+  catch (e) {
+    let removed = true;
+    try { unlinkRetryFile(path); } catch { removed = false; }
+    refuse(`worker add: the folder of ${path} could not be synced (${e.code}), ${removed
+      ? 'so the record was removed.' : `and the record could not be removed. Delete ${path} before the next run.`}`);
+  }
+}
+
+// The form of a path for the comparison below: the real path of its folder, in lower case. A linked folder, and another
+// letter case on a file system that ignores case, name the same file.
+function nameKey(file) {
+  const path = resolve(file);
+  let folder = dirname(path);
+  try { folder = realpathSync.native(folder); } catch { /* a folder that is not there has only its text */ }
+  return join(folder, basename(path)).toLowerCase();
+}
+
+// Whether the admin or the token path is a name that the retry records use. A run removes some of these names, and a
+// credential file there could be the only copy of a password.
+function usesRetryName(a) {
+  if (!a.retryFile) return false;
+  const retry = nameKey(a.retryFile);
+  const names = ['', '.lock', '.claim', '.upload'].flatMap((suffix) => [retry + suffix, `${retry}${suffix}${RECORD_TEMP}`]);
+  return [a.adminFile, a.tokenFile].filter(Boolean).map(nameKey)
+    .some((file) => names.includes(file) || (file.startsWith(`${retry}.lock.`) && file.endsWith(RECORD_TEMP)));
+}
+
+// What a killed run left under the temporary names. Only called with the retry lock held. A temporary file is never read.
+function clearStaleTemps(path) {
+  for (const record of [path, `${path}.claim`, `${path}.upload`]) {
+    const temp = `${record}${RECORD_TEMP}`;
+    let found;
+    try { found = lstatSync(temp); }
+    catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENAMETOOLONG') continue;
+      throw e;
+    }
+    if (!found.isFile()) refuse(`worker add: ${temp} is a name that the retry records use, and it is not a regular file, so it is not a leftover of a killed run. Move it, then run again.`);
+    unlinkRetryFile(temp);
+  }
+  // The lock is written before it is held, so each run uses its own temporary name for it. Best effort.
+  const prefix = `${basename(path)}.lock.`;
+  try {
+    for (const name of readdirSync(dirname(path))) {
+      if (name.startsWith(prefix) && /^\d+\.[0-9a-f]{12}\.pagefeather-new$/.test(name.slice(prefix.length))) {
+        unlinkRetryFile(join(dirname(path), name));
+      }
+    }
+  } catch { /* a leftover lock temporary is never read */ }
 }
 
 function readPrivateRetryFile(path) {
@@ -521,10 +620,15 @@ function readPrivateRetryFile(path) {
   } finally { closeSync(fd); }
 }
 
-function readRetryRecord(path) {
+// guide is false for the admin file and the removal report: the section of the guide does not cover them.
+function readRetryRecord(path, guide = true) {
   const text = readPrivateRetryFile(path);
   try { return JSON.parse(text); }
-  catch { refuse('The retry file is not valid JSON. Its contents were withheld.'); }
+  catch {
+    refuse(guide
+      ? `The record file ${path} is empty or not valid JSON. Its contents were withheld. See "Files of an add that stopped" in docs/guide/operator.md.`
+      : `The file ${path} is empty or not valid JSON. Its contents were withheld.`);
+  }
 }
 
 const retryNonce = /^[a-f0-9]{20}$/;
@@ -537,7 +641,7 @@ const retryNonceOf = (tags) => {
 const retryName = (name, nonce) => nonce ? `${name}-${nonce}` : name;
 
 function unlinkRetryFile(path) {
-  try { unlinkSync(path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try { unlinkSync(path); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENAMETOOLONG') throw e; }
 }
 
 const retryTarget = (ctx, a) => ({ account: ctx.acct, name: a.name, kind: a.kind, hyperdrive: a.hyperdrive, placement: a.placement });
@@ -587,12 +691,15 @@ async function withRetryFile(ctx, a, io, fn) {
   if (!a.retryFile) return fn(null);
   const path = a.retryFile;
   const lock = `${path}.lock`, submitted = `${path}.upload`, claim = `${path}.claim`;
-  try { newRetryRecord(lock, { pid: process.pid }); }
+  if (usesRetryName(a)) refuse(`worker add: use separate paths for the admin, token and retry files. The retry records use ${path} and names that begin with it.`);
+  const lockTemp = `${lock}.${process.pid}.${randomBytes(6).toString('hex')}${RECORD_TEMP}`;
+  try { newRetryRecord(lock, { pid: process.pid }, { temp: lockTemp, durable: false }); }
   catch (e) {
-    if (e.code === 'EEXIST') refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}.`);
+    if (e.code === 'EEXIST') refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}. For an empty lock file, see "Files of an add that stopped" in docs/guide/operator.md.`);
     throw e;
   }
   try {
+    clearStaleTemps(path);
     let marker;
     try { marker = readRetryRecord(submitted); }
     catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -639,6 +746,7 @@ async function withRetryFile(ctx, a, io, fn) {
     if (code === 0) {
       const files = [path, submitted];
       files.push(claim);
+      files.push(...files.map((file) => `${file}${RECORD_TEMP}`));
       for (const [index, file] of files.entries()) {
         try { unlinkRetryFile(file); }
         catch {
@@ -1009,7 +1117,7 @@ async function resumeInstall(ctx, a, env, io, retry) {
   if (!media.ok || media.result?.name !== bucket || !cache.ok || cache.result?.title !== kvTitle) {
     refuse('Resume could not verify the original media bucket and cache namespace.');
   }
-  const admin = readRetryRecord(a.adminFile);
+  const admin = readRetryRecord(a.adminFile, false);
   const spike = readPrivateRetryFile(a.tokenFile).trim();
   if (admin?.user !== 'admin' || admin.site !== a.name || typeof admin.password !== 'string' ||
       !/^[A-Za-z0-9_-]{12,128}$/.test(admin.password) || !/^[A-Za-z0-9_-]{16,128}$/.test(spike)) {
@@ -1507,7 +1615,7 @@ function removalResourcePath(ctx, item) {
 }
 
 async function removeStatus(ctx, a, io) {
-  const report = readRetryRecord(resolve(a.report));
+  const report = readRetryRecord(resolve(a.report), false);
   if (report?.version !== 1 || report.account !== ctx.acct || report.name !== a.name ||
       !['wp', 'a'].includes(report.kind) || !Array.isArray(report.resources) || report.resources.length > 2 ||
       report.resources.some((item) => !item || !Object.hasOwn(removalResourceTypes, item.part) ||
@@ -1603,8 +1711,8 @@ async function removeCmd(ctx, a, io) {
   if (kindNow !== kind) refuse(`worker remove: ${name} changed while this command ran. It was kind ${kind}; its bindings now read as ${kindNow ? `kind ${kindNow}` : 'a kind that cannot be told'}. Nothing was deleted. Check the Worker (pagefeather worker status ${name}), then run worker remove again.`);
   if (a.report) {
     try {
-      newRetryRecord(resolve(a.report), { version: 1, account: ctx.acct, name, kind,
-        resources: items.map(({ part, id, info }) => ({ part, id, retained: Boolean(info) })) });
+      writeNewFile(resolve(a.report), `${JSON.stringify({ version: 1, account: ctx.acct, name, kind,
+        resources: items.map(({ part, id, info }) => ({ part, id, retained: Boolean(info) })) })}\n`);
     } catch (e) {
       refuse(`Could not create a new private removal report (${e.code || 'write failed'}). Nothing was deleted.`);
     }
@@ -1760,9 +1868,8 @@ async function previewAdd(ctx, a, env, io) {
   if (a.resume) {
     refuse('worker preview: --resume is not previewed. Run the same worker add command with --resume: it verifies the saved Worker, files and records before it changes anything.');
   }
-  const paths = [a.adminFile, resolve(a.tokenFile), a.retryFile,
-    a.retryFile && `${a.retryFile}.lock`, a.retryFile && `${a.retryFile}.upload`].filter(Boolean);
-  if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
+  const paths = [a.adminFile, a.tokenFile].filter(Boolean).map((file) => resolve(file));
+  if (new Set(paths).size !== paths.length || usesRetryName(a)) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   checkNewPath(resolve(a.tokenFile), '--site-token-out');
   // pagefeather#3211: a preview writes nothing. For kind wp the KV namespace (OC_KV, the L2 object cache) is made only with

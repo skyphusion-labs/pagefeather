@@ -120,7 +120,7 @@ export async function addArguments(verb, options, { terminal }) {
 }
 
 export async function addOperator({ verb, options, record, driver, env, out: print, terminal = false, actor,
-  fetchImpl, sleep = ms => new Promise(done => setTimeout(done, ms)), now = Date.now }) {
+  fetchImpl, sleep = ms => new Promise(done => setTimeout(done, ms)), now = Date.now, stat = lstat }) {
   const out = text => print(text.replace(HIDDEN, '?'));
   await addArguments(verb, options, { terminal });
   const store = await openStore(driver, record);
@@ -136,7 +136,7 @@ export async function addOperator({ verb, options, record, driver, env, out: pri
   const first = await rows();
   if (first.row?.required_action !== actions.siteAdd) refuse('No add with this tenant, site and id. Nothing was changed.');
   if (!isSiteName(id)) refuse('This is not a site name.');
-  const context = { verb, options, profile, paths, out, store, terminal, actor, sleep, now, tenant, id, operationId,
+  const context = { verb, options, profile, paths, out, store, terminal, actor, sleep, now, stat, tenant, id, operationId,
     ctx: { acct: profile.accountId, token: profile.token, fetchImpl } };
   const child = () => childState({ stateDir: profile.stateDir, site: id, folder: paths.folder, now: now() });
 
@@ -147,7 +147,7 @@ export async function addOperator({ verb, options, record, driver, env, out: pri
   removeDeadLock(mine);
   return locked(mine, async () => {
     if ((await rows()).row.state === 'running') {
-      refuse('The store shows this add as running. Start the service one time: it sets such an add to unknown. Nothing was changed.');
+      refuse('The store shows this add as running. Start the service one time with the write switch and the site add on: it sets such an add to unknown. Nothing was changed.');
     }
     const state = await child();
     if (state.alive) refuse(`A child of this add can still run: ${state.why}. Nothing was changed.`);
@@ -156,7 +156,7 @@ export async function addOperator({ verb, options, record, driver, env, out: pri
   });
 }
 
-async function inspect({ out, paths, profile, ctx, id, operationId }, { row, site }, child) {
+async function inspect({ out, paths, profile, ctx, id, operationId, stat }, { row, site }, child) {
   out(`add ${operationId}: state ${row.state}, site ${id}, site row ${site?.state ?? 'none'}`);
   out(child.alive ? `child: can still run: ${child.why}` : `child: none runs: ${child.how}`);
   let names = [];
@@ -167,7 +167,13 @@ async function inspect({ out, paths, profile, ctx, id, operationId }, { row, sit
   }
   // Names and sizes only. The files hold secrets.
   if (names.length) out(`folder: ${paths.folder}`);
-  for (const name of names.sort()) out(`  ${name} ${(await lstat(join(paths.folder, name))).size} bytes`);
+  for (const name of names.sort()) {
+    // The CLI child can remove a temporary file during the listing.
+    let info;
+    try { info = await stat(join(paths.folder, name)); }
+    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    out(`  ${name} ${info.size} bytes`);
+  }
   const reply = await smallFile(paths.envelope, 1048576);
   if (reply !== null) {
     const { state, result } = addOutcome({ kind: 'result', result: json(reply) ?? {} }, id);
@@ -209,10 +215,11 @@ async function finish({ options, profile, paths, out, id }, { row }) {
   const retryLock = paths.retry + '.lock';
   const held = await smallFile(retryLock, 4096);
   const pid = held === null ? null : json(held)?.pid;
-  if (held !== null && running(pid)) refuse(`Process ${pid} of the retry lock ${retryLock} runs. The lock stays. Nothing was changed.`);
+  if (held !== null && Number.isSafeInteger(pid) && pid > 0 && running(pid)) refuse(`Process ${pid} of the retry lock ${retryLock} runs. The lock stays. Nothing was changed.`);
   if (!options.yes) {
     out(`This runs the CLI again with --resume for the site ${id}.`);
-    if (held !== null) out(`It first removes the retry lock of process ${pid}, which is gone.`);
+    if (held !== null) out(Number.isSafeInteger(pid) && pid > 0 ? `It first removes the retry lock of process ${pid}, which is gone.`
+      : 'It first removes the retry lock, which names no process.');
     refuse('Add --yes to do it. Nothing was changed.');
   }
   if (held !== null) await unlink(retryLock);
