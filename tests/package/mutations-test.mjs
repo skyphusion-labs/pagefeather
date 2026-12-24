@@ -21,9 +21,12 @@ const T = (f) => join(repoRoot, 'tests', 'package', f);
 // site-add-kill-test.mjs uses node:test, with TAP output. Each mutant of it names the tests that run (killMutant).
 const KILL = 'site-add-kill-test.mjs';
 let killTests = 'each write step|#4350|#4459|#4460|#4464'; // the control runs all of these
-const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', `--test-name-pattern=${killTests}`] : []);
+// pagefeather#3829: the packed CLI test is a node:test file too. Its route tests run alone here.
+const PACKED = 'packed-machine-test.mjs';
+const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', `--test-name-pattern=${killTests}`]
+  : file === PACKED ? ['--test-reporter=tap', '--test-name-pattern=database route'] : []);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [...nodeOptions(file), T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
-const failed = (file) => (file === KILL ? /^not ok \d+ - /m : /^FAIL /m);
+const failed = (file) => (file === KILL || file === PACKED ? /^not ok \d+ - /m : /^FAIL /m);
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra, expectedFailures = []) {
@@ -49,7 +52,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC || ONLY ? [] : ['static-rule-test.mjs', 'recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
+for (const f of STATIC || ONLY ? [] : ['static-rule-test.mjs', 'recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL, PACKED]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -683,6 +686,14 @@ killMutant('a removed temporary lock is reported as a removed temporary file (pa
 killTests = 'each write step|#4350';
 mutant('the removal report is sent to the record section of the guide (pagefeather#4350)', SA, [[SF4, 'readRetryRecord(resolve(a.report), false)', 'readRetryRecord(resolve(a.report))']]);
 mutant('preview takes a credential path that the records use (pagefeather#4350)', SA, [[SF4, "|| usesRetryName(a)) refuse('worker preview", "|| false) refuse('worker preview"]]);
+
+const PG = 'deploy/provision/grammar.mjs';
+mutant('an edge gains a create route (pagefeather#3829)', PACKED, [['deploy/provision/cloudflare-edges.mjs', '  siteCreate: [],\n', "  siteCreate: ['planetscale'],\n"]]);
+mutant('a refused --create runs (pagefeather#3829)', PACKED, [[PG, "  if (!databaseRouteFor(edge, db, 'create', create).allowed) return need(edge, `--create ${create}`);", '  if (!databaseRouteFor(edge, db, \'create\', create).allowed) return [];']]);
+mutant('site add takes both database flags (pagefeather#3829)', PACKED, [[PG, 'if ((attach === undefined) === (create === undefined)) fail', 'if (attach === undefined && create === undefined) fail']]);
+mutant('site add takes MySQL with no database flag (pagefeather#3829)', PACKED, [[PG, 'if ((attach === undefined) === (create === undefined)) fail', 'if (attach !== undefined && create !== undefined) fail']]);
+mutant('SQLite takes a database flag (pagefeather#3829)', PACKED, [[PG, 'if (attach !== undefined || create !== undefined) fail', 'if (false) fail']]);
+mutant('a refused route writes a file (pagefeather#3829)', PACKED, [[PG, 'const need = (edge, what) => fail(', "const need = (edge, what) => process.getBuiltinModule('node:fs').writeFileSync('pf-left', '') ?? fail("]]);
 
 if (ANCHORS_ONLY) {
   const { checkAnchors, anchorsPassed, reportAnchors } = await import('./mutants-anchors.mjs');
