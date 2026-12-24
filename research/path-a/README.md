@@ -66,6 +66,24 @@ roughly one-second intervals through drain. Missing CPU data or a peak of
 95% or above disqualifies the window. The first invalid response stops new
 admissions and drains active requests.
 
+`sent` is `valid` plus `failed`. A failed request is not repeated. A row with
+`error: transport` also has `phase` (`connect`, `tls`, `send`, `headers` or
+`body`), `reason`, and `ms`. No text of the error, address or URL is written.
+The reasons are:
+
+| `reason` | What the client saw |
+| --- | --- |
+| `timeout` | A socket operation passed the client's own limit (`timeout_s` in the plan line, 30) |
+| `connect` | No TCP connection: name, refusal, unreachable or the system's own time limit |
+| `tls` | The TLS handshake failed |
+| `reset` | The connection was reset or the pipe broke |
+| `closed_early` | The connection closed before the reply, or before the body was whole |
+| `bad_http` | A reply that is not valid HTTP |
+| `other` | Anything else. It is counted the same way |
+
+The limit is for each socket operation, so `ms` of a `timeout` row is at
+least that long. A reason says what the client saw, not which side caused it.
+
 In the prefetch profile, `boot_hits` and `nonboot_hits` count valid requests
 that served at least one prefetched query in each phase. Any hit fails the
 base arm. On either enabled arm, if a window contains PHP boots, at least
