@@ -199,6 +199,10 @@ export function resumeChild({ node, entry, cwd, args, token, accountId, keep }) 
 
 async function finish({ options, profile, paths, out, id }, { row }) {
   if (!['unknown', 'partial'].includes(row.state)) refuse(`Finish is for an add that is unknown or partial, not ${row.state}. Nothing was changed.`);
+  // The CLI removes the retry file first when an add succeeds, so a mark without it is a finished install (#4459).
+  if (!await exists(paths.retry) && (await exists(paths.retry + '.claim') || await exists(paths.retry + '.upload'))) {
+    refuse('The retry record is gone and a mark of it is there: an earlier run finished the install, or the record was removed by hand. Do not use "add remove", which deletes the site with its data. Check the site, then use "add settle --state completed --evidence site_answers". Nothing was changed.');
+  }
   if (!await exists(paths.retry) || !await exists(paths.retry + '.upload')) {
     refuse('There is no retry record with an upload record, so the CLI cannot resume this add. Use "add remove", then "add settle". Nothing was changed.');
   }

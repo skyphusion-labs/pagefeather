@@ -410,3 +410,157 @@ test('#4350 the folder of the upload record is synced before the upload request'
   assert.ok(linked >= 0, `${lines}`);
   assert.ok(lines.slice(linked, lines.indexOf('script', linked)).includes('folder-synced'), `${lines}`);
 });
+
+// pagefeather#4459: the clean-up of a good add removes the retry file, the claim, then the upload record.
+const REMOVED = ['retry.json', 'retry.json.claim', 'retry.json.upload'];
+const FINISHED = ['reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'];
+const preview = (c) => {
+  const r = spawnSync(process.execPath, [entry, 'worker', 'preview', 'add', '--kind', 'wp', 'blog', '--retry-file', c.retry,
+    '--token-file', c.token, '--admin-file', c.admin, '--json'], { cwd: c.dir, env: { ...baseEnv, PF_FIXTURE_STATE: c.provider }, encoding: 'utf8', timeout: 30000 });
+  assert.ifError(r.error);
+  return r;
+};
+// Both runs of add and preview refuse, send nothing, write nothing, and name the marks that are there.
+function refusesFinished(c, marks) {
+  const paths = marks.map((name) => join(c.dir, name));
+  const sent = c.cloud().log.length, files = readdirSync(c.dir).sort();
+  for (const extra of [[], ['--resume']]) {
+    const run = c.run(extra);
+    assert.equal(run.status, 2, `${extra}: ${run.stdout}`);
+    const said = run.envelope.error.message;
+    assert.ok(said.includes(`the retry file ${c.retry} is not there, and ${paths.join(' and ')} `), said);
+    assert.ok(said.includes(`Do not add the site again. Check the site, then remove ${paths.join(' and ')}.`), said);
+    assert.deepEqual(run.envelope.made, FINISHED, said);
+  }
+  const seen = preview(c);
+  assert.equal(seen.status, 2, seen.stdout);
+  assert.ok((seen.stdout + seen.stderr).includes(`Check the site, then remove ${paths.join(' and ')}.`), seen.stdout + seen.stderr);
+  assert.equal(c.cloud().log.length, sent, 'no request');
+  assert.deepEqual(readdirSync(c.dir).sort(), files, 'no file is written or removed');
+  return paths;
+}
+// The printed step: the site is checked and the marks are removed. An add after that changes nothing at the provider.
+function afterTheStep(c, paths) {
+  for (const path of paths) unlinkSync(path);
+  const writes = () => c.cloud().log.filter((line) => !line.startsWith('GET '));
+  const before = writes();
+  const run = c.run();
+  assert.equal(run.status, 2, run.stdout);
+  assert.match(run.envelope.error.message, /admin\.json already exists/);
+  assert.deepEqual(writes(), before);
+}
+
+test('#4459 killed after each removal of the clean-up: the next run sends nothing and names the marks', () => {
+  for (const [index, name] of REMOVED.entries()) {
+    const c = attempt(), marks = REMOVED.slice(index + 1);
+    const cut = c.run([], undefined, { PF_FS_KILL: `removed ${name}` });
+    assert.equal(cut.signal, 'SIGKILL', `${name}: ${cut.stdout}`);
+    assert.deepEqual(c.files(), ['retry.json.lock', ...marks, 'site.token', 'admin.json'], name);
+    const locked = c.run();
+    assert.equal(locked.status, 2, locked.stdout);
+    assert.match(locked.envelope.error.message, /is locked/);
+    assert.equal(/No record file is beside the lock/.test(locked.envelope.error.message), marks.length === 0, locked.envelope.error.message);
+    assert.deepEqual(locked.envelope.made, FINISHED, name);
+    unlock(c);
+    if (marks.length) afterTheStep(c, refusesFinished(c, marks));
+    else afterTheStep(c, []); // no file shows the earlier run: the documented limit
+  }
+});
+
+test('#4459 the claim alone, as an older release left it, and a mark that cannot be read: the same answer', () => {
+  for (const [name, text] of [['retry.json.claim', '{"id":"' + 'a'.repeat(32) + '","nonce":"' + 'b'.repeat(20) + '"}\n'], ['retry.json.upload', 'not a record']]) {
+    const c = attempt();
+    assert.equal(c.run().status, 0);
+    writeFileSync(join(c.dir, name), text, { mode: 0o600 });
+    const before = readFileSync(join(c.dir, name), 'utf8');
+    const paths = refusesFinished(c, [name]);
+    assert.equal(readFileSync(join(c.dir, name), 'utf8'), before);
+    afterTheStep(c, paths);
+  }
+});
+
+// pagefeather#4460: the credential files are on disk before the upload record is.
+const SYNCED = 'credential-synced admin.json\ncredential-synced site.token\nfolder-synced\nfolder-synced\nlinked retry.json.upload\n';
+const uploaded = (c) => c.cloud().log.some((line) => line.startsWith('PUT ') && line.endsWith('/workers/scripts/blog'));
+// A run that stopped before the upload, so that a later run takes over its files. empty: it left them empty.
+function stopped(empty) {
+  const c = attempt();
+  c.run([], 'bucket');
+  unlock(c);
+  if (empty) for (const file of [c.admin, c.token]) writeFileSync(file, '', { mode: 0o600 });
+  return c;
+}
+
+test('#4460 the admin file, the token file and their folders are synced before the upload record', () => {
+  for (const [what, c] of [['new', attempt()], ['taken over', stopped(false)], ['empty, then filled', stopped(true)]]) {
+    const log = join(c.dir, 'order');
+    const run = c.run([], undefined, { PF_ORDER_LOG: log });
+    assert.equal(run.status, 0, `${what}: ${run.stdout}`);
+    const lines = readFileSync(log, 'utf8');
+    assert.ok(lines.includes(SYNCED), `${what}: ${lines}`);
+  }
+});
+
+for (const [which, error] of [['admin file', 'EIO fsync admin.json'], ['token file', 'EIO fsync site.token'], ['folder', 'EIO sync credentials']]) {
+  test(`#4460 a failing sync of the ${which} stops the run before the upload, and the same command then works`, () => {
+    for (const c of [attempt(), stopped(false)]) {
+      const had = existsSync(c.admin);
+      const run = c.run([], undefined, { PF_SYNC_ERROR: error });
+      assert.equal(run.status, 2, run.stdout);
+      const named = { 'admin file': c.admin, 'token file': c.token, folder: `the folder of ${c.admin}` }[which];
+      assert.ok(run.envelope.error.message.includes(`${named} could not be synced to disk (EIO), so no upload was sent.`), run.envelope.error.message);
+      assert.equal(existsSync(c.retry + '.upload'), false);
+      assert.equal(uploaded(c), false, 'no upload');
+      assert.deepEqual([existsSync(c.admin), existsSync(c.token)], [had, had], 'a file of this run goes, an earlier file stays');
+      const again = c.run();
+      assert.equal(again.status, 0, again.stdout);
+      assert.deepEqual(left(c), DONE);
+    }
+  });
+}
+
+// pagefeather#4464: which name was there, and a lock that its holder took.
+test('#4464 a temporary file that is there is named with its step', () => {
+  for (const temp of ['retry.json.pagefeather-new', 'retry.json.claim.pagefeather-new', 'retry.json.lock.pagefeather-new']) {
+    const c = attempt();
+    const run = c.run([], undefined, { PF_RACE_CREATE: temp });
+    assert.equal(run.status, 2, `${temp}: ${run.stdout}`);
+    const said = run.envelope.error.message;
+    assert.match(said, /the temporary file \S+pagefeather-new is already there, so \S+ was not written/, temp);
+    assert.match(said, /Make sure that no other command uses this retry file, delete \S+pagefeather-new, then run again/, temp);
+    assert.doesNotMatch(said, /is locked/);
+  }
+});
+
+test('#4464 a record that is there at its final name is named, on the link and on each direct write', () => {
+  const long = (c) => { c.retry = join(c.dir, 'r'.repeat(240)); return { PF_RACE_CREATE: `${'r'.repeat(240)}.claim` }; };
+  for (const [what, hooks] of [
+    ['link', () => ({ PF_RACE_LINK: 'retry.json.claim' })],
+    ['no hard link', () => ({ PF_LINK_ERROR: 'EPERM retry.json.claim', PF_RACE_CREATE: 'retry.json.claim' })],
+    ['long name', long],
+  ]) {
+    const c = attempt();
+    const run = c.run([], undefined, hooks(c));
+    assert.equal(run.status, 2, `${what}: ${run.stdout}`);
+    assert.match(run.envelope.error.message, /the record \S+\.claim is already there \(EEXIST\), so it was not written over/, what);
+    assert.equal(readFileSync(c.retry + '.claim', 'utf8'), 'another command\n', what);
+  }
+  for (const more of [{ PF_RACE_LINK: 'retry.json.lock' }, { PF_LINK_ERROR: 'EPERM retry.json.lock', PF_RACE_CREATE: 'retry.json.lock' }]) {
+    const c = attempt();
+    const run = c.run([], undefined, more);
+    assert.match(run.envelope.error.message, /is locked/, JSON.stringify(more));
+  }
+});
+
+test('#4464 the temporary lock that the holder removed: locked, or run again', () => {
+  const held = attempt();
+  writeFileSync(held.retry + '.lock', '{"pid":1}', { mode: 0o600 });
+  const locked = held.run([], undefined, { PF_LINK_ERROR: 'ENOENT retry.json.lock' });
+  assert.equal(locked.status, 2, locked.stdout);
+  assert.match(locked.envelope.error.message, /is locked/);
+  const c = attempt();
+  const gone = c.run([], undefined, { PF_LINK_ERROR: 'ENOENT retry.json.lock' });
+  assert.equal(gone.status, 2, gone.stdout);
+  assert.match(gone.envelope.error.message, /another run used the lock \S+ while this run made it, and that lock is gone\. Run the same command again\./);
+  assert.equal(c.run().status, 0);
+});

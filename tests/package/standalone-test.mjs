@@ -231,9 +231,13 @@ function makeSite(knobs = {}) {
 }
 
 const retryCwds = new Map();
+const retryAdmins = new Map(); // the runs of one --retry-file name one admin file (#4461)
 let adminSeq = 0; // every add gets its own admin file in the work folder (the default is the current folder, which a test must not fill)
 async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {}) {
-  const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
+  const at = args0.indexOf('--retry-file'); const of = at >= 0 ? String(args0[at + 1]) : null;
+  const freshAdmin = () => join(work, `admin-${++adminSeq}.json`);
+  if (of && !retryAdmins.has(of)) retryAdmins.set(of, freshAdmin());
+  const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', of ? retryAdmins.get(of) : freshAdmin()] : args0;
   const o = []; const e = []; const installs = [];
   const site = makeSite();
   const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, siteFetchImpl: makeSite().fetchImpl, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
@@ -2058,6 +2062,54 @@ for (const [kind, inventory] of [
   const uncertain = await go([...args, '--resume'], cf);
   ok('a marked Worker with unreadable settings gets no abandonment advice',
     uncertain.code === 2 && !/abandon/i.test(uncertain.err) && cf.writes().length === before);
+}
+
+// pagefeather#4461: a rerun of a retry file uses the credential files that it records.
+{
+  const retry = join(work, 'paths.retry.json'), admin = join(work, 'paths.admin.json'), token = join(work, 'paths.token');
+  const other = join(work, 'paths.other');
+  const args = (a = admin, t = token) => ['add', '--kind', 'wp', 'blog', '--retry-file', retry, '--admin-file', a, '--token-file', t];
+  const cf = makeCf({ kvCreateDenied: true });
+  const l2On = { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } };
+  await go(args(), cf, l2On);
+  const record = readFileSync(retry, 'utf8');
+  const named = `It records the admin file ${admin} and the token file ${token}.`;
+  for (const [what, run] of [['admin', args(other)], ['token', args(admin, other)], ['admin with --resume', [...args(other), '--resume']], ['token with --resume', [...args(admin, other), '--resume']]]) {
+    const sent = cf.calls.length;
+    const r = await go(run, cf);
+    ok(`another ${what} path is refused and the recorded paths are named, with no request (#4461)`, r.code === 2 && r.err.includes(named)
+      && cf.calls.length === sent && !existsSync(other) && readFileSync(retry, 'utf8') === record, r.err);
+    const seen = await go(['preview', ...run.filter((x) => x !== '--resume')], cf);
+    ok(`preview refuses another ${what} path as add does (#4461)`, seen.code === 2 && seen.err.includes(named) && cf.calls.length === sent, seen.err);
+  }
+  const good = JSON.stringify({ user: 'admin', site: 'blog', password: 'a'.repeat(32) }), goodToken = 'b'.repeat(48);
+  const put = (file, text) => { rmSync(file, { force: true }); writeFileSync(file, text, { mode: 0o600 }); };
+  for (const [what, a, t] of [['saved files', good, goodToken], ['empty files', '', '']]) {
+    put(admin, a); put(token, t);
+    const seen = await go(['preview', ...args()], cf);
+    ok(`preview accepts the recorded ${what}, as add does (#4461)`, seen.code === 0 && readFileSync(admin, 'utf8') === a && readFileSync(token, 'utf8') === t, seen.err);
+  }
+  for (const [what, file, wrong] of [['admin file of another site', admin, good.replace('blog', 'other')], ['admin file that is not JSON', admin, 'x'], ['token file', token, 'short']]) {
+    put(admin, good); put(token, goodToken); put(file, wrong);
+    for (const run of [args(), ['preview', ...args()]]) {
+      const sent = cf.calls.length, made = cf.writes().length;
+      const r = await go(run, cf, l2On);
+      ok(`a wrong ${what} at its recorded path: ${run[0]} says to move it away (#4461)`, r.code === 2
+        && r.err.includes(`${file} is not what this add wrote, and it is not written over. Move it away, then run the same command again.`)
+        && readFileSync(file, 'utf8') === wrong && cf.writes().length === made && (run[0] === 'preview' || cf.calls.length === sent), r.err);
+    }
+  }
+  rmSync(token); // the printed step: the file is moved away
+  cf.kvCreateDenied = false;
+  const rerun = await go(args(), cf, l2On);
+  ok('after the wrong file is moved away, the same command completes (#4461)', rerun.code === 0 && !existsSync(retry), rerun.err);
+  const legacy = join(work, 'legacy.retry.json'), nonce = 'e'.repeat(20);
+  writeFileSync(legacy, JSON.stringify({ account: ACCT, name: 'blog', kind: 'wp', hyperdrive: '', placement: '', nonce }) + '\n', { mode: 0o600 });
+  const plain = ['add', '--kind', 'wp', 'blog', '--retry-file', legacy, '--admin-file', join(work, 'legacy.admin.json'), '--token-file', join(work, 'legacy.token')];
+  const seen = await go(['preview', ...plain], makeCf());
+  ok('preview of a record with no recorded paths checks only that each file is new (#4461)', seen.code === 0, seen.err);
+  const old = await go(plain, makeCf());
+  ok('a record from before #3040 with no token file or admin file still runs (#4461)', old.code === 0, old.err);
 }
 
 {

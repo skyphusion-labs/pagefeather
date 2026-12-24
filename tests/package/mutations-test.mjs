@@ -20,7 +20,7 @@ let ran = 0;
 const T = (f) => join(repoRoot, 'tests', 'package', f);
 // site-add-kill-test.mjs uses node:test, with TAP output. Each mutant of it names the tests that run (killMutant).
 const KILL = 'site-add-kill-test.mjs';
-let killTests = 'each write step|#4350'; // the control runs all of these
+let killTests = 'each write step|#4350|#4459|#4460|#4464'; // the control runs all of these
 const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', `--test-name-pattern=${killTests}`] : []);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [...nodeOptions(file), T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 const failed = (file) => (file === KILL ? /^not ok \d+ - /m : /^FAIL /m);
@@ -607,7 +607,7 @@ mutant('the list of a claim file has no probe (pagefeather#4326)', MD, [[SF4, "m
 mutant('a refused run deletes an admin file that it took over (pagefeather#4326)', MD, [[SF4, 'ours = admin.made;', 'ours = true;']]);
 mutant('a refused run deletes a token file that it took over (pagefeather#4326)', MD, [[SF4, 'if (!uploadStarted && madeToken) {', 'if (!uploadStarted) {']]);
 mutant('a taken over admin file is removed when WordPress was already there (pagefeather#4326)', MD, [[SF4, 'if (already && !adminMade) fileLeft = true;', 'if (false) fileLeft = true;']]);
-mutant('an admin file of another site is taken over (pagefeather#4326)', MD, [[SF4, 'saved.site === a.name && ', '']]);
+mutant('an admin file of another site is taken over (pagefeather#4326)', MD, [[SF4, 'saved.site === name && ', '']]);
 mutant('the site add envelope has no made list (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'const made = ctx.made ? { made: ctx.made } : {};', 'const made = {};']]);
 // pagefeather#4421: the site lock, and a kill case for each step.
 mutant('site add runs under a held site lock (pagefeather#4421)', MD, [['deploy/provision/site-command.mjs', '!shell.preflight ? withLock(dir, target, exec) : exec();', '!shell.preflight ? exec() : exec();']],
@@ -622,11 +622,11 @@ function killMutant(label, pattern, from, to) {
 const F = '#4350 ';
 killMutant('a record is written at its final name (pagefeather#4350)', F + 'killed at the partial step of retry.json:', "  let whole = true;\n", "  writeNewFile(path, text); return;\n  let whole = true;\n");
 killMutant('a link writes over a name that is there (pagefeather#4350)', F + 'a link does not write over', 'try { linkSync(temp, path); }', 'try { unlinkRetryFile(path); linkSync(temp, path); }');
-killMutant('any link error gives the direct write (pagefeather#4350)', F + 'another link error', '      if (!NO_HARD_LINK.has(e.code)) throw e;\n', '');
+killMutant('any link error gives the direct write (pagefeather#4350)', F + 'another link error', '        if (!NO_HARD_LINK.has(e.code)) throw e;\n', '');
 killMutant('EEXIST gives the direct write (pagefeather#4350)', F + 'another link error', "new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR'])", "new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EEXIST'])");
 killMutant('EISDIR from a link gives no direct write (pagefeather#4350)', F + 'a folder with no hard link', "'ENOSYS', 'EISDIR'])", "'ENOSYS'])");
 killMutant('a removed temporary file is not named (pagefeather#4350)', F + 'another link error', "      if (e.code === 'ENOENT') refuse(", '      if (false) refuse(');
-killMutant('a folder with no hard link fails the add (pagefeather#4350)', F + 'a folder with no hard link', "      writeNewFile(path, text);\n    } finally {", "      throw e;\n    } finally {");
+killMutant('a folder with no hard link fails the add (pagefeather#4350)', F + 'a folder with no hard link', "        writeNewFile(path, text);\n      });", "        throw e;\n      });");
 killMutant('a long retry file name fails the add (pagefeather#4350)', F + 'a folder with no hard link', "if (e.code !== 'ENAMETOOLONG') throw e;", 'throw e;');
 killMutant('a temporary name that cannot be removed fails the add (pagefeather#4350)', F + 'a temporary name that cannot be removed', 'try { unlinkRetryFile(temp); } catch { /* the record is complete; the next run removes this */ }', 'unlinkRetryFile(temp);');
 killMutant('a write error leaves the file (pagefeather#4350)', F + 'a write error', "    try { unlinkSync(path); } catch { /* the next run removes a temporary file, and the guide says what a record is */ }\n", '');
