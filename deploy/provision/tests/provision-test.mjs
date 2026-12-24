@@ -228,6 +228,16 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   const b = await go(['lost']);
   ok('4031: every answer lost: not installed, the password is kept as unconfirmed', b.installed === false && b.admin.password === undefined && b.admin.unconfirmedPassword === 'fixture-password-1' && /Try to sign in/.test(b.installNote));
   const c = await go(['{"installed":true,"password_set":false}']);
+  // pagefeather#4516: a 200 reply that says installed: false is an answer, so nothing suggests a sign-in. A lost reply does.
+  const failure = JSON.stringify({ installed: false, new_install: true, error: 'WordPress core tables are incomplete or could not be read.' });
+  const d = await go([failure]);
+  ok('4516: a failed install does not suggest signing in', d.installed === false && /core tables are incomplete/.test(d.installNote) && !/Try to sign in|password was set/.test(d.installNote) && d.admin.unconfirmedPassword === undefined && d.admin.password === undefined);
+  const e = await go(['lost', failure]);
+  ok('4516: a lost reply before the failure keeps the note', /Try to sign in/.test(e.installNote) && e.admin.unconfirmedPassword === 'fixture-password-1');
+  const g = await go(['{"installed":false,"error":"cut off']);
+  ok('4516: a cut off reply keeps the note', /Try to sign in/.test(g.installNote) && g.admin.unconfirmedPassword === 'fixture-password-1');
+  const h = await go([failure, '{"installed":"already"}']);
+  ok('4516: already after a failed answer still keeps the password', h.installed === true && h.admin.unconfirmedPassword === 'fixture-password-1' && !/unchanged/.test(h.installNote));
   ok('4032: password_set false: no password of either kind, password unchanged', c.admin.password === undefined && c.admin.unconfirmedPassword === undefined && c.installNote === 'already installed, password unchanged');
 }
 

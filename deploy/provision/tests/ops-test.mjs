@@ -5,6 +5,8 @@
 // references a pushed image DIGEST (no build, the hinge).
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { sha256Hex, r2BucketResource } from '../cf.mjs';
 import {
@@ -309,6 +311,25 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
       fetchImpl: async () => Response.json({ out: '<b>Warning</b>' + JSON.stringify({ installed: true, user_id: 1 }) }) });
   } catch (e) { warned = e; }
   ok('4514: success still needs the output to be the answer alone', warned !== null);
+}
+
+// pagefeather#4517: this path and site_said in deploy/install.sh clean the same input to the same text.
+{
+  const script = readFileSync(new URL('../../install.sh', import.meta.url), 'utf8');
+  const fn = /^def site_said\(buf\):\n(?:[ \t].*\n|\n)+?(?=^def )/m.exec(script);
+  assert.ok(fn, 'site_said is not in deploy/install.sh');
+  const said = '  a\u0000b\u001fc\u007fd\u0080e\u009ff\u00a0g\u00adh\u200bi\u202ej\u2028k\u2029l\u3000m\ufeffn\ue000o\ud800p\u{e0001}q\u00e9 ' + '\u{1F600}'.repeat(300);
+  const out = JSON.stringify({ installed: false, new_install: true, error: said });
+  const py = spawnSync('python3', ['-c', `import json, sys\nredact = lambda s: s\n${fn[0]}\nsys.stdout.buffer.write(site_said(sys.stdin.buffer.read()).encode("utf-8"))\n`], { input: JSON.stringify({ out }), encoding: 'utf8' });
+  assert.equal(py.status, 0, py.stderr);
+  let t = 0, threw = null;
+  try {
+    await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', intervalMs: 2000, clock: { now: () => t, sleep: async (ms) => { t += ms; } },
+      fetchImpl: async () => Response.json({ out }) });
+  } catch (e) { threw = e; }
+  const node = threw.message.replace(/^.*?: (?=a )/, '').replace(/ \(still failing after the \d+ s install budget\)$/, '');
+  ok('4517: the comparison saw the whole capped text', Array.from(py.stdout).length === 300);
+  ok('4517: the Node path cleans the site text as install.sh does', node === py.stdout);
 }
 
 // pagefeather#1815 (TM-FR1208-ERNST 20, 21): the HTTP install waits at least 90 s ONLY for the dispatcher's own no-site 404 (its exact
