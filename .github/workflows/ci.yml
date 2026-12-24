@@ -2238,6 +2238,8 @@ jobs:
           python3 --version
           python3 -I tests/ci/doc_links_test.py
           python3 -I tests/ci/doc_links.py .
+          # #3829: the route evidence page, table and notes.
+          python3 -I tests/ci/route_evidence_test.py
           # #3303: a doc may not pin a pagefeather version with a verb or flag that version does not have.
           python3 -I tests/ci/doc_pins_test.py
           python3 -I tests/ci/doc_pins.py .
