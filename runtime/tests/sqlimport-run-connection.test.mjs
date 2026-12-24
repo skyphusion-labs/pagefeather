@@ -249,3 +249,15 @@ test('#3748 direct MySQL retains the approach A replace and DROP refusals', asyn
 		assert.equal(r.status,409);
 	}
 });
+
+test('#4412: an import and a preflight report the statements done to the handle they were given', async () => {
+	const mod = await load();
+	for (const [query, lines] of [['?replace=0', DROP_BODY.slice(1)], ['?preflight=1', DROP_BODY.slice(1, 2)]]) {
+		const db = fakeLeanBridge();
+		const seen = [];
+		const spy = (req, env, url, bound) => mod.sqlImport(req, env, url, { ...bound, progress: (done, total) => seen.push([done, total]) });
+		const r = await request({ ...mod, sqlImport: spy }, db, phpLock(db), 'request-1', { query, lines });
+		assert.equal(r.status, 200, r.text);
+		assert.deepEqual(seen, [...Array(lines.length + 1).keys()].map((i) => [i, lines.length]), query);
+	}
+});

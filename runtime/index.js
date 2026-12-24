@@ -643,8 +643,8 @@ const site = {
 			const op = url.searchParams.get('op') || 'status';
 			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
-			const db = runBound(dbHandler); // #1359
-			const q = (sql) => db.query(env, { mysql: sql });
+			let db; // #1359, #4412: the handle is made by the first statement, so inside the run
+			const q = (sql) => (db ||= runBound(dbHandler, `ocversions ${op}`)).query(env, { mysql: sql });
 			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
 			if (out === PHP_SHED) return phpShedResponse(); // #1359: the caller left while this waited
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
@@ -660,8 +660,8 @@ const site = {
 			const op = url.searchParams.get('op') || 'status';
 			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
-			const db = runBound(dbHandler); // #1359
-			const q = (sql) => db.query(env, { mysql: sql });
+			let db; // #1359, #4412: the handle is made by the first statement, so inside the run
+			const q = (sql) => (db ||= runBound(dbHandler, `pcversions ${op}`)).query(env, { mysql: sql });
 			const out = await withPhp(() => pageVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
 			if (out === PHP_SHED) return phpShedResponse(); // #1359: the caller left while this waited
 			return Response.json(out, { status: out.ok ? 200 : 500 });

@@ -110,6 +110,11 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 			};
 			destroy(c);
 			if (pending) pending.then(destroy, () => {});
+			// The close above can fail without a sound from another request's context. The run's own context calls this later.
+			return () => {
+				try { c?.socket?.close?.()?.catch?.(() => {}); } catch { /* already closed */ }
+				destroy(c);
+			};
 		},
 		async end() {
 			const c = conn;

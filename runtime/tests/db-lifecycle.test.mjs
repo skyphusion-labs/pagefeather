@@ -106,3 +106,65 @@ test('#1359: a statement an ended run sends later is refused, not sent', async (
 	assert.deepEqual(db.log.sent, ['one']);
 	assert.equal(runBound(null), null);
 });
+
+test('#1359: an ended run that settles closes its own connection once more', async () => {
+	const closed = [];
+	const db = { reset() {}, async end() {}, abandon: () => () => closed.push('again'), async query() { return { ok: true }; } };
+	let finish;
+	const run = withDbRun(db, () => new Promise((r) => { finish = r; }));
+	endDbRun(db);
+	assert.deepEqual(closed, []);
+	finish();
+	await run;
+	assert.deepEqual(closed, ['again']);
+	await withDbRun(db, async () => {});
+	assert.deepEqual(closed, ['again']);
+});
+
+// The log lines of one call.
+function logged(fn) {
+	const was = console.log, lines = [];
+	console.log = (x) => lines.push(x);
+	try { fn(); } finally { console.log = was; }
+	return lines.map((x) => JSON.parse(x));
+}
+
+test('#4412: an ended operator run logs how far it got, once, and no SQL', async () => {
+	const db = abandonable();
+	let finish;
+	const run = withDbRun(db, async () => {
+		const bound = runBound(db, 'sqlimport');
+		await bound.query({}, { mysql: 'SELECT secret' });
+		bound.progress(2, 5);
+		await new Promise((r) => { finish = r; });
+	});
+	await new Promise((r) => setImmediate(r));
+	const lines = logged(() => { endDbRun(db); endDbRun(db); });
+	assert.deepEqual(lines, [{ '@event': 'db-run-ended', m: 'db-run-ended', caller: 'sqlimport', statements: 2, total: 5, queries: 1 }]);
+	finish();
+	await run;
+});
+
+test('#4412: a run that finished, or one with no caller name, logs nothing when a later run is ended', async () => {
+	const db = abandonable();
+	await withDbRun(db, async () => { runBound(db, 'sqlimport'); });
+	await withDbRun(db, async () => { runBound(db); });
+	let finish;
+	const run = withDbRun(db, () => new Promise((r) => { finish = r; }));
+	assert.deepEqual(logged(() => endDbRun(db)), []);
+	finish();
+	await run;
+});
+
+test('#4412: a handle belongs to the run that made it, also before its first statement', async () => {
+	const db = abandonable();
+	const bound = runBound(db);
+	endDbRun(db);
+	assert.equal((await bound.query({}, { mysql: 'late' })).ok, false);
+	assert.deepEqual(db.log.sent, []);
+});
+
+test('#4412: the versions routes make their handle in the run, with a caller name', () => {
+	const src = engineSrc();
+	for (const n of ['ocversions', 'pcversions']) assert.ok(src.includes('const q = (sql) => (db ||= runBound(dbHandler, `' + n + ' ${op}`)).query(env, { mysql: sql });'), n);
+});

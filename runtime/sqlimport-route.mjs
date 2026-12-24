@@ -51,6 +51,6 @@ export async function serveSqlImport(req, env, url, db, lock, sqlImport) {
 		return new Response(REFUSAL, { status: 409, headers: { 'cache-control': 'no-store' } });
 	}
 	// #1359: an ended import sends nothing more; a caller that left while this waited gets PHP_SHED (a symbol), not a Response.
-	const out = await lock(() => sqlImport(req, env, url, runBound(db)));
+	const out = await lock(() => sqlImport(req, env, url, runBound(db, 'sqlimport')));
 	return typeof out === 'symbol' ? new Response('busy', { status: 503, headers: { 'cache-control': 'no-store' } }) : out;
 }

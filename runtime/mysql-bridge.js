@@ -83,7 +83,7 @@ export function mysqlReset() {
 // #1359: the run was ended: its connection is destroyed.
 export function mysqlAbandon() {
 	generation++;
-	connector.abandon();
+	return connector.abandon();
 }
 
 // At the end of each PHP run: the references are cleared first, so the next run opens its own connection even while this

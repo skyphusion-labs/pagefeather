@@ -351,6 +351,12 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 
 **What it does not cover yet:** the bound runs in the request's own context. When a client hangs up mid-request, the platform may stop that context's work, and then this bound cannot fire either. That case is being measured, with a second fix planned (#1359).
 
+**When a PHP run is ended (#1359).** The Worker destroys the run's database connection, but the database server may not stop at once.
+
+- A transaction whose statement waits for a row lock stays open until the wait ends, and its rows stay locked until then (`innodb_lock_wait_timeout` bounds it). Measured through Hyperdrive on MySQL 8.0.
+- A statement outside a transaction that still waits when the run is ended: not measured. The server can finish and commit it later, so treat its result as unknown.
+- An SQL import (`/_sqlimport`) or a versions install or remove (`/_ocversions`, `/_pcversions`) stops part way, and applied statements stay. The Worker logs `@event` set to `db-run-ended` with the caller, the import or preflight statements done and their total (null when not counted), and the queries answered. After a versions install, read `op=status` (`complete: false` means part done). A preflight can leave a scratch table named `<prefix>impchk_<n>`.
+
 **Why 30 s:** in three full WooCommerce suite runs (12,175 requests), no request came near it. The highest average per query in any request was 214 ms. The longest requests (product batches, 46 to 49 s of database time) are thousands of queries of about 14 ms each. Those totals cannot rule out one long query inside a batch, which is why the bound can be raised.
 
 **Setting it:** set `DB_QUERY_TIMEOUT_MS` to the number of milliseconds (digits only, 1 to 600,000). `deploy.sh` (variant `a`), `deploy/wfp` (kind a) and one-click render it as a plain variable. Unset renders nothing, so the engine's 30 s default stands. A value outside that range stops the deploy and names `DB_QUERY_TIMEOUT_MS`. The value is recorded with the site's other inputs. A later deploy that leaves it out is refused as a difference (`REPLACE_INPUTS=1` replaces the record on purpose; on `deploy/wfp`, `DROP_SETTINGS=DB_QUERY_TIMEOUT_MS` drops it).

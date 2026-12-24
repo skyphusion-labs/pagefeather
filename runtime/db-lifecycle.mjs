@@ -10,28 +10,52 @@
 // #1359: which run a handler serves. A run that was ended (endDbRun) or followed by a newer one owns nothing.
 const generations = new WeakMap();
 const generationOf = (h) => generations.get(h) || 0;
+const closers = new WeakMap(); // handler -> Map(run generation -> the second close of that ended run's connection)
+const tracked = new WeakMap(); // handler -> the counts of the operator run that holds it (#4412)
 
 /** The run that used dbHandler was ended while it may still be in a query: destroy its connection, and fence its handle. */
 export function endDbRun(dbHandler) {
 	if (!dbHandler) return;
-	generations.set(dbHandler, generationOf(dbHandler) + 1);
+	const ended = generationOf(dbHandler);
+	generations.set(dbHandler, ended + 1);
+	// #4412: an operator run that is ended says how far it got. Here, not at a refused statement: an ended run may never
+	// send one. Only fixed words and counts: no SQL, argument or error text.
+	const t = tracked.get(dbHandler);
+	if (t && t.generation === ended) {
+		tracked.delete(dbHandler);
+		console.log(JSON.stringify({ '@event': 'db-run-ended', m: 'db-run-ended', caller: t.caller, statements: t.statements, total: t.total, queries: t.queries }));
+	}
 	try {
-		if (typeof dbHandler.abandon === 'function') dbHandler.abandon();
+		const again = typeof dbHandler.abandon === 'function' ? dbHandler.abandon() : undefined;
+		if (typeof again === 'function') {
+			if (!closers.has(dbHandler)) closers.set(dbHandler, new Map());
+			closers.get(dbHandler).set(ended, again);
+		}
 	} catch {
 		// the connection is another context's and cannot be closed from here: it is forgotten all the same
 	}
 }
 
-/** dbHandler for one run's own statements: after that run (from its first statement on), a statement is refused, not sent. */
-export function runBound(dbHandler) {
+/**
+ * dbHandler for one run's own statements: make it inside the run. After that run, a statement is refused, not sent.
+ * With a caller name (an operator run), an ended run logs one line: queries answered, and the statements the caller
+ * reported with progress(done, total), null when it reported none.
+ */
+export function runBound(dbHandler, caller) {
 	if (!dbHandler) return dbHandler;
-	let mine = null;
+	const mine = generationOf(dbHandler);
+	const counts = caller ? { generation: mine, caller, statements: null, total: null, queries: 0 } : null;
+	if (counts) tracked.set(dbHandler, counts);
 	return {
 		...dbHandler,
-		query(env, m) {
-			if (mine === null) mine = generationOf(dbHandler);
-			if (mine !== generationOf(dbHandler)) return Promise.resolve({ ok: false, error: 'mysql: this PHP run was ended', errno: 2013 });
-			return dbHandler.query(env, m);
+		async query(env, m) {
+			if (mine !== generationOf(dbHandler)) return { ok: false, error: 'mysql: this PHP run was ended', errno: 2013 };
+			const r = await dbHandler.query(env, m);
+			if (counts) counts.queries++;
+			return r;
+		},
+		progress(done, total) {
+			if (counts) Object.assign(counts, { statements: done, total });
 		},
 	};
 }
@@ -44,9 +68,16 @@ export async function withDbRun(dbHandler, fn) {
 	try {
 		return await fn();
 	} finally {
+		if (tracked.get(dbHandler)?.generation === mine) tracked.delete(dbHandler); // the run is over: nothing left to report
 		try {
 			// #1359: the late end of an ended run must not close the connection of the run that followed it.
 			if (generationOf(dbHandler) === mine) await dbHandler.end();
+			// An ended run that settles is back in its own context: close its connection once more.
+			const again = closers.get(dbHandler)?.get(mine);
+			if (again) {
+				closers.get(dbHandler).delete(mine);
+				again();
+			}
 		} catch {
 			// a close that fails leaves nothing to reuse: end() cleared the references first
 		}

@@ -155,7 +155,7 @@ export function withBootPrefetch(handler, { tablePrefix, log = defaultLog, now =
 		// #1359: the run was ended. What it still waits for here is never sent on a connection.
 		abandon() {
 			st.ended = true;
-			if (typeof handler.abandon === 'function') handler.abandon();
+			return typeof handler.abandon === 'function' ? handler.abandon() : undefined;
 		},
 		async end() {
 			const s = st;
