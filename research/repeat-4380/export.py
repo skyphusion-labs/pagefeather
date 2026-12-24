@@ -54,16 +54,18 @@ def unredacted(event):
 
 
 def fetch(query, service, lo, hi):
+    """Every event with lo < timestamp < hi. The log service leaves out both ends of a timeframe (read live on
+    2026-12-24), so the two halves overlap by one millisecond on purpose: (lo, mid + 1) and (mid, hi)."""
     body = dict(queryId='pf-4380-export', view='events', dry=True, limit=LIMIT, timeframe={'from': lo, 'to': hi},
                 parameters=dict(datasets=['cloudflare-workers'], filterCombination='and',
                                 filters=[dict(key='$metadata.service', operation='eq', type='string', value=service)]))
     rows = query(body)
     if len(rows) < LIMIT:
         return rows
-    if hi - lo <= 1:
+    if hi - lo <= 2:
         raise RuntimeError('more than %d events in 1 ms: the export would cut rows' % LIMIT)
     mid = (lo + hi) // 2
-    return fetch(query, service, lo, mid) + fetch(query, service, mid + 1, hi)
+    return fetch(query, service, lo, mid + 1) + fetch(query, service, mid, hi)
 
 
 def api(body):
@@ -99,7 +101,7 @@ def tokens_of(path):
 
 
 def export(query, service, lo, hi, path, tokens):
-    events = fetch(query, service, lo, hi)
+    events = fetch(query, service, lo - 1, hi + 1)
     for e in events:
         why = refuse(e, tokens)
         if why:

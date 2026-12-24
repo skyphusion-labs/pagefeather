@@ -188,7 +188,8 @@ explain #4377. The observer and the log settings are on every arm, so they are a
 - The files under `/_pf/*` go to the Worker first. No other static file is uploaded, so no WordPress page
   asset loads in a browser on this site.
 - `export.py` was corrected on its first real export: Cloudflare masks a credential header with asterisks, and
-  `$metadata.id` is not unique, so only records that are the same in every field are repeats.
+  `$metadata.id` is not unique, so only records that are the same in every field are repeats. The log service
+  leaves out both ends of a timeframe, so the halves of a split query overlap by one millisecond.
 - The export filter assumes the service name of a user Worker is its script name. Check the first export.
 - Cache counts come from the runtime's `perf` line, not from an `x-load-cache` header.
 

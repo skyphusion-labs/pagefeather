@@ -204,13 +204,14 @@ class Export(unittest.TestCase):
 
         def query(body):
             f = body['timeframe']
-            return [r for r in rows if f['from'] <= r['timestamp'] <= f['to']][:body['limit']]
+            self.assertLess(f['from'], f['to'])  # the live service answers 400 to an empty timeframe
+            return [r for r in rows if f['from'] < r['timestamp'] < f['to']][:body['limit']]  # both ends left out, as live
 
         with tempfile.TemporaryDirectory() as d:
             report = export.export(query, 'site-a', 0, 4999, os.path.join(d, 'out'), ['a' * 64, 'b' * 64])
         self.assertEqual(report['events'], 5000)
-        with self.assertRaises(RuntimeError):
-            export.fetch(lambda body: [{}] * body['limit'], 'site-a', 5, 6)
+        with self.assertRaisesRegex(RuntimeError, 'would cut rows'):
+            export.fetch(lambda body: [{}] * body['limit'], 'site-a', 5, 7)
 
 
 class Server(BaseHTTPRequestHandler):
