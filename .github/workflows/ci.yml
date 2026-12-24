@@ -2349,7 +2349,7 @@ jobs:
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: runtime
-        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
+        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs tests/static-not-held.test.mjs
       - name: The pack store follows the object's storage per PHP turn, mutants (pagefeather#3221, REVIEW-3255-ERNST)
         # Nine mutants, each must make its NAMED test not ok: the store keeps its first handle, a null handle is read, a partial marker
         # list is kept (the byte cap), a late fetch goes to the next turn's object or is thrown away, no usable storage is silent, the

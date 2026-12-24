@@ -9,6 +9,7 @@ import { analyticsEnabled } from '../analytics.mjs';
 import { cfBridgeEnabled } from '../cf-bridge.mjs';
 import { lockDefines } from '../site-lock.mjs';
 import { strictIsFile } from '../php-source-guard.mjs';
+import { tagStaticReads } from '../static-read.mjs';
 import { opcacheMemoryMib } from '../opcache-size.mjs';
 import { smtpPluginRelay } from '../plugin-smtp.mjs';
 import { asyncEmailDefine } from '../async-email-wiring.mjs';
@@ -517,6 +518,7 @@ export async function boot(origin, ctx) {
 	// for it only under the file's own name, so a spelling the file system forgives never yields PHP source
 	// (php-source-guard.mjs; the second layer behind phpSourcePath in the request path).
 	php.isFile = strictIsFile(php[__private__dont__use].FS, php.isFile.bind(php));
+	php.readFileAsBuffer = tagStaticReads(php.readFileAsBuffer.bind(php), DOCROOT);
 	const handler = new PHPRequestHandler({
 		php,
 		documentRoot: DOCROOT,
