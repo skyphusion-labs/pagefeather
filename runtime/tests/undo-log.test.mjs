@@ -238,6 +238,105 @@ for (const method of ['GET', 'POST']) {
 	});
 }
 
+// #4549: the commit point belongs to the SEND. One write, then the shipped httpOp, then the frame is read.
+async function afterOneWrite(t, op, extra = {}) {
+	const { db, raw } = site();
+	t.after(() => raw.close());
+	const { u } = isolate();
+	u.arm(db, 'r4549');
+	run(u, db, "INSERT INTO t (v) VALUES ('before')");
+	const sent = [];
+	t.mock.method(globalThis, 'fetch', async (input, init) => {
+		const hop = new URL(input);
+		if (hop.hostname === 'cloudflare-dns.com') return Response.json({ Status: 0, Answer: [{ type: 1, data: '10.0.0.1' }] });
+		sent.push({ path: hop.pathname, method: init.method, points: u.counts().points });
+		if (hop.pathname === '/moved302') return new Response(null, { status: 302, headers: { location: '/end' } });
+		if (hop.pathname === '/moved307') return new Response(null, { status: 307, headers: { location: '/end' } });
+		return new Response('ok');
+	});
+	const ctx = {
+		bootOrigin: 'https://shop.example', env: { HTTP_ALLOW_HOSTS: 'pay.example,private.example' },
+		dbState: { undoLog: u, sqlDb: db }, oc: { ocCtx: { inObject: true } }, ovHeld: 0, stats: { httpCalls: 0, httpMs: 0 }, ...extra,
+	};
+	const result = await httpOp(op, ctx);
+	return { result, sent, points: u.counts().points, u, db, ctx };
+}
+
+for (const [what, op] of [
+	['a host that is not allowed', { url: 'https://refused.example/x', method: 'POST' }],
+	['the site itself, from the object', { url: 'https://shop.example/x', method: 'POST' }],
+	['an address that does not parse', { url: 'http://', method: 'POST' }],
+	['a scheme that is not http', { url: 'ftp://pay.example/x', method: 'POST' }],
+	['a host that does not resolve to a public address', { url: 'https://private.example/x', method: 'POST', safe: true }],
+	['a refused non-blocking request', { url: 'https://refused.example/x', method: 'POST', blocking: false }],
+]) {
+	test(`#4549 no commit point when nothing is sent: ${what}`, async (t) => {
+		const r = await afterOneWrite(t, op);
+		assert.ok(r.result.error, 'refused');
+		assert.deepEqual(r.sent, []);
+		assert.equal(r.points, 0);
+		r.u.rollbackFrame(r.db, r.db.storage);
+		assert.deepEqual(ids(r.db), ['seed'], 'the whole request still rolls back');
+	});
+}
+
+for (const [what, op, hops] of [
+	['a POST', { url: 'https://pay.example/end', method: 'POST' }, ['POST /end']],
+	['a POST that a 302 turns into a GET', { url: 'https://pay.example/moved302', method: 'POST', redirection: 5 }, ['POST /moved302', 'GET /end']],
+	['a POST that a 307 sends again', { url: 'https://pay.example/moved307', method: 'POST', redirection: 5 }, ['POST /moved307', 'POST /end']],
+	['a non-blocking POST in the object', { url: 'https://pay.example/end', method: 'POST', blocking: false }, ['POST /end']],
+]) {
+	test(`#4549 one commit point, made before the send: ${what}`, async (t) => {
+		const r = await afterOneWrite(t, op);
+		assert.deepEqual(r.sent.map((s) => `${s.method} ${s.path}`), hops);
+		assert.deepEqual(r.sent.map((s) => s.points), hops.map(() => 1), 'made before the first send, and only one');
+		assert.equal(r.points, 1);
+	});
+}
+
+test('#4549 a GET that is sent makes no commit point', async (t) => {
+	const r = await afterOneWrite(t, { url: 'https://pay.example/moved302', redirection: 5 });
+	assert.equal(r.sent.length, 2);
+	assert.equal(r.points, 0);
+});
+
+test('#4549 a queued non-blocking POST outside the object makes its point before the send', async (t) => {
+	const waits = [];
+	const r = await afterOneWrite(t, { url: 'https://pay.example/end', method: 'POST', blocking: false }, { oc: { ocCtx: { waitUntil: (p) => waits.push(p) } } });
+	assert.deepEqual(r.result, { queued: true });
+	await Promise.all(waits);
+	assert.deepEqual(r.sent.map((s) => s.points), [1]);
+});
+
+test('#4549 a POST to the site on a pool object: the point is made before the hop; a refused one makes none', async (t) => {
+	const atHop = [];
+	const pool = (path) => afterOneWrite(t, { url: 'https://shop.example' + path, method: 'POST' }, {
+		env: { PHP_OVERFLOW: 'on', PHP_RUNTIME: {} }, oc: { ocCtx: null },
+		async toPhpObject() { atHop.push(this.dbState.undoLog.counts().points); return new Response('ok'); },
+	});
+	const sent = await pool('/a-page');
+	assert.equal(sent.result.status, 200);
+	assert.deepEqual(atHop, [1]);
+	assert.equal(sent.points, 1);
+	t.mock.restoreAll();
+	const refused = await pool('/_frame');
+	assert.equal(refused.result.status, 403);
+	assert.equal(refused.points, 0);
+});
+
+test('#4549 a POST to the site with no pool takes the cache route: nothing is sent, so no commit point', async (t) => {
+	const r = await afterOneWrite(t, { url: 'https://shop.example/a-page', method: 'POST' }, { oc: { ocCtx: { exports: { Pages: { fetch: () => assert.fail('a POST is never a cached answer') } } } } });
+	assert.ok(r.result.error);
+	assert.equal(r.points, 0);
+});
+
+test('#4549 a commit point that fails: nothing is sent, and the error is not an HTTP answer', async (t) => {
+	await assert.rejects(afterOneWrite(t, { url: 'https://pay.example/end', method: 'POST' }, {
+		dbState: { sqlDb: {}, undoLog: { commitPoint() { throw new Error('database or disk is full'); } } },
+	}), /disk is full/);
+	assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
 test('a COMMIT POINT keeps what came before it: a reset after it rolls back only what came after', () => {
 	const { db, storage } = site();
 	const a = isolate();

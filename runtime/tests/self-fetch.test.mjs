@@ -33,7 +33,7 @@ test('#1157 the pool is available on the same condition as the overflow dispatch
 test('#1157 index.js: every bridge hop asks selfFetchRoute, sends pool hops through toPhpObject, and logs self-fetch', () => {
 	const src = engineSrc();
 	assert.match(src, /const self = selfFetchRoute\(\{ sameHost: isSelfHost\(url, ctx\), inObject: Boolean\(oc\.ocCtx && oc\.ocCtx\.inObject\), overflowed: Boolean\(oc\.ocCtx && oc\.ocCtx\.overflowed\), poolAvailable: selfFetchPoolAvailable\(ctx\.env, ovs\), capped: overHeld\(ovs, ctx\.ovHeld\)(, cacheAvailable: Boolean\(oc\.ocCtx && !oc\.ocCtx\.inObject && oc\.ocCtx\.exports && oc\.ocCtx\.exports\.Pages\))? \}\);/); // #1157 after #1298: cacheAvailable is the one input added, last
-	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal, ctx\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal, ctx\)\) : (self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy, ctx\) : )?await fetch\(url, \{ method, headers, body, redirect: 'manual', signal \}\);/); // #1170 lever: the cache first; #1157 after #1298: the cache route between
+	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal, ctx\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal, ctx, beforeSend\)\) : (self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy, ctx\) : )?await fetch\(url, \{ method, headers, body, redirect: 'manual', signal \}\);/); // #1170 lever: the cache first; #1157 after #1298: the cache route between
 	assert.match(src, /toPhpObject\(new Request\(url, \{ method, headers: selfHeaders\(headers\), body, signal, redirect: 'manual' \}\), ctx\.env, url, null, \{ name: SELF_FETCH_OBJECT, hint: ovs\.hint, overflow: true, callId \}\)/);
 	assert.match(src, /m: 'self-fetch'/);
 	const refusal = src.match(/^function httpRefusal\(url, ctx\) \{\n[\s\S]*?^\}/m);
@@ -136,7 +136,7 @@ test('#1170 lever index.js: Pages answers a cache-only request before site.fetch
 	const only = pages.indexOf('if (req.headers.get(SELF_CACHE_ONLY_HEADER) === \'1\') return selfCacheMissResponse();');
 	assert.ok(only > 0 && only < pages.indexOf('await site.fetch(req, this.env, this.ctx)'), 'before any PHP');
 	assert.match(src, /if \(pageCacheRoute\(req, url, env\)\) \{\n\t+const h = new Headers\(req\.headers\);\n\t+h\.delete\('cookie'\);\n\t+h\.delete\('authorization'\);\n\t+h\.delete\(SELF_CACHE_ONLY_HEADER\);/, 'the gateway never forwards a client marker');
-	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal, ctx\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal, ctx\)\) :/);
+	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal, ctx\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal, ctx, beforeSend\)\) :/);
 	const f = src.slice(src.indexOf('async function selfFetchFromCache('), src.indexOf('async function selfFetchOnPool('));
 	assert.match(f, /if \(!pageCacheRoute\(req, url, ctx\.env\)\) return null;/, 'the gateway rule decides eligibility');
 	assert.match(f, /h\.set\(SELF_CACHE_ONLY_HEADER, '1'\);/);
