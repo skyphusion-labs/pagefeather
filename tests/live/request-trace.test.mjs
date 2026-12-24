@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
 const preload = pathToFileURL(at('./request-trace.mjs')).href;
+const { traceProblems } = await import('./request-trace-check.mjs');
 const check = pathToFileURL(at('../../deploy/provision/site-check.mjs')).href;
 
 const serve = async (handler) => {
@@ -41,6 +42,9 @@ try {
   const text = readFileSync(file, 'utf8');
   const [ready, ...rows] = text.trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(ready.ready, site.host);
+  const end = rows.pop();
+  assert.deepEqual([end.end, end.requests, end.lost], [ready.id, rows.length, 0]);
+  assert.deepEqual(traceProblems(text), []);
   const early = rows[0];
   assert.deepEqual(
     [early.method, early.path, early.status, early.bytes, early.marks, early.restLink, early.restNoRoute, early.colo],
@@ -56,9 +60,13 @@ try {
   await assert.rejects(run(process.execPath, ['-e', ''], { env }), /set both PF_TRACE_HOST and PF_TRACE_FILE/);
   console.log('ok    with one setting missing the run stops, so a run cannot go on without a trace');
 
-  for (const bad of ['Site.example.invalid', 'site.example.invalid:443', 'site.example.invalid:80', 'https://site.example.invalid', 'site.example.invalid/']) {
+  for (const bad of ['Site.example.invalid', 'site.example.invalid:443', 'site.example.invalid:80', 'https://site.example.invalid', 'site.example.invalid/',
+    'site.example.invalid.', '*.example.invalid', 'a.example.invalid,b.example.invalid', '"site.example.invalid"', "'site.example.invalid'"]) {
     await assert.rejects(run(process.execPath, ['-e', ''], { env: { ...env, PF_TRACE_FILE: join(dir, 'bad.jsonl'), PF_TRACE_HOST: bad } }),
       /PF_TRACE_HOST is a host name only/, bad);
+  }
+  for (const good of ['site.example.invalid', 'a-1.b.example.invalid:8443', '[::1]:8080']) {
+    await run(process.execPath, ['-e', ''], { env: { ...env, PF_TRACE_FILE: join(dir, 'good.jsonl'), PF_TRACE_HOST: good } });
   }
   console.log('ok    a host setting that could match no request stops the run at start');
 
@@ -68,7 +76,7 @@ try {
   const redirected = join(dir, 'redirect.jsonl');
   await traced(`await (await fetch('http://${site.host}/go')).text();`, redirected);
   const [, row, ...rest] = readFileSync(redirected, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual([Object.keys(row).sort(), row.path, row.redirected, rest.length], [['method', 'ms', 'path', 'redirected', 't'], '/go', true, 0]);
+  assert.deepEqual([Object.keys(row).sort(), row.path, row.redirected, rest.length], [['id', 'method', 'ms', 'path', 'redirected', 't'], '/go', true, 1]);
   console.log('ok    a followed redirect does not give the first path the last answer');
 
   // The trace file becomes a directory after the start, so every later write fails.
@@ -79,7 +87,32 @@ try {
     process.stdout.write(res.status + ' ' + await res.text());`, broken);
   assert.equal(stdout, '200 end');
   assert.match(stderr, /a row was not written \(EISDIR\)/);
+  assert.match(stderr, /the end row was not written \(EISDIR\)/);
   console.log('ok    a row that cannot be written does not make the fetch reject, and it is said');
+
+  // One write fails in the middle of the run: the file is a directory for the second request only.
+  const once = join(dir, 'once.jsonl');
+  await traced(`import { mkdirSync, renameSync, rmdirSync } from 'node:fs';
+    const file = ${JSON.stringify(once)};
+    const get = async () => (await fetch('http://${site.host}/end')).text();
+    await get();
+    renameSync(file, file + '.keep'); mkdirSync(file);
+    await get();
+    rmdirSync(file); renameSync(file + '.keep', file);
+    await get();`, once);
+  assert.match(traceProblems(readFileSync(once, 'utf8')).join(), /3 requests, 2 rows, 1 lost/);
+  await assert.rejects(run(process.execPath, [at('./request-trace-check.mjs'), once]), { code: 1 });
+  console.log('ok    one lost row in the middle makes the run a failed measurement');
+
+  const killed = join(dir, 'killed.jsonl');
+  await assert.rejects(traced(`await (await fetch('http://${site.host}/end')).text(); process.kill(process.pid, 'SIGKILL');`, killed), { signal: 'SIGKILL' });
+  assert.match(traceProblems(readFileSync(killed, 'utf8')).join(), /^process [0-9a-f-]+: no end row$/);
+  console.log('ok    a process that is killed makes the run a failed measurement');
+
+  const open = join(dir, 'open.jsonl');
+  await traced(`fetch('http://${site.host}/end'); process.exit(0);`, open);
+  assert.match(traceProblems(readFileSync(open, 'utf8')).join(), /1 requests, 0 rows, 0 lost/);
+  console.log('ok    a request that is still open at exit is counted');
 } finally {
   site.s.close();
   other.s.close();
