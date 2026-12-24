@@ -633,7 +633,7 @@ test('#1359: a run and a waiter with a ctx are registered with waitUntil; withou
 
 
 test('#1359: every approach A request path gives the lock its request ctx and its client signal', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const from = src.indexOf('async serve(req, env, ctx) {');
 	const serve = src.slice(from, src.indexOf('\n};\n', from));
 	const shadow = 'const withPhp = (fn, o) => withRequestPhp(ctx, clientSignal, fn, o);';
