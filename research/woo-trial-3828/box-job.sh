@@ -11,6 +11,8 @@ mkdir -p /root/out
 for _ in $(seq 1 240); do [ -f /root/creds.env ] && break; sleep 15; done
 [ -f /root/creds.env ]
 rc=0
+# tools/box makes this url for every job. campaign.py puts each finished case there.
+export PF_PROGRESS_CFG=/root/progress.cfg PF_PROGRESS_FILE=/root/progress.json
 python3 -I /root/pf/research/woo-trial-3828/campaign.py /root/creds.env /root/results || rc=$?
 # Results and logs only. The configs with the keys are in /root/results.private and are not packed.
 tar -C /root -czf /root/out/results.tgz results

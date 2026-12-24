@@ -50,7 +50,42 @@ def secret_file(path, text):
         handle.write(text)
 
 
-def run(creds, out, start=None, poll=5):
+def stamp():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def send_progress(body):
+    """Put the rows so far at the box's progress.json url (tools/box). No url, no key, no payload in the body.
+    Never raises and never changes a case."""
+    target, config = os.environ.get('PF_PROGRESS_FILE'), os.environ.get('PF_PROGRESS_CFG')
+    if not target or not config:
+        return
+    try:
+        Path(target).write_text(json.dumps(body, sort_keys=True) + '\n')
+        # The url and the file to upload are both in the config, never in an argument.
+        done = subprocess.run(['curl', '-q', '-fsS', '-m', '15', '-o', '/dev/null', '-K', config],
+                              capture_output=True, timeout=30, check=False)
+        if done.returncode:
+            print('progress upload failed: curl exit %d' % done.returncode, file=sys.stderr)
+    except Exception as exc:
+        print('progress upload failed: ' + type(exc).__name__, file=sys.stderr)
+
+
+def finished_row(row, result, code):
+    row.update(finished_at=stamp(), exit=code, correctness=result.get('correctness') if result else 'no result')
+    if not result:
+        return
+    try:
+        row.update(speed=result.get('speed'), drain_ms=result.get('drain_ms'), budget_ms=result.get('budget_ms'),
+                   due_at_submit=result.get('due_at_submit'),
+                   schedule_changes=schedule_changes(result.get('schedule_bytes')))
+        if row['mode'] in EFFECTS:
+            row['reconcile_faults'] = reconcile(result)
+    except Exception as exc:  # an odd record must not end the other cases
+        row['record_error'] = type(exc).__name__
+
+
+def run(creds, out, start=None, poll=5, send=send_progress):
     values = dict(line.split('=', 1) for line in Path(creds).read_text().splitlines() if '=' in line)
     out = Path(out)
     out.mkdir(mode=0o700)
@@ -72,7 +107,33 @@ def run(creds, out, start=None, poll=5):
 
     start = start or launch
     running, rows, stop = {}, {}, None
+    began, began_at = time.monotonic(), stamp()
+
+    def publish(state, case):
+        try:
+            send(dict(state=state, cell=case, cfg='woo-trial-3828', started_at=began_at, at=stamp(),
+                      elapsed_s=int(time.monotonic() - began), stop=stop or '', cases=rows))
+        except Exception as exc:
+            print('progress upload failed: ' + type(exc).__name__, file=sys.stderr)
+
+    def sweep():
+        """Record every case that has ended since the last look."""
+        nonlocal stop
+        for case, process in list(running.items()):
+            code = process.poll()
+            if code is None:
+                continue
+            del running[case]
+            result = load(out / (case + '.json'))
+            if quota_hit(quota, code, result):
+                stop = 'quota'
+            elif case == GATE and not gate_allows(result):
+                stop = 'plain 1 did not pass correctness'
+            finished_row(rows[case], result, code)
+            publish('running', case)
+
     for case, mode, clients in CASES:
+        sweep()
         if os.path.lexists(quota):
             stop = stop or 'quota'
         if stop:
@@ -80,28 +141,17 @@ def run(creds, out, start=None, poll=5):
             continue
         process = start(case, mode, clients)
         running[case] = process
-        rows[case] = dict(mode=mode, clients=clients, started=True)
+        rows[case] = dict(mode=mode, clients=clients, started=True, started_at=stamp())
+        publish('running', case)
         while process.poll() is None and (case == GATE or not (out / (case + '.json.submitted')).exists()):
+            sweep()
             time.sleep(poll)
-        if case == GATE:
-            result = load(out / (case + '.json'))
-            if quota_hit(quota, process.returncode, result):
-                stop = 'quota'
-            elif not gate_allows(result):
-                stop = 'plain 1 did not pass correctness'
-    for case, process in running.items():
-        process.wait()
-        result = load(out / (case + '.json'))
-        row = rows[case]
-        row.update(exit=process.returncode, correctness=result.get('correctness') if result else 'no result')
-        if quota_hit(quota, process.returncode, result):
-            stop = 'quota'
-        if result:
-            row.update(speed=result.get('speed'), drain_ms=result.get('drain_ms'), budget_ms=result.get('budget_ms'),
-                       due_at_submit=result.get('due_at_submit'),
-                       schedule_changes=schedule_changes(result.get('schedule_bytes')))
-            if row['mode'] in EFFECTS:
-                row['reconcile_faults'] = reconcile(result)
+        sweep()
+    while running:
+        sweep()
+        if running:
+            time.sleep(poll)
+    publish('stopped' if stop else 'done', '')
     (out / 'summary.json').write_text(json.dumps(dict(stop=stop, cases=rows), indent=1, sort_keys=True) + '\n')
     return stop
 

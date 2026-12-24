@@ -58,6 +58,45 @@ def domains():
     return sorted(d['hostname'] for d in api('GET', '/workers/domains')[1]['result'])
 
 
+def workers():
+    return {row['id']: row.get('modified_on') for row in api('GET', '/workers/scripts')[1]['result']}
+
+
+def namespaces():
+    """Durable Object namespaces as id -> script/class, or None when the token cannot read them."""
+    found, page = {}, 1
+    while True:
+        status, body = api('GET', f'/workers/durable_objects/namespaces?per_page=1000&page={page}', ok=(200, 403))
+        if status == 403:
+            return None
+        rows = body['result']
+        found.update({r['id']: f"{r.get('script')}/{r.get('class')}" for r in rows})
+        if len(rows) < 1000:
+            return found
+        page += 1
+
+
+def inventory():
+    return dict(workers=workers(), namespaces=namespaces(), domains=dict.fromkeys(domains(), 'present'))
+
+
+def differences(before, after):
+    """Every entry added, removed or changed. A list that could not be read is not compared."""
+    out = []
+    for kind in ('workers', 'namespaces', 'domains'):
+        old, new = before.get(kind), after.get(kind)
+        if old is None or new is None:
+            continue
+        for key in sorted(set(old) | set(new)):
+            if key not in new:
+                out.append(f'{kind}: removed {key} ({old[key]})')
+            elif key not in old:
+                out.append(f'{kind}: added {key} ({new[key]})')
+            elif old[key] != new[key]:
+                out.append(f'{kind}: changed {key}: {old[key]} -> {new[key]}')
+    return out
+
+
 def serving(name):
     """The version ids of the newest deployment, or None when there is no such Worker."""
     status, body = api('GET', f'/workers/scripts/{name}/deployments', ok=(200, 404))
@@ -174,11 +213,12 @@ def up(tree, state_path):
         raise Refused('the built tree must hold exactly one rendered config')
     template = templates[0].read_text()
     subdomain = api('GET', '/workers/subdomain')[1]['result']['subdomain']
-    taken = sorted(n for n in script_names() if n.startswith(PREFIX))
+    before = inventory()  # everything on the account, before the first create
+    taken = sorted(n for n in before['workers'] if n.startswith(PREFIX))
     if taken:
         raise Refused('names of this run exist already: ' + ', '.join(taken))
     state = State(state_path, new=True)
-    state.ledger['domains_before'] = domains()
+    state.ledger['before'] = before
     state.save()
     woo_key = state.secret('woo.key', secrets.token_hex(32))
     sink = f'https://{SINK}.{subdomain}.workers.dev'
@@ -236,11 +276,18 @@ def remove(state_path):
 
 
 def check(state_path):
+    """After remove: no name of this run is left, and the account lists are as they were before the first create."""
     state = State(state_path)
-    left = sorted(set(state.ledger['workers']) & script_names())
-    same = domains() == state.ledger.get('domains_before')
-    print(json.dumps(dict(left=left, domains_unchanged=same)))
-    if left or not same:
+    before, after = state.ledger.get('before'), inventory()
+    if not before:
+        raise Refused('the ledger has no inventory from before the run')
+    left = sorted(set(state.ledger['workers']) & set(after['workers']))
+    found = differences(before, after)
+    unread = [k for k in ('workers', 'namespaces', 'domains') if before.get(k) is None or after.get(k) is None]
+    for line in found:
+        print(line)
+    print(json.dumps(dict(left=left, differences=len(found), not_compared=unread)))
+    if left or found:
         raise Refused('read-back is not clean')
 
 

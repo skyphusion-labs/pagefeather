@@ -28,10 +28,10 @@ class Done:
 
 
 class StopRule(unittest.TestCase):
-    def campaign(self, grades, codes=None):
+    def campaign(self, grades, codes=None, send=lambda body: None):
         with tempfile.TemporaryDirectory() as temp:
             creds, out = Path(temp) / 'creds', Path(temp) / 'out'
-            creds.write_text('WOO_KEY=x\n')
+            creds.write_text('WOO_KEY=not-to-be-sent\n')
             started = []
 
             def start(case, mode, clients):
@@ -41,7 +41,7 @@ class StopRule(unittest.TestCase):
                     (out / (case + '.json')).write_text(__import__('json').dumps(result))
                 return Done((codes or {}).get(case, 0))
 
-            return campaign.run(creds, out, start, poll=0), started
+            return campaign.run(creds, out, start, poll=0, send=send), started
 
     def test_all_cases_in_order(self):
         stop, started = self.campaign({})
@@ -66,6 +66,40 @@ class StopRule(unittest.TestCase):
         self.assertEqual(len(started), len(campaign.CASES))
         stop, started = self.campaign({}, {'plain1': 75})
         self.assertEqual((stop, started), ('quota', ['plain1']))
+
+    def test_each_finished_case_is_sent_and_a_failed_send_changes_nothing(self):
+        sent = []
+
+        def broken(body):
+            sent.append(__import__('json').loads(__import__('json').dumps(body)))
+            raise OSError('no network')
+
+        stop, started = self.campaign({'killb': {'correctness': 'fail'}}, send=broken)
+        self.assertIsNone(stop)
+        self.assertEqual(len(started), len(campaign.CASES))
+        last = sent[-1]
+        self.assertEqual(last['state'], 'done')
+        self.assertEqual(last['cases']['killb']['correctness'], 'fail')
+        self.assertIn('finished_at', last['cases']['plain1'])
+        self.assertIn('started_at', last['cases']['plain1'])
+        self.assertNotIn('not-to-be-sent', str(sent))
+
+    def test_progress_goes_through_the_curl_config_and_a_failure_is_quiet(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, sent, config = Path(temp) / 'progress.json', Path(temp) / 'sent', Path(temp) / 'progress.cfg'
+            saved = {k: os.environ.pop(k, None) for k in ('PF_PROGRESS_FILE', 'PF_PROGRESS_CFG')}
+            os.environ.update(PF_PROGRESS_FILE=str(source), PF_PROGRESS_CFG=str(config))
+            try:
+                config.write_text(f'url = "file://{sent}"\nupload-file = "{source}"\n')
+                campaign.send_progress(dict(state='running'))
+                self.assertEqual(sent.read_text(), '{"state": "running"}\n')
+                config.write_text(f'url = "http://127.0.0.1:9/x"\nupload-file = "{source}"\n')
+                self.assertIsNone(campaign.send_progress(dict(state='done')))
+            finally:
+                for key, value in saved.items():
+                    os.environ.pop(key, None)
+                    if value is not None:
+                        os.environ[key] = value
 
     def test_schedule_change_is_seen(self):
         row = dict(id=7, status='pending', bytes=147)
@@ -138,6 +172,37 @@ class Abandon(unittest.TestCase):
                            dict(events=good['events'] + [dict(kind='job')])):
                 self.assertNotEqual(reconcile(dict(good, **change)), [], (mode, change))
         self.assertNotEqual(reconcile({'mode': 'claimed'}), [])
+
+
+class Inventory(unittest.TestCase):
+    BEFORE = dict(workers={'other': '2026-12-01T00:00:00Z'}, namespaces={'n1': 'other/Thing'}, domains={})
+
+    def check(self, after):
+        saved = stores.inventory
+        stores.inventory = lambda: after
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                state = stores.State(Path(temp) / 's', new=True)
+                state.ledger['before'] = self.BEFORE
+                state.ledger['workers'] = copy.deepcopy(LEDGER['workers'])
+                state.save()
+                stores.check(state.dir)
+        finally:
+            stores.inventory = saved
+
+    def test_unchanged_account_passes(self):
+        self.check(copy.deepcopy(self.BEFORE))
+
+    def test_any_change_is_refused(self):
+        for change in (dict(workers={'other': '2026-12-24T00:00:00Z'}), dict(workers={}),
+                       dict(workers=dict(self.BEFORE['workers'], **{NAME: 'x'})), dict(namespaces={}),
+                       dict(domains={'a.example': 'present'})):
+            with self.assertRaises(stores.Refused, msg=change):
+                self.check(dict(self.BEFORE, **change))
+
+    def test_difference_names_the_other_worker(self):
+        lines = stores.differences(self.BEFORE, dict(self.BEFORE, workers={'other': 'later'}))
+        self.assertEqual(lines, ['workers: changed other: 2026-12-01T00:00:00Z -> later'])
 
 
 TEMPLATE = '''name = "pfwoo"
