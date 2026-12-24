@@ -29,9 +29,10 @@ import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAME
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
 import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
-import { checkSite, formatCheck } from './site-check.mjs';
+import { checkSite, checkStaticFiles, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, resolveSiteMap, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
-import { loadLocalPacks, packProblems, packBuildProblems, wpPackProblems } from './local-packs.mjs';
+import { loadLocalPacks, packsDirFor, packProblems, packBuildProblems, wpPackProblems } from './local-packs.mjs';
+import { loadLocalStatic, withStaticFiles } from './static-files.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
@@ -377,6 +378,13 @@ export function spikeTokenFor(env, warn = (m) => console.error(m)) {
 
 // fetched: the verified release bundle (bundle-fetch.mjs) when A_BUNDLE_DIR is unset, else undefined. Its modules and packs are
 // the buffers that were hashed, so nothing is read from a folder after the check (TM-NP1209-2).
+// What an upload says it sends: the packs, and the static files when there are any.
+function assetsLine(command, files) {
+  const packs = files.filter((f) => f.path.startsWith('/_pf/')).length;
+  const rest = files.length - packs;
+  return `${command}: uploading ${packs} remote pack file(s) (/_pf/)${rest ? ` and ${rest} static file(s)` : ''} as Worker assets.`;
+}
+
 async function buildCfg(parsed, env, fetched) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
   pageCacheProductTtl(pageCacheInputs(env));
@@ -458,6 +466,12 @@ async function buildCfg(parsed, env, fetched) {
       const wrong = await packBuildProblems(env);
       if (wrong.length) throw refused(`site add: ${wrong[0]}. Nothing was made.`);
     }
+    // pagefeather#4489: the static files, read before the first write. A local build with no archive is refused.
+    let statics = fetched?.static;
+    if (!fetched) {
+      try { statics = await loadLocalStatic(packsDirFor(env), ['a.', '']); }
+      catch (e) { throw refused(`site add: ${e.message}. Nothing was made.`); }
+    }
     // Approach A (#218/#241): PHP-WASM in the WORKER, managed MySQL via a
     // Hyperdrive binding. The entry is index-a-lean.js (it imports index.js and
     // sets the lean MySQL client); the bundle is built with ENGINE=a WOO=1.
@@ -507,9 +521,11 @@ async function buildCfg(parsed, env, fetched) {
     // `this`, not cfgA: addCommand hands provisionSite a COPY of the cfg ({...cfg, ...overrides}), and the packs must land on that.
     cfgA.attachRemotePacks = async function attachRemotePacks() {
       const got = remotePackConfig(env, fetched ? fetched.packs : await loadLocalPacks(env));
-      if (got.assets) this.assets = got.assets;
+      const { assets } = withStaticFiles(got, statics);
+      if (assets) this.assets = assets;
       this.resourceBindings = applyRemotePackBindings(this.resourceBindings, got);
     };
+    cfgA.staticSamples = statics?.samples;
     return cfgA;
   }
   throw new Error(`buildCfg: only kind 'wp' (b-dosql) and 'a' (approach A) are supported (c1 'shop' store retired #214), got ${kind}`);
@@ -752,7 +768,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
 // the bundle directory. --compat-date and --compat-flags change them on purpose.
 // One flag is added to the live ones: enable_request_signal (#4408), which every new site has. It is not added to a
 // --compat-flags list, nor beside disable_request_signal; the command warns then.
-export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {} } = {}) {
+export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {}, checkFetch, checkClock } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw refused('site update: set WFP_KV_ID and WFP_NAMESPACE. Nothing was uploaded.');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781
   const hostname = siteHostname(parsed.name, env);
@@ -843,6 +859,7 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   // pagefeather#4472: a kind a bundle's remote packs are read and checked before the first write. The new Worker reads
   // /_pf/<its build id>/, so an upload without them leaves it with no WordPress files.
   let remote = null;
+  let statics;
   // pagefeather#4472: the provisioning Worker attaches packs to kind wp sites too, and this command cannot send them again. An
   // upload would drop them from a site that works, with no rollback, so it is refused (pagefeather#4473).
   const packBound = kind === 'wp' ? live.filter((b) => b && ((b.type === 'assets' && b.name === 'ASSETS')
@@ -853,7 +870,10 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   try {
     const problems = useFetched ? [] : await (kind === 'a' ? packProblems(env) : wpPackProblems(dir, { update: true }));
     if (problems.length) throw new Error(`${problems.join('; ')}.`);
-    if (kind === 'a') remote = remotePackConfig(env, useFetched ? fetched.packs : await loadLocalPacks(env));
+    if (kind === 'a') {
+      statics = useFetched ? fetched.static : await loadLocalStatic(packsDirFor(env), ['a.', '']); // pagefeather#4489
+      remote = withStaticFiles(remotePackConfig(env, useFetched ? fetched.packs : await loadLocalPacks(env)), statics);
+    }
   } catch (e) { throw refused(`site update: ${e.message} Nothing was uploaded.`); }
   const oc = kind === 'wp' // pagefeather#2648
     ? objectCacheAtUpdate(live, env, { command: `pagefeather site update ${parsed.name} --edge cloudflare-wfp`, fail: (m) => { throw refused(`site update: ${m}`); } })
@@ -871,8 +891,8 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
     remote || { opcacheRemote: false, siteRemote: false });
   let assets;
   if (remote && remote.assets) {
-    err(`site update: uploading ${remote.assets.files.length} remote pack file(s) (/_pf/) as Worker assets.`);
-    assets = await uploadDispatchAssets(ctx, { ns, name: script, files: remote.assets.files, runWorkerFirst: remote.assets.runWorkerFirst });
+    err(assetsLine('site update', remote.assets.files));
+    assets = await uploadDispatchAssets(ctx, { ns, name: script, ...remote.assets });
   }
   const r = await updateNamespaceSite(ctx, {
     ns, name: parsed.name, mainModule, modules,
@@ -893,6 +913,16 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   out(compatLine('compatibility_flags', liveFlags.join(' '), compatibilityFlags.join(' '), flagSource));
   if (noSignal && !addSignal) out('  warning: without enable_request_signal this site never learns that a client left (#721).');
   if (placementNote) out(placementNote);
+  // pagefeather#4489: the upload replaced the static files, so ask the site for one of each.
+  if (statics && env.POST_CHECK !== '0') {
+    const check = await checkStaticFiles({
+      origin: `https://${hostname}`, samples: statics.samples, waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, log: err,
+      ...(checkFetch ? { fetchImpl: checkFetch, retryMs: 0 } : {}), ...(checkClock || {}),
+    });
+    err(formatCheck(check));
+    if (!check.ok) err(`site update ${parsed.name}: UPDATED, but the static file check FAILED (read it above). Run the update again; if it fails again, the site has no working stylesheets, scripts or images.`);
+    return { ...r, check };
+  }
   return r;
 }
 
@@ -1113,6 +1143,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     origin: `https://${cfg.hostname}`, token, kind: 'a',
     woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
     versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
+    staticFiles: cfg.staticSamples, // pagefeather#4489
     noSiteWaitMs: 75000, log: err, // pagefeather#1784: a 404 no-site is waited on at least 75 s (the larger of this and waitMs)
     ...(checkFetch ? { fetchImpl: checkFetch, settleMs: 0, retryMs: 0 } : {}),
     ...(checkClock || {}),
@@ -1161,7 +1192,7 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   const effective = (e) => printEffective(ctx, parsed, e, { hostname: parsed.name && e.WP_HOSTNAME ? siteHostname(parsed.name, e) : null });
   if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); } await hostnameCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'remove') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await removeCommand(ctx, parsed, env); return; }
-  if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
+  if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); const u = await updateCommand(ctx, parsed, env); if (u.check && !u.check.ok) process.exitCode = 1; return; }
   if (parsed.cmd === 'list') {
     const map = await resolveSiteMap(ctx, env);
     if (map.stop) throw stopped(map);

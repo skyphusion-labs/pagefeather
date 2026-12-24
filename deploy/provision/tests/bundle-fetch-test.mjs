@@ -10,6 +10,7 @@ import { addCommand, updateCommand, parseArgs } from '../cli.mjs';
 import { buildManifest } from '../../release/bundle-manifest.mjs';
 import { archivePackAssets } from '../../release/tests/pack-archive-fixture.mjs';
 import { assetContentHash } from '../cf.mjs';
+import { staticArchive } from './static-fixture.mjs';
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -42,7 +43,7 @@ async function makeRelease({ pad = 0, js = 'export default { fetch() { return ne
   files.set('a.remote-packs-index.json', index);
   files.set('a.manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
   files.set('a.NOTICE', Buffer.from('notice'));
-  files.set('a.wordpress-static.tar.gz', Buffer.alloc(5000, 1)); // never needed by a site: must never be requested
+  files.set('a.wordpress-static.tar.gz', staticArchive());
   const lines = [...files.keys()].sort().map((n) => `${sha(files.get(n))}  ${n}`).concat(extraSums);
   files.set('a.SHA256SUMS', Buffer.from(sumsText ?? lines.join('\n') + '\n'));
   return files;
@@ -122,7 +123,7 @@ const uploaded = async (api, name) => {
   ok('good: the modules are the release bytes, and the main module is the manifest\'s', got.mainModule === 'index-a-lean.js' && got.modules.length === 4 && got.modules.every((m) => Buffer.compare(m.content, files.get(`a.${m.name}`)) === 0));
   ok('good: the packs are loaded and checked', got.packs && got.packs.files.length === 2 && got.packs.buildId === 'BID');
   const asked = f.calls.map((c) => new URL(c.url).pathname.split('/').pop());
-  ok('good: only the files the site needs are fetched (no NOTICE, no static tarball)', !asked.includes('a.wordpress-static.tar.gz') && !asked.includes('a.NOTICE') && asked.includes('a.SHA256SUMS') && asked.includes('a.manifest.json') && asked.includes('a.oc-1.zip'));
+  ok('good: only the files the site needs are fetched, the static tarball among them (no NOTICE)', asked.includes('a.wordpress-static.tar.gz') && !asked.includes('a.NOTICE') && asked.includes('a.SHA256SUMS') && asked.includes('a.manifest.json') && asked.includes('a.oc-1.zip'));
   ok('good: every request is https on github.com first, then the asset host, redirect manual, user-agent the ONLY header',
     f.calls.every((c) => c.init.redirect === 'manual' && Object.keys(c.init.headers).join() === 'user-agent') && f.calls.every((c) => /^https:\/\/(github\.com\/skyphusion-labs\/pagefeather\/releases\/download\/v9\.9\.9\/a\.|release-assets\.githubusercontent\.com\/)/.test(c.url)));
   ok('good: the cache folder is mode 0700', (statSync(w.cache).mode & 0o777) === 0o700);
@@ -344,7 +345,7 @@ for (const [label, to] of [
   const wasm = await uploaded(api, 'c0ffee-php_8_3.wasm');
   ok('upload: the wasm module is the checked buffer', wasm && Buffer.compare(wasm, files.get('a.c0ffee-php_8_3.wasm')) === 0);
   const sess = api.calls.find((c) => /assets-upload-session$/.test(c.url));
-  ok('upload: the packs reached the asset session', sess && Object.keys(JSON.parse(sess.body).manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip');
+  ok('upload: the packs reached the asset session', sess && Object.keys(JSON.parse(sess.body).manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip,/wp-includes/css/dashicons.min.css,/wp-includes/images/w-logo-blue.png,/wp-includes/js/jquery/jquery.min.js');
   const w2 = makeWorld(files), f2 = fakeFetch(files);
   const good = await viaAdd(w2, f2);
   ok('add with no A_BUNDLE_DIR fetches, verifies and provisions (exit 0)', good.threw === null && good.r.exitCode === 0 && good.api.calls.length > 0 && f2.calls.length > 0);
@@ -380,7 +381,7 @@ for (const [label, to] of [
     };
     return { calls, ctx: { acct: 'ACCT', token: 'tok', fetchImpl }, body: () => body };
   };
-  const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', WP_HOSTNAME: 'acme.skyphusionwp.dev', PF_KV_WAIT_MS: '0' };
+  const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', WP_HOSTNAME: 'acme.skyphusionwp.dev', PF_KV_WAIT_MS: '0', POST_CHECK: '0' };
   const args = parseArgs(['update', 'acme', '--placement', 'azure:westus2']);
   const files = await makeRelease();
   const bad = Buffer.from(files.get('a.index-a-lean.js')); bad[3] ^= 1;
@@ -421,7 +422,7 @@ for (const [label, to] of [
   const got = await runWp(w, f).catch((e) => ({ err: e.message }));
   ok('wp good: the modules are the release bytes (unprefixed assets) and the kind is reported', got.kind === 'wp' && got.mainModule === 'index-a-lean.js' && got.modules?.length === 4 && got.modules.every((m) => Buffer.compare(m.content, wp.get(m.name)) === 0));
   ok('wp good: the packs are loaded and checked', got.packs && got.packs.files.length === 2 && got.packs.buildId === 'BID');
-  ok('wp good: SHA256SUMS first, no a.* asset and no NOTICE or static tarball requested', asked(f)[0] === 'SHA256SUMS' && asked(f).every((n) => !n.startsWith('a.') && n !== 'NOTICE' && n !== 'wordpress-static.tar.gz') && asked(f).includes('manifest.json') && asked(f).includes('oc-1.zip'));
+  ok('wp good: SHA256SUMS first, no a.* asset and no NOTICE requested, the static tarball is', asked(f)[0] === 'SHA256SUMS' && asked(f).every((n) => !n.startsWith('a.') && n !== 'NOTICE' ) && asked(f).includes('wordpress-static.tar.gz') && asked(f).includes('manifest.json') && asked(f).includes('oc-1.zip'));
   ok('wp good: every request is https on github.com first, redirect manual, user-agent the only header', f.calls.every((c) => c.init.redirect === 'manual' && Object.keys(c.init.headers).join() === 'user-agent'));
 
   // The approach-A path with the same two-digest pin: unchanged, and it never asks for an unprefixed asset.

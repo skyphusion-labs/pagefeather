@@ -6,6 +6,7 @@ process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { writeStatic } from './static-fixture.mjs';
 import { join } from 'node:path';
 import { addCommand } from '../cli.mjs';
 import { preflightAdd } from '../preflight.mjs';
@@ -25,6 +26,7 @@ async function makeBundle(name, { packs = true, emptyZips = true, mutate, builtF
   const out = join(root, name);
   mkdirSync(join(out, 'modules'), { recursive: true });
   mkdirSync(join(out, 'release'), { recursive: true });
+  writeStatic(join(out, 'release'));
   const oc = Buffer.from('opcache pack bytes'), st = Buffer.from('site pack bytes!!');
   writeFileSync(join(out, 'modules', 'index-a-lean.js'), `var build_id_default = "${builtFor}"; var packs = ${JSON.stringify([sha(oc), sha(st)])}; export default {}`);
   if (emptyZips) { writeFileSync(join(out, 'modules', 'site.zip'), EMPTY_ZIP); writeFileSync(join(out, 'modules', 'opcache.zip'), EMPTY_ZIP); }
@@ -94,7 +96,7 @@ const sessionFiles = (api) => {
   const { r, api, meta } = await add(b);
   const man = sessionFiles(api);
   ok('packs: exit 0', r.exitCode === 0);
-  ok('packs: both packs are in the asset upload session under /_pf/', man && Object.keys(man).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip');
+  ok('packs: both packs are in the asset upload session under /_pf/, with the static files (#4489)', man && Object.keys(man).filter((f) => f.startsWith('/_pf/')).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip' && Object.hasOwn(man, '/wp-includes/js/jquery/jquery.min.js'));
   ok('packs: the script upload carries the assets jwt and run_worker_first /_pf/*', meta.assets && meta.assets.jwt === 'SESSIONJWT' && JSON.stringify(meta.assets.config && meta.assets.config.run_worker_first) === '["/_pf/*"]');
   const oc = meta.bindings.find((x) => x.name === 'OPCACHE_REMOTE'), st = meta.bindings.find((x) => x.name === 'SITE_REMOTE');
   ok('packs: OPCACHE_REMOTE and SITE_REMOTE are on', oc && oc.text === 'on' && st && st.text === 'on');
@@ -110,7 +112,7 @@ const sessionFiles = (api) => {
 {
   const b = await makeBundle('nopacks', { packs: false, emptyZips: false });
   const { r, api, meta } = await add(b);
-  ok('no packs: exit 0, no asset upload, no ASSETS or remote bindings', r.exitCode === 0 && sessionFiles(api) === null && !names(meta).some((n) => n === 'ASSETS' || n === 'OPCACHE_REMOTE' || n === 'SITE_REMOTE') && !meta.assets);
+  ok('no packs: exit 0, only the static files go up, no remote bindings', r.exitCode === 0 && !Object.keys(sessionFiles(api)).some((f) => f.startsWith('/_pf/')) && Object.hasOwn(sessionFiles(api), '/wp-includes/css/dashicons.min.css') && !names(meta).some((n) => n === 'OPCACHE_REMOTE' || n === 'SITE_REMOTE') && names(meta).includes('ASSETS'));
 }
 // mismatches: refused before the Worker is uploaded
 async function refused(label, mutate, re) {

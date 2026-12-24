@@ -7,6 +7,7 @@
 // PF_SRC=<dir holding provision/, onboard/ and release/> runs the same cases against a copy.
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { writeStatic } from './static-fixture.mjs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -49,6 +50,7 @@ function api({ entries = {}, zoneName = ZNAME, scripts = ['site-alpha', 'site-be
     if (sc && method === 'GET') return scripts.includes(sc[1]) ? okJ({ script: { id: sc[1] } }) : res(404, { success: false, errors: [{ code: 10007 }] });
     if (method === 'POST' && /^\/zones\/[^/]+\/custom_hostnames$/.test(p)) return okJ({ id: 'CHID', status: 'pending', ssl: { status: 'pending_validation', validation_records: [] }, ownership_verification: { type: 'txt', name: '_cf-ownership.x', value: 'OWN' } });
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(p)) return okJ({ id: 'OCKV', title: 'oc' });
+    if (method === 'POST' && p.endsWith('/assets-upload-session')) return okJ({ jwt: 'SESSIONJWT', buckets: [] });
     if (method === 'GET' && /\/workers\/dispatch\/namespaces\/[^/?]+$/.test(p)) return okJ({});
     if (method === 'GET' && /\/dns_records\?/.test(p)) return okJ(dns);
     if (method === 'GET' && /\/hyperdrive\/configs\/[^/]+$/.test(p)) return okJ({ id: 'HD', caching: { disabled: true } });
@@ -125,7 +127,8 @@ ok('hostInZone: empty and missing are refused', !pre.hostInZone('', ZNAME) && !p
 // ---- 3. add: outside the zone and unset WP_HOSTNAME
 const bundle = mkdtempSync(join(tmpdir(), 'bind-host-'));
 mkdirSync(join(bundle, 'b'));
-writeFileSync(join(bundle, 'b', 'index-a-lean.js'), 'export default {}');
+writeFileSync(join(bundle, 'b', 'index-a-lean.js'), 'export default {}')
+writeStatic(join(bundle, 'release'));
 const addParsed = { cmd: 'add', kind: 'a', name: 'alpha', hyperdrive: 'HD', placement: 'none' };
 const addEnv = (extra = {}) => ENV({ A_BUNDLE_DIR: join(bundle, 'b'), POST_CHECK: '0', DNS_WAIT_S: '0', ...extra });
 const addRun = (a, env, tokenFile) => cli.addCommand(a.ctx, { ...addParsed, tokenFile }, env, { ...quiet, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });

@@ -6,6 +6,7 @@ import {
   cfFetch, sha256Hex, opError, assetContentHash, bytesToBase64,
   R2_ITEM_READ, R2_ITEM_WRITE, r2BucketResource,
 } from './cf.mjs';
+import { staticContentType } from './static-paths.mjs';
 
 export { assetContentHash };
 
@@ -150,23 +151,26 @@ export async function writeKVMapEntry(ctx, { kvId, key, value }) {
 }
 
 // The remote packs (#1036), on a dispatch-namespace script. Session, then one POST per bucket,
-// then the completion jwt for the script upload. files: [{ path, bytes, hash? }]. path is /_pf/...
+// then the completion jwt for the script upload. files: [{ path, bytes, hash? }]. path is /_pf/... (a pack) or a path
+// static-paths.mjs allows (a WordPress static file, pagefeather#4489), which is served with its own content type.
 // An empty bucket list means Cloudflare already has every file: the session jwt is the completion token.
 // https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/static-assets/
 // (read 2026-11-20).
 // ns unset: the assets session is on the account script path (a standalone Worker, `worker add --kind a`, #2280).
-export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirst = ['/_pf/*'] }) {
+export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirst = ['/_pf/*'], publicFiles = false, headers }) {
   if (!files || !files.length) throw new Error('uploadDispatchAssets: no files');
   const manifest = {};
   const ready = [];
   for (const f of files) {
-    if (!f || typeof f.path !== 'string' || !f.path.startsWith('/_pf/') || f.path.includes('..')) {
+    const pack = typeof f?.path === 'string' && f.path.startsWith('/_pf/') && !f.path.includes('..');
+    const type = pack ? 'application/octet-stream' : staticContentType(f?.path);
+    if (!type || Object.hasOwn(manifest, f.path)) {
       throw new Error(`uploadDispatchAssets: bad path ${f && f.path}`);
     }
     const hash = await assetContentHash(f.bytes, f.path);
     if (f.hash && f.hash !== hash) throw new Error(`uploadDispatchAssets: ${f.path} hash does not match its bytes`);
     manifest[f.path] = { hash, size: f.bytes.byteLength };
-    ready.push({ path: f.path, bytes: f.bytes, hash });
+    ready.push({ path: f.path, bytes: f.bytes, hash, type });
   }
   const session = await cfFetch(ctx.token, 'POST',
     `${ns ? `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}` : `/accounts/${ctx.acct}/workers/scripts/${name}`}/assets-upload-session`,
@@ -179,14 +183,14 @@ export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirs
     for (const hash of bucket) {
       const f = byHash.get(hash);
       if (!f) throw new Error(`uploadDispatchAssets: bucket hash ${hash} is not in the manifest`);
-      form.append(hash, new Blob([bytesToBase64(f.bytes)], { type: 'application/octet-stream' }));
+      form.append(hash, new Blob([bytesToBase64(f.bytes)], { type: f.type }));
     }
     const up = await cfFetch(jwt, 'POST', `/accounts/${ctx.acct}/workers/assets/upload?base64=true`,
       { body: form, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, assets are stored by content hash
     if (!up.ok) throw opError('uploadDispatchAssets upload', name, up);
     if (up.result && up.result.jwt) jwt = up.result.jwt;
   }
-  return { jwt, runWorkerFirst };
+  return { jwt, runWorkerFirst, publicFiles, headers };
 }
 
 // #1778: the Workers Cache config of a namespace script, exactly what wrangler 4.107.0 puts in the
@@ -209,7 +213,11 @@ export function pageCacheMetadata() {
 export const ASSETS_BINDING = { type: 'assets', name: 'ASSETS' };
 export const assetsMetadata = (assets) => ({
   jwt: assets.jwt,
-  config: { not_found_handling: 'none', run_worker_first: assets.runWorkerFirst || ['/_pf/*'] },
+  config: {
+    not_found_handling: 'none', run_worker_first: assets.runWorkerFirst || ['/_pf/*'],
+    // pagefeather#4489: with static files, each path is served as it is spelled, under the cache rules of the archive.
+    ...(assets.publicFiles ? { html_handling: 'none', ...(assets.headers ? { _headers: assets.headers } : {}) } : {}),
+  },
 });
 
 // 5. wp / b-dosql: upload the user Worker into the dispatch namespace. The

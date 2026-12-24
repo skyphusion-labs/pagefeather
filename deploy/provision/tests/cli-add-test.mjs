@@ -4,6 +4,7 @@ process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or
 import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync, chmodSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { writeStatic, staticResponse } from './static-fixture.mjs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // PF_SRC=<dir holding provision/ and onboard/> runs this suite against a copy (token-file-mutations.sh breaks one check in it).
@@ -18,7 +19,8 @@ const dir = mkdtempSync(join(tmpdir(), 'cli-add-test-'));
 const bundle = join(dir, 'bundle');
 const { mkdirSync } = await import('node:fs');
 mkdirSync(bundle);
-writeFileSync(join(bundle, 'index-a-lean.js'), 'export default {}');
+writeFileSync(join(bundle, 'index-a-lean.js'), 'export default {}')
+writeStatic(join(bundle, '..', 'release'));
 
 function fakeApi({ installFails = false, existing = null } = {}) {
   const calls = [];
@@ -26,6 +28,7 @@ function fakeApi({ installFails = false, existing = null } = {}) {
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body, headers: init.headers });
+    if (method === 'POST' && /assets-upload-session$/.test(url)) return res({ success: true, result: { jwt: 'SESSIONJWT', buckets: [] } });
     if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     if (method === 'POST' && url.endsWith('/_install')) {
       return installFails ? res({}, 503) : res({ out: '{"installed":true,"user_id":1}' });
@@ -248,6 +251,7 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
     return async (url, init = {}) => {
       if (clock - t0 < ms) return new Response('No site at this address.', { status: 404, headers: { 'x-wfp-error': 'no-site' } });
       const u = new URL(url); const op = (init.headers || {})['x-spike-token'] !== undefined;
+      const file = staticResponse(url); if (file) return file;
       if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
       if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
       if (op) return new Response('<html>', { status: 200, headers: { 'x-d1-failures': '0' } });
@@ -310,6 +314,7 @@ function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'POST' && /assets-upload-session$/.test(url)) return res({ success: true, result: { jwt: 'SESSIONJWT', buckets: [] } });
     if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     let m;
     if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });

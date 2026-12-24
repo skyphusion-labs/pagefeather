@@ -8,6 +8,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PACK_ARCHIVE, packArchiveSize, readPackArchive } from '../release/pack-archive.mjs';
+import { loadLocalStatic } from './static-files.mjs';
 import { assertPackIndex, assertPackPath, assertPackBytes, packSet, sha256HexBytes } from './remote-packs.mjs';
 
 const INDEX = 'remote-packs-index.json';
@@ -170,11 +171,15 @@ export async function packProblems(env) {
   let packs;
   try { packs = await loadLocalPacks(env); }
   catch (e) { return [`the remote packs in ${dir} cannot be used: ${e.message}. Rebuild the bundle (BUNDLE_ENGINE=a, with build-bundle.sh from a clone of the repository) and point A_PACKS_DIR at its release folder`]; }
-  if (packs) return [];
+  if (packs) {
+    try { await loadLocalStatic(dir, PREFIXES); } catch (e) { return [e.message]; } // pagefeather#4489
+    return [];
+  }
   const empty = await emptyZipModules(modulesDir);
   if (empty.length) {
     return [`${modulesDir} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no ${INDEX} was found in ${dir}. The site ${emptyZipEffect(empty).replace('503', '503 no-assets')}. `
       + `Set A_PACKS_DIR to the release folder of the same build (build-bundle.sh writes it next to modules), or rebuild with OPCACHE_REMOTE=0`];
   }
+  try { await loadLocalStatic(dir, PREFIXES); } catch (e) { return [e.message]; } // pagefeather#4489
   return [];
 }
