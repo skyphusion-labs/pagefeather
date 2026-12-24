@@ -50,7 +50,7 @@ operator:
 
   add inspect   --tenant T --site S --operation ID
   add finish    --tenant T --site S --operation ID [--yes]
-  add remove    --tenant T --site S --operation ID [--yes]
+  add remove    --tenant T --site S --operation ID [--yes] [--delete-finished-site]
   add settle    --tenant T --site S --operation ID --state STATE --evidence WORD
   add hand-over --tenant T --site S --operation ID [--out FILE]
                                   for a site add, local only. --config FILE: the configuration
@@ -134,7 +134,7 @@ const added = { '--tenant': 'tenant', '--site': 'site', '--operation': 'operatio
 Object.assign(only, {
   'add inspect': { ...added },
   'add finish': { ...added, '--yes': true },
-  'add remove': { ...added, '--yes': true },
+  'add remove': { ...added, '--yes': true, '--delete-finished-site': true },
   'add settle': { ...added, '--state': 'state', '--evidence': 'evidence' },
   'add hand-over': { ...added, '--out': 'out' },
 });
@@ -142,7 +142,7 @@ Object.assign(only, {
 for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
   '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret',
-  '--tenant-only': 'tenantOnly', '--yes': 'yes' };
+  '--tenant-only': 'tenantOnly', '--yes': 'yes', '--delete-finished-site': 'deleteFinishedSite' };
 
 // A passkey id is base64url of random bytes, so 1 in 4096 starts with "--" (#4088). It is a value when the
 // service accepts it as an id and no command has a flag of this name.
