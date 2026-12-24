@@ -2,6 +2,16 @@
 // An installed site is not touched: blogname stays whatever the owner set in WordPress.
 //   node --test runtime/tests/install-title.test.mjs
 import { INSTALL as install } from '../install-wordpress.mjs';
+import { WP_SQL_MODE } from '../../deploy/provision/provider-caps.mjs';
+
+// pagefeather#4514: the three failure texts of the schema check.
+const FIRST = 'WordPress core tables are incomplete or could not be read. ';
+const FIX = `set HYPERDRIVE_SQL_MODE=${WP_SQL_MODE}`;
+const SCHEMA_TEXT = {
+	read: `${FIRST}The table check failed: check the database connection, then deploy again.`,
+	fresh: `${FIRST}A strict sql_mode can be the cause: ${FIX} and install again with a new, empty database.`,
+	repeat: `${FIRST}Do not delete a database that has data. If this is a first install that failed before, a strict sql_mode can be the cause: ${FIX} and use a new, empty database.`,
+};
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -115,6 +125,8 @@ for (const existing of [false, true]) {
 		['#3806 no required tables', 'shop_', null, false, false, 'empty'],
 		['#3806 null table list', 'shop_', null, false, false, 'null'],
 		['#3806 false table list', 'shop_', null, false, false, 'false'],
+		['#4514 failed table query', 'shop_', null, false, false, 'query'],
+		['#4514 failed mode query', 'Shop_', '1', true, false, 'modequery'],
 		['#3798 complete', 'shop_', null, false, true],
 		['#3798 incomplete', 'shop_', '1', true, false],
 		['#3804 folded names', 'Shop_', '1', false, true],
@@ -129,15 +141,18 @@ for (const existing of [false, true]) {
 				.replaceAll('@unlink', 'fixture_unlink');
 			const fixture = `<?php
 class Hyperdrive_WPDB {
+	public $last_error = '';
 	function tables() {
 		${failure === 'empty' ? 'return array();' : ''}
 		return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
 	function get_var($sql) {
 		if ($sql !== 'SELECT @@lower_case_table_names') exit(13);
+		${failure === 'modequery' ? "$this->last_error = 'gone';" : ''}
 		return ${JSON.stringify(mode)};
 	}
 	function get_col($sql) {
 		if ($sql !== 'SHOW TABLES') exit(11);
+		${failure === 'query' ? "$this->last_error = 'gone'; return array();" : ''}
 		${failure === 'null' || failure === 'false' ? 'return ' + failure + ';' : ''}
 		return ${partial ? "array('shop_options','wp_posts','wp_users')" : "array('shop_options','shop_posts','shop_users')"};
 	}
@@ -159,7 +174,14 @@ function wp_check_password($pw, $hash, $id) { return ${matches}; }
 			// pagefeather#4032: the answer says if the stored admin password is this request's.
 			if (result.installed === true) assert.equal(result.password_set, matches);
 			assert.equal(result.installed, !accepted ? false : existing ? 'already' : true);
-			if (!accepted) assert.match(result.error, /incomplete/i);
+			if (!accepted) {
+				// A read that failed says nothing about sql_mode. The unreadable mode of #3804 is one.
+				const unread = failure !== undefined || (partial === false && mode === null);
+				const kind = unread ? 'read' : existing ? 'repeat' : 'fresh';
+				assert.equal(result.error, SCHEMA_TEXT[kind]);
+				assert.equal(result.new_install, kind === 'fresh');
+				assert.ok(result.error.length <= 300, `${result.error.length} characters`);
+			}
 		});
 	}
 }

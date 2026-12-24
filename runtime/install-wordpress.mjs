@@ -1,23 +1,39 @@
 export const INSTALL = `<?php
 // #3798: siteurl can exist after MySQL rejected part of the schema.
 // Check the active prefix on both the first install and subsequent retries.
-function pagefeather_check_install_schema() {
+// pagefeather#4514: three texts, one for each case. $new_install is true only for the check after wp_install. A partly
+// made database stays partly made, so a second try of a failed first install lands in the installed case, which is
+// also the case of a live site: that text never says to leave a database that has data.
+function pagefeather_check_install_schema( $new_install = false ) {
 	global $wpdb;
 	if ( ! ( $wpdb instanceof Hyperdrive_WPDB ) ) { return; }
 	$required = $wpdb->tables();
 	$found = $wpdb->get_col( 'SHOW TABLES' );
+	// A failed query answers an empty list and sets last_error.
+	$unread = ! $required || ! is_array( $found ) || ! empty( $wpdb->last_error );
+	$missing = $unread ? array() : array_diff( $required, $found );
 	// #3804: only fold a mismatch when MySQL confirms case-insensitive names.
-	$missing = $required && is_array( $found ) ? array_diff( $required, $found ) : null;
 	if ( $missing ) {
 		$mode = (string) $wpdb->get_var( 'SELECT @@lower_case_table_names' );
-		if ( '1' === $mode || '2' === $mode ) {
+		if ( '' === $mode || ! empty( $wpdb->last_error ) ) {
+			$unread = true;
+		} elseif ( '1' === $mode || '2' === $mode ) {
 			$missing = array_diff( array_map( 'strtolower', $missing ), array_map( 'strtolower', $found ) );
 		}
 	}
-	if ( array() !== $missing ) {
-		echo json_encode( array( 'installed' => false, 'error' => 'WordPress core tables are incomplete or could not be read.' ) );
-		exit;
+	if ( ! $unread && ! $missing ) { return; }
+	$text = 'WordPress core tables are incomplete or could not be read. ';
+	$fix = 'set HYPERDRIVE_SQL_MODE=ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+	if ( $unread ) {
+		$text .= 'The table check failed: check the database connection, then deploy again.';
+	} elseif ( $new_install ) {
+		$text .= 'A strict sql_mode can be the cause: ' . $fix . ' and install again with a new, empty database.';
+	} else {
+		$text .= 'Do not delete a database that has data. If this is a first install that failed before, a strict sql_mode can be the cause: ' . $fix . ' and use a new, empty database.';
 	}
+	// The deploy shows at most 300 characters (deploy/provision/ops.mjs and deploy/install.sh).
+	echo json_encode( array( 'installed' => false, 'new_install' => $new_install && ! $unread, 'error' => $text ) );
+	exit;
 }
 
 define( 'WP_INSTALLING', true );
@@ -44,7 +60,7 @@ $title = trim( (string) @file_get_contents( '/tmp/site-title' ) );
 @unlink( '/tmp/site-title' );
 if ( $title === '' ) { echo json_encode( array( 'installed' => false, 'error' => 'site title missing' ) ); exit; }
 $r = wp_install( $title, 'admin', $admin_email, false, '', $pw );
-pagefeather_check_install_schema();
+pagefeather_check_install_schema( true );
 $tz = trim( (string) @file_get_contents( '/tmp/site-timezone' ) );
 @unlink( '/tmp/site-timezone' );
 if ( $tz === '' || ! in_array( $tz, timezone_identifiers_list(), true ) ) {

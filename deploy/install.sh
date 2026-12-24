@@ -220,13 +220,29 @@ def retryable(st, parsed):
         return True
     return False
 
+def site_said(buf):
+    # pagefeather#4514: the installer's own error text. PHP can print error HTML before the answer, so it is read from
+    # the end of the output. The text comes from the site: it is only printed, cleaned and capped, never run.
+    try:
+        out = json.loads(buf.decode("utf-8"))["out"]
+        said = json.loads(out[out.rindex('{"installed":'):])
+        error = said["error"]
+        if said["installed"] is not False or not isinstance(error, str):
+            return ""
+    except (ValueError, KeyError, TypeError, AttributeError, UnicodeError):
+        return ""
+    error = redact(error)
+    return "".join(ch if ch.isprintable() else " " for ch in error).strip()[:300]
+
 def fail(st, when):
     if when == "after":
         head = "install failed after %ss: " % elapsed
     else:
         head = "install failed: "
-    sys.stderr.write(head + "last status %s; body: %s%s\n" % (
-        show_status(st), body_prefix(raw), deployment_clause(note_path)))
+    said = site_said(raw)
+    what = "the site said: " + said if said else "body: " + body_prefix(raw)
+    sys.stderr.write(head + "last status %s; %s%s\n" % (
+        show_status(st), what, deployment_clause(note_path)))
 
 if mode == "report-after":
     fail(status, "after")

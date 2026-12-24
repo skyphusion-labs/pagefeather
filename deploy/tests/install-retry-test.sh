@@ -43,6 +43,9 @@ OK = json.dumps({"bootMs": 1, "ms": 57, "out": json.dumps({"installed": True, "u
 ALREADY = json.dumps({"bootMs": 1, "ms": 4, "out": json.dumps({"installed": "already"}), "errors": "", "d1": {}}).encode()
 NOTSET = json.dumps({"bootMs": 1, "ms": 6, "out": json.dumps({"installed": True, "password_set": False, "user_id": 1}), "errors": "", "d1": {}}).encode()
 BAD = json.dumps({"bootMs": 1, "ms": 2, "out": json.dumps({"installed": False, "error": "admin password missing or shorter than 12"}), "errors": "", "d1": {}}).encode()
+# pagefeather#4514: PHP error HTML before the answer, and an error text that tries a shell expansion and terminal escapes.
+SCHEMA_TEXT = ("WordPress core tables are incomplete or could not be read. $(echo ran) `echo ran` \x1b[31m\x07\x9b " + "x" * 150 + " set HYPERDRIVE_SQL_MODE=END")
+SCHEMA = json.dumps({"bootMs": 1, "ms": 2, "out": '<div id="error"><p class="wpdberror">WordPress database error</p></div>' + json.dumps({"installed": False, "new_install": True, "error": SCHEMA_TEXT}, separators=(",", ":")), "errors": "", "d1": {}}).encode()
 n = {"i": 0}
 
 class H(BaseHTTPRequestHandler):
@@ -94,6 +97,8 @@ class H(BaseHTTPRequestHandler):
             self.answer(200, b"not-json", VERSION_OLD, "text/plain")
         elif mode == "fail-json":
             self.answer(200, BAD, VERSION_OLD, "application/json")
+        elif mode == "schema":
+            self.answer(200, SCHEMA, VERSION_NEW, "application/json")
         elif mode == "not-set":
             self.answer(200, NOTSET, VERSION_NEW, "application/json")
         elif mode == "already":
@@ -236,6 +241,12 @@ sh "$ROOT/runtime/tests/engine-src.sh" > "$T/engine.js"
 ok "a refused spike stays the plain 403, with no build id" \
   "$(grep -c "return new Response('forbidden', { status: 403 });" "$T/engine.js") $(grep -c 'spikeForbidden' "$T/engine.js" || true) $(grep -c 'x-worker-version' "$T/engine.js" || true)" "7 0 0"
 ok "install.sh does not read x-worker-version" "$(grep -c 'x-worker-version' "$ROOT/deploy/install.sh" || true)" "0"
+
+echo "4514. the installer's own error, after PHP error HTML"
+run_install schema INSTALL_WAIT_S=30 INSTALL_INTERVAL_S=0
+want=$(python3 -c 'print("install failed: last status 200; the site said: WordPress core tables are incomplete or could not be read. $(echo ran) `echo ran`  [31m   " + "x" * 150 + " set HYPERDRIVE_SQL_MODE=END")')
+ok "4514: the whole text is shown, as data, with no control character" "$(grep -cxF -- "$want" "$T/err")" "1"
+ok "4514: exit non-zero, one post" "$(cat "$T/rc") $(posts)" "1 1"
 
 # #605: deploy/wfp's site add installs through the SAME helper (one check, no drift): its own one-read check took a
 # cut-off answer as a failure and an answer that said installed false as a pass.
