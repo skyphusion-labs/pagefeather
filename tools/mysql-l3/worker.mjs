@@ -4,11 +4,12 @@
 // The one allowed account is named by its full id, and the token must reach that account and no other.
 //
 //   node tools/mysql-l3/worker.mjs run --out <build folder> --variant P|T --case g|n|u|s|e|nx
-//   node tools/mysql-l3/worker.mjs destroy --out <build folder>
+//   node tools/mysql-l3/worker.mjs destroy
+//   node tools/mysql-l3/worker.mjs clean --out <build folder>      removes T from the build folder, keeps the records
 // Environment: PF_L3_ACCOUNT (the account id in the change request) and CLOUDFLARE_API_TOKEN.
 import { randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve4 } from 'node:dns/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -21,7 +22,7 @@ const CASES = { P: ['g', 'n', 'u', 's', 'e', 'nx'], T: ['g', 'n', 'u', 's', 'e']
 
 export function checkEnv(env) {
 	refuseRelease(env);
-	const real = Object.keys(env).filter((k) => k.startsWith('MYSQL_'));
+	const real = Object.keys(env).filter((k) => /^(MYSQL_|HYPERDRIVE|TF_VAR_)|SECRETS_FILE/.test(k));
 	need(!real.length, `refused: a real database variable is set (${real.join(', ')})`);
 	const account = env.PF_L3_ACCOUNT ?? '';
 	need(/^[0-9a-f]{32}$/.test(account) && env.CLOUDFLARE_API_TOKEN, 'refused: set PF_L3_ACCOUNT (the full id in the change request) and CLOUDFLARE_API_TOKEN');
@@ -35,6 +36,9 @@ export async function checkReach(cf, account) {
 	const reached = (await cf.json('/accounts?per_page=50')).map((a) => a.id);
 	need(reached.length === 1 && reached[0] === account, `refused: the token reaches ${reached.length} account(s), and it must reach the allowed one only`);
 }
+
+// What deploy and tail get, and nothing else.
+export const childEnv = (env, account) => ({ ...buildEnv(env), CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN });
 
 export function hostFor(variant, kase, zone, random = randomBytes(6).toString('hex')) {
 	need(CASES[variant]?.includes(kase), `refused: no case ${kase} for variant ${variant}`);
@@ -107,7 +111,9 @@ export async function readSurface(cf, account) {
 	need(domains.length === 0, 'refused: the Worker has a custom domain');
 	const cron = await cf.json(`${base}/scripts/${NAME}/schedules`);
 	need(cron.schedules.length === 0, 'refused: the Worker has a Cron Trigger');
-	for (const zone of await cf.json(`/zones?account.id=${account}&per_page=50`)) {
+	const zones = await cf.json(`/zones?account.id=${account}&per_page=50`);
+	need(zones.length < 50, 'refused: 50 zones or more, so not every route can be read');
+	for (const zone of zones) {
 		const routes = await cf.json(`/zones/${zone.id}/workers/routes`);
 		need(!routes.some((r) => r.script === NAME), 'refused: the Worker has a route');
 	}
@@ -115,8 +121,47 @@ export async function readSurface(cf, account) {
 
 export const reasons = (tail) => [...tail.matchAll(/mysql-direct-failure\\?",\\?"reason\\?":\\?"([a-z_]+)\\?",\\?"errno\\?":(\d+)/g)].map((m) => ({ reason: m[1], errno: Number(m[2]) }));
 
-// How many of this run's requests the log tail delivered.
-export const delivered = (tail, marks) => marks.filter((m) => tail.includes(`l3=${m}`)).length;
+// The events of `wrangler tail --format json`: JSON objects one after another, on many lines.
+export function events(text) {
+	const out = [];
+	let depth = 0;
+	let start = 0;
+	let quoted = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (quoted) {
+			if (c === '\\') i++;
+			else if (c === '"') quoted = false;
+		} else if (c === '"' && depth) quoted = true;
+		else if (c === '{') {
+			if (!depth++) start = i;
+		} else if (c === '}' && depth && !--depth) {
+			try {
+				out.push(JSON.parse(text.slice(start, i + 1)));
+			} catch {
+				// not an event
+			}
+		}
+	}
+	return out;
+}
+
+// For each request of the run: the reasons its own events logged, or null when the tail delivered no event of it.
+export function perRequest(text, marks) {
+	const all = events(text);
+	return marks.map((mark) => {
+		const own = all.filter((e) => e.event?.request?.url?.includes(`l3=${mark}`));
+		return own.length ? reasons(JSON.stringify(own.map((e) => e.logs))) : null;
+	});
+}
+
+// T is only in the build folder for the proof. The records stay.
+export function clean(out) {
+	need(out && existsSync(join(out, 'build-record.json')), 'refused: --out is not a build folder');
+	const gone = ['t', 'bundle-t', 'up-T', 'dummy-secrets.json'].map((name) => join(out, name));
+	for (const path of gone) rmSync(path, { recursive: true, force: true });
+	need(!gone.some((path) => existsSync(path)), 'refused: T is still in the build folder');
+}
 
 function record(out) {
 	return JSON.parse(readFileSync(join(out, 'build-record.json'), 'utf8'));
@@ -148,10 +193,10 @@ async function run({ out, variant, case: kase }, env = process.env) {
 	const secrets = join(out, 'dummy-secrets.json');
 	const dummy = () => randomBytes(24).toString('hex');
 	writeFileSync(secrets, JSON.stringify({ MYSQL_DIRECT_HOST: host, MYSQL_DIRECT_DATABASE: 'l3db', MYSQL_DIRECT_USER: 'l3user', MYSQL_DIRECT_PASSWORD: dummy(), WP_SALT: dummy(), SPIKE_TOKEN: dummy() }), { mode: 0o600 });
-	const childEnv = { ...buildEnv(env), CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN };
+	const forChild = childEnv(env, account);
 	const wr = join(tree, 'deploy/wr');
 	try {
-		execFileSync(wr, ['deploy', '--config', conf, '--secrets-file', secrets], { env: childEnv, stdio: 'inherit' });
+		execFileSync(wr, ['deploy', '--config', conf, '--secrets-file', secrets], { env: forChild, stdio: 'inherit' });
 	} finally {
 		rmSync(secrets, { force: true });
 	}
@@ -159,7 +204,7 @@ async function run({ out, variant, case: kase }, env = process.env) {
 	await readSurface(cf, account);
 	// The new version and its secrets take a moment to serve everywhere. The case's own server name shows a stale one.
 	await sleep(30000);
-	const tail = spawn(wr, ['tail', NAME, '--format', 'json'], { env: childEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+	const tail = spawn(wr, ['tail', NAME, '--format', 'json'], { env: forChild, stdio: ['ignore', 'pipe', 'inherit'] });
 	let text = '';
 	tail.stdout.on('data', (d) => (text += d));
 	const statuses = [];
@@ -177,7 +222,7 @@ async function run({ out, variant, case: kase }, env = process.env) {
 	} finally {
 		tail.kill('SIGINT');
 	}
-	const result = { variant, case: kase, start, end: new Date().toISOString(), statuses, tailed: delivered(text, marks), reasons: reasons(text), sha256: built[variant].sha256, workersBefore: before, workersAfter: await scripts(cf, account) };
+	const result = { variant, case: kase, start, end: new Date().toISOString(), statuses, requests: perRequest(text, marks), reasons: reasons(text), sha256: built[variant].sha256, workersBefore: before, workersAfter: await scripts(cf, account) };
 	appendFileSync(join(out, 'requests.jsonl'), JSON.stringify(result) + '\n');
 	console.log(JSON.stringify(result));
 }
@@ -193,8 +238,17 @@ export async function destroy(cf, account) {
 
 main(import.meta, async () => {
 	const [command, ...rest] = process.argv.slice(2);
-	if (command === 'run') return run(args(rest));
-	need(command === 'destroy', 'refused: run or destroy');
+	if (command === 'run') {
+		return run(args(rest)).catch((e) => {
+			console.error('A test Worker may be deployed: worker.mjs destroy is still owed.');
+			throw e;
+		});
+	}
+	if (command === 'clean') {
+		clean(args(rest).out);
+		return console.log('read back: no T in the build folder');
+	}
+	need(command === 'destroy', 'refused: run, destroy or clean');
 	const account = checkEnv(process.env);
 	console.log(JSON.stringify(await destroy(api(process.env), account)));
 });

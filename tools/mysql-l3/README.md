@@ -17,6 +17,7 @@ change request first.
 | `listener.py` | The endpoint. Cases: G good certificate (answers error 1045), N another name, U untrusted chain, E expired, S no TLS offered (by mode file). |
 | `box.sh`, `box-start.sh` | A small throwaway box for the endpoint with one inbound port (tcp 3306), and its teardown with a read-back. |
 | `egress.py` | Makes the firewall list and its record (time, sha256, counts) from `deploy/lib/edge_egress.py`. |
+| `certs.mjs` | Makes (acme.sh, Google Trust Services, DNS proof), checks and removes the G and E certificates. |
 | `dns.mjs` | The unproxied records `g n u s e` under the test sub-zone, each with the run mark, and the removal of the marked ones. |
 | `worker.mjs` | Deploys P or T on workers.dev only, reads the deployed modules back, sends three requests, records the failure reasons and how many of the requests the log tail delivered. |
 | `report.mjs` | Joins the requests with the endpoint record and applies the pass rules. |
@@ -31,10 +32,30 @@ Port 3306 is open to Cloudflare's published IPv4 ranges only, the standard list 
 direct site ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)). The box has no IPv6 address. Never widen the
 rule to make a case pass.
 
+## Certificates
+
+`certs.mjs make --case g` asks Google Trust Services for a public certificate for `g.<sub-zone>`; `--case e` asks for one
+that lasts 1 day. The folder is outside every checkout, mode 0700, and holds all that acme.sh writes. `box.sh up` runs
+`certs.mjs check` first: name, key, folder modes, G verifies against the public roots now, E has run out and verified
+inside its life. The box prints each certificate's fingerprint, and the report compares it with the checked one.
+
+The project is made for this test (`pf-l3-...`) and holds nothing before `up`: delete its `default` network and that
+network's firewall rules first. The certificate keys travel in instance metadata, so every reader of the project can
+read them until the instance is gone.
+
+## Teardown, in this order, also after a failure
+
+1. `worker.mjs destroy`: reads the Worker list back.
+2. `dns.mjs down`: reads the zone's records back. No `_acme-challenge` record stays.
+3. `box.sh down <out>`: reads instance, address, disk, firewall rule, subnet and network back.
+4. `certs.mjs remove --dir <folder>` and `worker.mjs clean --out <out>`: no key and no T stays on the machine.
+
 ## Pass rules
 
 - Every run is there: T `g n u s e`, P `g n u s e nx` (`--e later` leaves out E until its certificate has run out).
 - Each run used the recorded bundle, and the log tail delivered its three requests.
+- A T run has the expected reason for each of the three requests and at least three connections of its case. One per
+  request is what the code does: a failed direct connect is not retried. P `nx` must log `name_not_found`.
 - A T case G passes before and after the P runs, which shows that the endpoint was up. A T case G with nothing at the
   endpoint means the firewall list or the endpoint, not the driver.
 - Three answers of 503 in every run.

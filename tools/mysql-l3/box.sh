@@ -4,6 +4,8 @@
 # direct site's database is (deploy/azure-mysql/README.md, "Plan the Cloudflare Worker TCP allowlist"), read fresh by
 # the same generator. IPv4 only: the box has no IPv6 address. Never widen the rule to make a case pass.
 # NOTHING here runs before the change request for the live parts is approved.
+# The project is one made for this test (pf-l3-...), and up refuses one that already holds anything. The keys travel
+# in instance metadata: every reader of the project can read them until the instance is gone.
 #   PF_L3_PROJECT=... box.sh up <sub-zone> <folder with g.pem g.key [e.pem e.key]> <out folder>   prints the address
 #   PF_L3_PROJECT=... box.sh mode tls|S | log | down [out folder]
 # up writes egress-record.json (for the run record) and egress-ranges.txt in the out folder. The list file stays until
@@ -11,6 +13,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 P=${PF_L3_PROJECT:?set PF_L3_PROJECT}
+case "$P" in pf-l3-?*) ;; *) echo "box.sh: the project is not one made for this test (pf-l3-...)" >&2; exit 2 ;; esac
 ZONE=${PF_L3_ZONE:-us-central1-a}
 REGION=${ZONE%-*}
 N=l3-endpoint
@@ -30,7 +33,8 @@ case "${1:-}" in
     sub=${2:?sub-zone} certs=${3:?certificate folder} out=${4:?out folder}
     [ -d "$out" ] || { echo "box.sh: $out is not a folder" >&2; exit 2; }
     [ ! -e "$out/egress-ranges.txt" ] || { echo "box.sh: $out has the list of a box that was not torn down" >&2; exit 2; }
-    for f in g.pem g.key; do [ -s "$certs/$f" ] || { echo "box.sh: $certs/$f is missing" >&2; exit 2; }; done
+    # The names, keys, dates and public chains of G and E, and the folder itself.
+    node "$HERE/certs.mjs" check --dir "$certs" --sub-zone "$sub" --out "$out" >&2
     work=$(mktemp -d "${TMPDIR:-/tmp}/l3-box.XXXXXX")
     trap 'rm -rf "${work:?}"' EXIT
     umask 077
@@ -45,6 +49,12 @@ case "${1:-}" in
     python3 -I "$egress" cloudflare-hyperdrive --family ipv4 --output "$work/standard.json"
     python3 -I "$egress" cloudflare-direct --family ipv4 --output "$work/direct.json"
     python3 -I "$HERE/egress.py" "$work/standard.json" "$work/direct.json" "$out"
+    # The project holds nothing, so that down can only find what this run made.
+    absent instance compute instances list >&2
+    absent address compute addresses list >&2
+    absent disk compute disks list >&2
+    absent 'firewall rule' compute firewall-rules list >&2
+    absent network compute networks list --filter="name=$N" >&2
     files="l3-listener=$HERE/listener.py,l3-g-pem=$certs/g.pem,l3-g-key=$certs/g.key,l3-u-pem=$work/u.pem,l3-u-key=$work/u.key"
     [ ! -s "$certs/e.pem" ] || files="$files,l3-e-pem=$certs/e.pem,l3-e-key=$certs/e.key"
     gc compute networks create "$N" --subnet-mode=custom >&2

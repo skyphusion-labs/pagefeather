@@ -2,8 +2,8 @@
 //   node --import ./runtime/tests/fixtures/lean/register.mjs --test tools/mysql-l3/tests/l3.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { X509Certificate, createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,8 +12,9 @@ import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { ENDPOINT, addRow, checkClean, checkSubZone, proveBundles, proveOneRow, refuseRelease, render, rowTo } from '../build.mjs';
 import { checkZoneEnv, down, names, up } from '../dns.mjs';
-import { connections, firewall, judge, report } from '../report.mjs';
-import { checkEnv, checkReach, delivered, destroy, hostFor, readContent, readSurface, reasons, testConfig } from '../worker.mjs';
+import { certificates, connections, firewall, judge, report } from '../report.mjs';
+import { chains, check, make, remove } from '../certs.mjs';
+import { checkEnv, checkReach, childEnv, clean, destroy, events, perRequest, hostFor, readContent, readSurface, reasons, testConfig } from '../worker.mjs';
 import { connectDirect, directFailure } from '../../../runtime/mysql-transport.mjs';
 import { LeanMysql } from '../../../runtime/mysql-lean.js';
 
@@ -108,6 +109,9 @@ test('the test deploy: the one named account, no real database variable, hosts u
 	]) {
 		assert.throws(() => checkEnv({ ...env, ...extra }), /refused/, JSON.stringify(extra));
 	}
+	for (const name of ['HYPERDRIVE_ID', 'TF_VAR_password', 'AZURE_SECRETS_FILE']) assert.throws(() => checkEnv({ ...env, [name]: 'x' }), /real database variable/, name);
+	const child = childEnv({ ...env, HOME: '/h', PATH: '/p', TMPDIR: '/t', LANG: 'C', NPM_TOKEN: 'x', MYSQL_PASSWORD: 'x' }, env.PF_L3_ACCOUNT);
+	assert.deepEqual(Object.keys(child).sort(), ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'HOME', 'LANG', 'PATH', 'TMPDIR']);
 	assert.throws(() => checkEnv({ CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), CLOUDFLARE_API_TOKEN: 't' }), /PF_L3_ACCOUNT/, 'the account is named apart');
 	assert.equal(hostFor('T', 'g', Z), `g.${Z}`);
 	assert.match(hostFor('P', 'nx', Z), /^l3-[0-9a-f]{12}\.mysql\.database\.azure\.com$/);
@@ -239,7 +243,7 @@ function issue(name, signer, { expired = false } = {}) {
 	writeFileSync(join(certs, `${name}.ext`), `subjectAltName=DNS:${name}.${Z}\nbasicConstraints=CA:FALSE\n`);
 	if (!expired) return openssl('x509', '-req', '-in', `${name}.csr`, '-CA', `${signer}.pem`, '-CAkey', `${signer}.key`, '-CAcreateserial', '-days', '2', '-extfile', `${name}.ext`, '-out', `${name}.pem`);
 	// x509 takes no past end date, so ca signs this one.
-	writeFileSync(join(certs, 'ca.cnf'), '[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nserial=serial\nnew_certs_dir=.\ndefault_md=sha256\npolicy=p\n[p]\ncommonName=supplied\n');
+	writeFileSync(join(certs, 'ca.cnf'), '[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nserial=serial\nnew_certs_dir=.\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\ncommonName=supplied\n');
 	writeFileSync(join(certs, 'index.txt'), '');
 	writeFileSync(join(certs, 'serial'), '01\n');
 	openssl('ca', '-batch', '-notext', '-config', 'ca.cnf', '-cert', `${signer}.pem`, '-keyfile', `${signer}.key`, '-startdate', '20200101000000Z', '-enddate', '20200102000000Z', '-extfile', `${name}.ext`, '-in', `${name}.csr`, '-out', `${name}.pem`);
@@ -362,28 +366,50 @@ test('the record holds no payload and no peer address', () => {
 const rec = { P: { sha256: 'p'.repeat(64) }, T: { sha256: 't'.repeat(64) } };
 const at = (s) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
 const conn = (extra) => ({ t: at(5), case: 'N', pre: 36, tls: false, inside: 0, sni: null, open: 1, ...extra });
-const run = (variant, kase, reason, errno = 0, from = 0) => ({ variant, case: kase, start: at(from), end: at(from + 10), statuses: [503, 503, 503], tailed: 3, sha256: rec[variant].sha256, reasons: reason ? [{ reason, errno }] : [] });
+const run = (variant, kase, reason, errno = 0, from = 0) => {
+	const one = reason ? [{ reason, errno }] : [];
+	return { variant, case: kase, start: at(from), end: at(from + 10), statuses: [503, 503, 503], requests: [one, one, one], sha256: rec[variant].sha256, reasons: [...one, ...one, ...one] };
+};
+const three = (c) => [c, c, c];
 
 test('the report applies the pass rules', () => {
 	const verdict = (r, seen) => judge(r, seen, rec).verdict;
-	assert.equal(verdict(run('T', 'n', 'tls_refused'), [conn()]), 'pass');
-	assert.match(verdict(run('T', 'n', 'tls_refused'), [conn(), conn({ case: '-', inside: 1 })]), /inside TLS/, 'a stranger too');
-	assert.match(verdict(run('T', 'n', 'tls_refused'), [conn({ pre: 80 })]), /before TLS/);
-	assert.match(verdict(run('T', 'n', 'tls_refused'), []), /no connection/);
+	assert.equal(verdict(run('T', 'n', 'tls_refused'), three(conn())), 'pass');
+	assert.match(verdict(run('T', 'n', 'tls_refused'), [conn(), conn()]), /saw 2 connections of this case, not 3/);
+	const silent = run('T', 'n', 'tls_refused');
+	silent.requests = [silent.requests[0], silent.requests[1], []];
+	assert.match(verdict(silent, three(conn())), /for each request/);
+	assert.equal(judge(silent, three(conn()), rec).answered, 2);
+	assert.equal(verdict(run('P', 'nx', 'name_not_found'), []), 'pass');
+	assert.match(verdict(run('P', 'nx', 'tcp_refused'), []), /not name_not_found; C18 item 6 is not met/);
+	assert.match(verdict(run('T', 'n', 'tls_refused'), [...three(conn()), conn({ case: '-', inside: 1 })]), /inside TLS/, 'a stranger too');
+	assert.match(verdict(run('T', 'n', 'tls_refused'), three(conn({ pre: 80 }))), /before TLS/);
+	assert.match(verdict(run('T', 'n', 'tls_refused'), []), /saw 0 connections/);
 	assert.match(verdict(run('T', 'n', 'auth_refused'), [conn()]), /reason is not/);
-	assert.equal(verdict(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true, inside: 90 })]), 'pass');
-	assert.match(verdict(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true })]), /no login/);
+	assert.equal(verdict(run('T', 'g', 'auth_refused', 1045), three(conn({ case: 'G', tls: true, inside: 90 }))), 'pass');
+	assert.match(verdict(run('T', 'g', 'auth_refused', 1045), three(conn({ case: 'G', tls: true }))), /no login/);
 	assert.equal(verdict(run('T', 'g', 'connect_timeout'), []), 'FAIL: the endpoint saw nothing: firewall list or endpoint');
 	assert.equal(verdict(run('P', 'g', null), []), 'pass');
 	assert.match(verdict(run('P', 'g', null), [conn()]), /saw a connection/);
 	assert.match(verdict({ ...run('P', 'g', null), statuses: [503, 200, 503] }, []), /503/);
-	assert.match(verdict({ ...run('P', 'g', null), tailed: 0 }, []), /log tail/);
+	assert.match(verdict({ ...run('P', 'g', null), requests: [null, [], []] }, []), /log tail/);
 	assert.match(verdict({ ...run('P', 'g', null), sha256: rec.T.sha256 }, []), /recorded bundle/);
 	const two = judge(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true, inside: 90 }), conn({ case: 'G', tls: true, inside: 90, open: 2 })], rec);
-	assert.deepEqual([two.maxOpen, two.logins], [2, 2]);
+	assert.deepEqual([two.maxOpen, two.logins, two.ownCase], [2, 2, 2]);
 	assert.equal(connections(`Dec 24 host l3: ${JSON.stringify(conn())}\nnoise\n`).length, 1);
 	assert.deepEqual(reasons('"message": [ "{\\"@event\\":\\"mysql-direct-failure\\",\\"reason\\":\\"tls_refused\\",\\"errno\\":0}" ]'), [{ reason: 'tls_refused', errno: 0 }]);
-	assert.equal(delivered('"url": "https://x.workers.dev/?l3=aa11" "url": "https://x.workers.dev/?l3=bb22"', ['aa11', 'bb22', 'cc33']), 2);
+	// The tail's own shape: indented objects one after another, a brace inside a string, and text around them.
+	const event = (mark, message) => JSON.stringify({ event: { request: { url: `https://x.workers.dev/?l3=${mark}` } }, logs: [{ message: [message] }] }, null, 2);
+	const tail = `Connected {\n${event('aa11', JSON.stringify({ '@event': 'mysql-direct-failure', reason: 'tls_refused', errno: 0 }))}\n${event('bb22', 'a } brace')}\n`;
+	assert.equal(events(tail.slice('Connected {'.length)).length, 2);
+	assert.deepEqual(perRequest(tail.slice('Connected {'.length), ['aa11', 'bb22', 'cc33']), [[{ reason: 'tls_refused', errno: 0 }], [], null]);
+	const seenCerts = { g: { fingerprint256: 'AA:01', notAfter: at(0) }, e: { fingerprint256: 'BB:02', notAfter: at(0) } };
+	const shown = 'x l3-cert e.pem notAfter=Jan  1 2026 GMT sha256 Fingerprint=BB:02 \nl3-cert g.pem notAfter=Jan  1 2026 GMT SHA256 Fingerprint=AA:01 \n';
+	assert.match(certificates(seenCerts, shown), /Certificate g: sha256 AA:01/);
+	assert.throws(() => certificates(seenCerts, shown.replace('AA:01', 'AA:09')), /does not show the checked g/);
+	assert.throws(() => certificates(seenCerts, ''), /does not show/);
+	assert.match(certificates({ g: seenCerts.g }, shown, { e: 'later' }), /Certificate g/);
+	assert.throws(() => certificates({ g: seenCerts.g }, shown), /has no e/);
 	const egress = { time: at(0), sha256: 'e'.repeat(64), ranges: 198, rules: 1 };
 	assert.match(firewall(egress), /198 ranges in 1 rule/);
 	assert.throws(() => firewall({ ...egress, ranges: 0 }), /not complete/);
@@ -396,7 +422,7 @@ test('the report passes only a whole run list, with the endpoint proven up aroun
 	const add = (variant, kase) => {
 		const reason = variant === 'P' ? (kase === 'nx' ? 'name_not_found' : null) : { g: 'auth_refused', n: 'tls_refused', u: 'tls_refused', s: 'no_tls_offered', e: 'tls_refused' }[kase];
 		runs.push(run(variant, kase, reason, kase === 'g' ? 1045 : 0, s));
-		if (variant === 'T') seen.push(conn({ t: at(s + 5), case: kase.toUpperCase(), pre: kase === 's' ? 0 : 36, tls: kase === 'g', inside: kase === 'g' ? 90 : 0 }));
+		if (variant === 'T') for (let i = 0; i < 3; i++) seen.push(conn({ t: at(s + 5), case: kase.toUpperCase(), pre: kase === 's' ? 0 : 36, tls: kase === 'g', inside: kase === 'g' ? 90 : 0 }));
 		s += 60;
 	};
 	for (const c of ['g', 'n', 'u', 's', 'e']) add('T', c);
@@ -414,7 +440,101 @@ test('the report passes only a whole run list, with the endpoint proven up aroun
 	assert.throws(() => report(runs, seen, {}), /no sha256/);
 	assert.match(report(early, seen, rec).rows.at(-1).verdict, /no passing T case G after it/);
 	assert.match(report(runs.slice(1), seen, rec).rows.find((r) => r.variant === 'P').verdict, /no passing T case G before it/);
-	assert.equal(report(runs, seen.slice(0, -1), rec).pass, false, 'the last G saw nothing: it proves nothing for P');
+	assert.equal(report(runs, seen.slice(0, -3), rec).pass, false, 'the last G saw nothing: it proves nothing for P');
+});
+
+test('the certificate check: G good now, E run out but good inside its life, keys private and outside a checkout', () => {
+	const dir = join(work, 'public-certs');
+	mkdirSync(dir, { mode: 0o700 });
+	writeFileSync(join(dir, '.pf-l3-certs'), '');
+	const day = (n) => new Date(Date.now() + n * 86400000).toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z';
+	const leaf = (name, from, to, ca = 'ca') => {
+		openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${name}`, '-keyout', join(dir, `${name}.key`), '-out', `pub-${name}.csr`);
+		writeFileSync(join(certs, `pub-${name}.ext`), `subjectAltName=DNS:${name}.${Z}\nbasicConstraints=CA:FALSE\n`);
+		openssl('ca', '-batch', '-config', 'ca.cnf', '-cert', `${ca}.pem`, '-keyfile', `${ca}.key`, '-startdate', day(from), '-enddate', day(to), '-extfile', `pub-${name}.ext`, '-in', `pub-${name}.csr`, '-out', `pub-${name}.pem`, '-notext');
+		cpSync(join(certs, `pub-${name}.pem`), join(dir, `${name}.pem`));
+		chmodSync(join(dir, `${name}.key`), 0o600);
+	};
+	// A root of this test, valid long enough on both sides, stands for the public roots.
+	openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=l3 test root', '-keyout', 'root.key', '-out', 'root.csr');
+	writeFileSync(join(certs, 'root.ext'), 'basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n');
+	openssl('ca', '-batch', '-config', 'ca.cnf', '-selfsign', '-keyfile', 'root.key', '-startdate', day(-30), '-enddate', day(30), '-extfile', 'root.ext', '-in', 'root.csr', '-out', 'root.pem', '-notext');
+	const roots = [readFileSync(join(certs, 'root.pem'), 'utf8')];
+	const opts = { dir, subZone: Z };
+	const run1 = () => check(opts, { roots });
+	leaf('g', -2, 10, 'root');
+	leaf('e', -5, -1, 'root');
+	const record = run1();
+	assert.match(record.g.fingerprint256, /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/);
+	assert.ok(Date.parse(record.e.notAfter) < Date.now());
+	assert.throws(() => check(opts), /public roots/, 'the real public roots do not hold this chain');
+
+	leaf('e', -5, 5, 'root');
+	assert.throws(run1, /has not run out/);
+	// Run out, but never good: the same as case U.
+	leaf('e', -5, -1, 'ca');
+	assert.throws(run1, /inside its life/);
+	leaf('e', -5, -1, 'root');
+	leaf('g', -5, -1, 'root');
+	assert.throws(run1, /g\.pem does not verify/);
+	leaf('g', -2, 10, 'root');
+	cpSync(join(dir, 'e.pem'), join(dir, 'g.pem'));
+	assert.throws(run1, /is not for g\./);
+	leaf('g', -2, 10, 'root');
+	cpSync(join(dir, 'e.key'), join(dir, 'g.key'));
+	assert.throws(run1, /does not belong/);
+	leaf('g', -2, 10, 'root');
+	chmodSync(join(dir, 'g.key'), 0o644);
+	assert.throws(run1, /g\.key is open/);
+	chmodSync(join(dir, 'g.key'), 0o600);
+	chmodSync(dir, 0o755);
+	assert.throws(run1, /open to others/);
+	chmodSync(dir, 0o700);
+	assert.equal(chains([new X509Certificate(readFileSync(join(dir, 'g.pem')))], [], Date.now()), false);
+
+	mkdirSync(join(work, 'co', '.git'), { recursive: true });
+	assert.throws(() => make({ dir: join(work, 'co', 'certs'), case: 'g', subZone: Z }, { PF_L3_ZONE_ID: 'c'.repeat(32), PF_L3_ZONE_ACCOUNT: 'a'.repeat(32), PF_L3_DNS_TOKEN: 't' }), /inside a checkout/);
+	assert.throws(() => remove({ dir: work }), /not made by certs/);
+	remove({ dir });
+	assert.ok(!existsSync(dir));
+});
+
+test('make asks for both names through the DNS proof, and E for one day, with every file inside the folder', () => {
+	const bin = join(work, 'acmebin');
+	mkdirSync(bin);
+	const calls = join(work, 'acme.calls');
+	writeFileSync(join(bin, 'acme.sh'), [
+		'#!/bin/bash',
+		`echo "$*" >> ${calls}`,
+		'while [ $# -gt 0 ]; do',
+		'  case "$1" in --config-home) mkdir -p "$2/ca" ;; --key-file) : > "$2" ;; esac',
+		'  shift',
+		'done',
+		'',
+	].join('\n'));
+	chmodSync(join(bin, 'acme.sh'), 0o755);
+	const dir = join(work, 'made');
+	const env = { HOME: work, PATH: `${bin}:${process.env.PATH}`, PF_L3_ZONE_ID: 'c'.repeat(32), PF_L3_ZONE_ACCOUNT: 'a'.repeat(32), PF_L3_DNS_TOKEN: 't' };
+	assert.throws(() => make({ dir, case: 'e', subZone: Z }, env), /PF_L3_EAB_KID/);
+	const full = { ...env, PF_L3_ACME_EMAIL: 'a@example.org', PF_L3_EAB_KID: 'k', PF_L3_EAB_HMAC: 'h' };
+	make({ dir, case: 'e', subZone: Z }, full);
+	make({ dir, case: 'g', subZone: Z }, env);
+	const lines = readFileSync(calls, 'utf8').trim().split('\n');
+	assert.equal(lines.length, 3, 'one registration, two certificates');
+	assert.ok(lines.every((l) => l.includes(`--config-home ${dir}/acme --cert-home ${dir}/acme/certs --server https://dv.acme-v02.api.pki.goog/directory`)));
+	assert.match(lines[1], new RegExp(`--issue --dns dns_cf -d e\\.${Z} .*--valid-to \\+1d`));
+	assert.doesNotMatch(lines[2], /valid-to/);
+	assert.equal(statSync(dir).mode & 0o777, 0o700);
+	assert.equal(statSync(join(dir, 'g.key')).mode & 0o777, 0o600);
+});
+
+test('clean takes T out of the build folder and keeps the records', () => {
+	const out = join(work, 'built');
+	for (const name of ['t', 'bundle-t', 'up-T', 'bundle-p']) mkdirSync(join(out, name), { recursive: true });
+	assert.throws(() => clean(out), /not a build folder/);
+	writeFileSync(join(out, 'build-record.json'), '{}');
+	clean(out);
+	assert.deepEqual(readdirSync(out).sort(), ['build-record.json', 'bundle-p']);
 });
 
 // ---- the box, with a stand-in gcloud and a stand-in range generator ----
@@ -428,6 +548,7 @@ test('box.sh opens tcp 3306 to the Cloudflare lists only and reads the teardown 
 		'#!/bin/bash',
 		'echo "$*" >> "$CALLS"',
 		'case "$*" in',
+		'  *" ${HELD:-nothing} list "*) echo held ;;',
 		'  *"firewall-rules create "*) : > "$STATE/$7" ;;',
 		'  *"firewall-rules delete "*) [ -n "${STUCK:-}" ] || rm "$STATE/$7" ;;',
 		'  *"firewall-rules list "*) ls "$STATE"; exit "${LISTRC:-0}" ;;',
@@ -441,6 +562,8 @@ test('box.sh opens tcp 3306 to the Cloudflare lists only and reads the teardown 
 	mkdirSync(join(tree, 'tools/mysql-l3'), { recursive: true });
 	mkdirSync(join(tree, 'deploy/lib'), { recursive: true });
 	for (const f of ['box.sh', 'box-start.sh', 'listener.py', 'egress.py']) cpSync(join(here, '..', f), join(tree, 'tools/mysql-l3', f));
+	// The certificate check has its own test: here only that box.sh stops when it fails.
+	writeFileSync(join(tree, 'tools/mysql-l3/certs.mjs'), 'process.exit(process.env.BADCERTS ? 1 : 0);\n');
 	writeFileSync(join(tree, 'deploy/lib/edge_egress.py'), [
 		'import json, os, sys',
 		'source, out = sys.argv[1], sys.argv[sys.argv.index("--output") + 1]',
@@ -453,7 +576,7 @@ test('box.sh opens tcp 3306 to the Cloudflare lists only and reads the teardown 
 	].join('\n'));
 	const out = join(work, 'boxout');
 	mkdirSync(out);
-	const box = (args, extra = {}) => spawnSync('bash', [join(tree, 'tools/mysql-l3/box.sh'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, STATE: state, PF_L3_PROJECT: 'p', ...extra } });
+	const box = (args, extra = {}) => spawnSync('bash', [join(tree, 'tools/mysql-l3/box.sh'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, STATE: state, PF_L3_PROJECT: 'pf-l3-test', ...extra } });
 	const up1 = (extra) => box(['up', Z, certs, out], extra);
 
 	// An unusable feed stops it before anything is made.
@@ -461,6 +584,16 @@ test('box.sh opens tcp 3306 to the Cloudflare lists only and reads the teardown 
 		writeFileSync(calls, '');
 		assert.notEqual(up1(extra).status, 0, JSON.stringify(extra));
 		assert.equal(readFileSync(calls, 'utf8'), '', 'no gcloud call');
+	}
+
+	writeFileSync(calls, '');
+	for (const extra of [{ PF_L3_PROJECT: 'production' }, { BADCERTS: '1' }]) assert.notEqual(up1(extra).status, 0, JSON.stringify(extra));
+	assert.equal(readFileSync(calls, 'utf8'), '', 'no gcloud call');
+	for (const HELD of ['instances', 'addresses', 'disks', 'firewall-rules', 'networks']) {
+		writeFileSync(calls, '');
+		assert.notEqual(up1({ HELD }).status, 0, HELD);
+		assert.doesNotMatch(readFileSync(calls, 'utf8'), / create /, HELD);
+		rmSync(join(out, 'egress-ranges.txt'), { force: true });
 	}
 
 	writeFileSync(calls, '');
