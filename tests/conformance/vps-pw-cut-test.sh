@@ -78,43 +78,51 @@ grep -q 'authorization: Bearer <redacted>' "$t/pw.log" && ok "the post-INT Autho
 
 # 5. #3696: the shell that timeout runs must still be there while the pipeline runs. GNU timeout sends INT to it and then to
 # its group. The stub ignores INT and holds the pipe until told to go, so a shell that has ended did not wait. Without
-# cut_trap this happened in about 1 run of 50 on Linux (bash 5.2 and 5.3), so 500 runs. No report and no time limit on the
+# cut_trap this happens in some runs on Linux (bash 5.2 and 5.3), so 500 runs. No report and no time limit on the
 # shell is involved: the check is whether it is still alive while its pipeline is.
 cat > "$t/pair.py" <<'PY'
 import os, shutil, signal, subprocess, sys, tempfile, time
-from concurrent.futures import ThreadPoolExecutor
 shape, fn, top = sys.argv[1:4]
 hold = """import os,signal,sys,time
 signal.signal(signal.SIGINT, lambda *a: None)
 open(sys.argv[1]+"/ready","w").close()
-end=time.time()+30
+end=time.time()+60
 while time.time()<end and not os.path.exists(sys.argv[1]+"/go"): time.sleep(0.01)
 """
-def one(i):
+def start():
     d = tempfile.mkdtemp(dir=top)
     w = d + "/stub.sh"
     open(w, "w").write("#!/bin/sh\nexec python3 -I -c '%s' %s\n" % (hold, d))
     os.chmod(w, 0o755)
     p = subprocess.Popen(["bash", "-c", shape, "_", fn, w, "x"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-    try:
-        limit = time.time() + 30
-        while not os.path.exists(d + "/ready"):
-            if time.time() > limit or p.poll() is not None:
-                return "noready"
-            time.sleep(0.005)
-        time.sleep(0.05)
-        p.send_signal(signal.SIGINT)
-        os.killpg(p.pid, signal.SIGINT)
-        time.sleep(0.1)
-        return "early" if p.poll() is not None else "waited"
-    finally:
+    return d, p
+def ready(d, p):
+    limit = time.time() + 30
+    while not os.path.exists(d + "/ready"):
+        if time.time() > limit or p.poll() is not None:
+            return False
+        time.sleep(0.005)
+    return True
+# One thread, so nothing runs between the two signals to one shell (timeout sends them back to back). Sixteen shells at a
+# time wait out the same pauses.
+count = {"waited": 0, "early": 0, "noready": 0}
+for first in range(0, 500, 16):
+    batch = [start() for _ in range(min(16, 500 - first))]
+    up = [ready(d, p) for d, p in batch]
+    time.sleep(0.05)
+    for (d, p), ok in zip(batch, up):
+        if ok:
+            p.send_signal(signal.SIGINT)
+            os.killpg(p.pid, signal.SIGINT)
+    time.sleep(0.1)
+    for (d, p), ok in zip(batch, up):
+        count["noready" if not ok else "early" if p.poll() is not None else "waited"] += 1
+    for d, p in batch:
         open(d + "/go", "w").close()
         p.wait()
         shutil.rmtree(d, ignore_errors=True)
-with ThreadPoolExecutor(8) as ex:
-    r = list(ex.map(one, range(500)))
-print("waited %d early %d noready %d" % (r.count("waited"), r.count("early"), r.count("noready")))
+print("waited %(waited)d early %(early)d noready %(noready)d" % count)
 PY
 pair=$(python3 -I "$t/pair.py" "$shape" "$t/fn.sh" "$t" 2>&1)
 [ "$pair" = "waited 500 early 0 noready 0" ] && ok "the shell waits for its pipeline after timeout's two INTs, 500 runs" || bad "the shell did not wait for its pipeline after the INT (#3696): $pair"
