@@ -29,7 +29,7 @@ def event(kind, i, oid):
 
 def sample():
     row = dict(intent=1, sku=23, order=60, quantity=1, status='processing', cod=True, lines=1)
-    return dict(woo.plan('plain', 1), sku=23, final=1, restarted=True, due_at_submit=1, budget_ms=990000, failed_emails=0, canceled_emails=0, pending=0,
+    return dict(woo.plan('plain', 1), sku=23, final=1, restarted=True, due_at_submit=1, budget_ms=990000, failed_actions=1, failed_emails=0, canceled_emails=0, pending=0,
                 expired_present=False, fresh_present=True, drafts=0, other_orders=0,
                 attempts=[dict(intent=1, outcome='accepted', status=200, order=60)],
                 orders=[row], inventory=[row], payment_events=[60], notification_events=[60], drain_ms=100,
@@ -127,6 +127,34 @@ class Tests(unittest.TestCase):
                          dict(orders=1, units=1, lost_with_order=0, lost_without_order=0))
         self.assertRaisesRegex(ValueError, 'stock mismatch', woo.check, {**sample(), 'final': 0}, verifier.reconcile)
 
+    def test_every_job_ran_once_and_only_the_planned_failure(self):
+        for index in range(3):
+            run = sample()
+            run['jobs'][index]['attempts'] = 2
+            self.assertRaisesRegex(ValueError, 'exactly once', woo.check, run, self.fail)
+        for failed in (0, 2):
+            self.assertRaisesRegex(ValueError, 'failed action', woo.check,
+                                   {**sample(), 'failed_actions': failed}, self.fail)
+
+    def test_failed_reservation_run_keeps_events_before_and_after_retry(self):
+        first, second = event('reserve-get', 1, 59), event('reserve-get', 1, 60)
+        data = dict(sample(), mode='reserve-get', before_retry=dict(events=[first]))
+        data['events'] = data['events'] + [first, second]
+        with tempfile.TemporaryDirectory() as temp:
+            cfg, result = Path(temp) / 'config', Path(temp) / 'result'
+            cfg.touch(mode=0o600)
+            cfg.write_text(json.dumps(dict({k: secrets.token_hex(32) for k in ('admin_key', 'load_key', 'woo_key')},
+                                           site='https://store.test.workers.dev', sink='https://sink.test.workers.dev')))
+            argv = ['woo', '--mode', 'reserve-get', '--clients', '1', '--run', '--config', str(cfg),
+                    '--out', str(result), '--verifier', woo.__file__]
+            with patch.object(woo.platform, 'system', return_value='Linux'), patch.object(woo.sys, 'argv', argv), \
+                    patch.object(woo.Trial, 'execute', lambda trial: trial.run.update(data, correctness='fail')):
+                self.assertRaisesRegex(ValueError, 'external effect', woo.main)
+            record = json.loads(result.read_text())
+        self.assertFalse(record['verdict'])
+        self.assertEqual(record['before_retry']['events'], [first])
+        self.assertEqual(record['events'], data['events'])
+
     def test_reservation_and_retry(self):
         run = sample()
         for mode in ['reserve-get', 'reserve-post']:
@@ -161,8 +189,12 @@ class Tests(unittest.TestCase):
             events = [] if claimed else [event('kill', 1, 1)]
             if mode != 'kill-before':
                 events.append(event('job', 1, 1))
-            snapshots = iter([final] if claimed else [dict(final, status='in-progress'), final])
-            trial.snapshot = lambda: dict(events=events, jobs=[next(snapshots)], queue={})
+            def observe(**change):
+                snapshots = iter([final] if claimed else [dict(final, status='in-progress'), final])
+                trial.snapshot = lambda: dict(dict(events=events, orders=[], stock=run['initial'],
+                                                   queue=dict(failed_actions=0 if claimed else 1)),
+                                              jobs=[next(snapshots)], **change)
+            observe()
             with patch.object(woo.time, 'monotonic', side_effect=[0, 1, 1801]), patch.object(woo.time, 'sleep'):
                 if mode == 'kill-before':
                     self.assertRaisesRegex(ValueError, 'lost', trial.abandoned, {'jobs': [initial]}, 'before')
@@ -171,6 +203,16 @@ class Tests(unittest.TestCase):
                     trial.abandoned({'jobs': [initial]}, 'before')
                     self.assertEqual(run['correctness'], 'pass')
             self.assertEqual(run['final_job'], final)
+            for change in (dict(orders=[dict(order=1)]), dict(stock=run['initial'] - 1),
+                           dict(events=events + [event('payment', 1, 1)]), dict(events=events + [event('job', 2, 1)]),
+                           dict(queue=dict(failed_actions=0 if not claimed else 1)),
+                           dict(queue=dict(failed_actions=2))):
+                run.pop('correctness', None)
+                observe(**change)
+                with self.subTest(mode=mode, change=change), patch.object(woo.time, 'monotonic', side_effect=[0, 1, 1801]), \
+                        patch.object(woo.time, 'sleep'):
+                    self.assertRaisesRegex(ValueError, 'unexpected order', trial.abandoned, {'jobs': [initial]}, 'before')
+                    self.assertEqual(run['correctness'], 'fail')
 
     def test_email_output_refuses_free_text(self):
         trial = object.__new__(woo.Trial)
@@ -185,15 +227,21 @@ class Tests(unittest.TestCase):
     def test_flow_and_repeated_identity(self):
         # Clock starts at the last submission. The fixture has zero due
         # actions, so its correctness budget is exactly 900 seconds.
-        for repeat, first, second in [(True, 0, 5), (False, 600, 605), (False, 601, 606),
-                                      (False, 894, 899.999), (False, 895, 900), (False, 600, 900.001)]:
+        base = dict(order=61, sku=23, status='processing', quantity=1, lines=1, intent=0, cod=True)
+        none = dict(base, sku=0, quantity=0, lines=0)
+        strays = [none, dict(none, status='checkout-draft'), dict(base, sku=24),
+                  dict(base, sku=24, status='checkout-draft'), dict(base, status='trash')]
+        for repeat, first, second, stray in [(True, 0, 5, None), (False, 600, 605, None), (False, 601, 606, None),
+                                             (False, 894, 899.999, None), (False, 895, 900, None),
+                                             (False, 600, 900.001, None)] + [(False, 0, 5, row) for row in strays]:
             run = dict(woo.plan('plain', 1), run='a' * 16)
             cfg = {k: secrets.token_hex(32) for k in ['woo_key', 'load_key', 'admin_key']}
             trial = woo.Trial(dict(cfg, site='https://store.test.workers.dev', sink='https://sink.test.workers.dev'), run)
             fixture = sample()
-            start = dict(mode='plain', run=run['run'], sku=23, stock=2, orders=[], jobs=[], queue=dict(due=0, running=0, future=3, oldest_s=0, email_wait_s=8, failed_emails=0, canceled_emails=0),
+            start = dict(mode='plain', run=run['run'], sku=23, stock=2, orders=[], jobs=[], queue=dict(due=0, running=0, future=3, oldest_s=0, email_wait_s=8, failed_emails=0, canceled_emails=0, failed_actions=0),
                          expired_present=True, fresh_present=True)
-            state = dict(start, stock=1, orders=fixture['orders'], jobs=fixture['jobs'], expired_present=False)
+            state = dict(start, stock=1, orders=fixture['orders'] + ([stray] if stray else []), jobs=fixture['jobs'],
+                         expired_present=False, queue=dict(start['queue'], failed_actions=1))
             responses = iter([(404, None), (403, None), (200, []), (200, start),
                               (200, {'items': []}), (201, {'items': [{'id': 23, 'quantity': 1}]}),
                               (200, {'order_id': 60, 'payment_result': {'payment_status': 'success'}}),
@@ -228,6 +276,10 @@ class Tests(unittest.TestCase):
                         self.assertRaises(ValueError, woo.check, run, self.fail)
                         continue
                     self.assertNotEqual(run['correctness'], 'incomplete')
+                    if stray:
+                        self.assertEqual(run['other_orders'], 1)
+                        self.assertRaisesRegex(ValueError, 'unreconciled', woo.check, run, self.fail)
+                        continue
                     self.assertTrue(woo.check(run, lambda _: True))
                     self.assertEqual(run['orders'], fixture['orders'])
                     self.assertEqual(list(run['email_diagnostics']),

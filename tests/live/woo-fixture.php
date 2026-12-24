@@ -196,12 +196,12 @@ function draft_controls( $run ) {
 function queue_state() {
 	global $wpdb;
 	$table = $wpdb->prefix . 'actionscheduler_actions';
-	$rows = $wpdb->get_results( "SELECT status, scheduled_date_gmt, last_attempt_gmt, hook FROM {$table} WHERE status IN ('pending','in-progress') OR hook = 'woocommerce_send_queued_transactional_email'" );
+	$rows = $wpdb->get_results( "SELECT status, scheduled_date_gmt, last_attempt_gmt, hook FROM {$table} WHERE status IN ('pending','in-progress','failed') OR hook = 'woocommerce_send_queued_transactional_email'" );
 	if ( ! is_array( $rows ) || $wpdb->last_error ) {
 		throw new \RuntimeException( 'Missing queue evidence' );
 	}
 	$now = time();
-	$q = array( 'due' => 0, 'running' => 0, 'future' => 0, 'oldest_s' => 0, 'email_wait_s' => 0, 'failed_emails' => 0, 'canceled_emails' => 0 );
+	$q = array( 'due' => 0, 'running' => 0, 'future' => 0, 'oldest_s' => 0, 'email_wait_s' => 0, 'failed_emails' => 0, 'canceled_emails' => 0, 'failed_actions' => 0 );
 	foreach ( $rows as $row ) {
 		$when = strtotime( $row->scheduled_date_gmt . ' UTC' );
 		if ( false === $when ) {
@@ -216,6 +216,8 @@ function queue_state() {
 			}
 		} elseif ( 'in-progress' === $row->status ) {
 			++$q['running'];
+		} elseif ( 'failed' === $row->status ) {
+			++$q['failed_actions'];
 		}
 		if ( 'woocommerce_send_queued_transactional_email' === $row->hook ) {
 			$end = 'pending' === $row->status ? $now : strtotime( $row->last_attempt_gmt . ' UTC' );
@@ -240,25 +242,34 @@ function snapshot( $run, $config ) {
 	$old = $config['drafts'] && wc_get_order( $config['drafts']['old'] );
 	$fresh = $config['drafts'] ? wc_get_order( $config['drafts']['fresh'] ) : false;
 	// Enumerate orders independently of any successful client response or
-	// matching billing address. A missing correlation must fail reconciliation.
+	// matching billing address or line item. Only the two draft controls are
+	// left out, by ID. A missing correlation must fail reconciliation.
+	$controls = $config['drafts'] ? array_map( 'intval', array_values( $config['drafts'] ) ) : array();
 	$orders = wc_get_orders( array(
 		'limit' => -1, 'return' => 'objects', 'type' => 'shop_order',
-		'status' => array_unique( array_merge( array_keys( wc_get_order_statuses() ), array( 'wc-checkout-draft' ) ) ),
+		'status' => array_unique( array_merge( array_keys( wc_get_order_statuses() ), array( 'wc-checkout-draft', 'trash' ) ) ),
 	) );
 	foreach ( $orders as $order ) {
-		$items = $order->get_items();
-		foreach ( $items as $item ) {
-			if ( $sku !== $item->get_product_id() ) {
-				continue;
-			}
-			$id = identity( $order );
-			$rows[] = array(
-				'order' => $order->get_id(), 'sku' => $sku, 'status' => $order->get_status(),
-				'quantity' => $item->get_quantity(), 'lines' => count( $items ),
-				'intent' => $id && $run === $id[0] ? $id[1] : 0,
-				'cod' => 'cod' === $order->get_payment_method(),
-			);
+		if ( in_array( (int) $order->get_id(), $controls, true ) ) {
+			continue;
 		}
+		$items = $order->get_items();
+		// The trial product only if every line is that product. No line is 0.
+		$product_id = $items ? $sku : 0;
+		$quantity = 0;
+		foreach ( $items as $item ) {
+			$quantity += $item->get_quantity();
+			if ( $sku !== $item->get_product_id() ) {
+				$product_id = $item->get_product_id();
+			}
+		}
+		$id = identity( $order );
+		$rows[] = array(
+			'order' => $order->get_id(), 'sku' => $product_id, 'status' => $order->get_status(),
+			'quantity' => $quantity, 'lines' => count( $items ),
+			'intent' => $id && $run === $id[0] ? $id[1] : 0,
+			'cod' => 'cod' === $order->get_payment_method(),
+		);
 	}
 	$store = \ActionScheduler::store();
 	$jobs = array();

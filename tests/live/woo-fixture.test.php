@@ -96,10 +96,13 @@ $wpdb = new class {
 		return (object) array( 'schedule' => str_repeat( 'x', 147 ), 'args' => 'hash', 'extended_args' => '[]' );
 	}
 	public function get_results( $sql ) {
-		return array_map( static function ( $status ) {
+		check( false !== strpos( $sql, "IN ('pending','in-progress','failed')" ) );
+		$other = (object) array( 'hook' => 'other_hook', 'status' => 'failed',
+			'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
+		return array_merge( array( $other ), array_map( static function ( $status ) {
 			return (object) array( 'hook' => 'woocommerce_send_queued_transactional_email', 'status' => $status,
 				'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
-		}, array( 'failed', 'canceled', 'canceled', 'complete' ) );
+		}, array( 'failed', 'canceled', 'canceled', 'complete' ) ) );
 	}
 	public $last_error = '';
 };
@@ -116,5 +119,87 @@ foreach ( array( 9 => 'invalid_schedule', 10 => 'invalid_arguments', 11 => 'mixe
 	ActionScheduler_Logger::$markers = array();
 }
 $q = Pagefeather\WooTrial\queue_state();
-check( 1 === $q['failed_emails'] && 2 === $q['canceled_emails'] );
+check( 1 === $q['failed_emails'] && 2 === $q['canceled_emails'] && 2 === $q['failed_actions'] );
+
+// Every order is listed once, whatever its lines. Only the draft controls are not.
+class Stub_Order {
+	public function __construct( private $id, private $status, private $products ) {}
+	public function get_id() {
+		return $this->id;
+	}
+	public function get_status() {
+		return $this->status;
+	}
+	public function has_status( $status ) {
+		return $status === $this->status;
+	}
+	public function get_billing_email() {
+		return '';
+	}
+	public function get_payment_method() {
+		return 'cod';
+	}
+	public function get_items() {
+		return array_map( static function ( $product ) {
+			return new class( $product ) {
+				public function __construct( private $product ) {}
+				public function get_product_id() {
+					return $this->product;
+				}
+				public function get_quantity() {
+					return 1;
+				}
+			};
+		}, $this->products );
+	}
+}
+$stored = array(
+	1 => new Stub_Order( 1, 'checkout-draft', array() ),
+	2 => new Stub_Order( 2, 'checkout-draft', array() ),
+	3 => new Stub_Order( 3, 'processing', array( 23 ) ),
+	4 => new Stub_Order( 4, 'processing', array() ),
+	5 => new Stub_Order( 5, 'processing', array( 24 ) ),
+	6 => new Stub_Order( 6, 'trash', array( 23 ) ),
+	7 => new Stub_Order( 7, 'processing', array( 24, 23 ) ),
+);
+function wc_get_product() {
+	return new class {
+		public function managing_stock() {
+			return true;
+		}
+		public function backorders_allowed() {
+			return false;
+		}
+		public function get_stock_quantity() {
+			return 1;
+		}
+	};
+}
+function wc_get_order( $id ) {
+	return $GLOBALS['stored'][ $id ] ?? false;
+}
+function wc_get_order_statuses() {
+	return array( 'wc-processing' => 'Processing' );
+}
+function wc_get_orders( $query ) {
+	$wanted = str_replace( 'wc-', '', $query['status'] );
+	return array_values( array_filter( $GLOBALS['stored'], static function ( $order ) use ( $wanted ) {
+		return in_array( $order->get_status(), $wanted, true );
+	} ) );
+}
+class ActionScheduler {
+	public static function store() {
+		return new class {
+			public function query_actions() {
+				return array();
+			}
+		};
+	}
+}
+$rows = Pagefeather\WooTrial\snapshot( '0123456789abcdef', array( 'sku' => 23, 'mode' => 'plain',
+	'drafts' => array( 'old' => 1, 'fresh' => 2 ) ) )['orders'];
+check( array( array( 3, 23, 1 ), array( 4, 0, 0 ), array( 5, 24, 1 ), array( 6, 23, 1 ), array( 7, 24, 2 ) ) ===
+	array_map( static function ( $row ) {
+		return array( $row['order'], $row['sku'], $row['lines'] );
+	}, $rows ) );
 echo "WooCommerce isolated hook controls passed\n";

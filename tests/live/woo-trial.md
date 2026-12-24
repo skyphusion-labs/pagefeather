@@ -71,8 +71,15 @@ The driver runs the verifier only in `plain`, `contention`, `lost`,
 `reserve-get` and `reserve-post`, and only when both drain observations are
 in budget. In `claimed`, `kill-before` and `kill-after` it does not run it,
 though `--run` still requires the option. Those three modes are graded by the
-driver's job status, attempt, effect and kill marker checks alone. They
-reconcile no stock, order, payment or notification records.
+driver's job status, attempt, effect and kill marker checks. At the end of the
+observation they also require no order, the initial stock, no sink event other
+than the trial job and kill markers, and no failed action except the killed one.
+
+Every run lists each order once, in any status and with any line items. Only
+the two draft controls are left out. An order with no item, or with another
+product, fails the run. Each scheduler job of a graded run has one attempt.
+The queue counts failed actions of every hook as `failed_actions`. The planned
+failure of `retry` attempt 1 is the only one expected.
 
 Set `PF_QUOTA_STOP` to the same initially absent marker path for all
 clients on the host. A 402 or 429 stops the run, writes that marker and
@@ -89,6 +96,11 @@ Each records the independent inventory and external events before one
 controlled retry with the same intent and cart. This is a fault experiment.
 Any extra purchase, reservation, payment decision or notification fails
 reconciliation. Do not automatically replay a failed run.
+
+A reservation run expects one reservation. A retry that reaches checkout again
+is expected to send a second one, and the run then fails by design, because
+#3828 rejects duplicate remote effects. The result file keeps the events from
+before the retry (`before_retry`) and after it (`events`).
 
 The fixture observes the COD processing transition and the customer
 processing email callback. It suppresses all outbound mail. A second

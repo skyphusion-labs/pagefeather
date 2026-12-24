@@ -162,6 +162,9 @@ def check(run, reconcile):
     require(run['canceled_emails'] == 0, 'canceled email')
     require(run['failed_emails'] == 0, 'failed email')
     require(run['pending'] == 0, 'unfinished work')
+    # The planned failure of retry attempt 1 is the only one, of any hook.
+    require(run['failed_actions'] == 1, 'unexpected failed action')
+    require(all(j['attempts'] == 1 for j in run['jobs']), 'job did not run exactly once')
     require(Counter((j['task'], j['attempt'], j['status']) for j in run['jobs']) == Counter([
         ('cleanup', 1, 'complete'), ('retry', 1, 'failed'), ('retry', 2, 'complete')]), 'scheduler history')
     # Terminal actions can retain their last claim ID after the queue drops a claim.
@@ -251,7 +254,8 @@ class Trial:
                 type(state['stock']) is int and type(state['expired_present']) is bool and
                 type(state['fresh_present']) is bool, 'unexpected inventory')
         q = state['queue']
-        require(set(q) == {'due', 'running', 'future', 'oldest_s', 'email_wait_s', 'failed_emails', 'canceled_emails'} and
+        require(set(q) == {'due', 'running', 'future', 'oldest_s', 'email_wait_s', 'failed_emails', 'canceled_emails',
+                           'failed_actions'} and
                 all(type(v) is int and v >= 0 for v in q.values()), 'unexpected queue')
         for event in state['events']:
             require(set(event) == {'kind', 'intent', 'order'} and
@@ -261,7 +265,7 @@ class Trial:
             require(set(order) == {'order', 'sku', 'status', 'lines', 'intent', 'cod', 'quantity'} and
                     all(type(order[k]) is int for k in ('order', 'sku', 'lines', 'intent', 'quantity')) and
                     type(order['cod']) is bool and order['status'] in ('pending', 'processing', 'on-hold',
-                        'completed', 'cancelled', 'refunded', 'failed', 'checkout-draft'), 'unexpected order')
+                        'completed', 'cancelled', 'refunded', 'failed', 'checkout-draft', 'trash'), 'unexpected order')
         for job in state['jobs']:
             require(set(job) == {'id', 'task', 'attempt', 'status', 'claim', 'attempts'} and
                     all(type(job[k]) is int for k in ('id', 'attempt', 'claim', 'attempts')) and
@@ -348,7 +352,8 @@ class Trial:
             queue = state['queue']
             waiting = max(queue['due'] + queue['running'],
                           sum(j['status'] in ('pending', 'in-progress') for j in state['jobs']))
-            drafts = sum(o['status'] == 'checkout-draft' for o in state['orders'])
+            drafts = sum(o['status'] == 'checkout-draft' and o['lines'] > 0 and o['sku'] == run['sku']
+                         for o in state['orders'])
             notified = sum(e['kind'] == 'notification' for e in state['events'])
             elapsed = math.ceil(1000 * (time.monotonic() - end))
             run['samples'].append(dict(ms=elapsed, jobs=state['jobs'], drafts=drafts,
@@ -369,11 +374,13 @@ class Trial:
         run['correctness'] = 'incomplete' if not stable or elapsed > run['budget_ms'] else 'fail'
         run['max_email_wait_s'] = max(sample['queue']['email_wait_s']
                                       for sample in [run['before_restart'], *run['samples']])
-        committed = [o for o in state['orders'] if o['status'] == 'processing' and o['cod'] and o['lines'] == 1]
+        committed = [o for o in state['orders'] if o['status'] == 'processing' and o['cod'] and o['lines'] == 1
+                     and o['sku'] == run['sku']]
         run.update(final=state['stock'], orders=committed, inventory=state['orders'], drafts=drafts,
                    expired_present=state['expired_present'], fresh_present=state['fresh_present'],
                    other_orders=len(state['orders']) - len(committed) - drafts, pending=waiting,
                    failed_emails=queue['failed_emails'], canceled_emails=queue['canceled_emails'],
+                   failed_actions=queue['failed_actions'],
                    events=state['events'], jobs=state['jobs'])
         for effect in ('payment', 'notification'):
             run[effect + '_events'] = [e['order'] for e in run['events'] if e['kind'] == effect]
@@ -411,7 +418,14 @@ class Trial:
             if (claimed and current['status'] == 'complete') or ms >= (killed_ms or 0) + OBSERVE_MS:
                 break
             time.sleep(5)
-        run.update(events=state['events'], final_job=current, effects=effects)
+        run.update(events=state['events'], final_job=current, effects=effects, orders=state['orders'],
+                   final=state['stock'], failed_actions=state['queue']['failed_actions'])
+        trial_events = [dict(kind=kind, intent=1, order=1) for kind in (('job',) if claimed else ('job', 'kill'))]
+        if (state['orders'] or state['stock'] != run['initial'] or
+                any(e not in trial_events for e in state['events']) or
+                run['failed_actions'] != int(current['status'] == 'failed')):
+            run['correctness'] = 'fail'
+            require(False, 'unexpected order, stock, event or failed action')
         if claimed:
             require(current['status'] == 'complete' and current['claim'] != job['claim'] and
                     current['attempts'] == effects == 1 and not markers, 'claim recovery failed')
