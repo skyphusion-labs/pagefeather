@@ -22,14 +22,14 @@ For (failed) and (mixed), a run also counts as failed when the command passed an
 
 A hosted result is one run or a few runs. A test suite run used the deploy scripts or a source build, not `site add`.
 
-The columns: **cache invalidation** means that a change to the site is seen after it, in the object cache or in the guest page cache, and the note says which. **Outage and recovery** means that a provider, database or storage that the running site needs stops, and the site serves again after it.
+The columns: **cache invalidation** means that a change to the site is seen after it, in the object cache or in the guest page cache, and the note says which. **Outage and recovery** means that a provider, database or storage that the running site needs stops, and the site serves again after it. **Site isolation** means that one site cannot read or change the data of another.
 
 ## Table
 
 | # | Route | Add | Upstream suite | Cache invalidation | Outage and recovery | Site isolation | Restore | Removal |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Cloudflare, SQLite | hosted (mixed) | upstream | hosted, other command | unmeasured | unmeasured | hosted | hosted (mixed) |
-| 2 | Cloudflare Workers for Platforms, SQLite | hosted | upstream | fixture | unmeasured | hosted, other command | unsupported | hosted, other command (mixed) |
+| 2 | Cloudflare Workers for Platforms, SQLite | hosted | upstream | fixture | unmeasured | hosted, other command (part) | unsupported | hosted, other command (mixed) |
 | 3 | Bunny, SQLite | hosted (mixed) | upstream | hosted, other command | unmeasured | unmeasured | unsupported | hosted |
 | 4 | Azion, SQLite | hosted (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | hosted | hosted (mixed) |
 | 5 | FastEdge, SQLite | hosted, other command (mixed) | unmeasured | hosted, other command | hosted, other command (part) | unmeasured | unsupported | hosted, other command |
@@ -50,14 +50,14 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 - **Upstream suite** (upstream): WordPress browser suite, 2026-12-14: [#2536 rows](../results.md#standalone-approach-a-and-b-dosql-on-wordpress-72).
 - **Cache invalidation** (hosted, other command): 2026-11-06, Workers Free, deploy scripts: `cache_coherence.py` changed the site and read logged-out pages with 0 failures ([coherence rows](../results.md#results)), and the `break.py` check that a new post purges the cached page passed ([approach B research](../research/approach-b.md)). The rows do not show the shared KV tier on. Fixture: [object-cache.test.mjs](../../runtime/tests/object-cache.test.mjs).
 - **Restore** (hosted): 0.7.2, 2026-12-23, Free: restore to a new site passed. The removal of the restored copy needed a manual bucket cleanup: [0.7.2 run](runs/3740-cli-matrix.md).
-- **Removal** (hosted (mixed)): 0.7.2, 2026-12-23: the first site was removed. The removal of the restored copy exited 3, then 2: [0.7.2 run](runs/3740-cli-matrix.md). 0.7.1 on Paid: two `--delete-data` removals exited 3: [0.7.1 run](runs/3469-ls1220-cli-matrix.md).
+- **Removal** (hosted (mixed)): 0.7.2, 2026-12-23: the first site was removed. The removal of the restored copy exited 3, then 2: [0.7.2 run](runs/3740-cli-matrix.md). 0.7.1 on Paid: three `--delete-data` removals exited 3: [0.7.1 run](runs/3469-ls1220-cli-matrix.md).
 
 ### 2. Cloudflare Workers for Platforms, SQLite
 
 - **Add** (hosted): 2026-12-19, one disposable site: [#3244 record](runs/3244-wfp-manifest.md).
 - **Upstream suite** (upstream): 2026-12-21: [ca1216-cq61u7 WfP b-dosql rows](../results.md#packed-npm-browser-sign-in-and-standalone-sqlite-2891).
 - **Cache invalidation** (fixture): [object-cache.test.mjs](../../runtime/tests/object-cache.test.mjs), with a stand-in KV. No hosted check of a stale read.
-- **Site isolation** (hosted, other command): 2026-11-06, deploy scripts, not the CLI: to add a third site and to remove the second left the others unchanged: [isolation.sh row](../results.md#results). This is not a test of access from one site to another.
+- **Site isolation** (hosted, other command (part)): 2026-11-06, deploy scripts, not the CLI: to add a third site and to remove the second left the others unchanged: [isolation.sh row](../results.md#results). This is not a test of access from one site to another.
 - **Removal** (hosted, other command (mixed)): 2026-11-06, `deploy/wfp/site remove`: the other sites stayed: [isolation.sh row](../results.md#results). 2026-11-28, `cli.mjs remove --delete-data` from a source tree: a clean run removed this site and one MySQL site. A remove of this site with a token without the Vectorize scope exited 3 (partial) and left the search index: [rr1128 criterion 4 row](../results.md#results), [#1484](https://github.com/skyphusion-labs/pagefeather/issues/1484). Fixture: [remove-site-test.mjs](../../deploy/provision/tests/remove-site-test.mjs).
 
 ### 3. Bunny, SQLite
@@ -73,12 +73,12 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 - **Add** (hosted (mixed)): 0.7.1: passed: [0.7.1 run](runs/3469-ls1220-cli-matrix.md). 0.7.2: setup and add passed on a retry ([#4166](https://github.com/skyphusion-labs/pagefeather/issues/4166)): [0.7.2 run](runs/3740-cli-matrix.md).
 - **Upstream suite** (unmeasured): Published 0.7.2, 2026-12-23: the WordPress suite stopped in setup, because an admin screen answered HTTP 503 ([#4186](https://github.com/skyphusion-labs/pagefeather/issues/4186)). No test ran: [0.7.2 suite run](runs/3790-direct-072.md).
 - **Restore** (hosted): 0.7.1: passed: [0.7.1 run](runs/3469-ls1220-cli-matrix.md).
-- **Removal** (hosted (mixed)): 0.7.1, keep data: passed: [0.7.1 run](runs/3469-ls1220-cli-matrix.md). Published 0.7.2 `remove` exited 1 ([#4187](https://github.com/skyphusion-labs/pagefeather/issues/4187)): [0.7.2 run](runs/3740-cli-matrix.md).
+- **Removal** (hosted (mixed)): 0.7.1, keep data: passed, and two Workers and two Durable Object namespaces per site stay on the account ([#3579](https://github.com/skyphusion-labs/pagefeather/issues/3579)): [0.7.1 run](runs/3469-ls1220-cli-matrix.md). Published 0.7.2 `remove` exited 1 ([#4187](https://github.com/skyphusion-labs/pagefeather/issues/4187)): [0.7.2 run](runs/3740-cli-matrix.md).
 
 ### 5. FastEdge, SQLite
 
 - **Add** (hosted, other command (mixed)): 2026-12-16, `pagefeather fastedge add`: the first add answered HTTP 502, because the staged WordPress fixture was outdated. The CLI removed the app. The next run passed: [FastEdge npm SQLite fixture rows](../results.md#standard-wasi-on-gcore-fastedge).
-- **Cache invalidation** (hosted, other command): 2026-12-16, research scripts. Guest page cache: after a WordPress write, one miss and then a hit on the new revision: [guest cache rows](../results.md#standard-wasi-on-gcore-fastedge). Object cache: only a theme cache group flush between two apps through Redis was checked, not a database write: [shared theme object cache row](../results.md#standard-wasi-on-gcore-fastedge).
+- **Cache invalidation** (hosted, other command): 2026-12-16, research scripts. Guest page cache: after a WordPress write, one miss and then a hit on the new revision: ["Gcore WASI guest cache after WordPress writes" row](../results.md#standard-wasi-on-gcore-fastedge). Object cache: only a theme cache group flush between two apps through Redis was checked, not a database write: ["Gcore WASI shared theme object cache" row](../results.md#standard-wasi-on-gcore-fastedge).
 - **Outage and recovery** (hosted, other command (part)): 2026-12-16, outage only: with the storage bridge removed, a warm guest page answered HTTP 503. Recovery was not run: [warm cache outage row](../results.md#standard-wasi-on-gcore-fastedge).
 - **Removal** (hosted, other command): 2026-12-16, `pagefeather fastedge remove`, the database was kept: [FastEdge npm SQLite fixture rows](../results.md#standard-wasi-on-gcore-fastedge).
 
@@ -108,7 +108,7 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 
 ### 9. FastEdge, MySQL attach
 
-- **Add** (hosted, other command (mixed)): 2026-12-16, `site-deploy.py add --kind mysql`, the script behind `fastedge add`: the home page answered HTTP 532 on six of six checks, with no update involved: [FastEdge Azure MySQL read guard row](../results.md#standard-wasi-on-gcore-fastedge). The Terraform lifecycle runs of that day installed the site, then had home page failures after an update, and five of five after a restore: [FastEdge WASI Azure lifecycle rows](../results.md#standard-wasi-on-gcore-fastedge).
+- **Add** (hosted, other command (mixed)): 2026-12-16, `site-deploy.py add --kind mysql`, the script behind `fastedge add`: the home page answered HTTP 532 on six of six checks, with no update involved: [FastEdge Azure MySQL read guard row](../results.md#standard-wasi-on-gcore-fastedge). The Terraform lifecycle runs of that day installed the site, then had home page failures after an update, and served the home page five of five times after a restore: [FastEdge WASI Azure lifecycle rows](../results.md#standard-wasi-on-gcore-fastedge).
 - **Removal** (hosted, other command): 2026-12-16, `site-deploy.py remove` from the source tree, the script behind `fastedge remove`. Provider reads verified the removal of the app, binary and secrets: [FastEdge Azure MySQL read guard row](../results.md#standard-wasi-on-gcore-fastedge), [#2754](https://github.com/skyphusion-labs/pagefeather/issues/2754).
 
 ### 10. Wasmer, MySQL attach
