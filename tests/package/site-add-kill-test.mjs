@@ -85,6 +85,8 @@ const POINTS = [
 ];
 
 // The steps of the list of the CLI that these words of `site add` never send, with the reason.
+// The words and the environment that the service gives the CLI are fixed by the test
+// '#4328 an approved add starts the CLI one time' in management/site-add_test.mjs.
 const NEVER_SENT = { database: '--db sqlite makes no database', kv: 'the object cache is off' };
 const stepOfPoint = (point) => point.replace(/-(session|upload|delete|lost)$/, '');
 

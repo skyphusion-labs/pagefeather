@@ -162,6 +162,8 @@ Deno.test('#4328 an approved add starts the CLI one time with the words of the s
     assert.deepEqual(end.steps, ['script', 'route', 'install']);
     const paths = addPaths(f.addProfiles[0].writeRoot, sent.operationId);
     assert.equal(f.starts().length, 1);
+    // NEVER_SENT in tests/package/site-add-kill-test.mjs rests on these words and on the
+    // environment below. A change of either needs a look there.
     assert.equal(f.starts()[0].split(' ').slice(1).join(' '), ['site', 'add', 'blog', '--edge', 'cloudflare', '--state',
       f.profiles[0].stateDir, '--db', 'sqlite', '--retry-file', paths.retry, '--token-file', paths.token, '--admin-file',
       paths.admin, '--json'].join(' '));
@@ -945,11 +947,13 @@ for (const [name, second] of [['W3 parallel submissions of one name from two tok
   Deno.test(name, () =>
     setup(async f => {
       const token = issueToken(), claim = () => ({ claimId: id(), actor: 'op', tenant: 'a' });
+      // A setup that fails must not leave a second caller that is refused for that reason.
+      const stored = async change => assert.equal((await change).kind, 'won');
       if (second === 'other') {
-        await f.store.principals.add({ ...claim(), principal: second });
-        await f.store.grants.add({ ...claim(), principal: second, action: actions.siteAdd, site: null });
+        await stored(f.store.principals.add({ ...claim(), principal: second }));
+        await stored(f.store.grants.add({ ...claim(), principal: second, action: actions.siteAdd, site: null }));
       }
-      await f.store.tokens.issue({ ...claim(), principal: second, digest: token.digest, ttl: 3600000 });
+      await stored(f.store.tokens.issue({ ...claim(), principal: second, digest: token.digest, ttl: 3600000 }));
       const sent = await Promise.all([[f.people.a.dev, 'k1'], [token.digest, 'k2']]
         .map(([digest, key]) => f.service.submit(digest, 'a', 'blog', key)));
       assert.deepEqual(sent.map(result => result.kind).sort(), ['refused', 'submitted']);

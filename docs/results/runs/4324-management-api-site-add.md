@@ -74,5 +74,7 @@ The control bucket `ms1224-control-b16b84` was made at 2026-12-24T06:29:30.061Z.
 - The kill in run B came from a seeded fault in the CLI process, not from outside.
 - `add remove` was not run live.
 - No object cache.
+- The test of parallel submissions of one name runs them in one process, on one SQLite handle.
+- The canary test calls the service, not the HTTP routes.
 - In run C, `partial` lists `reservation` although the request was refused and nothing was made. The CLI marks a step as "may exist" before it sends the request, so that a lost reply never reads as "nothing made".
 - Known output defect: after a good `finish`, `settle` calls the resources of the add "not shown to be of this add" (#4419).
