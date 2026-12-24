@@ -412,7 +412,7 @@ Deactivating WooCommerce in wp-admin, on a `b-dosql` isolate that WooCommerce al
 
 ### Scheduled actions run at about one a minute (#4306)
 
-On b-dosql one cron run takes one Action Scheduler action and one WP-Cron event. By default runs are about 60 s apart (`CRON_INTERVAL_MS`), so N due actions need about N minutes. A request that queues a WooCommerce email pulls one run forward (#969). A run is skipped while PHP is busy, so the drain can be slower. This rate is read from the code; do not raise `CRON_AS_ACTIONS`, because at 4, 12 of 13 runs reset the isolate (#357).
+On b-dosql one cron run takes one Action Scheduler action and one WP-Cron event. By default runs are about 60 s apart (`CRON_INTERVAL_MS`), so N due actions need about N minutes. A request that queues a WooCommerce email pulls one run forward (#969). A run is skipped while PHP is busy, so the drain can be slower. This rate is read from the code; do not raise `CRON_AS_ACTIONS`, because at 4, 12 of 13 runs reset the isolate (#357). Measured on 2026-12-24, one run on a small new store: after 50 orders, the due background work was done about 111 minutes after the last checkout ([#4306](https://github.com/skyphusion-labs/pagefeather/issues/4306), [run record](../results/runs/3828-woo-trials.md)).
 
 ### A slow database export holds PHP (#3912)
 
@@ -561,7 +561,7 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
 
 These limits apply to recovery:
-- After a commit point. A DDL statement, an outbound HTTP call with a method other than GET, HEAD or OPTIONS, or an R2 copy or delete closes the frame, and what ran before it is kept.
+- After a commit point. A DDL statement, an outbound HTTP call with a method other than GET, HEAD or OPTIONS, or an R2 copy or delete closes the frame, and what ran before it is kept. On the built-in database, a checkout can fail after a plugin has sent data to an outside service, such as a payment. The order can then stay in the store while its stock change and its email are lost, and the cart is full again. If the shopper tries again, the store can get a second order and a second payment; in our test the retry was accepted. After a failed checkout, check the orders, the stock and the payment service. We measured this with a failure that we injected, not a real one, and we do not know how often a real one occurs there. For a store, use the MySQL option. We did not test this failure there ([#4542](https://github.com/skyphusion-labs/pagefeather/issues/4542)).
 - When recovery fails. The frame is then stranded and PHP is refused until a recovery works.
 - For R2 files. They are outside the Durable Object's transaction.
 
