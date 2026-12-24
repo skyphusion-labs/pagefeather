@@ -349,7 +349,9 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 
 **Why it exists:** a query that never answers held its PHP run, and with it the isolate's PHP lock. Every later request on that isolate was then refused with a 503, for as long as the isolate lived (cf759hl, #1277: one isolate for 56 minutes).
 
-**What it does not cover yet:** the bound runs in the request's own context. When a client hangs up mid-request, the platform may stop that context's work, and then this bound cannot fire either. That case is being measured, with a second fix planned (#1359).
+**When the client hangs up:** this bound may not fire for a run whose client left. On an approach A site, where the Worker gets the client's signal, such a run can hold the lock of its isolate for up to 25 s before it is ended (#1359). If that timer does not fire, the next request ends the run from 30 s. A cached page view is not ended this way. See "When the client disconnects" under [When a PHP object does not answer in time](#when-a-php-object-does-not-answer-in-time-703-708).
+
+Ending a run closes its database connection and sends the database no cancel, so a statement the database is already running is not stopped by the engine (#4412).
 
 **Why 30 s:** in three full WooCommerce suite runs (12,175 requests), no request came near it. The highest average per query in any request was 214 ms. The longest requests (product batches, 46 to 49 s of database time) are thousands of queries of about 14 ms each. Those totals cannot rule out one long query inside a batch, which is why the bound can be raised.
 

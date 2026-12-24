@@ -309,13 +309,13 @@ The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are
 
 Removal lists the account's Workers and follows any additional pages. It also checks dispatch Workers and Pages project settings before deleting a media bucket or cache namespace. Give the token Pages Metadata Read or Pages Read for the inventory. If the inventory is unreadable, or a Pages deployment may still use an older binding, the command keeps the resource and reports it. The Worker and its SQLite database can still be removed with `--delete-data`.
 
-Use `worker add ... --retry-file ./site.retry.json` to retry a failed add before the Worker upload starts. Run the same command with the same file. The file records a random suffix for this run's R2 bucket and KV namespace. Keep it private. It contains no passwords or tokens. A successful add removes the file. If the upload starts, inspect the Worker before deciding how to recover. An interrupted process can leave a lock file. Remove the lock only after you confirm the process recorded in it has stopped. This option covers plain WordPress and sites using an existing Hyperdrive config. It does not retry PlanetScale database creation.
+Use `worker add ... --retry-file ./site.retry.json` to retry a failed add before the Worker upload starts. Run the same command with the same file. The file records a random suffix for this run's R2 bucket and KV namespace. Keep it private. It contains no passwords or tokens. A successful add removes the file. If the upload starts, inspect the Worker before deciding how to recover. An interrupted process can leave a lock file. Remove the lock only after you confirm the process recorded in it has stopped. An empty lock names no process: see [Files of an add that stopped](operator.md#files-of-an-add-that-stopped). This option covers plain WordPress and sites using an existing Hyperdrive config. It does not retry PlanetScale database creation.
 
 ## Requests to the site's own URL (#1157)
 
 A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` without a service binding (error 1042, `workers.dev` included). The PHP runtime that asks is also busy with the request that asks. So a `wp_remote_get()` of the site's own URL (a "self-fetch") is answered in one of these ways, in this order:
 
-1. **The overflow pool is on** (approach A, `PHP_OVERFLOW` on): the request runs on one named pool object (`ovf-self`), one hop deep (#1170).
+1. **The overflow pool is on** (approach A, `PHP_OVERFLOW` on): the request runs on one named pool object (`ovf-self`), one hop deep (#1170). That road gets the public road's checks on every hop, redirects included: a path under `/_` is answered 403, `xmlrpc.php` is answered 403 while `XMLRPC` is off, and `x-pf-*`, `x-wp-public-origin`, `x-perf-sent` and `x-spike-token` request headers are dropped.
 2. **The pool is off, and the page is in the front page cache:** a guest GET is answered from the cache (#1326).
 3. **Otherwise:** the request is refused. PHP gets a `WP_Error` ("a request to this site itself is refused ..."). A refused self-fetch logs one `self-fetch` line with `outcome: "refused"`.
 

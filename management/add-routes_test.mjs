@@ -504,14 +504,24 @@ Deno.test('W14 a client that leaves before or after the approve reply does not s
   }
 }));
 
+// The wait of a lost claim in this test ends only at the stop, so the time of the machine has no part.
+const atStop = { waits: 0 };
+const waitForStop = (ms, signal) => new Promise(done => {
+  atStop.waits++;
+  signal.addEventListener('abort', done);
+});
+
 Deno.test('#4330 a throw after a write gives unknown, and the same key shows the add', () => setup(async f => {
   // A store that does the call and then fails, as when the reply of the write is lost.
+  // Each of these services is stopped at the end: a lost claim leaves a wait (#4393).
+  const services = [];
   const lost = (group, method) => {
     const real = f.store[group];
     const siteAdd = f.commands.siteAdd({ ...f.store, [group]: { ...real, async [method](...args) {
       await real[method](...args);
       throw new Error(CANARY);
     } } });
+    services.push(siteAdd);
     return { use: f.handlerFor(siteAdd) };
   };
   const state = id => f.auth.db.prepare('SELECT state FROM operations WHERE id = ?').get(id)?.state;
@@ -531,23 +541,28 @@ Deno.test('#4330 a throw after a write gives unknown, and the same key shows the
     return reply.body;
   };
 
-  refused(await f.submit('one', 'dev', { headers: { 'idempotency-key': 'one' }, ...lost('operations', 'getAdd') }), 'unknown');
-  assert.equal(only('one').length, 1);
-  await again('one', 'one', 'queued');
+  try {
+    refused(await f.submit('one', 'dev', { headers: { 'idempotency-key': 'one' }, ...lost('operations', 'getAdd') }), 'unknown');
+    assert.equal(only('one').length, 1);
+    await again('one', 'one', 'queued');
 
-  const two = await made('two', 'two');
-  refused(await f.look(two.operationId, 'dev', lost('operations', 'getAdd')), 'unavailable');
-  await again('two', 'two', 'queued');
+    const two = await made('two', 'two');
+    refused(await f.look(two.operationId, 'dev', lost('operations', 'getAdd')), 'unavailable');
+    await again('two', 'two', 'queued');
 
-  const three = await made('three', 'three');
-  refused(await f.cancel(three.operationId, 'dev', lost('operations', 'cancel')), 'unknown');
-  assert.equal(state(three.operationId), 'cancelled');
-  await again('three', 'three', 'cancelled');
+    const three = await made('three', 'three');
+    refused(await f.cancel(three.operationId, 'dev', lost('operations', 'cancel')), 'unknown');
+    assert.equal(state(three.operationId), 'cancelled');
+    await again('three', 'three', 'cancelled');
 
-  // The claim is stored and no process starts. The next start of the service sets unknown.
-  const four = await made('four', 'four'), before = spawnCount();
-  refused(await f.approve(four, 'lead', four.digest, lost('operations', 'claim')), 'unknown');
-  assert.equal(state(four.operationId), 'running');
-  await again('four', 'four', 'running');
-  assert.equal(spawnCount(), before);
-}));
+    // The claim is stored and no process starts. The service looks at the row again later (#4393).
+    const four = await made('four', 'four'), before = spawnCount();
+    refused(await f.approve(four, 'lead', four.digest, lost('operations', 'claim')), 'unknown');
+    assert.equal(state(four.operationId), 'running');
+    await again('four', 'four', 'running');
+    assert.equal(spawnCount(), before);
+    assert.equal(atStop.waits, 1);
+  } finally {
+    await Promise.all(services.map(service => service.stop()));
+  }
+}, { add: { ...switches, wait: waitForStop } }));

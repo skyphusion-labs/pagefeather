@@ -230,6 +230,36 @@ A service with the add on takes a lock on `<database>.service-lock`. A second
 service on the same database does not start. At each start, an add that was
 left in the state `running` becomes `unknown`. Nothing starts again.
 
+### An add with a lost result
+
+The store can lose the reply of the claim that starts an add, or fail the write
+that records how a run ended.
+
+- When the reply of the claim is lost, the service reads the claim one time at
+  once. If it finds the claim, the run starts as normal.
+- If it does not find the claim, or if the claim call fails with an error, the
+  approve reply is 503 `unknown` and no run starts, also when the claim is found
+  later. A claim call that fails with an error gets no read at once.
+- The service looks at the add again after 1 s, 5 s, 30 s, 2 minutes and
+  10 minutes. It never starts a run.
+- A claim that was stored: the add becomes `unknown`. Use the operator commands
+  below. It has no private folder.
+- A run that ended: the service stores its real outcome. The log has
+  `add_finish_not_stored` after the first write that fails, also when a later
+  one succeeds.
+
+Two log words can follow the last try:
+
+| Log word | The add | What to do |
+| --- | --- | --- |
+| `add_claim_not_stored` | It is `queued`. Nothing ran. | Approve it again, before it expires. |
+| `add_row_left_running` | It can be `running` with no run, or it could not be read. | Restart the service one time. |
+
+The service does this for at most 16 adds at one time. For one more, the log
+word comes at once and the add waits for the next start. A stop of the service
+ends the waits with no last try. The next start sets a `running` add to
+`unknown`, only with both the write switch and the site add on.
+
 On `SIGINT`, `SIGTERM` or `SIGHUP` the service takes no new request, waits for
 each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
 `SIGHUP` and `SIGQUIT`. Its standard error above 1 MiB is dropped.
@@ -323,9 +353,10 @@ Each command starts with `pagefeather manage add` and takes
 
 If a run was killed:
 
-1. Start the service one time, so that the add is `unknown` and not `running`.
-   If the service does not start, repair its configuration first. No operator
-   command changes a `running` add.
+1. Start the service one time with the write switch and the site add on, so
+   that the add is `unknown` and not `running`. With one of them off, the start
+   does not change the add. If the service does not start, repair its
+   configuration first. No operator command changes a `running` add.
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`.
@@ -346,7 +377,10 @@ Limits:
   saved, `site_answers` is refused. Settle the add with `left_as_named`, or
   remove what is left by hand and then settle it with `nothing_left`. `add
   remove` is refused with no record of the nonce.
-- A lock file that is empty or damaged, or a process id that another process got
+- A retry lock that is empty or damaged names no process. It counts until the
+  time limit of the add. After that the commands go on, and `finish --yes`
+  removes it.
+- A site lock that is empty or damaged, or a process id that another process got
   after a restart of the machine, refuses each command for as long as it is
   there. The refusal names the lock file. Before you remove it by hand, make
   sure that no run is alive: `ps -axww -o pid,command | grep <operation id>` must

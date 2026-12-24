@@ -62,10 +62,14 @@ export async function childState({ stateDir, site, folder, now = Date.now(), sta
     if (marker && start >= since) proof = `process ${pid} of the site lock is gone`;
   }
   const retry = await lock(retryLock);
+  const end = marker && marker.mtimeMs + SITE_ADD_TIMEOUT + LIMIT_MARGIN_MS;
   if (retry) {
     const pid = retryHolder(retry.text);
-    if (!pid) return { alive: true, why: `the retry lock ${retryLock} cannot be read` };
-    if (running(pid)) {
+    // A lock with no readable pid can come from a stop between the create and the write of
+    // the lock. It names no process, so it counts only until the time limit of the add.
+    if (!pid) {
+      if (!marker || now <= end) return { alive: true, why: `the retry lock ${retryLock} cannot be read` };
+    } else if (running(pid)) {
       const actual = startTime(pid);
       // A process that started before the add was started is not a child of it.
       if (!marker || Number.isNaN(actual) || actual >= since) return { alive: true, why: `process ${pid} is in the retry lock ${retryLock}` };
@@ -76,7 +80,6 @@ export async function childState({ stateDir, site, folder, now = Date.now(), sta
   const reply = await stat(join(folder, 'envelope.json'));
   if (reply && reply.mtimeMs >= marker.mtimeMs) return { alive: false, how: 'its supervisor saved the reply' };
   if (proof) return { alive: false, how: proof };
-  const end = marker.mtimeMs + SITE_ADD_TIMEOUT + LIMIT_MARGIN_MS;
   if (now > end) return { alive: false, how: 'the time limit of the add is past' };
   return { alive: true, why: `nothing shows that it ended. Its time limit ends at ${new Date(end).toISOString()}` };
 }

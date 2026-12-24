@@ -15,7 +15,8 @@ import { SITE_ADD_VAR, holdStore, localCommands, openSiteAdds, startLocal, stopS
 import { addResult } from './public-result.mjs';
 import { migrateStore } from './schema.mjs';
 import { addPaths } from './site-add-paths.mjs';
-import { BUNDLE_FILES, SITE_ADD_TIMEOUT, addOutcome, bundlePin, cliCache, configRevision, siteAddService } from './site-add.mjs';
+import { BUNDLE_FILES, MOST_RECHECKS, SITE_ADD_TIMEOUT, addOutcome, bundlePin, cliCache, configRevision, pause,
+  siteAddService } from './site-add.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId } from './store.mjs';
 import { privateRoot } from './tenant-profile.mjs';
@@ -1035,3 +1036,343 @@ Deno.test('W16 no secret and no provider fact leaves the reply of the CLI', () =
   // The control: before the projector, in the reply of the CLI, the same check finds each one.
   assert.deepEqual(found(readFileSync(paths.envelope, 'utf8')), Object.keys(canaries));
 }));
+
+// #4393: a row that can be running with no process. No test waits for a real time.
+const turn = () => new Promise(done => setTimeout(done, 0));
+const WAITS = [1000, 5000, 30000, 120000, 600000];
+
+// The first claim gives no result to the service, and the store cannot say what became of
+// it. `stored`: the store has it. `other`: the store has the claim of another caller.
+// `late`: the store gets it after that many waits. `each`: each claim is lost. `finish`
+// answers each finish in place of the store.
+function lostClaim({ stored = true, other = false, throws = false, late = 0, each = false, finish, get,
+  hold = false } = {}) {
+  const seen = { claims: 0, finishes: [], waits: [], signal: null, sent: null, ids: new Set() };
+  let real;
+  const wrap = store => { real = store; return { ...store,
+    resolve: async claimId => seen.ids.has(claimId) ? { kind: 'unknown', claimId } : store.resolve(claimId),
+    operations: { ...store.operations,
+      claim: async input => {
+        if (seen.claims++ && !each) return store.operations.claim(input);
+        seen.sent = input;
+        seen.ids.add(input.claimId);
+        const made = other ? { ...input, claimId: id() } : stored && !late ? input : null;
+        if (made) assert.equal((await store.operations.claim(made)).kind, 'won');
+        if (throws) throw new Error('lost');
+        return { kind: 'unknown', claimId: input.claimId };
+      },
+      get: (...args) => get && seen.finishes.length ? get() : store.operations.get(...args),
+      finish: async input => {
+        seen.finishes.push(input);
+        return finish ? finish(store, input, seen.finishes.length) : store.operations.finish(input);
+      },
+    },
+  }; };
+  const wait = async (ms, signal) => {
+    seen.waits.push(ms);
+    seen.signal = signal;
+    if (hold) return new Promise(done => signal.addEventListener('abort', done));
+    if (seen.waits.length === late) assert.equal((await real.operations.claim(seen.sent)).kind, 'won');
+    return turn();
+  };
+  return { seen, wrap, wait };
+}
+
+// Approve that add: the answer is unknown, and no process starts, then or later.
+function recheck(options, body) {
+  const { seen, wrap, wait } = lostClaim(options);
+  return setup(async f => {
+    await f.reply(envelope('blog', 0, ['install']));
+    const sent = await f.submit();
+    const before = spawnCount();
+    assert.deepEqual(await f.approve(sent), { kind: 'unknown' });
+    await body(f, sent, seen);
+    await f.service.stop();
+    assert.equal(spawnCount(), before, 'a process started');
+  }, { wrap, add: { ...switches, wait } });
+}
+const state = f => f.rows('operations')[0].state;
+const said = (f, word) => f.logged.filter(line => line === 'pagefeather management: ' + word).length;
+// Stuck rows, and claims that are not stored.
+const words = f => [said(f, 'add_row_left_running'), said(f, 'add_claim_not_stored')];
+const lostReply = input => ({ kind: 'unknown', claimId: input.claimId });
+// The helper made its tries, or the state changed. Then give it time for one more step.
+async function after(done) {
+  await until(done);
+  await sleep(50);
+}
+
+for (const [name, options] of [['#4393 a lost claim that the store has ends as unknown with no start', {}],
+  ['#4393 a claim that throws after the store has it ends as unknown with no start', { throws: true }]]) {
+  Deno.test(name, () => recheck(options, async (f, sent, seen) => {
+    await after(() => state(f) === 'unknown');
+    assert.equal((await f.look(sent)).state, 'unknown');
+    assert.deepEqual([seen.waits, seen.finishes.length, words(f)], [[1000], 1, [0, 0]]);
+  }));
+}
+
+Deno.test('#4393 the control of the lost claim cases: a claim with its reply starts one time', () => setup(async f => {
+  await f.reply(envelope('blog', 0, ['install']));
+  const sent = await f.submit();
+  const before = spawnCount();
+  assert.equal((await f.approve(sent)).kind, 'started');
+  assert.equal((await f.ended(sent)).state, 'completed');
+  assert.equal(spawnCount() - before, 1);
+}));
+
+Deno.test('#4393 a wait that throws ends the looks with no log word and no unhandled error', () => {
+  const { seen, wrap } = lostClaim();
+  let waits = 0;
+  return setup(async f => {
+    const sent = await f.submit();
+    assert.deepEqual(await f.approve(sent), { kind: 'unknown' });
+    await after(() => waits === 1);
+    assert.deepEqual([state(f), seen.finishes.length, words(f)], ['running', 0, [0, 0]]);
+    await f.service.stop();
+  }, { wrap, add: { ...switches, wait: () => { waits++; return Promise.reject(new Error('wait')); } } });
+});
+
+Deno.test('#4393 a claim that the store does not have changes nothing', () =>
+  recheck({ stored: false }, async (f, sent, seen) => {
+    await after(() => words(f).some(Boolean) || state(f) !== 'queued');
+    assert.deepEqual([state(f), seen.waits, words(f)], ['queued', WAITS, [0, 1]]);
+  }));
+
+Deno.test('#4393 a row that runs by another claim stays running', () =>
+  recheck({ other: true }, async (f, sent, seen) => {
+    await after(() => seen.finishes.length);
+    assert.deepEqual([state(f), seen.waits, words(f)], ['running', [1000], [0, 0]]);
+  }));
+
+Deno.test('#4393 a claim that the store gets late is still ended', () =>
+  recheck({ late: 3 }, async (f, sent, seen) => {
+    await after(() => words(f).some(Boolean) || state(f) === 'unknown');
+    assert.deepEqual([state(f), seen.waits, words(f)], ['unknown', WAITS.slice(0, 3), [0, 0]]);
+  }));
+
+Deno.test('#4393 a finish that fails some times is sent again with the same claim', () =>
+  recheck({ finish: (store, input, call) => {
+    if (call === 1) throw new Error('lost');
+    if (call === 2) return { kind: 'unavailable' };
+    return call === 3 ? lostReply(input) : store.operations.finish(input);
+  } }, async (f, sent, seen) => {
+    await after(() => words(f).some(Boolean) || state(f) !== 'running');
+    assert.deepEqual([state(f), seen.waits, words(f)], ['unknown', WAITS.slice(0, 4), [0, 0]]);
+    assert.equal(new Set(seen.finishes.map(input => input.claimId)).size, 1);
+  }));
+
+Deno.test('#4393 a finish that is stored with a lost reply is found and ends the tries', () =>
+  recheck({ finish: async (store, input) => {
+    await store.operations.finish(input);
+    return lostReply(input);
+  } }, async (f, sent, seen) => {
+    await after(() => state(f) === 'unknown');
+    assert.deepEqual([seen.waits, seen.finishes.length, words(f)], [[1000], 1, [0, 0]]);
+  }));
+
+for (const [name, options] of [['#4393 after the last try there is one log word and the row stays running',
+  { finish: (store, input) => lostReply(input) }],
+['#4393 a row that cannot be read after a refusal is tried again', { finish: () => ({ kind: 'refused' }),
+  get: () => Promise.reject(new Error('no read')) }]]) {
+  Deno.test(name, () => recheck(options, async (f, sent, seen) => {
+    await after(() => words(f).some(Boolean) || seen.waits.length > WAITS.length);
+    assert.deepEqual([seen.waits, seen.finishes.length, state(f), words(f)], [WAITS, 5, 'running', [1, 0]]);
+  }));
+}
+
+Deno.test('#4393 the same finish sent again gives unknown, then won by resolve, with one audit row', () => setup(async f => {
+  await f.reply(envelope('blog', 0, ['install']));
+  await f.approve(await f.submit());
+  const [row] = f.rows('operations');
+  const sent = { claimId: id(), actor: 'site-add', tenant: row.tenant, site: row.site, operationId: row.id,
+    runClaimId: row.run_claim, state: 'unknown', result: null };
+  assert.equal((await f.store.operations.finish(sent)).kind, 'won');
+  assert.equal((await f.store.operations.finish(sent)).kind, 'unknown');
+  assert.equal((await f.store.resolve(sent.claimId)).kind, 'won');
+  assert.equal(f.rows('audit').filter(entry => entry.claim_id === sent.claimId).length, 1);
+}, { wrap: lostClaim().wrap, add: { ...switches, wait: (ms, signal) => new Promise(done =>
+  signal.addEventListener('abort', done)) } }));
+
+Deno.test('#4393 a lost claim holds no place', () =>
+  recheck({ finish: (store, input) => lostReply(input) }, async f => {
+    const second = await f.submit('a', 'shop');
+    // The store refuses it, as the first add of the tenant runs. A held place gives busy.
+    assert.deepEqual(await f.approve(second), { kind: 'refused' });
+  }));
+
+Deno.test('#4393 above the limit a lost claim gets its log word and no tries', () =>
+  recheck({ stored: false, each: true, hold: true }, async (f, sent, seen) => {
+    assert.equal(MOST_RECHECKS, 16);
+    for (let n = 1; n < MOST_RECHECKS; n++) assert.deepEqual(await f.approve(sent), { kind: 'unknown' });
+    await sleep(50);
+    assert.deepEqual([seen.waits.length, words(f)], [16, [0, 0]]);
+    assert.deepEqual(await f.approve(sent), { kind: 'unknown' });
+    await after(() => words(f).some(Boolean));
+    assert.deepEqual([seen.waits.length, seen.finishes.length, words(f)], [16, 0, [0, 1]]);
+  }));
+
+Deno.test('#4393 a row that is done frees its room in the limit', () =>
+  recheck({ stored: false, each: true }, async (f, sent, seen) => {
+    for (let n = 1; n <= MOST_RECHECKS + 1; n++) {
+      if (n > 1) assert.deepEqual(await f.approve(sent), { kind: 'unknown' });
+      await until(() => said(f, 'add_claim_not_stored') === n);
+    }
+    assert.equal(seen.waits.length, (MOST_RECHECKS + 1) * WAITS.length);
+  }));
+
+Deno.test('#4393 a stop ends the wait and no write follows', () =>
+  recheck({ hold: true }, async (f, sent, seen) => {
+    assert.deepEqual([seen.waits, seen.signal.aborted], [[1000], false]);
+    await f.service.stop();
+    assert.equal(seen.signal.aborted, true);
+    await sleep(50);
+    assert.deepEqual([seen.finishes.length, state(f), words(f)], [0, 'running', [0, 0]]);
+  }));
+
+{
+  let answer;
+  Deno.test('#4393 a stop does not wait for an open write, and that write says nothing after it', () =>
+    recheck({ finish: (store, input, call) => call < 5 ? lostReply(input) : new Promise(done => answer = done) },
+      async (f, sent, seen) => {
+        await until(() => answer);
+        let stopped = false;
+        const stop = f.service.stop().then(() => stopped = true);
+        await sleep(50);
+        const free = stopped;
+        answer({ kind: 'unavailable' });
+        await stop;
+        await sleep(50);
+        assert.deepEqual([free, seen.finishes.length, words(f)], [true, 5, [0, 0]]);
+      }));
+}
+
+Deno.test('#4393 the default wait ends at the signal and leaves no timer', async () => {
+  const controller = new AbortController();
+  let ended = 0;
+  const count = () => ended++;
+  // Records the timers of the wait, to see that each one is cleared.
+  const { setTimeout: start, clearTimeout: clear } = globalThis;
+  const made = [], cleared = [];
+  globalThis.setTimeout = (...args) => { const timer = start(...args); made.push(timer); return timer; };
+  globalThis.clearTimeout = timer => { cleared.push(timer); clear(timer); };
+  try {
+    pause(600000, controller.signal).then(count);
+    assert.deepEqual([made.length, cleared], [1, []]);
+    controller.abort();
+    assert.deepEqual(cleared, made);
+  } finally {
+    globalThis.setTimeout = start;
+    globalThis.clearTimeout = clear;
+    made.forEach(clear);
+  }
+  pause(600000, controller.signal).then(count);
+  await turn();
+  assert.equal(ended, 2);
+});
+
+Deno.test('#4393 the default wait ends when its time passes', async () => {
+  let limit;
+  const first = await Promise.race([pause(5, new AbortController().signal).then(() => 'ended'),
+    new Promise(done => { limit = setTimeout(done, 2000, 'not ended'); })]);
+  clearTimeout(limit);
+  assert.equal(first, 'ended');
+});
+
+// The finish of a run is not stored. The run ran one time. `finish` answers the calls of
+// the store, `kept` is the state that must be stored in the end, and the first `lost`
+// reads of the claim of a finish fail.
+function lostFinish(finish, kept, body, lost = 0) {
+  const seen = { waits: [], sent: [], finishes: new Set(), lost };
+  return setup(async f => {
+    await f.reply(envelope('blog', 0, ['install']));
+    const sent = await f.submit();
+    const before = spawnCount();
+    assert.equal((await f.approve(sent)).kind, 'started');
+    await after(() => words(f).some(Boolean) || state(f) === kept);
+    assert.deepEqual([state(f), spawnCount() - before, words(f)], [kept, 1, [0, 0]]);
+    assert.equal(said(f, 'add_finish_not_stored'), 1);
+    await body(f, seen, seen.sent.map(input => input.claimId));
+  }, { wrap: store => ({ ...store,
+    resolve: async claimId => seen.finishes.has(claimId) && seen.lost-- > 0 ? { kind: 'unknown', claimId }
+      : store.resolve(claimId),
+    operations: { ...store.operations, finish: async input => {
+      seen.sent.push(input);
+      seen.finishes.add(input.claimId);
+      return finish(store, input, seen.sent.length);
+    } } }),
+  add: { ...switches, wait: ms => { seen.waits.push(ms); return turn(); } } });
+}
+
+Deno.test('#4393 a store that is busy some times gets the real outcome later', () =>
+  lostFinish((store, input, call) => call < 4 ? { kind: 'unavailable' } : store.operations.finish(input), 'completed',
+    (f, seen, ids) => {
+      assert.deepEqual([seen.waits, f.rows('sites')[0].state], [WAITS.slice(0, 3), 'active']);
+      assert.equal(new Set(ids).size, 1);
+    }));
+
+Deno.test('#4393 a finish that throws two times is sent again with the real outcome', () =>
+  lostFinish((store, input, call) => {
+    if (call < 3) throw new Error('lost');
+    return store.operations.finish(input);
+  }, 'completed', (f, seen, ids) => {
+    assert.deepEqual([seen.waits, ids.length, ids[0] === ids[2], ids[0] === ids[1]], [[1000], 3, true, false]);
+  }));
+
+Deno.test('#4393 a stored finish that could not be read is found by the same claim', () =>
+  lostFinish(async (store, input, call) => {
+    const result = await store.operations.finish(input);
+    return call === 1 ? lostReply(input) : result;
+  }, 'completed', (f, seen, ids) => {
+    assert.deepEqual([seen.waits, ids.length, new Set(ids).size], [[1000], 2, 1]);
+  }, 1));
+
+Deno.test('#4393 another error in a later look does not change the outcome to unknown', () =>
+  lostFinish((store, input, call) => {
+    if (call === 1) return { kind: 'unavailable' };
+    if (call === 2) throw new Error('busy');
+    return store.operations.finish(input);
+  }, 'completed', (f, seen, ids) => {
+    assert.deepEqual([seen.waits, ids.length, new Set(ids).size], [WAITS.slice(0, 2), 3, 1]);
+  }));
+
+Deno.test('#4393 a lost finish holds no place, and a stop does not wait for its looks', () => {
+  const waits = [];
+  let lose = true;
+  return setup(async f => {
+    await f.reply(envelope('blog', 0, ['install']));
+    const first = await f.submit();
+    assert.equal((await f.approve(first)).kind, 'started');
+    try {
+      await until(() => waits.length === 1);
+      // The row is still `running`, so the store refuses a second add of the tenant. `busy`
+      // would mean that the service still holds the place of the first one.
+      const second = await f.submit('a', 'news'), other = await f.submit('b');
+      assert.deepEqual(await f.approve(second), { kind: 'refused' });
+      assert.equal((await f.approve(other, 'b')).kind, 'started');
+      await f.ended(other, 'b');
+      let stopped = false;
+      const stop = f.service.stop().then(() => { stopped = true; });
+      await sleep(50);
+      const free = stopped;
+      waits.forEach(end => end());
+      await stop;
+      assert.equal(free, true, 'the stop waited for the looks');
+    } finally {
+      waits.forEach(end => end());
+    }
+  }, { wrap: store => ({ ...store, operations: { ...store.operations, finish: async input => {
+    if (!lose) return store.operations.finish(input);
+    lose = false;
+    return { kind: 'unavailable' };
+  } } }),
+  // This wait does not end at the stop. Only the test ends it.
+  add: { ...switches, wait: () => new Promise(done => waits.push(done)) } });
+});
+
+Deno.test('#4393 an outcome that the store does not take is stored as unknown', () =>
+  lostFinish((store, input, call) => {
+    if (input.state !== 'unknown') throw new Error('Invalid store input: result');
+    return call === 2 ? lostReply(input) : store.operations.finish(input);
+  }, 'unknown', (f, seen, ids) => {
+    assert.deepEqual([seen.waits, ids.length, ids[1] === ids[3]], [[1000, 5000], 4, true]);
+  }));

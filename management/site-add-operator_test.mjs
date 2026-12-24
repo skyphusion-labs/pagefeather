@@ -3,7 +3,7 @@
 // account. No request leaves this machine.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { lstatSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,10 +11,10 @@ import { nodePath } from './fixtures/command-fixture.mjs';
 import { actions, siteAddRequest } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { runManage } from './install/command.mjs';
-import { childState } from './install/site-add-child.mjs';
+import { childState, LIMIT_MARGIN_MS } from './install/site-add-child.mjs';
 import { withLock } from '../deploy/provision/site-state.mjs';
 import { addPaths } from './site-add-paths.mjs';
-import { SITE_ADD_TIMEOUT } from './site-add.mjs';
+import { SITE_ADD_TIMEOUT, siteAddService } from './site-add.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId as id } from './store.mjs';
 
@@ -70,7 +70,7 @@ function account() {
 }
 
 // A store with one add that ran and was then set to "unknown", and its private folder.
-async function setup(body, { recover = true } = {}) {
+async function setup(body, { recover = true, claim = true, folder = true } = {}) {
   const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-op-' }));
   const children = [];
   let open;
@@ -110,15 +110,17 @@ async function setup(body, { recover = true } = {}) {
     const approvalId = id(), digest = (await store.operations.get('t', 'blog', operationId)).digest;
     await won(store.approvals.issue({ claimId: approvalId, tenant: 't', site: 'blog', operationId, approverDigest: lead.digest,
       configRevision: 'c1', ttl: 60000, digest }));
-    await won(store.operations.claim({ claimId: id(), tenant: 't', site: 'blog', operationId, approvalId, configRevision: 'c1' }));
+    if (claim) {
+      await won(store.operations.claim({ claimId: id(), tenant: 't', site: 'blog', operationId, approvalId, configRevision: 'c1' }));
+    }
     if (recover) await won(store.operations.recover({ claimId: id(), actor: 'service', tenant: 't', site: 'blog', operationId }));
 
     const paths = addPaths(writeRoot, operationId);
-    await Deno.mkdir(paths.folder, { mode: 0o700 });
+    if (folder) await Deno.mkdir(paths.folder, { mode: 0o700 });
     const put = (path, text) => Deno.writeTextFile(path, text, { mode: 0o600 });
-    await put(paths.started, '');
+    if (folder) await put(paths.started, '');
     const flags = ['--tenant', 't', '--site', 'blog', '--operation', operationId];
-    Object.assign(f, { store, paths, operationId, put, flags,
+    Object.assign(f, { store, paths, operationId, put, flags, lead: lead.digest, digest,
       row: () => store.operations.get('t', 'blog', operationId),
       siteRow: async () => (await store.sites.list('t'))[0]?.state ?? 'absent',
       audit: async () => store.audit.list('t'),
@@ -237,9 +239,15 @@ Deno.test('W21 what shows that a child is gone, and what does not', () =>
     // A live pid in the retry lock that started after the marker is a child.
     await f.put(retry, JSON.stringify({ pid: process.pid }));
     assert.equal((await state({ startTime: () => Date.now() })).alive, true);
-    await f.put(retry, '{');
-    assert.equal((await state()).alive, true);
-    assert.ok((await state()).why.includes(retry));
+    // A retry lock that names no process counts until the time limit of the add, not after.
+    const limit = statSync(f.paths.started).mtimeMs + SITE_ADD_TIMEOUT + LIMIT_MARGIN_MS;
+    for (const text of ['{', '']) {
+      await f.put(retry, text);
+      const early = await state({ now: limit });
+      assert.equal(early.alive, true, text);
+      assert.ok(early.why.includes(retry));
+      assert.equal((await state({ now: limit + 1 })).alive, false, text);
+    }
     // A saved reply shows that the supervisor saw its child close. An older reply does not.
     await Deno.remove(retry);
     await f.put(f.paths.started, '');
@@ -253,7 +261,7 @@ Deno.test('W21 what shows that a child is gone, and what does not', () =>
 Deno.test('W21 an add that the store shows as running is not touched', () =>
   setup(async f => {
     await f.old();
-    for (const [verb, more] of writers(f.paths)) await refused(f.add(verb, more), /shows this add as running/);
+    for (const [verb, more] of writers(f.paths)) await refused(f.add(verb, more), /shows this add as running.*write switch and the site add on/);
     assert.equal((await f.row()).state, 'running');
     assert.equal((await f.add('inspect')).code, 0);
   }, { recover: false }));
@@ -471,6 +479,31 @@ Deno.test('W21 finish removes a retry lock only when its pid is gone and --yes i
     assert.ok(existsSync(lock));
   }));
 
+// pagefeather#4350: an empty lock of a CLI that was killed, and the temporary names that a kill between the link and the
+// removal leaves.
+Deno.test('#4350 finish gets past an empty retry lock, and inspect and finish accept a leftover temporary file', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['', '.claim', '.upload']);
+    for (const suffix of ['', '.claim', '.upload']) await f.put(`${f.paths.retry}${suffix}.pagefeather-new`, 'SECRET-TEXT');
+    await f.put(f.paths.retry + '.lock', '');
+    // A name that the child removed during the listing is skipped.
+    const gone = async path => {
+      if (path.endsWith('.claim.pagefeather-new')) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      return lstatSync(path);
+    };
+    const listed = await f.add('inspect', [], { stat: gone });
+    assert.equal(listed.code, 0);
+    assert.ok(!listed.text.includes('.claim.pagefeather-new'));
+    const seen = await f.add('inspect');
+    assert.match(seen.text, /retry\.json\.upload\.pagefeather-new 11 bytes/);
+    assert.ok(!seen.text.includes('SECRET-TEXT'));
+    await refused(f.add('finish'), /Add --yes/);
+    assert.match(f.lines.join('\n'), /names no process/);
+    assert.notEqual((await f.add('finish', ['--yes'])).code, 2);
+    assert.ok(!existsSync(f.paths.retry + '.lock'));
+  }));
+
 Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no value, and removes the folder', () =>
   setup(async f => {
     await f.old();
@@ -682,3 +715,31 @@ Deno.test('W17 only the operator command and the path builder name the two secre
   // commands.mjs and site-add.mjs give the two paths to the CLI and do not read them.
   assert.deepEqual(found.sort(), ['install/site-add-ops.mjs', 'site-add-paths.mjs', 'site-add.mjs']);
 });
+
+Deno.test('#4393 settle works on an add whose lost claim was set to unknown, with no private folder', () =>
+  setup(async f => {
+    const profile = { tokenEnv: 'WRITE', accountId: ACCOUNT, writeRoot: f.writeRoot, stateDir: f.stateDir,
+      real: f.stateDir };
+    // The reply of the claim is lost.
+    let lost;
+    const service = siteAddService({ store: { ...f.store,
+      resolve: async claimId => claimId === lost ? { kind: 'unknown', claimId } : f.store.resolve(claimId),
+      operations: { ...f.store.operations, claim: async input => {
+        await f.store.operations.claim(input);
+        lost = input.claimId;
+        return { kind: 'unknown', claimId: input.claimId };
+      } } },
+    launch: () => assert.fail('a start'), pool: { take: () => () => {} }, profiles: new Map([['t', profile]]),
+    values: { WRITE: TOKEN }, log: () => {}, workFolder: async () => true, wait: () => sleep(0),
+    // The claim takes the revision of the approval, so the service gives the same one each time.
+    inputs: async () => ({ version: '0.6.0', tag: 'v0.6.0', bundle: 'b', command: 'site add', argv: [], writes: 'w',
+      siteAdd: 's' }) });
+    assert.deepEqual(await service.approve(f.lead, 't', f.operationId, f.digest), { kind: 'unknown' });
+    await until(async () => (await f.row()).state !== 'running');
+    await service.stop();
+    assert.equal((await f.row()).state, 'unknown');
+    assert.equal(existsSync(f.paths.folder), false);
+    const done = await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left']);
+    assert.equal(done.code, 0, done.text);
+    assert.equal(await f.siteRow(), 'absent');
+  }, { recover: false, claim: false, folder: false }));

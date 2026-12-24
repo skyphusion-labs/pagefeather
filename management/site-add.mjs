@@ -26,6 +26,22 @@ export const BUNDLE_FILES = 8;
 // W14: the time limit of one add, ruled on epic #4324. A test compares it with the
 // declared waits of the CLI.
 export const SITE_ADD_TIMEOUT = 2400000;
+// The waits before each new look at a row that can be running with no process (#4393).
+export const RECHECK_WAITS = Object.freeze([1000, 5000, 30000, 120000, 600000]);
+// The most rows that the service looks at again at one time.
+export const MOST_RECHECKS = 16;
+// What a run stores when its result is not known.
+const NOT_KNOWN = Object.freeze({ state: 'unknown', result: null });
+
+// A wait that ends early, and clears its timer, when the signal aborts.
+export function pause(ms, signal) {
+  return new Promise(done => {
+    if (signal.aborted) return done();
+    const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); done(); };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener('abort', end);
+  });
+}
 
 const siteName = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
 const hex64 = /^[0-9a-f]{64}$/;
@@ -72,8 +88,8 @@ export function addOutcome(execution, name) {
   return { state, result: { steps: [...made] } };
 }
 
-export function siteAddService({ store, launch, pool, profiles, values, inputs, workFolder, log }) {
-  const running = new Map(), active = new Set();
+export function siteAddService({ store, launch, pool, profiles, values, inputs, workFolder, log, wait = pause }) {
+  const running = new Map(), active = new Set(), ending = new AbortController();
   let total = 0, stopping = false;
   const available = tenant => !stopping && profiles.has(tenant);
 
@@ -97,6 +113,53 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
     if (result.kind !== 'unknown' || !result.claimId) return result;
     return (await store.resolve(result.claimId)).kind === 'won' ? { kind: 'won', claimId: result.claimId } : result;
   }
+
+  // One finish of the run of a claim, with its own claim ID. Each try of one outcome
+  // sends the same one, so a stored finish whose reply was lost is found as won.
+  const finishOf = (run, end) => ({ claimId: newClaimId(), actor: SITE_ADD_SWITCH, ...run, ...end });
+  const record = async send => settled(await store.operations.finish(send));
+
+  // queued: a claim that is on its way can still be stored. ours: it runs by this claim,
+  // or it could not be read. ended: it has ended, or it runs by another claim.
+  async function rowNow({ tenant, site, operationId, runClaimId }) {
+    let row;
+    try { row = await store.operations.get(tenant, site, operationId); } catch { return 'ours'; }
+    if (row?.state === 'queued') return 'queued';
+    return !row || row.state === 'running' && row.run_claim === runClaimId ? 'ours' : 'ended';
+  }
+
+  // A row that can be running by a claim with no process: a claim whose result is not
+  // known, or a finish that is not stored (#4393). finish takes only the row that runs by
+  // its run claim, so no write here touches the run of another claim. This starts nothing,
+  // holds no place, and a stop does not wait for it.
+  const followed = new Set();
+  async function follow(send, fallback) {
+    const room = followed.size < MOST_RECHECKS;
+    if (room) followed.add(send.runClaimId);
+    try {
+      for (const ms of room ? RECHECK_WAITS : []) {
+        await wait(ms, ending.signal);
+        // The service stops. Its next start sets the row to unknown.
+        if (ending.signal.aborted) return;
+        try {
+          const { kind } = await record(send);
+          if (kind === 'won' || kind === 'refused' && await rowNow(send) === 'ended') return;
+        } catch (error) {
+          // The store does not take this outcome.
+          if (fallback && String(error?.message).startsWith('Invalid store input')) send = fallback;
+        }
+      }
+      const now = await rowNow(send);
+      // A write or a read that was open at the stop says nothing.
+      if (ending.signal.aborted) return;
+      if (now === 'queued') log('add_claim_not_stored');
+      else if (now === 'ours') log('add_row_left_running');
+    } finally {
+      followed.delete(send.runClaimId);
+    }
+  }
+  // Nothing waits for these looks. A throw of the log or of the wait must not end the process.
+  const later = (send, fallback) => { follow(send, fallback).catch(() => {}); };
 
   // The disk and the values can change after the start. All of them must still hold.
   async function current(profile) {
@@ -122,18 +185,22 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
     } catch {
       log('add_run_failed');
     } finally {
-      const record = async end => settled(await store.operations.finish({ claimId: newClaimId(), actor: SITE_ADD_SWITCH,
-        tenant, site: name, operationId, runClaimId, ...end }));
+      const run = { tenant, site: name, operationId, runClaimId };
+      const real = finishOf(run, outcome), unknown = finishOf(run, NOT_KNOWN);
+      let stored = false;
       try {
-        // A finish that throws is tried one more time, with no result. The store takes a
-        // finish of a running add only, so a state that is stored stays.
-        const finished = await record(outcome).catch(() => record({ state: 'unknown', result: null }));
-        // The row stays running. The next start of the service sets it to unknown.
-        if (finished.kind !== 'won') log('add_finish_not_stored');
+        // A finish that throws is tried one more time, with no result. So an outcome that
+        // the store does not take leaves no row running.
+        stored = (await record(real).catch(() => record(unknown))).kind === 'won';
       } catch {
-        log('add_finish_not_stored');
+        // Not stored.
       } finally {
         release();
+        if (!stored) {
+          log('add_finish_not_stored');
+          // The run ended, so its outcome can be stored later.
+          later(real, unknown);
+        }
       }
     }
   }
@@ -180,8 +247,15 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
         // The stop can begin while the store works. No new run starts then.
         const second = stopping ? null : await current(profile);
         if (!second) return { kind: 'unavailable' };
-        const claimed = await settled(await store.operations.claim({ claimId: newClaimId(), ...op,
-          approvalId: issued.claimId, configRevision: second }));
+        // The ID is made before the call, so that a lost reply and a throw can be looked up.
+        const claimId = newClaimId();
+        let claimed;
+        try {
+          claimed = await settled(await store.operations.claim({ claimId, ...op,
+            approvalId: issued.claimId, configRevision: second }));
+        } catch { claimed = { kind: 'unknown' }; }
+        // The approver gets the answer now. A claim that is found to be won later starts nothing.
+        if (claimed.kind === 'unknown') later(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN));
         if (claimed.kind !== 'won') return { kind: claimed.kind };
         started = true;
         const run = start({ tenant, operationId, name: row.site, runClaimId: claimed.claimId, profile, release })
@@ -221,6 +295,8 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
     // a child. Its own time limit ends it.
     async stop() {
       stopping = true;
+      // Each wait for a row ends now.
+      ending.abort();
       while (active.size) await Promise.allSettled([...active]);
     },
   };
