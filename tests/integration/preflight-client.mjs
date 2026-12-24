@@ -17,7 +17,7 @@ import { openapiClient } from './openapi-client.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
 // The variables that a child of this file can get. All others stay here, a provider key above all.
-const childEnv = () => Object.fromEntries(['PATH', 'HOME', 'DENO_DIR', 'npm_config_cache']
+export const childEnv = () => Object.fromEntries(['PATH', 'HOME', 'DENO_DIR', 'npm_config_cache']
   .map(name => [name, Deno.env.get(name)]).filter(([, value]) => value !== undefined));
 
 // env is required: the child gets these variables and no other.
@@ -29,7 +29,7 @@ export async function command(name, args, cwd, env) {
 }
 
 // The token is read here and given to the service only. It is never printed.
-async function liveToken(path) {
+export async function liveToken(path) {
   const info = await Deno.stat(path);
   assert.equal(info.mode & 0o077, 0, 'The token file must have mode 600');
   const token = (await Deno.readTextFile(path)).trim();
@@ -37,14 +37,14 @@ async function liveToken(path) {
   return token;
 }
 
-const port = () => {
+export const port = () => {
   const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
   const { port } = listener.addr;
   listener.close();
   return port;
 };
 
-async function healthy(base, service) {
+export async function healthy(base, service) {
   for (let attempt = 0; attempt < 200; attempt++) {
     try {
       const response = await fetch(base + '/api/v1/health');
