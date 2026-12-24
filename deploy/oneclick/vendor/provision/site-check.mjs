@@ -24,6 +24,11 @@
 // measured 2026-12-08 09:07Z from a Worker: a live site that was 200 from outside, a hello Worker, both 1042; example.com 200). That
 // answer is not propagation, so it is never waited on: the check stops at once, runs no other probe (so the operator token is never
 // sent) and returns NOT CHECKED (ok false, notChecked true): not a pass, not a FAIL of the site, "run deploy/doctor --check from outside".
+// pagefeather#4501: in its first seconds a new Worker does not answer evenly: a part of the edge can still answer 404 or 500 for
+// it, after another part answered 200. Such an answer carries no mark of the site (notReadyAnswer below). After the first 200, and
+// with waitMs above 0, it is asked again, and only then judged. All these re-asks of one run share one limit of waitMs of pauses
+// (pauses only: slow answers make the run longer). Every other answer after the first 200 is judged at once: a wrong status with a
+// mark, a 500 with a body, a redirect, a wrong header. Before the first 200 any answer that is not 200 is waited on (#1784).
 // Runs in node and in a Worker (fetch and AbortSignal only). Callers: cli.mjs add, deploy/wfp/site, deploy/doctor, and (through
 // postInstallCheck below) the provisioning Worker Path A and the one-click site manager (pagefeather#1767).
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
@@ -48,6 +53,40 @@ const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// send
 const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
 const REPLY_DETAIL_LIMIT = 80;
 const shortHeader = (s) => san(s).slice(0, REPLY_DETAIL_LIMIT);
+
+// The marks of the site: a header that only our Worker or its PHP writes, or the REST link that WordPress sends with a page.
+const MARK_HEADER_RE = /^x-(d1|pf|php)-|^x-entrypoint$/;
+const WP_REST_REL = 'rel="https://api.w.org/"';
+// The JSON 404 of the WordPress REST API, what a site without WooCommerce answers to the shop request: also a mark.
+function wpNoRoute(text) {
+  try { return JSON.parse(text).code === 'rest_no_route'; } catch { return false; }
+}
+// True when the answer can come from an edge that does not have the new Worker yet: a 404 without a mark, or a 500 without a
+// mark and with an empty body (a 500 of our Worker has a body or a mark).
+export function notReadyAnswer({ status, h, text }) {
+  if (status !== 404 && status !== 500) return false;
+  for (const [name] of h) if (MARK_HEADER_RE.test(name)) return false;
+  if ((h.get('link') || '').includes(WP_REST_REL)) return false;
+  if (status === 404 && wpNoRoute(text)) return false;
+  if (status === 500 && text !== '') return false;
+  return true;
+}
+
+// Asks, and asks again while the answer is a not-ready one and the limit is not used up. ask() gives { status, h, text }.
+// budget: { left }, in milliseconds of pauses. The last answer is returned, with again = how often it was asked again.
+export async function askUntilReady(ask, { label, budget, retryMs, sleep, log }) {
+  let r = await ask();
+  let again = 0;
+  while (notReadyAnswer(r) && budget.left > 0) {
+    const step = Math.min(retryMs || budget.left, budget.left); // retryMs 0: one more ask
+    log(`site check: ${label}: HTTP ${r.status} without any mark of the site; asking again in ${Math.round(step / 1000)}s`);
+    await sleep(step);
+    budget.left -= step;
+    again++;
+    r = await ask();
+  }
+  return { ...r, again };
+}
 
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, versionsRequired = false, fetchImpl = fetch,
@@ -80,6 +119,14 @@ export async function checkSite({
       const text = await res.text();
       return { status: res.status, h: res.headers, text };
     } catch { return { status: 0, h: new Headers(), text: '' }; }
+  };
+  // The same request, waited on while the new Worker is not ready (pagefeather#4501).
+  const budget = { left: waitMs };
+  const judged = async (mode, path) => {
+    const label = `${mode === 'op' ? 'operator' : 'guest'} GET ${path}`;
+    const r = await askUntilReady(() => get(mode, path), { label, budget, retryMs, sleep, log });
+    if (r.again) add('NOTE', `${label}: asked again ${r.again} time(s) after HTTP 404 or 500 without any mark of the site; the last answer was HTTP ${r.status || 'no answer'}${notReadyAnswer(r) ? `, and the limit of ${Math.round(waitMs / 1000)}s is used up` : ''}`);
+    return r;
   };
   const notOk = (label, r) => {
     if (r.status >= 300 && r.status < 400) {
@@ -129,7 +176,7 @@ export async function checkSite({
   let wooOn = woo;
   let product = '';
   if (wooOn !== false) {
-    const r = await get('guest', '/wp-json/wc/store/v1/products?per_page=1');
+    const r = await judged('guest', '/wp-json/wc/store/v1/products?per_page=1');
     if (wooOn === undefined || wooOn === null) {
       if (r.status === 200) wooOn = true;
       else if (r.status === 404) wooOn = false;
@@ -140,7 +187,7 @@ export async function checkSite({
       if (r.status !== 200) fail(`product page: GET /wp-json/wc/store/v1/products answered [${r.status}] (WooCommerce is on); no product page to check`);
       else {
         const [path, field] = kind === 'a' ? ['/_cron-build', 'worker'] : ['/_build', 'build'];
-        const reply = await get('op', path);
+        const reply = await judged('op', path);
         let build;
         if (reply.status === 200) {
           try { build = JSON.parse(reply.text)?.[field]; } catch {}
@@ -177,7 +224,7 @@ export async function checkSite({
 
   let noTable = false;
   for (const p of paths) {
-    const r = await get('op', p);
+    const r = await judged('op', p);
     if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }
     const f = r.h.get('x-d1-failures');
     if (f === null) { fail(`operator GET ${p}: no x-d1-failures header (the answer cannot be judged; fail closed)`); continue; }
@@ -201,10 +248,10 @@ export async function checkSite({
   }
 
   for (const p of paths) {
-    const r1 = await get('guest', p);
+    const r1 = await judged('guest', p);
     if (r1.status !== 200) { notOk(`guest GET ${p} (first)`, r1); continue; }
     if (settleMs > 0) await sleep(settleMs);
-    let r2 = await get('guest', p);
+    let r2 = await judged('guest', p);
     if (r2.status !== 200) { notOk(`guest GET ${p} (second)`, r2); continue; }
     // pagefeather#1960: a MISS or EXPIRED second answer is read again until HIT or the cap (hitWaitMs; 0 turns it off), then the
     // last answer is judged. BYPASS, DYNAMIC, an absent header or a non-200 fail at once, with no wait.
@@ -215,7 +262,7 @@ export async function checkSite({
       if ((s2 !== 'MISS' && s2 !== 'EXPIRED') || waitedMs >= hitWaitMs) break;
       const step = Math.min(hitStepMs, hitWaitMs - waitedMs);
       await sleep(step); waitedMs += step;
-      r2 = await get('guest', p);
+      r2 = await judged('guest', p);
       if (r2.status !== 200) { notOk(`guest GET ${p} (second, read again after ${Math.round(waitedMs / 1000)} s)`, r2); bad = true; break; }
     }
     if (bad) continue;
@@ -227,7 +274,7 @@ export async function checkSite({
   }
 
   if (kind === 'a') {
-    const r = await get('op', '/_ocversions');
+    const r = await judged('op', '/_ocversions');
     if (r.status !== 200) notOk('operator GET /_ocversions', r);
     else {
       let d = null;
@@ -265,6 +312,8 @@ async function boundedBody(res, max) {
 // pagefeather#4489: one stylesheet, one script and one image, asked as a visitor. Each must answer 200 with its own content
 // type and the bytes that were uploaded. samples: [{ path, type, sha256 }]. A new upload can take a moment to reach the edge,
 // so the set is asked again until it passes or waitMs has passed. It sends no token.
+// Every failure is asked again: on site update the old Worker can still answer 200, and nothing in that answer says it is old.
+// So a wrong SHA-256 or content type passes only if the site later serves the uploaded bytes within the limit.
 export async function checkStaticFiles({ origin, samples, fetchImpl = fetch, timeoutMs = 60000, maxBytes = 25 * 1024 * 1024, waitMs = 0, retryMs = 3000, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkStaticFiles: the origin is a scheme and a host only (https://host[:port])');
   const mime = (t) => String(t || '').split(';')[0].trim().toLowerCase().replace('application/javascript', 'text/javascript');

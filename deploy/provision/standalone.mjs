@@ -47,7 +47,7 @@ import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-f
 import { loadLocalPacks, packsDirFor, emptyZipModules, emptyZipEffect } from './local-packs.mjs';
 import { loadLocalStatic, withStaticFiles } from './static-files.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
-import { checkSite, checkStaticFiles, formatCheck } from './site-check.mjs';
+import { askUntilReady, checkSite, checkStaticFiles, formatCheck } from './site-check.mjs';
 import { providerFromHost } from './provider-caps.mjs';
 import { mysqlTransport } from './mysql-transport.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
@@ -1265,14 +1265,16 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
   // token is the one generated above (in memory; the check sends it only in the x-spike-token header of a request to this site's own origin).
   // pagefeather#2576: "already installed" means the database held WordPress before this run, so the password generated above was never set.
   // The file that holds it is removed (a password that is not the site's must not sit there), and the run ends non-zero below.
+  // pagefeather#4501: a login right after the upload waits for a new Worker that is not ready, as the check does.
+  const loginWait = { waitMs: io.checkWaitMs ?? 90000, sleep: sleepOf(io), log: err, ...(io.checkFetch ? { retryMs: 0 } : {}) };
   if (a.resume && installed?.already) {
-    const login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+    const login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch, ...loginWait });
     if (!login.ok) refuse('WordPress is already installed. Resume could not verify the saved admin login, so the retry and credential files were kept.');
   }
   let already = Boolean(installed && installed.already && !a.resume);
   let login;
   if (already && installed.earlierReplyUncertain) {
-    login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+    login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch, ...loginWait });
     if (login.ok) {
       already = false;
       err('worker add: verified the saved admin login after an uncertain install response.');
@@ -1297,7 +1299,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
     });
     // pagefeather#2576: "passed" also means the admin file's password logs in. Not run when the site was not judged, or was already installed.
     if (!already && !check.pending && !check.notChecked) {
-      login ??= await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+      login ??= await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch, ...loginWait });
       if (!login.ok) check = { ...check, ok: false, results: [...check.results, { level: 'FAIL', text: login.reason }] };
       else check = { ...check, results: [...check.results, { level: 'OK', text: 'admin login: the password in the admin file logs in' }] };
     }
@@ -1348,16 +1350,22 @@ function setsLoginCookie(line) {
 }
 // pagefeather#2576: log in as admin with the password the admin file holds. Success is a 302 that sets a wordpress_logged_in_ cookie; a wrong
 // password answers 200 with the login form and an error. Anything else, or no answer, fails (fail closed). The password goes only to this origin
-// and no redirect is followed. The reason never holds the password.
-export async function verifyAdminLogin({ origin, password, fetchImpl = globalThis.fetch, timeoutMs = 30000 }) {
-  let res;
-  try {
-    res = await fetchImpl(`${origin}/wp-login.php`, {
+// and no redirect is followed. The reason never holds the password. waitMs above 0 asks again while a new Worker is not ready
+// (pagefeather#4501, notReadyAnswer in site-check.mjs).
+export async function verifyAdminLogin({ origin, password, fetchImpl = globalThis.fetch, timeoutMs = 30000, waitMs = 0, retryMs = 3000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {} }) {
+  const post = async () => {
+    const res = await fetchImpl(`${origin}/wp-login.php`, {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
       headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: 'wordpress_test_cookie=WP%20Cookie%20check', 'user-agent': 'pagefeather-site-check/1' },
       body: new URLSearchParams({ log: 'admin', pwd: password, 'wp-submit': 'Log In', redirect_to: `${origin}/wp-admin/`, testcookie: '1' }).toString(),
     });
-    await res.text();
+    const text = await res.text();
+    return { status: res.status, h: res.headers, text };
+  };
+  let res;
+  try {
+    const r = await askUntilReady(post, { label: 'admin login: wp-login.php', budget: { left: waitMs }, retryMs, sleep, log });
+    res = { status: r.status, headers: r.h };
   } catch { return { ok: false, reason: 'admin login: no answer from wp-login.php, so the password in the admin file was not proven' }; }
   const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
   if (res.status >= 300 && res.status < 400 && cookies.some(setsLoginCookie)) return { ok: true };

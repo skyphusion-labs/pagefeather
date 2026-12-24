@@ -1636,6 +1636,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const hung = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), timeoutMs: 20, fetchImpl: (u, init) => new Promise((_, rej) => { if (init.signal) init.signal.addEventListener('abort', () => rej(new Error('aborted'))); else rej(new Error('no time bound')); }) });
   clearInterval(keep);
   ok('verifyAdminLogin: a site that never answers is not ok after the bound', hung.ok === false, JSON.stringify(hung));
+  // pagefeather#4501: a login right after the upload can meet an edge without the new Worker: an empty 500 with no header of ours.
+  const loginAfter = async (early, extra = {}) => {
+    let asks = 0, paused = 0;
+    const site = makeSite({ loginPwd: 'p'.repeat(20) });
+    const r = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), retryMs: 3000, waitMs: 9000, sleep: async (ms) => { paused += ms; }, fetchImpl: (u, init) => (early(++asks) || site.fetchImpl(u, init)), ...extra });
+    return { r, asks, paused };
+  };
+  const slowLogin = await loginAfter((n) => (n <= 2 ? new Response('', { status: 500 }) : null));
+  ok('4501: admin login: a new Worker that is not ready is asked again, then the login counts', slowLogin.r.ok === true && slowLogin.asks === 3 && slowLogin.paused === 6000, JSON.stringify(slowLogin));
+  const noLogin = await loginAfter(() => new Response('', { status: 500 }));
+  ok('4501: admin login: never ready fails at the limit and says the status', noLogin.r.ok === false && /HTTP 500/.test(noLogin.r.reason) && noLogin.paused === 9000, JSON.stringify(noLogin));
+  const faultLogin = await loginAfter((n) => (n === 1 ? new Response('error', { status: 500 }) : null));
+  ok('4501: admin login: a 500 with a body is judged at once', faultLogin.r.ok === false && faultLogin.asks === 1, JSON.stringify(faultLogin));
   // F3: a 302 that CLEARS the login cookie is not a login
   const cookieSite = (c) => async () => new Response('', { status: 302, headers: { 'set-cookie': c } });
   for (const [label, c, want] of [
