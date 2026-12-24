@@ -414,7 +414,16 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
   g = await ready((n, path) => (path === '/wp-json/wc/store/v1/products' && n === 1 ? EMPTY404 : null));
   ok('4501: an unmarked 404 on the WooCommerce probe is asked again, so the shop is still checked', g.r.ok === true && g.seen.includes('true /shop/'));
 
+  // A ready site without WooCommerce: the shop request answers the WordPress REST 404. It must not use the limit.
+  const NO_ROUTE = '{"code":"rest_no_route","message":"No route was found matching the URL and request method.","data":{"status":404}}';
+  for (const [name, headers] of [['the body alone', {}], ['the headers of a local run', { link: '<https://shop.example/wp-json/>; rel="https://api.w.org/"', 'x-pf-wc-routes': 'no-woocommerce' }]]) {
+    g = await ready((n, path) => (path === '/wp-json/wc/store/v1/products' ? { status: 404, headers, body: NO_ROUTE } : null));
+    ok(`4501: a site without WooCommerce costs no pause (${name})`, g.r.ok === true && g.clock === 0 && g.reads.get('false /wp-json/wc/store/v1/products?per_page=1') === 1);
+  }
+
   const h = (o = {}) => new Headers(o);
+  ok('4501: the WordPress REST 404 body marks an answer as the site\'s', notReadyAnswer({ status: 404, h: h(), text: NO_ROUTE }) === false);
+  ok('4501: another JSON 404 is no mark', notReadyAnswer({ status: 404, h: h(), text: '{"code":"not_found"}' }) === true);
   for (const name of ['x-pf-rendered', 'x-d1-calls', 'x-php-ms', 'x-entrypoint']) ok(`4501: ${name} marks an answer as the site's`, notReadyAnswer({ status: 404, h: h({ [name]: '1' }), text: '' }) === false);
   ok('4501: a header of the edge is no mark', notReadyAnswer({ status: 500, h: h({ 'x-frame-options': 'SAMEORIGIN', 'cf-ray': 'x' }), text: '' }) === true);
   ok('4501: only 404 and 500 can be not ready', [0, 200, 301, 403, 429, 502, 503].every((status) => notReadyAnswer({ status, h: h(), text: '' }) === false));

@@ -56,12 +56,17 @@ const shortHeader = (s) => san(s).slice(0, REPLY_DETAIL_LIMIT);
 // The marks of the site: a header that only our Worker or its PHP writes, or the REST link that WordPress sends with a page.
 const MARK_HEADER_RE = /^x-(d1|pf|php)-|^x-entrypoint$/;
 const WP_REST_REL = 'rel="https://api.w.org/"';
+// The JSON 404 of the WordPress REST API, what a site without WooCommerce answers to the shop request: also a mark.
+function wpNoRoute(text) {
+  try { return JSON.parse(text).code === 'rest_no_route'; } catch { return false; }
+}
 // True when the answer can come from an edge that does not have the new Worker yet: a 404 without a mark, or a 500 without a
 // mark and with an empty body (a 500 of our Worker has a body or a mark).
 export function notReadyAnswer({ status, h, text }) {
   if (status !== 404 && status !== 500) return false;
   for (const [name] of h) if (MARK_HEADER_RE.test(name)) return false;
   if ((h.get('link') || '').includes(WP_REST_REL)) return false;
+  if (status === 404 && wpNoRoute(text)) return false;
   if (status === 500 && text !== '') return false;
   return true;
 }
@@ -308,6 +313,8 @@ async function boundedBody(res, max) {
 // pagefeather#4489: one stylesheet, one script and one image, asked as a visitor. Each must answer 200 with its own content
 // type and the bytes that were uploaded. samples: [{ path, type, sha256 }]. A new upload can take a moment to reach the edge,
 // so the set is asked again until it passes or waitMs has passed. It sends no token.
+// Every failure is asked again: on site update the old Worker can still answer 200, and nothing in that answer says it is old.
+// So a wrong SHA-256 or content type passes only if the site later serves the uploaded bytes within the limit.
 export async function checkStaticFiles({ origin, samples, fetchImpl = fetch, timeoutMs = 60000, maxBytes = 25 * 1024 * 1024, waitMs = 0, retryMs = 3000, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkStaticFiles: the origin is a scheme and a host only (https://host[:port])');
   const mime = (t) => String(t || '').split(';')[0].trim().toLowerCase().replace('application/javascript', 'text/javascript');
