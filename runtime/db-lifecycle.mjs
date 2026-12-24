@@ -60,6 +60,14 @@ export function runBound(dbHandler, caller) {
 	};
 }
 
+/** fn for the lock, for an operator run: the handle is made first, so the run owns it before it sends anything (#4412). */
+export function operatorRun(dbHandler, caller, env, op) {
+	return () => {
+		const db = runBound(dbHandler, caller);
+		return op((sql) => db.query(env, { mysql: sql }));
+	};
+}
+
 export async function withDbRun(dbHandler, fn) {
 	if (!dbHandler) return fn();
 	const mine = generationOf(dbHandler) + 1;

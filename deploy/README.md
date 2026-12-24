@@ -349,7 +349,7 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 
 **Why it exists:** a query that never answers held its PHP run, and with it the isolate's PHP lock. Every later request on that isolate was then refused with a 503, for as long as the isolate lived (cf759hl, #1277: one isolate for 56 minutes).
 
-**What it does not cover yet:** the bound runs in the request's own context. When a client hangs up mid-request, the platform may stop that context's work, and then this bound cannot fire either. That case is being measured, with a second fix planned (#1359).
+**What it does not cover:** the bound runs in the request's own context. When a request is cancelled, the platform may stop that context's work, and then this bound cannot fire either. Where the Worker gets the cancel, such a run is ended 25 s after it (#1359).
 
 **When a PHP run is ended (#1359).** The Worker destroys the run's database connection, but the database server may not stop at once.
 

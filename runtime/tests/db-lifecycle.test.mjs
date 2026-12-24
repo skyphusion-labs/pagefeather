@@ -9,7 +9,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDbRun, endDbRun, runBound } from '../db-lifecycle.mjs';
+import { withDbRun, endDbRun, runBound, operatorRun } from '../db-lifecycle.mjs';
 
 // A fake mysql-bridge with workerd's rule: a socket belongs to the I/O context that opened it.
 function fakeBridge() {
@@ -62,8 +62,8 @@ test('index.js: every locked PHP run goes through withDbRun; no reset outside th
 	assert.match(src, /rt\.retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');
 	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx, dbHandler\)\) : d1pingRun\(req, env, url, ctx, dbHandler\);/);
-	assert.match(src, /const out = await withPhp\(\(\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\);/); // the versions ops run under the same lock
-	assert.match(src, /const out = await withPhp\(\(\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
+	assert.match(src, /const out = await withPhp\(operatorRun\(dbHandler, `ocversions \$\{op\}`, env, \(q\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\)\);/); // the versions ops run under the same lock
+	assert.match(src, /const out = await withPhp\(operatorRun\(dbHandler, `pcversions \$\{op\}`, env, \(q\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\)\);/);
 });
 
 // skyphusion-labs/pagefeather#2307: the seqlock wrapper is gone. These are SOURCE invariants (index.js cannot run under node): the
@@ -164,7 +164,18 @@ test('#4412: a handle belongs to the run that made it, also before its first sta
 	assert.deepEqual(db.log.sent, []);
 });
 
-test('#4412: the versions routes make their handle in the run, with a caller name', () => {
-	const src = engineSrc();
-	for (const n of ['ocversions', 'pcversions']) assert.ok(src.includes('const q = (sql) => (db ||= runBound(dbHandler, `' + n + ' ${op}`)).query(env, { mysql: sql });'), n);
+test('#4412: a run ended before its first statement sends nothing, also with the next run already there', async () => {
+	const db = abandonable();
+	let go, answer;
+	const old = withDbRun(db, operatorRun(db, 'ocversions install', {}, async (q) => {
+		await new Promise((r) => { go = r; });
+		answer = await q('late');
+	}));
+	await new Promise((r) => setImmediate(r));
+	logged(() => endDbRun(db));
+	await withDbRun(db, async () => {});
+	go();
+	await old;
+	assert.equal(answer.ok, false);
+	assert.deepEqual(db.log.sent, []);
 });
