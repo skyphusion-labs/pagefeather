@@ -203,6 +203,14 @@ export function xmlrpcOff(reqUrl, env) {
 	return paths !== null && paths.some((p) => namesScriptAny(p, isXmlrpcName));
 }
 
+// A path the object keeps for itself (/_...), read as above: any decoding of it, merged slashes included, whose first
+// segment starts with an underscore. A reading that stops short is refused, as for the other names.
+const isInternalName = (s) => typeof s === 'string' && s.startsWith('_');
+export function namesInternalPath(reqUrl) {
+	const paths = pathsOf(reqUrl);
+	return paths !== null && paths.some((p) => namesScriptAny(p, isInternalName));
+}
+
 // The URL handed to the request handler and to the object: absolute, built by setting the path on a URL object, never
 // a relative string that gets parsed again. "//x/wp-login.php" as a relative string is read as a host and a path.
 export function handoffUrl(origin, pathname, search) {

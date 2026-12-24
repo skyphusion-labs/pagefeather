@@ -70,6 +70,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 		return oout;
 	}
 	const objectUrl = new URL(raw.url);
+	// A pool object takes no cron work. The overflow mark is set only on a request the Worker sends to the pool (PHP's
+	// request to its own site included), never on the Worker's own calls to the cron object.
+	if (raw.headers.get(OVERFLOW_HEADER) === '1' && [EMAIL_DUE_PATH, MAIL_RETRY_PATH, CRON_TICK_PATH].includes(objectUrl.pathname)) return new Response('forbidden', { status: 403 });
 	// #352: the outcome of a request's frame, for the front Worker's write-loss answer (never a client: the
 	// Worker answers a client's /_frame itself). It needs no public origin, so it is answered before the
 	// origin guard below (pf352f at ebb62f5: every probe got 500 "missing x-wp-public-origin").
