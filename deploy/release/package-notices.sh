@@ -21,6 +21,7 @@
 # Offline: reads engine/notices. Writes NOTICE, SOURCE and LICENSES.tar.gz
 # (the notices directory) next to the wasm, never inside the Worker module set.
 set -euo pipefail
+export COPYFILE_DISABLE=1 # macOS tar adds no ._* entries
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 REL=${1:?usage: package-notices.sh <release-dir> [prefix] [engine]}
 prefix=${2:-}

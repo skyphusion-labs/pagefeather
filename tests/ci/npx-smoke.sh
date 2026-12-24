@@ -265,8 +265,10 @@ if (process.env.LANG === 'pf_expired') {
 console.log(JSON.stringify({type: 'oauth', token: 'fixture-oauth-value'}));
 JS
 chmod +x "$work/fixture-bin/wrangler"
+cp "$root/deploy/provision/tests/static-fixture.mjs" "$work/static-fixture.mjs" || exit 1
 cat > "$work/auth-fetch.mjs" <<'JS'
 import assert from 'node:assert/strict';
+import {staticResponse} from './static-fixture.mjs';
 const free = process.env.PF_AUTH_CASE === 'free';
 const provisioning = free || process.env.PF_AUTH_CASE === 'provision';
 const steps = [];
@@ -283,6 +285,8 @@ globalThis.fetch = async (input, init) => {
   const url = new URL(input);
   const headers = new Headers(init.headers);
   if (provisioning && url.origin === 'https://' + blog + '.fixture-account.workers.dev') {
+    const file = staticResponse(url); // #4489: the site check reads three static files after the add
+    if (file) return file;
     assert.equal(url.pathname, '/_install');
     assert.equal(init.method, 'POST');
     assert.equal(headers.has('authorization'), false);
@@ -330,6 +334,8 @@ globalThis.fetch = async (input, init) => {
     case 'POST ' + account + '/r2/buckets':
       steps.push('bucket');
       return ok({});
+    case 'POST ' + site + '/assets-upload-session': // #4489: no bucket, so Cloudflare already has every file
+      return ok({jwt: 'fixture-assets', buckets: []});
     case 'PUT ' + site:
       steps.push('upload');
       return ok({});
@@ -400,6 +406,8 @@ check "npx auth login starts provider sign-in only in an interactive terminal" 0
 check "npx auth login returns the verified account after sign-in" '{"provider":"cloudflare","profile":"fixture","accountId":"11111111111111111111111111111111"}' "$out"
 mkdir "$work/local-bundle"
 printf 'export default {};\n' > "$work/local-bundle/index.js"
+# pagefeather#4489: the add commands read the static files of the same build from release/ next to the bundle folder.
+(cd "$work" && node --input-type=module -e "import {writeStatic} from './static-fixture.mjs'; writeStatic('release', '')") || exit 1
 out=$(PF_AUTH_CASE=provision BDOSQL_BUNDLE_DIR="$work/local-bundle" \
   private_cli worker --profile fixture add --kind wp fixture-blog --admin-file "$work/auth-admin.json"); rc=$?
 check "npx worker add provisions WordPress through the verified browser session" 0 "$rc"

@@ -203,7 +203,7 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
   let assets;
   if (cfg.assets && cfg.assets.files && cfg.assets.files.length) {
     assets = await uploadDispatchAssets(ctx, {
-      ns: cfg.namespace, name: script, files: cfg.assets.files, runWorkerFirst: cfg.assets.runWorkerFirst,
+      ns: cfg.namespace, name: script, ...cfg.assets,
     });
   }
   // pagefeather#1802: tell the caller the script upload is STARTED, before the first byte goes out. An upload can succeed at

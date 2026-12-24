@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // The mutation run gives a changed copy of the package.
 const source = process.env.PKG_ROOT ?? root;
+const { writeStatic } = await import('../../deploy/provision/tests/static-fixture.mjs');
 let scratch, entry, baseEnv, madeSteps;
 
 before(async () => {
@@ -30,6 +31,7 @@ before(async () => {
   const pack = Buffer.from('pack');
   writeFileSync(join(bundle, 'index.js'), 'const built = "b1"; // pagefeather#4472: as a real bundle, the build id of its packs\nexport default {}\n');
   writeFileSync(join(packs, 'oc-1.zip'), pack);
+  writeStatic(packs, ''); // pagefeather#4489
   writeFileSync(join(packs, 'remote-packs-index.json'), JSON.stringify({ schema: 1, buildId: 'b1', opcache: {}, site: null,
     files: [{ asset: 'oc-1.zip', path: '/_pf/b1/oc-1.zip', size: pack.length, sha256: createHash('sha256').update(pack).digest('hex'), hash: await assetContentHash(pack, 'oc-1.zip'), kind: 'opcache' }] }));
   // /bin and /usr/bin: the site lock reads process start times with ps.

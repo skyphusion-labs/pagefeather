@@ -22,7 +22,7 @@
 #                          pinned Wrangler writes them with deploy --dry-run --outdir
 #   manifest.json          each module's name, size, sha256 and type, plus the version, git sha,
 #                          build id, and the Wrangler, WordPress and WooCommerce versions
-#   wordpress-static.tar.gz  build/public (the static files). Nothing reads it yet (#328 item 2).
+#   wordpress-static.tar.gz  build/public (the static files). The CLI uploads the WordPress files of it (#4489).
 #   remote-packs-index.json  the opcache and site indexes, and each pack's path, size and hashes (#1036)
 #   remote-packs.tar       the packs under /_pf/, named in the index. Omitted with the index
 #                          when OPCACHE_REMOTE=0 (the zips stay Worker modules).
@@ -144,7 +144,7 @@ node "$REL/bundle-cli.mjs" verify "$OUT/modules" "$OUT/release/manifest.json"
 for f in "$OUT/modules"/*; do cp "$f" "$OUT/release/${prefix}$(basename "$f")"; done
 if [ -n "$prefix" ]; then mv "$OUT/release/manifest.json" "$OUT/release/${prefix}manifest.json"; fi
 node "$REL/bundle-cli.mjs" verify-packs "$OUT/release" "$prefix"
-tar -czf "$OUT/release/${prefix}wordpress-static.tar.gz" -C "$APP/build" public
+"$REL/pack-static.sh" "$APP/build" "$OUT/release/${prefix}wordpress-static.tar.gz"
 # #584: notices, SOURCE and LICENSES.tar.gz sit next to the wasm. SHA256SUMS
 # hashes every other file in release/, so these cannot be omitted once they are here.
 # #771: the notice set follows the engine the build vendored (bundle-notice-set.sh: npm ships the Playground set,

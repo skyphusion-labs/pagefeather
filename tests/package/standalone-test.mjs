@@ -25,6 +25,7 @@ const TOKEN = 'tok_' + 'Q7x'.repeat(14);
 const HD = 'h'.repeat(0) + 'c'.repeat(32);
 const API = 'https://api.cloudflare.com/client/v4';
 const baseEnv = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCT };
+const { writeStatic, staticResponse } = await import('../../deploy/provision/tests/static-fixture.mjs');
 const work = mkdtempSync(join(tmpdir(), 'pf-standalone-test-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true })); // also on a crash (the mutations run this test red on purpose)
 
@@ -225,6 +226,7 @@ function makeSite(knobs = {}) {
     }
     if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
     if (u.pathname === '/_ocversions') return new Response(JSON.stringify({ ok: true, table: true, complete: true }), { status: 200 });
+    const file = staticResponse(url); if (file) return file; // pagefeather#4489
     return new Response('<html>', { status: 200, headers: { 'x-d1-failures': String(knobs.failures ?? 0), 'cf-cache-status': 'HIT' } });
   };
   return { seen, fetchImpl };
@@ -1660,6 +1662,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   async function makeB({ packs = true, empty = true, prefix = '', builtFor = 'BID' } = {}) {
     const out = join(work, `bundle-b-${++bn}`);
     mkdirSync(join(out, 'modules'), { recursive: true }); mkdirSync(join(out, 'release'), { recursive: true });
+    writeStatic(join(out, 'release'), ''); writeStatic(join(out, 'release'), 'a.'); // pagefeather#4489
     // pagefeather#4472: as a real bundle, the module holds the build id and the sha256 of each pack as string literals.
     const oc = Buffer.from('opcache pack bytes'); const st = Buffer.from('site pack bytes!!');
     writeFileSync(join(out, 'modules', 'index.js'), `const built = ${JSON.stringify([builtFor, sha(oc), sha(st)])};\nexport default {}`);
@@ -1680,6 +1683,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const real = { loadBundle: undefined }; // the default loader: the real bundle folder, not a stub
 
   // N sequential requests on the deployed site, modelled from what the upload holds (a reading, never a pass bar: AGENTS.md "What measured means").
+  const packPaths = (manifest) => Object.keys(manifest).filter((f) => f.startsWith('/_pf/')).sort().join();
   const heldPrint = (label, st) => console.log(`INFO  ${label}: zip module bytes in the uploaded Worker = ${st.scripts.get('bpacks').zipBytes}`);
 
   const b1 = await makeB();
@@ -1688,7 +1692,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const m1 = s1.scripts.get('bpacks') && s1.scripts.get('bpacks').meta;
   const bind1 = (m1 && m1.bindings) || [];
   ok('#394 add --kind wp from a remote-packs bundle: exit 0', r1.code === 0, `${r1.code} ${r1.err} ${r1.thrown && r1.thrown.message}`);
-  ok('#394 the assets session is on the ACCOUNT script and holds both pack paths', s1.sessions && s1.sessions.length === 1 && s1.sessions[0].name === 'bpacks' && Object.keys(s1.sessions[0].manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip', JSON.stringify(s1.sessions));
+  ok('#394 the assets session is on the ACCOUNT script and holds both pack paths, with the static files (#4489)', s1.sessions && s1.sessions.length === 1 && s1.sessions[0].name === 'bpacks' && packPaths(s1.sessions[0].manifest) === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip' && Object.hasOwn(s1.sessions[0].manifest, '/wp-includes/css/dashicons.min.css'), JSON.stringify(s1.sessions));
   ok('#394 the upload carries the assets jwt and run_worker_first /_pf/*', m1 && m1.assets && m1.assets.jwt === 'SESSION-JWT' && m1.assets.config.run_worker_first[0] === '/_pf/*', JSON.stringify(m1 && m1.assets));
   ok('#394 ASSETS bound once, OPCACHE_REMOTE and SITE_REMOTE on', bind1.filter((x) => x.type === 'assets' && x.name === 'ASSETS').length === 1 && bind1.some((x) => x.name === 'OPCACHE_REMOTE' && x.text === 'on') && bind1.some((x) => x.name === 'SITE_REMOTE' && x.text === 'on'), JSON.stringify(bind1.map((x) => x.name)));
   ok('#394 the session came before the script PUT', s1.calls.findIndex((c) => c.includes('assets-upload-session')) !== -1 && s1.calls.findIndex((c) => c.includes('assets-upload-session')) < s1.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/bpacks')));
@@ -1698,6 +1702,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   // BDOSQL_PACKS_DIR names the release folder when it is not next to the modules
   const b2 = await makeB(); const elsewhere = join(work, 'elsewhere-b'); mkdirSync(elsewhere);
   for (const f of ['oc-1.zip', 'st-1.zip', 'remote-packs-index.json']) { writeFileSync(join(elsewhere, f), readFileSync(join(b2.release, f))); rmSync(join(b2.release, f)); }
+  writeStatic(elsewhere, '');
   const s2 = makeCf(); const r2 = await go(WPADD, s2, { env: envB(b2, { BDOSQL_PACKS_DIR: elsewhere }), extra: real });
   ok('#394 BDOSQL_PACKS_DIR is read when set', r2.code === 0 && s2.sessions && s2.sessions.length === 1, `${r2.code} ${r2.err}`);
 
@@ -1712,7 +1717,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   // the opt-out build (OPCACHE_REMOTE=0 at build): the zips ride in the Worker, no packs, as before
   const b4 = await makeB({ packs: false, empty: false }); const s4 = makeCf(); const r4 = await go(WPADD, s4, { env: envB(b4), extra: real });
   const m4 = s4.scripts.get('bpacks') && s4.scripts.get('bpacks').meta;
-  ok('#394 a build with the zips kept (opt-out): exit 0, no assets session, no ASSETS, no remote vars', r4.code === 0 && !s4.sessions && m4 && !m4.assets && !m4.bindings.some((x) => x.type === 'assets' || x.name === 'OPCACHE_REMOTE' || x.name === 'SITE_REMOTE'), `${r4.code} ${r4.err}`);
+  ok('#394 a build with the zips kept (opt-out): exit 0, only the static files go up (#4489), no remote vars', r4.code === 0 && packPaths(s4.sessions?.[0]?.manifest ?? { '/_pf/none': 1 }) === '' && m4 && m4.assets && !m4.bindings.some((x) => x.name === 'OPCACHE_REMOTE' || x.name === 'SITE_REMOTE'), `${r4.code} ${r4.err}`);
   heldPrint('zips kept in the Worker', s4);
 
   // the knob cannot turn the packs off after the fact
@@ -1728,7 +1733,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   writeFileSync(join(b8.release, 'a.oc-9.zip'), ap);
   writeFileSync(join(b8.release, 'a.remote-packs-index.json'), JSON.stringify({ schema: 1, buildId: 'ABID', opcache: { id: 'ABID' }, site: null, files: [{ asset: 'oc-9.zip', path: '/_pf/ABID/oc-9.zip', size: ap.length, sha256: sha(ap), hash: await assetContentHash(ap, 'oc-9.zip'), kind: 'opcache' }] }) + '\n');
   const s8 = makeCf(); const r8 = await go(WPADD, s8, { env: envB(b8), extra: real });
-  ok('#394 a two-engine release folder: the site gets the b-dosql packs, never approach A\'s', r8.code === 0 && s8.sessions && Object.keys(s8.sessions[0].manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip', `${r8.code} ${r8.err} ${JSON.stringify(s8.sessions)}`);
+  ok('#394 a two-engine release folder: the site gets the b-dosql packs, never approach A\'s', r8.code === 0 && s8.sessions && packPaths(s8.sessions[0].manifest) === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip', `${r8.code} ${r8.err} ${JSON.stringify(s8.sessions)}`);
 
   // update: the packs go up again, the live ASSETS binding is not doubled
   const b7 = await makeB(); const su = makeCf(); seed(su, 'bpacks', [sa.TAG], [...WP, { type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' }]);
@@ -1752,6 +1757,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     woocommerce: '11', compatibilityDate: '2026-07-01', mainModule: entry,
   });
   for (const name of ['remote-packs-index.json', 'oc-1.zip', 'st-1.zip']) files.set(name, readFileSync(join(b9.release, name)));
+  files.set('wordpress-static.tar.gz', readFileSync(join(b9.release, 'wordpress-static.tar.gz'))); // pagefeather#4489
   manifest.assetsIndexSha256 = sha(files.get('remote-packs-index.json'));
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest)));
   files.set('SHA256SUMS', Buffer.from([...files].map(([name, bytes]) => sha(bytes) + '  ' + name + '\n').join('')));
@@ -1779,7 +1785,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('published wp add verifies the unprefixed bundle and uploads its entry point and remote packs on Free',
     added.code === 0 && valid.asked[0] === 'SHA256SUMS' && valid.asked.every((name) => !name.startsWith('a.'))
     && uploaded?.meta.main_module === entry && uploaded.mods.includes(entry) && !uploaded.meta.limits
-    && Object.keys(free.sessions?.[0]?.manifest || {}).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip',
+    && packPaths(free.sessions?.[0]?.manifest || {}) === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip',
     added.thrown?.message || added.err);
 
   const updating = releaseRun('update-wp-cache');

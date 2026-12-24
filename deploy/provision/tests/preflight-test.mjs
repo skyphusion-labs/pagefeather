@@ -2,6 +2,7 @@
 // Every case also asserts the preflight made NO write: it is reads only.
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { writeStatic } from './static-fixture.mjs';
 import { join } from 'node:path';
 import { preflightAdd, resolveAccount, KV_MAP_TITLE } from '../preflight.mjs';
 
@@ -12,6 +13,7 @@ const rej = async (f) => { try { await f(); return null; } catch (e) { return e.
 const ACCT = 'a'.repeat(32), KV = 'b'.repeat(32), ZONE = 'c'.repeat(32), ACCT2 = 'd'.repeat(32);
 const dir = mkdtempSync(join(tmpdir(), 'preflight-test-'));
 const good = join(dir, 'good'); mkdirSync(good); writeFileSync(join(good, 'index-a-lean.js'), 'x');
+writeStatic(join(dir, 'release'));
 const empty = join(dir, 'empty'); mkdirSync(empty);
 
 function api({ accounts = [{ id: ACCT, name: 'one' }], kvTitles = [{ id: KV, title: KV_MAP_TITLE }], nsStatus = 200, zoneStatus = 200 } = {}) {

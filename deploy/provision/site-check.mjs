@@ -52,7 +52,7 @@ const shortHeader = (s) => san(s).slice(0, REPLY_DETAIL_LIMIT);
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, versionsRequired = false, fetchImpl = fetch,
   timeoutMs = 60000, settleMs = 2000, hitWaitMs = 30000, hitStepMs = 3000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
-  noSiteWaitMs = 0, stopOnSameAccountRefusal = false, log = () => {},
+  noSiteWaitMs = 0, stopOnSameAccountRefusal = false, log = () => {}, staticFiles,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
   const results = [];
@@ -242,7 +242,55 @@ export async function checkSite({
     }
   } else add('SKIP', `/_ocversions: kind ${kind} has no versions table`);
 
+  if (staticFiles) {
+    const s = await checkStaticFiles({ origin, samples: staticFiles, fetchImpl, timeoutMs, waitMs, retryMs, log, sleep });
+    results.push(...s.results);
+  }
+
   return { ok: !results.some((x) => x.level === 'FAIL'), results };
+}
+
+// The body of res, or null when it is longer than max. It holds no more than max and one chunk.
+async function boundedBody(res, max) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of res.body || []) {
+    length += chunk.length;
+    if (length > max) return null; // leaving the loop cancels the stream
+    chunks.push(chunk);
+  }
+  return new Blob(chunks).arrayBuffer();
+}
+
+// pagefeather#4489: one stylesheet, one script and one image, asked as a visitor. Each must answer 200 with its own content
+// type and the bytes that were uploaded. samples: [{ path, type, sha256 }]. A new upload can take a moment to reach the edge,
+// so the set is asked again until it passes or waitMs has passed. It sends no token.
+export async function checkStaticFiles({ origin, samples, fetchImpl = fetch, timeoutMs = 60000, maxBytes = 25 * 1024 * 1024, waitMs = 0, retryMs = 3000, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkStaticFiles: the origin is a scheme and a host only (https://host[:port])');
+  const mime = (t) => String(t || '').split(';')[0].trim().toLowerCase().replace('application/javascript', 'text/javascript');
+  const ask = async ({ path, type, sha256 }) => {
+    let res, bytes;
+    try {
+      res = await fetchImpl(`${origin}${path}?pfcheck=${sha256.slice(0, 8)}`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'pagefeather-site-check/1' } }); // GET
+      bytes = await boundedBody(res, maxBytes);
+    } catch { return { level: 'FAIL', text: `static GET ${path}: no answer` }; }
+    if (bytes === null) return { level: 'FAIL', text: `static GET ${path}: the answer is larger than a Worker asset can be` };
+    if (res.status !== 200) return { level: 'FAIL', text: `static GET ${path}: HTTP ${res.status}, not 200` };
+    const got = res.headers.get('content-type');
+    if (mime(got) !== mime(type)) return { level: 'FAIL', text: `static GET ${path}: content-type [${shortHeader(got || 'absent')}], not ${mime(type)}` };
+    const hex = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+    if (hex !== sha256) return { level: 'FAIL', text: `static GET ${path}: the bytes are not the uploaded file (SHA-256 differs)` };
+    return { level: 'PASS', text: `static GET ${path}: 200, ${mime(type)}, SHA-256 matches` };
+  };
+  // The time limit is counted in pauses, not on a clock, so a test with no-op pauses ends.
+  for (let paused = 0; ; paused += Math.max(retryMs, 1)) {
+    const results = [];
+    for (const s of samples) results.push(await ask(s));
+    const ok = results.every((r) => r.level === 'PASS');
+    if (ok || paused >= waitMs || (retryMs === 0 && paused >= 1)) return { ok, results };
+    log(`site check: a static file is not served yet; asking again in ${Math.round(retryMs / 1000)}s`);
+    await sleep(retryMs);
+  }
 }
 
 export function formatCheck(r) {

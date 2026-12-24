@@ -128,7 +128,7 @@ const mutants = [
   ['A21', runner, "process.on('SIGINT', () => {});", '', adds, 'W14 SIGINT and SIGHUP'],
   ['A22', runner, "for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});", '', adds, 'W14 a supervisor with no parent'],
   ['A23', add, 'while (active.size) await Promise.allSettled([...active]);', '', adds, 'W14 a stop waits'],
-  ['A24', add, 'export const SITE_ADD_TIMEOUT = 2400000;', 'export const SITE_ADD_TIMEOUT = 2399999;', adds, 'W14 the time limit is above'],
+  ['A24', add, 'export const SITE_ADD_TIMEOUT = 3000000;', 'export const SITE_ADD_TIMEOUT = 2999999;', adds, 'W14 the time limit is above'],
   ['A25', localHost, "const recovered = await store.operations.recoverAdds({ actor: 'service' });", "const recovered = { kind: 'done', left: [] };", adds, 'W7 at a start'],
   ['A26', localHost, 'if (!await file.tryLock(true)) {', 'if (false) {', adds, 'W7 a second service'],
   ['A27', localHost, '    await service?.stop();\n    lock.close();', '    lock.close();', adds, 'W14 a stop that begins while the claim'],

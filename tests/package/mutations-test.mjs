@@ -49,7 +49,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC || ONLY ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
+for (const f of STATIC || ONLY ? [] : ['static-rule-test.mjs', 'recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -113,7 +113,7 @@ mutant('the account name read is fatal in main (printEffective throws when it is
 
 // TM-NP1209-24: the effective settings before the first write
 mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await removeCommand", 'await removeCommand']]);
-mutant('site update prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await updateCommand", 'await updateCommand']]);
+mutant('site update prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); const u = await updateCommand", 'const u = await updateCommand']]);
 mutant('site hostname add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); } await hostnameCommand", '} await hostnameCommand']]);
 const siteAddReport = '  await effective(env); // #1722, #1766\n';
 const siteAddDeploy = '  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n';
@@ -121,6 +121,14 @@ mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/prov
 mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, ''],
   ['deploy/provision/cli.mjs', siteAddDeploy, siteAddDeploy + siteAddReport]]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
+
+// pagefeather#4489: the rule of which static files may be public
+const SR = 'static-rule-test.mjs';
+const SP = 'deploy/provision/static-paths.mjs';
+mutant('static files: any first folder is public', SR, [[SP, '!ROOTS.has(parts[0])', 'false']]);
+mutant('static files: every folder of wp-content is public', SR, [[SP, '!(parts.length > 2 && CONTENT_DIRS.has(parts[1]))', 'false']]);
+mutant('static files: a PHP file name is public', SR, [[SP, ' || phpName(p)', '']]);
+mutant('static files: a dot file is public', SR, [[SP, "p.startsWith('.') || ", '']]);
 
 // #1733 T2: the main guard
 mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [['deploy/provision/is-main.mjs', 'return realpathSync(argv1) === realpathSync(fileURLToPath(metaUrl));', 'return metaUrl === `file://${argv1}`;']]);
@@ -279,7 +287,7 @@ mutant('CLI preflight does not refuse a zone in another account', 'shell-test.mj
 mutant('CLI preflight sends a write instead of checking the target', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
   "cfFetch(ctx.token, 'GET', path", "cfFetch(ctx.token, 'POST', path"]]);
 
-mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
+mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? withStaticFiles", "kind === 'a' ? withStaticFiles"]]);
 mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
 mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
 

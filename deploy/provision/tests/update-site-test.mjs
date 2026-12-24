@@ -5,6 +5,7 @@ process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { writeStatic } from './static-fixture.mjs';
 import { join } from 'node:path';
 import { parseArgs, removeCommand } from '../cli.mjs';
 import { teardownDemoSite } from '../demo.mjs';
@@ -21,7 +22,7 @@ const okJ = (result) => res(200, { success: true, result });
 
 const ENV = {
   WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS',
-  WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01', PF_KV_WAIT_MS: '0',
+  WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01', PF_KV_WAIT_MS: '0', POST_CHECK: '0',
 };
 const ENTRY = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
 const SECRET_VALUE = 'super-secret-value-not-for-payload';
@@ -37,7 +38,9 @@ const LIVE = [
 ];
 
 function bundleDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'pf782-bundle-'));
+  const dir = join(mkdtempSync(join(tmpdir(), 'pf782-bundle-')), 'modules');
+  mkdirSync(dir);
+  writeStatic(join(dir, '..', 'release')); // pagefeather#4489
   writeFileSync(join(dir, 'index.js'), 'export default { fetch() { return new Response("new"); } }\n');
   return dir;
 }
@@ -521,6 +524,7 @@ async function packBundle({ packs = true, mutate, builtFor = 'BID', unbuilt } = 
   const out = mkdtempSync(join(tmpdir(), 'pf4472-'));
   const modules = join(out, 'modules'), release = join(out, 'release');
   mkdirSync(modules); mkdirSync(release);
+  writeStatic(release);
   const hashOf = (asset) => sha(Buffer.from(`bytes of ${asset}`));
   const inModule = ['oc-1.zip', 'st-1.zip', 'hot.zip'].filter((a) => a !== unbuilt).map(hashOf);
   writeFileSync(join(modules, 'index-a-lean.js'), `var build_id_default = "${builtFor}"; var packs = ${JSON.stringify(inModule)}; export default {}`);
@@ -578,8 +582,8 @@ async function run(A, env, opts = {}) {
   const A = account({ entry: A_ENTRY, bindings: STALE });
   const { threw, meta } = await run(A, { A_BUNDLE_DIR: dir });
   rmSync(dir, { recursive: true, force: true });
-  ok('#4472 update with no packs: no session, no assets, no ASSETS, OPCACHE_REMOTE or SITE_REMOTE',
-    threw === null && meta && !Object.hasOwn(meta, 'assets') && !meta.bindings.some((x) => PACK_BINDINGS.includes(x.name)) && at(A.calls, 'POST ') < 0);
+  ok('#4472 update with no packs: the static files go up (#4489), and no OPCACHE_REMOTE or SITE_REMOTE',
+    threw === null && meta?.assets?.jwt === 'SESSIONJWT' && !meta.bindings.some((x) => x.name === 'OPCACHE_REMOTE' || x.name === 'SITE_REMOTE') && meta.bindings.some((x) => x.name === 'ASSETS'));
 }
 for (const [what, opts, env, re] of [
   ['empty pack zips and no index', { packs: false }, {}, /empty pack zips/],

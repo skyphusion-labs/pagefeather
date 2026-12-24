@@ -513,8 +513,8 @@ Deno.test('W14 a run longer than each token and approval lifetime is still recor
 Deno.test('W14 the time limit is above each declared wait of the CLI, with 600000 ms for requests', () => {
   // The download of the bundle, then the read-back of the probe delete, the three read-backs
   // of the script mark and the install budget.
-  const declared = BUNDLE_FILES * LIMITS.fileMs + 4 * READBACK_BOUND_MS + INSTALL_HTTP_BUDGET_MS;
-  assert.equal(declared, 1800000);
+  const declared = BUNDLE_FILES * LIMITS.fileMs + LIMITS.staticMs + 4 * READBACK_BOUND_MS + INSTALL_HTTP_BUDGET_MS;
+  assert.equal(declared, 2400000);
   assert.ok(SITE_ADD_TIMEOUT >= declared + 600000, String(SITE_ADD_TIMEOUT));
   assert.equal(COMMANDS[ADD_COMMAND].timeout, SITE_ADD_TIMEOUT);
 });

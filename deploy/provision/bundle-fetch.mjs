@@ -30,14 +30,17 @@ import { MODULE_NAME_RE, moduleType, verifyBundle } from '../release/bundle-mani
 import { PACK_ARCHIVE, packArchiveSize } from '../release/pack-archive.mjs';
 import { packsFromReader } from './local-packs.mjs';
 import { assertPackIndex, assertPackPath } from './remote-packs.mjs';
+import { STATIC_ARCHIVE, STATIC_LIMITS, staticSet } from './static-files.mjs';
 
 export const RELEASE_BASE = 'https://github.com/skyphusion-labs/pagefeather/releases/download/';
 export const LIMITS = Object.freeze({
   metaBytes: 1048576,          // a.SHA256SUMS and a.manifest.json: 1 MiB each
   indexBytes: 8 * 1048576,     // a.remote-packs-index.json (the v0.3.0 one is 1068109 bytes, over 1 MiB)
   fileBytes: 64 * 1048576,     // one module or pack (the largest module of v0.3.0 is 13 MB)
-  totalBytes: 160 * 1048576,   // the whole run
+  totalBytes: 160 * 1048576,   // the whole run, the static archive aside
+  staticBytes: STATIC_LIMITS.archiveBytes, // wordpress-static.tar.gz (pagefeather#4489)
   fileMs: 120000,              // one download, headers to last byte
+  staticMs: 600000,            // the download of the static archive
   hops: 3,
   sumsLines: 1000,
 });
@@ -247,13 +250,14 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     const got = new Map(); // name -> verified Buffer
     // One file: cache first (re-verified like a download), else the network. want is the digest it must have, or null for
     // the sums file, whose digest check the caller makes against the pin.
-    const take = async (name, cap, wantHex, wantSize) => {
+    // own: a file with a limit of its own (the static archive), outside the total.
+    const take = async (name, cap, wantHex, wantSize, own) => {
       if (total + (wantSize ?? 0) > limits.totalBytes) throw refuse('the bundle is larger than the total allowed');
       let buf = dir ? await cacheRead(dir, name, cap) : null;
       const hit = buf !== null;
       if (hit) cached++;
-      else { buf = await download(fetchImpl, tag, name, cap, limits); downloaded++; }
-      total += buf.length;
+      else { buf = await download(fetchImpl, tag, name, cap, own ? { ...limits, fileMs: limits.staticMs } : limits); downloaded++; }
+      if (!own) total += buf.length;
       if (total > limits.totalBytes) throw refuse('the bundle is larger than the total allowed');
       if (wantSize !== undefined && buf.length !== wantSize) throw refuse(`${name}: ${buf.length} bytes, expected ${wantSize}`);
       if (sha256(buf) !== wantHex) throw refuse(`${name} does not match its checksum${name === SUMS ? ' pinned in this package' : ''}${hit ? ' (the cached copy was changed)' : ''}`);
@@ -292,6 +296,12 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     if (new Set(wanted.map((w) => w.name)).size !== wanted.length) throw refuse('the manifest and the pack index name one file twice');
     if (wanted.reduce((s, w) => s + w.size, total) > limits.totalBytes) throw refuse('the bundle is larger than the total allowed');
     for (const w of wanted) await take(w.name, w.size, line(w.name), w.size);
+    // pagefeather#4489: the WordPress stylesheets, scripts and images. A site without them does not work, so a release
+    // that does not list them is refused.
+    const archive = `${k.prefix}${STATIC_ARCHIVE}`;
+    const archiveBuf = await take(archive, limits.staticBytes, line(archive), undefined, true);
+    let statics;
+    try { statics = staticSet(archiveBuf); } catch (e) { throw refuse(e.message); }
 
     // The same check `bundle-cli.mjs verify` makes, on the buffers in hand.
     const files = manifest.modules.map((m) => ({ name: m.name, bytes: new Uint8Array(got.get(`${k.prefix}${m.name}`)) }));
@@ -301,8 +311,8 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     try { packs = await packsFromReader(async (n) => got.get(n) || null, `release ${tag}`, [k.prefix]); }
     catch (e) { throw refuse(`the remote packs are not usable: ${e.message}`); }
     const modules = manifest.modules.map((m) => ({ name: m.name, content: got.get(`${k.prefix}${m.name}`), type: moduleType(m.name) }));
-    log(`bundle: ${tag} ${k.label} bundle verified against the pin (${modules.length} modules${packs ? `, ${packs.files.length} packs` : ''}; ${downloaded} downloaded, ${cached} from the cache)`);
-    return { kind, tag, version, mainModule: manifest.mainModule, modules, packs, cacheDir: dir, downloaded, cached };
+    log(`bundle: ${tag} ${k.label} bundle verified against the pin (${modules.length} modules${packs ? `, ${packs.files.length} packs` : ''}; ${statics.files.length} static files; ${downloaded} downloaded, ${cached} from the cache)`);
+    return { kind, tag, version, mainModule: manifest.mainModule, modules, packs, static: statics, cacheDir: dir, downloaded, cached };
   } catch (e) {
     // Nothing partial is trusted later: the folder goes, then the caller stops.
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});

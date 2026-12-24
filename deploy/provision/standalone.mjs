@@ -44,9 +44,10 @@ import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
-import { loadLocalPacks, emptyZipModules, emptyZipEffect } from './local-packs.mjs';
+import { loadLocalPacks, packsDirFor, emptyZipModules, emptyZipEffect } from './local-packs.mjs';
+import { loadLocalStatic, withStaticFiles } from './static-files.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
-import { checkSite, formatCheck } from './site-check.mjs';
+import { checkSite, checkStaticFiles, formatCheck } from './site-check.mjs';
 import { providerFromHost } from './provider-caps.mjs';
 import { mysqlTransport } from './mysql-transport.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
@@ -381,7 +382,9 @@ async function cleanProbe(ctx, io, name, path) {
 
 // ---------------------------------------------------------------- the bundle (the one seam of the build side)
 
-// Both kinds load a local override or the pinned release bundle, with its remote packs when present.
+// Both kinds load a local override or the pinned release bundle, with its remote packs when present and its static files
+// (pagefeather#4489): a bundle without the static archive is refused, before any write.
+const localStatic = (env, prefixes) => loadLocalStatic(packsDirFor(env), prefixes).catch((e) => refuse(`${e.message}. Nothing was made.`));
 export async function defaultLoadBundle(kind, env, io) {
   if (kind === 'wp' && env.BDOSQL_BUNDLE_DIR) {
     io.err(LOCAL_BUNDLE_NOTICE.replace('A_BUNDLE_DIR', 'BDOSQL_BUNDLE_DIR'));
@@ -395,18 +398,18 @@ export async function defaultLoadBundle(kind, env, io) {
       const empty = await emptyZipModules(env.BDOSQL_BUNDLE_DIR);
       if (empty.length) refuse(`${env.BDOSQL_BUNDLE_DIR} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no remote-packs-index.json was found next to it (<bundle>/../release, or BDOSQL_PACKS_DIR). The site ${emptyZipEffect(empty).replace('503', '503 no-assets')}. Point BDOSQL_PACKS_DIR at the release folder of the same build, or rebuild with OPCACHE_REMOTE=0. Nothing was made.`);
     }
-    return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR), packs };
+    return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR), packs, static: await localStatic(packsEnv, ['']) };
   }
   if (kind === 'a' && env.A_BUNDLE_DIR) {
     io.err(LOCAL_BUNDLE_NOTICE);
-    return { mainModule: env.A_MAIN || 'index-a-lean.js', modules: await loadModules(env.A_BUNDLE_DIR), packs: await loadLocalPacks(env) };
+    return { mainModule: env.A_MAIN || 'index-a-lean.js', modules: await loadModules(env.A_BUNDLE_DIR), packs: await loadLocalPacks(env), static: await localStatic(env, ['a.', '']) };
   }
   if (kind === 'wp' && (env.WP_MAIN || env.BDOSQL_PACKS_DIR)) {
     refuse('WP_MAIN and BDOSQL_PACKS_DIR require BDOSQL_BUNDLE_DIR. The pinned release supplies its own main module and packs.');
   }
   try {
     const f = await fetchReleaseBundle({ kind, env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err, cache: !io.preview });
-    return { mainModule: f.mainModule, modules: f.modules, packs: f.packs || null, tag: f.tag };
+    return { mainModule: f.mainModule, modules: f.modules, packs: f.packs || null, static: f.static, tag: f.tag };
   } catch (e) {
     if (kind === 'wp' && e instanceof BundleError) refuse(e.message);
     throw e;
@@ -449,11 +452,18 @@ async function ensureMark(ctx, io, name, exports, expected = [TAG]) {
 
 // #2280: the remote packs of a kind a bundle, as cli.mjs does for the dispatch path: remotePackConfig, then the assets upload session
 // on the account script, then the ASSETS binding and OPCACHE_REMOTE / SITE_REMOTE. A bundle with no packs gets none of it.
-const packConfigOf = (kind, bundle, env) => (kind === 'a' || kind === 'wp' ? remotePackConfig(env, bundle.packs, Refusal) : null); // wp too since pagefeather#394
+const packConfigOf = (kind, bundle, env) => (kind === 'a' || kind === 'wp' ? withStaticFiles(remotePackConfig(env, bundle.packs, Refusal), bundle.static) : null); // wp too since pagefeather#394
+// pagefeather#4489: one stylesheet, one script and one image of the site. env.CI and the clock as for the post-install check.
+const checkStatic = (origin, samples, env, io) => checkStaticFiles({
+  origin, samples, waitMs: io.checkWaitMs ?? 90000, log: io.err, sleep: sleepOf(io),
+  ...(io.checkFetch ? { fetchImpl: io.checkFetch, retryMs: 0 } : {}),
+});
 async function applyPacks(ctx, name, remote, metadata, io, err) {
   if (!remote || !remote.assets) return;
-  err(`worker ${name}: uploading ${remote.assets.files.length} remote pack file(s) (/_pf/) as Worker assets.`);
-  const assets = await uploadDispatchAssets(ctx, { name, files: remote.assets.files, runWorkerFirst: remote.assets.runWorkerFirst });
+  const packs = remote.assets.files.filter((f) => f.path.startsWith('/_pf/')).length;
+  const rest = remote.assets.files.length - packs;
+  err(`worker ${name}: uploading ${packs} remote pack file(s) (/_pf/)${rest ? ` and ${rest} static file(s)` : ''} as Worker assets.`);
+  const assets = await uploadDispatchAssets(ctx, { name, ...remote.assets });
   metadata.assets = assetsMetadata(assets);
   metadata.bindings = [...applyRemotePackBindings(metadata.bindings.filter((b) => !(b && b.type === 'assets' && b.name === 'ASSETS')), remote), ASSETS_BINDING];
 }
@@ -1175,7 +1185,7 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
       throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target. ${cleanup} ${e.message}`);
     }
   }
-  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade: admin?.made, versionsOn, onboarded, onInstallStart });
+  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade: admin?.made, versionsOn, onboarded, onInstallStart, statics: bundle.static });
 }
 
 async function resumeInstall(ctx, a, env, io, retry) {
@@ -1226,7 +1236,8 @@ async function resumeInstall(ctx, a, env, io, retry) {
     versionsOn: versionsFlagOn(bindings), onInstallStart: () => {} });
 }
 
-async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade, versionsOn, onboarded, onInstallStart }) {
+// statics: the static files this run uploaded. A resumed install uploaded none, so it asks for none.
+async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade, versionsOn, onboarded, onInstallStart, statics }) {
   const { out, err } = io;
   let installed = null;
   try {
@@ -1279,6 +1290,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
     check = await checkSite({
       origin, token: spike, kind: 'a', versionsOn, versionsRequired: true,
       waitMs: io.checkWaitMs ?? 90000, noSiteWaitMs: io.checkWaitMs ?? 75000, // checkWaitMs: tests only
+      staticFiles: statics?.samples, // pagefeather#4489
       withholdFirstFailure: Boolean(env.CI || env.GITHUB_ACTIONS), log: err,
       sleep: sleepOf(io),
       ...(io.checkFetch ? { fetchImpl: io.checkFetch, settleMs: 0, retryMs: 0 } : {}),
@@ -1289,6 +1301,9 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
       if (!login.ok) check = { ...check, ok: false, results: [...check.results, { level: 'FAIL', text: login.reason }] };
       else check = { ...check, results: [...check.results, { level: 'OK', text: 'admin login: the password in the admin file logs in' }] };
     }
+    err(formatCheck(check));
+  } else if (statics) { // pagefeather#4489
+    check = await checkStatic(origin, statics.samples, env, io);
     err(formatCheck(check));
   }
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
@@ -1311,7 +1326,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
     return EXIT_INCOMPLETE;
   }
   if (check && !check.ok) {
-    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: ${siteFinishCheck(origin, a.tokenFile)}. A failed check is exit 1.`);
+    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: ${a.kind === 'a' ? siteFinishCheck(origin, a.tokenFile) : `pagefeather worker update ${a.name}`}. A failed check is exit 1.`);
     return 1;
   }
   return 0;
@@ -1408,7 +1423,20 @@ async function updateCmd(ctx, a, env, io) {
     throw e;
   }
   await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove
-  io.out(JSON.stringify({ name: a.name, kind, updated: true }, null, 2));
+  // pagefeather#4489: the upload replaced the static files, so ask the site for one of each.
+  let check = null;
+  if (bundle.static) {
+    const { subdomain } = await lookupSubdomain(ctx);
+    if (subdomain) {
+      check = await checkStatic(`https://${a.name}.${subdomain}.workers.dev`, bundle.static.samples, env, io);
+      io.err(formatCheck(check));
+    } else io.err('worker update: the static files were not checked, because the workers.dev subdomain could not be read. Open the site and see that its stylesheets and images load.');
+  }
+  io.out(JSON.stringify({ name: a.name, kind, updated: true, ...(check ? { check: check.ok ? 'passed' : 'failed' } : {}) }, null, 2));
+  if (check && !check.ok) {
+    io.err(`worker update ${a.name}: UPDATED, but the static file check FAILED (read it above). Run the update again; if it fails again, the site has no working stylesheets, scripts or images.`);
+    return 1;
+  }
   return 0;
 }
 
@@ -2058,7 +2086,8 @@ async function previewCmd(ctx, a, env, io) {
   if (a.verb === 'add' && kind === 'a') {
     resources.unshift({ type: 'Workers Paid probe', id: PROBE_PREFIX + '<id>', action: 'create and delete' });
   }
-  if (remote?.assets) resources.push({ type: 'Worker pack assets', id: a.name, action: 'upload' });
+  if (remote?.assets?.files.some((f) => f.path.startsWith('/_pf/'))) resources.push({ type: 'Worker pack assets', id: a.name, action: 'upload' });
+  if (bundle?.static) resources.push({ type: 'Worker static files', id: a.name, action: 'upload' });
   const report = {
     operation: a.verb, kind,
     edge: { provider: 'cloudflare', accountId: ctx.acct, workersDevUrl: `https://${a.name}.${subdomain}.workers.dev` },

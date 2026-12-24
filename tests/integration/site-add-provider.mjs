@@ -17,6 +17,7 @@
 // fails, the create is not sent. An error after the answer does not change the answer: it is
 // one line on stderr, and the record keeps the name only.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { staticResponse } from '../../deploy/provision/tests/static-fixture.mjs';
 
 const stateFile = process.env.PF_CLIENT_PROVIDER, fault = process.env.PF_CLIENT_FAULT;
 const recordFile = process.env.PF_CLIENT_RESOURCES;
@@ -32,6 +33,8 @@ async function account(url, method, body) {
   appendFileSync(stateFile + '.requests', method + ' ' + url.host + url.pathname + '\n');
   if (url.host !== 'api.cloudflare.com') {
     if (!state.scripts[url.host.split('.')[0]]) return new Response('', { status: 404 });
+    const file = staticResponse(url);
+    if (file) return file;
     if (url.pathname === '/wp-login.php') {
       if (method === 'GET') return new Response('<html>', { status: 200 });
       return new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_x=1; path=/', location: '/wp-admin/' } });

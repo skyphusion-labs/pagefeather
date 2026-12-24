@@ -29,6 +29,7 @@ PAIRS=(
   "deploy/provision/server-config.mjs vendor/provision/server-config.mjs"
   "deploy/provision/shared.mjs vendor/provision/shared.mjs"
   "deploy/provision/site-check.mjs vendor/provision/site-check.mjs"
+  "deploy/provision/static-paths.mjs vendor/provision/static-paths.mjs"
   "deploy/provision/wp-site-config.mjs vendor/provision/wp-site-config.mjs"
   "deploy/release/bundle-manifest.mjs vendor/release/bundle-manifest.mjs"
   "deploy/release/pack-archive.mjs vendor/release/pack-archive.mjs"
