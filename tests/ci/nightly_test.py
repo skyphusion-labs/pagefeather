@@ -1,4 +1,4 @@
-"""Run the watcher's Bash with a local gh stand-in. Requires jq and GNU date."""
+"""Run the watcher's Bash with a local gh stand-in. Requires jq."""
 import json
 import os
 from pathlib import Path
@@ -37,7 +37,14 @@ class Nightly(unittest.TestCase):
                                                ("success", 0, "create\ncomment 17")):
                 run["conclusion"] = conclusion
                 (root / "runs.json").write_text(json.dumps({"workflow_runs": [run]}))
-                clock = 'date() { if [ "$2" = "+%s" ]; then echo 1767225660; else command date "$@"; fi; }\n'
+                clock = """date() {
+    case "$*" in
+        "-u +%s") echo 1767225660 ;;
+        "-u -d 2026-01-01T00:00:00Z +%s") echo 1767225600 ;;
+        *) return 1 ;;
+    esac
+}
+"""
                 result = subprocess.run(["bash", "-c", GH + clock + SCRIPT], cwd=root,
                                         env={"PATH": os.environ["PATH"], "RUNNER_TEMP": tmp, "GH_REPO": "local/test"},
                                         capture_output=True, text=True)
