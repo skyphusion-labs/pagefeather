@@ -23,9 +23,10 @@ export const HOST_ADDS = 2;
 // remote-packs-index.json and remote-packs.tar. Source: fetchReleaseBundle in
 // deploy/provision/bundle-fetch.mjs, and the assets of release v0.7.2.
 export const BUNDLE_FILES = 8;
+// The CLI then downloads wordpress-static.tar.gz, with its own longer limit (LIMITS.staticMs, pagefeather#4489).
 // W14: the time limit of one add, ruled on epic #4324. A test compares it with the
 // declared waits of the CLI.
-export const SITE_ADD_TIMEOUT = 2400000;
+export const SITE_ADD_TIMEOUT = 3000000;
 // The waits before each new look at a row that can be running with no process (#4393).
 export const RECHECK_WAITS = Object.freeze([1000, 5000, 30000, 120000, 600000]);
 // The most rows that the service looks at again at one time.

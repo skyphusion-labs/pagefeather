@@ -60,7 +60,9 @@ async function answer(state, url, init) {
       return right ? new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_x=y; path=/' } })
         : new Response('<div id="login_error">incorrect</div>', { status: 200 });
     }
-    return new Response('not found', { status: 404 });
+    // pagefeather#4489: the three static files that the CLI reads back after the upload.
+    const { staticResponse } = await import('../../deploy/provision/tests/static-fixture.mjs');
+    return staticResponse(u.href) || new Response('not found', { status: 404 });
   }
   const p = u.pathname.replace(/^\/client\/v4\/accounts\/[0-9a-f]{32}/, '');
   if (p === '' && method === 'GET') return ok({ id: u.pathname.slice(-32) }); // the account read of --profile

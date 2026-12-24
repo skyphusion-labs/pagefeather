@@ -22,7 +22,7 @@
 #                          pinned Wrangler writes them with deploy --dry-run --outdir
 #   manifest.json          each module's name, size, sha256 and type, plus the version, git sha,
 #                          build id, and the Wrangler, WordPress and WooCommerce versions
-#   wordpress-static.tar.gz  build/public (the static files). Nothing reads it yet (#328 item 2).
+#   wordpress-static.tar.gz  build/public (the static files). The CLI uploads the WordPress files of it (#4489).
 #   remote-packs-index.json  the opcache and site indexes, and each pack's path, size and hashes (#1036)
 #   remote-packs.tar       the packs under /_pf/, named in the index. Omitted with the index
 #                          when OPCACHE_REMOTE=0 (the zips stay Worker modules).

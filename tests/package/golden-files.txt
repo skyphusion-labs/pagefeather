@@ -56,6 +56,8 @@ deploy/provision/site-check.mjs
 deploy/provision/site-command.mjs
 deploy/provision/site-state.mjs
 deploy/provision/standalone.mjs
+deploy/provision/static-files.mjs
+deploy/provision/static-paths.mjs
 deploy/provision/worker-recovery.mjs
 deploy/provision/wp-site-config.mjs
 deploy/release/bundle-manifest.mjs

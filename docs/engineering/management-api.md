@@ -116,7 +116,7 @@ each start; if it fails, no process starts and the log has
 | Processes at one time, host and tenant | 4 and 2, no queue, both rows |
 | Time and output of a preflight | 30 seconds, 64 KiB, not joined |
 | Preflight starts in 60 seconds, tenant and host | 10 and 30 |
-| Time and output of an add | 2400000 ms, 1 MiB |
+| Time and output of an add | 3000000 ms, 1 MiB |
 | Adds at one time, host and tenant | 2 and 1, inside the process limits above |
 
 The service also reads the work folder before the claim of an add. The 1 MiB of

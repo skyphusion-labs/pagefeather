@@ -156,9 +156,10 @@ const prof = fresh();
   const tools = join(prof.dir, 'tools'); mkdirSync(tools);
   writeFileSync(join(tools, 'wrangler'), `#!/bin/sh\necho '${JSON.stringify({ type: 'oauth', token: env.CLOUDFLARE_API_TOKEN })}'\n`, { mode: 0o755 });
   writeFileSync(join(prof.dir, 'index.js'), 'export default {}\n');
+  (await import('../../deploy/provision/tests/static-fixture.mjs')).writeStatic(join(prof.dir, '..', 'release'), ''); // pagefeather#4489
   const extraEnv = { CLOUDFLARE_API_TOKEN: '', PATH: `${tools}:/bin:/usr/bin`, BDOSQL_BUNDLE_DIR: prof.dir };
   const r = await run(prof, addArgs(prof, ['--profile', 'work']), { extraEnv });
-  ok('--profile: the envelope has the made list of the add', r.code === 0 && same(r, ['reservation', 'bucket', 'script', 'route', 'install']), why(r));
+  ok('--profile: the envelope has the made list of the add', r.code === 0 && same(r, ['reservation', 'bucket', 'packs', 'script', 'route', 'install']), why(r));
 }
 
 // A claim file is there: each run that is not --resume sends the probe again, so the list names it from the files.

@@ -266,9 +266,9 @@ each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
 
 ### Limits of the add
 
-- A run has a time limit of 2400000 ms (40 minutes). The limit is not a
+- A run has a time limit of 3000000 ms (50 minutes). The limit is not a
   promise. At the limit the run is stopped, and the add is `unknown`.
-- A normal stop of the service can wait up to 40 minutes for a run. It also
+- A normal stop of the service can wait up to 50 minutes for a run. It also
   waits for each open request, with no limit: an approve whose store call never
   returns holds the stop.
 - A tenant cannot start a second add while one is `running` or `unknown`.

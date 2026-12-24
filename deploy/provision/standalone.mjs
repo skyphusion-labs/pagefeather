@@ -1964,7 +1964,7 @@ async function previewCmd(ctx, a, env, io) {
     resources.unshift({ type: 'Workers Paid probe', id: PROBE_PREFIX + '<id>', action: 'create and delete' });
   }
   if (remote?.assets?.files.some((f) => f.path.startsWith('/_pf/'))) resources.push({ type: 'Worker pack assets', id: a.name, action: 'upload' });
-  if (bundle.static) resources.push({ type: 'Worker static files', id: a.name, action: 'upload' });
+  if (bundle?.static) resources.push({ type: 'Worker static files', id: a.name, action: 'upload' });
   const report = {
     operation: a.verb, kind,
     edge: { provider: 'cloudflare', accountId: ctx.acct, workersDevUrl: `https://${a.name}.${subdomain}.workers.dev` },
