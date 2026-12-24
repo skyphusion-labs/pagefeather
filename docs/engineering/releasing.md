@@ -46,6 +46,7 @@ Before any attestation, the job compares the downloaded `SHA256SUMS`, `a.SHA256S
 
 1. It attests `a.SHA256SUMS`, `SHA256SUMS`, and `wasix.operator.tar.gz` (`actions/attest-build-provenance`, #2244). This ties each digest to this workflow, on this tag, at this commit. The first release cut after #2244 merged is the first with the second attestation; the npm package pins the b-dosql bundle only from that release on.
 2. It starts `npm-publish.yml` ON THE TAG REF (`gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z`). There is no `workflow_run` and no input. The environment `npm` allows only `v*` tag refs, and only organization admins can create a `v*` tag (ruleset 19175737), so no branch and no pull request can reach the npm token.
+3. Its job `pins` starts `oneclick-pins.yml` on `main` (#4553). That workflow checks the manifests of the release and opens one pull request that sets the three download settings in `deploy/oneclick/wrangler.toml`. It uses the GitHub App of the conformance results, so the pull request starts the required checks. It never merges. The release is not finished until that pull request has merged. The run is safe to start again: `gh workflow run oneclick-pins.yml --ref main -f tag=vX.Y.Z`.
 
 `npm-publish.yml` (job `publish`) then:
 

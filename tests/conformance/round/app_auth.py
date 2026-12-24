@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The GitHub App identity of the results-PR job (#2762; ernst TM-CA1216 MUST 23, 25a).
 
-installation_api(app_id, pem, repo) -> api(method, path, body) -> (status, json). The App JWT (RS256) is signed by `openssl dgst -sha256 -sign` on a mode 600 temp file of the key,
+installation_api(app_id, pem, repo, perms=PERMS) -> api(method, path, body) -> (status, json). A caller that needs less passes its own `perms` (#4553). The App JWT (RS256) is signed by `openssl dgst -sha256 -sign` on a mode 600 temp file of the key,
 removed at once. The installation token is asked for ONE repository and only contents, pull requests and issues write (never `workflows`), is masked with ::add-mask:: before use, and
 lives for the job. The key is never printed. Stdlib plus the openssl binary of ubuntu-latest.
 """
@@ -62,13 +62,13 @@ def _call(method, path, body, token, opener=None):
         return 0, {}
 
 
-def installation_api(app_id, pem, repo, opener=None, sign=None):
+def installation_api(app_id, pem, repo, opener=None, sign=None, perms=None):
     jwt = make_jwt(app_id, pem, sign=sign)
     c, d = _call("GET", "/repos/%s/installation" % repo, None, jwt, opener)
     if c != 200 or not isinstance(d.get("id"), int):
         raise ValueError("APP_NOT_INSTALLED")
     name = repo.split("/")[1]
-    c, d = _call("POST", "/app/installations/%d/access_tokens" % d["id"], {"repositories": [name], "permissions": PERMS}, jwt, opener)
+    c, d = _call("POST", "/app/installations/%d/access_tokens" % d["id"], {"repositories": [name], "permissions": perms or PERMS}, jwt, opener)
     if c != 201 or not isinstance(d.get("token"), str):
         raise ValueError("APP_TOKEN_FAILED")
     tok = d["token"]

@@ -98,6 +98,8 @@ The job runs on the tag ref. It takes about 60 minutes in the worst case; its li
 
 Read the run in the Actions tab. Every step must be green. Then read the Release page: it must hold `manifest.json`, `SHA256SUMS`, `a.SHA256SUMS`, `a.manifest.json`, `wasix.operator.tar.gz`, and the modules. (`gh release view vX.Y.Z --json assets -q '.assets | length'` read 205 for v0.4.2 on 2026-12-09.)
 
+The release is not finished until the pull request "set the one-click download settings to vX.Y.Z" has merged (`oneclick-pins.yml`, #4553). If it did not appear, run `gh workflow run oneclick-pins.yml --ref main -f tag=vX.Y.Z`.
+
 ## 6. `npm-publish.yml` (job `publish`)
 
 The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a branch ends red in the job `not-a-tag`; it never reads green by skipping. The job:

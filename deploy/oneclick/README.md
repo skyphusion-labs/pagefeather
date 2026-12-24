@@ -35,7 +35,7 @@ The site manager refuses everyone until Cloudflare checks your email when you si
 
 ## Get the WordPress files
 
-The site manager downloads WordPress from a Pagefeather release. The button does not choose the release for you, so set it one time.
+The site manager downloads WordPress from a Pagefeather release. `wrangler.toml` names that release with three settings. After each release, the project fills them in this repository. If they are set in your copy, go to step 6. If they are empty, or you want another release, set them as follows.
 
 1. Open the [latest release](https://github.com/skyphusion-labs/pagefeather/releases/latest). Note its version, for example `vX.Y.Z`.
 2. In the release's files, open `SHA256SUMS`. Copy the long value on the line that ends in `manifest.json`.
