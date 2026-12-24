@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, objectCacheAtUpdate, OC_L2_RECORD, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
-import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
+import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat, uploadDispatchAssets } from './ops.mjs';
 import { updateSite, readSite, listSites } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
@@ -31,7 +31,7 @@ import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, resolveSiteMap, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
-import { loadLocalPacks } from './local-packs.mjs';
+import { loadLocalPacks, packProblems } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
@@ -825,6 +825,16 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   const dir = kind === 'wp' ? env.BDOSQL_BUNDLE_DIR : env.A_BUNDLE_DIR;
   const mainModule = useFetched ? fetched.mainModule : kind === 'wp' ? (env.WP_MAIN || 'index.js') : (env.A_MAIN || 'index-a-lean.js');
   const modules = useFetched ? fetched.modules : await loadModules(dir);
+  // pagefeather#1805: a kind a bundle's remote packs are read and checked before the first write. The new Worker reads
+  // /_pf/<its build id>/, so an upload without them leaves it with no WordPress files.
+  let remote = null;
+  if (kind === 'a') {
+    try {
+      const problems = useFetched ? [] : await packProblems(env);
+      if (problems.length) throw new Error(`${problems.join('; ')}.`);
+      remote = remotePackConfig(env, useFetched ? fetched.packs : await loadLocalPacks(env));
+    } catch (e) { throw refused(`site update: ${e.message} Nothing was uploaded.`); }
+  }
   const oc = kind === 'wp' // pagefeather#2648
     ? objectCacheAtUpdate(live, env, { command: `pagefeather site update ${parsed.name} --edge cloudflare-wfp`, fail: (m) => { throw refused(`site update: ${m}`); } })
     : { bindings: live };
@@ -835,10 +845,19 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
     oc.bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
     err(`site update: KV namespace ${title} (${kv.id}) for the object cache.`);
   }
+  // pagefeather#1805: the live ASSETS and remote-pack bindings belong to the build that is replaced. They are dropped, and
+  // what this bundle carries is bound: a bundle with no packs gets none of them.
+  const liveBindings = applyRemotePackBindings(oc.bindings.filter((b) => !(b && b.type === 'assets' && b.name === 'ASSETS')),
+    remote || { opcacheRemote: false, siteRemote: false });
+  let assets;
+  if (remote && remote.assets) {
+    err(`site update: uploading ${remote.assets.files.length} remote pack file(s) (/_pf/) as Worker assets.`);
+    assets = await uploadDispatchAssets(ctx, { ns, name: script, files: remote.assets.files, runWorkerFirst: remote.assets.runWorkerFirst });
+  }
   const r = await updateNamespaceSite(ctx, {
     ns, name: parsed.name, mainModule, modules,
     compatibilityDate, compatibilityFlags,
-    liveBindings: oc.bindings, placement,
+    liveBindings, placement, assets,
   });
   // #1480: keep the registry in step with the placement this upload applied (kind a only).
   let placementNote = '';

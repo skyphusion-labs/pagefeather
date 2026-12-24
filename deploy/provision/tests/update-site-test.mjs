@@ -2,12 +2,14 @@
 // pinned in remove-site-test.mjs. A stand-in account only: no live Cloudflare call.
 // Run: node deploy/provision/tests/update-site-test.mjs
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs, removeCommand } from '../cli.mjs';
 import { teardownDemoSite } from '../demo.mjs';
 import * as sites from '../../oneclick/sites.mjs';
+import { assetContentHash } from '../cf.mjs';
 
 const cli = await import('../cli.mjs');
 const updateCommand = cli.updateCommand;
@@ -51,7 +53,7 @@ const DEFAULT_SCRIPT = { script: { id: 'site-acme', compatibility_date: LIVE_DAT
 // A stand-in that keeps the entry and the script until a DELETE, and records every call.
 // The first GET of the script is the existence check. A later GET is the compatibility
 // read (script details). compatStatus, when not 200, fails that later GET only.
-function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus = 200, scriptResult = null, compatStatus = 200 } = {}) {
+function account({ buckets = [], entry = ENTRY, script = true, bindings = LIVE, bindingsStatus = 200, scriptResult = null, compatStatus = 200 } = {}) {
   const st = { entry: entry ? JSON.stringify(entry) : null, script };
   const calls = [];
   let uploaded = null;
@@ -61,6 +63,8 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     const m = init.method;
     calls.push(`${m} ${p}`);
     if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
+    if (m === 'POST' && p.endsWith('/assets-upload-session')) return okJ({ jwt: 'SESSIONJWT', buckets });
+    if (m === 'POST' && p.includes('/workers/assets/upload')) return okJ({ jwt: 'DONEJWT' });
     // The key list, as the real API answers it (#1806: the remove read-back judges absence from the value GET and this list).
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
     if (m === 'POST' && p.endsWith('/storage/kv/namespaces')) return okJ({ id: 'NEWKV' });
@@ -508,6 +512,82 @@ for (const [what, args, flags, warns] of [
   finally { rmSync(dir, { recursive: true, force: true }); }
   const e2 = A.st.entry ? JSON.parse(A.st.entry) : null;
   ok('#1480 update kind a: an entry with no recorded region gets one', e2 && e2.placementRegion === 'azure:westus2');
+}
+
+// pagefeather#1805: update of an approach A bundle with remote packs.
+const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+async function packBundle({ packs = true, mutate } = {}) {
+  const out = mkdtempSync(join(tmpdir(), 'pf1805-'));
+  const modules = join(out, 'modules'), release = join(out, 'release');
+  mkdirSync(modules); mkdirSync(release);
+  writeFileSync(join(modules, 'index-a-lean.js'), 'export default {}');
+  writeFileSync(join(modules, 'site.zip'), EMPTY_ZIP);
+  writeFileSync(join(modules, 'opcache.zip'), EMPTY_ZIP);
+  const files = [];
+  for (const [asset, kind] of [['oc-1.zip', 'opcache'], ['st-1.zip', 'site']]) {
+    const bytes = Buffer.from(`bytes of ${asset}`);
+    files.push({ asset, path: `/_pf/BID/${asset}`, size: bytes.length, sha256: sha(bytes), hash: await assetContentHash(bytes, asset), kind });
+    if (packs) writeFileSync(join(release, `a.${asset}`), bytes);
+  }
+  const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files };
+  if (mutate) mutate(index);
+  if (packs) writeFileSync(join(release, 'a.remote-packs-index.json'), JSON.stringify(index));
+  return { out, modules, files };
+}
+const A_ENTRY = { script: 'site-acme', kind: 'a', placementRegion: 'azure:westus2' };
+const STALE = [...LIVE.filter((b) => b.name !== 'PHP_RUNTIME'), { type: 'assets', name: 'ASSETS' },
+  { type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' }, { type: 'plain_text', name: 'SITE_REMOTE', text: 'on' }];
+const PACK_BINDINGS = ['ASSETS', 'OPCACHE_REMOTE', 'SITE_REMOTE'];
+const writes = (calls) => calls.filter((c) => !c.startsWith('GET '));
+async function run(A, env, opts = {}) {
+  let threw = null;
+  try { await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, ...env }, { out: () => {}, err: () => {}, ...opts }); }
+  catch (e) { threw = e; }
+  return { threw, meta: await metaOf(A.uploaded) };
+}
+{
+  const b = await packBundle();
+  const A = account({ entry: A_ENTRY, bindings: STALE, buckets: [[b.files[0].hash]] });
+  const { threw, meta } = await run(A, { A_BUNDLE_DIR: b.modules });
+  rmSync(b.out, { recursive: true, force: true });
+  const names = meta ? meta.bindings.map((x) => x.name) : [];
+  const session = at(A.calls, 'POST /accounts/ACCT/workers/dispatch/namespaces/NS/scripts/site-acme/assets-upload-session');
+  const put = at(A.calls, 'PUT /accounts/ACCT/workers/dispatch/namespaces/NS/scripts/site-acme');
+  ok('#1805 update with packs: an assets session opens for the script, before the upload', threw === null && session >= 0 && put > session);
+  ok('#1805 update with packs: the completion token is in the metadata, /_pf/ reaches the Worker first',
+    meta?.assets?.jwt === 'DONEJWT' && JSON.stringify(meta.assets.config.run_worker_first) === '["/_pf/*"]');
+  ok('#1805 update with packs: ASSETS, OPCACHE_REMOTE and SITE_REMOTE are bound once each', PACK_BINDINGS.every((n) => names.filter((x) => x === n).length === 1));
+  ok('#1805 update with packs: the other live bindings are kept', ['MEDIA', 'OC_KV', 'SITE_ORIGIN', 'PLANTED'].every((n) => names.includes(n)));
+}
+{
+  // A release bundle that was fetched: its packs are in memory, and no folder is read.
+  const bytes = Buffer.from('fetched pack');
+  const fetched = { mainModule: 'index-a-lean.js', modules: [{ name: 'index-a-lean.js', content: 'export default {}', type: 'application/javascript+module' }],
+    packs: { buildId: 'BID', opcache: { id: 'BID' }, site: null, files: [{ path: '/_pf/BID/oc-1.zip', bytes, hash: await assetContentHash(bytes, 'oc-1.zip'), kind: 'opcache' }] } };
+  const A = account({ entry: A_ENTRY });
+  const { threw, meta } = await run(A, {}, { fetched });
+  const names = meta ? meta.bindings.map((x) => x.name) : [];
+  ok('#1805 update with a fetched bundle: its packs go up', threw === null && meta?.assets?.jwt === 'SESSIONJWT' && names.includes('OPCACHE_REMOTE') && !names.includes('SITE_REMOTE'));
+}
+{
+  const dir = compatBundle();
+  const A = account({ entry: A_ENTRY, bindings: STALE });
+  const { threw, meta } = await run(A, { A_BUNDLE_DIR: dir });
+  rmSync(dir, { recursive: true, force: true });
+  ok('#1805 update with no packs: no session, no assets, no ASSETS, OPCACHE_REMOTE or SITE_REMOTE',
+    threw === null && meta && !Object.hasOwn(meta, 'assets') && !meta.bindings.some((x) => PACK_BINDINGS.includes(x.name)) && at(A.calls, 'POST ') < 0);
+}
+for (const [what, opts, env, re] of [
+  ['empty pack zips and no index', { packs: false }, {}, /empty pack zips/],
+  ['a pack whose size is wrong', { mutate: (i) => { i.files[1].size += 1; } }, {}, /size/],
+  ['SITE_REMOTE=0 with packs', {}, { SITE_REMOTE: '0' }, /cannot be turned off/],
+]) {
+  const b = await packBundle(opts);
+  const A = account({ entry: A_ENTRY });
+  const { threw } = await run(A, { A_BUNDLE_DIR: b.modules, ...env });
+  rmSync(b.out, { recursive: true, force: true });
+  ok(`#1805 update with ${what}: refused, nothing written`, threw !== null && threw.exitCode === 2 && re.test(threw.message) && writes(A.calls).length === 0);
 }
 
 console.log(fails + ' failing');
