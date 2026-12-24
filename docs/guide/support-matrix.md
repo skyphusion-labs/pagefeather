@@ -109,8 +109,8 @@ hostname only.
 | azion | mysql | check | preview | This edge is preview. |
 | azion | mysql | update | preview | This edge is preview. |
 | azion | mysql | rollback | preview | This edge is preview. |
-| azion | mysql | backup | preview | This edge is preview. |
-| azion | mysql | restore | preview | This edge is preview. |
+| azion | mysql | backup | no | Azion with MySQL has no backup or restore command. Use the Azure database workflow (deploy/azion/README.md). |
+| azion | mysql | restore | no | Azion with MySQL has no backup or restore command. Use the Azure database workflow (deploy/azion/README.md). |
 | azion | mysql | remove | preview | This edge is preview. |
 | azion | mysql | jobs | no | This edge does not support site jobs. |
 | azion | mysql | hostname | no | This edge does not support site hostname. |
