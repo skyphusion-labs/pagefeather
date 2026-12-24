@@ -27,6 +27,8 @@ const NEVER = [
   '/wp-content/database/.ht.sqlite', '/wp-content/database/site.json', '/wp-content/DATABASE/a.txt', '/wp-content/uploads/a.png', '/wp-content/Uploads/a.png',
   '/wp-content/dump.sql', '/wp-content/dump.zip', '/wp-content/site.tar', '/wp-content/id.pem', '/wp-content/id.key', '/wp-content/debug.log',
   '/wp-content/a.bak', '/wp-content/noext', '/wp-content/a.phar.zip', '/other/a.css', '/wp-includes', '/wp-includes/', '/wp-includes//a.css',
+  '/wp-content/settings.json', '/wp-content/cache/page.html', '/wp-content/backups/dump.sql.txt', '/wp-content/upgrade/x/a.js', '/wp-content/plugins', '/wp-content/Plugins/p/a.css',
+  '/wp-content/plugins/p/a.php-old.txt', '/wp-content/plugins/p/a.php_bak.txt', '/wp-content/plugins/p/a.php55.txt', '/wp-content/plugins/p/a.pht.txt', '/wp-content/plugins/p/a.inc.txt',
   '/wp-includes/../wp-config.txt', '/wp-includes/./a.css', '/wp-includes/a b.css', '/wp-includes/a%2e.css', '/wp-includes\\a.css', 'wp-includes/a.css', '', null,
 ];
 for (const p of NEVER) if (staticContentType(p) !== null) ok(`never public: ${JSON.stringify(p)}`, false);
@@ -77,6 +79,21 @@ for (const [what, gz, re] of refusals) ok(`refused: ${what}`, re.test((await rej
   ok('refused: an archive without the three WordPress files', /not the static files of a WordPress build/.test((await rej(() => staticSet(two))) || ''));
 }
 
+// ===== limits of the config text, the named refusals, the assets config =====
+{
+  const withHeaders = (body) => tarGz([tarEntry('public/_headers', body)]);
+  ok('refused: a _headers file that is too large', /_headers is larger/.test((await rej(() => readStaticArchive(withHeaders('/wp-admin/*\n'.repeat(2000))))) || ''));
+  ok('refused: a _headers rule outside the WordPress folders', /outside the WordPress folders/.test((await rej(() => readStaticArchive(withHeaders('/wp-admin/*\n  X-A: 1\n/*\n  X-B: 2\n')))) || ''));
+  const spaced = readStaticArchive(tarGz([tarEntry('public/wp-includes/a b.css', 'x'), tarEntry('public/wp-includes/a.scss', 'x')]));
+  ok('a file with a published type and a refused name is named, another type is only counted', spaced.refused.join() === '/wp-includes/a b.css' && spaced.skipped === 2);
+  const lines = [];
+  staticSet(staticArchive([tarEntry('public/wp-includes/a b.css', 'x')]), undefined, (l) => lines.push(l));
+  ok('the refused name is printed', lines.length === 1 && lines[0].includes('/wp-includes/a b.css'));
+  for (const given of [[], ['/other'], undefined]) {
+    ok(`/_pf/* goes to the Worker first when the caller gives ${JSON.stringify(given)}`, assetsMetadata({ jwt: 'x', runWorkerFirst: given }).config.run_worker_first.includes('/_pf/*'));
+  }
+}
+
 // ===== a local bundle =====
 const root = mkdtempSync(join(tmpdir(), 'static-files-test-'));
 const bare = join(root, 'bare'); mkdirSync(bare);
@@ -115,6 +132,11 @@ for (const path of ['/wp-includes/version.php', '/wp-config.txt', '/_pf/../wp-co
   ok(`the uploader refuses ${path} before any request`, /bad path/.test((await rej(() => uploadDispatchAssets(ctx, { name: 'w', files: [{ path, bytes: Buffer.from('x') }] }))) || '') && calls.length === before);
 }
 
+for (const list of [[], ['/other']]) {
+  const before = calls.length;
+  ok(`the uploader refuses a pack with the list ${JSON.stringify(list)}, before any request`, /does not hold \/_pf/.test((await rej(() => uploadDispatchAssets(ctx, { name: 'w', files: [pack], runWorkerFirst: list }))) || '') && calls.length === before);
+}
+
 // ===== the site check =====
 const origin = 'https://site.example';
 const asked = [];
@@ -129,6 +151,12 @@ for (const [what, res, re] of [
 ]) {
   const r = await check(css(res));
   ok(`the check fails on ${what}`, r.ok === false && r.results.some((x) => x.level === 'FAIL' && re.test(x.text)) && r.results.filter((x) => x.level === 'PASS').length === 2);
+}
+{
+  let cancelled = false;
+  const endless = () => new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1024)); }, cancel() { cancelled = true; } }), { headers: { 'content-type': 'text/css' } });
+  const r = await check(css(endless), { maxBytes: 4096 });
+  ok('the check stops reading an answer that does not end', r.ok === false && r.results.some((x) => /larger than/.test(x.text)) && cancelled);
 }
 {
   let n = 0;

@@ -172,6 +172,10 @@ export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirs
     manifest[f.path] = { hash, size: f.bytes.byteLength };
     ready.push({ path: f.path, bytes: f.bytes, hash, type });
   }
+  // pagefeather#4489: a pack is read by the Worker only. A list that leaves /_pf/ out would make it public.
+  if (Array.isArray(runWorkerFirst) && !runWorkerFirst.includes('/_pf/*') && ready.some((f) => f.path.startsWith('/_pf/'))) {
+    throw new Error('uploadDispatchAssets: runWorkerFirst does not hold /_pf/*');
+  }
   const session = await cfFetch(ctx.token, 'POST',
     `${ns ? `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}` : `/accounts/${ctx.acct}/workers/scripts/${name}`}/assets-upload-session`,
     { body: { manifest }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, the same manifest opens the same session
@@ -214,7 +218,9 @@ export const ASSETS_BINDING = { type: 'assets', name: 'ASSETS' };
 export const assetsMetadata = (assets) => ({
   jwt: assets.jwt,
   config: {
-    not_found_handling: 'none', run_worker_first: assets.runWorkerFirst || ['/_pf/*'],
+    not_found_handling: 'none',
+    // /_pf/* goes to the Worker first, whatever the caller gives.
+    run_worker_first: assets.runWorkerFirst === true || [...new Set(['/_pf/*', ...(assets.runWorkerFirst || [])])],
     // pagefeather#4489: with static files, each path is served as it is spelled, under the cache rules of the archive.
     ...(assets.publicFiles ? { html_handling: 'none', ...(assets.headers ? { _headers: assets.headers } : {}) } : {}),
   },

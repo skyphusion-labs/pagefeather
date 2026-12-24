@@ -250,18 +250,31 @@ export async function checkSite({
   return { ok: !results.some((x) => x.level === 'FAIL'), results };
 }
 
+// The body of res, or null when it is longer than max. It holds no more than max and one chunk.
+async function boundedBody(res, max) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of res.body || []) {
+    length += chunk.length;
+    if (length > max) return null; // leaving the loop cancels the stream
+    chunks.push(chunk);
+  }
+  return new Blob(chunks).arrayBuffer();
+}
+
 // pagefeather#4489: one stylesheet, one script and one image, asked as a visitor. Each must answer 200 with its own content
 // type and the bytes that were uploaded. samples: [{ path, type, sha256 }]. A new upload can take a moment to reach the edge,
 // so the set is asked again until it passes or waitMs has passed. It sends no token.
-export async function checkStaticFiles({ origin, samples, fetchImpl = fetch, timeoutMs = 60000, waitMs = 0, retryMs = 3000, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function checkStaticFiles({ origin, samples, fetchImpl = fetch, timeoutMs = 60000, maxBytes = 25 * 1024 * 1024, waitMs = 0, retryMs = 3000, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkStaticFiles: the origin is a scheme and a host only (https://host[:port])');
   const mime = (t) => String(t || '').split(';')[0].trim().toLowerCase().replace('application/javascript', 'text/javascript');
   const ask = async ({ path, type, sha256 }) => {
     let res, bytes;
     try {
       res = await fetchImpl(`${origin}${path}?pfcheck=${sha256.slice(0, 8)}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'pagefeather-site-check/1' } });
-      bytes = await res.arrayBuffer();
+      bytes = await boundedBody(res, maxBytes);
     } catch { return { level: 'FAIL', text: `static GET ${path}: no answer` }; }
+    if (bytes === null) return { level: 'FAIL', text: `static GET ${path}: the answer is larger than a Worker asset can be` };
     if (res.status !== 200) return { level: 'FAIL', text: `static GET ${path}: HTTP ${res.status}, not 200` };
     const got = res.headers.get('content-type');
     if (mime(got) !== mime(type)) return { level: 'FAIL', text: `static GET ${path}: content-type [${shortHeader(got || 'absent')}], not ${mime(type)}` };

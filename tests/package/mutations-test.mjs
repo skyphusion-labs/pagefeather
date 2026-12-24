@@ -49,7 +49,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC || ONLY ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
+for (const f of STATIC || ONLY ? [] : ['static-rule-test.mjs', 'recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -121,6 +121,14 @@ mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/prov
 mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, ''],
   ['deploy/provision/cli.mjs', siteAddDeploy, siteAddDeploy + siteAddReport]]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
+
+// pagefeather#4489: the rule of which static files may be public
+const SR = 'static-rule-test.mjs';
+const SP = 'deploy/provision/static-paths.mjs';
+mutant('static files: any first folder is public', SR, [[SP, '!ROOTS.has(parts[0])', 'false']]);
+mutant('static files: every folder of wp-content is public', SR, [[SP, '!(parts.length > 2 && CONTENT_DIRS.has(parts[1]))', 'false']]);
+mutant('static files: a PHP file name is public', SR, [[SP, ' || phpName(p)', '']]);
+mutant('static files: a dot file is public', SR, [[SP, "p.startsWith('.') || ", '']]);
 
 // #1733 T2: the main guard
 mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [['deploy/provision/is-main.mjs', 'return realpathSync(argv1) === realpathSync(fileURLToPath(metaUrl));', 'return metaUrl === `file://${argv1}`;']]);
