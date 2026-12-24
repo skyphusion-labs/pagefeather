@@ -229,9 +229,20 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   ok('4031: every answer lost: not installed, the password is kept as unconfirmed', b.installed === false && b.admin.password === undefined && b.admin.unconfirmedPassword === 'fixture-password-1' && /Try to sign in/.test(b.installNote));
   const c = await go(['{"installed":true,"password_set":false}']);
   // pagefeather#4516: a 200 reply that says installed: false is an answer, so nothing suggests a sign-in. A lost reply does.
+  // wp_install may have run, so the password is still returned, with words that say only that.
   const failure = JSON.stringify({ installed: false, new_install: true, error: 'WordPress core tables are incomplete or could not be read.' });
-  const d = await go([failure]);
-  ok('4516: a failed install does not suggest signing in', d.installed === false && /core tables are incomplete/.test(d.installNote) && !/Try to sign in|password was set/.test(d.installNote) && d.admin.unconfirmedPassword === undefined && d.admin.password === undefined);
+  const repeat = JSON.stringify({ installed: false, new_install: false, error: 'WordPress core tables are incomplete or could not be read. Do not delete a database that has data.' });
+  const unread = JSON.stringify({ installed: false, new_install: false, error: 'WordPress core tables are incomplete or could not be read. The table check failed: check the database connection, then deploy again.' });
+  const kept = (r) => r.installed === false && r.admin.password === undefined && r.admin.unconfirmedPassword === 'fixture-password-1'
+    && r.passwordMayBeStored === true && /may already be set on the site\. Keep it\./.test(r.installNote) && !/sign in|Lost your password/i.test(r.installNote);
+  const d = await go([failure, repeat]);
+  ok('4516: tables missing after wp_install: the password is kept, and no sign-in is suggested', kept(d) && /core tables are incomplete/.test(d.installNote));
+  ok('4516: tables that could not be read: the password is kept', kept(await go([unread])));
+  for (const why of ['admin password missing or shorter than 12', 'site title missing']) {
+    const r = await go([JSON.stringify({ installed: false, error: why })]);
+    ok(`4516: refused before wp_install (${why}): no password of either kind`, r.installed === false && r.admin.password === undefined && r.admin.unconfirmedPassword === undefined
+      && r.passwordMayBeStored === undefined && !/password may|Try to sign in/.test(r.installNote));
+  }
   const e = await go(['lost', failure]);
   ok('4516: a lost reply before the failure keeps the note', /Try to sign in/.test(e.installNote) && e.admin.unconfirmedPassword === 'fixture-password-1');
   const g = await go(['{"installed":false,"error":"cut off']);

@@ -625,7 +625,12 @@ export async function deleteProxiedHostname(ctx, { zoneId, hostname }) {
 // password (>= 12 chars) seeds the 'admin' user. Idempotent server-side
 // (is_blog_installed() -> {installed:'already'}). Response envelope { out, ms }
 // where `out` is the install JSON.
-async function parseInstallResponse(res) {
+// pagefeather#4516: the refusals of runtime/install-wordpress.mjs that come before wp_install. Only they prove that this
+// request stored no password. Every other installed: false, new_install true or false, may follow wp_install.
+const REFUSED_BEFORE_INSTALL = ['admin password missing or shorter than 12', 'site title missing'];
+
+// secrets: the values this install sends. They are removed from the site's error text (pagefeather#4567).
+async function parseInstallResponse(res, secrets) {
   let body = null;
   try { body = await res.json(); } catch { body = null; }
   let inner = null;
@@ -639,7 +644,8 @@ async function parseInstallResponse(res) {
     return { ok: true, result: { installed: true, already: inner.installed === 'already' || notSet, userId: inner.user_id, ...(notSet ? { notSet } : {}) } };
   }
   const failed = said && said.installed === false ? said : null;
-  return { ok: false, siteAnswered: Boolean(failed), newInstall: failed?.new_install === true, error: cleanInstallError((failed && failed.error) || (inner && inner.error) || (body && body.errors)) || `HTTP ${res && res.status}` };
+  return { ok: false, siteAnswered: Boolean(failed), refusedBeforeInstall: REFUSED_BEFORE_INSTALL.includes(failed?.error), newInstall: failed?.new_install === true,
+    error: cleanInstallError((failed && failed.error) || (inner && inner.error) || (body && body.errors), secrets) || `HTTP ${res && res.status}` };
 }
 
 function lastInstallAnswer(body) {
@@ -651,10 +657,13 @@ function lastInstallAnswer(body) {
 
 // TM-FR1208-ERNST 21: the error a site answers is shown, but capped (300 chars, #4514) and without control characters.
 // pagefeather#4517: cleaned as site_said in deploy/install.sh cleans it: every character that Python does not print (the
-// Unicode C and Z categories) is a space, the ends are trimmed, and the cap counts characters, not UTF-16 units.
-function cleanInstallError(v) {
+// Unicode C and Z categories) is a space, the ends are trimmed, and the cap counts characters, not UTF-16 units. The two
+// differ for an error that is not a non-empty string (site_said then says nothing); the installer only sends strings.
+// pagefeather#4567: as there, the secrets are replaced first, so the cap cannot cut one in two and leave a part.
+function cleanInstallError(v, secrets = []) {
   if (v === undefined || v === null || v === '') return '';
-  const t = Array.isArray(v) ? v.map((e) => (e && typeof e === 'object' ? [e.code, e.message] : [e]).filter((x) => x !== undefined && x !== null).join(' ')).join('; ') : String(v);
+  let t = Array.isArray(v) ? v.map((e) => (e && typeof e === 'object' ? [e.code, e.message] : [e]).filter((x) => x !== undefined && x !== null).join(' ')).join('; ') : String(v);
+  for (const secret of secrets) if (secret) t = t.replaceAll(secret, '[redacted]');
   return Array.from(t.replace(/[\p{C}\p{Z}]/gu, ' ').trim()).slice(0, 300).join('');
 }
 
@@ -684,6 +693,8 @@ export const installCacheWarning = (install) => !(install && install.cacheNotDro
   : install.cacheNotDroppedReason ? `${INSTALL_CACHE_WARNING} The last try got no install answer: ${install.cacheNotDroppedReason}.` : INSTALL_CACHE_WARNING;
 // pagefeather#4031: shown with a password that may or may not work. It names what the reader can do.
 export const PASSWORD_UNCONFIRMED_NOTE = 'It is not known if this password was set. Try to sign in with it. If it does not work, use "Lost your password?" on the sign-in page (the site must be able to send email).';
+// pagefeather#4516: the install failed, but wp_install may have stored the password. No sign-in is suggested.
+export const PASSWORD_MAY_BE_STORED_NOTE = 'The install did not finish, but this password may already be set on the site. Keep it.';
 
 // One install header. Empty, too long, or a control character is omitted. The
 // worker then uses the site name, or the hostname. Never a product name.
@@ -718,6 +729,8 @@ export async function installWordPress({
   let earlierReplyUncertain = false;
   // pagefeather#4516: the same, without a 2xx reply in which the installer said installed: false. That reply was not lost.
   let replyLost = false;
+  // Another fact: wp_install may have stored this run's password, so the caller must keep it.
+  let passwordMayBeStored = false;
   // pagefeather#4024: /_install answers 503 with installed true or "already" when it could not change the object cache token. That
   // is asked again. setHere is the answer of a try that installed (so this call set the password); uncached is the last such 503.
   let setHere = null, uncached = null, refused = null;
@@ -739,7 +752,7 @@ export async function installWordPress({
   const startedAt = clock.now();
   while (true) {
     tries++;
-    let noSite = false, status = 0, answered = false, siteAnswered = false;
+    let noSite = false, status = 0, answered = false, siteAnswered = false, refusedBeforeInstall = false;
     try {
       let res;
       if (viaDispatch) {
@@ -751,7 +764,7 @@ export async function installWordPress({
       status = (res && res.status) || 0;
       if (status >= 300 && status < 400) throw new Error(`HTTP ${status}, a redirect; it is never followed (the request carries the site token and the admin password)`);
       noSite = !viaDispatch && await isDispatcherNoSite(res);
-      const parsed = await parseInstallResponse(res);
+      const parsed = await parseInstallResponse(res, [spikeToken, adminPassword]);
       if (parsed.ok) {
         if (!parsed.result.already) setHere ??= parsed.result;
         if (status < 500) return done(parsed.result, false);
@@ -761,6 +774,7 @@ export async function installWordPress({
       } else {
         last = parsed.error;
         siteAnswered = parsed.siteAnswered;
+        refusedBeforeInstall = parsed.refusedBeforeInstall;
         if (parsed.newInstall) newInstallError = parsed.error;
       }
     } catch (e) { last = (e && e.message) || String(e); }
@@ -771,6 +785,7 @@ export async function installWordPress({
       // A later "already" still counts the failed answer above: wp_install may have run before the failure.
       if (!(siteAnswered && status >= 200 && status < 300)) replyLost = true;
     }
+    if (siteAnswered && !refusedBeforeInstall) passwordMayBeStored = true;
     const fatal = status === 401 || status === 403 || (status >= 300 && status < 400);
     refused = fatal ? installReason(status, noSite) : null;
     const wait = noSite ? intervalMs : delay; // the no-site wait keeps its fixed step (#1815)
@@ -787,7 +802,8 @@ export async function installWordPress({
   }
   if (uncached) return done(uncached, true); // installed: a throw here would lose the password this call set
   const failed = new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${newInstallError ?? last}`);
-  failed.earlierReplyUncertain = replyLost; // pagefeather#4031: the caller must not drop a password that may be set
+  failed.earlierReplyUncertain = replyLost;
+  failed.passwordMayBeStored = replyLost || passwordMayBeStored; // pagefeather#4031: the caller must not drop a password that may be set
   throw failed;
 }
 

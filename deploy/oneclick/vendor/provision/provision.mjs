@@ -6,7 +6,7 @@
 // --secrets-file), so a site never runs a request without its secrets.
 import {
   createR2Bucket, deployNamespaceScript, uploadDispatchAssets, ensureProxiedHostname, scriptExists,
-  installWordPress, installCacheWarning, PASSWORD_UNCONFIRMED_NOTE, freshKVNamespace,
+  installWordPress, installCacheWarning, PASSWORD_UNCONFIRMED_NOTE, PASSWORD_MAY_BE_STORED_NOTE, freshKVNamespace,
   ensureCacheVersions,
   deleteNamespaceScript, deleteR2Bucket, deleteProxiedHostname, deleteCustomHostname,
   deleteKVNamespaceByTitle, deleteQueueByName, deleteVectorizeIndex,
@@ -275,7 +275,7 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
   // right after a deploy (#215 deploy-gate). The node CLI has no binding, so it
   // falls back to public HTTP with retries. BEST-EFFORT: a failed install does NOT
   // fail the provision; a deployed-but-uninstalled site beats a hard failure.
-  let install = null, installError = null, lostReply = false;
+  let install = null, installError = null, lostReply = false, mayBeStored = false;
   try {
     cfg.onInstallStart?.();
     install = await installWordPress({
@@ -287,12 +287,14 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
       ...(cfg.installLog ? { log: cfg.installLog } : {}), ...(cfg.installNoSiteWaitMs !== undefined ? { noSiteWaitMs: cfg.installNoSiteWaitMs } : {}), ...(cfg.installBudgetMs !== undefined ? { budgetMs: cfg.installBudgetMs } : {}), ...(cfg.installClock ? { clock: cfg.installClock } : {}),
       siteName: cfg.name, title: cfg.siteTitle,
     });
-  } catch (e) { installError = (e && e.message) || String(e); lostReply = Boolean(e && e.earlierReplyUncertain); }
+  } catch (e) { installError = (e && e.message) || String(e); lostReply = Boolean(e && e.earlierReplyUncertain); mayBeStored = Boolean(e && e.passwordMayBeStored); }
   const installed = Boolean(install && install.installed);
   const cacheWarning = installCacheWarning(install); // pagefeather#4024
   const uncertain = Boolean(install && install.already && install.earlierReplyUncertain);
   // pagefeather#4031: a password that may be set is returned under its own name, so no caller shows it as a good one.
-  const unconfirmed = uncertain || lostReply;
+  const unconfirmed = uncertain || mayBeStored;
+  // pagefeather#4516: a lost reply suggests a sign-in; a failure that the site answered only says to keep the password.
+  const passwordNote = lostReply ? PASSWORD_UNCONFIRMED_NOTE : mayBeStored ? PASSWORD_MAY_BE_STORED_NOTE : '';
   steps.push(installed ? { installed: true, already: install.already, via: install.via, ...(cacheWarning ? { cacheWarning } : {}) } : { installed: false, error: installError });
   // #734: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table now, checked. Best-effort like the
   // install (a provision never fails on it), but never hidden: a table that is not complete is surfaced in the result.
@@ -322,7 +324,8 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
     ...(installed && install && install.already ? { installNote: uncertain ? `already installed; an earlier try had no clear answer. ${PASSWORD_UNCONFIRMED_NOTE}` : 'already installed, password unchanged' } : {}),
     ...(uncertain ? { earlierReplyUncertain: true } : {}),
     ...(cacheWarning ? { cacheWarning } : {}),
-    ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}${lostReply ? `. ${PASSWORD_UNCONFIRMED_NOTE}` : ''}` } : {}),
+    ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}${passwordNote ? `. ${passwordNote}` : ''}` } : {}),
+    ...(mayBeStored && !lostReply ? { passwordMayBeStored: true } : {}),
     ...(ocVersionsNote ? { ocVersionsNote } : {}),
   };
 }

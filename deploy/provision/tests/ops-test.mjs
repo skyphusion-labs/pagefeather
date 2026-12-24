@@ -7,6 +7,7 @@ process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { INSTALL } from '../../../runtime/install-wordpress.mjs';
 import { createHash } from 'node:crypto';
 import { sha256Hex, r2BucketResource } from '../cf.mjs';
 import {
@@ -318,18 +319,38 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   const script = readFileSync(new URL('../../install.sh', import.meta.url), 'utf8');
   const fn = /^def site_said\(buf\):\n(?:[ \t].*\n|\n)+?(?=^def )/m.exec(script);
   assert.ok(fn, 'site_said is not in deploy/install.sh');
-  const said = '  a\u0000b\u001fc\u007fd\u0080e\u009ff\u00a0g\u00adh\u200bi\u202ej\u2028k\u2029l\u3000m\ufeffn\ue000o\ud800p\u{e0001}q\u00e9 ' + '\u{1F600}'.repeat(300);
+  const redact = /^def redact\(s\):\n(?:[ \t].*\n|\n)+?(?=^def )/m.exec(script);
+  assert.ok(redact, 'redact is not in deploy/install.sh');
+  const token = 'spike-token-4567', password = 'admin-password-4567';
+  const said = '  a\u0000b\u001fc\u007fd\u0080e\u009ff\u00a0g\u00adh\u200bi\u202ej\u2028k\u2029l\u3000m\ufeffn\ue000o\ud800p\u{e0001}q\u00e9 ' + `T=${token} P=${password} ${token} ` + '\u{1F600}'.repeat(300);
   const out = JSON.stringify({ installed: false, new_install: true, error: said });
-  const py = spawnSync('python3', ['-c', `import json, sys\nredact = lambda s: s\n${fn[0]}\nsys.stdout.buffer.write(site_said(sys.stdin.buffer.read()).encode("utf-8"))\n`], { input: JSON.stringify({ out }), encoding: 'utf8' });
+  const py = spawnSync('python3', ['-c', `import json, sys\ntoken, password, api_token = ${JSON.stringify(token)}, ${JSON.stringify(password)}, ""\n${redact[0]}\n${fn[0]}\nsys.stdout.buffer.write(site_said(sys.stdin.buffer.read()).encode("utf-8"))\n`], { input: JSON.stringify({ out }), encoding: 'utf8' });
   assert.equal(py.status, 0, py.stderr);
   let t = 0, threw = null;
   try {
-    await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', intervalMs: 2000, clock: { now: () => t, sleep: async (ms) => { t += ms; } },
+    await installWordPress({ hostname: 'x.dev', spikeToken: token, adminPassword: password, intervalMs: 2000, clock: { now: () => t, sleep: async (ms) => { t += ms; } },
       fetchImpl: async () => Response.json({ out }) });
   } catch (e) { threw = e; }
   const node = threw.message.replace(/^.*?: (?=a )/, '').replace(/ \(still failing after the \d+ s install budget\)$/, '');
   ok('4517: the comparison saw the whole capped text', Array.from(py.stdout).length === 300);
   ok('4517: the Node path cleans the site text as install.sh does', node === py.stdout);
+}
+
+// pagefeather#4567: the site's error text never holds the token or the password, also across the 300 character cut.
+{
+  const v = { token: 'spike-token-4567', password: 'admin-password-4567' };
+  for (const [what, error] of [['token', `bad ${v.token}!`], ['password', `bad ${v.password}!`],
+    ['token across the cut', `${'x'.repeat(295)}${v.token}`], ['password across the cut', `${'x'.repeat(295)}${v.password}`]]) {
+    let t = 0, threw = null;
+    try {
+      await installWordPress({ hostname: 'x.dev', spikeToken: v.token, adminPassword: v.password, intervalMs: 2000, clock: { now: () => t, sleep: async (ms) => { t += ms; } },
+        fetchImpl: async () => Response.json({ out: JSON.stringify({ installed: false, new_install: true, error }) }) });
+    } catch (e) { threw = e; }
+    ok(`4567: no ${what} in the error`, threw !== null && !/spike|admin-pa|token-4567|password-4567/.test(threw.message) && /bad \[redacted\]!|x{295}\[reda/.test(threw.message));
+  }
+  // pagefeather#4516: the two refusals that ops.mjs knows are sent by the installer before wp_install.
+  const before = INSTALL.slice(0, INSTALL.indexOf('wp_install( $title'));
+  ok('4516: both refusals come before wp_install in the installer', ['admin password missing or shorter than 12', 'site title missing'].every((why) => before.includes(`'error' => '${why}'`)));
 }
 
 // pagefeather#1815 (TM-FR1208-ERNST 20, 21): the HTTP install waits at least 90 s ONLY for the dispatcher's own no-site 404 (its exact
