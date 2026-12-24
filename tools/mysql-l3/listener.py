@@ -91,6 +91,7 @@ class Endpoint:
         self.contexts = {}
         for case, (chain, key) in certs.items():
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(chain, key)
             self.contexts[case] = context
 
@@ -111,7 +112,7 @@ class Endpoint:
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
         with self.lock:
             self.open += 1
-            record = {"t": now, "case": "-", "pre": 0, "tls": False, "inside": 0, "sni": None, "open": self.open}
+            record = {"t": now, "case": "-", "pre": 0, "tls": False, "tlsv": None, "inside": 0, "sni": None, "open": self.open}
         deadline = time.monotonic() + SECONDS
         try:
             self.talk(conn, deadline, record)
@@ -151,11 +152,13 @@ class Endpoint:
             return None
 
         front = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        front.minimum_version = ssl.TLSVersion.TLSv1_2
         front.load_cert_chain(*self.certs["G"])
         front.sni_callback = choose
         conn.settimeout(max(0.1, deadline - time.monotonic()))
         with front.wrap_socket(conn, server_side=True) as tls:
             record["tls"] = True
+            record["tlsv"] = tls.version()
             if record["sni"] is None:
                 return
             inside = Reader(tls, deadline)

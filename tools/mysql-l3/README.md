@@ -49,6 +49,9 @@ acme.sh keeps the DNS token in plain text in `<folder>/acme` until `remove`, so 
 revoke the first one as soon as E is made. The external account key is an argument of acme.sh, so the process list
 shows it for that moment; it is good for one registration only.
 
+When G is already revoked, `certs.mjs remove` fails each time: confirm the revoke at Google Trust Services, delete the
+folder by hand and read back that it is gone.
+
 ## Teardown, in this order, also after a failure
 
 1. `worker.mjs destroy`: reads the Worker list back.

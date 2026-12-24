@@ -23,6 +23,8 @@ const root = join(here, '../../..');
 const work = mkdtempSync(join(tmpdir(), 'l3-test-'));
 after(() => rmSync(work, { recursive: true, force: true }));
 const Z = 'l3.example.net';
+// The zone as a literal inside a RegExp source.
+const zoneRe = Z.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('the two trees differ in exactly the one row', () => {
 	const p = join(work, 'p');
@@ -227,7 +229,7 @@ test('DNS: the named zone, unproxied records with the run mark, and only those a
 	await assert.rejects(up(cf, zone, Z, '192.0.2.1', 'run-1'), /already has a record/);
 	await assert.rejects(down(cf, zone, Z, 'run-2'), /nothing was deleted/);
 	records.get(`e.${Z}`).comment = null;
-	await assert.rejects(down(cf, zone, Z, 'run-1'), new RegExp(`do not carry this run's mark: e\\.${Z}`));
+	await assert.rejects(down(cf, zone, Z, 'run-1'), new RegExp(`do not carry this run's mark: e\\.${zoneRe}`));
 	assert.equal(records.size, 5, 'one unmarked record stops the whole removal');
 	records.get(`e.${Z}`).comment = 'pf-l3 run-1';
 	await assert.rejects(down(cf, zone, Z, undefined), /--mark/);
@@ -335,6 +337,7 @@ test('G: the login arrives inside TLS and gets 1045', async () => {
 	assert.deepEqual([reason, errno], ['auth_refused', 1045]);
 	assert.deepEqual([record.case, record.pre, record.tls, record.sni, record.open], ['G', 36, true, `g.${Z}`, 1]);
 	assert.ok(record.inside > 0);
+	assert.match(record.tlsv, /^TLSv1\.[23]$/);
 });
 
 for (const [kase, what] of [['N', 'another name'], ['U', 'an untrusted chain'], ['E', 'an expired certificate']]) {
@@ -370,7 +373,7 @@ test('a login sent in clear is counted, and the connection is closed by the dead
 test('the record holds no payload and no peer address', () => {
 	assert.ok(lines().length >= 6);
 	assert.doesNotMatch(output, /planted|127\.0\.0\.1|Traceback/);
-	for (const line of lines()) assert.deepEqual(Object.keys(line).sort(), ['case', 'inside', 'open', 'pre', 'sni', 't', 'tls']);
+	for (const line of lines()) assert.deepEqual(Object.keys(line).sort(), ['case', 'inside', 'open', 'pre', 'sni', 't', 'tls', 'tlsv']);
 });
 
 // ---- the report ----
@@ -520,7 +523,7 @@ test('the certificate check: G good now, E run out but good inside its life, key
 	assert.throws(() => remove({ dir }, { ...env, PATH: join(work, 'nowhere') }), /ENOENT/);
 	assert.ok(existsSync(dir), 'no revoke, no removal');
 	remove({ dir }, env);
-	assert.match(readFileSync(revokes, 'utf8'), new RegExp(`--revoke -d g\\.${Z} --ecc`));
+	assert.match(readFileSync(revokes, 'utf8'), new RegExp(`--revoke -d g\\.${zoneRe} --ecc`));
 	assert.ok(!existsSync(dir));
 });
 
@@ -547,7 +550,7 @@ test('make asks for both names through the DNS proof, and E for one day, with ev
 	const lines = readFileSync(calls, 'utf8').trim().split('\n');
 	assert.equal(lines.length, 3, 'one registration, two certificates');
 	assert.ok(lines.every((l) => l.includes(`--config-home ${dir}/acme --cert-home ${dir}/acme/certs --server https://dv.acme-v02.api.pki.goog/directory`)));
-	assert.match(lines[1], new RegExp(`--issue --dns dns_cf -d e\\.${Z} .*--valid-to \\+1d`));
+	assert.match(lines[1], new RegExp(`--issue --dns dns_cf -d e\\.${zoneRe} .*--valid-to \\+1d`));
 	assert.match(lines[2], /--keylength ec-256 --valid-to \+3d/);
 	assert.equal(statSync(dir).mode & 0o777, 0o700);
 	assert.equal(statSync(join(dir, 'g.key')).mode & 0o777, 0o600);
