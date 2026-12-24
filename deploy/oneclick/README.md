@@ -33,9 +33,20 @@ The site manager refuses everyone until Cloudflare checks your email when you si
 2. In Cloudflare, go to **Workers & Pages**. Select **pagefeather**. Select **Access**, then **Protect this Worker behind Access**. Choose **All traffic**. Let in only your email address. Select **Apply Access**.
 3. Open your site manager at `https://pagefeather.<your-name>.workers.dev`. Sign in with your email. Cloudflare sends you a code.
 
+## Get the WordPress files
+
+The site manager downloads WordPress from a Pagefeather release. The button does not choose the release for you, so set it one time.
+
+1. Open the [latest release](https://github.com/skyphusion-labs/pagefeather/releases/latest). Note its version, for example `vX.Y.Z`.
+2. In the release's files, open `SHA256SUMS`. Copy the long value on the line that ends in `manifest.json`.
+3. For a store, also open `a.SHA256SUMS`. Copy the long value on the line that ends in `a.manifest.json`.
+4. In the new repository that the button made, edit `wrangler.toml`. Set `BUNDLE_VERSION` to the version, `BUNDLE_MANIFEST_SHA256` to the value from step 2, and `A_BUNDLE_MANIFEST_SHA256` to the value from step 3. All three must come from the same release.
+5. Save the change to the repository. Wait until Cloudflare deploys it again.
+6. In the site manager, open **Site Health** and select **Get WordPress files**.
+
 ## Make your first site
 
-1. Open **Site Health**. If **WordPress files are ready** says **To do**, select **Get WordPress files**.
+1. Do the steps in [Get the WordPress files](#get-the-wordpress-files) first.
 2. Open **Add New Site**. Type a site name. For WooCommerce, select **This site is a store**. A store needs your own MySQL database, so do the steps in [A store](#a-store-the-hyperdrive-store-recommended) first.
 3. Select **Add New Site**. When it is done, copy the password. It is shown only once.
 4. Select **Log In**. This is your new site's own WordPress admin.
@@ -77,7 +88,7 @@ This directory is self-contained, because the button builds only this directory.
 | `scripts/ensure-namespace.mjs` | Run by `npm run deploy`: makes the `pagefeather` dispatch namespace if it is missing. |
 | `wrangler.toml`, `package.json`, `.dev.vars.example` | The Worker config, the pinned Wrangler, and the two values the setup page asks for. |
 
-Configuration: `PAGEFEATHER_KEY` and `ADMIN_EMAIL` are secrets. `CF_ACCOUNT_ID` and `ACCESS_AUD` are optional vars. `BUNDLE_VERSION` and `BUNDLE_MANIFEST_SHA256` name the WordPress release and the SHA-256 of its `manifest.json`. The key's permissions and what the code does with them are in `deploy/provision/HARDENING.md`, "The one-click site manager key".
+Configuration: `PAGEFEATHER_KEY` and `ADMIN_EMAIL` are secrets. `CF_ACCOUNT_ID` and `ACCESS_AUD` are optional vars. `BUNDLE_VERSION` and `BUNDLE_MANIFEST_SHA256` name the WordPress release and the SHA-256 of its `manifest.json`. `A_BUNDLE_MANIFEST_SHA256` is the SHA-256 of `a.manifest.json` of the same release, for Hyperdrive stores. The key's permissions and what the code does with them are in `deploy/provision/HARDENING.md`, "The one-click site manager key".
 
 `RELEASE_BASE` (optional) replaces the release host, `https://github.com/skyphusion-labs/pagefeather/releases/download` by default (`bundle.mjs`). It must NOT be a `workers.dev` address on the same Cloudflare account as the site manager: Cloudflare refuses a Worker's `fetch()` to another Worker on the same account's `workers.dev` with HTTP 404 `error code: 1042` (measured 2026-11-22, #1049). Use a host outside that zone, for example the release bucket's public `r2.dev` URL.
 

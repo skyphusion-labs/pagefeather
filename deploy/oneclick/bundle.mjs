@@ -135,12 +135,14 @@ async function fetchPacks(fetchImpl, { base, asset, manifest }) {
   return { indexBytes, files };
 }
 
+// manifest.json is written LAST: its presence says that the download is complete (#4554).
 async function writeBundle(env, { files, manifestBytes, prefix, packs }) {
   for (const f of files) await env.BUNDLES.put(prefix + f.name, f.bytes);
+  if (packs) {
+    await env.BUNDLES.put(prefix + 'remote-packs-index.json', packs.indexBytes);
+    for (const f of packs.files) await env.BUNDLES.put(prefix + 'assets' + f.path, f.bytes);
+  }
   await env.BUNDLES.put(prefix + 'manifest.json', manifestBytes);
-  if (!packs) return;
-  await env.BUNDLES.put(prefix + 'remote-packs-index.json', packs.indexBytes);
-  for (const f of packs.files) await env.BUNDLES.put(prefix + 'assets' + f.path, f.bytes);
 }
 
 export async function installBundle(env, { fetchImpl = fetch } = {}) {

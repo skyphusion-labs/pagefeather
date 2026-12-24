@@ -140,20 +140,24 @@ const CHECK_TEXT = {
   platforms: ['Workers for Platforms is on', 'Your sites run on this Cloudflare plan. It costs $25 a month, billed by Cloudflare to your own account.', 'Turn on Workers for Platforms in Cloudflare (Workers for Platforms, then Purchase). Then come back here.'],
   subdomain: ['Your site addresses are ready', 'New sites get an address under your workers.dev name.', 'Choose your workers.dev name in Cloudflare (Workers & Pages, then Your subdomain).'],
   files: ['WordPress files are ready', 'The WordPress files for your sites are in place and checked.', 'Get the WordPress files for your sites. This is done once, and checked before it is used.'],
-  hyperdrive: ['The key can read Hyperdrive (optional)', 'You can connect a database for a Hyperdrive store.', 'Only for a Hyperdrive store. Add the Hyperdrive Read permission to the key in Cloudflare (Manage Account, Account API Tokens, edit the key).'],
-  filesA: ['Hyperdrive store files are ready (optional)', 'The files for Hyperdrive stores are in place and checked.', 'Only for a Hyperdrive store. Set A_BUNDLE_MANIFEST_SHA256 for this release, deploy again, then select Get WordPress files.'],
+  hyperdrive: ['The key can read Hyperdrive (for a store)', 'You can connect a database for a Hyperdrive store.', 'A store needs this. A blog does not. Add the Hyperdrive Read permission to the key in Cloudflare (Manage Account, Account API Tokens, edit the key).'],
+  filesA: ['Hyperdrive store files are ready (for a store)', 'The files for Hyperdrive stores are in place and checked.', 'A store needs this. A blog does not. Set A_BUNDLE_MANIFEST_SHA256 for your release, deploy again, then select Get WordPress files. The steps are in the site manager README.'],
 };
 
 export function healthScreen(checks) {
   const items = checks.map((c) => {
     const [title, okText, todoText] = CHECK_TEXT[c.id] || [c.id, '', ''];
-    const action = c.id === 'files' && !c.ok ? '<p><button id="get-files" class="button" type="button">Get WordPress files</button></p><p id="files-result" class="description" hidden></p>' : '';
+    // One button: on the WordPress files row, or on the store files row when only the store files are missing.
+    // #4554: with no store pin, a download gets no store files, so that row has no button.
+    const wants = c.id === 'files' || (c.id === 'filesA' && !c.noDownload && checks.some((o) => o.id === 'files' && o.ok));
+    const action = wants && !c.ok ? '<p><button id="get-files" class="button" type="button">Get WordPress files</button></p><p id="files-result" class="description" hidden></p>' : '';
     const badge = c.ok ? 'ok' : (c.optional ? 'optional' : 'todo');
-    return `<li><span class="badge ${badge}">${c.ok ? 'Done' : (c.optional ? 'Optional' : 'To do')}</span><div><b>${esc(title)}</b><p>${esc(c.ok ? okText : todoText)}</p>${c.ok || !c.detail ? '' : `<p class="description">${esc(c.detail)}</p>`}${action}</div></li>`;
+    return `<li><span class="badge ${badge}">${c.ok ? 'Done' : (c.optional ? 'For a store' : 'To do')}</span><div><b>${esc(title)}</b><p>${esc(c.ok ? okText : todoText)}</p>${c.ok || !c.detail ? '' : `<p class="description">${esc(c.detail)}</p>`}${action}</div></li>`;
   }).join('');
   const all = checks.every((c) => c.ok || c.optional);
+  const store = checks.every((c) => c.ok);
   return `<h1>Site Health</h1>
-<div class="notice${all ? ' notice-success' : ''}"><p>${all ? 'Everything is ready. You can add sites.' : 'Finish these steps once. Then you can add sites.'}</p></div>
+<div class="notice${all ? ' notice-success' : ''}"><p>${!all ? 'Finish these steps once. Then you can add sites.' : store ? 'Everything is ready. You can add sites.' : 'You can add a blog. Before you add a store, finish the steps marked For a store.'}</p></div>
 <ul class="health">${items}</ul>`;
 }
 

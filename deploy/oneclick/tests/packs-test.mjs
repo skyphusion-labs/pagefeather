@@ -15,7 +15,7 @@ import { readFile } from 'node:fs/promises';
 import { engineSrc } from '../../../runtime/tests/engine-src.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addSite, connectDatabase, POST_CHECK } from '../sites.mjs';
+import { addSite, connectDatabase, health, POST_CHECK } from '../sites.mjs';
 // pagefeather#1767: addSite runs the post-install check; these cases read the pack upload, not the check, so it gets a fetch that
 // answers nothing (the check reads red, no request leaves the test) and does not wait.
 POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0;
@@ -173,7 +173,7 @@ function envWith(files, over = {}) {
 
 // Seed the R2 layout installBundle writes: the index, and each pack under assets<path>.
 function seeded(prefix, mainName, mainBody, set) {
-  const files = { [prefix + mainName]: mainBody };
+  const files = { [prefix + mainName]: mainBody, [prefix + 'manifest.json']: '{}' };
   files[prefix + 'remote-packs-index.json'] = set.indexBytes;
   for (const f of set.files) files[prefix + 'assets' + f.path] = f.bytes;
   return files;
@@ -247,7 +247,7 @@ await ok('SITE_REMOTE=0 on a bundle that carries the pack index is refused the s
 
 await ok('OPCACHE_REMOTE=0 on a bundle with no pack index (the build opt-out) still adds the site', async () => {
   const cf = fakeCloudflare();
-  const files = { 'bundles/b-dosql/v0.1.0/index.js': realMain };
+  const files = { 'bundles/b-dosql/v0.1.0/index.js': realMain, 'bundles/b-dosql/v0.1.0/manifest.json': '{}' };
   const r = await addSite(envWith(files, { OPCACHE_REMOTE: '0', SITE_REMOTE: '0' }), { body: { name: 'plain' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(r.ok, JSON.stringify(r));
   const site = sitePut(cf, 'site-plain');
@@ -287,7 +287,7 @@ await ok('a re-add does not read the packs, so a bad index does not fail it', as
 
 await ok('a bundle with no pack index (the opt-out build, and every older release) renders no packs', async () => {
   const cf = fakeCloudflare();
-  const files = { 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }' };
+  const files = { 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }', 'bundles/b-dosql/v0.1.0/manifest.json': '{}' };
   const r = await addSite(envWith(files), { body: { name: 'plain' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(r.ok, JSON.stringify(r));
   const site = sitePut(cf, 'site-plain');
@@ -415,6 +415,64 @@ await ok('installBundle downloads one archive per bundle, verifies packs, and wr
     const empty = bucket();
     await rejects(installBundle({ ...env, BUNDLES: empty }, { fetchImpl }), message);
     assert(empty.store.size === 0, 'a bad archive wrote to R2');
+  }
+});
+
+// #4554: a download that stops part way is not ready, for the WordPress files and for the store files.
+await ok('a download that stops part way reads as not ready, the add makes nothing, and a repeat finishes it', async () => {
+  const assets = new Map();
+  const pins = { BUNDLE_VERSION: 'v0.1.0' };
+  for (const [prefix, set, mainModule, pinName] of [
+    ['', dosql, 'index.js', 'BUNDLE_MANIFEST_SHA256'],
+    ['a.', approach, 'index-a-lean.js', 'A_BUNDLE_MANIFEST_SHA256'],
+  ]) {
+    const bytes = Buffer.from(realMain);
+    const manifest = await buildManifest([{ name: mainModule, bytes }], {
+      version: '0.1.0', gitSha: 'a'.repeat(40), buildId: set.id, wrangler: '4.107.0',
+      wordpress: '7.1.4', woocommerce: '11.2.1', compatibilityDate: '2026-07-01', mainModule,
+    });
+    assets.set(prefix + mainModule, bytes);
+    assets.set(prefix + 'remote-packs-index.json', set.indexBytes);
+    for (const f of set.files) assets.set(prefix + f.asset, f.bytes);
+    manifest.assetsIndexSha256 = await sha256Hex(set.indexBytes);
+    const manifestBytes = Buffer.from(JSON.stringify(manifest));
+    assets.set(prefix + 'manifest.json', manifestBytes);
+    pins[pinName] = await sha256Hex(manifestBytes);
+  }
+  const fetchImpl = async (url) => {
+    const name = new URL(url).pathname.split('/').pop();
+    return assets.has(name) ? new Response(assets.get(name)) : new Response(null, { status: 404 });
+  };
+  const rows = [
+    { id: 'files', prefix: 'bundles/b-dosql/v0.1.0/', body: { name: 'blog' } },
+    { id: 'filesA', prefix: 'bundles/a/v0.1.0/', body: { name: 'bigshop', tier: 'a', database: HD } },
+  ];
+  for (const row of rows) {
+    // Stop before the second file (after the first module), and before the last pack.
+    for (const stop of [`${row.prefix}remote-packs-index.json`, `${row.prefix}assets/_pf/`]) {
+      const b = bucket();
+      const put = b.put;
+      let packs = 0;
+      b.put = async (key, v) => {
+        if (key.startsWith(stop) && (!stop.endsWith('/_pf/') || ++packs === 2)) throw new Error('stopped');
+        return put(key, v);
+      };
+      const env = envWith({}, { ...pins, BUNDLES: b });
+      await rejects(installBundle(env, { fetchImpl }), /stopped/);
+      assert([...b.store.keys()].some((k) => k.startsWith(row.prefix)), 'control: nothing was written before the stop');
+      const cf = fakeCloudflare({ hyperdrive: { [HD]: hdConfig } });
+      const check = async () => (await health(env, { fetchImpl: cf.fetchImpl })).find((c) => c.id === row.id).ok;
+      assert(!(await check()), `${row.id} reads ready after a stop at ${stop}`);
+      const c = await connectDatabase(env, { body: { hyperdriveId: HD, provider: 'azure', region: 'azure:westus2' }, fetchImpl: cf.fetchImpl });
+      assert(c.ok, JSON.stringify(c));
+      const before = cf.calls.length;
+      await rejects(addSite(env, { body: row.body, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite }), /so nothing was made/);
+      const made = cf.calls.slice(before).filter((x) => x.method !== 'GET' && !(x.method === 'POST' && x.path.endsWith('/storage/kv/namespaces')));
+      assert(made.length === 0, `the refused add made ${JSON.stringify(made.map((x) => x.method + ' ' + x.path))}`);
+      b.put = put;
+      await installBundle(env, { fetchImpl });
+      assert(await check(), `${row.id} is not ready after a repeat`);
+    }
   }
 });
 
