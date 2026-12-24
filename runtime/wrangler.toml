@@ -10,6 +10,8 @@ send_email = [{ name = "EMAIL" }]
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+# Every [assets] block here sets this, the value the deploy tools render (#412): /_pf/ reaches the Worker, which refuses it.
+run_worker_first = ["/_pf/*"]
 
 # Page cache in front of the Worker (Workers Cache). index.js decides what is cacheable.
 [cache]
@@ -86,6 +88,7 @@ PHP_ENV = '{"USE_ZEND_ALLOC":"0"}'
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 
 # Measured 2026-11-03: this account is on Workers Free (a cpu_ms limit is refused
 # with code 100328). Requests stop at about 2 s of CPU (exceededResources).
@@ -124,6 +127,7 @@ PHP_ENV = '{"USE_ZEND_ALLOC":"0"}'
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 
 # Paid allows up to 5 minutes of CPU per request; 30 s is its default. Set here so it is visible.
 [env.paid.limits]
@@ -180,6 +184,7 @@ PHP_ENV = '{"USE_ZEND_ALLOC":"0"}'
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [[env.a-local.hyperdrive]]
 binding = "HYPERDRIVE"
 id = "5532e5137adc48509ed4d3a49a42d6ee"
@@ -201,6 +206,7 @@ PHP_ENV = '{"USE_ZEND_ALLOC":"0","WP_TABLE_PREFIX":"wpf_"}'
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.a-free.images]
 binding = "IMAGES"
 [env.a-free.cache]
@@ -236,6 +242,7 @@ OBJECT_CACHE_L2 = "off"
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.a-paid.limits]
 cpu_ms = 30000
 [env.a-paid.cache]
@@ -284,6 +291,7 @@ LAZY_CACHE_MB = "4"
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.a-paid-lean.limits]
 cpu_ms = 30000
 [env.a-paid-lean.cache]
@@ -339,6 +347,7 @@ OBJECT_CACHE_L2 = "off" # #1078 (see [env.a-paid.vars])
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.a-paid-do-lean.limits]
 cpu_ms = 30000
 [env.a-paid-do-lean.cache]
@@ -383,6 +392,7 @@ PHP_IN_DO = "on"
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.do-local.cache]
 enabled = true
 [[env.do-local.d1_databases]]
@@ -422,6 +432,7 @@ PHP_DO_POOL = "1"
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.do-free.images]
 binding = "IMAGES"
 [env.do-free.cache]
@@ -556,6 +567,7 @@ DB_IN_DO = "on"
 directory = "build/public"
 binding = "ASSETS"
 not_found_handling = "none"
+run_worker_first = ["/_pf/*"]
 [env.dosql-free.images]
 binding = "IMAGES"
 [env.dosql-free.ai]
