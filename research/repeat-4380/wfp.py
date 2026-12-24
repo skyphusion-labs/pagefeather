@@ -144,10 +144,14 @@ def readback(namespace, script):
 def gate_readback(a):
     """The gate form the script has, read back from its bindings, must be the form asked for (#4406)."""
     status, body = api('GET', site_paths(a)[2] + '/bindings')
+    got = None
     try:
-        got = [b.get('text') for b in json.loads(body)['result'] if b.get('name') == 'GATE_CLIENT_SIGNAL'] if status == 200 else None
+        found = json.loads(body)['result'] if status == 200 else None
+        # #4425: an absent binding proves the default form only in a list that has the bindings of the script.
+        if isinstance(found, list) and any(b.get('name') == 'SITE_ORIGIN' for b in found):
+            got = [b.get('text') for b in found if b.get('name') == 'GATE_CLIENT_SIGNAL']
     except (ValueError, KeyError, TypeError, AttributeError):
-        got = None
+        pass
     if got is None:
         raise SystemExit('%s: the gate form could not be read back: HTTP %d' % (SITE, status))
     want = ['on'] if getattr(a, 'client_signal', False) else []
