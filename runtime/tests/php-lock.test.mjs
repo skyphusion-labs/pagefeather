@@ -830,3 +830,22 @@ test('#1359: the timer of a cancelled run that no longer holds the lock ends not
 	await h.c.advance(25000);
 	assert.equal(h.ended.length, 0, 'the run that holds the lock now is not ended');
 });
+
+test('#4409: a waiter whose caller left during the recheck never runs', async () => {
+	const h = cancelHarness();
+	let free, answer, ran = false;
+	h.run(() => new Promise((r) => { free = r; }), h.caller());
+	await turns(h.c);
+	const gone = h.caller();
+	const result = h.run(async () => { ran = true; }, gone, { recheck: () => new Promise((r) => { answer = r; }) });
+	const next = h.run(async () => 'next', h.caller());
+	free();
+	await h.c.advance(100);
+	assert.equal(typeof answer, 'function', 'the recheck is waiting');
+	gone.leave();
+	answer({ late: false, clockMs: 0 });
+	await h.c.advance(1000);
+	assert.equal(await result, PHP_SHED);
+	assert.equal(ran, false);
+	assert.equal(await next, 'next');
+});
