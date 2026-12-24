@@ -102,11 +102,21 @@ test('a file written at run time is served: a new one, and a site file written o
 	const made = await s.get('/wp-includes/generated.css');
 	assert.equal(made.httpStatusCode, 200);
 	assert.equal(dec(made.bytes), 'body{}');
-	// A write over a held file, then the pack goes: PHP's bytes stay.
+	// A write over a held file: PHP's bytes are served.
 	s.hold('wp-includes/a.css');
 	s.FS.writeFile('/wordpress/wp-includes/a.css', 'new');
 	const over = await s.get('/wp-includes/a.css');
 	assert.equal(dec(over.bytes), 'new');
+});
+
+test('a site file written empty is still a file, and an empty new file is served', async () => {
+	const s = await site();
+	s.FS.writeFile('/wordpress/wp-includes/a.css', '');
+	assert.equal(s.php.isFile('/wordpress/wp-includes/a.css'), true);
+	s.FS.writeFile('/wordpress/wp-includes/empty.css', '');
+	const r = await s.get('/wp-includes/empty.css');
+	assert.equal(r.httpStatusCode, 200);
+	assert.equal(r.bytes.length, 0);
 });
 
 test('a failed static read is answered 503 and not stored', async () => {
