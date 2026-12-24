@@ -7,7 +7,8 @@ and each reader is used again after about one read.
     S=PRIVATE_DIR python3 warm.py HOST OUTPUT.jsonl [--readers 16] [--rounds 4]
 
 S holds tokens.json and HOST.ids, as for woo.py. The exit code is 0 only if a
-read had a cache hit on an object that had served an earlier read.
+read had a cache hit on an object that had served an earlier read, no read
+failed or fell back to the primary, and each reader served a read.
 """
 import argparse, concurrent.futures as cf, http.client, json, os, pathlib, re, sys, threading, time
 
@@ -78,7 +79,7 @@ def warm(fetch, ids, readers, rounds, out):
 
 
 def summarize(rows, readers):
-    """The gate: a hit on an object that had already served a read. Idle is from the client clock."""
+    """The gate: see the module text. Idle is from the client clock."""
     seen, ended, idle, repeat_hits = set(), {}, [], 0
     for row in sorted(rows, key=lambda r: r['start']):
         if row['error']:
@@ -89,10 +90,13 @@ def summarize(rows, readers):
         if row['reader'] in ended:
             idle.append(max(0, row['start'] - ended[row['reader']]))
         ended[row['reader']] = row['start'] + row['seconds']
-    return dict(reads=len(rows), failed=sum(bool(r['error']) for r in rows),
+    failed = sum(bool(r['error']) for r in rows)
+    fallbacks = sum(r['fallback'] is True for r in rows)
+    return dict(reads=len(rows), failed=failed, fallbacks=fallbacks,
                 quota=any(r['error'] == 'quota' for r in rows), readers=len(ended), of=readers,
                 objects=len(seen), repeatHits=repeat_hits,
-                longestIdle=round(max(idle), 3) if idle else None, passed=repeat_hits > 0)
+                longestIdle=round(max(idle), 3) if idle else None,
+                passed=repeat_hits > 0 and not failed and not fallbacks and len(ended) == readers)
 
 
 def main(argv):
@@ -112,7 +116,7 @@ def main(argv):
         rows = warm(lambda slot, product: read(opts.host, key, slot, product), ids, opts.readers, opts.rounds, out)
     result = summarize(rows, opts.readers)
     print(json.dumps(result))
-    return 0 if result['passed'] and not result['quota'] else 1
+    return 0 if result['passed'] else 1
 
 
 if __name__ == '__main__':

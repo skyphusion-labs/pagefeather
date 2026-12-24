@@ -39,7 +39,8 @@ Before a load window run `S=$S python3 warm.py HOST warm.jsonl` (#4379). A reade
 keeps its object cache only in memory, and an idle object can lose it after about
 10 s, so the reads go at the same time, one for each reader. Each line holds the
 time, duration, reader, object id and hits of one read. Go on only if it exits 0:
-a read had a cache hit on an object that had served an earlier read. Check also
+a read had a cache hit on an object that had served an earlier read, no read
+failed or fell back to the primary, and each reader served a read. Check also
 that `longestIdle` is a few seconds. The cron settings stay as they ship; a cron
 write empties each reader cache once, so a few reads without hits are expected.
 `python3 warm_test.py` tests the client with no network.

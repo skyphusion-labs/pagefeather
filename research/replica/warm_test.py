@@ -2,8 +2,12 @@ import io, json, unittest
 import warm
 
 
-def row(start, reader, obj, hits, seconds=1, error=None):
-    return dict(start=start, seconds=seconds, reader=reader, object=obj, hits=hits, error=error)
+def row(start, reader, obj, hits, seconds=1, error=None, fallback=False):
+    return dict(start=start, seconds=seconds, reader=reader, object=obj, hits=hits, error=error, fallback=fallback)
+
+
+# Passes for one reader. Each test below adds one fault to it.
+GOOD = [row(0, 0, 'a', 0), row(3, 0, 'a', 24)]
 
 
 class WarmTests(unittest.TestCase):
@@ -17,6 +21,18 @@ class WarmTests(unittest.TestCase):
                      [row(0, 0, 'a', 0), row(2, 0, 'a', 0)],
                      [row(0, 0, 'a', 0), row(2, 0, 'a', 9, error='content')]):
             self.assertFalse(warm.summarize(rows, 1)['passed'], rows)
+
+    def test_a_failed_read_does_not_pass(self):
+        result = warm.summarize(GOOD + [row(6, 0, 'a', 24, error='status')], 1)
+        self.assertEqual((result['passed'], result['failed'], result['repeatHits']), (False, 1, 1))
+
+    def test_a_reader_never_used_does_not_pass(self):
+        result = warm.summarize(GOOD, 2)
+        self.assertEqual((result['passed'], result['readers'], result['of']), (False, 1, 2))
+
+    def test_a_read_that_fell_back_to_the_primary_does_not_pass(self):
+        result = warm.summarize(GOOD + [row(6, 0, 'a', 24, fallback=True)], 1)
+        self.assertEqual((result['passed'], result['fallbacks'], result['failed']), (False, 1, 0))
 
     def test_reads_run_at_the_same_time_and_each_is_saved(self):
         import threading
