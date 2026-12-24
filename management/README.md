@@ -395,6 +395,9 @@ Limits:
 - The CLI removes its retry records when an add succeeds. Then `site_answers`
   needs the saved reply of the add, which must say completed and be no older than
   the start of the run, and one attempt tag on the Worker.
+- With no record of the nonce, `inspect` and `settle` say that the owner is not
+  shown, also after a finish that was good. This does not say that a resource
+  is of another add.
 - If the machine stops after the CLI removed the records and before the reply was
   saved, `site_answers` is refused. Settle the add with `left_as_named`, or
   remove what is left by hand and then settle it with `nothing_left`. `add

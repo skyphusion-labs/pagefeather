@@ -87,7 +87,11 @@ async function nonceOf(paths, site, accountId) {
 
 const line = item => `${item.kind} ${item.name} (${item.ours ? 'of this add' : 'not shown to be of this add'})`;
 
-function show(out, reading) {
+// pagefeather#4419: with no nonce no item can be "of this add", also after a finish that was good. Say why.
+const NO_NONCE = '  the owner is not shown: no record of this add holds its nonce (a finished install removes the retry records)';
+
+function show(out, reading, nonce) {
+  if (!nonce && reading.found.length) out(NO_NONCE);
   for (const item of reading.found) out('  ' + line(item));
   if (reading.answered && !reading.found.length) out('  nothing with this name or nonce was found');
   if (!reading.answered) out(`  not read: ${reading.problems.join(', ')}. This reading does not show that anything is gone.`);
@@ -186,7 +190,8 @@ async function inspect({ out, paths, profile, ctx, id, operationId, stat }, { ro
   }
   if (await finished(paths, id)) out('the install is shown as finished, or its retry record was removed by hand');
   out('account:');
-  show(out, await readAccount(ctx, id, await nonceOf(paths, id, profile.accountId)));
+  const nonce = await nonceOf(paths, id, profile.accountId);
+  show(out, await readAccount(ctx, id, nonce), nonce);
   return 0;
 }
 
@@ -287,7 +292,7 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
   // The command makes the reading itself. A read that failed is not "absent".
   const read = async () => {
     const reading = await readAccount(ctx, id, nonce);
-    show(out, reading);
+    show(out, reading, nonce);
     if (!reading.answered) refuse('The account was not read completely. Nothing was changed.');
     return reading;
   };
@@ -306,6 +311,7 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
     const ofThisAdd = nonce ? worker?.ours : worker?.attempts === 1 && await saidCompleted(paths, id);
     if (!worker?.mark || !ofThisAdd) refuse('The Worker of this name is not shown to be of this add. Nothing was changed.');
     if (!await answers(ctx, id)) refuse('The site did not answer at its workers.dev address. Nothing was changed.');
+    if (!nonce) out(`the Worker ${id} is taken as of this add: it holds the CLI mark and one attempt tag, and the reply of the last child says completed`);
   } else {
     await read();
     out('What is listed above stays in the account. The site name stays held.');
@@ -323,7 +329,7 @@ async function remove({ options, profile, paths, out, ctx, id, sleep }, { row, s
   const nonce = await nonceOf(paths, id, profile.accountId);
   if (!nonce) refuse('No record of this add holds its nonce, so no resource can be shown to be of this add. Nothing was deleted.');
   const reading = await readAccount(ctx, id, nonce);
-  show(out, reading);
+  show(out, reading, nonce);
   if (!reading.answered) refuse('The account was not read completely. Nothing was deleted.');
   const own = reading.found.filter(item => item.ours);
   if (!own.length) refuse(`Nothing that holds the nonce of this add or the tag ${attemptTag(nonce)} was found. Nothing was deleted.`);
