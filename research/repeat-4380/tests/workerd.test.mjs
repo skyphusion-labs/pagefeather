@@ -66,3 +66,46 @@ test('overlapping requests and a disconnect on workerd', async (t) => {
 	assert.equal(abort.phase, 'query');
 	assert.ok(abort.phaseMs >= 200, 'phase age ' + abort.phaseMs);
 });
+
+const GATE = `
+import { gate } from './gate.mjs';
+const inner = gate({ fetch: (req) => new Promise((done) => {
+	console.log('inner-start');
+	const t = setTimeout(() => done(new Response('late')), 20000); // a request with nothing pending is ended by workerd as hung
+	req.signal.addEventListener('abort', () => { console.log('inner-abort'); clearTimeout(t); done(new Response('gone')); });
+}) });
+export default { fetch(req, env, ctx) {
+	req.signal.addEventListener('abort', () => console.log('outer-abort'));
+	return inner.fetch(req, env, ctx);
+} };
+`;
+
+test('the two gate forms on workerd: only GATE_CLIENT_SIGNAL=on gives the inner request the abort (#4406)', async (t) => {
+	const built = await esbuild.build({
+		stdin: { contents: GATE, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'js' },
+		bundle: true, format: 'esm', write: false,
+	});
+	for (const [vars, follows] of [[{ GATE_CLIENT_SIGNAL: 'on' }, true], [{}, false]]) {
+		let out = '';
+		const mf = new Miniflare({
+			modules: true, script: built.outputFiles[0].text, port: 0, bindings: { LOAD_KEY: 'k', ...vars },
+			compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat', 'enable_request_signal'],
+			handleRuntimeStdio(stdout, stderr) { stdout.on('data', (d) => { out += d; }); stderr.on('data', (d) => { out += d; }); },
+		});
+		t.after(() => mf.dispose());
+		const base = await mf.ready;
+		const seen = (word) => out.split('\n').includes(word);
+		const until = async (word) => { for (let i = 0; i < 100 && !seen(word); i++) await new Promise((r) => setTimeout(r, 50)); };
+		const req = net.connect(Number(base.port), '127.0.0.1');
+		req.on('error', () => {});
+		req.write('GET /wp-json/wc/store/v1/products/7 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer k\r\n\r\n');
+		await until('inner-start');
+		assert.ok(seen('inner-start'), 'the gate did not call the runtime');
+		await new Promise((r) => setTimeout(r, 300));
+		req.resetAndDestroy();
+		await until('outer-abort');
+		assert.ok(seen('outer-abort'), 'the worker got no abort, so this case proves nothing');
+		await new Promise((r) => setTimeout(r, 300));
+		assert.equal(seen('inner-abort'), follows);
+	}
+});

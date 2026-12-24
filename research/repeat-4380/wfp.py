@@ -141,6 +141,21 @@ def readback(namespace, script):
     print('%s: observability read back: %s' % (script, json.dumps(settings)))
 
 
+def gate_readback(a):
+    """The gate form the script has, read back from its bindings, must be the form asked for (#4406)."""
+    status, body = api('GET', site_paths(a)[2] + '/bindings')
+    try:
+        got = [b.get('text') for b in json.loads(body)['result'] if b.get('name') == 'GATE_CLIENT_SIGNAL'] if status == 200 else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        got = None
+    if got is None:
+        raise SystemExit('%s: the gate form could not be read back: HTTP %d' % (SITE, status))
+    want = ['on'] if getattr(a, 'client_signal', False) else []
+    if got != want:
+        raise SystemExit('%s: the gate form reads back as %s, asked for %s' % (SITE, json.dumps(got), json.dumps(want)))
+    print('%s: gate form read back: client signal %s' % (SITE, 'on' if want else 'off'))
+
+
 def wr(*args):
     subprocess.run([os.path.join(ROOT, 'deploy', 'wr'), *args], check=True, cwd=HERE)
 
@@ -203,6 +218,7 @@ def deploy(a):
     wr('deploy', '--config', os.path.join(CONF, 'site.toml'), '--dispatch-namespace', a.namespace,
        '--secrets-file', os.path.abspath(os.path.join(a.run, 'keys.json')))
     readback(a.namespace, SITE)
+    gate_readback(a)  # before the site map entry, so a wrong form gets no request
     entry = json.dumps(dict(script=SITE, outbound=False)).encode()
     status, _ = api('PUT', '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a)), entry)
     if status != 200:

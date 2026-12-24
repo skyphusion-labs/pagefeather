@@ -1,4 +1,6 @@
 """Controls for the Python tools of the #4380 harness. No network outside 127.0.0.1, no real store."""
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -352,6 +354,43 @@ class Render(unittest.TestCase):
         for bad in (None, dict(good, enabled=False), dict(good, head_sampling_rate=0.1), dict(good, redact_query_string=False),
                     dict(good, logs=dict(enabled=True, invocation_logs=False)), dict(good, logs=dict(enabled=False, invocation_logs=True))):
             self.assertFalse(wfp.observability_ok(bad), bad)
+
+
+class GateForm(unittest.TestCase):
+    def test_deploy_stops_before_the_site_map_entry_when_the_form_reads_back_wrong(self):
+        real = wfp.api, wfp.wr, wfp.readback, wfp.check_assets, wfp.render
+        on = {'type': 'plain_text', 'name': 'GATE_CLIENT_SIGNAL', 'text': 'on'}
+        other = {'type': 'plain_text', 'name': 'SITE_ORIGIN', 'text': 'x'}
+        try:
+            wfp.wr = wfp.readback = wfp.check_assets = wfp.render = lambda *args: None
+            for asked, status, bindings, ok in (
+                    (False, 200, [other], True), (True, 200, [other, on], True),
+                    (False, 200, [on], False), (True, 200, [other], False),
+                    (True, 200, [dict(on, text='off')], False), (False, 500, [], False), (False, 200, None, False)):
+                puts = []
+
+                def api(method, path, body=None):
+                    if method == 'PUT':
+                        puts.append(path)
+                        return 200, b''
+                    if path.startswith('/hyperdrive/'):
+                        return 200, json.dumps(dict(result=dict(caching=dict(disabled=True)))).encode()
+                    if path.endswith('/bindings'):
+                        return status, json.dumps(dict(result=bindings)).encode()
+                    return 404, b''
+
+                wfp.api = api
+                with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+                    a = SimpleNamespace(**vars(Render.a), run=os.path.join(d, 'run'), client_signal=asked)
+                    if ok:
+                        wfp.deploy(a)
+                        self.assertIn('gate form read back: client signal %s' % ('on' if asked else 'off'), out.getvalue())
+                    else:
+                        with self.assertRaisesRegex(SystemExit, 'gate form'):
+                            wfp.deploy(a)
+                self.assertEqual(len(puts), 1 if ok else 0, (asked, status, bindings))
+        finally:
+            wfp.api, wfp.wr, wfp.readback, wfp.check_assets, wfp.render = real
 
 
 class RunDirectory(unittest.TestCase):
