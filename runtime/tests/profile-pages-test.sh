@@ -8,6 +8,18 @@ cd "$(dirname "$0")/.."
 fail=0
 ok() { if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/profile-pages-test.XXXXXX"); trap 'kill $srv 2>/dev/null; rm -rf "$work"' EXIT
+# #4151: the caller checks the status with ||, so errexit is off in the function.
+(
+  . ./profile-ajax.sh
+  B=http://localhost J=$work/j PF_PID=1 PF_HB=x PF_SPN=x PF_LV=x
+  bcurl() { return 28; }
+  for call in heartbeat permalink variations; do
+    status=0
+    pf_ajax_call "$call" >/dev/null || status=$?
+    [ "$status" = 28 ] || exit 1
+  done
+)
+ok "admin-ajax preserves transport timeouts for all three calls" "$([ "$?" = 0 ] && echo 1 || echo 0)"
 cat > "$work/stub.py" <<'PY'
 import http.server, os, sys
 BAD = os.environ.get("BAD", "")

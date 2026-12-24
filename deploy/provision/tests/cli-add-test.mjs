@@ -462,6 +462,43 @@ async function runWith(api, tf, over = {}) {
   const { errText } = await run(fakeApi({ existing: entry }), join(dir, 'hint.token'));
   ok('1802 hint: it says to replace <the earlier token file> and not to run the command as printed', /replace <the earlier token file> with the path of that file/.test(errText) && /do not run it as printed/.test(errText));
 }
+// pagefeather#4024: a 503 that says installed is not a clean success. The CLI shows the password and, when the object cache
+// entries could not be dropped, one plain warning in the JSON and in the text.
+{
+  const WARN = 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.';
+  const answering = (answers) => {
+    const api = fakeApi(); const inner = api.fetchImpl; let n = 0;
+    api.fetchImpl = async (url, init = {}) => {
+      if ((init.method || 'GET') === 'POST' && url.endsWith('/_install')) {
+        const a = answers[Math.min(n, answers.length - 1)]; n++;
+        if (a === 'lost') throw new Error('lost');
+        const [status, installed] = a;
+        return { ok: status < 400, status, json: async () => ({ out: JSON.stringify({ installed }) }) };
+      }
+      return inner(url, init);
+    };
+    return api;
+  };
+  const go = async (answers, tag) => {
+    const outs = [], errs = [];
+    const adminFile = join(dir, `${tag}.admin.json`);
+    let t = 0; const installClock = { now: () => t, sleep: async (ms) => { t += ms; } };
+    const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: answering(answers).fetchImpl }, { ...parsedFor(undefined), adminFile }, env(),
+      { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installIntervalMs: 1000, installBudgetMs: 3000, installClock } });
+    return { r, json: JSON.parse(outs.join('\n')), errText: errs.join('\n'), adminFile };
+  };
+  const a = await go([[503, true], [200, 'already']], 'c4024a');
+  ok('4024 cli: 503 installed, then already: the admin file is kept and named, no warning', a.r.exitCode === 0 && a.json.admin.passwordFile === a.adminFile && existsSync(a.adminFile) && a.json.installNote === undefined && a.json.cacheWarning === undefined);
+  const b = await go([[503, true], [503, 'already']], 'c4024b');
+  ok('4024 cli: the tries run out: exit 0, the password file is kept, the JSON and the text both warn', b.r.exitCode === 0 && b.json.installed === true && existsSync(b.adminFile) && b.json.admin.passwordFile === b.adminFile && b.json.cacheWarning === WARN && count(b.errText, WARN) === 1);
+  const c = await go([[503, 'already']], 'c4024c');
+  ok('4024 cli: only 503 already: warned, and the unused password file is removed', c.json.cacheWarning === WARN && c.errText.includes(WARN) && !existsSync(c.adminFile) && c.json.admin.passwordFile === undefined);
+  const d = await go(['lost', [200, 'already']], 'c4024d');
+  ok('4024 cli: a lost answer, then already: the password file may be the only copy, so it is kept', existsSync(d.adminFile) && /keep /.test(d.errText) && !/password unchanged/.test(d.json.installNote || ''));
+  const held = JSON.parse(readFileSync(d.adminFile, 'utf8')).password;
+  ok('4031 cli: an unconfirmed password stays in the file and is not printed', d.json.admin.unconfirmedPassword === undefined && typeof held === 'string' && !JSON.stringify(d.json).includes(held) && !d.errText.includes(held));
+}
+
 // pagefeather#1802 item 2 (TM-NP1209-19): the post-install check ON and failing. The token is in no output and no check URL, the
 // password appears once, the exit code is 1. This is the one test of the path that holds both secrets and prints real output.
 {

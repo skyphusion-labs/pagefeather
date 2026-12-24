@@ -2,6 +2,8 @@
 import { runSiteWpCli } from './runtime-life.mjs';
 import { sqlImportRefusal } from '../sqlimport-route.mjs';
 import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, runMediaSweep } from './r2-ops.mjs';
+import { onePlace } from '../upload-intent.mjs';
+import { CONNECT_MS, END_MS, queryTimeoutMs } from '../connector.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { tickAlarmPlan, rearm, pullIn, ALARM_FATAL_KEY, snapshotRearm, setAlarmRecorded, ALARM_SET_KEY, emailAlarmAt, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
 import { objectShedPlan, startByResponse, recheckStartBy, disconnectSignal, tickFetch, START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
@@ -18,7 +20,7 @@ import { writeLossResponse, statementFailureResponse, wantsJson } from '../write
 import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
-import { objectCacheClear } from './object-cache.mjs';
+import { objectCacheBulkChange } from './object-cache.mjs';
 import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto } from './db-bridge.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
@@ -34,6 +36,11 @@ import { templateQueuePriority, templateLookupYield } from '../template-boot.mjs
 import { objectBusy } from '../overflow.mjs';
 import { selfFetchSameIsolate, SELF_SAME_ISOLATE_HEADER } from '../self-fetch.mjs';
 import { probeArm, traceColo, PROBE_TRACED_HEADER } from '../placement-probe.mjs';
+
+// #4321: one idle check of the tick at a time. The place is held for that check only: two reads, each with its connects
+// (the connector tries twice), its query limit and its end. A check that was lost frees it after that long.
+const checkPlace = onePlace(0);
+const checkHoldMs = (env) => 2 * (2 * CONNECT_MS + queryTimeoutMs(env) + END_MS);
 
 export async function fetchRuntimeObject(workerState, raw) {
 	const {
@@ -148,8 +155,19 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const tickIv = Number(env.CRON_INTERVAL_MS || 60000);
 		const tickAlarm = await this.ctx.storage.getAlarm();
 		const idleStreak = Number(((await this.ctx.storage.get(IDLE_KEY)) || {}).n) || 0;
-		const due = idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number(tickAlarm) > tickNow + tickIv ? await this.cronIdle(tickNow).catch(() => null) : null;
-		const plan = tickAlarmPlan({ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due });
+		const wanted = idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number(tickAlarm) > tickNow + tickIv;
+		const mine = wanted ? checkPlace.claim(checkHoldMs(env)) : null;
+		let due = null;
+		if (mine !== null) {
+			try {
+				due = await this.cronIdle(tickNow).catch(() => null);
+			} finally {
+				checkPlace.release(mine);
+			}
+		}
+		// Another tick is making the same check now. That is not the unreadable state, so the alarm stays.
+		const busy = wanted && mine === null;
+		const plan = busy ? { action: 'keep' } : tickAlarmPlan({ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due });
 		let pulled = { pulled: false };
 		if (plan.action === 'pull') pulled = await pullIn(this.ctx.storage, tickNow, tickIv, 'a-cron-tick');
 		else if (plan.action === 'earlier') {
@@ -160,7 +178,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		else if (due) console.log(JSON.stringify({ m: 'alarm', heldBy: 'a-cron-tick', idle: true, streak: idleStreak, inMs: Number(tickAlarm) - tickNow }));
 		// #1039: the A_CRON tick sweeps stale media markers. Bounded. A failure does not fail the tick.
 		await runMediaSweep(env, r2State);
-		return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
+		return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}), ...(busy ? { busy: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
 	}
 	const origin = raw.headers.get(ORIGIN_HEADER);
 	// Without it, the object does not guess an origin: a wrong one redirects every page.
@@ -202,12 +220,43 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// #1087: no connection reset here (outside the PHP lock); withPhp's withDbRun owns the connection's life.
 	// The Worker checked the spike token already. Checked again: the object
 	// trusts nothing it did not check itself.
+	// #3876: authorize first. Check recovery after acquiring the same lock as
+	// PHP, so a queued operator cannot inherit a newly stranded frame.
+	const operator = (work) => withPhp(async () => {
+		const epoch = workerState.runEpoch;
+		const storage = this.ctx.storage;
+		const sql = env.DB_IN_DO === 'on' ? storage.sql : null;
+		const guarded = sql && env.REAL_TRANSACTIONS !== 'off';
+		if (guarded) {
+			await txnRecover(sql, storage, undo, deleteFrameR2);
+			const log = undo(env);
+			if (epoch !== workerState.runEpoch || log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
+				return Response.json({ ok: false, error: 'recovery-pending' }, {
+					status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' },
+				});
+			}
+		}
+		dbState.sqlDb = sql;
+		dbState.sqlStorage = sql ? storage : null;
+		// Never signal progress on a successor's lock. A slow stream can
+		// lose its turn while waiting for the consumer to read.
+		const progress = () => {
+			if (epoch !== workerState.runEpoch) return false;
+			if (guarded) {
+				const log = undo(env);
+				if (log.stranded() || log.frameOpen() || log.phpTxnOpen()) return false;
+			}
+			phpLock.progress();
+			return true;
+		};
+		return work(!!guarded, progress);
+	});
 	// #1258: POST /_pf/wp-cli runs in this object (the one writer) when WP_CLI_ENDPOINT=on.
 	// Unset: the /_pf/ answer below, and the module is not loaded.
 	if (url.pathname === '/_pf/wp-cli' && env.WP_CLI_ENDPOINT === 'on') {
 		const { handleWpCli } = await import('../wp-cli-endpoint.mjs');
 		return handleWpCli(req, env, {
-			runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), wpCliRuntime),
+			runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), { ...wpCliRuntime, withPhp: operator }),
 		});
 	}
 	// #394 L1: the OPcache boot packs live under /_pf/ in the static assets. They hold compiled PHP of
@@ -224,10 +273,12 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (snapAlarm.state !== 'ok') console.log(JSON.stringify({ m: 'alarm', rearmedBy: 'snapshot', was: snapAlarm.state }));
 		const sql = env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 		if (!sql || !env.MEDIA) return Response.json({ ok: false, error: 'no-db-or-bucket' }, { status: 409 });
-		const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
-		const r = await takeSnapshot({ dump: (w) => withPhp(() => ((dbState.sqlDb = sql), dumpTo(w, env, 'object', dbState))), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm });
-		console.log('@event snapshot ' + JSON.stringify(r.body));
-		return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
+		return operator(async (verified, progress) => {
+			const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
+			const r = await takeSnapshot({ dump: (w) => dumpTo(w, env, 'object', dbState, progress), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm, verified, progress });
+			console.log('@event snapshot ' + JSON.stringify(r.body));
+			return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
+		});
 	}
 	const spikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
 	if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
@@ -281,10 +332,10 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// ab1210 (#2151, F1): end the pack request on every exit (endPackRequest, packs.mjs).
 		try {
 			const drain = workerState.evictDrain;
-			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', draining: drain.draining, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1', pending: workerState.phpPending, running: workerState.phpRunning });
+			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', draining: drain.draining, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1', sqlite: env.DB_IN_DO === 'on', pending: workerState.phpPending, running: workerState.phpRunning });
 			console.log(JSON.stringify({ m: 'evict', status: plan.status, start: plan.start, iso: ISOLATE_ID, pending: workerState.phpPending, running: workerState.phpRunning }));
 			// The opt-in drop runs at the abort, after the drain (never under a run): a probe that wants a fresh runtime on the same build.
-			if (plan.start) this.ctx.waitUntil(drain.start({ abort: (why) => this.ctx.abort(why), drop: plan.drop ? dropRuntime : null }));
+			if (plan.start) this.ctx.waitUntil(drain.start({ abort: (why) => this.ctx.abort(why), drop: plan.drop ? dropRuntime : null, prepare: workerState.retireForReset }));
 			return Response.json(plan.body, { status: plan.status, headers: { 'cache-control': 'private, no-store' } });
 		} finally {
 			endPackRequest(packs, runEpochAtStart, workerState.runEpoch);
@@ -304,9 +355,17 @@ export async function fetchRuntimeObject(workerState, raw) {
 	if (url.pathname === '/_dbexport' && req.method === 'GET') {
 		const from = url.searchParams.get('from') === 'd1' ? 'd1' : 'object';
 		if (from === 'object' && !sql) return new Response('DB_IN_DO is off', { status: 409 });
-		const { readable, writable } = new TransformStream();
-		this.ctx.waitUntil(withPhp(() => ((dbState.sqlDb = sql), dumpTo(writable.getWriter(), env, from, dbState))));
-		return new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } });
+		// Return headers only after the gate opens. Keep the lock until the
+		// consumer drains the stream, without waiting on backpressure here.
+		return new Promise((resolve, reject) => {
+			const job = operator((verified, progress) => {
+				const { readable, writable } = new TransformStream();
+				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
+				return dumpTo(writable.getWriter(), env, from, dbState, progress);
+			});
+			this.ctx.waitUntil(job);
+			job.then(resolve, reject);
+		});
 	}
 	if (url.pathname === '/_hold') return moveHoldRequest(this.ctx.storage, req.method, url);
 	if (url.pathname === '/_mysqlexport' && req.method === 'GET') {
@@ -329,13 +388,16 @@ export async function fetchRuntimeObject(workerState, raw) {
 	}
 	if (url.pathname === '/_dbimport' && req.method === 'POST') {
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
-		// Hold the cron off for the whole import (each part refreshes it; import-hold.mjs).
-		await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 		const text = await req.text();
-		return withPhp(async () => {
-			objectCacheClear(oc); // the database changes outside WordPress's cache
+		return operator(async () => {
+			// Even replace=1 must preserve an unresolved rollback.
+			await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 			try {
+				// the database changes outside WordPress's cache (#3851)
+				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
 				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
+				// Replacement removes the old undo schema and trigger generation.
+				if (url.searchParams.get('replace') === '1') dbState.undoLog = null;
 				// The pages in the page cache show the old database: the object purges them (issue #78).
 				return Response.json({ ...done, databaseBytes: sql.databaseSize }, { headers: { 'x-cache-purge': await this.requestPurge() } });
 			} catch (e) {
@@ -445,7 +507,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			if (fault.killMsg) { const m = fault.killMsg; fault.killMsg = null; fault.endFailOn = true; throw new Error(m); }
 			if (realTxn) {
 				// bd1201 (#1576): a frame close that fails is a failed request, never PHP's 2xx. The frame stays open in storage and
-				// the next isolate rolls it back, so nothing of this request is kept: "unknown" is the safe claim.
+				// the next request in this object, or the next isolate, rolls it back first (#3990): "unknown" is the safe claim.
 				const endErr = txnEndStrict(sql, this.ctx.storage, undo, fault);
 				if (endErr) {
 					ctx.mailGate.hold('frame-close', { method: req.method, path: url.pathname }); // #1633: the frame is rolled back next isolate; no mail for a rolled-back change

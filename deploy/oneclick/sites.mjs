@@ -4,7 +4,7 @@
 // workers.dev subdomain, the site map namespace, and each site's front door (a
 // small plain Worker, wp-<name>, that runs deploy/wfp/dispatcher/worker.js).
 import { cfFetch, opError } from './vendor/provision/cf.mjs';
-import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamespaceScript } from './vendor/provision/ops.mjs';
+import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamespaceScript, PASSWORD_UNCONFIRMED_NOTE } from './vendor/provision/ops.mjs';
 import { provisionSite, removeNamespaceSite } from './vendor/provision/provision.mjs';
 import { readSite, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
@@ -396,9 +396,15 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
       ok: true, name: req.name, existing: !!r.existing, installed: !!r.installed,
       url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
       user: r.admin && r.admin.user, password: r.admin && r.admin.password,
+      ...(r.admin && r.admin.unconfirmedPassword ? { unconfirmedPassword: r.admin.unconfirmedPassword, passwordNote: PASSWORD_UNCONFIRMED_NOTE } : {}),
       store, woo, tier: 'wp', ...(check ? { check } : {}),
+      ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}), // pagefeather#4024
       // The install note can carry an upstream message, so it is logged, not shown.
-      ...(r.installNote ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` } : {}),
+      // pagefeather#4029: "did not finish" only when it did not. An installed site that was already there says that instead.
+      ...(!r.installNote ? {}
+        : !r.installed ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` }
+          : r.earlierReplyUncertain ? {}
+            : { note: 'WordPress was already installed, so this request did not set a password. Sign in with the password the site already had.' }),
     };
   }
 
@@ -410,6 +416,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
   // cannot query the database itself (it has no Hyperdrive binding), so the check
   // is the site's own install answer ("already"), read before the front door
   // exists; the store is then undone like any other failure.
+  // A lost reply leaves ownership of the tables uncertain even after Cloudflare cleanup.
   let r;
   let taken = false;
   try {
@@ -425,7 +432,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
     const left = await undoStore(ctx, { name: req.name, kvId, namespace, hostname });
     const leftText = left.length ? `These could not be removed, remove them in Cloudflare: ${left.join('; ')}.` : 'Everything it had made in Cloudflare was removed.';
     if (taken) {
-      throw new BadRequest(`The store was not made: the database already holds a WordPress site under the table prefix ${aOpts.tablePrefix}. Choose a database with no WordPress tables under that prefix (a separate database per store is best), or pick another site name, or remove those tables first. The site manager did not change those tables. ${leftText} (reference ${ref})`);
+      throw new BadRequest(`The store was not made: the database already holds a WordPress site under the table prefix ${aOpts.tablePrefix}. Choose a database with no WordPress tables under that prefix (a separate database per store is best), or pick another site name, or remove those tables first. ${r.earlierReplyUncertain ? "An earlier try of this request may have made the tables." : "The site manager did not change those tables."} ${leftText} (reference ${ref})`);
     }
     throw new BadRequest(`The store was not made (reference ${ref}). ${left.length ? `These could not be removed, remove them in Cloudflare: ${left.join('; ')}.` : 'Everything it had made in Cloudflare was removed.'} Your database was not changed by the removal; tables WordPress already wrote stay in it under the prefix ${aOpts.tablePrefix}.`);
   }
@@ -436,6 +443,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
     url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
     user: r.admin && r.admin.user, password: r.admin && r.admin.password,
     store: true, woo, tier: 'a', tablePrefix: aOpts.tablePrefix, ...(check ? { check } : {}),
+    ...(r.cacheWarning ? { cacheWarning: r.cacheWarning } : {}), // pagefeather#4024
   };
 }
 

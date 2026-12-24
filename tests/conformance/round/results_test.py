@@ -29,7 +29,7 @@ class Rows(unittest.TestCase):
         rows, issues = R.build_rows(INFO)
         self.assertEqual(issues, [])
         self.assertEqual(len(rows), 3)
-        self.assertTrue(rows[0].startswith("| #2548 approach A wp | Paid (approach A, Hyperdrive, Azure eastus) | 2026-12-17 | n/a | Main `aaaaaaaa`, box `cq7k2mp-b01`"))
+        self.assertTrue(rows[0].startswith("| #2548 approach A wp | Paid (approach A, Hyperdrive, Azure eastus2) | 2026-12-17 | n/a | Main `aaaaaaaa`, box `cq7k2mp-b01`"))
         self.assertIn("**19 expected, 3 unexpected of 22**, skipped 0.", rows[0])
         R.validate_out(out_of(rows))
         # the generator of the README accepts them (the one reader that must never exit 2)
@@ -86,17 +86,21 @@ class Rows(unittest.TestCase):
             i = copy.deepcopy(INFO)
             i["boxes"] = {"cq7k2mp-b03": {"job": "p-upgrade-a", "site_kind": "approach-a", "arms": ["upgrade"], "arm_secs": 0, "end": end, "rerun": False}}
             rows, issues = R.build_rows(i)
-            self.assertEqual((rows, len(issues)), ([], 1), end)
-            R.validate_out(out_of([], issues))
+            self.assertEqual((len(rows), len(issues)), (1, 1), end)
+            self.assertNotIn("exited 0", rows[0])
+            self.assertTrue(rows[0].startswith("| #2548-arms approach A upgrade upgrade |") and "**STOP, box failed: %s.**" % ("NO_CLEAN_EXIT" if end["end"] == "done" else end["code"]) in rows[0], rows[0])   # #4079
+            R.validate_out(out_of(rows, issues))
 
-    def test_a_defect_makes_an_issue_with_the_cause_and_no_row(self):
+    def test_a_defect_makes_an_issue_with_the_cause_and_one_failed_row_per_suite(self):
         i = copy.deepcopy(INFO)
         i["boxes"]["cq7k2mp-b01"]["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "arm wc seed failed", "rc": 22, "arms": {}}
         rows, issues = R.build_rows(i)
-        self.assertEqual(rows, [])
+        self.assertEqual([r.split(" | ")[0] for r in rows], ["| #2548 approach A " + a for a in ("wp", "wc", "wc-api")])
+        self.assertTrue(all(r.endswith("| **STOP, box failed: JOB_FAILED.** |") for r in rows))
+        self.assertNotIn("seed failed", "".join(rows))   # the box's own line stays in the issue
         self.assertEqual([x["code"] for x in issues], ["JOB_FAILED"])
         self.assertIn("```\narm wc seed failed\n```", issues[0]["body"])
-        R.validate_out(out_of([], issues))
+        R.validate_out(out_of(rows, issues))
 
     def test_a_scan_hit_issue_lists_each_family_and_count_and_no_value(self):   # pagefeather#3168
         i = copy.deepcopy(INFO)
@@ -105,7 +109,7 @@ class Rows(unittest.TestCase):
         b["scan"] = {"hits": 3, "patterns": {"password-assign": 1, "mysql-url-login": 2, "SECRET-VALUE-XYZ": 1}}   # the last key is a planted value-shaped name: never echoed
         rows, issues = R.build_rows(i)
         body = issues[0]["body"]
-        self.assertEqual(rows, [])
+        self.assertTrue(rows and all(r.endswith("| **STOP, box failed: SCAN_HIT.** |") for r in rows))
         self.assertIn("mysql-url-login 2", body)
         self.assertIn("password-assign 1", body)
         self.assertIn("OTHER 1", body)
@@ -125,15 +129,64 @@ class Rows(unittest.TestCase):
         self.assertIn("wc 229 of 229 (expected 217, unexpected 12, skipped 0)", body)
         self.assertIn("```\njob FAILED: arm serial exit 1\n```", body)
         self.assertNotIn("Scan families", body)   # no scan entry: nothing about families
-        R.validate_out(out_of([], issues))
+        self.assertTrue(rows[0].endswith("| **STOP, box failed: JOB_FAILED; 80 expected, 0 unexpected of 80 seen.** |"), rows[0])   # #4079: the counts are named, the cell is not a result
+        self.assertTrue(rows[2].endswith("| **STOP, box failed: JOB_FAILED.** |"), rows[2])
+        R.validate_out(out_of(rows, issues))
 
     def test_an_arm_name_or_count_that_is_not_plain_is_not_echoed(self):   # pagefeather#3168
         i = copy.deepcopy(INFO)
         i["boxes"]["cq7k2mp-b01"]["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "", "rc": 22,
                                            "arms": {"wp SECRET-VALUE-XYZ": {"total": 1}, "wc": {"total": "SECRET-VALUE-XYZ", "want": True}}}
-        _, issues = R.build_rows(i)
-        self.assertNotIn("SECRET-VALUE-XYZ", issues[0]["body"])
-        R.validate_out(out_of([], issues))
+        rows, issues = R.build_rows(i)
+        self.assertNotIn("SECRET-VALUE-XYZ", issues[0]["body"] + "".join(rows))
+        R.validate_out(out_of(rows, issues))
+        i["boxes"]["cq7k2mp-b01"]["end"]["code"] = "x** | SECRET-VALUE-XYZ"
+        rows, _ = R.build_rows(i)
+        self.assertIn("**STOP, box failed: UNCLASSIFIED.**", rows[0])
+
+
+class ReleaseLabel(unittest.TestCase):   # #4218
+    TAGS = [{"name": "v0.7.2", "commit": {"sha": "a" * 40}}, {"name": "v0.8.0-rc.1", "commit": {"sha": "b" * 40}}, {"name": "v0.10.0", "commit": {"sha": "c" * 40}},
+            {"name": "v0.9.0", "commit": {"sha": "c" * 40}}, {"name": "v1.0.0 x|", "commit": {"sha": "d" * 40}}]
+
+    def label(self, sha8, tags=None, code=200, was="Main"):
+        rows, _ = R.build_rows(dict(INFO, sha=sha8 * 5))
+        rows = [r.replace("| Main `", "| %s `" % was) for r in rows]
+        got = R.release_label(lambda m, p, b=None: (code, self.TAGS if tags is None else tags), rows)
+        R.validate_out(out_of(got))
+        self.assertEqual([r.split("`", 2)[2] for r in got], [r.split("`", 2)[2] for r in rows])   # nothing after the sha changes
+        return got[0].split(" | ")[4].split(",")[0]
+
+    def test_a_release_commit_is_named_and_a_main_commit_stays_main(self):
+        self.assertEqual(self.label("a" * 8), "Release v0.7.2 `aaaaaaaa`")
+        self.assertEqual(self.label("e" * 8), "Main `eeeeeeee`")
+
+    def test_a_candidate_or_odd_tag_is_not_a_release_and_the_highest_of_two_names_wins(self):
+        self.assertEqual(self.label("b" * 8), "Main `bbbbbbbb`")
+        self.assertEqual(self.label("d" * 8), "Main `dddddddd`")
+        self.assertEqual(self.label("c" * 8), "Release v0.10.0 `cccccccc`")
+
+    def test_a_name_in_the_artifact_is_never_believed(self):
+        self.assertEqual(self.label("e" * 8, was="Release v9.9.9"), "Main `eeeeeeee`")
+        self.assertEqual(self.label("a" * 8, was="Release v9.9.9"), "Release v0.7.2 `aaaaaaaa`")
+
+    def test_an_unreadable_list_refuses(self):
+        for tags, code in ((None, 500), ({}, 200), ([{"name": "v1.0.0"}], 200), ([{"name": "v1.0.0", "commit": {"sha": "a"}}], 200)):
+            with self.assertRaises(ValueError) as e:
+                self.label("a" * 8, tags, code)
+            self.assertEqual(str(e.exception), "API_TAGS")
+
+    def test_the_second_page_is_read(self):
+        full = [{"name": "x%d" % n, "commit": {"sha": "f" * 40}} for n in range(100)]
+        rows, _ = R.build_rows(INFO)
+        got = R.release_label(lambda m, p, b=None: (200, self.TAGS if p.endswith("&page=2") else full), rows)
+        self.assertIn("Release v0.7.2 `aaaaaaaa`", got[0])
+
+    def test_an_odd_release_name_is_refused_as_data(self):
+        rows, _ = R.build_rows(INFO)
+        for bad in ("Release v0.7.2-rc.1", "Release 0.7.2", "Release v0.7", "Release v0.7.2 @team", "Release", "Release v00.1.2"):
+            with self.assertRaises(ValueError, msg=bad):
+                R.validate_out(out_of([rows[0].replace("Main `", bad + " `")]))
 
 
 class Artifact(unittest.TestCase):
@@ -178,6 +231,8 @@ class FakeApi:
         self.calls.append((method, path, body))
         if method == "GET" and "/git/ref/" in path:
             return 200, {"object": {"sha": "b" * 40}}
+        if method == "GET" and "/tags?" in path:
+            return 200, []   # no release tag: every build is a main build
         if method == "POST" and path.endswith("/git/refs"):
             return 201, {}
         if method == "GET" and "/git/trees/" in path:
@@ -279,7 +334,8 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
                 f.write(readme)
             with open(sp, "w") as f:
                 f.write(results)
-            r = subprocess.run([sys.executable, "-I", os.path.join(REPO_ROOT, "tests", "ci", "readme_conformance.py"), "--runs", os.path.join(REPO_ROOT, "docs", "results", "runs"), rp, sp],
+            r = subprocess.run([sys.executable, "-I", os.path.join(REPO_ROOT, "tests", "ci", "readme_conformance.py"), "--runs", os.path.join(REPO_ROOT, "docs", "results", "runs"),
+                                "--failures", os.path.join(REPO_ROOT, "docs", "results", "failures"), rp, sp],
                                capture_output=True, text=True, timeout=120, cwd=d)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(rp) as f:
@@ -307,7 +363,26 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
         self.assertEqual(R.apply_readme(out, results), out)
 
-    def test_canary_rows_leave_the_readme_unchanged(self):
+    def test_suite_canary_regenerates_only_the_canary_block(self):
+        rows, _ = R.build_rows(dict(INFO, mode="canary"))
+        latest = rows[0].replace("2026-12-17", "2099-01-01")
+        results = R.apply_rows(self.results, [latest])
+        out = R.apply_readme(self.readme, results, failures_tag=INFO["tag"])
+        self.assertIn("<!-- canary:begin latest -->", out)
+        self.assertIn("[Run ca1216-cq7k2m]", out)
+        self.assertIn("19 of 22 | not measured | not measured |", out)
+        self.assertIn("docs/results/failures/%s.md" % INFO["tag"], out)
+        self.assertEqual(out.split("<!-- canary:end -->")[1], self.readme.split("<!-- canary:end -->")[1])
+        self.assertEqual(R.apply_readme(out, results, failures_tag=INFO["tag"]), out)
+
+    def test_a_canary_that_measured_nothing_leaves_the_readme_unchanged(self):   # #4079
+        i = copy.deepcopy(dict(INFO, mode="canary", date="2099-01-01"))
+        i["boxes"]["cq7k2mp-b01"]["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "", "rc": 22, "arms": {}}
+        rows, _ = R.build_rows(i)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(R.apply_readme(self.readme, R.apply_rows(self.results, rows)), self.readme)
+
+    def test_non_suite_canary_rows_leave_the_readme_unchanged(self):
         new = R.apply_rows(self.results, CANARY)
         self.assertEqual(R.apply_readme(self.readme, new), self.readme)
 

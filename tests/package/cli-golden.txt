@@ -20,6 +20,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -59,6 +60,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -98,6 +100,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -137,6 +140,7 @@ commands:
   auth        sign in to a provider from this machine (auth <provider> login|status)
   preflight   check the Cloudflare account and target of a command before it writes
   edge        setup and teardown of the shared pieces of an edge (edge setup --edge cloudflare-wfp)
+  manage      install and run the management service: enroll sites, issue passkeys (Preview)
 Site edges: cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
 Use pagefeather site add --help for databases.
 
@@ -2594,7 +2598,7 @@ error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set C
 === ["site","add","my-blog","--json"]
 code: 2
 --- out
-{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run."}}
+{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run."},"made":[]}
 --- err
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 

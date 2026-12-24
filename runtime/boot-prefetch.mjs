@@ -152,6 +152,11 @@ export function withBootPrefetch(handler, { tablePrefix, log = defaultLog, now =
 			drop(old, 'reset'); // an abandoned run's connection is closed, not left
 			return handler.reset();
 		},
+		// #1359: the run was ended. What it still waits for here is never sent on a connection.
+		abandon() {
+			st.ended = true;
+			if (typeof handler.abandon === 'function') handler.abandon();
+		},
 		async end() {
 			const s = st;
 			drop(s, 'end');
@@ -200,7 +205,8 @@ export function withBootPrefetch(handler, { tablePrefix, log = defaultLog, now =
 				return handler.query(env, m);
 			}
 			const got = await waitFor(e);
-			if (s.dead) return handler.query(env, m); // the run ended or was reset while this waited
+			if (s.ended) return { ok: false, error: 'mysql: this PHP run was ended', errno: 2013 }; // #1359: a late statement is never sent on the next run's connection
+			if (s.dead) return handler.query(env, m); // the run ended or the set was dropped while this waited
 			if (got === TIMEOUT || got === null) {
 				drop(s, got === TIMEOUT ? 'timeout' : e.failed ? 'error' : 'no-answer');
 				return handler.query(env, m);

@@ -16,7 +16,7 @@ import { hposCacheDefine } from '../woo-hpos-cache.mjs';
 import { LEDGER_MIB } from '../mem-ledger.mjs';
 import { refuseSocketsDecorator } from '../runtime-guards.mjs';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
-import { RUN_ENDED_REPLY, zipEntries, siteRefusal } from './pure.mjs';
+import { RUN_ENDED_REPLY, zipEntries, siteRefusal, ocDropInOn } from './pure.mjs';
 import { lazyFile, mountLazyZip } from './lazy-fs.mjs';
 import { remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, mountRemoteSite, mountRemoteOpcache, loadBootPacks } from './packs.mjs';
 import { gateSettings, decide, BootRefused } from '../boot-gate.mjs';
@@ -106,11 +106,12 @@ export async function boot(origin, ctx) {
 	}
 	// #598 / #603: the retired runtime's memory, zeroed, when one was kept (PHP_MEMORY_REUSE=on); else null and the
 	// loader imports a new memory of the module's own limits.
-	const reuse = reuseActive() ? rt.spare.take() : null;
+	const resetReuse = rt.resetReuse?.();
+	const reuse = reuseActive() || resetReuse ? rt.spare.take() : null;
 	if (reuse) console.log(JSON.stringify({ m: 'mem-reuse', taken: LEDGER_MIB(reuse.buffer.byteLength) }));
 	// The origin is WP_HOME for this runtime: log it, so a wrong one is visible.
 	console.log(JSON.stringify({ m: 'boot', origin }));
-	rt.runtimeSerial++;
+	rt.runtimeSerial = rt.memoryPool ? ++rt.memoryPool.serial : rt.runtimeSerial + 1;
 	const serial = rt.runtimeSerial; // this runtime's serial (the drop serial if a drop supersedes it, finding 4)
 	rt.runtimeServed = 0;
 	rt.runtimeBootAt = Date.now();
@@ -144,7 +145,7 @@ export async function boot(origin, ctx) {
 		...(reuse ? { pagefeatherMemory: reuse } : {}),
 		// #603: the loader installs its reuse guards (the in-flight count, the retired refusals) only for a reuse
 		// runtime; every other runtime runs the upstream wrappers.
-		...(reuseActive() ? { pagefeatherReuse: true } : {}),
+		...(reuseActive() || resetReuse ? { pagefeatherReuse: true } : {}),
 	});
 	const php = new PHP(id);
 	// #761: php-wasm copies Authorization onto HTTP_AUTHORIZATION only. Apache with
@@ -361,7 +362,7 @@ export async function boot(origin, ctx) {
 		lines.push(`define('HYPERDRIVE_SQL_MODE', ${JSON.stringify(sqlMode)});`);
 	// The object cache across requests (php/object-cache.php): only where one
 	// object is the only writer. OBJECT_CACHE=off turns it off (to measure).
-	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.OBJECT_CACHE !== 'off') lines.push(`define('JS_OBJECT_CACHE', true);`);
+	if (ocDropInOn(ctx.env)) lines.push(`define('JS_OBJECT_CACHE', true);`);
 	// Approach A (external MySQL through Hyperdrive; dbHandler is set): the object
 	// cache across requests lives in the Worker ISOLATE Map, and there are many
 	// isolates each writing the shared MySQL, so a write in one isolate never purges

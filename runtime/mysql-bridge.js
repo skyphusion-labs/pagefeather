@@ -8,6 +8,7 @@
 // off, so mysql2 gives raw bytes; a column with the binary character set (63:
 // BLOB, BINARY, VARBINARY) is sent as {"$b": base64}, text as a string. (B
 // lost BLOBs in JSON; found 2026-11-05 with Wordfence.)
+import { mysqlTransport } from './mysql-transport.mjs';
 import { createConnection } from 'mysql2/promise';
 import { Buffer } from 'node:buffer';
 
@@ -34,14 +35,22 @@ function connection(env) {
 	return connector.get();
 }
 
+let generation = 0; // #1359: moves at every reset (mysql-lean-bridge.js)
+
 export async function mysqlQuery(env, m) {
+	if (mysqlTransport(env) !== 'hyperdrive') return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
 	// SQL comes as JSON text. php/hyperdrive-literals.php sends binary string
 	// literals as hex literals. The old {mysql_b64} form was decoded as latin1
 	// and stored every byte above 0x7F as two (issue #79): refused, not decoded.
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
 	try {
+		const gen = generation; // #1359
 		const c = await connection(env);
+		if (gen !== generation) {
+			try { c.destroy?.(); } catch { /* already closed */ }
+			return { ok: false, error: 'mysql: this PHP run was ended', errno: 2013 };
+		}
 		let result, fields;
 		try {
 			[result, fields] = await boundedQuery(c.query({ sql, rowsAsArray: true, typeCast: false }), queryTimeoutMs(env)); // #1359 (a)
@@ -49,7 +58,7 @@ export async function mysqlQuery(env, m) {
 			if (e && e.timedOut) {
 				// Destroyed and never reused; the statement is not retried.
 				console.log(JSON.stringify({ '@event': 'query-timeout', m: 'query-timeout', ms: e.ms }));
-				connector.reset();
+				if (gen === generation) connector.reset();
 				try { if (typeof c.destroy === 'function') c.destroy(); } catch { /* already closed */ }
 			}
 			throw e;
@@ -67,7 +76,14 @@ export async function mysqlQuery(env, m) {
 // At the start of a PHP run (db-lifecycle.mjs withDbRun): forget a connection another context opened. It is not closed
 // or awaited here: a Worker request cannot touch another request's I/O, and awaiting it hangs (measured 2026-11-05).
 export function mysqlReset() {
+	generation++;
 	connector.reset();
+}
+
+// #1359: the run was ended: its connection is destroyed.
+export function mysqlAbandon() {
+	generation++;
+	connector.abandon();
 }
 
 // At the end of each PHP run: the references are cleared first, so the next run opens its own connection even while this

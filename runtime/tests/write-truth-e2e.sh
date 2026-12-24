@@ -3,6 +3,8 @@
 # The oracle is the DATABASE after a new isolate (a restart of workerd on the same state, or the next request's recovery),
 # never the response. Each case first proves its fault FIRED (a log line of the seam), then judges the answer and the rows.
 #   A  #1576  the frame close fails after PHP answered            -> not a 2xx; the row is gone after a restart
+#   A2 #3990  the same, and the object lives on                -> the next request rolls it back, and does not keep it
+#   A3 #4164  the same, in a table that references itself      -> the rollback succeeds, and the object answers again
 #   B  #1577  the PHP COMMIT fails (WooCommerce ignores it)       -> not a 2xx; the row is gone
 #   C  #1578  a statement fails with a platform text the object did not know (storage reset, internal error, an
 #             unseen text)                                        -> not a 2xx; the row is gone. A SQLite statement error stays 200 (wpdb's path)
@@ -73,6 +75,14 @@ st, _, _ = req("setup"); check("setup: the fixture table exists", st == 200, str
 SQL = {"x-pf-fault-sql": "wp_pf_wt"}
 
 # A (#1576): the frame close fails
+st, _, _ = req("put", "closeprior", "before"); check("A (#4162): a row is stored before the failure", st == 200 and value("closeprior") == "v=before", str(st))
+b0 = len(logs('"endFailed"'))
+st, _, _ = req("put", "closeprior", "failed", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
+fired('"endFailed"', b0, "A (#4162)")
+check("A (#4162): the REPLACE over that row is answered as failed", not2xx(st), str(st))
+check("A (#4162): workerd restarted on the same state (a new isolate)", restart())
+v = value("closeprior")
+check("A (#4162): the oracle: the rollback of a REPLACE restores the row it displaced", v == "v=before", v)
 b0 = len(logs('"endFailed"'))
 st, h, _ = req("put", "closea", "written", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
 fired('"endFailed"', b0, "A")
@@ -82,6 +92,36 @@ ok = restart()
 check("A: workerd restarted on the same state (a new isolate)", ok)
 v = value("closea")
 check("A: the oracle: after the new isolate the row is NOT there", v == "v=", v)
+
+# A2 (#3990): the frame close fails and the object LIVES ON. The next request writes another row and closes well: it must not keep the
+# failed write with its own frame. No restart before the oracle.
+st, _, _ = req("put", "closelive", "before"); check("A2: the first value is stored", st == 200 and value("closelive") == "v=before", str(st))
+b0 = len(logs('"endFailed"')); r0 = len(logs('"recovered":true'))
+st, h, _ = req("put", "closelive", "failed", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
+fired('"endFailed"', b0, "A2")
+check("A2: the answer is not a 2xx", not2xx(st), "%s %s" % (st, h.get("x-write-loss")))
+st, _, _ = req("put", "closenext", "written"); check("A2: the next request in the same object writes and answers 200", st == 200, str(st))
+check("A2: and its recovery rolled the failed request back first", until(lambda: len(logs('"recovered":true')) > r0, 8), "%d -> %d" % (r0, len(logs('"recovered":true'))))
+v = value("closelive")
+check("A2: the oracle: the failed write is NOT there, the value before it is", v == "v=before", v)
+v = value("closenext")
+check("A2: the oracle: the next request's own write is kept", v == "v=written", v)
+
+# A3 (#4164): the failed request wrote a child row before its parent, in one INSERT. Its rollback deletes the parent while the child is
+# still there, and a check at that moment refuses it: the frame stays stranded and every later request is a 503.
+def text(op, v="v"):
+    st, _, b = req(op, "k", v)
+    return b.strip() if st == 200 else "(%s answered %s)" % (op, st)
+v = text("fksetup"); check("A3: the table that references itself exists", v == "fksetup" and text("fkget") == "ids=", v)
+v = text("fkbad"); check("A3: the instrument: the foreign key is enforced", v == "bad=false", v)
+text("fkput", "10"); v = text("fkget"); check("A3: the instrument: the INSERT works when nothing fails", v == "ids=11,12", v)
+b0 = len(logs('"endFailed"')); r0 = len(logs('"recovered":true'))
+st, h, _ = req("fkput", "k", "20", {"x-pf-fault-sql": "zzz-no-match", "x-pf-fault-end": "on"})
+fired('"endFailed"', b0, "A3")
+check("A3: the answer is not a 2xx", not2xx(st), "%s %s" % (st, h.get("x-write-loss")))
+v = text("fkget"); check("A3: the oracle: the next request answers, and the failed rows are NOT there", v == "ids=11,12", v)
+check("A3: and its recovery rolled the failed request back", until(lambda: len(logs('"recovered":true')) > r0, 8), "%d -> %d" % (r0, len(logs('"recovered":true'))))
+v = text("fkbad"); check("A3: the foreign key is still enforced after the rollback", v == "bad=false", v)
 
 # B (#1577): the PHP COMMIT fails
 b0 = len(logs('"fault-inject"'))

@@ -71,6 +71,32 @@ check "The ci split gate, every part behind the one ci check (#1844)" python3 -I
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_balance_test.py
 check "deploy/tests/precheck.sh lists only checks that are ci steps (#1845)" python3 -I tests/ci/precheck_wired.py
 
+# A new mutant list, or a new mutation command in ci.yml, that survivors-test.mjs does not know (#4251). The whole
+# file takes about a minute, so only the two cases that find this run, and only when those files differ from main.
+# If git cannot tell, they run.
+if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
+  changed=$(git diff --name-only "$base" -- tests/management .github/workflows/ci.yml &&
+    git ls-files --others --exclude-standard -- tests/management) &&
+  [ -z "$changed" ]; then
+  echo "skip mutation lists: tests/management and ci.yml are as on main"
+else
+check "Controller state transfer guards, named mutants (#3592)" node --test --test-name-pattern='^(CI runs the full list of each script|state mutants: a bad anchor stops the script before a mutant runs)$' tests/management/survivors-test.mjs
+fi
+# Check anchors without running the mutants (#4262). Include edits, staged changes
+# and new files. If the base is unavailable, run the checks.
+if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
+  changed=$(git diff --name-only "$base" -- management tests/management &&
+    git ls-files --others --exclude-standard -- management tests/management) &&
+  [ -z "$changed" ]; then
+  echo "skip mutation anchors: management and tests/management are as on main"
+else
+check "Controller state transfer guards, named mutants (#3592)" node tests/management/state-mutations.mjs --check
+check "Management write routes, named mutants (#3234)" node tests/management/route-mutations.mjs --check
+check "Management write routes, named mutants (#3234)" node tests/management/command-mutations.mjs --check
+check "Management passkeys, named mutants (#3865)" node tests/management/passkey-mutations.mjs --check
+check "Management passkeys, named mutants (#3865)" node tests/management/page-mutations.mjs --check
+fi
+
 echo
 echo "precheck: $nrun check(s) in $(($(date +%s) - start))s, $nfail failure(s)"
 if [ "$nfail" -ne 0 ]; then

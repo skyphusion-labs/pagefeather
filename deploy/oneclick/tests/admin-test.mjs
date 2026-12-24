@@ -339,6 +339,54 @@ await ok('add a site: deploy/provision makes it locked, on workers.dev, with its
   assert(!JSON.stringify(r).includes('test-key'), 'the key is in the response');
 });
 
+// pagefeather#4024: /_install answers 503 installed when the object cache entries could not be dropped. The password is still
+// returned, and the reply carries the one warning line.
+await ok('an install that stays 503 returns the password and the object cache warning', async () => {
+  const d = dispatcherStub();
+  const inner = d.get;
+  let n = 0;
+  d.get = (script) => ({ fetch: async (req) => (new URL(req.url).pathname === '/_install'
+    ? new Response(JSON.stringify({ out: n++ === 0 ? '{"installed":true,"user_id":1}' : '{"installed":"already"}' }), { status: 503 })
+    : inner(script).fetch(req)) });
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv({ DISPATCHER: d }), access(), fakeCloudflare())).json();
+  assert(r.ok && r.installed === true && typeof r.password === 'string' && r.password.length >= 12, JSON.stringify(r));
+  assert(r.cacheWarning === 'WordPress is installed, but old object cache entries could not be dropped. You do not need to do anything: the old entries expire on their own in at most 24 hours.', JSON.stringify(r));
+  assert(JS.includes('note.push(r.cacheWarning)'), 'the page does not show the warning');
+});
+
+const addWp = async (answers) => {
+  const d = dispatcherStub();
+  const inner = d.get;
+  let n = 0;
+  d.get = (script) => ({ fetch: async (req) => {
+    if (new URL(req.url).pathname !== '/_install') return inner(script).fetch(req);
+    const a = answers[Math.min(n, answers.length - 1)]; n++;
+    if (a === 'lost') throw new Error('lost');
+    return new Response(JSON.stringify({ out: a }));
+  } });
+  const { value } = await capture(() => call(post('/api/sites', { name: 'blog' }), makeEnv({ DISPATCHER: d }), access(), fakeCloudflare()));
+  return value.json();
+};
+
+await ok('4029, 4032: a site that was already installed is not told that the install did not finish', async () => {
+  for (const out of ['{"installed":"already"}', '{"installed":true,"password_set":false}']) {
+    const r = await addWp([out]);
+    assert(r.ok && r.installed === true && r.password === undefined && r.unconfirmedPassword === undefined, JSON.stringify(r));
+    assert(!/did not finish/.test(r.note || '') && /did not set a password/.test(r.note || ''), JSON.stringify(r));
+  }
+});
+
+await ok('4031: an unconfirmed password is shown as unconfirmed, with the words that say so', async () => {
+  const r = await addWp(['lost', '{"installed":"already"}']);
+  assert(r.ok && r.password === undefined && typeof r.unconfirmedPassword === 'string' && /not known if this password was set/.test(r.passwordNote || '') && r.note === undefined, JSON.stringify(r));
+  const line = /document\.getElementById\('s-pass'\)\.textContent = (.+);\n/.exec(JS);
+  assert(line, 'the screen shows the password');
+  const shownAs = new Function('r', `return ${line[1]};`);
+  assert(shownAs(r) === `${r.unconfirmedPassword} (not confirmed: it may not work)`, shownAs(r));
+  assert(shownAs({ existing: false }) === '(not set by this request)' && /already existed/.test(shownAs({ existing: true })), 'the no-password texts');
+  assert(JS.includes('note.push(r.passwordNote)'), 'the page does not show the note');
+});
+
 await ok('a store: WooCommerce is turned on through the site itself', async () => {
   const cf = fakeCloudflare();
   const env = makeEnv();
@@ -796,17 +844,20 @@ await ok('control for the undo: a failed install is undone too; a STANDARD store
   assert(res2.status === 200 && r2.ok && cf2.nsScripts.has('site-myshop'), `standard store ${res2.status} ${JSON.stringify(r2)}`);
 });
 
-await ok('a prefix that already holds WordPress is refused, undone, and the screen says which prefix and what to do', async () => {
+for (const lost of [false, true]) await ok(`a taken prefix is undone and explains table ownership (lost reply: ${lost})`, async () => {
   const d = dispatcherStub();
   const inner = d.get;
+  let attempts = 0;
   d.get = (script) => ({ fetch: async (req) => (new URL(req.url).pathname === '/_install'
-    ? new Response(JSON.stringify({ out: '{"installed":"already"}' }))
+    ? lost && attempts++ === 0 ? Promise.reject(new Error('lost')) : new Response(JSON.stringify({ out: '{"installed":"already"}' }))
     : inner(script).fetch(req)) });
   const { cf, env } = await connectedEnv();
   env.DISPATCHER = d;
   const { value: res } = await capture(() => call(post('/api/sites', { name: 'bigshop', tier: 'a', database: HD }), env, access(), cf));
   const r = await res.json();
   assert(res.status === 400 && /already holds a WordPress site under the table prefix wp_bigshop_/.test(r.error) && /separate database per store/.test(r.error) && /remove those tables first/.test(r.error), `${res.status} ${r.error}`);
+  assert(/earlier try of this request may have made the tables/i.test(r.error) === lost, r.error);
+  assert(/did not change those tables/.test(r.error) === !lost, r.error);
   assert(!r.password && !JSON.stringify(r).includes('"password"'), 'a password was shown');
   assert(!cf.plain.has('wp-bigshop') && !cf.nsScripts.has('site-bigshop') && !cf.buckets.size && !cf.kvNs.has('wp-wfp-bigshop-oc'), 'not undone');
   assert(![...cf.kv.keys()].some((k) => k.endsWith('/wp-bigshop.acme.workers.dev')), 'the site entry is left');

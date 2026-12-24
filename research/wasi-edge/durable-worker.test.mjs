@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { runInNewContext } from 'node:vm';
 import worker from './durable-worker.mjs';
 
 if (!crypto.subtle.timingSafeEqual) {
@@ -97,8 +98,40 @@ try {
   const attempts = await Promise.all(Array.from({ length: 34 }, () => send('/fixture/login-budget', 'POST', '')));
   assert.equal(attempts.filter(reply => reply.status === 204).length, 30);
   assert.equal(attempts.filter(reply => reply.status === 429).length, 4);
+  assert.equal((await send('/fixture/login-snapshot', 'POST', '')).status, 429);
   Date.now = () => 120_000;
+  assert.equal((await send('/fixture/login-snapshot', 'GET')).status, 404);
+  assert.equal((await send('/fixture/login-snapshot', 'POST', '', undefined, false)).status, 404);
+  const guarded = await send('/fixture/login-snapshot', 'POST', '');
+  const original = await send('/fixture', 'GET');
+  assert.equal(guarded.status, 200);
+  assert.equal(guarded.headers.get('etag'), original.headers.get('etag'));
+  assert.equal(await guarded.text(), await original.text());
   assert.equal((await send('/fixture/login-budget', 'POST', '')).status, 204);
 } finally {
   Date.now = frozenNow;
 }
+
+// Exercise the actual inline editor middleware, including the failed-write path.
+const site = readFileSync(new URL('./wordpress/site.php', import.meta.url), 'utf8');
+const script = site.split("<<<'PF_EDITOR_WRITES'\n")[1].split('\nPF_EDITOR_WRITES')[0];
+let dispatch;
+runInNewContext(script, { wp: { apiFetch: { use(fn) { dispatch = fn; } } } });
+const writes = [];
+let conflict;
+const preferences = dispatch({ method: 'POST' }, () => {
+  writes.push('preferences');
+  return new Promise((resolve, reject) => { conflict = reject; });
+});
+const draft = dispatch({ method: 'post' }, () => {
+  writes.push('draft');
+  return { id: 3 };
+});
+assert.equal(await dispatch({}, () => 'read'), 'read');
+assert.deepEqual(writes, ['preferences']);
+const stale = new Error('409');
+conflict(stale);
+await assert.rejects(preferences, error => error === stale);
+assert.deepEqual(await draft, { id: 3 });
+assert.deepEqual(writes, ['preferences', 'draft']);
+console.log('Editor reads, write ordering, error propagation and recovery passed');

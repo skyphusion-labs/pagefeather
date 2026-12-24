@@ -373,6 +373,85 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         self.assertEqual(self.site.state["snapshot_worker"], snapshot)
         self.assertTrue(self.site.state["removed"])
 
+    def test_namespace_envelope_and_page_counts(self):
+        info = {"page": 1, "per_page": 1000, "count": 1, "total_count": 1}
+        for success, metadata in ((False, info), (True, {"total_pages": 0}),
+                                  (True, {k: v for k, v in info.items() if k != "page"}),
+                                  (True, {k: v for k, v in info.items() if k != "count"})):
+            with self.subTest(success=success, info=metadata):
+                self.site.cloudflare = Mock(return_value=(200, {
+                    "success": success, "result": [{"id": "a"}], "result_info": metadata,
+                }))
+                with self.assertRaisesRegex(RuntimeError, "namespace inventory"):
+                    self.site.namespaces()
+
+    def test_namespace_count_inventory(self):
+        rows = [{"id": str(i)} for i in range(3)]
+        for result in (rows, []):
+            info = {"page": 1, "per_page": 1000, "count": len(result), "total_count": len(result)}
+            self.site.cloudflare = Mock(return_value=(200, {
+                "success": True, "result": result, "result_info": info,
+            }))
+            self.assertEqual(self.site.namespaces(), result)
+            self.site.cloudflare.assert_called_once_with("/workers/durable_objects/namespaces?page=1&per_page=1000")
+
+    def test_page_total_alone_cannot_prove_absence(self):
+        self.site.cloudflare = Mock(return_value=(200, {
+            "success": True, "result": [], "result_info": {"total_pages": 1},
+        }))
+        with self.assertRaisesRegex(RuntimeError, "namespace inventory"):
+            self.site.namespaces(require_counts=True)
+
+    def test_namespace_pagination(self):
+        rows = [{"id": str(i)} for i in range(3)]
+        for counts in (False, True):
+            def response(number, result):
+                info = ({"page": number, "per_page": 2, "count": len(result), "total_count": 3}
+                        if counts else {"page": number, "total_pages": 2})
+                return 200, {"success": True, "result": result, "result_info": info}
+            self.site.cloudflare = Mock(side_effect=[response(1, rows[:2]), response(2, rows[2:])])
+            self.assertEqual(self.site.namespaces(), rows)
+            self.assertEqual(self.site.cloudflare.call_args.args[0], "/workers/durable_objects/namespaces?page=2&per_page=1000")
+
+    def test_namespace_pages_must_be_distinct_and_consistent(self):
+        first = {"page": 1, "per_page": 1, "count": 1, "total_count": 2}
+        second = {**first, "page": 2}
+        for info, row in ((second, {"id": "a"}), (second, {}),
+                          ({**second, "total_count": 3}, {"id": "b"}),
+                          ({**second, "per_page": 2}, {"id": "b"}),
+                          ({"total_pages": 2}, {"id": "b"})):
+            with self.subTest(info=info, row=row):
+                self.site.cloudflare = Mock(side_effect=[
+                    (200, {"success": True, "result": [{"id": "a"}], "result_info": first}),
+                    (200, {"success": True, "result": [row], "result_info": info}),
+                ])
+                with self.assertRaisesRegex(RuntimeError, "namespace inventory"):
+                    self.site.namespaces()
+
+    def test_ambiguous_namespace_inventory_stops_before_delete(self):
+        ops = self.site.name + "-ops"
+        self.site.save(ops_worker=ops)
+        self.site.cf_path = Mock(return_value=(200, {"result": {"bindings": [
+            {"name": "PF_STATE", "type": "durable_object_namespace", "class_name": "StagingState"},
+            {"name": "PF_ORIGIN_TOKEN", "type": "secret_text"},
+        ]}}))
+        valid = {"page": 1, "per_page": 1000, "count": 1, "total_count": 1}
+        for info in (None, {}, {"count": 1}, {"total_pages": 1, "count": 0}, {**valid, "total_count": 2}, {**valid, "total_count": 0},
+                     {**valid, "page": True}, {**valid, "page": 2}, {**valid, "count": 0},
+                     {**valid, "per_page": 0}, {**valid, "total_pages": None}, {**valid, "total_pages": 0},
+                     {**valid, "total_pages": 1, "per_page": 1, "total_count": 2},
+                     {**valid, "total_pages": 2}, {**valid, "per_page": 1001}, {"total_pages": 10001},
+                     {**valid, "total_count": True}, {**valid, "per_page": 1, "total_count": 10001}):
+            with self.subTest(info=info):
+                self.site.cloudflare = Mock(return_value=(200, {
+                    "success": True, "result_info": info,
+                    "result": [{"id": "a", "script": ops, "class": "StagingState"}],
+                }))
+                with self.assertRaisesRegex(RuntimeError, "namespace inventory"):
+                    self.site.remove(Path("fixture-token"), delete_data=True)
+                self.site.cloudflare.assert_called_once_with("/workers/durable_objects/namespaces?page=1&per_page=1000")
+                self.assertFalse(self.site.state.get("removing"))
+
     def test_delete_data_checks_owned_workers_and_namespaces(self):
         ops = self.site.name + "-ops"
         db = self.site.name + "-db"
@@ -396,7 +475,8 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
                     if linger[name] <= 0:
                         namespaces[:] = [row for row in namespaces if row["script"] != name]
                         del linger[name]
-                return 200, {"success": True, "result": namespaces, "result_info": {"total_pages": 1}}
+                return 200, {"success": True, "result": namespaces, "result_info": {
+                    "page": 1, "per_page": 1000, "count": len(namespaces), "total_count": len(namespaces)}}
             if method == "DELETE":
                 delete_paths.append(path)
                 name = path.removeprefix("/workers/scripts/").removesuffix("?force=true")
@@ -413,8 +493,10 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
                 if read():
                     return
             raise RuntimeError("Timed out waiting for " + label)
-        with patch("staging.poll", fast_poll):
+        with patch("staging.poll", fast_poll), patch.object(self.site, "namespaces", wraps=self.site.namespaces) as inventory:
             self.site.remove(Path("fixture-token"), delete_data=True)
+        self.assertTrue(inventory.called)
+        self.assertTrue(all(c.kwargs.get("require_counts") for c in inventory.call_args_list))
         self.assertEqual(deleted, [ops, db])
         self.assertEqual(delete_paths, [f"/workers/scripts/{ops}?force=true", f"/workers/scripts/{db}?force=true"])
         self.assertTrue(self.site.state["data_removed"])
@@ -438,7 +520,7 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
             {"name": "PF_ORIGIN_TOKEN", "type": "secret_text"},
         ]}}))
         self.site.cloudflare = Mock(return_value=(200, {
-            "success": True, "result_info": {"total_pages": 1},
+            "success": True, "result_info": {"page": 1, "per_page": 1000, "count": 1, "total_count": 1},
             "result": [{"script": ops, "class": "Other", "id": "a"}],
         }))
         with self.assertRaisesRegex(RuntimeError, "namespace ownership"):

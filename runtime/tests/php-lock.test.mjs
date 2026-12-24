@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // php-lock.mjs (#296 step 1.1): the one-at-a-time PHP lock, on a fake clock.
 // The defect it fixes (#296 step 0, 2026-11-15, checkout ladder): under concurrency requests queue in
 // one isolate; at 60 s of WAITING the old rule booted a second PHP runtime beside the live one, the
@@ -5,7 +6,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS } from '../php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive } from '../php-lock.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -599,4 +600,233 @@ test('#1571 index.js: the outbound call keeps the lock alive through the capped 
 	const src = engineSrc();
 	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === workerState\.runEpoch\) phpLock\.progress\(\); \}\);/);
 	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http, httpContext\)\); \} finally \{ stopKeep\(\); \}/);
+});
+
+test('#1359: a run is registered with waitUntil, a rejection included, and returns unchanged', async () => {
+	const waited = [];
+	const ctx = { waitUntil: (p) => waited.push(p) };
+	const ok = Promise.resolve(7);
+	assert.equal(keepRunAlive(ctx, ok), ok);
+	const bad = Promise.reject(new Error('php fatal'));
+	assert.equal(keepRunAlive(ctx, bad), bad);
+	await assert.rejects(bad, /php fatal/);
+	await Promise.all(waited);
+	assert.equal(waited.length, 2);
+	assert.equal(keepRunAlive(null, ok), ok);
+});
+
+test('#1359: a run and a waiter with a ctx are registered with waitUntil; without one nothing is', async () => {
+	const h = harness();
+	const waited = [];
+	const ctx = { waitUntil: (p) => waited.push(p) };
+	const a = h.lock.run(h.job(10, 'a'), { ctx });
+	const b = h.lock.run(h.job(10, 'b'), { ctx });
+	const c = h.lock.run(h.job(10, 'c'));
+	await h.c.advance(100);
+	assert.deepEqual(await Promise.all([a, b, c]), ['a', 'b', 'c']);
+	assert.equal(waited.length, 2);
+	await Promise.all(waited);
+	const bad = h.lock.run(async () => { throw new Error('php fatal'); }, { ctx });
+	await assert.rejects(bad, /php fatal/);
+	await waited[2]; // the registered promise never rejects
+});
+
+
+test('#1359: every approach A request path gives the lock its request ctx and its client signal', () => {
+	const src = engineSrc();
+	const from = src.indexOf('async serve(req, env, ctx) {');
+	const serve = src.slice(from, src.indexOf('\n};\n', from));
+	const shadow = 'const withPhp = (fn, o) => withRequestPhp(ctx, clientSignal, fn, o);';
+	assert.ok(serve.includes('const clientSignal = req.signal;') && serve.indexOf('const clientSignal = req.signal;') < serve.indexOf('req = new Request(req)'), 'the signal of the request as it arrived');
+	assert.ok(serve.indexOf(shadow) > 0 && serve.indexOf(shadow) < serve.indexOf('await withPhp('), 'shadowed before the first lock use');
+	assert.doesNotMatch(serve, /phpLock\.run\(/, 'no path goes to the lock around withPhp');
+	assert.equal((serve.match(/wpCliRuntime/g) || []).length, (serve.match(/\{ \.\.\.wpCliRuntime, withPhp \}/g) || []).length, 'the module withPhp in wpCliRuntime is overridden');
+	const made = src.match(/^function withRequestPhp\(ctx, signal, fn, o = \{\}\) \{\n[\s\S]*?\n\}/m)[0];
+	const seen = new Function('withPhp', `${made}; return withRequestPhp;`)((fn, o) => o)('CTX', 'SIGNAL', () => {}, { shedMs: 7 });
+	assert.deepEqual(seen, { shedMs: 7, ctx: 'CTX', signal: 'SIGNAL', endOnCancel: true });
+	const lockCall = src.slice(src.indexOf('\nfunction withPhp('), src.indexOf('\nfunction withRequestPhp('));
+	for (const line of ['\n\t\t\tsignal,', '\n\t\t\tctx,', '\n\t\t\tendOnCancel,']) assert.ok(lockCall.includes(line), 'withPhp hands the lock ' + line.trim());
+	const abandon = src.slice(src.indexOf('async function abandonRun('), src.indexOf('phpLock.forceRelease({ epoch: runEpoch });'));
+	assert.ok(abandon.indexOf('endDbRun(dbHandler);') > 0 && abandon.indexOf('endDbRun(dbHandler);') < abandon.indexOf('await '), 'an ended run loses its connection before any await');
+});
+
+// #1359: a lock whose onStuck does what index.js abandonRun does to the lock, and a signal that counts its listeners.
+function cancelHarness(opts = {}) {
+	const c = fakeClock();
+	const events = [];
+	const timers = new Set();
+	const setTimer = (fn, ms) => { const id = c.setTimer(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; };
+	const clearTimer = (id) => { timers.delete(id); c.clearTimer(id); };
+	const lock = createPhpLock({ staleMs: 60000, now: c.now, setTimer, clearTimer, log: (e) => events.push(e), ...opts });
+	const ended = [];
+	const onStuck = (info) => { ended.push({ at: c.now(), ...info }); lock.forceRelease(); };
+	const caller = () => {
+		const ac = new AbortController();
+		const real = ac.signal;
+		let listeners = 0;
+		const signal = {
+			get aborted() { return real.aborted; },
+			addEventListener: (t, f, o) => { listeners++; real.addEventListener(t, f, o); },
+			removeEventListener: (t, f) => { listeners--; real.removeEventListener(t, f); },
+		};
+		return { signal, leave: () => ac.abort(), get listeners() { return listeners; } };
+	};
+	const run = (fn, who, o = {}) => lock.run(fn, { signal: who && who.signal, endOnCancel: true, onStuck, staleAction: 'shed', ...o });
+	return { c, lock, events, ended, caller, run, timers };
+}
+const never = () => new Promise(() => {});
+const turns = async (c) => { await c.advance(0); };
+
+test('#1359: a holder cancelled in a query is ended after 25 s, and the next request runs', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	h.run(never, gone);
+	await turns(h.c);
+	const next = h.run(async () => 'ran', h.caller());
+	gone.leave();
+	await h.c.advance(24999);
+	assert.equal(h.ended.length, 0, 'the run has this long to end itself');
+	await h.c.advance(1);
+	assert.deepEqual(h.ended.map((e) => e.why), ['cancelled']);
+	assert.equal(await next, 'ran');
+	assert.ok(h.events.some((e) => e.event === 'holder-cancelled'));
+});
+
+test('#1359: a holder cancelled with a full queue: waiters that left take no grant, and the rest run', async () => {
+	const h = cancelHarness();
+	const holder = h.caller();
+	h.run(never, holder);
+	await turns(h.c);
+	const ran = [];
+	const callers = Array.from({ length: 20 }, () => h.caller());
+	const results = callers.map((who, i) => h.run(async () => { ran.push(i); return i; }, who));
+	for (let i = 0; i < 20; i += 2) callers[i].leave();
+	assert.equal(h.lock.waiting, 10, 'they leave the queue in the abort itself, with no continuation');
+	holder.leave();
+	await h.c.advance(25000);
+	await h.c.advance(1000);
+	assert.deepEqual(ran, [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]);
+	assert.equal((await results[0]), PHP_SHED);
+	assert.equal(h.events.filter((e) => e.event === 'grant-abandoned').length, 0);
+	assert.equal(h.lock.waiting, 0);
+});
+
+test('#1359: a waiter cancelled after its grant gives it back at once, when its continuation never runs', async () => {
+	const h = cancelHarness({ deliverGrant: () => {} });
+	let free;
+	h.run(() => new Promise((r) => { free = r; }), h.caller());
+	await turns(h.c);
+	const gone = h.caller();
+	h.run(async () => 'never', gone);
+	const next = h.caller();
+	h.run(async () => 'next', next);
+	free();
+	await turns(h.c);
+	gone.leave();
+	assert.equal(h.lock.waiting, 1, 'the next waiter is left');
+	assert.equal(h.events.filter((e) => e.event === 'shed' && e.why === 'disconnect').length, 1);
+	assert.equal(h.events.filter((e) => e.event === 'grant-abandoned').length, 0, 'no 5 s ghost for the one that left');
+	next.leave();
+	assert.equal(h.lock.waiting, 0);
+});
+
+test('#1359: a run that ends by itself leaves no listener and no timer, and is not ended again', async () => {
+	const h = cancelHarness();
+	for (const cancelled of [false, true]) {
+		const who = h.caller();
+		let done;
+		const run = h.run(() => new Promise((r) => { done = r; }), who);
+		await turns(h.c);
+		if (cancelled) who.leave();
+		done('ok');
+		assert.equal(await run, 'ok');
+		assert.equal(who.listeners, 0);
+		assert.equal(h.timers.size, 0);
+	}
+	await h.c.advance(60000);
+	assert.equal(h.ended.length, 0);
+});
+
+test('#1359: the old run that settles late does not release the lock of the run that followed', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	let late;
+	h.run(() => new Promise((r) => { late = r; }), gone);
+	await turns(h.c);
+	gone.leave();
+	await h.c.advance(25000);
+	let done;
+	h.run(() => new Promise((r) => { done = r; }), h.caller());
+	await turns(h.c);
+	let third = false;
+	h.run(async () => { third = true; }, h.caller());
+	late('old');
+	await turns(h.c);
+	await h.c.advance(2000);
+	assert.equal(third, false, 'never two PHP runs: the new run still has the lock');
+	done();
+	await turns(h.c);
+	await h.c.advance(1000);
+	assert.equal(third, true);
+});
+
+test('#1359: when the timer of a cancelled holder does not fire, the next arrival ends it', async () => {
+	const h = cancelHarness({ setTimer: (fn, ms) => (ms === 25000 ? 0 : h.c.setTimer(fn, ms)), clearTimer: () => {} });
+	const gone = h.caller();
+	h.run(never, gone);
+	await turns(h.c);
+	gone.leave();
+	await h.c.advance(29999);
+	h.run(never, h.caller()).catch(() => {});
+	assert.equal(h.ended.length, 0);
+	await h.c.advance(1);
+	const next = h.run(async () => 'ran', h.caller());
+	await turns(h.c);
+	await h.c.advance(1000);
+	assert.equal(h.ended.length, 1);
+	assert.ok(next);
+});
+
+test('#1359: without endOnCancel (a Durable Object run) a caller that leaves does not end the run', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	h.run(never, gone, { endOnCancel: false });
+	await turns(h.c);
+	gone.leave();
+	await h.c.advance(60000);
+	assert.equal(h.ended.length, 0);
+});
+
+test('#1359: the end of a cancelled run frees the lock once, also when it awaits after the release', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	let resume;
+	// As abandonRun does with frame files to delete: the lock is freed, then more work is awaited.
+	const onStuck = async () => { h.lock.forceRelease(); await new Promise((r) => { resume = r; }); };
+	h.run(never, gone, { onStuck });
+	await turns(h.c);
+	let running = false;
+	h.run(() => { running = true; return never(); }, h.caller());
+	let beside = false;
+	h.run(async () => { beside = true; }, h.caller());
+	gone.leave();
+	await h.c.advance(25000);
+	assert.equal(running, true, 'the next run started while the end still waits');
+	resume();
+	await turns(h.c);
+	await h.c.advance(2000);
+	assert.equal(beside, false, 'never two PHP runs');
+});
+
+test('#1359: the timer of a cancelled run that no longer holds the lock ends nothing', async () => {
+	const h = cancelHarness();
+	const gone = h.caller();
+	h.run(never, gone);
+	await turns(h.c);
+	gone.leave();
+	assert.equal(h.lock.forceRelease(), true, 'another path freed the lock first');
+	h.run(never, h.caller());
+	await turns(h.c);
+	await h.c.advance(25000);
+	assert.equal(h.ended.length, 0, 'the run that holds the lock now is not ended');
 });

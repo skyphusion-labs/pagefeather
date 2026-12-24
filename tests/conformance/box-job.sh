@@ -89,7 +89,7 @@
 # AZ_MYSQL_HOST (one of the exact sprint servers, never a pf-mysql* host), AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD. The preflight checks them (and refuses any
 # MYSQL_*, PLACEMENT or other Azure key in creds.env: the job derives those). After the clone, az_provision runs the product's own deploy/azure-mysql/site_db.py create,
 # once per arm tag: database = the site name (<SITE_TAG><x>), a random user, a 40 character password made by python secrets, grants read back and judged. The
-# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus, MYSQL_DATABASE_T, MYSQL_USER_T,
+# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus2, MYSQL_DATABASE_T, MYSQL_USER_T,
 # MYSQL_PASSWORD_T) and into the mask list, never into a log or argv. The admin password is read by az_make_db and az_drop_all into ONE subshell each, never the job env.
 # WP_STORE=preloaded with azure: no lead can preload a database that does not exist yet, so the job loads the sample store itself into the fresh STORE site database
 # (tests/fixtures/load-sample-store.sh, SITE_SOURCE=deploy on approach-a, the mysql client with the vendored CA) after the store site is added (the wp site is a clean WordPress and never gets it).
@@ -148,7 +148,7 @@ DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='
 # az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The job makes each database and user itself (az_make_db). Only the broker's admin triple rides to the box (creds.env, never the job env or argv).
 AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'
 AZ_WAIT_S=${AZ_WAIT_S:-600}; AZ_WAIT_STEP_S=${AZ_WAIT_STEP_S:-10}; AZ_WAIT_TICK_S=${AZ_WAIT_TICK_S:-60}; AZ_WAIT_WHY=""   # a job input (never a secret): the wait for the firewall rule of this box (az_wait_host); the step and tick are test seams
-AZ_PLACEMENT=azure:eastus; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus (deploy/azure-mysql/variables.tf); the broker holds the admin password to AZ_PW_MIN letters and digits
+AZ_PLACEMENT=azure:eastus2; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus2 (deploy/azure-mysql/mr1214*.tfvars, #4039); the broker holds the admin password to AZ_PW_MIN letters and digits
  PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
@@ -554,11 +554,14 @@ deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite'
 grants_guard() {  # grants_guard <origin> <token> <database>: the grants guard (#1545) for a tier that site add does not guard; FAIL CLOSED (MUST 6, F4)
   local f code try=0 rc=1
   f=$(mktemp); chmod 600 "$f"
-  while [ "$try" -lt 3 ]; do
+  # #2748: the one retry rule (pf_grants_retry), read from the release under test. If it cannot be read there is one try: fail closed.
+  # shellcheck source=../../deploy/lib/grants-guard.sh
+  declare -F pf_grants_retry >/dev/null || . "$PFD/deploy/lib/grants-guard.sh"
+  while :; do
     try=$((try + 1))
     code=$(printf 'header = "x-spike-token: %s"\n' "$2" | curl -q -s -K - -m 90 -A pf-box-grants/1 -o "$f" -w '%{http_code}' "$1/_sqlimport?grants=1") || code=000
-    case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
-    break
+    pf_grants_retry "$code" "$try" "$f" || break
+    sleep "${GRANTS_RETRY_S:-10}"
   done
   if [ "$code" != 200 ]; then
     log "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries: the site is REFUSED (fail closed)"
@@ -983,8 +986,9 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
   return $rc
 }
-upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($PFD) over the site the old release built; non-zero = it failed. Runs at the top level of the job (cwd $PFD)
+upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($PFD) over the site the old release built; non-zero = it failed, with the class word in UPG_CLASS. Runs at the top level of the job (cwd $PFD)
   local s=$1 t=$2 line
+  UPG_CLASS=other   # pagefeather#4108: a failure before the deploy has no deploy log to read
   line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s-new" wc | tail -1) || { log "prepare-content FAILED (upgrade)"; return 1; }
   case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line (upgrade): refused"; return 1;; esac
   case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter (upgrade): refused"; return 1;; esac
@@ -995,8 +999,25 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
       a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site update "$s" ) ;;
       *) deploy/wfp/site update "$s" ;;
     esac ) > "$O/upgrade-deploy.log" 2>&1
-  local rc=$?; log "upgrade_deploy_${s}_exit:$rc"
+  local rc=$? c=""
+  if [ "$rc" != 0 ]; then UPG_CLASS=$(upgrade_log_class "$O/upgrade-deploy.log"); c=" class=$UPG_CLASS"; fi
+  log "upgrade_deploy_exit:$rc site=$s$c"   # the site is its own word: joined to the key it can make a run of 32 characters, which the public log withholds
   return $rc
+}
+upgrade_log_class() {  # <upgrade-deploy.log>: ONE word from a FIXED list for a failed upgrade deploy (pagefeather#4108); no log text ever leaves. data-import | build-not-live | unreachable | home-check | upload | build-failed | install, else the word of add_log_class. The patterns are the fixed stop lines of deploy/deploy.sh, deploy/wfp/site and deploy/wfp/lib.sh (wait_site, wait_build)
+  local f=$1 w
+  # a database that may be PARTIAL outranks the failure that started the rollback
+  if LC_ALL=C grep -aqE '^site [^ ]+: (DATA RESTORE FAILED|the data restore FAILED)' "$f" 2>/dev/null; then echo data-import; return 0; fi
+  # the FIRST stop line wins: a rollback that follows prints its own wait lines
+  w=$(LC_ALL=C awk '
+    /^site [^ ]+: upload failed:/ || /^deploy: the upload failed/ { print "upload"; exit }
+    /^the new (build|worker build) [^ ]+ did not go live in / { print "build-not-live"; exit }
+    /^could not reach [^ ]+ to read / || /^site [^ ]+: could not reach [^ ]+ to read the home page/ || /^the site did not answer in [0-9]+ s/ { print "unreachable"; exit }
+    /^site [^ ]+: the site did not answer 200 after the update/ { print "home-check"; exit }
+    /^build\.sh failed:/ || /^prepare\.sh failed/ || /^opcache\.sh failed/ || /^site [^ ]+: the build failed/ { print "build-failed"; exit }
+    /^deploy: the WordPress install failed/ { print "install"; exit }
+  ' "$f" 2>/dev/null)
+  if [ -n "$w" ]; then echo "$w"; else add_log_class "$f"; fi
 }
 upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP. ernst review 6379340184: on a MySQL tier the failed add stopped the tier and removed the site (failed_site_remove), so the retry first needs (F1) the tier.stop THIS add wrote cleared, and only once (F2) the remove is read back as finished: the site is out of ADDED (addsite and failed_site_remove keep that list; it is never hand-edited here). A remove that did not finish means no second add, and finalize removes the site
   local rc la=$O/add-$SITE_WP.log pre_stop=0 jl ADD_CLASS1   # ADD_CLASS1 is local: addsite reads it only during THIS call
@@ -1056,7 +1077,7 @@ upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content go
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py seed "$O/upgrade-before.json" ) > "$O/upgrade-seed.log" 2>&1
   rc=$?; log "arm upgrade_seed_exit:$rc"
   [ $rc = 0 ] || { jobfail "arm upgrade: the seed on the old release failed (exit $rc)"; return 1; }
-  upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of $PF_SHA over the site failed"; return 1; }
+  upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of ${PF_SHA:0:12} over the site failed class=$UPG_CLASS"; return 1; }   # a full 40-hex sha makes the public line "[withheld: long token]" (#4108)
   ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$UPGRADE_DB_VERSION" EXPECT_DB_MODE="$UPGRADE_DB_MODE"; export ADMIN_PASSWORD B EXPECT_DB_VERSION EXPECT_DB_MODE; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py check "$O/upgrade-before.json" "$O/upgrade-after.json" ) > "$O/upgrade-check.log" 2>&1
   rc=$?; UPG_WIN_END=$(date -u +%FT%TZ); log "arm upgrade_check_exit:$rc window end $UPG_WIN_END"
   [ $rc = 0 ] || jobfail "arm upgrade: the check after the upgrade failed (exit $rc)"
@@ -1180,7 +1201,7 @@ open(os.environ["ROOT"] + "/fixture.url", "w").write(u)
 PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
-add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | wrangler | mysql | timeout | empty | other (pagefeather#3026)
+add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | ocv-status | ocv-install | ocv-readback | wrangler | mysql | timeout | empty | other (pagefeather#3026)
   local f=$1 g l low re='answered HTTP ([0-9][0-9][0-9]) after'
   l=$(grep -a -v '^[[:space:]]*$' "$f" 2>/dev/null | tail -n 1 | tr -d '\r')
   [ -n "$l" ] || { echo empty; return 0; }
@@ -1190,6 +1211,10 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     case ${BASH_REMATCH[1]} in 404) echo grants-404;; 5*) echo grants-5xx;; *) echo grants-other;; esac; return 0
   fi
   if grep -aq '^grants guard: ' "$f" 2>/dev/null || grep -aqF 'the MySQL user is REFUSED (the grants guard' "$f" 2>/dev/null; then echo grants-other; return 0; fi
+  # a_ocv_install's own stop lines (pagefeather#4070): site.sh prints a general line after them, so they are read from the whole log
+  if grep -aq '^versions table: the status ' "$f" 2>/dev/null; then echo ocv-status; return 0; fi
+  if grep -aq '^versions table: the install failed' "$f" 2>/dev/null; then echo ocv-install; return 0; fi
+  if grep -aq '^versions table: installed, but the read-back' "$f" 2>/dev/null; then echo ocv-readback; return 0; fi
   low=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]')
   case $low in
     *wrangler*|*'[error]'*|*'cloudflare api'*) echo wrangler;;
@@ -1230,7 +1255,7 @@ addsite() {  # addsite <site> <suite>
   if [ $rc != 0 ]; then   # pagefeather#3026: the class word is the only channel for the add log's cause; pagefeather#3055: exit 42 is the job's own grants guard (the add log is the log of a deploy that PASSED), pagefeather#3054: class1 only from the fixed list
     local cls c1=""
     if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi
-    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
+    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
     jobfail "site add $s failed (exit $rc) class=$cls$c1"
   fi
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused

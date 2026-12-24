@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sqliteStore } from '../../management/sqlite.mjs';
 import { issueToken } from '../../management/auth.mjs';
-import { operationStore } from '../../management/operations.mjs';
-import { approvalStore } from '../../management/approvals.mjs';
+import { operationStore, approvalStore } from '../../management/fixtures/store-v1.mjs';
 
 test('restart preserves unknown and partial outcomes without replay', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pf-recovery-'));
@@ -14,8 +13,8 @@ test('restart preserves unknown and partial outcomes without replay', () => {
   let store;
   try {
     store = sqliteStore(path);
-    store.db.exec(readFileSync(new URL('../../management/schema.sql', import.meta.url), 'utf8'));
-    store.db.exec("INSERT INTO tenants VALUES ('t'),('other'); INSERT INTO principals VALUES ('t','requester'),('t','approver'),('other','requester'); INSERT INTO sites VALUES ('t','site'),('other','site'); INSERT INTO grants VALUES ('t','requester','site','sites.write'),('t','approver','site','operations.approve')");
+    store.db.exec(readFileSync(new URL('../../management/fixtures/schema-v1.sql', import.meta.url), 'utf8'));
+    store.db.exec("INSERT INTO tenants VALUES ('t'),('other'); INSERT INTO principals VALUES ('t','requester'),('t','approver'),('other','requester'); INSERT INTO sites (tenant, id) VALUES ('t','site'),('other','site'); INSERT INTO grants VALUES ('t','requester','site','sites.write'),('t','approver','site','operations.approve')");
     const requester = issueToken(), approver = issueToken(), replacement = issueToken();
     const token = store.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)');
     token.run(requester.digest, 't', 'requester', 1000);

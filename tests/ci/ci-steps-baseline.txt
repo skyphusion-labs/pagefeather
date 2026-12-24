@@ -7,6 +7,7 @@ uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
 Warm the Terraform provider cache (bounded retry, #2071)
 Fetch the SQLite driver
 Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
+Service images come from our GHCR mirror, pinned by digest (#3713)
 HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
 Fetches from github.com retry, bounded, and a real failure still fails (#3084)
 PHP syntax
@@ -106,6 +107,7 @@ spike and snapshot tokens compare in constant time (#1431)
 b-dosql the Pages entrypoint stamps its render time, so a cached copy can be told from a fresh one (#628)
 b-dosql a shorter edge TTL for product pages, off by default, and the mark never leaves (#628 C2)
 b-dosql a memory reset is not an overload (issue #335)
+a read with a method override is not sent twice and gets no retry advice (pagefeather#4037)
 a memory-reset retry re-sends the request body (issue #1352)
 a doubled slash redirects only GET, HEAD and OPTIONS (issue #1005)
 b-dosql a PHP object that does not start answering fails fast (issue #605)
@@ -114,6 +116,7 @@ b-dosql the front keeps the object's write-loss kind, no false memory label (iss
 b-dosql a request with lost writes holds its mail (issue #368)
 b-dosql bundle file trace, route classes (issue #394 M0)
 b-dosql file-trace.sh bounds every request and names a hung URL (issue #1316)
+a build step whose local server hangs runs once more on a fresh server (issue #4132)
 b-dosql OPcache split into warm and boot (issue #394 L1)
 b-dosql every OPcache file to packs in cold-boot read order, opcache.zip empty, no boot pack (issue #563)
 The hot set is profiled on the admin screens and the front, and a page that errors stops the build (issue #582 E3)
@@ -248,9 +251,11 @@ uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
 Azion v6 Terraform provider tests
 uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=26]
 Direct Azure MySQL transport and Worker render (#3709)
+research/repeat-4380 harness (#4380)
 research/bunny-edge tests (#1867)
 research/wasi-edge tests
 Azion staging guard tests
+research/repeat-4380 client tests (#4380)
 tools/box throwaway box tool, part 1 of 3 (issue #1327)
 tools/box throwaway box tool, part 2 of 3 (issue #1327)
 tools/box throwaway box tool, part 3 of 3 (issue #1327)
@@ -303,6 +308,7 @@ The persistent object cache keeps a site namespace and drops options on every st
 site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
 php-wasm calls no export that cannot suspend; our code reads no site .php directly (issue #569)
 The undo log and the request frame on node:sqlite, #60's first CI coverage (issue #352)
+A failed frame close is rolled back by the next request in the same object (#3990)
 The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
 /_activate names the database failures of its own run (#744)
 pagefeather npm package, exact file list, bin, main guard, each check shown red (pagefeather#2003)
@@ -314,4 +320,6 @@ deploy/wfp temp tests on Python 3.12 (issue #644)
 The cibox-run mutants, every box path decision proven by a planted defect (#2692, #2812)
 Management API tests (Deno)
 Controller state transfer guards, named mutants (#3592)
+Management write routes, named mutants (#3234)
+Management passkeys, named mutants (#3865)
 Independent integration checks on merged components

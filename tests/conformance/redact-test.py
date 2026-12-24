@@ -2,6 +2,7 @@
 """tests/conformance/redact.py (#1291, #1573): URL userinfo, Authorization values and WordPress auth cookies are redacted,
 a clean text is unchanged, and the scanner of docs/engineering/conformance.md goes red on a leaked cookie and green on the redacted text."""
 import os, re, sys
+from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import redact
@@ -92,31 +93,31 @@ except ValueError:
 ok("an empty values file loads (no values)", short_ok)
 d = tempfile.mkdtemp(prefix="redact-test-")
 try:
-    vf = os.path.join(d, "v"); open(vf, "w").write(V + "\n")
+    vf = os.path.join(d, "v"); Path(vf).write_text(V + "\n")
     out = os.path.join(d, "out"); os.mkdir(out)
-    open(os.path.join(out, "a.log"), "w").write("seen %s here\n" % base64.b64encode(("admin:" + V).encode()).decode())
-    open(os.path.join(out, "trace.zip"), "wb").write(b"PK\x03\x04")
-    open(os.path.join(out, "state.dat"), "w").write("cookie jar\n")
-    open(os.path.join(out, "x.json"), "wb").write(b"\0{}")
+    Path(os.path.join(out, "a.log")).write_text("seen %s here\n" % base64.b64encode(("admin:" + V).encode()).decode())
+    Path(os.path.join(out, "trace.zip")).write_bytes(b"PK\x03\x04")
+    Path(os.path.join(out, "state.dat")).write_text("cookie jar\n")
+    Path(os.path.join(out, "x.json")).write_bytes(b"\0{}")
     os.symlink("/etc/hosts", os.path.join(out, "ln.log"))
     os.symlink(d, os.path.join(out, "lndir"))          # N2: a symlink to a DIRECTORY
     os.mkfifo(os.path.join(out, "pipe.log"))            # N2: a FIFO with an allowlisted name
-    open(os.path.join(out, "rows-p05.jsonl"), "w").write('{"slug": "p05", "k": "%s"}\n' % V)   # S2H3: the harness rows file ships, masked
-    open(os.path.join(out, "rows-site-b.jsonl"), "w").write('{"slug": "p06"}\n')
+    Path(os.path.join(out, "rows-p05.jsonl")).write_text('{"slug": "p05", "k": "%s"}\n' % V)   # S2H3: the harness rows file ships, masked
+    Path(os.path.join(out, "rows-site-b.jsonl")).write_text('{"slug": "p06"}\n')
     for bad in ("other.jsonl", "rows.jsonl", "rows-.jsonl", "xrows-p05.jsonl", "rows-p05.jsonl.bak", "rows-p05.JSON1", "events.jsonl"):
-        open(os.path.join(out, bad), "w").write('{"slug": "p05"}\n')
-    os.mkdir(os.path.join(out, "sub")); open(os.path.join(out, "sub", "notes.jsonl"), "w").write("{}\n")
+        Path(os.path.join(out, bad)).write_text('{"slug": "p05"}\n')
+    os.mkdir(os.path.join(out, "sub")); Path(os.path.join(out, "sub", "notes.jsonl")).write_text("{}\n")
     rc = redact.main(["--values-file", vf, "--enforce", out])
     left = sorted(os.listdir(out))
     ok("--enforce keeps the allowlisted text file and exactly the harness rows files, nothing else with .jsonl", rc == 0 and left == ["a.log", "rows-p05.jsonl", "rows-site-b.jsonl", "sub"])
     ok("--enforce deleted the other .jsonl inside a subdirectory", os.listdir(os.path.join(out, "sub")) == [])
-    ok("--enforce masked the planted secret inside the rows file", V not in open(os.path.join(out, "rows-p05.jsonl")).read() and "***" in open(os.path.join(out, "rows-p05.jsonl")).read())
-    ok("--enforce masked the value inside the kept file", V not in open(os.path.join(out, "a.log")).read() and "***" in open(os.path.join(out, "a.log")).read())
-    short = os.path.join(d, "short"); open(short, "w").write("abc\n")
+    ok("--enforce masked the planted secret inside the rows file", V not in Path(os.path.join(out, "rows-p05.jsonl")).read_text() and "***" in Path(os.path.join(out, "rows-p05.jsonl")).read_text())
+    ok("--enforce masked the value inside the kept file", V not in Path(os.path.join(out, "a.log")).read_text() and "***" in Path(os.path.join(out, "a.log")).read_text())
+    short = os.path.join(d, "short"); Path(short).write_text("abc\n")
     ok("a secret shorter than 6 characters is refused (exit 2)", redact.main(["--values-file", short, out]) == 2)
     ok("a missing values file is refused (exit 2)", redact.main(["--values-file", os.path.join(d, "none"), out]) == 2)
     # without --enforce the old behaviour holds: a binary stays
-    open(os.path.join(out, "t2.zip"), "wb").write(b"PK")
+    Path(os.path.join(out, "t2.zip")).write_bytes(b"PK")
     redact.main([out])
     ok("without --enforce a binary file stays (the collect step is unchanged)", os.path.exists(os.path.join(out, "t2.zip")))
 finally:

@@ -1,5 +1,17 @@
 # The parallel conformance broker (mr1214)
 
+## Run boundaries (#2835)
+
+The caller supplies the owning run stem separately from the object key.
+The signer checks the lane and the full `box/<stem>/` prefix. It rejects
+dot segments. A sibling run in the same lane cannot share this prefix.
+
+Both scan paths take token values and IDs from all boxes held by this
+process. Each box is read under its own lock. This is a snapshot per box.
+A later COLLECT process cannot recover values that START already erased.
+For class (b), the sweep logs the scope, resource kind and count. A sweep
+without a run stem uses the lane prefix. It omits names and credentials.
+
 Issue #2545, epic #2548. Since #2760 the START and COLLECT workflows import it (see the next section); it is not part of the product. It runs the conformance boxes of one **lane** at a time, several boxes at once, on a Cloudflare account that
 also holds the live stack. Its controls are ernst's threat model TM-MR1214 (#2548, comment 7716275667). Each MUST that this file carries has a unit test with a red case.
 
@@ -70,7 +82,7 @@ The ids above are fake. The account of a lane is data: two lanes may share an ac
 the production account (`FORBIDDEN_ACCOUNT_PREFIXES`) until a written decision lifts it. `zone: true` is the one lane whose boxes may use the zone (serial zone kinds only).
 
 Historical, before #2760. Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every lane on it); per lane, `lane-<letter>/{mint.tok, sweep.tok, kinds.json, perm_allow.json}`, and
-`azure-admin-<server>.env` for an azure kind (one per sprint server of the lane; an old `azure-admin.env` in the lane dir refuses the start). Each lane also has its own `run_root/lane-<letter>` state dir.
+`azure-admin-<server>.env` for an azure kind (one per sprint server of the lane; the broker refuses the retired `azure-admin.env` input even if the per-server input is present). Each lane also has its own `run_root/lane-<letter>` state dir.
 
 ## What the broker does (summary)
 
@@ -121,8 +133,23 @@ Historical, before #2760. Lead files (`lead_dir`): `baseline_<account8>.json` pe
 Each job is checked again when it is taken: the file must be a job of the receipt (the attempt id is the job name) and its sha256 must be the receipt's. A changed job is refused. The box
 of a job is the receipt's `boxes[job]`; a job of another lane is skipped.
 
-What the broker does not check from the receipt: `kinds` (the preflight's `SITE_KIND` values are not the lead's `kinds.json` rows; the rows are bound by `kinds_sha256`), `fixtures_sha256`
-(the broker has no fixture inventory; it checks the shape only), and `round`.
+The receipt's `kinds` map records each job's `SITE_KIND`. The assignment
+selects a row in the lead's `kinds.json`. Several rows can use the same
+site kind. The `kinds_sha256` check covers the file bytes. It does not
+tell the broker whether a job can use Azure.
+
+For each Azure assignment in this lane, startup checks the receipt's
+`SITE_KIND` and requires a host (#2841). Only `a` and `approach-a` pass.
+The broker refuses both SQLite tiers and unknown tiers before minting.
+A plain assignment cannot carry a host.
+
+Format 3 has no separate provider field. In `preflight.py`, `host_problems`
+requires a host for `MYSQL_PROVIDER=azure` and refuses one for other
+providers. Run `python3 -I tests/conformance/broker/run_tests.py` to
+check the two allowed tiers and the three refusals.
+
+The broker checks only the shape of `fixtures_sha256` because it has no
+fixture inventory. It does not check `round`.
 
 The preflight (#2552) writes this format since #2562: it reads the lead's `lanes.json` with `read_lanes`, takes the lane letters, full account ids, prefixes and caps from it, and runs `verify_receipt` itself before it writes the receipt (`preflight.py`, check `broker-accepts-receipt`).
 
@@ -155,10 +182,31 @@ TM-RC1212 and TM-v3 numbers.
   remain); the single run lock; `is_sprint_name` (the grammar is `mr1214[a-z]-bNN`).
 * Changed: the Azure host rule from a pattern to the one exact host; the sweep from the whole account to one box; token names to `<stem>-cf`; the selftest (607 controls) and the mutation list.
 
+## Run the baseline tests alone (#3104)
+
+From `tests/conformance/broker/tests`, run
+`python3 -m unittest test_baselines`. The refusal case uses
+`unittest.mock.patch.dict` to replace the constants for that test.
+The module imports its own mock support so the check also works when
+it runs first. This test uses local fixtures only.
+
 ## Known limits
 
-* Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. The first live box is the real check: it is the first canary round of the conformance workflows.
+* Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. For live canary evidence, see the [round results](../../../docs/results.md) for `cq5a23` and `cq61u7`.
 * The names of a box depend on the product reading `NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE`, `WFP_PROBE` and `WFP_STATE_BUCKET` and on `box-job.sh` building names that start with the
   stem. The broker checks the names it sees in the account after the fact (class b and d), not the names a job would have made.
 * The lead's read tokens and the baseline files are lead data; `make_lead_baselines.py` can only refuse a shape it can see.
 * The dead PlanetScale helpers, and some rc1212 doc strings, are parked on #1805.
+
+### Check the Azure inputs (#2840)
+
+Run `python3 -I tests/conformance/broker/run_tests.py` from the repo root.
+At 4ae2849e the receipt has format 3. It binds the hosts to jobs.
+The assigned kind comes from `assign.json`. The broker reads credentials
+from the inputs passed to it. It does not scan a lane directory.
+
+In `tests/test_preflight.py`, the valid server and input allow startup.
+The negative controls remove either server input, omit a required host,
+give a paid box a server from lane w, or add the retired shared input.
+The last case passed startup at 4ae2849e. The broker now refuses it before minting.
+These tests use local fixtures and make no claim about a live server.

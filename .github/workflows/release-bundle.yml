@@ -151,6 +151,11 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/published"; mkdir -p "$d/modules"
           gh release download "$TAG" --dir "$d"
+          # What is attested must be what was built (#3855). The b-dosql sums file is the one build-bundle.sh wrote.
+          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+          # The same comparison for the approach-A sums file.
+          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
+          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
           (cd "$d" && sha256sum -c SHA256SUMS)
           for m in $(node -e 'for (const x of require(process.argv[1]).modules) console.log(x.name)' "$d/manifest.json"); do cp "$d/$m" "$d/modules/"; done
           node deploy/release/bundle-cli.mjs verify "$d/modules" "$d/manifest.json"
@@ -164,7 +169,6 @@ jobs:
           for f in NOTICE SOURCE LICENSES.tar.gz a.NOTICE a.SOURCE a.LICENSES.tar.gz; do
             [ -f "$d/$f" ] || { echo "::error::published release is missing $f (#584)"; exit 1; }
           done
-          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
           echo "published and verified: $TAG (b-dosql, approach A and WASIX)"
       - name: Attest a.SHA256SUMS (the npm package pins its digest, #2006)
         # Subject: the file just downloaded and verified above, not a rebuilt copy.

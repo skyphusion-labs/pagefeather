@@ -39,8 +39,8 @@ import { dirname, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
-import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, buildScriptForm } from './ops.mjs';
-import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
+import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, installCacheWarning, buildScriptForm } from './ops.mjs';
+import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
@@ -48,6 +48,7 @@ import { loadLocalPacks, emptyZipModules } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { providerFromHost } from './provider-caps.mjs';
+import { mysqlTransport } from './mysql-transport.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
@@ -215,7 +216,7 @@ async function call(ctx, method, path, body, idempotent = false) {
 // Follow only pagination parameters from the response. Every request keeps the original account path and filter.
 // `noneWhen(r)` (optional) names ONE failed first answer that means "this list is empty" (pagefeather#3208). Every other failure is null.
 // `onFail(r, note)` (optional, pagefeather#3214) is told the failed response, or a note for a list that read but did not add up.
-async function listInventory(ctx, path, noneWhen = null, onFail = null) {
+export async function listInventory(ctx, path, noneWhen = null, onFail = null) {
   const [base, query] = path.split('?');
   const params = new URLSearchParams(query);
   const seen = new Set();
@@ -325,21 +326,39 @@ function resumeCommand(a) {
 export const kindOf = (bindings) => {
   const wp = bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime');
   const a = bindings.some((b) => b.type === 'hyperdrive');
+  const hasSelector = bindings.some(b => b.name === 'MYSQL_TRANSPORT' || b.name?.startsWith('MYSQL_DIRECT_'));
+  if (hasSelector) return !wp && mysqlTransport(bindings) ? 'a' : null;
   return wp && a ? null : wp ? 'wp' : a ? 'a' : null;
 };
+
+// ---------------------------------------------------------------- the made list (pagefeather#4326)
+
+// The steps of `site add` that can leave something in the account or on the site. A word goes into io.made BEFORE its
+// request is sent, because a lost reply may mean the thing was made. It comes out only when the command has proof that
+// nothing is there. The --json envelope of `site add` on cloudflare carries the list as `made` (site-command.mjs).
+export const MADE_STEPS = Object.freeze(['probe', 'reservation', 'database', 'bucket', 'kv', 'packs', 'script', 'route', 'install']);
+function mayExist(io, ...words) {
+  if (io.made) for (const word of words) if (!io.made.includes(word)) io.made.push(word);
+}
+function isGone(io, word) {
+  const at = io.made ? io.made.indexOf(word) : -1;
+  if (at >= 0) io.made.splice(at, 1);
+}
 
 // ---------------------------------------------------------------- the plan probe (port of deploy/lib/plan-check.sh, #2197)
 
 // { state: 'free' | 'paid' | 'unknown', detail }. The probe Worker is treated as MADE from before the PUT; only code 100328 on a
 // 4xx clears that. Whenever it may exist it is deleted and read back 404, or the error names it for a hand delete.
-export async function planProbe(ctx, io, say) {
-  const name = `${PROBE_PREFIX}${randomBytes(6).toString('hex')}`;
+// With a retry file the name holds the nonce of the attempt, so a probe that a killed run left is the one the rerun deletes.
+export async function planProbe(ctx, io, say, nonce) {
+  const name = `${PROBE_PREFIX}${nonce || randomBytes(6).toString('hex')}`;
   const path = `/accounts/${ctx.acct}/workers/scripts/${name}`;
   const metadata = { main_module: 'worker.mjs', compatibility_date: COMPAT, limits: { cpu_ms: PLAN_CPU_MS } };
   const form = buildScriptForm(metadata, [{ name: 'worker.mjs', content: 'export default { fetch () { return new Response("plan check"); } };\n' }]);
   say(`plan check (#2197): is this account on Workers Paid? One probe upload, ${name}, deleted at once.`);
   let made = true;
   let result;
+  mayExist(io, 'probe');
   try {
     const r = await call(ctx, 'PUT', path, form);
     const codes = (r.errors || []).map((e) => e.code);
@@ -348,6 +367,7 @@ export async function planProbe(ctx, io, say) {
     else result = { state: 'unknown', detail: `HTTP ${r.status || 'none'}, Cloudflare error code(s) ${codes.join(',') || 'none'}` };
   } finally {
     if (made) await cleanProbe(ctx, io, name, path);
+    isGone(io, 'probe');
   }
   return result;
 }
@@ -499,6 +519,11 @@ function readRetryRecord(path) {
 
 const retryNonce = /^[a-f0-9]{20}$/;
 const retryTagPrefix = 'pagefeather-add-';
+const retryNonceOf = (tags) => {
+  const found = tags.filter((tag) => tag.startsWith(retryTagPrefix));
+  const nonce = found.length === 1 ? found[0].slice(retryTagPrefix.length) : '';
+  return retryNonce.test(nonce) ? nonce : null;
+};
 const retryName = (name, nonce) => nonce ? `${name}-${nonce}` : name;
 
 function unlinkRetryFile(path) {
@@ -512,6 +537,41 @@ function checkRetryTarget(ctx, a, state) {
     refuse(`Retry file ${a.retryFile} belongs to a different site, account or configuration, or could not be verified.`);
   }
 }
+
+// What an earlier run of this attempt can have left, read from its files. Nothing is written or sent, and it never
+// throws. site-command.mjs calls it before anything can stop the run. name is null when the words do not say it.
+// With a claim file each run that is not --resume sends the probe again. A run writes the upload marker only after its
+// own probe read back gone, and no run sends a probe after that.
+export function noteEarlierRun(io, env, path, name) {
+  let record = null;
+  try { record = readRetryRecord(path); }
+  catch (e) { if (e.code === 'ENOENT') return; } // a record that cannot be read proves nothing: the markers below decide
+  if (record && name && record.name !== name) return;
+  const kv = record?.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
+  if (existsSync(`${path}.upload`)) mayExist(io, 'reservation', 'bucket', ...kv, 'packs', 'script', 'route', 'install');
+  else if (existsSync(`${path}.claim`)) mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');
+  else mayExist(io, 'probe', 'reservation');
+}
+
+// A private file of this attempt: its text, or null when there is none. Only called for a file that the retry record names.
+function heldFile(path) {
+  try { return readPrivateRetryFile(path); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+
+// An empty file is from a stop between its create and its write. It is filled where it is: this run did not make it, so
+// this run does not delete it.
+function fillEmptyFile(path, text) {
+  const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW);
+  try {
+    if (fstatSync(fd).size !== 0) refuse(`worker add: ${path} changed while it was read. It is not written over.`);
+    writeSync(fd, text);
+  } finally { closeSync(fd); }
+}
+
+// Exactly what genSecret(16) and genSecret(24) write. Another kind of secret in a recorded path is never taken over.
+const ADMIN_PASSWORD = /^[0-9a-f]{32}$/;
+const SITE_TOKEN = /^[0-9a-f]{48}$/;
 
 async function withRetryFile(ctx, a, io, fn) {
   if (!a.retryFile) return fn(null);
@@ -528,7 +588,7 @@ async function withRetryFile(ctx, a, io, fn) {
     catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
 
-    let state;
+    let state; let earlier = true;
     const target = retryTarget(ctx, a);
     try {
       state = readRetryRecord(path);
@@ -536,6 +596,12 @@ async function withRetryFile(ctx, a, io, fn) {
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
       if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
+      earlier = false;
+      // The record is written only when neither private file is there. So a later run can trust that a file at a
+      // recorded path is from this attempt, and take it over.
+      for (const [file, open] of [[a.adminFile, openAdminFile], [a.tokenFile, openTokenFile]]) {
+        if (lstatSync(resolve(file), { throwIfNoEntry: false })) open(file); // refuses
+      }
       state = { ...target, nonce: randomBytes(10).toString('hex'),
         adminFile: resolve(a.adminFile), tokenFile: resolve(a.tokenFile) };
       newRetryRecord(path, state);
@@ -553,6 +619,9 @@ async function withRetryFile(ctx, a, io, fn) {
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const code = await fn({
       nonce: state.nonce, workerId,
+      // The files of an earlier run of this attempt. null: write a new one.
+      heldAdmin: () => (earlier && state.adminFile === resolve(a.adminFile) ? heldFile(state.adminFile) : null),
+      heldToken: () => (earlier && state.tokenFile === resolve(a.tokenFile) ? heldFile(state.tokenFile) : null),
       reserve: Boolean(state.tokenFile), // a retry record from before #3040 may have no token file: it keeps the path without a reservation
       saveClaim: (id) => newRetryRecord(claim, { id, nonce: state.nonce }),
       beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
@@ -574,24 +643,43 @@ async function withRetryFile(ctx, a, io, fn) {
   }
 }
 
-async function addCmd(ctx, a, env, io) {
-  if (a.resume) return withRetryFile(ctx, a, io, (retry) => resumeInstall(ctx, a, env, io, retry));
+// The admin password of this add: the one an earlier, killed run of the same attempt saved, or a new one. made says
+// that this run made the file with the exclusive create, and only such a file may this run delete.
+function adminPasswordFor(a, retry) {
+  const held = retry?.heldAdmin() ?? null;
+  if (held) {
+    let saved;
+    try { saved = JSON.parse(held); } catch { saved = null; }
+    if (saved?.user === 'admin' && saved.site === a.name && ADMIN_PASSWORD.test(saved.password)) return { password: saved.password, made: false };
+  }
   const adminPassword = genSecret(16);
-  const fd = openAdminFile(a.adminFile);
-  try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`); }
+  const line = `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`;
+  if (held === '') { fillEmptyFile(a.adminFile, line); return { password: adminPassword, made: false }; }
+  const fd = openAdminFile(a.adminFile); // a file that is there and was not accepted above is refused here
+  try { writeSync(fd, line); }
   catch (e) {
     try { closeSync(fd); } catch { /* closed or never usable */ }
     try { unlinkSync(a.adminFile); } catch { /* it is gone */ }
     throw new Refusal(`worker add: the admin password could not be written to ${a.adminFile} (${(e && e.code) || 'error'}). Nothing was made.`);
   }
   closeSync(fd);
+  return { password: adminPassword, made: true };
+}
+
+async function addCmd(ctx, a, env, io) {
+  if (a.resume) return withRetryFile(ctx, a, io, (retry) => resumeInstall(ctx, a, env, io, retry));
   let installStarted = false;
+  let ours = false; // this run made the admin file, so a refusal may remove it
   const onInstallStart = () => { installStarted = true; };
   try {
-    return await withRetryFile(ctx, a, io, (retry) => addRun(ctx, a, env, io, adminPassword, retry, onInstallStart));
+    return await withRetryFile(ctx, a, io, (retry) => {
+      const admin = adminPasswordFor(a, retry);
+      ours = admin.made;
+      return addRun(ctx, a, env, io, admin, retry, onInstallStart);
+    });
   } catch (e) {
     if (installStarted) io.err(`worker add: keep ${a.adminFile}; the saved attempt or WordPress may need that password.`);
-    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
+    else if (ours) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
     throw e;
   }
 }
@@ -640,13 +728,13 @@ export function requireAbsent(own, a) {
     refuse(`worker restore: ${a.name} already exists and is a Pagefeather site. Restore into a new name with worker restore <new name> and the original backup. Nothing was made.`);
   }
   if (own.state !== 'absent') {
-    refuse(`worker ${a.verb === 'restore' ? 'restore' : 'add'}: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
+    refuse(`worker ${a.verb === 'restore' ? 'restore' : 'add'}: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.${own.emptyReservation ? ' See "Cancel an empty reservation" in docs/guide/operator.md.' : ''}`);
   }
 }
 
 // pagefeather#3201: the object cache default by plan. Workers Free caps KV at 1,000 PUTs and 1,000 DELETEs a day, and the L2 object cache
-// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF and no OC_KV namespace is made.
-// Paid is unchanged. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
+// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF. Since pagefeather#2648 the L2
+// is off by default on Paid too; only OBJECT_CACHE_L2=on makes an OC_KV namespace. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
 const CACHE_SWITCH = /^(on|off)$/;
 // pagefeather#3212: the PACK_STORE default by plan, the CLI copy of deploy/deploy.sh's rule (deploy/lib/pack-store.sh; the message below is
 // that file's, word for word). Free or an unknown plan: on (the store is what lets WooCommerce activate under the fetch cap of 50, #3196).
@@ -668,29 +756,30 @@ export function objectCacheDefaults(state, env = {}) {
   const set = (name) => (env[name] === 'on' || env[name] === 'off' ? env[name] : undefined);
   const paid = state === 'paid';
   const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off'); // undefined: the var is not sent, as today
-  const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');
+  const l2 = set('OBJECT_CACHE_L2') ?? 'off';
   const chose = (name, value, fromEnv) => (fromEnv ? `${name}=${value} (from your environment)` : `${name}=${value}`);
   const line = `worker add: object cache ${chose('OBJECT_CACHE', cache ?? 'on', set('OBJECT_CACHE') !== undefined)}, ${chose('OBJECT_CACHE_L2', l2, set('OBJECT_CACHE_L2') !== undefined)}. `
-    + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
+    + (state === 'paid' ? 'The plan read is Workers Paid: the persistent object cache (OBJECT_CACHE_L2) is off by default (docs/guide/start-here.md).'
       : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
         : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
   const ps = packStoreDefault(state, env);
-  return { cache, l2, packStore: ps.value, line: `${line} ${ps.note}.` };
+  return { cache, l2, l2Set: set('OBJECT_CACHE_L2'), packStore: ps.value, line: `${line} ${ps.note}.` };
 }
 
-// Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
-export function applyObjectCache(bindings, { cache, l2, packStore }) {
-  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === 'PACK_STORE')));
-  if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
+// Applies the switches to a b-dosql binding set: the L2 var and the optional OBJECT_CACHE var. OC_KV is there only with L2 on.
+export function applyObjectCache(bindings, { cache, l2, l2Set, packStore }) {
+  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === OC_L2_RECORD || b.name === 'PACK_STORE')));
   const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
   if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
+  if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });
   if (packStore) vars.push({ type: 'plain_text', name: 'PACK_STORE', text: packStore }); // #3212
   const at = out.findIndex((b) => b.type !== 'plain_text');
   out.splice(at < 0 ? out.length : at, 0, ...vars);
   return out;
 }
 
-async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
+async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
+  const adminPassword = admin?.password ?? null; // a restore passes no admin file
   const out = io.out; const err = io.err;
   const nowOf = io.now || Date.now;
   const own = await ownership(ctx, a.name);
@@ -698,6 +787,8 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   let claimed = retry?.reserve ? await readClaim(ctx, a.name) : undefined;
   if (claimed) claimed = requireClaim(claimed, retry);
   if (retry?.workerId && !claimed) refuse('The original Worker reservation is missing. No Worker was changed.');
+  if (claimed) mayExist(io, 'reservation');
+  else if (retry?.reserve) isGone(io, 'reservation'); // the complete list has no reservation, and no saved Worker ID says there was one
   if (!claimed) requireAbsent(own, a);
   let provider = env.HYPERDRIVE_PROVIDER || undefined;
   if (a.kind === 'a' && a.hyperdrive) {
@@ -712,7 +803,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
   }
   if (a.kind === 'a') { // P1: the first WRITE of the command, before any bucket, namespace or script
-    const plan = await planProbe(ctx, io, err);
+    const plan = await planProbe(ctx, io, err, retry?.nonce);
     if (plan.state === 'free') refuse(FREE_TEXT);
     if (plan.state !== 'paid') throw new Error(`could not tell Free from Paid: ${plan.detail}. Nothing else was started.`);
   }
@@ -723,19 +814,29 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   let ocDefaults = null;
   if (a.kind === 'wp') { // pagefeather#3201: the plan is read before the first create (after the refusals that make no write), as for kind a; Free is allowed here
     objectCacheDefaults('paid', env); // a bad OBJECT_CACHE value is refused before the probe writes anything
-    const plan = await planProbe(ctx, io, err);
+    const plan = await planProbe(ctx, io, err, retry?.nonce);
     ocDefaults = objectCacheDefaults(plan.state, env);
     err(ocDefaults.line);
   }
   let onboarded = null; let versionsOn = false;
-  const fd = openTokenFile(a.tokenFile);
-  const spike = genSecret(24);
-  try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
+  const held = retry?.heldToken() ?? null;
+  let spike = held?.trim();
+  let madeToken = false; // as for the admin file: only a file that this run made may this run delete
+  if (!spike || !SITE_TOKEN.test(spike)) {
+    spike = genSecret(24);
+    if (held === '') fillEmptyFile(a.tokenFile, `${spike}\n`);
+    else {
+      const fd = openTokenFile(a.tokenFile); // a file that is there and was not accepted above is refused here
+      madeToken = true;
+      try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
+    }
+  }
   const made = [];
   let uploadStarted = false;
   let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
   try {
     if (a.kind === 'a' && a.planetscale) { // O2: after the plan probe above, before the first create
+      mayExist(io, 'database');
       onboarded = await onboardFor(ctx, a, env, io, err, made);
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
@@ -743,6 +844,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
     if (retry?.reserve) {
       if (!claimed) {
+        mayExist(io, 'reservation');
         const created = await call(ctx, 'POST', `/accounts/${ctx.acct}/workers/workers`, {
           name: a.name, tags: [retryTagPrefix + retry.nonce],
         });
@@ -756,7 +858,9 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       made.push(`reserved Worker ${a.name}`);
     }
     const bucket = retryName(mediaBucketFor(a.name), retry?.nonce);
+    mayExist(io, 'bucket');
     const b = await createR2Bucket(ctx, bucket);
+    if (b.created !== true && !retry) isGone(io, 'bucket'); // it was there before this run; the refusal below names it
     refuseAdoption('r2', bucket, b.created !== true, retry);
     if (!b.created) {
       const readback = await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${bucket}`);
@@ -765,13 +869,15 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     made.push(`R2 bucket ${bucket}`);
     let bindings; let placement; let limits;
     if (a.kind === 'wp') {
-      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
+      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam', enable: ocDefaults.l2 === 'on' ? ['object-cache-l2'] : [] });
       // pagefeather#2564: the default b-dosql set binds OC_KV (the object-cache L2) with no id, because an id exists only after the namespace is
       // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
       bindings = applyObjectCache(bindings, ocDefaults);
       if (ocDefaults.l2 === 'on') {
         const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
+        mayExist(io, 'kv');
         const kv = await ensureKVNamespace(ctx, title);
+        if (kv.created !== true && !retry) isGone(io, 'kv');
         refuseAdoption('kv', title, kv.created !== true, retry);
         made.push(`KV namespace ${title} (${kv.id})`);
         const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
@@ -780,7 +886,9 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       }
     } else {
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
+      mayExist(io, 'kv');
       const kv = await ensureKVNamespace(ctx, title);
+      if (kv.created !== true && !retry) isGone(io, 'kv');
       refuseAdoption('kv', title, kv.created !== true, retry);
       made.push(`KV namespace ${title} (${kv.id})`);
       bindings = aBindings({ mediaBucket: bucket, hyperdriveId, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider, hyperdriveSqlMode: sqlMode });
@@ -808,20 +916,25 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
       err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
     }
+    if (remote?.assets) mayExist(io, 'packs');
     await applyPacks(ctx, a.name, remote, metadata, io, err);
     if (claimed) await requireEmptyClaim(ctx, a, retry, claimed.id);
     retry?.beforeUpload();
     if (retry) onInstallStart(); // the uploaded token and intended password must survive a lost reply.
     uploadStarted = true;
+    mayExist(io, 'script');
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
     made.push(`Worker ${a.name}`);
     if (claimed) requireClaim(await readClaim(ctx, a.name), retry, claimed.id);
     await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);
-    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain(ctx, a.name);
+    if (!a.recovery || a.kind === 'wp') {
+      mayExist(io, 'route');
+      await enableWorkersDevSubdomain(ctx, a.name);
+    }
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
-    if (!uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
+    if (!uploadStarted && madeToken) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
     if (e instanceof Refusal && made.length === 0) throw e;
     const next = claimed && !uploadStarted
       ? ' Rerun the same add command with the original retry file to continue.'
@@ -853,7 +966,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target. ${cleanup} ${e.message}`);
     }
   }
-  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart });
+  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade: admin?.made, versionsOn, onboarded, onInstallStart });
 }
 
 async function resumeInstall(ctx, a, env, io, retry) {
@@ -898,22 +1011,26 @@ async function resumeInstall(ctx, a, env, io, retry) {
   if ((await activeWorkerVersion(ctx, a.name, 'worker resume')).id !== active.id) {
     refuse('The active version changed while the retry was being checked. No Worker was changed.');
   }
+  mayExist(io, 'route');
   await enableWorkersDevSubdomain(ctx, a.name);
   return finishAdd(a, env, io, { sub, origin, spike, adminPassword: admin.password,
     versionsOn: versionsFlagOn(bindings), onInstallStart: () => {} });
 }
 
-async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart }) {
+async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade, versionsOn, onboarded, onInstallStart }) {
   const { out, err } = io;
   let installed = null;
   try {
     onInstallStart();
+    mayExist(io, 'install');
     installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
     const hint = a.retryFile ? `Verify and finish the saved install with: ${resumeCommand(a)}`
       : siteFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile);
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${hint}`);
   }
+  // pagefeather#4024: said here, before any early return below.
+  if (installed?.cacheNotDropped) err(`worker add ${a.name}: ${installCacheWarning(installed)}`);
   // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
   // the standalone door never made it, and the check below only WARNed on "no table", so the summary said passed on an Azure site with no table.
   // A failure here is logged, not thrown: the check judges the site next, and with versionsRequired a missing table is red (exit 1).
@@ -946,7 +1063,8 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   }
   // #2576: a clean "already" or a rejected login means the original password still applies.
   let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
-  if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
+  if (already && !adminMade) fileLeft = true; // an earlier run wrote this file: it stays
+  else if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
@@ -967,13 +1085,14 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
   const addReport = {
     name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile,
+    ...(installed?.cacheNotDropped ? { cacheWarning: installCacheWarning(installed) } : {}),
     ...(check ? { check: checkState } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
   };
   out(io.json === false ? humanLines(addReport).join('\n') : JSON.stringify(addReport, null, 2)); // text: a summary; --json: the object (pagefeather#3306)
   // O4: the site URL and the way in, last.
   if (already) {
-    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} could NOT be removed and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
+    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} ${adminMade ? 'could NOT be removed' : 'is kept, because an earlier run wrote it,'} and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
     return 1;
   }
   err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);
@@ -1031,20 +1150,25 @@ async function readUpdate(ctx, a, env, io) {
   const live = await activeVersionBindings(ctx, a.name, 'worker update');
   if (!Array.isArray(live) || live.length === 0) refuse(`worker update: ${a.name} returned no bindings. Refusing to upload, which would drop them. Nothing was uploaded.`);
   const kind = kindOf(live);
+  if (kind === 'a' && !mysqlTransport(live)) refuse('worker update: ambiguous MySQL transport. Nothing was uploaded.');
   if (!kind) refuse(`worker update: the kind of ${a.name} could not be told from its bindings. Nothing was uploaded.`);
   let placement;
   if (kind === 'a') {
     if (!a.placement) refuse('worker update of an approach A site needs --placement <aws|gcp|azure>:<region> or none: an upload without it would drop the placement. Nothing was uploaded.');
     placement = placementOf(a.placement, 'update');
   } else if (a.placement) refuse('--placement is for an approach A site only.');
-  const { bindings } = splitLiveBindings(live);
+  const oc = kind === 'wp' // pagefeather#2648
+    ? objectCacheAtUpdate(live, env, { command: `pagefeather worker update ${a.name}`, fail: (m) => refuse(`worker update: ${m}`) })
+    : { bindings: live };
+  if (oc.line) io.err(`worker update: ${oc.line}`);
+  const { bindings } = splitLiveBindings(oc.bindings);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
-  return { kind, placement, bindings, bundle, remote };
+  return { kind, placement, bindings, bundle, remote, needsKv: oc.needsKv === true };
 }
 
 async function updateCmd(ctx, a, env, io) {
-  const { kind, placement, bindings, bundle, remote } = await readUpdate(ctx, a, env, io);
+  const { kind, placement, bindings, bundle, remote, needsKv } = await readUpdate(ctx, a, env, io);
   const own1 = await ownership(ctx, a.name);
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
@@ -1055,12 +1179,44 @@ async function updateCmd(ctx, a, env, io) {
   };
   if (placement) metadata.placement = placement;
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
-  await applyPacks(ctx, a.name, remote, metadata, io, io.err);
-  const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
-  if (!up.ok) throw opError('worker update upload', a.name, up);
+  let madeKv = null; // the namespace THIS run created: the only one a failure here may delete
+  if (needsKv) { // #2648: the title `worker remove` expects, and the adoption rule of add: only a retry-file title is reused.
+    const nonce = retryNonceOf(own1.tags);
+    const title = retryName(ocKvTitleFor(a.name), nonce);
+    const kv = await ensureKVNamespace(ctx, title);
+    if (kv.created !== true && !nonce) refuse(`worker update: a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, then run the update again. Nothing was uploaded.`);
+    bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
+    io.err(`worker update: KV namespace ${title} (${kv.id}) for the object cache.`);
+    if (kv.created === true) madeKv = { id: kv.id, title };
+  }
+  let up;
+  try {
+    await applyPacks(ctx, a.name, remote, metadata, io, io.err);
+    up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
+    if (!up.ok) throw opError('worker update upload', a.name, up);
+  } catch (e) {
+    if (madeKv) await releaseUpdateKv(ctx, a.name, madeKv, up, io);
+    throw e;
+  }
   await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove
   io.out(JSON.stringify({ name: a.name, kind, updated: true }, null, 2));
   return 0;
+}
+
+// #2648: a failed update must not leave a namespace that stops the next run. A refused upload (4xx), or none, cannot have bound it: it is
+// deleted. After a timeout or a 5xx the upload may have landed, so nothing is deleted: the live bindings are read and the next step is named.
+async function releaseUpdateKv(ctx, name, kv, up, io) {
+  const what = `KV namespace ${kv.title} (${kv.id}), made by this run`;
+  if (!up || (up.status >= 400 && up.status < 500)) {
+    const d = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/storage/kv/namespaces/${kv.id}`);
+    io.err(d.ok || d.status === 404 ? `worker update: deleted ${what}. Run the update again.`
+      : `worker update: ${what}, could not be deleted (HTTP ${d.status}). Delete it, then run the update again.`);
+    return;
+  }
+  let bound = null;
+  try { bound = (await activeWorkerVersion(ctx, name, 'worker update')).bindings.some((b) => b.namespace_id === kv.id); } catch { /* unknown */ }
+  io.err(bound ? `worker update: the upload failed to report, but the live Worker binds ${what}. It stays.`
+    : `worker update: the upload result is unknown, so ${what}, stays. Run the update again. If it says the namespace exists, delete it first.`);
 }
 
 // Do not copy provider messages or fetch exceptions into the public report.
@@ -1109,11 +1265,12 @@ async function statusCmd(ctx, a, io) {
   try { active = await activeWorkerVersion(ctx, a.name, 'worker status'); }
   catch { return report('unreadable', { reason: 'The active Worker version could not be read.' }, EXIT_INCOMPLETE); }
   const kind = active.bindings.every((b) => typeof b?.type === 'string') ? kindOf(active.bindings) : null;
-  if (!kind) return report('unreadable', { reason: 'The active bindings do not identify a standalone database.' }, EXIT_INCOMPLETE);
+  if (!kind || (kind === 'a' && !mysqlTransport(active.bindings))) return report('unreadable', { reason: 'The active bindings do not identify a standalone database.' }, EXIT_INCOMPLETE);
   const database = kind === 'wp'
     ? { type: 'durable-object-sqlite', className: 'PhpRuntime',
       namespaceId: active.bindings.find((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime').namespace_id || null }
-    : { type: 'mysql-hyperdrive', hyperdriveId: active.bindings.find((b) => b.type === 'hyperdrive').id || null };
+    : mysqlTransport(active.bindings) === 'direct' ? { type: 'mysql-direct', transport: 'direct' }
+    : { type: 'mysql-hyperdrive', transport: 'hyperdrive', hyperdriveId: liveHyperdrive(active.bindings, kind) || null };
   const deployment = { id: active.deploymentId, versionId: active.id, createdAt: active.deployedAt };
   const { response, subdomain } = await lookupSubdomain(ctx);
   const url = subdomain ? `https://${a.name}.${subdomain}.workers.dev/` : null;
@@ -1374,9 +1531,7 @@ async function readRemoval(ctx, a) {
   const name = a.name;
   const own = await ownership(ctx, name);
   requireOurs(own, 'remove', name);
-  const retryTags = own.tags.filter((tag) => tag.startsWith(retryTagPrefix));
-  const nonce = retryTags.length === 1 && retryNonce.test(retryTags[0].slice(retryTagPrefix.length))
-    ? retryTags[0].slice(retryTagPrefix.length) : null;
+  const nonce = retryNonceOf(own.tags);
   const live = await activeVersionBindings(ctx, name, 'worker remove');
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
@@ -1582,11 +1737,10 @@ async function previewAdd(ctx, a, env, io) {
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   checkNewPath(resolve(a.tokenFile), '--site-token-out');
-  // pagefeather#3211: a preview writes nothing, so it cannot run the plan probe. For kind wp the KV namespace (OC_KV, the L2 object cache) exists
-  // only on Workers Paid: add reads the plan first. OBJECT_CACHE_L2 in the environment, when set, decides it here as it does for add (a bad value is refused).
+  // pagefeather#3211: a preview writes nothing. For kind wp the KV namespace (OC_KV, the L2 object cache) is made only with
+  // OBJECT_CACHE_L2=on (pagefeather#2648), on every plan; a bad value is refused, as add refuses it.
   if (a.kind === 'wp') objectCacheDefaults('paid', env);
-  const l2Env = a.kind === 'wp' && (env.OBJECT_CACHE_L2 === 'on' || env.OBJECT_CACHE_L2 === 'off') ? env.OBJECT_CACHE_L2 : undefined;
-  const kvWanted = l2Env !== 'off';
+  const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';
   const { nonce, claimed } = await previewRetry(ctx, a);
   if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;
@@ -1608,10 +1762,6 @@ async function previewAdd(ctx, a, env, io) {
   refuseAdoption('r2', bucket, hasBucket, a.retryFile);
   if (kvWanted) refuseAdoption('kv', title, hasKv, a.retryFile);
   const kvRow = { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' };
-  if (a.kind === 'wp' && l2Env === undefined) {
-    kvRow.action = 'create on Workers Paid only';
-    kvRow.reason = 'the object cache L2 and this KV namespace apply only on Workers Paid; worker add reads the plan first and makes neither on Workers Free; set OBJECT_CACHE_L2 on or off to decide here';
-  }
   const resources = [
     { type: 'R2 media bucket', id: bucket + suffix, action: nonce && hasBucket ? 'reuse' : 'create' },
     ...(kvWanted ? [kvRow] : []),
@@ -1622,7 +1772,7 @@ async function previewAdd(ctx, a, env, io) {
 }
 
 function liveHyperdrive(live, kind) {
-  return kind === 'a' ? live.find((b) => b.type === 'hyperdrive')?.id : null;
+  return kind === 'a' ? live.find((b) => b.name === 'HYPERDRIVE' && b.type === 'hyperdrive')?.id : null;
 }
 
 async function readHyperdriveOrigin(ctx, id) {
@@ -1662,7 +1812,9 @@ async function previewCmd(ctx, a, env, io) {
   } else if (a.verb === 'update') {
     const update = await readUpdate(ctx, a, env, io);
     const database = await previewDatabase(ctx, a.name, update.kind, liveHyperdrive(update.bindings, update.kind), 'retain');
-    plan = { ...update, database, resources: retainedStorage(update.bindings) };
+    const resources = retainedStorage(update.needsKv ? update.bindings.filter((b) => b.name !== 'OC_KV') : update.bindings);
+    if (update.needsKv) resources.push({ type: 'KV namespace', id: ocKvTitleFor(a.name), action: 'create' });
+    plan = { ...update, database, resources };
   } else {
     if (a.report) checkNewPath(resolve(a.report), '--report'); // remove refuses an existing report path before it deletes
     const { live, kind, items } = await readRemoval(ctx, a);

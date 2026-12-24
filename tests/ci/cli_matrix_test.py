@@ -52,6 +52,11 @@ import base64, json, os, sys
 args = sys.argv[1:]
 if "--source" in args:
     source = args[args.index("--source") + 1]
+    runtime = os.path.join(source, "runtime")
+    if args[:3] in (["wfp", "site", "add"], ["wfp", "site", "update"]) or args[:2] in (["bunny", "add"], ["azion", "setup"], ["azion", "build"], ["edge", "setup"],
+                    ["azion", "add"], ["site", "add"], ["azion", "update"], ["bunny", "update"], ["site", "update"]):
+        assert os.path.isfile(os.path.join(runtime, "node_modules", "prepared"))
+        assert os.path.isfile(os.path.join(runtime, "vendor", "php_8_3.mjs")) == (args[0] == "bunny" or "bunny" in args)
     with open(os.path.join(source, "ignored-build"), "w") as f:
         f.write("case output")
 log = os.environ.get("STUB_LOG")
@@ -64,7 +69,7 @@ if args[:2] == ["bunny", "add"] and len(args) > 4:
 elif args[:2] == ["site", "add"] and "bunny" in args and "--state" in args:
     directory = args[args.index("--state") + 1]
 fresh = {"ls1220-owned", "ls1220-u4", "ls1220-b1", "ls1220-b2", "ls1220-b3", "ls1220-b4", "ls1220-s1",
-         "ls1220-seqa", "ls1220-seqb"}
+         "ls1220-seqa", "ls1220-seqb", "ls1220-bnprep"}
 if directory and os.path.basename(directory) in fresh:
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "run.json"), "x") as ledger:
@@ -79,7 +84,7 @@ def env(code, ok_, err=None, result=None):
 def out(o):
     print(json.dumps(o))
 err = {"kind": "boom", "message": "UNIQUE-ERROR-TEXT-xyzzy"}
-# 0.7.1 refuses two Cloudflare credential sources: the variable and --cloudflare-token-file (site-command.mjs cloudflareEnv).
+# 0.7.2 refuses two Cloudflare credential sources: the variable and --cloudflare-token-file (site-command.mjs cloudflareEnv).
 if "--cloudflare-token-file" in args and os.environ.get("CLOUDFLARE_API_TOKEN") and (args[0] == "azion" or "azion" in args):
     out(env(2, False, {"kind": "refused", "message": "Use one credential source."}))
     sys.exit(2)
@@ -227,13 +232,22 @@ def wcase(cid, argv, site, **kw):
     return c
 
 
-STUB_PACK = "import os, sys\nopen(os.path.join(sys.argv[-1], 'pagefeather-0.7.1.tgz'), 'wb').write(b'stub tarball bytes')\n"
+STUB_PACK = "import os, sys\nopen(os.path.join(sys.argv[-1], 'pagefeather-0.7.2.tgz'), 'wb').write(b'stub tarball bytes')\n"
 pack_py = os.path.join(tmp, "stub_pack.py")
 with open(pack_py, "w") as f:
     f.write(STUB_PACK)
 PACK = "%s %s" % (sys.executable, pack_py)
 TARBALL = hashlib.sha256(b"stub tarball bytes").hexdigest()
-PUBLISHED_SHA256 = cm.PINNED_TARBALL_SHA256  # Keep the real recipe input before installing the stub.
+# #3740: test the actual published tuple before installing any offline overrides.
+release = ("0.7.2", "0322432935947736fa641fe888d69d9107776026",
+           "5afb3b5528f7e6b61cc464b37e4f671a8f33bfa6e5ac3fbe5c0536415a0615af")
+ok("published grammar, tag commit and registry bytes agree",
+   (cm.GRAMMAR_VERSION, cm.PINNED_SOURCE_SHA, cm.PINNED_TARBALL_SHA256) == release)
+example = json.loads((Path(LIVE) / "cases/example.json").read_text())
+ok("published example carries both release pins",
+   (example.get("source_sha"), example["tarball_shasum"]) == release[1:])
+ok("the published pins are accepted together", cm.validate_header({
+    "source_sha": release[1], "tarball_shasum": release[2]})["source_sha"] == release[1])
 cm.PINNED_TARBALL_SHA256 = TARBALL
 STUB_GH = r'''
 import json, sys
@@ -556,7 +570,7 @@ ok("--json in argv refuses the file", refused_file([case("k-5", "ok", argv=["pag
 ok("db delete is not a verb: refused", refused_file([
     wcase("k-6", ["db", "delete", "planetscale", "--name", "ls1220-a"], "ls1220-a")]))
 
-print("N2 writes and the delete spellings of 0.7.1")
+print("N2 writes and the delete spellings of 0.7.2")
 reset_log()
 rc, r, out, _ = drive([wcase("w-ok", ["site", "add", "ls1220-abc1"], "ls1220-abc1")])
 raw = raw_rows(out)
@@ -622,11 +636,11 @@ ok("delete spelling replaces only the target", spelling_target("T", mac_scratch,
 for sp in SPELLINGS:
     label = " ".join(sp)
     ggc = [spelling_target(w, SCR, "ggc") for w in sp]
-    ok("0.7.1 delete spelling, wrong target: refuses the file: %s" % label, refused_file([
+    ok("0.7.2 delete spelling, wrong target: refuses the file: %s" % label, refused_file([
         wcase("sp", [w for w in ggc], "ls1220-a", json=("--json" not in sp))]))
     real = [spelling_target(w, SCR, "ls1220-a") for w in sp]
     real = [w if w != "--confirm" else w for w in real]
-    ok("0.7.1 delete spelling, site not added: refused before spawn: %s" % label,
+    ok("0.7.2 delete spelling, site not added: refused before spawn: %s" % label,
        refused_row([wcase("sp", real, "ls1220-a", json=("--json" not in sp),
                           **({"upstash_id": "pf-edge-0123456789abcdef-wp-cron"} if "jobs" in " ".join(sp) else {}))], "sp") and stub_calls() == "")
 ok("site hostname status with --read-only is a read", cm.classify(["site", "hostname", "x", "status", "--read-only",
@@ -653,7 +667,7 @@ ok("a delete BEFORE the add is refused", r["z-del"]["status"] == "fail" and "ref
 reset_log()
 rc, r, _, _ = drive([wcase("v-yes", ["edge", "teardown", "--edge", "azion", "--yes", "--state", SCR + "/s/ls1220-del5"], "ls1220-del5")])
 ok("edge teardown --yes is a delete and is refused when not added", r["v-yes"]["status"] == "fail" and stub_calls() == "")
-run_o = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.1", {"A": ID_A})
+run_o = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.2", {"A": ID_A})
 dcase = {"id": "d", "site": "ls1220-a", "account": None}
 dargv = ["pagefeather", "site", "remove", "ls1220-a", "--keep-data"]
 try:
@@ -787,8 +801,8 @@ reset_log()
 rc, r, _, _ = drive([wcase("rd", ["site", "remove", "ls1220-kill1", "--delete-data", "--confirm", "ls1220-kill1"], "ls1220-kill1")],
                     extra=["--record", kout])
 ok("a started add in --record lets a delete of that site run", r["rd"]["status"] == "pass")
-forged = mkenv("forged.jsonl", json.dumps({"status": "pass", "site": "ls1220-z", "verb": "site add", "kind": "read"}) + "\n"
-               + json.dumps({"status": "pass", "site": "ls1220-y", "verb": "site status"}) + "\n")
+forged = mkenv("forged.jsonl", json.dumps({"status": "pass", "site": "ls1220-z", "version": cm.GRAMMAR_VERSION, "tarball": TARBALL, "verb": "site add", "kind": "read"}) + "\n"
+               + json.dumps({"status": "pass", "site": "ls1220-y", "version": cm.GRAMMAR_VERSION, "tarball": TARBALL, "verb": "site status"}) + "\n")
 reset_log()
 rc, r, _, _ = drive([wcase("rec-del", ["site", "remove", "ls1220-z", "--delete-data", "--confirm", "ls1220-z"], "ls1220-z")],
                     extra=["--record", forged])
@@ -797,7 +811,7 @@ reset_log()
 rc, r, _, _ = drive([wcase("rec-del2", ["site", "remove", "ls1220-y", "--delete-data", "--confirm", "ls1220-y"], "ls1220-y")],
                     extra=["--record", forged])
 ok("a record row with no kind does not permit a delete", r["rec-del2"]["status"] == "fail" and stub_calls() == "")
-failedadd = mkenv("failedadd.jsonl", json.dumps({"status": "fail", "site": "ls1220-f", "kind": "add"}) + "\n")
+failedadd = mkenv("failedadd.jsonl", json.dumps({"status": "fail", "site": "ls1220-f", "version": cm.GRAMMAR_VERSION, "tarball": TARBALL, "kind": "add"}) + "\n")
 reset_log()
 rc, r, _, _ = drive([wcase("rec-del3", ["site", "remove", "ls1220-f", "--delete-data", "--confirm", "ls1220-f"], "ls1220-f")],
                     extra=["--record", failedadd])
@@ -875,7 +889,7 @@ ok("a WfP write on prod whose environment has no WFP_SAAS_ZONE_ID is refused bef
     [pcase("n4-b", w_add, "ls1220-w1")], "n4-b", "N4", accounts=PS, header={"cr_zone": CZ}))
 ok("a WfP write on prod whose zone id is another zone is refused before the child", row_refused(
     [pcase("n4-c", w_add, "ls1220-w1", env_files=[cred_prodz2])], "n4-c", "N4", accounts=PS, header={"cr_zone": CZ}))
-ok("--zone-name on a site verb is refused (the 0.7.1 site verbs have no such flag)", refused_file(
+ok("--zone-name on a site verb is refused (the 0.7.2 site verbs have no such flag)", refused_file(
     [pcase("n4-z", w_add + ["--zone-name", "example.com"], "ls1220-w1", env_files=[cred_prodz])], "--zone-name", accounts=PS,
     header={"cr_zone": CZ}))
 ok("a cr_zone with an issue that is a string is refused", refused_file(
@@ -938,6 +952,29 @@ def git(*a):
 
 
 git("init", "-q")
+# Simulate the generated dependencies missing from a clean clone (#4158).
+runtime = Path(SRC, "runtime")
+runtime.mkdir()
+(runtime / "prepare.sh").write_text("""set -eu
+test -f node_modules/prepared
+test -z "${CLOUDFLARE_API_TOKEN-}${PF_SECRET-}${PF_ENGINE_BASE_URL-}"
+mkdir vendor
+echo loader > vendor/php_8_3.js
+test ! -f node_modules/fail-after-loader
+""")
+tools = Path(tmp, "matrix-bin")
+tools.mkdir()
+npm = tools / "npm"
+npm.write_text("""#!/bin/sh
+set -eu
+test "$1" = ci
+case " $* " in *" --ignore-scripts "*) ;; *) exit 1 ;; esac
+test -z "${CLOUDFLARE_API_TOKEN-}${PF_SECRET-}${NPM_TOKEN-}${STUB_LOG-}"
+test -d "$HOME" && test -d "$TMPDIR" && test -d "$npm_config_cache" || exit 1
+mkdir node_modules
+touch node_modules/prepared
+""")
+npm.chmod(0o700)
 with open(os.path.join(SRC, "f.txt"), "w") as f:
     f.write("x\n")
 git("add", ".")
@@ -946,15 +983,69 @@ SRCSHA = git("rev-parse", "HEAD")
 cm.PINNED_SOURCE_SHA = SRCSHA
 src_case = lambda cid, d, src=SRC: wcase(cid, ["bunny", "add", "--kind", "sqlite", DD + d, "--source", src], d)
 ok("--source with no source_sha in the header is refused", refused_file([src_case("n6-a", "ls1220-s1")], "N6"))
-reset_log()
-rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
-ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
-# Share the pinned source, never the run directory or ledger from n6-ok (#3726).
-rc, r, _, _ = drive([src_case("seq-a", "ls1220-seqa"), src_case("seq-b", "ls1220-seqb")], header={"source_sha": SRCSHA})
-ok("source writes stay in each case checkout", rc == 0 and set(r) == {"seq-a", "seq-b"}
-   and all(x["status"] == "pass" and x.get("bunny_name") for x in r.values())
-   and r["seq-a"]["bunny_name"] != r["seq-b"]["bunny_name"]
-   and not os.path.exists(os.path.join(SRC, "ignored-build")))
+with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                PF_ENGINE_BASE_URL="ignored", NPM_TOKEN="ignored"):
+    reset_log()
+    rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
+    ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
+    # Share the pinned source, never the run directory or ledger from n6-ok (#3726).
+    rc, r, _, _ = drive([src_case("seq-a", "ls1220-seqa"), src_case("seq-b", "ls1220-seqb")], header={"source_sha": SRCSHA})
+    ok("source writes stay in each case checkout", rc == 0 and set(r) == {"seq-a", "seq-b"}
+       and all(x["status"] == "pass" and x.get("bunny_name") for x in r.values())
+       and r["seq-a"]["bunny_name"] != r["seq-b"]["bunny_name"]
+       and not os.path.exists(os.path.join(SRC, "ignored-build")))
+    az = wcase("az-prep", ["azion", "setup", DD + "ls1220-azprep", "--source", SRC,
+                           "--wordpress-archive", SCR + "/wp.zip"], "ls1220-azprep")
+    rc, rows, _, _ = drive([az], header={"source_sha": SRCSHA})
+    ok("Azion setup receives the runtime dependencies without a Bunny loader", rc == 0 and rows["az-prep"]["status"] == "pass")
+    build = wcase("az-build", ["azion", "build", DD + "ls1220-azbuild", "--source", SRC,
+                               "--wordpress-archive", SCR + "/wp.zip", "--out", SCR + "/site.mjs"], "ls1220-azbuild")
+    rc, rows, _, _ = drive([build], header={"source_sha": SRCSHA})
+    ok("Azion build receives the same runtime dependencies", rc == 0 and rows["az-build"]["status"] == "pass")
+    azprep = Path(DD + "ls1220-azprep")
+    azprep.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (azprep / "site.json").write_text(json.dumps(dict(name="pf-azion-prep", account_id=ID_A,
+                                                    backend="sqlite", workers_subdomain="example")))
+    for cid, command in (("az-wfp", ["wfp", "site", "add", "ls1220-azprep", "--edge", "azion", "--state", DD + "ls1220-azprep"]),
+                         ("az-add", ["azion", "add", DD + "ls1220-azprep"]),
+                         ("az-site", ["site", "add", "ls1220-azprep", "--edge", "azion", "--state", DD + "ls1220-azprep"])):
+        add = wcase(cid, command + ["--source", SRC], "ls1220-azprep")
+        rc, rows, _, _ = drive([add], header={"source_sha": SRCSHA})
+        ok(cid + " receives dependencies for the ops worker in a fresh clone", rc == 0 and rows[cid]["status"] == "pass")
+    for edge, name in (("azion", "ls1220-azprep"), ("bunny", "ls1220-bnprep")):
+        initial = (src_case("initial", name) if edge == "bunny" else
+                   wcase("initial", [edge, "add", DD + name, "--source", SRC], name))
+        update = wcase("renew", [edge, "update", DD + name, "--source", SRC], name)
+        aliases = [wcase(cid, prefix + ["update", name, "--edge", edge, "--state", DD + name,
+                                          "--source", SRC], name)
+                   for cid, prefix in (("short", ["site"]), ("long", ["wfp", "site"]))]
+        rc, rows, _, _ = drive([initial, update, *aliases], header={"source_sha": SRCSHA})
+        for cid in ("short", "long"):
+            ok(edge + " " + cid + " site update prepares a private clone",
+               rows.get(cid, {}).get("status") == "pass" and not (Path(SRC) / "ignored-build").exists())
+        ok(edge + " source add records the site before update", rows["initial"]["status"] == "pass")
+        ok(edge + " update rebuilds dependencies in a fresh clone after a matching add",
+           rc == 0 and rows["renew"]["status"] == "pass" and not os.path.exists(os.path.join(SRC, "ignored-build")))
+        with patch.object(cm, "prepare_runtime") as prepare:
+            ok(edge + " update without a matching add is refused before preparing runtime",
+               row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    # A late patch can fail after the loader already exists (#4167).
+    npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
+    ok("a partial loader refuses Bunny before CLI launch", row_refused(
+        [src_case("partial", "ls1220-partial")], "partial", "preparing the pinned Bunny loader failed",
+        header={"source_sha": SRCSHA}))
+    npm.write_text("#!/bin/sh\nexit 0\n")
+    ok("a failed loader step refuses Bunny before CLI launch", row_refused(
+        [src_case("loader", "ls1220-loader")], "loader", "loader", header={"source_sha": SRCSHA}))
+    npm.write_text("#!/bin/sh\nexit 3\n")
+    status = rcase("az-status", ["azion", "status", DD + "ls1220-azprep", "--source", SRC])
+    rc, rows, _, _ = drive([status], header={"source_sha": SRCSHA})
+    ok("Azion reads run without npm ci", rc == 0 and rows["az-status"]["status"] == "pass")
+    ok("a failed install refuses the case before CLI launch", row_refused(
+        [az], "az-prep", "npm ci", header={"source_sha": SRCSHA}))
+    ok("preparation leaves neither checkout nor ignored dependencies behind",
+       not list(Path(SCR).glob("cli-matrix-source-*")) and not (runtime / "node_modules").exists()
+       and not (runtime / "vendor").exists())
 dirty = os.path.join(SRC, "dirty.txt")
 with open(dirty, "w") as f:
     f.write("y\n")
@@ -999,6 +1090,40 @@ reset_log()
 rc, r, _, _ = drive([{"id": "tb-5", "argv": ["pagefeather", "site", "status", "x"], "not_run": "no account"}], header={"tarball_shasum": None})
 ok("a file of only not-run cases needs no tarball", rc == 0 and r["tb-5"]["status"] == "not_run")
 
+def published_archive_cases():
+    # Exercise the default command construction with no registry or provider calls.
+    cf = mkenv("published.json", json.dumps({
+        "scratch_root": SCR, "tarball_shasum": TARBALL,
+        "cases": [{"id": "help", "argv": ["pagefeather", "site", "status", "--edge", "bunny", "--help"],
+                   "json": False}]}))
+    for label, payload in (("valid", b"stub tarball bytes"), ("changed", b"different bytes")):
+        launched = []
+
+        def child(cmd, env, cwd, timeout):
+            if cmd[:2] == ["npm", "pack"]:
+                ok("pack requests the exact published version", cmd[2] == "pagefeather@0.7.2")
+                (Path(cwd) / "archive.tgz").write_bytes(payload)
+            else:
+                archive = Path(env["HOME"]) / "pagefeather.tgz"
+                launched.append(archive)
+                ok("npx uses only the checked local archive",
+                   cmd == ["npx", "--offline", "--yes", "--package=file:" + str(archive), "--",
+                           "pagefeather", "site", "status", "--edge", "bunny", "--help"]
+                   and archive.read_bytes() == payload)
+            return 0, "", "", 0, None
+
+        out = cf + "." + label
+        with patch.object(cm, "run_child", child), contextlib.redirect_stderr(io.StringIO()):
+            rc = cm.main(["run", "--cases", cf, "--out", out, "--vantage", "offline"])
+        if label == "valid":
+            ok("one launch and temporary archive removed", rc == 0 and len(launched) == 1 and not launched[0].exists())
+        else:
+            ok("wrong pack bytes prevent execution and output", rc == 2 and not launched and not Path(out).exists())
+
+
+published_archive_cases()
+
+
 # #3755: candidate mode must run the bytes it verified, never the default npm release.
 def candidate_cases():
     import tarfile
@@ -1008,18 +1133,21 @@ def candidate_cases():
 
     # Check the executable recipe as well as the prose. The first checksum
     # verifies the published input, the second verifies the local build (#3778).
-    section = readme.partition("## Replay a reviewed build from main")[2].partition("\n## ")[0]
+    section = readme.partition("## Replay a reviewed pull request build")[2].partition("\n## ")[0]
     block = section.partition("```sh\n")[2].partition("\n```")[0]
     lines = [line.strip() for line in block.splitlines()]
+    fetch = "git fetch origin refs/pull/3802/head"
+    ok("recipe fetches the reviewed PR head before checking the runtime",
+       fetch in lines and lines.index(fetch) < next((i for i, line in enumerate(lines) if line.startswith("git diff ")), -1))
     ok("recipe pins the candidate revision",
        [line for line in lines if line.startswith("rev=")] == [f"rev={cm.CANDIDATE_SOURCE}"])
     ok("recipe checks the published archive then the candidate archive",
        [line for line in lines if "shasum -a 256 -c" in line] == [
-           f"echo '{digest}  pagefeather-{cm.GRAMMAR_VERSION}.tgz' | shasum -a 256 -c -"
-           for digest in (PUBLISHED_SHA256, cm.CANDIDATE_SHA256)
+           f"echo '{digest}  pagefeather-{cm.CANDIDATE_VERSION}.tgz' | shasum -a 256 -c -"
+           for digest in ("0140f727b340a12a1d75c04660b4a563a145e73a5d8bd47445fab7b253289678", cm.CANDIDATE_SHA256)
        ])
 
-    def make_archive(label, name="pagefeather", version=cm.GRAMMAR_VERSION, extra=None):
+    def make_archive(label, name="pagefeather", version=cm.CANDIDATE_VERSION, extra=None):
         path = os.path.join(tmp, label + ".tgz")
         manifest = json.dumps({"name": name, "version": version})
         entry = """console.log(JSON.stringify({schema:1,ok:true,code:0,command:'site status',
@@ -1102,7 +1230,7 @@ def candidate_cases():
         rc, path = attempt("ok")
         row = last_rows(path).get("fresh", {})
         ok("candidate ran and recorded both pins", rc == 0 and checked.called and row.get("candidate_sha") == source
-           and row.get("tarball") == digest and row.get("status") == "pass")
+           and row.get("version") == "0.7.1" and row.get("tarball") == digest and row.get("status") == "pass")
         output = json.loads((Path(path + ".logs") / "fresh.out").read_text())
         ok("verified entry point emitted its marker", output["result"].get("candidate") is True)
         rc, _ = attempt("history", extra=["--record", path])
@@ -1121,7 +1249,7 @@ def candidate_cases():
         for label, kwargs in [
             ("source", dict(source_sha=SRCSHA)), ("digest", dict(tarball_shasum=TARBALL)),
             ("missing", dict(source_sha=None)), ("changed", dict(file=changed)),
-            ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
+            ("version", dict(extra=["--version", "0.7.2"])), ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
             ("record", dict(extra=["--record", release])), ("artifact", dict(extra=["--record", other])),
             ("pack", dict(extra=["--pack-cmd", PACK])), ("gh", dict(extra=["--gh-cmd", GH])),
         ]:
@@ -1175,7 +1303,7 @@ paths = json.loads(open(out + ".logs/n8-env.out").read())["result"]
 ok("N8 child home and caches are private under scratch", rc == 0 and all(
     paths["paths"][k].startswith(SCR + os.sep) and paths["modes"][k] == 0o700
     for k in ("HOME", "TMPDIR", "XDG_CACHE_HOME", "npm_config_cache")))
-run_g = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.1", {"A": ID_A}, {"scratch_root": SCR})
+run_g = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.2", {"A": ID_A}, {"scratch_root": SCR})
 try:
     run_g.execute(["pagefeather", "site", "add", "ls1220-p1", "--state", SCR + "/link/ls1220-p1"], True, {}, None, 5,
                   case={"id": "g"})
@@ -1575,10 +1703,10 @@ ok("a wasmer write with no wasmer_owner in the header is refused", refused_file(
     [wcase("w-h", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": None}))
 ok("a wasmer_owner with bad characters is refused", refused_file([wcase("w-h2", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": "Own/x"}))
 
-print("the read-only class is tied to the 0.7.1 tables (#3496)")
+print("the read-only class is tied to the 0.7.2 tables (#3496)")
 reset_log()
 rc, r, _, msg = drive([case("v-1", "ok")], extra=["--version", "0.8.0"])
-ok("run --version 0.8.0 is refused before any case", rc == 2 and r == {} and stub_calls() == "" and "0.7.1" in msg)
+ok("run --version 0.8.0 is refused before any case", rc == 2 and r == {} and stub_calls() == "" and "0.7.2" in msg)
 for label, av in (("azion remove --preflight", ["azion", "remove", DD + "ls1220-a", "--preflight"]),
                   ("bunny-jobs stop --preflight", ["bunny-jobs", "stop", "--ledger", DD + "ls1220-a/run.json", "--preflight"]),
                   ("site remove --edge bunny --preflight", ["site", "remove", "ls1220-a", "--edge", "bunny", "--keep-data", "--preflight"]),
@@ -1605,7 +1733,18 @@ mix1 = mkenv("mix1.jsonl", json.dumps({"id": "a", "status": "pass", "version": "
 mix2 = mkenv("mix2.jsonl", json.dumps({"id": "b", "status": "pass", "version": "0.8.0"}) + "\n")
 mixmd = os.path.join(tmp, "mix.md")
 ok("render refuses rows of two CLI versions", cm.main(["render", "--in", mix1, mix2, "--out", mixmd]) == 2 and not os.path.exists(mixmd))
-ok("render takes rows of one version", cm.main(["render", "--in", mix1, "--out", mixmd]) == 0)
+ok("historical version remains readable", cm.main(["render", "--in", mix1, "--out", mixmd]) == 0
+   and "pagefeather@0.7.1" in Path(mixmd).read_text())
+old = {"id": "same", "version": "0.7.1", "tarball": TARBALL, "kind": "add", "site": "ls1220-old"}
+mixed = mkenv("versions.jsonl", "".join(json.dumps(r) + "\n" for r in (old, dict(old, version="0.7.2"))))
+ok("duplicate IDs cannot hide mixed versions", cm.main(["render", "--in", mixed, "--out", mixmd]) == 2)
+for label, record in (("version", old), ("digest", dict(old, version="0.7.2", tarball="0" * 64))):
+    stale = mkenv("stale-" + label, json.dumps(record) + "\n")
+    reset_log()
+    rc, rows, _, msg = drive([case("stale", "ok")], extra=["--record", stale])
+    ok("refuses stale ownership " + label, rc == 2 and not rows and not stub_calls() and "record" in msg)
+rc, rows, _, msg = drive([case("prior", "ok")], extra=["--version", "0.7.1"])
+ok("published runs refuse the previous grammar", rc == 2 and not rows and "0.7.2" in msg)
 
 print("azion verbs and flags (#3523)")
 AZ = DD + "ls1220-az"
@@ -1622,8 +1761,14 @@ az = lambda verb, *rest, d=AZ: ["azion", verb, d] + list(rest)
 azc = lambda cid, argv, site="ls1220-az", **kw: wcase(cid, argv, site, **dict({"env_files": az_files}, **kw))
 CFT = ["--cloudflare-token-file", cftok]
 AZT = ["--azion-token-file", aztok]
+az_spec = Path(AZ) / "site.json"
+az_spec.parent.mkdir(parents=True)
+az_name = "pf-azion-abc123"
+az_data = json.dumps(dict(name=az_name, account_id=ID_A, backend="sqlite", workers_subdomain="example"))
+az_spec.write_text(az_data)
+az_delete = azc("az-rm-del", az("remove", "--delete-data", "--confirm", az_name, *(AZT + CFT)))
 reset_log()
-rc, r, _, _ = drive([
+rc, r, az_record, _ = drive([
     azc("az-setup", az("setup", "--wordpress-archive", SCR + "/wp.zip", "--site-url", "https://x.example.invalid")),
     azc("az-build", az("build", "--wordpress-archive", SCR + "/wp.zip", "--out", SCR + "/next.mjs")),
     azc("az-add", az("add", *(AZT + CFT))),
@@ -1634,10 +1779,41 @@ rc, r, _, _ = drive([
     azc("az-rollback", az("rollback", *AZT)),
     azc("az-backup", az("backup", "--out", SCR + "/snap.db")),
     azc("az-remove", az("remove", "--keep-data", *(AZT + CFT))),
-    azc("az-rm-del", az("remove", "--delete-data", *(AZT + CFT)), expect_exit=0),
+    az_delete,
     azc("az-restore", az("restore", "--wordpress-archive", SCR + "/wp.zip", "--snapshot", SCR + "/snap.db",
                         "--login-file", SCR + "/seed.json", d=DD + "ls1220-az2"), "ls1220-az2")])
-ok("every 0.7.1 azion verb with its flags runs", len(r) == 11 and all(r[i]["status"] == "pass" for i in r if i.startswith("az-")))
+ok("every 0.7.2 azion verb with its flags runs", len(r) == 11 and all(r[i]["status"] == "pass" for i in r if i.startswith("az-")))
+ok("Azion delete sends the confirmed provider name", "--confirm " + az_name in stub_calls())
+for confirmation in ([], ["--confirm", "ls1220-az"], ["--confirm", "pf-azion-x"]):
+    ok("Azion rejects missing or malformed confirmation at file load",
+       refused_file([azc("az-bad", az("remove", "--delete-data", *confirmation, *(AZT + CFT)))], "--confirm"))
+az_history = ["--record", az_record]
+ok("Azion accepts a matching add record", drive([az_delete], extra=az_history)[0] == 0)
+az_site = azc("az-site", ["site", "remove", "ls1220-az", "--edge", "azion", "--state", AZ,
+                         "--delete-data", "--confirm", az_name] + AZT + CFT)
+ok("the site spelling uses the recorded Azion directory", drive([az_site], extra=az_history)[0] == 0)
+ok("setup alone cannot authorize Azion deletion", refused_row(
+    [azc("setup-only", az("setup", "--wordpress-archive", SCR + "/wp.zip")), az_delete], "az-rm-del")
+   and "remove" not in stub_calls())
+other_az = Path(SCR) / "other-az" / "ls1220-az"
+other_az.mkdir(parents=True)
+(other_az / "site.json").write_text(az_data)
+for label, command in [
+        ("different directory", az("remove", "--delete-data", "--confirm", az_name, *(AZT + CFT), d=str(other_az))),
+        ("other name", az("remove", "--delete-data", "--confirm", "pf-azion-other", *(AZT + CFT)))]:
+    ok("Azion refuses " + label, refused_row([azc("az-other", command)], "az-other", extra=az_history) and not stub_calls())
+for label, data in [("missing", None), ("malformed", "{"), ("not an object", "[]"),
+                    ("another account", az_data.replace(ID_A, ID_B)), ("invalid name", az_data.replace(az_name, "other")),
+                    ("changed same name", az_data + " "), ("symlink", None)]:
+    az_spec.unlink(missing_ok=True)
+    if label == "symlink":
+        az_spec.symlink_to(other_az / "site.json")
+    elif data is not None:
+        az_spec.write_text(data)
+    ok("Azion refuses " + label + " site.json before CLI launch",
+       refused_row([az_delete], "az-rm-del", extra=az_history) and not stub_calls())
+az_spec.unlink()
+az_spec.write_text(az_data)
 cl = lambda av: cm.classify(av[0:]).kind
 ok("azion setup, restore, build and add are adds", all(cl(["azion", v, AZ]) == "add" for v in ("setup", "restore", "build", "add")))
 ok("azion update, rollback, backup and remove are delete-class", all(cl(["azion", v, AZ]) == "delete" for v in (
@@ -2017,7 +2193,7 @@ for link in ("file", "directory"):
     ok("Bunny ledger rejects symlink " + link, rc != 0 and not stub_calls())
     os.unlink(owned_dir + "/run.json" if link == "file" else owned_dir)
 
-print("--zone-name only where 0.7.1 takes it (#3587)")
+print("--zone-name only where 0.7.2 takes it (#3587)")
 CZ3 = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-3587")}
 ZN = ["--zone-name", "example.com"]
 reset_log()
@@ -2069,6 +2245,21 @@ ok("an env_pass name cf_token on an account-free case is refused at the file", r
     "cf-p", B_ADD, "ls1220-bn", env_pass=["STUB_LOG", "cf_token"])], "Cloudflare variable"))
 ok("a name that only contains cf (CFG_X) is not a Cloudflare name", not cm.is_cf_name("CFG_X") and not cm.is_cf_name("MY_CF_TOKEN")
    and cm.is_cf_name("CF_X") and cm.is_cf_name("cloudflare"))
+
+print("published environment auth and standalone SQLite expectations (#3740)")
+example_cases = [dict(c, account="A", env_files=[cred], env_pass=["STUB_LOG"]) for c in example["cases"][:3]]
+example_cases[2]["env_pass"].append("STUB_CONFIRM_RC")
+with patch.dict(os.environ, STUB_CONFIRM_RC="2"):
+    rc, rows, out, msg = drive(example_cases)
+    ok("verified environment status succeeds and SQLite keep refuses with read-back",
+       rc == 0 and rows["example-auth-status"]["exit"] == 0 and rows["example-sqlite-keep"]["exit"] == 2
+       and rows["example-sqlite-keep"]["readback"] == "pass")
+    md = out + ".md"
+    ok("published report names the package version", cm.main(["render", "--in", out, "--out", md]) == 0
+       and "pagefeather@0.7.2" in Path(md).read_text())
+with patch.dict(os.environ, STUB_CONFIRM_RC="0"):
+    rc, rows, _, _ = drive(example_cases)
+    ok("unexpected SQLite removal success fails the case", rc == 1 and not rows["example-sqlite-keep"]["exit_ok"])
 
 print("wrong confirm refusal (#3519)")
 probe_site = "ls1220-probe"
@@ -2346,7 +2537,7 @@ rc, r, out, _ = drive([case("e-1", "ok")])
 ok("row has the fields", all(k in r["e-1"] for k in (
     "id", "edge", "plan", "family", "verb", "command", "expect_exit", "exit", "exit_ok", "envelope_ok", "envelope_reason",
     "error_kind", "error_message", "readback", "readback_note", "vantage", "version", "started_utc", "duration_s", "status", "kind")))
-ok("vantage and version are recorded", r["e-1"]["vantage"] == "test-vantage" and r["e-1"]["version"] == "0.7.1")
+ok("vantage and version are recorded", r["e-1"]["vantage"] == "test-vantage" and r["e-1"]["version"] == "0.7.2")
 ok("out and err logs exist", os.path.exists(out + ".logs/e-1.out") and os.path.exists(out + ".logs/e-1.err"))
 rc, r2, _, _ = drive([case("e-2", "noleak", json=False)])
 ok("the parent env is not passed to the child", r2["e-2"]["exit"] == 0)

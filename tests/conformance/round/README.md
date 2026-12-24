@@ -2,6 +2,11 @@
 
 The planning code of the conformance START workflow (#2761, epic #2758 item 4). Python 3 standard library only, run with `python3 -I`. No network, no credential, no cloud call.
 
+Run `python3 -I tests/conformance/round/start_test.py` in a full checkout
+(#3861). An export of only `tests/conformance` and `tests/ci` omits
+`tools/box/box.py` and the deploy scripts the offline preflight checks.
+A failed preflight can leave the fake KV registry empty.
+
 | File | What it does |
 | --- | --- |
 | `kinds.py` | The 9 kinds as a fixed list, their permission names, the five Azure hosts, token life rules (MUST 22) and the box caps (MUST 26). `Refused` carries a fixed code. |
@@ -17,7 +22,7 @@ The planning code of the conformance START workflow (#2761, epic #2758 item 4). 
 | `build_kinds.py` | Permission names to group ids; a name the listing does not hold exactly once is a refusal and nothing is written. |
 | `check_kinds.py` | Token life against the arm budget, Browser Run Write, Azure kind against `mysql_host`. |
 | `render.py` | The job text of every planned job through `preflight.build_text` (in a child process, because importing preflight blocks the network), plus a sha256 per job and a receipt check. |
-| `collect.py` | `run_collect(store, ops, now)`: one COLLECT pass (verify, deadline, revoke before fetch, scan, classify, teardown, one re-run, close). `classify.py` scoring and ends; `cstate.py` COLLECT's signed state; `results.py` rows, artifact schema and the results PR; `collect_io.py`, `r2.py`, `app_auth.py` the outside world; `collect_main.py` the two job entry points; `rfakes.py` the round fakes. Failure classes: runbook section 12. |
+| `collect.py` | `run_collect(store, ops, now)`: one COLLECT pass (verify, deadline, revoke before fetch, scan, classify, teardown, one re-run, close). `classify.py` scoring and ends; `cstate.py` COLLECT's signed state; `results.py` rows, artifact schema and the results PR; `collect_io.py`, `r2.py`, `app_auth.py` the outside world (a record GET is tried at most 3 times, only on no answer, 429 or 5xx, and one pass adds at most about 180 s of retries, #3843; LIST, PUT and DELETE are sent once); `collect_main.py` the two job entry points; `rfakes.py` the round fakes. Failure classes: runbook section 12. |
 | `teardown.py` | COLLECT's owned-delete rule (#2762): a Vultr DELETE only after the label read by id just before is `pfbox-<stem>` of a stem in the verified record; an Azure rule only when its name is the stem on one of the five fixed hosts of the stem's lane; a box token by id with its name `<stem>-cf`. Every item is read back; one not proven gone is KEPT. Leftovers are found by LISTING with the grammar. `fakes.py` is the fake the tests drive it with. |
 
 Stem grammar: `^cq[a-z0-9]{4}[pw]-b[0-9]{2}$` (for example `cq7k2mp-b01`).
@@ -27,6 +32,15 @@ Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 
 Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
 
 Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `rotation_test.py`, `rotation_mutants_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.
+
+## Reading latency data (#3062)
+
+Run `python3 -I tests/conformance/round/main_test.py` for the archive
+reader. A released `latency.txt` can contain up to 4096 bytes. A larger
+released file gives only the `latency.big` marker. An unreleased file
+gives neither entry. The test blocks extraction in both refusal cases.
+Run `python3 -I tests/conformance/round/collect_io_mutants_test.py`
+to check that bypassing the release list or the size limit fails the test.
 
 ## The box log reader (`boxlog.py`, pf#3325)
 
@@ -42,3 +56,31 @@ Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `cla
 ## The rotation release input (pagefeather#3604)
 
 `rotation.py` reads `rotations/<run_id>.json` and its `.sig` (an `ssh-keygen -Y sign -n pf-conformance-rotation` signature by a key in `rotation_signers`) and hands the broker the verified bytes as the plan input `rotation.json`; `broker.apply_token_rotation` then accepts the one `{old_id, new_id}` pair of the `tokens` kind only against the live account. `rotation_guard.py` refuses a resident-token rotation while `run/LOCK` exists. The procedure and its limits are in `docs/runbooks/conformance.md`, "Rotating a resident conformance token". Tests: `rotation_test.py`, `broker/tests/test_3604.py`; the mutants run in CI only (`rotation_mutants_test.py`).
+
+### Repeat a signature test (#3859)
+
+Run `python3 -I tests/conformance/round/rotation_test.py`. The helper
+removes the previous signature before signing the same test path again.
+It closes standard input to the signer. The control changes the payload
+and checks that only the new signature verifies the new bytes.
+The keys and files belong to the temporary test directory.
+
+### When START knows the box IP (#2845)
+
+Keep the current token scope. START cannot bind a token to a verified box
+address at mint time. In `start_one_box` it mints and records the token,
+then creates the instance. The runner address belongs to the runner.
+A plan value would be a claim about a box that does not yet exist.
+
+For an Azure job, START gets the instance ID after creation. It reads
+the instance by ID, checks its label against the box stem and validates
+the returned address. It opens the database firewall for that one address
+before releasing credentials. That rule does not restrict the API token.
+Token policy, expiry and revocation still apply. A leaked token could be
+used from another address until it expires or is revoked.
+
+To add an IP condition, first separate box allocation from token minting.
+Verify the egress address used for API calls and preserve cleanup on a
+failed mint. Do not use the runner IP. Run
+`python3 -I tests/conformance/round/start_test.py` to check the present
+order with local services.

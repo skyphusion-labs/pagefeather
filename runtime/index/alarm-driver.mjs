@@ -8,9 +8,10 @@ import { cronCleanDue, cronLegDue, cronBacklogNext, cronBacklogDue, cronBacklogG
 import { CRON_RUN_KEY, cronBackoff, cronRunStart, cronRunDone, cronRunDeferred } from '../cron-health.mjs';
 import { approachACronEnabled } from '../a-cron.mjs';
 import { cronFailureLine } from '../cron-error.mjs';
-import { runCron, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from './cron.mjs';
+import { cronLostWrites, runCron, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from './cron.mjs';
 import { txnRecover } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending } from './email.mjs';
+import { ocSettle } from './object-cache.mjs';
 
 export async function runRuntimeAlarm(workerState) {
 	const {
@@ -175,11 +176,11 @@ export async function runRuntimeAlarm(workerState) {
 				// leg that did run (lastRan) instead of claiming a completed tick.
 				cst.cron = { t: Date.now(), deferred: cr.deferred, lastRan: cst.cron && cst.cron.lastRan, drained, queued: (stats.email || 0), sent: (stats.emailSent || 0) };
 			} else {
-			cst.cron = { t: Date.now(), ...cr, lastRan: cr.ran, drained, queued: (stats.email || 0), sent: (stats.emailSent || 0), ...mail.counts, lostWrites: mail.lostWritesSeen() };
+			cst.cron = { t: Date.now(), ...cr, lastRan: cr.ran, drained, queued: (stats.email || 0), sent: (stats.emailSent || 0), ...mail.counts, lostWrites: cronLostWrites(cr, mail) };
 			// One line per completed tick (#335): the backlog it left and the WP-Cron event it ran, so
 			// the drain rate and WP-Cron starvation can be read from Workers Logs (/_purgestate keeps
 			// only the last tick).
-			console.log(JSON.stringify({ m: 'cron', done: 1, as_actions: cr.as_actions, as_stop: cr.as_stop, as_pass: cr.as_pass, as_dates: cr.as_dates, as_hooks: cr.as_hooks, as_pending: cr.as_pending, as_due: cr.as_due, legMs: cr.legMs, wasmMib: cr.wasmMib, wp_cron_hooks: cr.wp_cron_hooks, wp_cron_skipped: cr.wp_cron_skipped, wp_cron_due: cr.wp_cron_due, mail: mail.counts, lostWrites: mail.lostWritesSeen() }));
+			console.log(JSON.stringify({ m: 'cron', done: 1, as_actions: cr.as_actions, as_stop: cr.as_stop, as_pass: cr.as_pass, as_dates: cr.as_dates, as_hooks: cr.as_hooks, as_pending: cr.as_pending, as_due: cr.as_due, legMs: cr.legMs, wasmMib: cr.wasmMib, wp_cron_hooks: cr.wp_cron_hooks, wp_cron_skipped: cr.wp_cron_skipped, wp_cron_due: cr.wp_cron_due, mail: mail.counts, lostWrites: cronLostWrites(cr, mail) }));
 			// #1120: a leg that made progress with work still due brings the next one in CRON_BACKLOG_GAP_MS, not the interval. The soon
 			// alarm only moves an alarm EARLIER (a sooner purge or mail alarm keeps its time); every gate above still applies.
 			const streak = backlogStreak(await this.ctx.storage.get(CRON_BACKLOG_STREAK_KEY), cr.as_due);
@@ -221,6 +222,9 @@ export async function runRuntimeAlarm(workerState) {
 		cst.cron = { t: Date.now(), error: detail.error, errMsg: detail.errMsg, errFile: detail.errFile, errLine: detail.errLine, stderrHead: detail.stderrHead, stack: detail.stack };
 		await this.ctx.storage.put(PURGE_STATE_KEY, cst);
 	}
+	// #4026: the writes to the persistent object cache that the leg started (deletes above all) end before the alarm does.
+	// Bounded as the mail drain is: a store that does not answer must not hold the alarm.
+	await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);
 	// #699: the purge block, shared with the #837 purge-only object (sendDuePurge).
 	await this.sendDuePurge();
 	// Keep the cron cadence unless the purge logic set a sooner retry alarm.

@@ -308,6 +308,15 @@ try:
     pubd = os.path.join(T, "pub4")
     raises("a secret that equals a valid field makes the mask change the row: refused, never an edit (RV2-1653 S1)", lambda: P.publish_rows([lrow], lpins, pubd, VALS + [leaky_slug]), ValueError)
     check("  and nothing is written", os.path.exists(pubd), False)
+    # A pattern mask can also alter valid data after the first validation.
+    original_redact = P.R.redact_text
+    try:
+        P.R.redact_text = lambda text: (text.replace(BID, "aaaaaaaaaaaa"), 1)
+        raises("a different but well-formed build id after redaction is refused",
+               lambda: P.publish_rows([row], pins, pubd, VALS), ValueError)
+        check("pattern redaction left no changed file", os.path.exists(pubd), False)
+    finally:
+        P.R.redact_text = original_redact
     om, orx = P.R.mask_values, P.R.redact_text
     P.R.mask_values = lambda s, f: (s, 0)
     try:
@@ -353,6 +362,20 @@ try:
         os.remove(mp)
     check("pc-fixture: all set installs it", fx(OKENV), 0)
     check("  the plugin is there", os.path.isfile(os.path.join(plugdir, "pc-known-bad", "pc-known-bad.php")), True)
+    # The trusted deployment must check the staged bundle against its actual destination.
+    staged = os.path.join(T, "build")
+    os.makedirs(staged)
+    with open(os.path.join(staged, "build-id.js"), "w") as build:
+        build.write('export default "ab96cafab127";\n')
+    def ready(site, tier, bid):
+        return fx({**OKENV, "SITE": site}, d=staged, args=("--check-build", tier, bid))
+    check("staged fixture matches the recorded build and throwaway", ready("pc1202a", "a", BID), 0)
+    check("a staged fixture cannot switch tiers", ready("pc1202b", "a", BID), 1)
+    check("a staged fixture cannot switch build ids", ready("pc1202a", "a", "aaaaaaaaaaaa"), 1)
+    marker = os.path.join(froot, "deploy/wfp/live-sites/pc1202a")
+    open(marker, "w").close()
+    check("a site marked live after the build is refused", ready("pc1202a", "a", BID), 1)
+    os.remove(marker)
     emptyd = os.path.join(T, "empty"); os.makedirs(emptyd)
     check("pc-fixture --check: a tree with no fixture passes with no variables", fx({}, d=emptyd, args=("--check",)), 0)
     check("pc-fixture --check: a tree with the fixture and no variables is refused", fx({}, args=("--check",)), 1)
@@ -750,6 +773,10 @@ try:
     check("  and does not find it by data-slug", RUN.plugin_row(page, "yoast-seo-name"), None)
     check("  and a prefix of the dir does not match (p0 is not p01)", RUN.plugin_row(page, "wordpress"), None)
     check("not_proven_off lists a row with no activate link, by dir", RUN.not_proven_off(b'<tr data-plugin="a/a.php"><td>x</td></tr>' + page), ["a"])
+    lookalike = page.replace(b'data-plugin=', b'data-old-data-plugin=')
+    check("a different attribute cannot select the plugin file", RUN.plugin_row(lookalike, "wordpress-seo"), None)
+    check("a different attribute cannot add an active plugin", RUN.not_proven_off(
+        b'<tr data-old-data-plugin="a/a.php"><td>x</td></tr>'), [])
     # RV2-1653 S3: liveness is the END marker, not any line
     State.drop_marker = True
     rc, out, err, *_ = run_main("a", only="classic-editor")
@@ -1327,7 +1354,7 @@ MUTANTS = (
     ("main-no-marker-refusal", "PC-CLOCK N2: main does not refuse --live without find_marker", "tests/plugins/pc_run.py", "if bound > 0 and not hasattr(events, \"find_marker\"):", "if False and not hasattr(events, \"find_marker\"):"),
     ("clock-line-gone", "PC-CLOCK: no CLOCK line per window", "tests/plugins/pc_run.py", "        if clock_line(slug, priv):\n            print(clock_line(slug, priv), file=sys.stderr)\n", "        pass\n"),
     ("live-no-find-marker", "PC-CLOCK T1: the live reader has no find_marker (so the window is the box clock again)", "tests/plugins/pc_events.py", "    fn.find_marker = lambda token, t0, t1: _marker(api, service, token, t0, t1, say)\n", ""),
-    ("marker-any-path", "PC-CLOCK T1: find_marker takes the newest row with ANY path, not the marker's", "tests/plugins/pc_events.py", 'if isinstance(x.get("path"), str) and token in x["path"]]', 'if isinstance(x.get("path"), str)]'),
+    ("marker-any-path", "PC-CLOCK T1: find_marker takes the newest row with ANY path, not the marker's", "tests/plugins/pc_events.py", 'if x.get("path") == "/" + token + "/"]', 'if isinstance(x.get("path"), str)]'),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
 if not os.environ.get("PC_NO_MUTANTS"):

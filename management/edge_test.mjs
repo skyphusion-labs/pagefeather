@@ -29,16 +29,19 @@ test('shared controller awaits operation reads and sanitizes delayed errors', as
   assert.deepEqual(await (await broken(request('operations/one'))).json(), { error: { kind: 'store_unavailable' } });
 });
 
-import worker from './worker.mjs';
-import { serveBunny } from './bunny.mjs';
+import worker from './hosts/cloudflare.mjs';
+import { serveBunny } from './hosts/bunny.mjs';
+import { SELF_CHECKED } from './hosts/guard.mjs';
 import { edgeHandler, statusExecutor } from './edge.mjs';
 
 const revision = 'a'.repeat(40);
 const status = { kind: 'status', siteId: 's', outcome: 'completed',
   cli: { schema: 1, command: 'site status', code: 0, ok: true, error: null, state: 'present' } };
+const origin = 'https://example.org';
+const sdk = { net: { http: { serve: handler => handler } } };
 const adapters = {
-  worker: config => req => worker.fetch(req, { CONTROLLER: config }),
-  bunny: config => serveBunny({ net: { http: { serve: handler => handler } } }, config),
+  worker: config => req => worker.fetch(req, { CONTROLLER: { ...config, ready: SELF_CHECKED }, PF_MANAGEMENT_ORIGIN: origin }),
+  bunny: config => serveBunny(sdk, { ...config, ready: SELF_CHECKED, origin, environmentNames: [] }),
 };
 
 for (const [name, adapter] of Object.entries(adapters)) {
@@ -52,7 +55,7 @@ for (const [name, adapter] of Object.entries(adapters)) {
     const publicGet = path => handle(new Request('https://example.org/api/v1/' + path));
     assert.equal((await publicGet('health')).status, 200);
     assert.deepEqual(await (await publicGet('openapi.json')).json(), openapi());
-    assert.equal(Object.keys(openapi().paths).length, 5);
+    assert.equal(Object.keys(openapi().paths).length, 7);
     assert.equal((await handle(request('operations'))).status, 200);
     assert.equal((await handle(request('operations/one'))).status, 200);
     assert.equal((await handle(request('status', { headers: {} }))).status, 401);
@@ -94,43 +97,55 @@ test('trusted host checks current authorization, revision and fixed command befo
 
 test('edge shares status work and limits distinct sites while a caller disconnects', async () => {
   const started = [], releases = [];
-  const scoped = { lookup: () => ({ ...record,
-    grants: ['s', 'a', 'b', 'c', 'd'].map(site => ({ site, action: 'sites.read' })) }) };
+  const people = Object.fromEntries(['t', 'u', 'v'].map(tenant => [tenant, issueToken()]));
+  const scoped = { lookup(key) {
+    const tenant = Object.keys(people).find(name => people[name].digest === key);
+    return { ...record, tenant, grants: ['s', 'a', 'b'].map(site => ({ site, action: 'sites.read' })) };
+  } };
   const config = { revision, auth: scoped, executor: statusExecutor({ auth: scoped, revision,
     siteStatus(tenant, site, { signal }) {
       started.push(signal);
       return new Promise(resolve => releases.push(() => resolve({ ...status, siteId: site })));
     } }) };
   const handle = adapters.worker(config);
+  const read = (tenant, site, options = {}) => handle(new Request(
+    origin + '/api/v1/tenants/' + tenant + '/sites/' + site + '/status',
+    { headers: { authorization: 'Bearer ' + people[tenant].token }, ...options }));
+  const reaches = async count => {
+    for (let i = 0; i < 100 && started.length < count; i++) await new Promise(resolve => setTimeout(resolve, 2));
+    assert.equal(started.length, count);
+  };
+  const busy = async response => assert.deepEqual(await (await response).json(), { error: { kind: 'busy' } });
   const controller = new AbortController();
-  const first = handle(request('status', { signal: controller.signal }));
-  const others = Array.from({ length: 19 }, () => handle(request('status')));
-  const bySite = site => handle(new Request(request('status').url.replace('/s/', '/' + site + '/'),
-    { headers: request('status').headers }));
-  const pending = ['a', 'b', 'c'].map(bySite);
-  for (let i = 0; i < 100 && started.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 2));
-  assert.equal(started.length, 4);
-  assert.deepEqual(await (await bySite('d')).json(), { error: { kind: 'busy' } });
+  const first = read('t', 's', { signal: controller.signal });
+  const others = Array.from({ length: 19 }, () => read('t', 's'));
+  others.push(read('t', 'a'));
+  await reaches(2);
+  // The tenant is at its own limit, and the service still has slots.
+  await busy(read('t', 'b'));
+  others.push(read('u', 's'), read('u', 'a'));
+  await reaches(4);
+  await busy(read('v', 's'));
   controller.abort();
   assert.equal((await first).status, 503);
   assert.ok(started.every(signal => !signal.aborted));
   releases.forEach(release => release());
-  for (const response of await Promise.all([...others, ...pending])) assert.equal(response.status, 200);
+  for (const response of await Promise.all(others)) assert.equal(response.status, 200);
   assert.equal(started.length, 4);
 });
 
 test('both browser bundles are self-contained and serve the shared OpenAPI document', async () => {
   for (const name of ['worker', 'bunny']) {
-    const path = new URL('./' + name + '.mjs', import.meta.url);
+    const path = new URL('./hosts/' + (name === 'worker' ? 'cloudflare' : name) + '.mjs', import.meta.url);
     const build = await new Deno.Command(Deno.execPath(), {
       args: ['bundle', '--platform=browser', path.pathname],
     }).output();
     assert.equal(build.code, 0, new TextDecoder().decode(build.stderr));
     const source = new TextDecoder().decode(build.stdout);
-    assert.doesNotMatch(source, /node:|Deno\.|process\.|sqlite|child_process|import\s*\(/);
+    assert.doesNotMatch(source, /node:|Deno\.|process\.|DatabaseSync|child_process|import\s*\(/);
     const module = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
-    const handle = name === 'worker' ? module.default.fetch :
-      module.serveBunny({ net: { http: { serve: handler => handler } } }, {});
+    const handle = name === 'worker' ? request => module.default.fetch(request, { PF_MANAGEMENT_ORIGIN: origin }) :
+      module.serveBunny(sdk, { origin, environmentNames: [] });
     const response = await handle(new Request('https://example.org/api/v1/openapi.json'));
     assert.deepEqual(await response.json(), openapi());
   }

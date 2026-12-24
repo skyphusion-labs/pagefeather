@@ -40,13 +40,15 @@ code and DNS unchanged during recovery. A backup does not fence a writer.
 
 ## Create and inspect backups
 
-Use the [snapshot interface](https://github.com/skyphusion-labs/pagefeather/issues/3543)
-from the reviewed controller revision. The source adapter must read one
-consistent snapshot with stable writer identity. Pause changes when the
-store cannot otherwise guarantee this. Drain or reconcile running work
-first. The snapshot module owns the permitted fields, schema checks,
-sanitized history and replay protection. Never pass raw database dumps
-or a validator that accepts unreviewed request data.
+Use `management/state-snapshot.mjs` from the reviewed controller revision.
+`source` is `{ driver, storeId, host }`: the store driver, the store ID and the
+full host name of the management service. The snapshot has format version 3 and
+reads a schema version 3 store. An archive with a version 1 or 2 snapshot is
+refused.
+The store can stay in use. If it changes during the read, the backup fails with
+`busy`. Run it again. The snapshot module owns the
+permitted fields, schema checks, sanitized history and replay protection. Never
+pass raw database dumps or a validator that accepts unreviewed request data.
 
 ```js
 import { controllerBackups } from './management/backup.mjs';
@@ -145,8 +147,8 @@ Use a clean host with trusted controller code and the independent kit.
 Recover the original storage access separately. Recreate the same
 storage adapter and prefix. The source database is unnecessary. The
 destination must be a new empty store with independent identity,
-no routes, no execution and no active writer lease. Use the reviewed
-staging adapter. Do not point a running service at this store.
+no routes and no execution: `{ driver, storeId, host }` for a new store that
+`migrateStore` made. Do not point a running service at this store.
 
 ```js
 const reader = controllerBackups({ storage, snapshots, storeId, recoveryKey });
@@ -178,8 +180,12 @@ submissions and outcomes. Invalidate pending approvals. Re-enroll access
 credentials and rebind provider accounts, site records, host paths,
 executor identity and artifacts. Require fresh authorization. If any
 effect or writer is uncertain, keep access and execution disabled.
-Independent review and the authority transfer process in #3543 are
-required. This procedure grants no activation authority.
+
+**A restored backup cannot become active.** Activation of a copy needs a source
+that was paused before the snapshot, and it needs that source to retire it. See
+[the limits of a move](management-state.md#limits-of-a-move). An operation can
+have run after the backup, and an active copy could repeat it. Recovery after
+the loss of the source is not part of this version. The copy is for reading.
 
 ## Offline drill and hosted prerequisites
 

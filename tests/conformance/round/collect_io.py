@@ -58,7 +58,7 @@ class RoundStore:
             return b
         if c == 404:
             return None
-        raise CO.RecordBad("CSTATE_UNREADABLE")
+        raise CO.RecordBad("CSTATE_UNREADABLE", c)
 
     def load(self):
         """Load the verified open round, or the verified closed round that still owns the lock.
@@ -70,7 +70,7 @@ class RoundStore:
             try:
                 rec = REC.read_record(self, self.key, rid)
             except Refused as e:
-                raise CO.RecordBad(e.code)
+                raise CO.RecordBad(e.code, getattr(e, "status", None))
             if rec is not None:
                 if rec["state"] == "open":
                     opened.append(rec)
@@ -87,7 +87,7 @@ class RoundStore:
                 if status == 200 and owner in closed:
                     return closed[owner], None
                 if status not in (200, 404):
-                    raise CO.RecordBad("LOCK_UNREADABLE")
+                    raise CO.RecordBad("LOCK_UNREADABLE", status)
             return None
         rec = opened[0]
         try:
@@ -124,7 +124,7 @@ class RoundStore:
             cbody = CS.seal(cs, self.key)
             REC.check_advance(prev, rec)
         except Refused as e:
-            raise CO.RecordBad(e.code)
+            raise CO.RecordBad(e.code, getattr(e, "status", None))
         if self.r2.put(CS.key_for(rec["run_id"]), cbody) not in (200, 201, 204):
             raise CO.RecordBad("WRITE_FAILED")
         try:
@@ -247,10 +247,11 @@ class BrokerOps:
         self.lane(stem)
         b._stem_of_lane(stem)
         with b.LIVE.using(b.LIVE.state(stem)):
-            sec, ids = b.secrets(list(b.LIVE["tokvals"]), b.LIVE["tokids"])
+            values, token_ids = b.LIVE.scan_values()
+            sec, ids = b.secrets(values, token_ids)
             nd = b.needles(sec, ids)
             az = b.load_azure_admin(azure_host)[b.AZ_SECRET_KEY] if azure_host else None
-            req = b.required_secrets(list(b.LIVE["tokvals"]), b.LIVE["tokids"], az)
+            req = b.required_secrets(values, token_ids, az)
             if not b.control_ok(sec, nd, ids, required=req):
                 return False, 0, 0
             return True, b.scan(data, nd), sum(b.scan_patterns(data).values())
@@ -335,7 +336,7 @@ class BrokerOps:
 
     def creds_status(self, stem):
         self.lane(stem)
-        return self.b.s3("GET", "box/%s/creds.env" % stem)[0]
+        return self.b.s3("GET", "box/%s/creds.env" % stem, stem=stem)[0]
 
     def boxlog_delete(self, stem):
         """pf#3323: delete the registry key of this box and read it back (the policy is teardown.Teardown._boxlog_gone)."""

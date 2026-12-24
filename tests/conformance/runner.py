@@ -79,6 +79,19 @@ class Site:
         self.base = base.rstrip("/")
         self.probe = None
         origin = os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN")
+        azion = os.environ.get("PF_AZION_CONFORMANCE_ORIGIN")
+        if azion:
+            if origin or self.base != azion or not re.fullmatch(
+                    r"https://pf-azion-[a-z0-9-]{3,34}\.[a-z0-9-]+\.workers\.dev", azion):
+                raise Stop("the Azion staging key is scoped to its exact gateway origin")
+            try:
+                with open(os.environ["PF_AZION_CONFORMANCE_TOKEN_FILE"]) as token_file:
+                    self.probe = token_file.read().strip()
+            except (KeyError, OSError):
+                raise Stop("cannot read the Azion staging key file") from None
+            if not re.fullmatch(r"[a-f0-9]{64}", self.probe):
+                raise Stop("invalid Azion staging key file")
+        self.probe_header = "X-Stage-Key" if azion else "X-Pagefeather-Probe"
         if origin:
             if self.base != origin or not re.fullmatch(r"https://[a-z0-9-]+\.bunny\.run", origin):
                 raise Stop("the Bunny probe is scoped to its exact system origin")
@@ -100,8 +113,8 @@ class Site:
         if self.probe:
             target = urllib.parse.urlsplit(url)
             if target.scheme + "://" + target.netloc != self.base:
-                raise Stop("the Bunny request left its configured origin")
-            h["X-Pagefeather-Probe"] = self.probe
+                raise Stop("the request left its configured origin")
+            h[self.probe_header] = self.probe
         body = None
         if raw is not None:
             body = raw
@@ -581,9 +594,9 @@ def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
             "config.testIgnore = withIgnore( upstream.testIgnore );",
             map_line,
         ]
-    if os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN"):
+    if os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN") or os.environ.get("PF_AZION_CONFORMANCE_ORIGIN"):
         if suite != "wp" or stock:
-            raise Stop("Bunny existing-site mode runs the WordPress suite only")
+            raise Stop("Direct existing-site mode runs the WordPress suite only")
         lines += [
             "const privateUse = { trace: 'off', screenshot: 'off', video: 'off', serviceWorkers: 'block' };",
             "config.use = { ...config.use, ...privateUse };",

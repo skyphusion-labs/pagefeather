@@ -3,7 +3,7 @@ import { SITE_NAME_RE } from './shared.mjs';
 
 export const SITE_POSITIONAL = Object.freeze({ name: 'site', pattern: SITE_NAME_RE.source });
 export const ARGV_RULE = 'Place flags first, then --, then positionals. Refuse positionals beginning with -.';
-export const METADATA_VERSION = 1;
+export const METADATA_VERSION = 2;
 export const RESULT_SCHEMA = Object.freeze({
   type: 'object', required: ['schema', 'command', 'ok', 'code'],
   properties: {
@@ -14,7 +14,7 @@ export const RESULT_SCHEMA = Object.freeze({
 });
 
 const effects = Object.freeze({
-  list: 'read', status: 'read', check: 'read', jobs: 'unknown',
+  list: 'local-write', status: 'read', check: 'read', jobs: 'unknown',
   add: 'write', update: 'write', rollback: 'write', backup: 'write',
   restore: 'write', remove: 'destructive', hostname: 'write',
 });
@@ -53,6 +53,7 @@ export function projectCommand({ id, description, declaration, capability, expos
   if (!['local', 'remote'].includes(exposure)) throw new TypeError('Invalid exposure');
   const match = /^site ([a-z]+)$/.exec(id);
   const effect = match && Object.hasOwn(effects, match[1]) ? effects[match[1]] : 'unknown';
+  if (effect === 'local-write' && exposure === 'remote') throw new TypeError('Local state writes require local exposure');
   if (!id || !description || !declaration || !capability || effect === 'unknown' && exposure !== 'local') {
     throw new TypeError('Unclassified command');
   }

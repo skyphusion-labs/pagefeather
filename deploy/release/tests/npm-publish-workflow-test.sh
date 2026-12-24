@@ -4,7 +4,9 @@
 #   npm-publish.yml: the publish job is on a tag ref only, in environment npm, with id-token; the dry job has no environment and no
 #   id-token and never publishes; no workflow_run, no input, no cache, no install; every action pinned by sha; npm-pin.sh is called
 #   with --attest in publish and --dry in dry; publish packs, then publishes that tarball with provenance and --ignore-scripts.
-#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only.
+#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only;
+#   it compares each file it attests with the build (cmp, in one pinned block at the start of the download step, and the attest
+#   steps follow that step directly; #3855, #3860).
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
@@ -56,10 +58,8 @@ has "$pub" '11\.5\.1|a<11'; ok "publish asserts npm is 11.5.1 or later" $?
 bad=$(body "$npm" "$rb" | grep -E '^\s*-?\s*uses:' | grep -vcE '@[0-9a-f]{40}( |$)'); [ "$bad" = 0 ]; ok "every action is pinned by a 40-hex sha" $?
 body "$npm" | grep -qE '^  pull_request:'; ok "the dry path is on pull_request" $?
 
-has "$rpub" 'uses: actions/attest-build-provenance@[0-9a-f]{40}' && has "$rpub" 'subject-path: .*/published/a\.SHA256SUMS'; ok "release-bundle attests the downloaded a.SHA256SUMS" $?
-has "$rpub" 'subject-path: .*/published/SHA256SUMS$'; ok "release-bundle attests the downloaded SHA256SUMS (the b-dosql bundle, #2244)" $?
 [ "$(grep -c 'uses: actions/attest-build-provenance@' "$rb")" = 3 ]; ok "release-bundle attests both sums files and the WASIX operator" $?
-has "$rpub" 'subject-path: .*/published/wasix\.operator\.tar\.gz$' && has "$pub" 'npm-pin\.sh .*--wasix "\$RUNNER_TEMP/wasix\.operator\.tar\.gz"'; ok "the published WASIX operator is attested and passed to the pin verifier" $?
+has "$pub" 'npm-pin\.sh .*--wasix "\$RUNNER_TEMP/wasix\.operator\.tar\.gz"'; ok "the published WASIX operator is passed to the pin verifier" $?
 has "$rpub" 'gh workflow run npm-publish\.yml --ref "refs/tags/\$TAG"$' && ! has "$rpub" 'workflow run npm-publish\.yml.*(-f|--field|--raw-field)'; ok "release-bundle dispatches npm-publish.yml on the QUALIFIED tag ref with no input" $?
 has "$rpub" "ref: \\$\\{\\{ format\\('refs/tags/\\{0\\}'"; ok "release-bundle checks out refs/tags/<tag>, never a bare name a branch could take" $?
 ! has "$rpub" 'git cat-file -e "\$TAG:'; ok "release-bundle reads the tag by its qualified name only" $?
@@ -76,6 +76,72 @@ has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check 
 ! has "$(job "$rb" package)" 'write'; ok "the release-bundle pull request job holds no write permission" $?
 a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$u" ] && [ -n "$d" ] && [ "$u" -lt "$a" ] && [ "$a" -lt "$d" ]; ok "order in release-bundle: upload, attest, dispatch" $?
+
+# What is attested is what was built (#3855, #3860). The download step starts with one exact block: its name, env, run, the
+# download and the three comparisons, contiguous and in order, so nothing can sit before or between those lines. The step has no
+# other key (no if:, shell: or continue-on-error:, before or after run:). Each of the next three steps is one exact attest block
+# (name, uses, with, subject-path, create-storage-record), comment lines removed; only the action's sha and version comment can
+# change. The workflow and the job have only the keys listed below, and the job env: holds TAG only, so neither has a defaults:
+# or one more variable. A step key is name, uses, with, env or run, so no step has an if: or continue-on-error:, and no attest or
+# dispatch step can run after a failed step. A missing line or step is red, never an empty pass.
+# LIMIT: this reads the file. It does not run the shell, and it does not see what an earlier step leaves in the environment.
+# Lines of the download step AFTER the block are not pinned, so a later line that rewrites a compared file is not seen.
+IFS= read -r -d '' block <<'BLOCK'
+      - name: Download them again and verify what was published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/published"; mkdir -p "$d/modules"
+          gh release download "$TAG" --dir "$d"
+          # What is attested must be what was built (#3855). The b-dosql sums file is the one build-bundle.sh wrote.
+          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+          # The same comparison for the approach-A sums file.
+          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
+          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
+BLOCK
+block=${block%$'\n'}
+rsteps=$(awk '/^      -([ \t]|$)/{n++} n{print n "\t" $0}' <<< "$rpub")
+dname=${block%%$'\n'*}
+vn=$(WANT="$dname" awk '{t=index($0,"\t"); if (substr($0,t+1)==ENVIRON["WANT"]) {print substr($0,1,t-1); exit}}' <<< "$rsteps")
+vs=$(awk -F'\t' -v s="$vn" 's!="" && $1==s' <<< "$rsteps" | cut -f2-)
+[ -n "$vs" ] && [ "$(head -n "$(grep -c '' <<< "$block")" <<< "$vs")" = "$block" ]; ok "the download step starts with the pinned block: set -euo pipefail, the download, the three comparisons" $?
+[ "$(grep -E '^        [^ #]' <<< "$vs")" = "        env:
+        run: |" ]; ok "the download step has no key but env and run (no if:, shell: or continue-on-error:)" $?
+# attest_step <name value> <file>: the one shape of an attest step, with the sha and version comment written as SHA
+attest_step() { printf '      - name: %s\n        uses: actions/attest-build-provenance@SHA\n        with:\n          subject-path: ${{ runner.temp }}/published/%s\n          create-storage-record: false' "$1" "$2"; }
+# step <number>: the lines of one step of publish, comment lines removed, the action's sha and version comment normalised
+step() { awk -F'\t' -v s="$1" '$1==s' <<< "$rsteps" | cut -f2- | grep -vE '^[[:space:]]*#' | sed -E 's|^(        uses: actions/attest-build-provenance@)[0-9a-f]{40}( # v[0-9][0-9.]*)?$|\1SHA|'; }
+i=0
+while IFS='|' read -r f n; do
+  i=$((i + 1))
+  [ -n "$vn" ] && [ "$(step "$((vn + i))")" = "$(attest_step "$n" "$f")" ]; ok "step $i after the download step is the exact attest block for $f" $?
+done <<'ATTEST'
+a.SHA256SUMS|Attest a.SHA256SUMS (the npm package pins its digest, #2006)
+SHA256SUMS|'Attest SHA256SUMS (the b-dosql bundle: the npm package pins its digest too, #2244)'
+wasix.operator.tar.gz|Attest the WASIX operator for the npm package
+ATTEST
+[ "$i" = 3 ]; ok "all three attest blocks were compared" $?
+
+# keys, by exact spelling: a quoted or re-cased key is a different string, so it is red
+[ "$(grep -E '^[^ #]' "$rb" | sed 's/:.*//')" = "name
+on
+permissions
+jobs" ]; ok "release-bundle has no top-level key but name, on, permissions and jobs (no env:, no defaults:)" $?
+[ "$(grep -E '^    [^ #]' <<< "$rpub" | sed -e 's/^    //' -e 's/:.*//')" = "if
+runs-on
+timeout-minutes
+permissions
+env
+steps" ]; ok "release-bundle publish has no job key but if, runs-on, timeout-minutes, permissions, env and steps" $?
+[ "$(awk '/^    [^ #]/{on=($0 ~ /^    env:/)} on && !/^[[:space:]]*(#|$)/' <<< "$rpub")" = "    env:
+      TAG: \${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}" ]; ok "the job env: of release-bundle publish holds the one TAG: line" $?
+# a step key is on the "- " line (one space after the dash, so key indent is the same for every step) or at key indent. A dash
+# line with no key prints [], so it is red: its keys could sit at an indent that this does not read.
+other=$(awk '{ l=substr($0, index($0,"\t")+1); if (sub(/^      -/, "", l)) sub(/^ /, "", l); else if (l ~ /^        [^ #]/) sub(/^        /, "", l); else next; sub(/:.*/, "", l); if (l !~ /^(name|uses|with|env|run)$/) print "[" l "]" }' <<< "$rsteps")
+[ -n "$rsteps" ] && [ -z "$other" ]; ok "every step key of release-bundle publish is name, uses, with, env or run" $?
+# the word at any indent
+! has "$rpub" 'continue-on-error'; ok "no step of release-bundle publish has continue-on-error, so a failed comparison blocks the attestations" $?
 
 # ---- mutations: only at the top level
 if [ -z "${WF_DIR:-}" ]; then
@@ -154,6 +220,115 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate smoke-continue-on-error npm-publish.yml 'run: bash tests/ci/npx-smoke.sh "$TGZ"' 'run: bash tests/ci/npx-smoke.sh "$TGZ"
         continue-on-error: true'
   mutate pack-or-true npm-pack-check.sh 'tarball-scan.sh "$tgz" >&2' 'tarball-scan.sh "$tgz" >&2 || true'
+  # #3855: each comparison removed, made non-fatal, or moved after the attest steps
+  c_wp='          cmp "$RUNNER_TEMP/bundle/release/SHA256SUMS" "$d/SHA256SUMS"
+'
+  c_a='          cmp "$RUNNER_TEMP/bundle-a/release/a.SHA256SUMS" "$d/a.SHA256SUMS"
+'
+  c_wasix='          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
+'
+  dispatch='      - name: Start npm-publish.yml on the tag ref (no workflow_run, no input)'
+  late='      - name: Compare late
+        run: |
+'
+  i=0
+  for c in "$c_wp" "$c_a" "$c_wasix"; do
+    i=$((i + 1))
+    mutate "no-cmp-$i" release-bundle.yml "$c" ''
+    mutate "cmp-or-true-$i" release-bundle.yml "$c" "${c%?} || true
+"
+    mutate "cmp-after-attest-$i" release-bundle.yml "$c" '' "$dispatch" "$late$c$dispatch"
+  done
+  mutate cmp-step-conditional release-bundle.yml '      - name: Download them again and verify what was published
+' '      - name: Download them again and verify what was published
+        if: false
+'
+  mutate cmp-step-continues release-bundle.yml '      - name: Download them again and verify what was published
+' '      - name: Download them again and verify what was published
+        continue-on-error: true
+'
+  mutate cmp-no-pipefail release-bundle.yml 'set -euo pipefail
+          d="$RUNNER_TEMP/published"' 'set -uo pipefail
+          d="$RUNNER_TEMP/published"'
+  # #3860: a construct around or before the comparisons, and a step between the comparisons and an attestation
+  dl='          gh release download "$TAG" --dir "$d"
+'
+  mutate cmp-inside-if-false release-bundle.yml "$dl" "$dl          if false; then
+" "$c_wasix" "$c_wasix          fi
+"
+  mutate cmp-after-set-plus-e release-bundle.yml "$dl" "$dl          set +e
+"
+  mutate cmp-after-exit-0 release-bundle.yml "$dl" "$dl          exit 0
+"
+  mutate cmp-shadowed release-bundle.yml "$dl" "$dl          cmp() { :; }
+"
+  touch_step='      - name: Touch a compared file
+        run: echo x >> "$RUNNER_TEMP/published/SHA256SUMS"
+'
+  attest_1='      - name: Attest a.SHA256SUMS'
+  attest_3='      - name: Attest the WASIX operator for the npm package'
+  mutate step-before-attest release-bundle.yml "$attest_1" "$touch_step$attest_1"
+  mutate step-between-attests release-bundle.yml "$attest_3" "$touch_step$attest_3"
+  mutate cmp-step-shell-after-run release-bundle.yml "$attest_1" "        shell: bash {0}
+$attest_1"
+  n_first='      - name: Attest a.SHA256SUMS (the npm package pins its digest, #2006)
+'
+  n_last='      - name: Attest the WASIX operator for the npm package
+'
+  always='        if: always()
+'
+  mutate attest-first-always release-bundle.yml "$n_first" "$n_first$always"
+  mutate attest-last-always release-bundle.yml "$n_last" "$n_last$always"
+  mutate dispatch-always release-bundle.yml "$dispatch" "$dispatch
+        if: always()"
+  # #3893: one more path in a subject, a shell or variable set for the job or the workflow, and a re-cased step key
+  sums='subject-path: ${{ runner.temp }}/published/SHA256SUMS'
+  mutate attest-subject-other-folder release-bundle.yml "$sums" 'subject-path: ${{ runner.temp }}/x/published/SHA256SUMS'
+  mutate attest-subject-list release-bundle.yml "$sums" 'subject-path: ${{ runner.temp }}/bundle/other, ${{ runner.temp }}/published/SHA256SUMS'
+  mutate publish-job-defaults release-bundle.yml "    timeout-minutes: 150
+" "    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash {0}
+"
+  tag_line="      TAG: \${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+"
+  mutate publish-job-env-extra release-bundle.yml "$tag_line" "$tag_line      EXTRA: one
+"
+  mutate workflow-env release-bundle.yml "
+jobs:
+" "
+env:
+  EXTRA: one
+
+jobs:
+"
+  mutate dispatch-If-cased release-bundle.yml "$dispatch" "$dispatch
+        If: always()"
+  # a step written as a bare dash, so its keys can sit at another indent
+  tag_step='      - name: The tag is a vX.Y.Z tag on main, and its release has no assets yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+'
+  mutate bare-dash-continue-on-error release-bundle.yml "$tag_step" '      -
+         name: The tag is a vX.Y.Z tag on main, and its release has no assets yet
+         continue-on-error: true
+         env:
+          GH_TOKEN: ${{ github.token }}
+         run: |
+'
+  mutate bare-dash-dispatch-always release-bundle.yml "$dispatch
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+" '      -
+         name: Start npm-publish.yml on the tag ref (no workflow_run, no input)
+         if: always()
+         env:
+          GH_TOKEN: ${{ github.token }}
+         run: |
+'
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

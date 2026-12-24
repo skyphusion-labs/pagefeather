@@ -26,7 +26,7 @@ import { parseSite, siteVerbUsage } from './grammar.mjs';
 
 test('discovery matches parser, help and capability decisions', async () => {
   const doc = await metadataDocument();
-  assert.equal(doc.metadataVersion, 1);
+  assert.equal(doc.metadataVersion, 2);
   for (const row of capabilityRows()) {
     const command = doc.commands.find(c => c.id === 'site ' + row.verb);
     if (row.status === 'no') continue;
@@ -199,6 +199,37 @@ test('remote strings require a nonempty list of valid choices', () => {
   }
 });
 
+test('P2 only the sqlite preflight of add on cloudflare has the preflight class, and add stays local', async () => {
+  const doc = await metadataDocument();
+  const marked = doc.commands.flatMap(command => (command.capability.variants ?? [])
+    .filter(variant => Object.hasOwn(variant, 'preflightExposure'))
+    .map(variant => [command.id, variant.edge, variant.db, variant.exposure, variant.preflightExposure]));
+  assert.deepEqual(marked, [['site add', 'cloudflare', 'sqlite', 'local', 'remote-preflight']]);
+  assert.equal(doc.commands.find(command => command.id === 'site add').exposure, 'local');
+  const { readFile } = await import('node:fs/promises');
+  const schema = JSON.parse(await readFile(new URL('./command-metadata.schema.json', import.meta.url)));
+  const widened = structuredClone(doc);
+  widened.commands.find(command => command.id === 'site add').capability.variants
+    .find(variant => variant.preflightExposure).preflightExposure = 'remote';
+  assert.equal(matchesSchema(widened, schema), false);
+});
+
+test('only the sqlite add on cloudflare has the remote add class, and it stands beside the preflight class', async () => {
+  const doc = await metadataDocument();
+  const marked = doc.commands.flatMap(command => (command.capability.variants ?? [])
+    .filter(variant => Object.hasOwn(variant, 'addExposure'))
+    .map(variant => [command.id, variant.edge, variant.db, variant.exposure, variant.preflightExposure, variant.addExposure]));
+  assert.deepEqual(marked, [['site add', 'cloudflare', 'sqlite', 'local', 'remote-preflight', 'remote-add']]);
+  assert.equal(doc.commands.filter(command => JSON.stringify(command).includes('"remote-add"')).length, 1);
+  const { readFile } = await import('node:fs/promises');
+  const schema = JSON.parse(await readFile(new URL('./command-metadata.schema.json', import.meta.url)));
+  assert.equal(matchesSchema(doc, schema), true);
+  const widened = structuredClone(doc);
+  widened.commands.find(command => command.id === 'site add').capability.variants
+    .find(variant => variant.addExposure).addExposure = 'remote';
+  assert.equal(matchesSchema(widened, schema), false);
+});
+
 test('shell options preserve the help descriptions and database choices', async () => {
   const { VERB_HELP, SITE_USAGE } = await import('./grammar.mjs');
   const { commands } = await metadataDocument();
@@ -212,4 +243,10 @@ test('shell options preserve the help descriptions and database choices', async 
   for (const option of status.options) {
     assert.ok(option.description && SITE_USAGE.includes(option.description), option.name);
   }
+});
+
+test('site list describes local writes and cannot run remotely', async () => {
+  assert.throws(() => projectCommand({ id: 'site list', description: 'List sites',
+    declaration: cloudflare.verbs.list, capability: { edge: 'cloudflare' }, exposure: 'remote' }), /local/i);
+  assert.match(await siteVerbUsage(['list']), /missing local record/);
 });

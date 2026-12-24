@@ -15,6 +15,11 @@ Revoke by setting revoked_at. Rotate by issuing a second token for
 the same principal, verifying the replacement, then revoking the old
 token. Keep provider credentials in a separate secret store.
 
+A removed grant stops a person from confirming work with a passkey. It does not
+stop that person from refusing work: a refusal needs only an enabled passkey of the
+site. This is on purpose, because a refusal can only stop work. To take this right
+from a person, disable each passkey of that person with `passkeys.disable`.
+
 The authorization helper must run on each request. The caller must
 derive the target site and action from the route and validated request.
 A store error denies access. Do not log bearer tokens or database
@@ -24,15 +29,22 @@ isolation.
 Run the component tests with `deno test -A management/*test.mjs`.
 
 See [controller state transfer](../docs/engineering/management-state.md)
-for the logical snapshot format, local migration procedure and activation limits.
+for the store contract, the migration from schema version 1 or 2, the logical
+snapshot format and the limits.
+
+## Bundle order (#3935)
+
+Run `deno test -A management/bundle_test.mjs` with Deno 2.9.9.
+The manifest follows the host and file order in `bundleFiles`.
+The first build warms the cache. Later builds can finish in any order.
+The test forces two files of one host to finish in reverse order.
+It checks the key order separately from the digest comparison.
 
 ## Operation retention
 
 Idempotency keys and request digests remain valid for the lifetime of the
-operation store. Pruning removes payloads from completed and refused
-operations only. It retains their IDs, keys, digests and states so a
-retry cannot enqueue another operation. Failed, partial and unknown
-operations retain their evidence for reconciliation. Removing a store
+store. The store keeps each operation. No method removes the request or the
+result of old work from a version 3 store. Removing a store
 also removes its retry protection. An operator must reconcile outstanding
 operations before replacing the store.
 
@@ -40,25 +52,49 @@ operations before replacing the store.
 
 Grant Deno read and write access to the database directory for SQLite
 journal files. Bind network access to 127.0.0.1 and the selected port.
+The service accepts only one origin and one Host header. The default is
+`http://127.0.0.1` with the listening port. Set PF_MANAGEMENT_ORIGIN to
+`http://localhost` with that port to use the name instead. Any other value
+stops the start. A request with another host or port gets `wrong_origin`.
+See [hosting](edge.md).
 The current routes expose health, OpenAPI and authorized operation reads.
-Submission remains disabled pending the CLI metadata and approval contracts.
+Each start needs `PF_MANAGEMENT_STORE_ID` and `PF_MANAGEMENT_GENERATION`, and
+Deno access to both. The two values must be the same as in the database. The
+service does not start without them, or on another store. The command
+`pagefeather manage install --provider local` sets up a store and prints a
+start command with both values.
+
+The routes that submit and cancel a harmless test change, the passkey routes and
+the two pages are off by default. One switch turns them all on. See
+[the switch](edge.md#the-switch). To turn it on for this local
+service, set `PF_MANAGEMENT_WRITES=test-change` and add that name to
+`--allow-env` below. Without access to the switch variable, all of them stay
+off. Passkeys also need the `http://localhost` origin.
 
 From the repository root, use a dedicated database directory.
-Startup requires exactly one row in `schema_version` with version 1.
-This checks the version marker only. It does not validate every table.
+Startup requires exactly one row in `schema_version` with version 3.
+The service never migrates a store. To move a version 1 or 2 store, stop the
+service, make a backup and run
+`node management/migrate.mjs /absolute/path/auth.db`.
+Startup also compares each table, index and trigger with those of version 3,
+and refuses a store that differs.
 
 For a local service with status disabled, start with a new database.
-The first two lines create the directory and initialize the database.
-Skip them on later starts.
+The first three lines create the directory, initialize the database and name
+the store in it. Skip them on later starts. To start a database that has no
+store name yet, run the third line one time.
 
 ```sh
 mkdir -p "$PWD/var/management"
 sqlite3 "$PWD/var/management/auth.db" < management/schema.sql
+sqlite3 "$PWD/var/management/auth.db" "INSERT INTO writer_authority VALUES (1, 'local-store', 1, 'active')"
 export PF_MANAGEMENT_SQLITE="$PWD/var/management/auth.db"
 export PF_MANAGEMENT_PORT=8080
+export PF_MANAGEMENT_STORE_ID=local-store
+export PF_MANAGEMENT_GENERATION=1
 unset PF_MANAGEMENT_STATUS_CONFIG
 deno run --no-prompt \
-  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,PF_MANAGEMENT_STORE_ID,PF_MANAGEMENT_GENERATION \
   --allow-read="$PWD/var/management" --allow-write="$PWD/var/management" \
   --allow-net=127.0.0.1:8080 management/serve.mjs
 ```
@@ -79,7 +115,7 @@ access only to the configured variables, package files, database
 directory and Node executable. The service requires
 sites.read on the target site.
 
-For status, keep the database and port settings above. For example,
+For status, keep the database, port and store settings above. For example,
 use a config with `packageRoot` set to `/opt/pagefeather`, `node` set to
 `/usr/local/bin/node` and one `tokenEnv` named `PF_STATUS_TOKEN`.
 Supply that variable from the operator secret store before launch.
@@ -87,11 +123,15 @@ Supply that variable from the operator secret store before launch.
 ```sh
 export PF_MANAGEMENT_STATUS_CONFIG="$PWD/status.json"
 deno run --no-prompt \
-  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_STATUS_TOKEN \
+  --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT,PF_MANAGEMENT_STATUS_CONFIG,PF_MANAGEMENT_ORIGIN,PF_MANAGEMENT_STORE_ID,PF_MANAGEMENT_GENERATION,PF_STATUS_TOKEN \
   --allow-read="$PWD/var/management,$PF_MANAGEMENT_STATUS_CONFIG,/opt/pagefeather" \
   --allow-write="$PWD/var/management" --allow-run=/usr/local/bin/node \
   --allow-net=127.0.0.1:8080 management/serve.mjs
 ```
+
+The local host reads `packageRoot`, `version`, `node` and `sites` from this
+file, and for the preflight `preflight`, `profiles` and `workDir`. It reads no
+other key.
 
 Match the paths and variable names to the config. Deno loads package
 metadata modules in the service. Trust and protect the installed files.
@@ -100,6 +140,15 @@ network access. Deno grants do not confine that child. Use a dedicated
 OS account. See [execution limits](../docs/engineering/management-authorization.md#execution).
 
 The route is GET /api/v1/tenants/{tenant}/sites/{site}/status.
+The config can also turn on the preflight of a new site. Add
+`"preflight": true`, `"workDir"` (an empty folder of the service user with
+mode 700) and `"profiles"`, one for each tenant: `tenant`, `accountId`,
+`tokenEnv` and `stateDir` (a folder with mode 700; for a tenant with site
+entries, the same folder, account and token name as those entries). Two tenants must not share an account,
+a token name or a state folder. Add each `tokenEnv` to `--allow-env`, and
+`workDir` and each `stateDir` to `--allow-read`, and add `--allow-sys=uid`. See
+[client routes](../docs/engineering/management-api.md#client-routes).
+
 A valid CLI result returns HTTP 200 even for CLI refusal or failure.
 The response contains the CLI schema, command, code, ok and error kind.
 It exposes only the recognized site state from the CLI output.
@@ -108,8 +157,8 @@ The service does not accept caller arguments, paths or credentials.
 
 After authorization, concurrent requests for the same tenant and site
 share one execution. At most four status executions run at once per
-service process. A new site request at the limit returns HTTP 503 with
-kind busy. Joined requests receive the same result. The service does
+service process, and at most two for one tenant. A new site request above
+either limit returns HTTP 503 with kind busy. Joined requests receive the same result. The service does
 not cache results after execution ends, including on failure. Multiple
 service processes each have their own limit. Status executions have a
 10 second timeout and a 64 KiB output limit. A disconnected caller
@@ -128,28 +177,254 @@ Run it with Deno permissions for local files, processes and loopback.
 The stub rejects writes and unexpected origins. It exercises a real
 HTTP listener and the installed CLI with simulated provider responses.
 
-## Internal approval store
+## Site add
 
-Initialize the auth schema and operation store before creating
-`approvalStore(db)` on the same SQLite connection. The store adds its
-table without replacing existing operations. Issue requires a separately
-authenticated approver token and a server-selected configuration revision.
-Claim requires the returned approval ID and digest, the same scoped
-operation and the current server revision. Both methods return a refusal
-on a failed check. Claim consumes the approval and claims the operation
-in one transaction. See management-authorization.md for the digest format.
+The local service can add one new SQLite site on `cloudflare` with the npm
+CLI. A tenant submits the request and a second person approves it. The service
+then starts the CLI one time and records how it ended. The operator commands
+below inspect and settle an add.
 
-This component has no HTTP route or executor integration. The caller must
-validate and canonicalize the request before storing it, and must derive
-the revision from the actual execution configuration. Keep submission
-disabled until the transport and recovery contracts are complete.
+The add is off by default. It needs all of these:
 
-For an authorized submission the transport authenticates the requester,
-validates the complete request and passes its credential digest as
-`requesterDigest` to submit. The store maps the validated command to its
-required action and records both bindings. Supported command names here
-are write, restore, remove and delete_data. An unbound operation cannot
-be approved. Approval issuance accepts the separate approver token and
-server configuration revision, and reads requester authority from the
-operation. A retry with a different credential conflicts with the original
-submission. No HTTP submission route is enabled.
+- `PF_MANAGEMENT_WRITES=test-change`.
+- `PF_MANAGEMENT_SITE_ADD=site-add`.
+- In the status config, `workDir`, the `profiles` of the preflight, and
+  `addProfiles`.
+- A packaged CLI whose metadata gives `site add` the class `remote-add`, and
+  whose bundle pin names the bundle of its own version.
+
+Only the local host can run an add. The Cloudflare and Bunny hosts have no
+executor.
+
+`addProfiles` has one entry for each tenant: `tenant`, `accountId`, `tokenEnv`,
+`stateDir` and `writeRoot`.
+
+- The tenant also needs a preflight profile. `accountId` and `stateDir` must be
+  the same as in that profile.
+- `tokenEnv` names a token that can write. It must not be a token name or token
+  value of a preflight profile or a site entry, or of another tenant.
+- `writeRoot` is a folder of the service user with mode 700, with no link in
+  its path. It must not be the same as, inside or around a state folder, the
+  work folder, the package, the folder of the management database, the cache
+  folder of the CLI or another write root.
+
+A profile that fails a rule makes the add unavailable for that tenant. The log
+has a code that starts with `add_`. Status and preflight do not change.
+
+Add `PF_MANAGEMENT_WRITES`, `PF_MANAGEMENT_SITE_ADD` and each `tokenEnv` to
+`--allow-env`. Add each `writeRoot` to `--allow-read` and `--allow-write`, and
+each `stateDir` and `workDir` to `--allow-read`. Add `--allow-sys=uid,gid,userInfo`.
+
+For each run the service makes the folder `<writeRoot>/<operation id>` with
+mode 700. It writes one empty file there, `started`. The CLI writes the retry
+file and the secret files of the site: `site.token` and `admin.json`. The
+service does not read them, and it removes nothing. `envelope.json` holds the
+last reply of the CLI, which can hold a secret word. Protect the folder, and
+give the secret files to the owner of the site in a safe way.
+
+The approval holds a digest of the CLI version, the bundle pin, the argument
+list, the write profile and the two switches. The service computes it again
+before the run. A change makes the approval of no use.
+
+A service with the add on takes a lock on `<database>.service-lock`. A second
+service on the same database does not start. At each start, an add that was
+left in the state `running` becomes `unknown`. Nothing starts again.
+
+On `SIGINT`, `SIGTERM` or `SIGHUP` the service takes no new request, waits for
+each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
+`SIGHUP` and `SIGQUIT`. Its standard error above 1 MiB is dropped.
+
+### Limits of the add
+
+- A run has a time limit of 2400000 ms (40 minutes). The limit is not a
+  promise. At the limit the run is stopped, and the add is `unknown`.
+- A normal stop of the service can wait up to 40 minutes for a run. It also
+  waits for each open request, with no limit: an approve whose store call never
+  returns holds the stop.
+- A tenant cannot start a second add while one is `running` or `unknown`.
+- A service manager that sends a signal to each process of the unit ends the
+  run too. With systemd, use `KillMode=mixed` and a stop time of more than 40
+  minutes.
+- After `SIGKILL` of the service, a run can go on until its own time limit. The
+  add is `unknown` after the next start, also when the run succeeds.
+- The CLI keeps its bundle in `~/.cache/pagefeather/<tag>` of the service
+  user. The home comes from the passwd entry, not from `HOME`. A service user
+  without a home that it can write cannot run an add.
+- The first add of a CLI version needs `github.com`, because the CLI downloads
+  the bundle. The service reads the pin and not the bundle: the CLI makes the
+  check.
+- A package that is packed from a clone has a placeholder pin, so its add is
+  refused.
+- One service uses one database. Two services on two databases must not share
+  a write root or an account.
+
+### Site add routes
+
+All routes need a bearer token. Each path starts with
+`/api/v1/tenants/{tenant}/site-adds`.
+
+| Route | Who | Body | Success |
+| --- | --- | --- | --- |
+| `POST` | `sites.add` | `{"name":"..."}` and an `Idempotency-Key` header | 201, or 200 for the same key again |
+| `GET /{operationId}` | the requester, or a holder of `sites.add` or `sites.add.approve` | none | 200 with the state |
+| `POST /{operationId}/approve` | `sites.add.approve`, not the requester | `{"digest":"..."}` from the lookup | 202 |
+| `POST /{operationId}/cancel` | the requester | empty | 200 |
+
+- Cancel stops a queued add only. A cancel of a running, partial, unknown or
+  ended add gives 409, and no signal goes to the run. A second cancel also
+  gives 409.
+- A requester who lost `sites.add` cannot cancel. The add cannot be approved
+  either, and its name is free after it expires.
+- The digest covers the request that is shown (command and site name), and the
+  path names the operation. The service checks the pinned CLI, bundle, account
+  and switches itself at approval and again before the start.
+  The capabilities reply gives the CLI version.
+- A 503 `unknown` reply means that the store can hold the change. Look up the
+  operation, or send the submit again with the same key.
+- On a route with an operation ID, no grant, another tenant and an unknown
+  operation give the same 404 reply. A wrong token gives it too.
+- With a switch off, on a tenant with no write profile, or on a host with no
+  executor, submit and approve give 501 `capability_unavailable` to a caller
+  with a grant. The store does not change. On a host with a switch off or no
+  executor, lookup and cancel also give 501, so they do not show an add that an
+  earlier start recorded.
+- The lookup gives the site name, the state and the step words. It gives no
+  URL, path, account or secret. The operator gives the site URL and the
+  credentials.
+- The OpenAPI description lists these routes only when one tenant can run an
+  add.
+- The list of sites gives each site ID with its state. `pending` means that an
+  add holds the name.
+
+### Operator commands of an add
+
+Use these for an add that is `unknown`, `refused`, `failed` or `partial`, and to
+take the secrets of a site from the service machine. They run on that machine,
+as the user of the service. No HTTP route runs them.
+
+Each command starts with `pagefeather manage add` and takes
+`--provider local --tenant <id> --site <name> --operation <id>`. Give
+`--config <file>`, or set `PF_MANAGEMENT_STATUS_CONFIG`. `inspect`, `finish`,
+`settle` and `remove` also need the write token in the variable of `tokenEnv`.
+
+| Command | What it does |
+| --- | --- |
+| `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, and what the account holds for this add. It changes nothing and prints no secret. |
+| `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. |
+| `settle --state <state> --evidence <word>` | Record how the add ended. See the words below. |
+| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. |
+| `hand-over [--out <file>]` | Give the site token and the administrator login, write an audit row with no value, and remove the private folder of the add. `--out` names a new file, with mode 600, outside the write root. Without it, the secrets go to a terminal, never to a pipe. |
+
+| Evidence | States | The command checks |
+| --- | --- | --- |
+| `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. The site name is free again. |
+| `site_answers` | `completed` | The site answers at its `workers.dev` address, the Worker has the Pagefeather mark, and the Worker is shown to be of this add (see Limits). |
+| `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
+
+If a run was killed:
+
+1. Start the service one time, so that the add is `unknown` and not `running`.
+   If the service does not start, repair its configuration first. No operator
+   command changes a `running` add.
+2. Run `add inspect`. Wait while it shows `child: can still run`.
+3. Run `add finish --yes`. Then run
+   `add settle --state completed --evidence site_answers`.
+4. If `finish` is refused or does not complete, run `add remove --yes`. Then run
+   `add settle --state failed --evidence nothing_left`.
+5. Run `add hand-over`.
+
+Limits:
+
+- `finish`, `settle`, `remove` and `hand-over` change nothing until something
+  shows that no run of the add is alive: its saved reply, a lock of a process
+  that is gone, or the end of the time limit. When none of these is there, wait
+  up to 41 minutes from the start of the run.
+- The CLI removes its retry records when an add succeeds. Then `site_answers`
+  needs the saved reply of the add, which must say completed and be no older than
+  the start of the run, and one attempt tag on the Worker.
+- If the machine stops after the CLI removed the records and before the reply was
+  saved, `site_answers` is refused. Settle the add with `left_as_named`, or
+  remove what is left by hand and then settle it with `nothing_left`. `add
+  remove` is refused with no record of the nonce.
+- A lock file that is empty or damaged, or a process id that another process got
+  after a restart of the machine, refuses each command for as long as it is
+  there. The refusal names the lock file. Before you remove it by hand, make
+  sure that no run is alive: `ps -axww -o pid,command | grep <operation id>` must
+  show no process but `grep`, and no `pagefeather` command for this site can be
+  in progress. Then remove that one file and run the command again.
+- This looks at the process of the CLI. It does not look at a process that the
+  CLI itself started.
+- `finish` needs the retry file and its upload record. A run that stopped
+  before the upload cannot be finished: use `remove`.
+- `remove` needs a record of the nonce in the private folder. With no record, it
+  deletes nothing. Delete by hand what `inspect` names, after you check it.
+- With no record of the nonce, a preflight probe Worker of another add also
+  stops `nothing_left`.
+- `hand-over` is for a `completed` add, or for an add that is settled as
+  `nothing_left`. The folder of an add that ended as `left_as_named` stays.
+- These commands were tested with a simulated provider, not with a live account.
+
+### A client run of an add
+
+`tests/integration/site-add-client.mjs` adds one site as a client of the served OpenAPI document
+(#4332). It uses a real local service, the packed CLI and the operator commands. CI runs it with
+a stand-in for the provider (`management/site-add-client_test.mjs`): one full add, one add whose
+service is killed after the upload, and one refused reservation.
+
+That run is no proof for a real account. The stand-in answers for Cloudflare and for the new
+site, the bundle is a file of one line, and the pin is a placeholder. The `--live` form makes a
+real Worker and a real bucket. Use it only under a change request (#4387). The run does not
+delete them: each create is in `resources.json` of the run folder, and `--cleanup` deletes from
+that file only. A resource with no recorded id is reported and stays.
+
+## Submission and approval
+
+Each write goes through the contract in `management/store.mjs`. See
+[controller state](../docs/engineering/management-state.md#store-contract) for
+its rules, and
+[management authorization](../docs/engineering/management-authorization.md#independent-approval)
+for the approval rules. `operationStore` in `management/operations.mjs` gives the
+service its reads only.
+
+One HTTP route submits the harmless test change, and one cancels it. The only
+routes that approve or run work are the site add routes above. `completeTestChange` in `management/test-change.mjs`
+records the end of a confirmed test change. It has no executor. The next
+submission on the site ends a test change that a stopped service left running.
+
+### The action of an operation
+
+A part of the service that runs work must take the action from `required_action`
+of the operation row, or from the command that `requiredAction()` in
+`management/actions.mjs` reads. Do not decode the stored request again with
+another parser and take the command from that. Parsers differ. For example, Go
+matches the names of struct fields without the letter case, so it can read
+`{"command":"write","Command":"remove"}` as `remove`. JavaScript reads `write`,
+and the store approved `write`.
+
+### The canonical request
+
+The store accepts a request only if it is exactly the text that JavaScript
+`JSON.stringify` gives for the parsed value:
+
+- UTF-8 with no byte order mark, no whitespace between tokens and no newline at
+  the end.
+- Each key one time. Keys that look like an array index (`0`, `7`, `12`) come
+  first, in ascending order. The other keys keep their order.
+- Numbers in the shortest JavaScript form: `1` and not `1.0`, `1e+21` and not
+  `1e21`, `0` and not `-0`. An integer above 2^53 must keep its exact value in
+  JavaScript.
+- `/` and characters outside ASCII are not escaped. Control characters use the
+  short escapes `\b`, `\t`, `\n`, `\f` and `\r`, or `\u00xx` in lowercase.
+- A surrogate without its partner is a lowercase `\udxxx` escape.
+
+The digest of the change covers these exact bytes.
+
+## Process cleanup test (#3972)
+
+Run `deno test -A management/execution-process_test.mjs`.
+The tracked fixture signals readiness after its grandchild writes the PID.
+The test allows 15 seconds for that signal. It then starts a three-second
+timer to cancel the command through the executor's abort signal.
+The test checks that the recorded process disappears. The output cap
+has a separate case. The inherited pipe test still uses the supervisor's
+own timeout. These tests do not change production deadlines.

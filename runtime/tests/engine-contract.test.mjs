@@ -12,7 +12,7 @@ import { checks, engine, engineUnderTest, upstreamRaw, asyncTableEntries } from 
 
 const target = engineUnderTest();
 const raw = upstreamRaw(target.expect);
-const NO_PATCH = new Set(['opcache: a script too big for shared memory takes the file-cache fallback', 'opcache: the inheritance cache links classes across cached files', 'extensions: exactly the expected list', 'allocator: USE_ZEND_ALLOC=0 is honoured', 'exports: the request entry points are promising', 'link: dylink section and export count as expected', 'fibers: start() does not abort the runtime', 'memory: without reuse the loader counts and checks nothing per call', 'memory: the reuse choice is fixed at init', 'memory: the reuse choice is fixed at init, for lazily built wrappers and callbacks too']);
+const NO_PATCH = new Set(['files: the open-file line is below the limit of the engine, and the count sees an open file', 'files: a run leaves no file open', 'memory: a request leaves no objects behind', 'opcache: a script too big for shared memory takes the file-cache fallback', 'opcache: the inheritance cache links classes across cached files', 'extensions: exactly the expected list', 'allocator: USE_ZEND_ALLOC=0 is honoured', 'exports: the request entry points are promising', 'link: dylink section and export count as expected', 'fibers: start() does not abort the runtime', 'memory: without reuse the loader counts and checks nothing per call', 'memory: the reuse choice is fixed at init', 'memory: the reuse choice is fixed at init, for lazily built wrappers and callbacks too']);
 
 for (const [name, check] of Object.entries(checks)) {
 	test('holds on ' + target.name + ': ' + name, async () => { await check(target); });
@@ -51,6 +51,18 @@ test('goes red on a mutation (the #724 reviewer\'s): callUserCallback reads the 
 });
 test('goes red on a mutation: the reuse option read per wrapper, not once at init', async () => {
 	await assert.rejects(async () => checks['memory: the reuse choice is fixed at init'](mutant('if (!pfReuse) return pfPromising;', "if (!Module['pagefeatherReuse']) return pfPromising;")), assert.AssertionError);
+});
+
+test('goes red on an engine without request-objects.patch: a request leaves no objects behind', async () => {
+	await assert.rejects(async () => checks['memory: a request leaves no objects behind'](raw, { strict: true }), /a request left \d+ bytes behind/);
+});
+
+test('goes red on a line too close to the limit of the engine: open files', async () => {
+	await assert.rejects(async () => checks['files: the open-file line is below the limit of the engine, and the count sees an open file'](target, { line: 4000 }), /the engine allows 4096 open files/);
+});
+
+test('goes red on an engine whose php_wasm.c keeps the redirected files: a run leaves no file open', async () => {
+	await assert.rejects(async () => checks['files: a run leaves no file open'](raw, { strict: true }), /files left open: .*\/request\/stdout/);
 });
 
 test('goes red on a mutation: extensions (one extension missing from the expectation)', async () => {

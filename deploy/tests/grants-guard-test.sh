@@ -49,15 +49,29 @@ suite() { # suite <lib>: prints the pass/fail of each case as 1 or 0 on one line
   [ "$(chk "$L" - 403 "$GOOD_GEN")" = 1 ] && echo 1 || echo 0                                # 13 a 403 that carries a clean body is still refused
   [ "$(chk "$L" - 200 "$GOOD_GEN" 2)" = 0 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && echo 1 || echo 0        # 14 edge 404 twice, then 200 with good grants: passes
   [ "$(chk "$L" - 200 "$WIDE" 2)" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && echo 1 || echo 0            # 15 edge 404 twice, then 200 with wide grants: still refused
-  [ "$(chk "$L" - 404 "$EDGE404")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 6 ] && echo 1 || echo 0           # 16 edge 404 on every try: refused after 6 tries
-  [ "$(chk "$L" - 404 "")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 6 ] && echo 1 || echo 0                   # 17 an empty 404 is an edge 404: 6 tries, refused
+  [ "$(chk "$L" - 404 "$EDGE404")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 10 ] && echo 1 || echo 0          # 16 edge 404 on every try: refused after 10 tries
+  [ "$(chk "$L" - 404 "")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 10 ] && echo 1 || echo 0                  # 17 an empty 404 is an edge 404: 10 tries, refused
+  [ "$(chk "$L" - 200 "$GOOD_GEN" 9)" = 0 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 10 ] && echo 1 || echo 0       # 18 routed only at the tenth ask (90 s): passes
 }
 NAMES=("generic: a clean answer passes" "generic: a second schema is refused" "azure: the exact allowlist passes" "azure: WITH GRANT OPTION is refused (F6)"
   "azure: a grant on *.* is refused" "azure: ALL PRIVILEGES is refused" "generic mode is unchanged (no GRANT OPTION rule off Azure)" "409 is refused, one try" "the runtime own 404 is refused, one try"
   "200 with a body that is not JSON is refused" "a timeout is retried 3 times, then refused" "a 502 is retried 3 times, then refused" "a 403 with a clean body is still refused (the status decides first)"
-  "an edge 404 twice, then a clean 200: passes (3 calls)" "an edge 404 twice, then wide grants: refused" "an edge 404 on every try: refused after 6 tries" "an empty 404 body is an edge 404: 6 tries, refused")
+  "an edge 404 twice, then a clean 200: passes (3 calls)" "an edge 404 twice, then wide grants: refused" "an edge 404 on every try: refused after 10 tries" "an empty 404 body is an edge 404: 10 tries, refused"
+  "an edge 404 nine times, then a clean 200: passes (10 calls)")
 i=0
 while read -r r; do ok "${NAMES[$i]}" "$r"; i=$((i + 1)); done < <(suite "$LIB")
+
+# #2748: the body echo under a UTF-8 locale. BSD tr stops on an invalid byte; GNU tr does not, so CI (Linux) needs a tr that
+# behaves like BSD tr to see the red.
+echo_body() { # echo_body <lib>: the guard's stderr for a 403 whose body carries an invalid byte
+  ( . "$1"; : > "$CALLS"
+    tr() { if [ "${LC_ALL:-}" != C ] && [ "$1" = -c ]; then echo 'tr: Illegal byte sequence' >&2; return 1; fi; command tr "$@"; }
+    STUB_CODE=403 STUB_BODY=$(printf 'before\377after') pf_grants_guard https://x.example tok pfsite1 2>&1 >/dev/null )
+}
+ok "the body echo survives an invalid UTF-8 byte (LC_ALL=C)" "$(echo_body "$LIB" | LC_ALL=C grep -qF '(body: before?after)' && echo 1 || echo 0)"
+sed 's/LC_ALL=C tr -c/tr -c/' "$LIB" > "$T/noc.sh"
+ok "mutant 'tr without LC_ALL=C' loaded (differs from the lib)" "$(cmp -s "$LIB" "$T/noc.sh" && echo 0 || echo 1)"
+ok "mutant 'tr without LC_ALL=C' cuts the echo short" "$(echo_body "$T/noc.sh" | LC_ALL=C grep -qF '(body: before?after)' && echo 0 || echo 1)"
 
 # MUTANTS of the lib: each must LOAD (differ) and turn at least one case red.
 mut() { # mut <label> <old> <new>
@@ -74,15 +88,18 @@ PY
 }
 mut "a non-200 passes" 'if [ "$code" != 200 ]; then' 'if false; then'
 mut "azure mode never selected" '[ "${HYPERDRIVE_PROVIDER:-}" != azure ] || mode=(--azure)' ':'
-mut "an edge 404 is not retried" 'try" -lt 6 ]' 'try" -lt 1 ]'
-mut "the runtime own 404 is retried" "grep -qF '/_sqlimport is for variant a only' \"\$f\" ||" 'false ||'
+mut "an edge 404 is not retried" '[ "$2" -lt 10 ]' '[ "$2" -lt 1 ]'
+mut "an edge 404 gets only six tries (50 s)" '[ "$2" -lt 10 ]' '[ "$2" -lt 6 ]'
+mut "an edge 404 gets more tries than the bound" '[ "$2" -lt 10 ]' '[ "$2" -lt 12 ]'
+mut "the runtime own 404 is retried" "! grep -qF '/_sqlimport is for variant a only' \"\$3\" &&" 'true &&'
 mut "no retry on a 5xx" '5*|000) [' 'XX) ['
+mut "any status is retried" '*) return 1 ;;' '*) [ "$2" -lt 10 ] ;;'
 mut "the guard result is ignored" '< "$f" && rc=0' '< "$f"; rc=0'
 
 # Wiring: deploy.sh runs the guard for variant a, after the origin check and the token, and BEFORE the install.
 oc=$(grep -n '^origin_check "\$URL" "\$SITE_ORIGIN" || exit 1' "$DEPLOY" | tail -1 | cut -d: -f1)
 gg=$(grep -n 'pf_grants_guard "\$URL" "\$SPIKE_TOKEN" "\$MYSQL_DATABASE"' "$DEPLOY" | head -1 | cut -d: -f1)
-ins=$(grep -n '^install_wordpress "\$URL" || exit 1' "$DEPLOY" | head -1 | cut -d: -f1)
+ins=$(grep -n '^install_wordpress "\$URL" || {' "$DEPLOY" | head -1 | cut -d: -f1)
 ok "deploy.sh: the origin check, then the grants guard, then the install" "$([ -n "$oc" ] && [ -n "$gg" ] && [ -n "$ins" ] && [ "$oc" -lt "$gg" ] && [ "$gg" -lt "$ins" ] && echo 1 || echo 0)"
 ok "deploy.sh: the guard is for VARIANT=a only" "$(sed -n "$((gg - 4)),$((gg))p" "$DEPLOY" | grep -q 'if \[ "\$VARIANT" = a \]; then' && echo 1 || echo 0)"
 ok "deploy.sh: a refusal exits 1 (the install never runs)" "$(grep -F 'REFUSED (the grants guard, #2305); nothing was installed' "$DEPLOY" | grep -q 'exit 1' && echo 1 || echo 0)"

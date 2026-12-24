@@ -20,6 +20,7 @@ a `, repeat` row wins over the first row. The cell is the row's own bold result:
 `**N of T expected, ...**`, `**N expected, M unexpected of T**` (M skipped may follow), or
 `**median M of T over K runs (A to B)**` (several runs of one arm, #2068: the cell is
 "median M of T (K runs, A to B)"), or `**STOP...**` / `**NOT RUN...**` (read as "not measured"). No row at all also reads "not measured".
+A row COLLECT writes for a box that did not end cleanly (`**STOP, box failed: ...**`, #4079; `**NOT RUN, deadline: ...**`, `arm cut ...` or `aborted: ...`, #4273) does not replace an earlier result of that tier and suite; a line under the table then says so, with the reason.
 Nothing in the block is typed by hand, so the README cannot drift from the measured rows.
 
 A second, optional block holds the measured write-load limit of the built-in database (#1572):
@@ -32,11 +33,15 @@ Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold 
 `**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
 docs/results.md does not.
 
+An optional canary block shows one suite run, separate from the named comparison.
+The latest UTC date wins. For ties, use the last appended run (#3789). A canary with no measured suite is
+passed over (#4079): the block names its run, so an older run stays honest.
+
 The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
 used: the newest tag's rows first, then earlier tags, newest first. The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
 `docs/results/failures/<cq tag>.md` exists is linked after the classification (the folder is `results/failures/` next to RESULTS, or the one given by `--failures DIR`;
-only the file NAME is read here, the file itself is checked by tests/ci/failure_rows.py). The build is `Main <sha>` in a row's
-command cell, with or without a backtick before the sha.
+only the file NAME is read here, the file itself is checked by tests/ci/failure_rows.py). The build is `Main <sha>` or `Release vX.Y.Z <sha>` (#4218) in a
+row's command cell, with or without a backtick before the sha.
 
 Rows come from RESULTS (docs/results.md, the history) and from every `*.md` file in the runs folder
 (docs/results/runs/, one file per hand-recorded run, #2993), read in sorted file name order and joined after
@@ -57,6 +62,8 @@ TAG = r"(?:#\d+|[a-z0-9]+(?:-[a-z0-9]+)*)(?::[A-Za-z0-9_.-]+)?"
 BEGIN = re.compile(r"<!-- conformance:begin run=(%s(?:,%s)*) -->\n" % (TAG, TAG))
 RAW_DIR = re.compile(r"docs/results-raw/([A-Za-z0-9_-]+)/")
 END = "<!-- conformance:end -->"
+CANARY_BEGIN = re.compile(r"<!-- canary:begin (latest) -->\n")
+CANARY_END = "<!-- canary:end -->"
 LIMIT_BEGIN = re.compile(r"<!-- limit:begin run=(#\d+) -->\n")
 LIMIT_END = "<!-- limit:end -->"
 LIMIT_RESULT = re.compile(r"^\*\*(\d+) of (\d+) ok, (\d+) write-loss, (\d+) resets\*\*")
@@ -129,6 +136,29 @@ def cell(result):
     die("result cell has no bold count or STOP: " + result[:80])
 
 
+# The rows COLLECT writes for a box or arm that did not end cleanly: a failed job (#4079), the deadline, the time cap, a stopped canary (#4273). Each pattern is the same text as in
+# _RESULT of tests/conformance/round/results.py (the test compares them, #4281). A row in any other words is a person's statement: it blanks the cell and its text is not copied.
+_N = r"[0-9]{1,7}"
+UNCLEAN = (r"\*\*NOT RUN, deadline: the box was removed at its deadline without being read\.\*\*",
+           r"\*\*NOT RUN, arm cut by the [0-9]{1,6} s time cap(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N),
+           r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*",
+           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N))
+
+
+def unclean(result):
+    """The reason in a row COLLECT wrote for a run that did not end cleanly, with any counts it saw; "" for every other row."""
+    if not any(re.fullmatch(p, result) for p in UNCLEAN):
+        return ""
+    return result.split(", ", 1)[1][:-len(".**")].split(": the box was removed", 1)[0]
+
+
+RELEASE = r"v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
+
+
+def is_release(row):
+    return bool(re.match(r"Release %s `" % RELEASE, row["command"]))
+
+
 CLASS_NAMES = {"SUITE": "suite", "LATENCY": "latency", "NOT REPRODUCED": "not reproduced", "OPEN": "unexplained"}
 CLASS_ALT = "SUITE|LATENCY|NOT REPRODUCED|OPEN|OURS(?!-new)"
 # "N CLASS", "All N are CLASS", "The one failure (...) is CLASS" (a row with one or all failures named in prose).
@@ -192,8 +222,8 @@ def notes(rows, skip_issues=()):
 
 
 def build(results_text, tags, failures_dir=None):
-    """One table from several runs. Tier identity is the plan text. A cell comes from the last run with a row
-    for that tier and suite, and inside that run a ', repeat' row wins. Tier names come from the first run."""
+    """One table from several runs. Tier identity is the plan text. A cell comes from the last main run with a row
+    for that tier and suite (a release run only where no main run measured it), and inside that run a ', repeat' row wins. Tier names come from the first run."""
     specs = [t.split(":", 1) if ":" in t else [t, None] for t in tags]
     tags = [t for t, _p in specs]
     read = [(t, read_rows(results_text, t, p)) for t, p in specs]
@@ -209,22 +239,34 @@ def build(results_text, tags, failures_dir=None):
     order = stock + [p for p in order if p not in stock]
     used = []
     totals = {s: {} for s in SUITES}    # suite -> plan -> the T of "N of T" (#3133: a column is like for like only when every T is the same)
+    later_unclean = []                  # (tier, plan, [words]): a tier whose newest run did not end cleanly, so its count is from an earlier run (#4079, #4273)
     mixed = []                          # (tier, [(suite, run tag)]): a tier whose cells come from more than one run
     out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
            "| --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
     for p in order:
-        by, chosen = {}, []
+        by, chosen, failed = {}, [], []
         for s in SUITES:
-            pick = None
+            pick, last = None, None
+            mine = [r for _t, rows in per for r in rows if r["plan"] == p and s in r["suites"]]
+            main_ran = any(not is_release(r) and not STOP.match(r["result"]) for r in mine)   # the table compares main: a release row counts only where no main run measured the suite
+            rel_ran = not main_ran and any(is_release(r) and not STOP.match(r["result"]) for r in mine)   # then a main row that did not run hides nothing (#4272); a failed box is still named below
             for _t, rows in per:  # later runs overwrite earlier ones
-                cand = [r for r in rows if r["plan"] == p and s in r["suites"]]
+                cand = [r for r in rows if r["plan"] == p and s in r["suites"] and not (main_ran and is_release(r))
+                        and not (rel_ran and not is_release(r) and STOP.match(r["result"]) and not unclean(r["result"]))]
                 if cand:
-                    pick = ([r for r in cand if r["repeat"]] or cand)[-1]
+                    last = cand[-1]
+                    ran = [r for r in cand if not unclean(r["result"])]
+                    if ran or pick is None or unclean(pick["result"]):   # no clean run yet: the newest one
+                        pick = ([r for r in ran if r["repeat"]] or ran or cand)[-1]
+            if last is not None and unclean(last["result"]) and not STOP.match(pick["result"]):   # only when the cell has a count (#4281)
+                failed.append("%s (%s)" % (SUITE_NAMES[s], unclean(last["result"])))   # the code and any counts it saw, so a worse newer count is not hidden
             if pick:
                 by[s] = cell(pick["result"])
                 if pick not in chosen:
                     chosen.append(pick)
         used += chosen
+        if failed:
+            later_unclean.append((names[p], p, failed))
         for s in SUITES:
             m = re.search(r" of (\d+)(?: |$)", by.get(s, ""))
             if m:
@@ -241,6 +283,8 @@ def build(results_text, tags, failures_dir=None):
                 SUITE_NAMES[s], "; ".join("%s %s" % (names[p], t) for p, t in totals[s].items())))
     for tier, src in mixed:
         out.append("%s mixes runs: %s." % (tier, ", ".join("%s from %s" % (s, t) for s, t in src)))
+    for tier, plan, words in later_unclean:
+        out.append("%s, %s: a later run did not end cleanly, so these results are from an earlier run: %s." % (tier, plan, ", ".join(words)))
     parts = []
     for t in tags:
         rows = [r for r in used if r["tag"] == t]
@@ -249,7 +293,7 @@ def build(results_text, tags, failures_dir=None):
         who = "Stock" if all(r["plan"] in stock for r in rows) else "Pagefeather"
         dates = ", ".join(sorted({r["date"] for r in rows}))
         cmds = [r["command"] for r in rows] + skipped[t]
-        builds = sorted({m for c in cmds for m in re.findall(r"\bMain `?([0-9a-f]{7,40})\b", c)})
+        builds = sorted({sha + (" (%s)" % v if v else "") for c in cmds for v, sha in re.findall(r"\b(?:Main|Release (%s)) `?([0-9a-f]{7,40})\b" % RELEASE, c)})
         parts.append("%s: run %s, %s%s" % (who, t, dates, ", build " + ", ".join(builds) if builds else ""))
     # The classification page is the raw-run directory the newest run's rows cite, else an earlier run's.
     raw = None
@@ -270,6 +314,54 @@ def build(results_text, tags, failures_dir=None):
                + (" Why each test failed: [classification](%s)." % raw if raw else "")
                + (" Which tests failed: [failing tests](docs/results/failures/%s.md)." % fail_tag if fail_tag else ""))
     return "\n".join(out) + "\n"
+
+
+def build_canary(results_text, failures_dir):
+    """Select one canary, without carrying forward any older tier or suite."""
+    import datetime
+    newest, measured = {}, set()
+    for index, line in enumerate(results_text.splitlines()):
+        m = re.match(r"^\| (ca1216-cq[a-z0-9]{4}) ", line)  # excludes -arms jobs
+        if not m:
+            continue
+        tag = m.group(1)
+        fields = cells(line)
+        if not fields:
+            die("invalid canary row for " + tag)
+        try:
+            date = datetime.date.fromisoformat(fields[2])
+        except ValueError:
+            die("invalid date for " + tag)
+        if cell(fields[-1]) != "not measured":
+            measured.add(tag)
+        newest[tag] = max(newest.get(tag, (date, index)), (date, index))
+    if not newest:
+        die("no canary suite rows")
+    tag = max(measured or newest, key=newest.get)   # #4079: a canary that measured nothing never replaces one that did
+    rows, _ = read_rows(results_text, tag)
+    builds, tiers = set(), {}
+    for row in rows:
+        match = re.match(r"(?:Main|Release (%s)) `([0-9a-f]{8})`, box `(cq[a-z0-9]{4})[pw]-b[0-9]{2}`, mode canary," % RELEASE, row["command"])
+        if not match or tag != "ca1216-" + match.group(3):
+            die("invalid canary command for " + tag)
+        builds.add("`%s`%s" % (match.group(2), " (%s)" % match.group(1) if match.group(1) else ""))
+        by_suite = tiers.setdefault((row["tier"], row["plan"]), {})
+        for suite in row["suites"]:
+            if suite in by_suite:
+                die("duplicate canary suite for " + tag)
+            by_suite[suite] = cell(row["result"])
+    if len(builds) != 1:
+        die("mixed builds for " + tag)
+    dates = ", ".join(sorted({row["date"] for row in rows}))
+    source = "[Run %s](docs/results.md), %s UTC, build %s." % (tag, dates, builds.pop())
+    path = os.path.join(failures_dir, tag[len("ca1216-"):] + ".md")
+    if os.path.isfile(path) and not os.path.islink(path):
+        source += " [Failing tests](docs/results/failures/%s)." % os.path.basename(path)
+    out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " |",
+           "| --- | --- | " + " | ".join("---" for _ in SUITES) + " |"]
+    for (tier, plan), by_suite in tiers.items():
+        out.append("| %s | %s | %s |" % (tier, plan, " | ".join(by_suite.get(s, "not measured") for s in SUITES)))
+    return "\n".join(out + ["", source, ""])
 
 
 def build_limit(results_text, tag):
@@ -337,6 +429,11 @@ def main(argv):
     if failures_dir is None:
         failures_dir = os.path.join(os.path.dirname(os.path.abspath(results)), "results", "failures")
     blocks = [(m, END, build(rtext, m.group(1).split(","), failures_dir), "conformance")]
+    cm = CANARY_BEGIN.search(text)
+    if "<!-- canary:" in text:
+        if not cm or text.count("<!-- canary:") != 2 or CANARY_END not in text[cm.end():]:
+            die("invalid canary markers in " + readme)
+        blocks.append((cm, CANARY_END, build_canary(rtext, failures_dir), "canary"))
     lm = LIMIT_BEGIN.search(text)
     if lm:
         if LIMIT_END not in text[lm.end():]:

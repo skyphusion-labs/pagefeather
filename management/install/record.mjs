@@ -1,0 +1,145 @@
+// The install record (#3866). It is the only inventory of what an install made (B1, B4).
+// It holds names and ids. It holds no token, key or password (N10). The record also holds keyMark. On Bunny
+// this is 16 hex characters of a digest of the API key (bunny.mjs). On Cloudflare it is the account id as
+// given, not a digest (cloudflare.mjs).
+import { randomBytes, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname } from 'node:path';
+import process from 'node:process';
+
+export const refuse = message => { throw Object.assign(new Error(message), { exitCode: 2 }); };
+
+const letters = 'abcdefghijklmnopqrstuvwxyz234567';
+export const installName = () => 'pf-mgmt-' + Array.from(randomBytes(8), byte => letters[byte % 32]).join('');
+
+export const newRecord = ({ provider, account, origin = null }) => ({
+  record: 1, provider, account, name: installName(), origin, storeId: randomUUID(), generation: 1,
+  steps: {}, store: {}, hostAccepted: null, release: null,
+});
+
+// Open once, then check and read that same file: a link or a swapped file is not followed.
+export function loadRecord(path) {
+  const bad = () => refuse(`The record ${path} must be a regular file of this user with mode 600. Nothing was run.`);
+  let fd;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0)); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    bad();
+  }
+  let text;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0 ||
+      (typeof process.getuid === 'function' && stat.uid !== process.getuid())) bad();
+    text = readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
+  let record;
+  try { record = JSON.parse(text); } catch { refuse(`The record ${path} is damaged. Nothing was run.`); }
+  // The name is the base of each resource name, so it must have the form that install makes.
+  if (record?.record !== 1 || !record.steps || typeof record.name !== 'string' || !/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)) {
+    refuse(`The record ${path} has an unknown format. Nothing was run.`);
+  }
+  // The owner's switch is true, false or absent. Another value is not read as a choice.
+  if (record.writes !== undefined && typeof record.writes !== 'boolean') {
+    refuse(`The record ${path} has a "writes" value that is not true or false. Nothing was run.`);
+  }
+  return record;
+}
+
+// Write a new file, flush it, and rename it over the old one. Flush the directory too.
+export function saveRecord(path, record) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const next = `${path}.${process.pid}.tmp`;
+  const fd = openSync(next, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(record, null, 2) + '\n');
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+  renameSync(next, path);
+  const directory = openSync(dirname(path), constants.O_RDONLY);
+  try { fsyncSync(directory); } finally { closeSync(directory); }
+}
+
+// One command at a time changes a record.
+export async function locked(path, body) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = path + '.lock';
+  try { closeSync(openSync(lock, 'wx', 0o600)); }
+  catch { refuse(`Another command uses this record. If none runs, delete ${lock}. Nothing was run.`); }
+  // The process of the command and the name of its machine are in the lock, so that a lock of a process
+  // that is gone can be told.
+  try {
+    writeFileSync(lock, `${process.pid} ${hostname()}`);
+    return await body();
+  } finally { unlinkSync(lock); }
+}
+
+// True only for a lock that names a process of this machine that is gone. A process id says nothing about
+// another machine, so a lock with another host name, or with none, is not dead.
+function deadLock(lock) {
+  let text;
+  try { text = readFileSync(lock, 'utf8'); } catch { return false; }
+  const [, id, host] = /^([0-9]+) (.+)$/.exec(text) ?? [];
+  const pid = Number(id);
+  if (host !== hostname() || !Number.isSafeInteger(pid) || pid < 1) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { if (error.code !== 'ESRCH') return false; }
+  return true;
+}
+
+// A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
+// process, and a lock that names no process, stay. Another run can do the same at the same time, so the lock
+// is taken under a name of its own and read again. One case stays open: a third command takes the lock while
+// the lock of a live command is under that name. Then both of those commands run.
+export function removeDeadLock(path) {
+  const lock = path + '.lock', mine = `${lock}.${process.pid}`;
+  if (!deadLock(lock)) return false;
+  try { renameSync(lock, mine); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  }
+  if (deadLock(mine)) {
+    unlinkSync(mine);
+    return true;
+  }
+  // Not the lock that was read before. Put it back. A link does not replace a newer lock.
+  try { linkSync(mine, lock); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  unlinkSync(mine);
+  return false;
+}
+
+// A store token is about to be made, so an earlier revoke no longer covers every token. The mark goes
+// first, and "remove" then sends the revoke again. Each path to a token calls this (access.issuing).
+export function reopen(path, record) {
+  if (!record.store.revoked) return;
+  delete record.store.revoked;
+  saveRecord(path, record);
+}
+
+// The kind of a recorded step. A store move records a further database under "databaseN" (#3943).
+export const kindOf = key => /^database[0-9]*$/.test(key) ? 'database' : key;
+// The name of a further database: short, and made from the install name.
+export const movedName = (record, number) => `pfm${number}-${record.name.slice('pf-mgmt-'.length)}`;
+export const isMovedName = (record, name) =>
+  new RegExp(`^pfm[0-9]{1,3}-${record.name.slice('pf-mgmt-'.length)}$`).test(name);
+
+// A step that was sent and has no id is unknown: the provider may or may not hold it.
+export const unknownSteps = record => Object.entries(record.steps)
+  .filter(([, step]) => step.state === 'sent').map(([kind, step]) => ({ kind, name: step.name }));
+
+// The CLI calls this before it prints a first registration link (N18).
+export function requireAcceptedHost(record) {
+  if (!record?.origin || record.hostAccepted !== new URL(record.origin).hostname) {
+    refuse('Accept the host name first: run "pagefeather manage install" with --accept-host-name <host>.');
+  }
+}
+
+// The write switch of the owner, as install and status print it.
+export const switchText = record => `write switch: ${record.writes === true ? 'on' : 'off'}`;
+
+// Both sides, when the service and the record do not agree. live: what the service holds.
+export const switchDiffers = (live, record) =>
+  `the service has the write switch ${live ? 'ON' : 'off'}, the record says ${record.writes === true ? 'on' : 'off'}`;

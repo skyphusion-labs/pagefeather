@@ -1,8 +1,8 @@
 import { siteStatusService } from './site-status.mjs';
-import { managementHandler } from './http.mjs';
+import { localHandler, localOrigin } from './hosts/local.mjs';
 import { statusExecutor } from './edge.mjs';
-import worker from './worker.mjs';
-import { serveBunny } from './bunny.mjs';
+import worker from './hosts/cloudflare.mjs';
+import { serveBunny } from './hosts/bunny.mjs';
 import { sqliteStore } from './sqlite.mjs';
 import { operationStore } from './operations.mjs';
 import { issueToken } from './auth.mjs';
@@ -38,7 +38,7 @@ await Deno.writeTextFile(wrapper, '#!' + node + '\nimport { appendFileSync } fro
 await Deno.chmod(wrapper, 0o700);
 const auth = sqliteStore(':memory:');
 auth.db.exec(await Deno.readTextFile(new URL('./schema.sql', import.meta.url)));
-auth.db.exec("INSERT INTO tenants VALUES ('tenant'); INSERT INTO principals VALUES ('tenant','operator'); INSERT INTO sites VALUES ('tenant','blogalpha'), ('tenant','missing'), ('tenant','denied'); INSERT INTO grants VALUES ('tenant','operator','blogalpha','sites.read'), ('tenant','operator','missing','sites.read')");
+auth.db.exec("INSERT INTO tenants VALUES ('tenant'); INSERT INTO principals VALUES ('tenant','operator'); INSERT INTO sites (tenant, id) VALUES ('tenant','blogalpha'), ('tenant','missing'), ('tenant','denied'); INSERT INTO grants VALUES ('tenant','operator','blogalpha','sites.read'), ('tenant','operator','missing','sites.read')");
 const token = issueToken();
 auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(token.digest, 'tenant', 'operator', Date.now() + 60000);
 const packageRoot = root + '/install/node_modules/pagefeather';
@@ -49,13 +49,22 @@ const siteStatus = await siteStatusService(config);
 const operations = operationStore(auth.db);
 const revision = 'a'.repeat(40); // Offline binding fixture only.
 const executor = statusExecutor({ auth, revision, siteStatus });
-const controller = { auth, operations, executor, revision };
+const controller = { auth, operations, executor, revision, ready: 'self-checked' };
 const runtime = Deno.args[2] ?? 'local';
 assert.ok(['local', 'worker', 'bunny'].includes(runtime));
-const handler = runtime === 'worker' ? request => worker.fetch(request, { CONTROLLER: controller })
-  : runtime === 'bunny' ? serveBunny({ net: { http: { serve: handle => handle } } }, controller)
-  : managementHandler({ auth, operations, siteStatus });
-const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, handler);
+// The hosted adapters accept one https origin. The loopback listener presents each request under it.
+const origin = 'https://management.example';
+const hosted = handle => request => {
+  const url = new URL(request.url);
+  return handle(new Request(origin + url.pathname + url.search, request));
+};
+// The local host accepts only its own loopback origin, so build it once the port is known.
+let handler;
+const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, request => handler(request));
+handler = runtime === 'worker'
+  ? hosted(request => worker.fetch(request, { CONTROLLER: controller, PF_MANAGEMENT_ORIGIN: origin }))
+  : runtime === 'bunny' ? hosted(serveBunny({ net: { http: { serve: handle => handle } } }, { ...controller, origin, environmentNames: [] }))
+  : localHandler({ origin: localOrigin(undefined, server.addr.port), auth, operations, siteStatus });
 try {
   const port = server.addr.port;
   const call = site => fetch('http://127.0.0.1:' + port + '/api/v1/tenants/tenant/sites/' + site + '/status',

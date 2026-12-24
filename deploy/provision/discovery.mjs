@@ -64,7 +64,10 @@ export async function metadataDocument({ rows = capabilityRows(), adapter = adap
             [name, { ...value, kind: Object.entries(adapterInputMetadata[row.edge] ?? {}).find(([, names]) => names.includes(name))?.[0] }])) }, capability: row }).options;
       }
       decisions.push({ ...row, adapterVerb, adapterOptions: options, credentials, inputSchema,
-        exposure: inputSchema === 'declared' && verb === 'status' && row.edge === 'cloudflare' && row.status === 'supported' ? 'remote' : 'local' });
+        exposure: inputSchema === 'declared' && verb === 'status' && row.edge === 'cloudflare' && row.status === 'supported' ? 'remote' : 'local',
+        // The management service may run two modes of add on a new sqlite site (#3232, #4326). add itself stays local.
+        ...(inputSchema === 'declared' && verb === 'add' && row.edge === 'cloudflare' && row.db === 'sqlite' && row.status === 'supported'
+          ? { preflightExposure: 'remote-preflight', addExposure: 'remote-add' } : {}) });
     }
     if (!decisions.some(row => row.status !== 'no')) continue;
     const remoteEdges = [...new Set(decisions.filter(d => d.exposure === 'remote').map(d => d.edge))].sort();

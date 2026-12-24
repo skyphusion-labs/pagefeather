@@ -284,11 +284,13 @@ export const JS = `(function () {
           err.hidden = false; form.hidden = false; check(); return;
         }
         document.getElementById('s-user').textContent = r.user || 'admin';
-        document.getElementById('s-pass').textContent = r.password || '(set earlier; this site already existed)';
+        document.getElementById('s-pass').textContent = r.password || (r.unconfirmedPassword ? r.unconfirmedPassword + ' (not confirmed: it may not work)' : r.existing ? '(set earlier; this site already existed)' : '(not set by this request)');
         document.getElementById('s-url').textContent = r.url;
         document.getElementById('s-login').setAttribute('href', r.loginUrl);
         var note = [];
         if (r.note) note.push(r.note);
+        if (r.passwordNote) note.push(r.passwordNote);
+        if (r.cacheWarning) note.push(r.cacheWarning);
         if (r.store && r.woo && !r.woo.activated) note.push('WooCommerce did not turn on. Turn it on in Plugins.');
         if (r.check) {
           var line = document.getElementById('s-check');

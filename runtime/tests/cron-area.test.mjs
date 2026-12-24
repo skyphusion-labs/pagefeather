@@ -26,7 +26,8 @@ function ctx(over = {}) {
 		fault: { endFailOn: false }, stats: { failures: [] }, lfs, packs, OPCACHE_BOOT: null, WRITE_LOSS_EVENT: 'write-loss', ENGINE_RECYCLE_MIB: 100, PRIVATE,
 		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
 		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
-		undo: () => ({ arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }), finishCacheDrops: async () => {} }),
+		deleteFrameR2: async () => {},
+		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
 		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
 		...over,
 	};
@@ -61,8 +62,8 @@ test('cronFrame: arms, runs, ends the frame in finally; a lock epoch that moved 
 	const { x, calls, state } = ctx();
 	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
 	assert.deepEqual(await cronFrame(frame, async () => ({ ok: 1 }), x), { ok: 1 });
-	assert.deepEqual(calls.map((c) => (Array.isArray(c) ? c[0] : c)), ['arm', 'end']);
-	assert.equal(calls[0][2], true, 'armed with a cron-<ms>-<rand> id');
+	assert.deepEqual(calls.map((c) => (Array.isArray(c) ? c[0] : c)), ['recover', 'arm', 'end']);
+	assert.equal(calls[1][2], true, 'armed with a cron-<ms>-<rand> id');
 	calls.length = 0;
 	const out = await cronFrame(frame, async () => { state.epoch++; return { ok: 1 }; }, x);
 	assert.deepEqual(out, { ended: true, cleaned: false });
@@ -167,4 +168,41 @@ test('pagefeather#3221 (REVIEW-3255-ERNST F2): the cron leg binds the alarm obje
 	assert.equal(atLock, null, 'not set when the lock is taken');
 	assert.equal(atBoot, storage, 'set before the leg boots or reuses the runtime');
 	assert.equal(x.packs.storageOf, 'php-0');
+});
+
+test('runCron: the leg starts its own object-cache request state, not the one the last request left (#4026)', async () => {
+	let begun = 0;
+	const oc = { ocReq: { writes: new Set(['posts\0old']), poisoned: true }, ocL2W: { beginRequest: () => { begun++; } } };
+	await leg({ oc });
+	assert.equal(oc.ocReq.poisoned, false, 'a poisoned request would stop every store write of the leg');
+	assert.equal(oc.ocReq.writes.size, 0);
+	assert.equal(begun, 1, 'the PUT cap starts again');
+});
+
+test('cronFrame: a failed close leaves cleanup due and holds queued mail for the retry (#4157)', async () => {
+	const pendingEmails = [{ subject: 'previous' }];
+	const { x, calls } = ctx({ pendingMail: () => pendingEmails });
+	const log = x.undo();
+	x.undo = () => ({ ...log, end() { throw new Error('close failed'); }, closeFailed() { calls.push('recover-next'); } });
+	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
+	const [out, lines] = await quiet(() => cronFrame(frame, async () => {
+		pendingEmails.push({ subject: 'order' });
+		return { cleaned: true, ran: ['order_mail'] };
+	}, x));
+	assert.equal(out.lostWrites, 1);
+	assert.equal(out.cleaned, false);
+	assert.equal(out.rolledBack, false);
+	assert.ok(calls.includes('recover-next') && calls.includes('dropRuntime'));
+	assert.deepEqual(pendingEmails, [{ subject: 'previous' }]);
+	const events = lines.map(line => JSON.parse(line));
+	assert.ok(events.some(e => e['@event'] === 'write-loss' && e.kind === 'cron' && e.phase === 'frame-close'));
+	assert.ok(events.some(e => e['@event'] === 'email-held' && e.subject === 'order' && e.why === 'frame-close'));
+});
+
+test('cron reports keep the larger frame or mail loss without counting a reset twice (#4265)', async () => {
+	const { cronLostWrites } = await import('../index/cron.mjs');
+	const mail = n => ({ lostWritesSeen: () => n });
+	assert.equal(cronLostWrites({ lostWrites: 1 }, mail(0)), 1);
+	assert.equal(cronLostWrites({ lostWrites: 1 }, mail(2)), 2);
+	assert.equal(cronLostWrites({}, mail(0)), 0);
 });

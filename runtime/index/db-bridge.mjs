@@ -10,11 +10,11 @@
 //   undo     a function parameter of txnOp, txnRecover, txnEndStrict and txnEnd: index.js's own undo(env = ENV), which calls undoFor here.
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
+import { runBound } from '../db-lifecycle.mjs';
 import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
-import { objectCacheDrop, ocL2Writer, ocL2Bound } from './object-cache.mjs';
-import { RedisCacheError, redisDropHash } from './redis-object-cache.mjs';
-import { ocGroupOf, ocL2GroupHash, ocL2GroupPrefix, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
+import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
+import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -24,7 +24,7 @@ import { ocGroupOf, ocL2GroupHash, ocL2GroupPrefix, dbTableOf, sqlParams, sqlRow
 // The object's storage, for transactionSync (real transactions, #60). Set with sqlDb.
 // Real SQL transactions for PHP with the database in the object (#60) and the REQUEST FRAME on the
 // same undo log (#352, REQUEST_FRAMES=on): undo-log.mjs, where the design and the tests live
-// (tests/undo-log.test.mjs). One instance per isolate: recover() runs once, in the PhpRuntime
+// (tests/undo-log.test.mjs). One instance per SQLite actor: recover() runs once, in the PhpRuntime
 // constructor, before anything reads the database.
 // #1999: the state of the object's database, made once by index.js and passed in as `dbState`.
 export function createDbState() {
@@ -78,11 +78,12 @@ export async function d1pingRun(req, env, url, ctx, dbHandler) {
 	const n = Math.min(50, Number(url.searchParams.get('n') || 20));
 	const ms = [];
 	// Approach A: the same 20 reads through Hyperdrive (the first one opens the connection).
+	const db = runBound(dbHandler); // #1359: none is sent after this run was ended
 	let connectMs = null;
 	for (let i = 0; i < n; i++) {
 		const t = Date.now();
 		if (dbHandler) {
-			const r = await dbHandler.query(env, { mysql: "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" });
+			const r = await db.query(env, { mysql: "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" });
 			if (!r.ok) return Response.json({ error: r.error }, { status: 500 });
 		} else await env.DB.prepare('SELECT option_value FROM wp_options WHERE option_name = ?').bind('siteurl').first();
 		if (i === 0 && dbHandler) connectMs = Date.now() - t;
@@ -92,42 +93,15 @@ export async function d1pingRun(req, env, url, ctx, dbHandler) {
 	ms.sort((a, b) => a - b);
 	return Response.json({ n: n2, first: connectMs, min: ms[0], median: ms[n2 >> 1], max: ms[n2 - 1], colo: req.cf && req.cf.colo });
 }
-export async function dropOptionsGroup(getEnv, oc) {
+export function dropOptionsGroup(oc) {
 	// #954: the options group holds alloptions, which carries active_plugins. Drop the Map now.
-	// Drop L2 too, so a new isolate does not read a list a commit point already published.
+	// L2 holds no options of this engine (ocL2Allowed, #3369), so there is nothing to drop there.
 	for (const k of [...oc.objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k, oc);
-	// pagefeather#3358: drop it on EVERY bound store, this site's namespace only. One store failing is logged (a fixed code, no
-	// key, URL or token) and does not skip the other. KV: list and delete by this site's prefix. Redis: one DEL of the group hash.
-	const env = getEnv();
-	const bound = ocL2Bound(env);
-	if (!bound.kv && !bound.redis) return;
-	const prefix = ocL2GroupPrefix(env, 'options');
-	ocL2Writer(oc, getEnv).forgetPrefix(prefix);
-	if (bound.kv) {
-		let cursor;
-		try {
-			do {
-				const page = await env.OC_KV.list({ prefix, cursor });
-				for (const k of page.keys || []) {
-					if (typeof k.name !== 'string' || !k.name.startsWith(prefix)) continue; // never a key of another site
-					try { await env.OC_KV.delete(k.name); } catch { /* the next restore lists again */ }
-				}
-				cursor = page.list_complete ? undefined : page.cursor;
-			} while (cursor);
-		} catch {
-			console.log(JSON.stringify({ m: 'options-cache-drop-failed', store: 'kv' }));
-		}
-	}
-	if (bound.redis) {
-		try { await redisDropHash(env, ocL2GroupHash(env, 'options')); } catch (e) {
-			console.log(JSON.stringify({ m: 'options-cache-drop-failed', store: 'redis', code: e instanceof RedisCacheError ? e.code : 'internal' }));
-		}
-	}
 }
 export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {
 	// frames is asked at each arm, from the env of the call or ENV: the first undo() of a deployed object is
 	// the constructor's recovery, before any fetch has set ENV (pf352f, 2026-11-14: no frame ever armed).
-	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(getEnv, oc) });
+	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(oc), forgetRequestCache: () => ocReqForget(oc, getEnv) });
 	return dbState.undoLog;
 }
 export function txnOp(db, storage, op, undo) {
@@ -136,17 +110,15 @@ export function txnOp(db, storage, op, undo) {
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const r = undo().recover(db, storage);
-		await undo().finishCacheDrops();
 		if (r && r.r2 && r.r2.length) await deleteFrameR2(r.req, r.r2); // #1039: the dead request's files go with its rows
 		return r;
 	} catch (e) {
-		try { await undo().finishCacheDrops(); } catch { /* the row is already back; a cache miss reads it */ }
 		console.error(JSON.stringify({ m: 'txn', recoverFailed: String((e && e.message) || e).slice(0, 200) }));
 		return null;
 	}
 }
 // bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
-// close: the next isolate's recover() undoes it. txnEnd (below) stays for the finally and the cron, where nobody answers.
+// close: the next isolate's recover() undoes it. txnEnd (below) stays for the request finally, after the answer is decided.
 export function txnEndStrict(db, storage, undo, fault) {
 	try {
 		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
@@ -155,6 +127,7 @@ export function txnEndStrict(db, storage, undo, fault) {
 	} catch (e) {
 		const msg = String((e && e.message) || e).slice(0, 200);
 		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
+		undo().closeFailed(e); // #3990: the object can live on, so the next request recovers first
 		return msg;
 	}
 }
@@ -167,6 +140,7 @@ export function txnEnd(db, storage, undo, fault) {
 		undo().end(db, storage);
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
+		undo().closeFailed(e); // #3990
 	}
 }
 // Spike: time N statements on the object's SQLite (db=object) or on D1 (db=d1),
@@ -207,10 +181,71 @@ export async function dbping(env, url, sql) {
 // - Booleans are bound as 1 and 0.
 // BEGIN, COMMIT and SAVEPOINT never reach here: d1-pdo.php answers them in PHP,
 // as for D1 (sql.exec() refuses them).
+// The driver often inlines values. Only tokenize statements containing a
+// candidate name. SQLite also accepts single quotes in table-name slots.
+export function namesRecoveryTable(sql) {
+	if (!/_wp_(?:undo|frame|plugin_hold)/i.test(sql)) return false;
+	// The pinned driver's version upgrade reconstructs its information
+	// schema from exactly these read-only catalog requests.
+	if (/^PRAGMA (?:table_xinfo|index_list|index_info)\(`[a-z0-9_]+`\)$/i.test(sql)) return false;
+	const reserved = /^_wp_(?:undo|frame|plugin_hold$)/i;
+	const from = [];
+	let depth = 0, previous = '';
+	for (let i = 0; i < sql.length;) {
+		const c = sql[i++];
+		if (/\s/.test(c)) continue;
+		if (c === '-' && sql[i] === '-') {
+			const end = sql.indexOf('\n', i + 1);
+			if (end < 0) break;
+			i = end + 1;
+			continue;
+		}
+		if (c === '/' && sql[i] === '*') {
+			const end = sql.indexOf('*/', i + 1);
+			if (end < 0) break;
+			i = end + 2;
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`' || c === '[') {
+			const close = c === '[' ? ']' : c;
+			const start = i;
+			while (i < sql.length) {
+				if (sql[i] === close) {
+					if (close === ']' || sql[i + 1] !== close) break;
+					i++;
+				}
+				i++;
+			}
+			const identifier = c !== "'" || /^(?:TABLE|VIEW|TRIGGER|INDEX|EXISTS|FROM|JOIN|INTO|UPDATE|IGNORE|REPLACE|ROLLBACK|ABORT|FAIL|ON|REFERENCES|REINDEX|ANALYZE|TO|\.)$/.test(previous) ||
+				(previous === ',' && from[depth]);
+			if (identifier && reserved.test(sql.slice(start, i))) return true;
+			i++;
+			previous = 'quoted';
+			continue;
+		}
+		if (c === '(') from[++depth] = false;
+		if (c === ')' && depth) depth--;
+		if (c === ';') from[depth] = false;
+		if (!/[a-z0-9_$\u0080-\uffff]/i.test(c)) { previous = c; continue; }
+		const start = i - 1;
+		while (i < sql.length && /[a-z0-9_$\u0080-\uffff]/i.test(sql[i])) i++;
+		previous = sql.slice(start, i).toUpperCase();
+		if (reserved.test(previous)) return true;
+		if (previous === 'FROM') from[depth] = true;
+		if (/^(?:WHERE|GROUP|ORDER|LIMIT|UNION|EXCEPT|INTERSECT|RETURNING|SET)$/.test(previous)) from[depth] = false;
+	}
+	return false;
+}
+
 export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 	const t = Date.now();
 	stats.calls++;
 	try {
+		// Only the engine issues SQL against its recovery journal. Check the
+		// PHP statement before even a DDL commit point. Bound values are data.
+		if (namesRecoveryTable(m.sql)) {
+			throw new Error('reserved recovery table');
+		}
 		// #766: the injected statement failure (a measurement; fault-inject.mjs). It throws before the statement runs,
 		// so nothing of it reaches the storage, and the catch below records it as the platform's reset would be.
 		if (fault.sqlFailAt && String(m.sql).includes(fault.sqlFailAt)) {
@@ -300,11 +335,19 @@ export function dumpSource(env, from, dbState) {
 		return { columns: cur.columnNames, rows };
 	};
 }
-export async function dumpTo(writer, env, from, dbState) {
+export async function dumpTo(writer, env, from, dbState, progress = () => true) {
 	const enc = new TextEncoder();
-	const line = (o) => writer.write(enc.encode(JSON.stringify(o) + '\n'));
+	const line = async (o) => {
+		if (!progress()) throw new Error('dump interrupted');
+		await writer.write(enc.encode(JSON.stringify(o) + '\n'));
+		if (!progress()) throw new Error('dump interrupted');
+	};
 	try {
-		const q = dumpSource(env, from, dbState);
+		const source = dumpSource(env, from, dbState);
+		const q = (...args) => {
+			if (!progress()) throw new Error('dump interrupted');
+			return source(...args);
+		};
 		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
 		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
 		const master = await q("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
@@ -326,6 +369,7 @@ export async function dumpTo(writer, env, from, dbState) {
 		for (const [, , sql] of master.rows.filter((r) => r[0] !== 'table')) await line({ sql });
 		await line({ end: true, rows: total });
 	} catch (e) {
+		if (!progress()) return writer.abort(new Error('dump interrupted')).catch(() => {});
 		await line({ error: String((e && e.message) || e) }).catch(() => {});
 	}
 	await writer.close().catch(() => {});

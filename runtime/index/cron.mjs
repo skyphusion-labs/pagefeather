@@ -5,18 +5,18 @@
 //   x      the injected context, created once in index.js (cronCtx). Accessors (a function) are READ LIVE at the point the old code read the
 //          binding, never copied before an await (rule R2); the rest are references that are never rebound:
 //            getEnv, runEpoch, failureSeq   accessors (ENV, runEpoch and failureSeq are rebound per request or per run)
-//            withPhp, dropRuntime, undo, setTickMail   callbacks that stay in index.js (setTickMail is `(m) => { mailState.tickMail = m; }`)
+//            withPhp, dropRuntime, undo, deleteFrameR2, setTickMail   callbacks that stay in index.js (setTickMail is `(m) => { mailState.tickMail = m; }`)
 //            oc, fault, stats, lfs, packs   the state objects of the earlier moves and the isolate counters (packs fields are rebound inside it)
 //            WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE   the constants (PRIVATE is php-wasm's __private__dont__use key)
 //   CRON_TEST_FATAL (#471): the old template read `typeof ENV !== 'undefined' && ENV && ENV.CRON_TEST_FATAL`, a guard that turns the hook
 //   silently OFF if the name is out of scope. Here it reads x.getEnv(): a missing accessor throws, it cannot read as off.
 import { cronBounds, cronAsBudgetMs, cronMore } from '../cron-bound.mjs';
 import { approachACronEnabled } from '../a-cron.mjs';
-import { platformFailures, frameProvesRollback } from '../write-loss.mjs';
+import { heldRequestMail, platformFailures, frameProvesRollback } from '../write-loss.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { DEDUPE_PREFIX } from '../email-handoff.mjs';
-import { ocReqForget } from './object-cache.mjs';
-import { txnEnd } from './db-bridge.mjs';
+import { ocReqBegin, ocReqForget } from './object-cache.mjs';
+import { txnEndStrict, txnRecover } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
 
@@ -49,6 +49,11 @@ export async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 	}
 }
 
+// The reset counter and frame report can include the same failure (#4265).
+export function cronLostWrites(leg, mail) {
+	return Math.max(leg?.lostWrites ?? 0, mail.lostWritesSeen());
+}
+
 // runCron(getBooted): getBooted() resolves the runtime INSIDE the PHP lock (#603 B), so no cron boot starts outside
 // it, and a runtime a request released while this leg waited for the lock is never the one it runs on. held (#720):
 // the caller already holds the lock (/_runcron), so runCron's withPhp reuses it instead of waiting for itself.
@@ -58,10 +63,21 @@ export async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 export async function cronFrame(frame, fn, x) {
 	if (!frame || !frame.realTxn) return fn();
 	const myEpoch = x.runEpoch(); // bd1201 (#1571, R1584-ERNST finding 4): a leg the lock ENDED touches nothing of the next run
+	// #3990: recover here, inside the lock. The alarm's own recovery runs before the wait for the lock, and the request that held the lock can
+	// have failed its close since. The leg would read the failed values, and the /_frame probe could roll them back in the middle of it.
+	await txnRecover(frame.sql, frame.storage, x.undo, x.deleteFrameR2);
+	if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false };
+	if (x.undo(frame.env).stranded()) {
+		console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
+		return { deferred: 'frame-stranded' };
+	}
 	const seq0 = x.failureSeq();
+	const pending = x.pendingMail?.();
+	const first = pending?.length;
+	let out;
 	x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
 	try {
-		let out = await fn();
+		out = await fn();
 		if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false };
 		// A failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage text) rolls the leg back and is
 		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
@@ -69,17 +85,28 @@ export async function cronFrame(frame, fn, x) {
 		if (legLost > 0) {
 			let rb = null;
 			try { rb = x.undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-			try { await x.undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
 			ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
 			const fr = rb ? x.undo().status(frame.sql, rb.req) : null;
 			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
 			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
 			x.dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 		}
-		return out;
 	} finally {
-		if (myEpoch === x.runEpoch()) txnEnd(frame.sql, frame.storage, x.undo, x.fault); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame (never a NEW run's)
+		// Close inside the lock. An ended leg no longer owns the frame or mail.
+		if (myEpoch === x.runEpoch() && txnEndStrict(frame.sql, frame.storage, x.undo, x.fault) !== null) {
+			// #4157: recovery is still pending. Count one failed close, not a known number of statements.
+			ocReqForget(x.oc, x.getEnv);
+			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', phase: 'frame-close', failed: 'unknown', rolledBack: false, path: '(cron leg)' }));
+			out = { ...out, cleaned: false, lostWrites: (out?.lostWrites || 0) + 1, rolledBack: false };
+			// Only queued messages can be held. A synchronous handoff has already happened.
+			if (pending && pending === x.pendingMail()) {
+				const plan = heldRequestMail(pending.splice(first), out.lostWrites, { why: 'frame-close', path: '(cron leg)' });
+				for (const event of plan.events) console.log(JSON.stringify({ ...event, where: 'cron' }));
+			}
+			x.dropRuntime();
+		}
 	}
+	return out;
 }
 export async function runCron(getBooted, cleanDue = false, mail = null, { held = false, frame = null } = {}, x) {
 		const cron = x.cron;
@@ -91,6 +118,10 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		if (frame && frame.ctx) bindPackStorage(x.packs, frame.ctx); // pagefeather#3221: the alarm's object, inside the lock (REVIEW-3255-ERNST F2)
 		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const runEpochAtStart = x.runEpoch();
+		// #4026: the leg is its own object-cache request. Without this it kept the last request's state: a poisoned one stopped
+		// every store write of the leg, and its PUT count could be used up.
+		ocReqBegin(x.oc);
+		x.oc.ocL2W?.beginRequest();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.

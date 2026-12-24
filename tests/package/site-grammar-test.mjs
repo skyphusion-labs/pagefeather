@@ -315,9 +315,27 @@ try {
   const loadList = async () => async (argv, cenv, io) => { io.out('alpha\twp'); io.out('beta\ta'); io.out('gamma\t?'); return 0; };
   const io2 = sink();
   S.writeRecord(listState, { schema: 1, site: 'alpha', edge: 'cloudflare', db: { engine: 'sqlite', note: 'kept' }, credentials: {} });
-  await C.siteMain(['list', '--state', listState], env, io2, { load: loadList });
+  await C.siteMain(['list', '--edge', 'cloudflare', '--state', listState], env, io2, { load: loadList });
   ok('site list rebuilds a missing record (a is MySQL) and leaves an existing one alone, and skips a kind it cannot read',
     S.readRecord(listState, 'beta')?.db.engine === 'mysql' && S.readRecord(listState, 'alpha')?.db.note === 'kept' && S.readRecord(listState, 'gamma') === null);
+
+  const { metadataDocument } = await imp('deploy/provision/discovery.mjs');
+  const list = (await metadataDocument()).commands.find(command => command.id === 'site list');
+  ok('Cloudflare list writes a local record and declares the effect',
+    S.readRecord(listState, 'beta') && list.effect === 'local-write' && list.exposure === 'local');
+
+  // Only the real list rebuilds records. The preflight describes its effect (#4266).
+  for (const flags of [[], ['--json']]) {
+    const io = sink();
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ success: true, result: [] });
+    const rc = await C.siteMain(['list', '--edge', 'cloudflare', '--state', listState, '--preflight', ...flags],
+      { ...env, CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32) }, io).finally(() => { globalThis.fetch = savedFetch; });
+    const text = io.outL.join('');
+    ok('list preflight describes local writes ' + flags.join(' '), rc === 0 && (flags.length
+      ? JSON.parse(text).result.report.writes === list.effect
+      : text.includes('local records') && text.includes('no account writes')), text);
+  }
 
   // db and edge
   const onboardCalls = [];
@@ -506,6 +524,21 @@ try {
   const throwsKind = async (fn) => { try { await fn(); return null; } catch (x) { return x; } };
   const mkLock = (dir, name, text) => { mkdirSync(join(dir, 'sites'), { recursive: true, mode: 0o700 }); writeFileSync(join(dir, 'sites', `${name}.lock`), text); return join(dir, 'sites', `${name}.lock`); };
   const startIso = (pid) => new Date(S.startOf(pid)).toISOString();
+  if (process.getuid?.() !== 0) { // root can write through mode 0500
+    for (const existing of [false, true]) {
+      const dir = join(tmp, 'readonly-' + existing);
+      const blocked = existing ? join(dir, 'sites') : dir;
+      mkdirSync(blocked, { recursive: true, mode: 0o700 });
+      chmodSync(blocked, 0o500);
+      try {
+        let ran = false;
+        const x = await throwsKind(() => S.withLock(dir, 'a', async () => { ran = true; }));
+        ok('4100 read-only state refuses before work, existing sites=' + existing,
+          !ran && x?.reason === 'state-dir' && x.message.includes(dir) &&
+          ['lock', 'site record', 'writable folder', '--state <dir>'].every(s => x.message.includes(s)));
+      } finally { chmodSync(blocked, 0o700); }
+    }
+  }
   {
     // N1: a pid names a process only with its start time
     const d1 = join(tmp, 'l3250a');

@@ -1,64 +1,715 @@
-// Hosted only. The static mode checks edit anchors without running any mutant.
+// CI runs all of them. --check reads the anchors only. --only=<id> runs one mutant.
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { refuseUnparsed } from './parses.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
-const sqlite = 'state-sqlite.mjs';
-const migration = 'state-migration.mjs';
-// Each edit must occur exactly once. Each named test must independently fail.
-const mutants = [
-  ['01', snapshot, 'canonical(countsOf(tables)) !== canonical(snapshot.counts) ||', 'false ||'],
-  ['02', snapshot, 'canonical(before) !== canonical(after)', 'false'],
-  ['03', snapshot, 'identity.storeId !== expectedStoreId || ', ''],
-  ['04', snapshot, "if (snapshot.tables.operations.some(row => row.state === 'running')) transferError('busy');", ''],
-  ['05', snapshot, "if (canonical(actual) !== canonical(normalizeTables(tables))) transferError('integrity');", ''],
-  ['06', snapshot, 'op.tenant !== r.tenant || op.site !== r.site || op.principal !== r.requester ||', 'false ||'],
-  ['07', snapshot, "result.tokens.some(r => !/^[a-f0-9]{64}$/.test(r.digest) || !principal(r.tenant, r.principal))", 'result.tokens.some(r => false)'],
-  ['08', sqlite, 'if (!validId(storeId) || read().storeId === storeId)', 'if (!validId(storeId))'],
-  ['09', sqlite, "if (!leaseMatches(state, lease, 'active')) transferError('authority');\n        return sync(fn());", 'return sync(fn());'],
-  ['10', migration, 'source.revokeTokens(at);\n    return { storeId: target.storeId', 'if (target.storeId !== lease.storeId) source.revokeTokens(at);\n    return { storeId: target.storeId'],
-  ['11', migration, "if (!sameRows(destination.readTables(), stagingTables(snapshot))) transferError('integrity');", ''],
-  ['12', migration, '!sameRows(portableTables(source.readTables()), snapshot.tables)', 'false'],
-  ['13', migration, 'source.revokeTokens(at);\n    return { ...state', 'return { ...state'],
-  ['14', migration, 'previousStore.revokeTokens(at);', ''],
-  ['15', sqlite, "if (!['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())", "if (false && !['schema_version', 'grant_actions'].includes(name) &&\n              db.prepare('SELECT 1 FROM ' + name + ' LIMIT 1').get())"],
+const move = 'state-move.mjs';
+const store = 'store.mjs';
+// The state move (#3543). Each edit removes one rule, and the named case of
+// state-move_test.mjs must fail. Each edit must occur exactly once.
+// "manage move-store". The named case of move-store_test.mjs must fail.
+const verb = 'install/move-store.mjs';
+const verbMutants = [
+  ['V01', verb, 'if (!move.pointed) await activate(move);', 'if (!move.digest) await activate(move);', 'simulated \\w+: a repeat ends a move that stopped at writer.open'],
+  ['V02', verb, "if (row.phase === 'paused' && (await newestEvent(source.driver))?.event === 'writer.moved') {", 'if (false) {', 'simulated \\w+: a cancel after the old store is retired'],
+  ['V03', verb, 'const left = made ? await close(move) : null;', 'const left = null;', 'simulated \\w+: a cancel before the old store is retired'],
+  ['V05', 'install/local.mjs', "which === 'new' && !", 'false && !', 'simulated \\w+: remove after a cancel deletes the new store'],
+  ['V06', 'install/local.mjs', '(other.open || other.copy)', 'other.open', 'simulated \\w+: remove after a cancel deletes the new store'],
+  ['V04', verb, 'if (snapshot.digest !== digest) bad();', '', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V26', 'install/engine.mjs', 'const seen = await lasting(', 'const seen = await until(', 'simulated \\w+: a late reply of an old copy'],
+  ['V27', 'install/engine.mjs', 'const response = await freshImpl(`${record.origin}/api/v1/tenants/', 'const response = await fetchImpl(`${record.origin}/api/v1/tenants/', 'simulated \\w+: a late reply of an old copy'],
+  ['V07', verb, 'if (move.pointed) {', 'if (false) {', 'simulated \\w+: a move is not confirmed while an old copy answers'],
+  ['V08', verb, 'if (record.move.cancelling) refuse(', 'if (false) refuse(', 'simulated \\w+: a cancel does not say that a new store that is open'],
+  ['V09', verb, 'move.digest = read.digest;\n        save();', 'move.digest = read.digest;', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V10', verb, "constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);", "constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);", 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V11', verb, 'if (snapshotLeft(recordPath)) bad();', '', 'simulated \\w+: a link at the snapshot name'],
+  ['V12', verb, '(stat.mode & 0o077) !== 0 ||', 'false ||', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V13', verb, 'stat.uid !== process.getuid()', 'false', 'simulated \\w+: a snapshot file that is not the one of the move'],
+  ['V14', verb, 'await settle();\n      let row', 'let row', 'simulated \\w+: a cancel waits out the loss window'],
+  ['V15', verb, 'newStoreMayBeGone: true', 'newStoreMayBeGone: false', 'simulated \\w+: a cancel goes on when the new database is gone'],
+  ['V16', verb, 'if (!made && !remake) {', 'if (false) {', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V17', verb, 'const line = target.stale?.(record);', 'const line = null;', 'simulated \\w+: a move with a store token that may be valid'],
+  ['V18', 'install/engine.mjs', "|| !(await isGone('database', step));", ';', 'simulated \\w+: one read that does not show the new database'],
+  ['V19', verb, "const left = await target.end(record, 'old');", 'const left = null;', 'simulated \\w+: a move ends the service token of the old database'],
+  ['V20', verb, 'record.generation === move.source.generation ? [] : await target.publish(record)', '[]', 'simulated \\w+: a late reply of an old copy starts the proof after a cancel'],
+  ['V21', verb, 'await target.again(record, { ...options, newStoreMayBeGone: true });', 'going();\n      await target.again(record, { ...options, newStoreMayBeGone: true });', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V22', verb, 'out(`Keep ${snapshotPath(recordPath)} and the new database until this move ends.`);', '', 'simulated \\w+: the command says what to keep'],
+  ['V23', verb, 'target.remakes ? NEW_STORE_REMADE : NEW_STORE_GONE', 'NEW_STORE_GONE', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V24', verb, 'const remake = target.remakes && move.cancelling;', 'const remake = false;', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
+  ['V25', verb, 'if (remake && (!staged', 'if (false && (!staged', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
 ];
+const moveMutants = [
+  ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
+  ['M02', snapshot, 'revoked_at: row.revoked_at ?? at', 'revoked_at: row.revoked_at', 'the copy keeps the history'],
+  ['M03', snapshot, 'expires_at: 0 }', 'expires_at: Math.min(row.expires_at, at) }', 'the copy keeps the history'],
+  ['M04', snapshot, '{ ...row, enabled: 0 }', 'row', 'a passkey of the source is refused'],
+  ['M05', snapshot, 'enrollments: tables.enrollments.map(row => ({ ...row, revision: row.revision + 1 }))', 'enrollments: tables.enrollments', 'the copy keeps the history'],
+  ['M06', snapshot, 'policies: tables.policies.map(row => ({ ...row, revision: row.revision + 1 }))', 'policies: tables.policies', 'the copy keeps the history'],
+  ['M07', snapshot, "column === 'request' && !requests", 'false', 'the snapshot has no secret'],
+  ['M08', snapshot, 'if (JSON.stringify(projected(row, value)) !== row.result)', 'if (false)', 'the snapshot has no secret'],
+  ['M09', move, "snapshot.cutoff.phase !== 'paused'", 'false', 'a copy of a store that was not paused'],
+  ['M10', move, 'content(now) !== content(snapshot)', 'false', 'the snapshot has no secret'],
+  ['M11', store, '${nothingRuns} AND ${headIs(last)}', '${nothingRuns}', 'each step of a move'],
+  ['M12', store, "${lastMove} = 'store.restore' AND ${headIs(last)}", "${lastMove} = 'store.restore'", 'each step of a move'],
+  ['M13', store, "'writer.open') AND ${headIs(last)}", "'writer.open')", 'each step of a move'],
+  ['M14', store, "${lastMove} = 'writer.moved' AND ${headIs(last)}", "${lastMove} = 'writer.moved'", 'each step of a move'],
+  ['M15', store, "${lastMove} = 'store.restore' AND", '', 'each step of a move'],
+  ['M16', store, "${lastMove} = 'writer.moved' AND", '', 'each step of a move'],
+  ['M17', store, 'AND ${notParked} AND (${Number', 'AND (${Number', 'after the move no kind'],
+  ['M18', store, '(${Number(!idle)} = 1 OR ${nothingRuns})', '1 = 1', 'a running operation stops'],
+  ['M19', store, 'WHERE revoked_at IS NULL AND ${won}` });\nconst headIs', 'WHERE 1 = 0 AND ${won}` });\nconst headIs', 'after the move no kind'],
+  ['M20', snapshot, "if (parked(tables.audit)) transferError('authority', 'This store was moved, or it is a copy that is not open.');\n  const value", 'const value', 'after the move no kind'],
+  ['M21', snapshot, "snapshot.tables.operations.some(row => row.state === 'running')", 'false', 'a running operation stops'],
+  ['M22', snapshot, ' || expectedStoreId === snapshot.storeId', '', 'staging that stops'],
+  ['M23', snapshot, "store_id = ${expectedStoreId} AND generation = ${generation} AND phase = 'paused')", '1 = 1)', 'a staging request that arrives'],
+  ['M38', store, "AND (SELECT ${from} FROM audit r WHERE r.event = 'store.restore' ORDER BY r.seq DESC LIMIT 1) = ${host}", '', 'a passkey stays off after a move from another'],
+  ['M39', store, "AND NOT EXISTS (SELECT 1 FROM audit r WHERE r.event = 'store.restore' AND ${from} <> ${host}\n            AND r.at > k.created - ${HOST_CHANGE_MARGIN})", '', 'a passkey stays off after a move from another'],
+  ['M40', store, 'r.at > k.created - ${HOST_CHANGE_MARGIN}', 'r.at > k.created', 'a passkey stays off after a move from another'],
+  ['M41', store, "AND NOT EXISTS (SELECT 1 FROM audit d WHERE d.event = 'passkey.disable' AND d.tenant = k.tenant\n            AND d.site = k.site AND d.subject = k.credential_id)", '', 'a passkey of the source is refused'],
+  ['M42', store, 'SET enabled = 1 WHERE ${match} AND', 'SET enabled = 1 WHERE k.tenant = ${tenant} AND', 'a passkey of the source is refused'],
+  ['M43', 'install/passkey-enable.mjs', 'if (created !== time) {', 'if (false) {', 'passkey enable: the operator sees'],
+  ['M44', move, "    if (!given) transferError('reconcile', notConfirmed);\n", '', 'each lost request, one at a time: cancelMove'],
+  ['M45', move, "  await confirm(source, generation, 'paused');\n  if (!await lastStep(source, 'writer.moved', destination.storeId, snapshot.digest)) transferError('reconcile', notConfirmed);\n", '', 'each lost request, one at a time: activateMove'],
+  ['M37', snapshot, 'WHERE ${count(name)} = ${offset + first} AND EXISTS', 'WHERE EXISTS', 'a staging request that arrives'],
+  ['M24', snapshot, 'WHERE ${sql([empty])}', 'WHERE 1 = 1', 'staging that stops'],
+  ['M25', snapshot, 'COUNTED_TABLES.some(name => read[name] !== 0)', 'false', 'staging that stops'],
+  ['M26', snapshot, 'canonical(normalizeTables(read.tables)) !== canonical(expected)', 'false', 'staging that stops'],
+  ['M27', snapshot, 'canonical(await chainOf(tables.audit)) !== canonical(snapshot.audit)', 'false', 'the snapshot has no secret'],
+  ['M28', snapshot, ' || await digest(value) !== claimed', '', 'the snapshot has no secret'],
+  ['M29', snapshot, 'canonical(same) !== canonical(now) ||', '', 'a store with other rules'],
+  ['M30', move, 'await settled(side);\n  let row;', 'let row;', 'a write lost inside the window: the end of the source'],
+  ['M31', move, 'await settled(destination);\n  const copy', 'const copy', 'a write lost inside the window: the last part of the copy'],
+  ['M46', move, 'await settled(destination);\n    given', 'given', 'a write lost inside the window: the end of the copy'],
+  ['M47', move, 'LOSS_WINDOW = 15000', 'LOSS_WINDOW = 9000', 'a write lost inside the window: the pause'],
+  ['M32', move, 'row?.store_id !== side.storeId || row.generation !== generation || row.phase !== phase', 'false', 'a write that the provider loses'],
+  ['M33', move, "if (!await lastStep(source, 'writer.moved', destination.storeId, snapshot.digest)) transferError('reconcile', notConfirmed);", '', 'a source that goes on'],
+  ['M34', move, "if (missing(snapshot.tables.sites, bindings).length) transferError('bindings');", '', 'missing bindings'],
+  ['M35', move, ' || snapshot.host !== source.host', '', 'missing bindings'],
+  ['M36', move, '!open && row?.generation !== generation', 'false', 'after a write of the copy'],
+];
+
+// The store contract (#3864). Each edit removes one rule from the store, and the
+// named case of store_test.mjs must fail.
+const storeMutants = [
+  ['S01', store, 'WHERE ${fence} AND ${where}`', 'WHERE ${where}`', 'N4: after the generation moves'],
+  ['S02', store, 'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`',
+    'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision})`', 'N1: a withdrawal'],
+  ['S03', store, 'a.consumed_at IS NULL AND a.expires_at > ${NOW}', 'a.consumed_at IS NULL', 'N1: a withdrawal'],
+  ['S04', store, 'SELECT 0 WHERE changes() = 0 AND ${won}', 'SELECT 0 WHERE 1 = 0 AND ${won}', 'N2: if the second statement fails'],
+  ['S05', store, "error.kind !== 'unavailable') return { kind: 'unknown', claimId };", "error.kind !== 'unavailable') return { kind: 'refused' };", 'N3: a lost reply'],
+  ['S06', store, 'AND c.change_digest = o.digest AND', 'AND', 'N1 N23: a withdrawal'],
+  ['S07', store, 'e.revision = o.enrollment_revision AND p.revision = o.policy_revision', 'e.revision = o.enrollment_revision', 'N1 N23: a withdrawal'],
+  ['S08', store, 'AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL AND c.expires_at > ${NOW}',
+    'AND c.policy_revision = o.policy_revision AND c.used_claim IS NULL AND c.expires_at > ${Date.now()}', 'N6: the database clock'],
+  ['S09', store, "' AND expires_at > ' + NOW.sql", "''", 'N6: the database clock'],
+  ['S10', 'schema.sql', 'CREATE UNIQUE INDEX IF NOT EXISTS operations_active', 'CREATE INDEX IF NOT EXISTS operations_active', 'N7: constraints refuse'],
+  ['S11', store, '(await sha256(publicKey))', "(await sha256('key'))", 'N11: a dump of the store'],
+  ['S12', store, '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)\n', 'NULL\n', 'N12: each kind of write'],
+  ['S13', store, 'startPermitted, onePersonConfirms, ', 'startPermitted, ', 'N23: without a policy for one person'],
+  ['S14', store, '(${signCount} > k.sign_count OR', '(1 = 1 OR', 'passkeys: policy, counter and purpose'],
+  ['S15', store, 'sql`${approver} <> o.principal`', 'sql`1 = 1`', 'N1: an approval binds'],
+  ['S16', store, 'r.short_code = ${code} AND ', '', 'passkeys: a link and challenge work once'],
+  ['S17', store, 'if (requiredAction(request) !== (packaged ? null : action))', 'if (false)', 'operations: retry, cancel'],
+  ['S18', store, "sql`o.state = 'queued' AND ${requester}`", "sql`o.state = 'queued'`", 'operations: retry, cancel'],
+  ['S19', 'schema.mjs', 'versions.length !== 1 || ![1, 2].includes(versions[0])', 'false', 'migration refuses a store'],
+  ['S20', 'sqlite.mjs', "db.exec('BEGIN IMMEDIATE');", '', 'driver: a transaction is whole'],
+  ['S21', store, 'queued, tokenApproves, requesterCurrent', 'queued, requesterCurrent', 'N23: two bearer tokens'],
+  ['S22', store, 'startPermitted, tokenApproves, queued, ', 'startPermitted, queued, ', 'N23: two bearer tokens'],
+  ['S23', 'schema.mjs', 'params: [from] }, sameObjects(statements)]);', 'params: [from] }]);', 'N7: a store without the rules'],
+  ['S24', 'schema.mjs', 'await schemaDigest(driver) !== SCHEMA_DIGEST', 'false', 'N7: a store without the rules'],
+  ['S25', store, 'passkeyGranted, requesterCurrent', 'requesterCurrent', 'N23: a passkey confirms only with a current grant'],
+  // The writes of #3887, the audit of #3888 and the limits of #3894.
+  ['S26', store, '${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM principals', 'NOT EXISTS (SELECT 1 FROM principals', 'tenants: a tenant'],
+  ['S27', store, '${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM sites', 'NOT EXISTS (SELECT 1 FROM sites', 'tenants: a tenant'],
+  ['S28', store, 'AND site IS ${site} ORDER BY principal', 'ORDER BY principal', 'tenants: a tenant'],
+  ['S29', store, 'row.subject, row.actor]', 'row.subject]', 'audit: verify reports'],
+  ['S30', store, "if (row.previous !== last) return { reason: 'previous' };", '', 'audit: verify reports'],
+  ['S31', store, "if (row.digest !== await auditDigest(row)) return { reason: 'digest' };", '', 'audit: verify reports'],
+  ['S32', store, 'if (page.length < limit) {', 'if (true) {', 'audit: verify reports'],
+  ['S50', store, 'row.at, row.digest, row.previous]', 'row.digest, row.previous]', 'audit: a digest kept outside'],
+  ['S51', store, "if (end !== null) return { ok: false, seq: null, claimId: null, reason: 'count' };", '', 'audit: a digest kept outside'],
+  ['S52', store, 'Math.min(pageSize, end - chain.count)', 'pageSize', 'audit: a digest kept outside'],
+  ['S33', store, "sql`o.enrollment_revision IS NOT NULL`,\n          belowLimit(sql`operation_id = ${operationId}`)", 'sql`o.enrollment_revision IS NOT NULL`', 'challenges: the number'],
+  ['S63', store, ' AND NOT ${belowLimit(match)}', '', 'challenges: the wait at the limit'],
+  ['S64', store, 'SELECT 0 WHERE changes() <> 1 AND ${won}', 'SELECT 0 WHERE 1 = 0 AND ${won}', 'N3: a used claim ID'],
+  ['S65', store, "row?.digest === digest ? 'stored' : 'unavailable'", "'unavailable'", 'N3: a second copy of one request'],
+  ['S66', store, "row?.digest === digest ? 'stored'", "row ? 'stored'", 'N3: a used claim ID'],
+  ['S67', store, "} catch { return { kind: 'unknown', claimId }; }\n    }", "} catch { return { kind: 'unavailable' }; }\n    }", 'N3: if the store cannot say'],
+  ['S68', store, "none === result ? { kind: 'unavailable' } : none", "{ kind: 'unavailable' }", 'N3: if the store cannot say'],
+  ['S34', store, ' AND ${belowLimit(sql`link_digest = ${linkDigest}`)}', '', 'challenges: the number'],
+  ['S35', store, '${match} AND used_claim IS NULL AND expires_at > ${NOW}', '${match} AND used_claim IS NULL', 'challenges: the number'],
+  ['S36', store, 'used_claim IS NULL AND expires_at <= ${NOW} ORDER', 'used_claim IS NULL ORDER', 'challenges: a new challenge removes'],
+  ['S37', store, 'DELETE FROM challenges WHERE ${won} AND digest', 'DELETE FROM challenges WHERE digest', 'challenges: a new challenge removes'],
+  ['S38', store, 'ORDER BY expires_at LIMIT ${EXPIRED_BATCH})', 'ORDER BY expires_at)', 'challenges: a new challenge removes'],
+  ['S39', store, "{ kind: 'page', name: actor }", 'actor', 'audit: each row names'],
+  ['S40', store, "{ kind: 'passkey', name: credentialId }", "{ kind: 'passkey', name: 'any' }", 'audit: each row names'],
+  ['S41', 'schema.sql', "\n  OR (NEW.request IS NOT OLD.request AND NEW.request <> '')", '', 'approvals: a changed approval'],
+  ['S42', store, 'adds ? addResult(site, state, result) : publicResult(result)', 'adds ? addResult(site, state, result) : result', 'operations: a finish keeps only'],
+  ['S43', store, 'row.requester_token === requesterDigest && ', '', 'operations: retry, cancel'],
+  ['S44', store, 'AND a.digest = o.digest AND', 'AND', 'approvals: a changed approval'],
+  ['S45', store, 'a.requester = o.principal AND ', '', 'approvals: a changed approval'],
+  ['S46', store, ' AND a.requester_token = o.requester_token', '', 'approvals: a changed approval'],
+  ['S47', store, 'ELSE g.site = ${site} END', 'ELSE (g.site = ${site} OR g.site IS NULL) END', 'approvals: an approval needs'],
+  // The limits and the completion for the write routes (#3234).
+  ['S53', store, "AND state = 'queued' AND expires_at > ${NOW}`;\n      const inWindow", "AND state = 'queued'`;\n      const inWindow", 'submissions: the number'],
+  ['S54', store, 'queueWait, MAX_QUEUED_OPERATIONS]', 'queueWait, 1000000]', 'submissions: the number'],
+  ['S55', store, 'windowWait, MAX_SUBMISSIONS]', 'windowWait, 1000000]', 'submissions: the number'],
+  ['S56', store, "inQueue = sql`tenant = ${tenant} AND state", 'inQueue = sql`state', 'submissions: the number'],
+  ['S57', store, ' AND created > ${NOW} - ${SUBMISSION_WINDOW}`', '`', 'submissions: the number'],
+  ['S58', store, 'AS wait WHERE ${all(...conditions)}', 'AS wait WHERE 1 = 1', 'submissions: the number'],
+  ['S69', store, 'queueWait, MAX_QUEUED_PER_PERSON]', 'queueWait, 1000000]', 'submissions: one person has a share'],
+  ['S70', store, 'windowWait, MAX_SUBMISSIONS_PER_PERSON]', 'windowWait, 1000000]', 'submissions: one person has a share'],
+  ['S71', store, 'LIMIT 1 OFFSET ${most - 1}', 'LIMIT 1 OFFSET ${most * 0}', 'submissions: one person has a share'],
+  ['S72', store, 'SELECT max(${waits}) AS wait', 'SELECT coalesce(${waits}) AS wait', 'submissions: one person has a share'],
+  ['S73', store, "c.event = 'operation.confirm'\n          AND ", '', 'test change: the service'],
+  ['S74', store, ' AND c.subject = o.id)', ')', 'test change: the service'],
+  ['S75', store, '      await operations.completeLeftTest({ tenant, site });\n', '', 'test change: one that was left'],
+  ['S76', store, "\n          AND state = 'running' AND required_action = ${actions.testChange}", "\n          AND state = 'running'", 'test change: one that was left'],
+  ['S77', store, 'get: (tenant, site, id) => one(sql`SELECT * FROM operations', 'get: async (tenant, site, id) => await operations.completeLeftTest({ tenant, site }) && one(sql`SELECT * FROM operations', 'test change: one that was left'],
+  ['S78', store, '\n          AND c.digest = ${challengeDigest}\n', '\n', 'challenges: only the challenge and the passkey'],
+  ['S79', store, 'JOIN challenges c ON c.used_claim = o.run_claim', 'JOIN challenges c ON c.operation_id = o.id', 'challenges: only the challenge and the passkey'],
+  ['S80', store, "\n          AND a.actor = ${'passkey:' + credentialId}", '', 'challenges: only the challenge and the passkey'],
+  ['S81', store, 'WHERE o.id = ${operationId} AND o.tenant = ${tenant} AND o.site = ${site}\n          AND c.digest', 'WHERE o.tenant = ${tenant} AND o.site = ${site}\n          AND c.digest', 'challenges: only the challenge and the passkey'],
+  ['S82', store, 'AND o.tenant = ${tenant} AND o.site = ${site}\n          AND c.digest', 'AND o.site = ${site}\n          AND c.digest', 'challenges: only the challenge and the passkey'],
+  ['S83', store, 'AND o.tenant = ${tenant} AND o.site = ${site}\n          AND c.digest', 'AND o.tenant = ${tenant}\n          AND c.digest', 'challenges: only the challenge and the passkey'],
+  ['S62', 'actions.mjs', 'JSON.parse(request)?.command', 'JSON.parse(request.toLowerCase())?.command', 'operations: the action of a row'],
+  ['S59', store, "o.run_claim = ${runClaimId}\n        AND", "${runClaimId} <> ''\n        AND", 'test change: the service'],
+  ['S60', store, '\n        AND o.required_action = ${actions.testChange}', '', 'test change: the service'],
+  ['S48', 'operations.mjs', 'return get.get(', "db.exec('DELETE FROM operations'); return get.get(", 'only the store contract'],
+  ['S49', 'operations.mjs', 'return get.get(', "db.prepare('SELECT generation FROM writer_authority').get(); return get.get(", 'the service takes its generation'],
+  ['S91', store, 'work === WORK.any ||\n', 'work !== WORK.testChange ||\n', 'N9: a driver with a limit'],
+  ['S92', store, 'action === actions.testChange && request', 'request', 'N9: a driver with a limit'],
+  ['S93', store, ' && request === testChangeRequest)', ')', 'N9: a driver with a limit'],
+  ['S94', store, "      if (!permits(action, request)) return { kind: 'unsupported' };\n", '', 'N9: a driver with a limit'],
+  ['S95', store, 'o.required_action = ${actions.testChange} AND o.request', 'o.request', 'N9: a driver with a limit'],
+  ['S96', store, ' AND o.request = ${testChangeRequest}', '', 'N9: a driver with a limit'],
+  ['S84', store, ': sql`1 = 0`;', ': sql`1 = 1`;', 'N9: a driver with a limit'],
+  ['S85', store, 'all(startPermitted, queued, tokenApproves', 'all(queued, tokenApproves', 'N9: a driver with a limit'],
+  ['S86', store, 'all(startPermitted, tokenApproves', 'all(tokenApproves', 'N9: a driver with a limit'],
+  ['S87', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'N9: a driver with a limit'],
+  ['S88', 'store.mjs', 'writers, audit, resolve,', 'writers: { ...writers, ...steps }, audit, resolve,', 'only state-move.mjs can use the steps'],
+  ['S89', 'operations.mjs', 'return get.get(', "'moveSteps'; return get.get(", 'only state-move.mjs can use the steps'],
+  ['S90', 'state-snapshot.mjs', "nextLink } from './store.mjs';", "nextLink } from './store.mjs';\nexport * as all from './store.mjs';", 'only state-move.mjs can use the steps'],
+  ['S97', store, "AND state = 'suspended' AND admin_origin = ${adminOrigin})", ')', 'operator: a resume needs'],
+  ['S98', store, "AND state = 'suspended' AND admin_origin", 'AND admin_origin', 'operator: a resume needs'],
+  ['S99', store, 'tokens WHERE tenant = t.id AND revoked_at IS NULL AND', 'tokens WHERE tenant = t.id AND', 'operator: the tenant list counts'],
+  ['S100', 'hosts/cloudflare.mjs', "import { edgeHandler } from '../edge.mjs';\n", "import { edgeHandler } from '../edge.mjs';\nimport { passkeyFlow } from '../passkeys.mjs';\nexport const wider = store => passkeyFlow({ store, origin: 'https://a.example', rpId: 'a.example', accepts: [] });\n", 'only the passkey module says'],
+  ['S101', store, '? sql`(o.required_action <> ${actions.siteAdd} OR ${addsHere} = 1)`', '? sql`1 = 1`', 'site add: a host that does not list'],
+  ['S102', store, 'conditions.push(sql`${addsHere} = 1`,', 'conditions.push(sql`1 = 1`,', 'site add: a host that does not list'],
+  ['S103', store, 'AND ${Number(site === null || !tenantActions.includes(action))} = 1', 'AND 1 = 1', 'site add: only the two tenant'],
+  ['S104', store, 'conditions.push(siteIs(tenant, site, \'active\'));', 'conditions.push(sql`1 = 1`);', 'site add: the submission makes'],
+  ['S105', store, 'AND o.required_action = ${actions.siteAdd} AND o.run_claim IS NULL)` });', 'AND o.required_action = ${actions.siteAdd} AND 1 = 0)` });', 'site add: a cancelled or expired'],
+  ['S106', store, '(o.digest = ${digest} OR (${digest} IS NULL AND o.required_action <> ${actions.siteAdd}))', '1 = 1', 'site add: an approval binds'],
+  ['S107', store, 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state IN', 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE 1 = 0 AND r.tenant = o.tenant AND r.state IN', 'site add: one add runs'],
+  ['S108', store, '< ${MAX_RUNNING_SITE_ADDS}', '< 99', 'site add: one add runs'],
+  ['S109', store, '...(adds && state === \'completed\' ?', '...(adds ?', 'site add: only completed'],
+  ['S110', store, 'if (adds && !stored) throw', 'if (false) throw', 'site add: only completed'],
+  ['S111', store, 'sql`o.state = \'unknown\' AND o.required_action IS NOT ${actions.siteAdd}`', 'sql`o.state = \'unknown\'`', 'site add: the operator settles'],
+  ['S112', store, ' || !ADD_EVIDENCE[evidence].includes(state)', '', 'site add: the operator settles'],
+  ['S113', store, '...(evidence === \'nothing_left\' ?', '...(false ?', 'site add: the operator settles'],
+  ['S114', store, 'AND required_action = ${actions.siteAdd} ORDER BY created, id', 'ORDER BY created, id', 'site add: at a start'],
+  ['S115', store, 'AND (t.principal = o.principal OR EXISTS', 'AND (1 = 1 OR EXISTS', 'site add: the requester and a holder'],
+  ['S116', store, 'limits.push([all(inWindow, added), windowWait, MAX_SITE_ADDS],', 'limits.push(', 'site add: a tenant and a person'],
+  ['S117', store, '          [all(inWindow, own, added), windowWait, MAX_SITE_ADDS_PER_PERSON]);', '          );', 'site add: a tenant and a person'],
+  ['S118', store, 'r.tenant = o.tenant AND r.state IN (\'running\', \'unknown\')', 'r.tenant = o.tenant AND r.state IN (\'running\')', 'site add: an unknown add holds'],
+  ['S119', store, 'IN (\'unknown\', \'refused\', \'failed\', \'partial\')`, siteIs', 'IN (\'unknown\', \'refused\', \'failed\', \'partial\', \'running\')`, siteIs', 'site add: the operator settles'],
+  ['S120', store, '(stored.steps.length === 0) !== (state === \'refused\' || state === \'failed\')', 'false', 'site add: only completed'],
+];
+
+// The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
+const raceMutants = [
+  ['R96', 'race/race.mjs', 'if (refused < Math.max(1, Math.ceil(round.replies.length / 2)))', 'if (false)', 'the judge requires refusals'],
+  ['R01', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (false) throw', 'hosted writes: a gate that is not'],
+  ['R02', 'store-driver.mjs', 'if (enabled !== true) throw', 'if (!enabled) throw', 'hosted writes: a gate that is not'],
+  ['R50', 'store-driver.mjs', 'gated(driver, enabled)', 'gated(driver, enabled = true)', 'hosted writes: a gate that is not'],
+  ['R51', 'd1-driver.mjs', ', D1_WRITES_ENABLED);', ', true);', 'hosted writes: a driver with no live result'],
+  ['R52', 'bunny-driver.mjs', '// https://github.com/skyphusion-labs/pagefeather/issues/3864#issuecomment-7941832715\n', '', 'hosted writes: a driver with no live result'],
+  ['R53', 'sql-store.mjs', 'export function authStore(', "import { gated } from './store-driver.mjs';\nexport const third = driver => gated(driver, true);\nexport function authStore(", 'hosted writes: a driver with no live result'],
+  ['R54', 'bunny-driver.mjs', 'work: WORK.testChange,', 'work: WORK.any,', 'hosted writes: Bunny Database permits only the test change'],
+  ['R55', 'store-driver.mjs', 'return Object.freeze({\n    work: driver.work,', 'return ({\n    work: driver.work,', 'hosted writes: Bunny Database permits only the test change'],
+  ['R56', 'store-driver.mjs', 'work: driver.work,', 'work: driver.work ?? WORK.any,', 'hosted writes: Bunny Database permits only the test change'],
+  ['R57', 'sql-store.mjs', 'export function authStore(', "export const wide = driver => ({ ...driver, work: 'any' });\nexport function authStore(", 'hosted writes: a driver with no live result'],
+  ['R03', 'store-driver.mjs', '/constraint/i.test(message) ?', 'true ?', 'a driver says unavailable only'],
+  ['R04', 'bunny-driver.mjs', 'steps.push({ condition: ok(steps.length - 1), stmt: { sql, args', 'steps.push({ stmt: { sql, args', 'Bunny driver: one whole transaction'],
+  ['R05', 'race/race.mjs', 'if (stored.length > 1) fault(', 'if (false) fault(', 'the judge reads the stored rows'],
+  ['R06', 'race/race.mjs', 'stored.some(row => row.seq > revoked.seq)', 'false', 'the judge reads the stored rows'],
+  ['R07', 'race/race.mjs', "if (faults.length) throw new RunStopped('A transaction is not whole', { cause: error });", '', 'race: a transaction that is not whole'],
+  ['R08', 'race/record.mjs', "if (resource.state !== 'planned') throw", 'if (false) throw', 'a lost create reply stops'],
+  ['R09', 'race/record.mjs', "resource.lost ? 'unknown' : 'deleted'", "'deleted'", 'a lost reply to the Worker upload'],
+  ['R10', 'race/record.mjs', 'if (!found.owned) {', 'if (false) {', 'a resource with another name'],
+  ['R11', 'race/record.mjs', '.includes(r.state)) && witness.confirmed;', '.includes(r.state));', 'a delete without its proof'],
+  ['R12', 'race/record.mjs', "before[row.name] !== true ? 'unproven, not used'", "false ? 'unproven, not used'", 'live run: names and ids'],
+  ['R13', 'race/providers.mjs', "api('?page=1&per_page=100')", "api('')", 'live run: names and ids'],
+  ['R14', 'race/cli.mjs', 'if (control !== 200) throw', 'if (false) throw', 'the control call of the teardown must work'],
+  ['R15', 'race/providers.mjs', 'replicas: regionsOf(body.db.replicas_regions)', 'replicas: wanted.replicas_regions', 'the result shows only the regions'],
+  ['R16', 'race/race.mjs', "error.kind !== 'unknown' || ", '', 'a wrong answer or unavailable is never tried again'],
+  ['R17', 'race/race.mjs', "if (!lostBy(error)) return { verdict: 'fail', count, error };", '', 'a wrong answer or unavailable is never tried again'],
+  ['R18', 'race/race.mjs', 'count >= CHECK_AGAIN || ', '', 'a check with no reply stops the run'],
+  ['R19', 'race/race.mjs', ' || report.triedAgain >= RUN_AGAIN', '', 'a check with no reply stops the run'],
+  ['R20', 'race/noreply.mjs', "if (response.status >= 500) throw new NoReply('HTTP ' + response.status, ms());", '', 'the cause of a failure: a broken connection'],
+  ['R21', 'race/race.mjs', '(count ? again : run)', '(run)', 'a lost reply in a check, then a pass'],
+  ['R22', 'race/providers.mjs', 'url.hostname.toLowerCase()', 'url.hostname', 'live run: names and ids'],
+  ['R23', 'race/providers.mjs', ' || url.username || url.password', '', 'a database address of another form'],
+  ['R24', 'store-driver.mjs', 'driver.read(checkRead(statement))', 'driver.read(statement)', 'a hosted read refuses each statement'],
+  ['R25', 'store-driver.mjs', "replace(quoted, ' x ')", "replace(/$^/, '')", 'a hosted read refuses each statement'],
+  ['R26', 'd1-driver.mjs', "if (reply?.meta?.changed_db !== false || reply.meta.rows_written !== 0) {", 'if (false) {', 'D1 driver: a read whose reply shows a write'],
+  ['R27', 'bunny-driver.mjs', "[statement], 'ROLLBACK'", "[statement], 'COMMIT'", 'Bunny driver: a read that writes is rolled back'],
+  ['R28', 'race/worker.mjs', '!env.RACE_KEY || ', '', 'the test Worker answers only with its key'],
+  ['R29', 'race/worker.mjs', "request.headers.get('authorization') !== 'Bearer ' + env.RACE_KEY", 'false', 'the test Worker answers only with its key'],
+  ['R30', 'race/worker.mjs', '!(Date.now() < Number(env.RACE_END))', 'false', 'the test Worker answers only with its key'],
+  ['R31', 'race/providers.mjs', 'Date.now() + WORKER_LIFE', 'Date.now() + 99 * WORKER_LIFE', 'live D1 run: one database and one Worker'],
+  ['R32', 'serve.mjs', 'import { startLocal }', "import './race" + "/call.mjs';\nimport { startLocal }", 'only the race test uses the ungated drivers'],
+  ['R33', 'race/providers.mjs', 'status === 401 || status === 403', 'status >= 400 && status < 500 && status !== 404', 'a delete without its proof'],
+  ['R34', 'race/providers.mjs', 'status === 404 && gone', 'status === 404', 'the test secret: refused is 401 or 403'],
+  ['R35', 'race/providers.mjs', 'secrets.worked === digestOf(address, secret) && ', '', 'the test secret: refused is 401 or 403'],
+  ['R36', 'race/providers.mjs', ' && resource.provenInOneProcess === true', '', 'the test secret: refused is 401 or 403'],
+  ['R37', 'race/race.mjs', 'claims.some(f => /: \\d+ claims are stored$/.test(f))', 'claims.length', 'the control is red only for the two faults'],
+  ['R38', 'race/record.mjs', '!provider.credential || resource.readWith !== provider.credential', 'false', 'down trusts a 404 only with the same key'],
+  ['R39', 'race/record.mjs', 'if (proof.control !== 200) return', 'if (false) return', 'down trusts a 404 only with the same key'],
+  ['R40', 'race/record.mjs', "startsWith('..' + sep)", "startsWith('..')", 'down finishes a run that stopped'],
+  ['R41', 'race/providers.mjs', 'if (found !== 404) throw', 'if (false) throw', 'no Worker is uploaded if its name'],
+  ['R42', 'race/providers.mjs', ": 'no secret was recorded' }; },\n  };\n}\n\n// Only", ": 'no secret was made' }; },\n  };\n}\n\n// Only", 'a run that made no secret says'],
+  ['R44', 'd1-driver.mjs', 'inTime(prepare(statement).all(), timeout)', 'prepare(statement).all()', 'each hosted call has a time limit'],
+  ['R45', 'd1-driver.mjs', 'inTime(binding.batch(prepared), timeout)', 'binding.batch(prepared)', 'each hosted call has a time limit'],
+  ['R46', 'bunny-driver.mjs', ' signal: AbortSignal.timeout(timeout),', '', 'each hosted call has a time limit'],
+  ['R47', 'race/race.mjs', "if (stored !== 1) fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R48', 'race/race.mjs', "if (count(kinds, kind => kind === 'won') > 1) fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R49', 'race/race.mjs', "if (after && kinds[1] !== 'unknown') fault(", 'if (false) fault(', 'the judge of two copies'],
+  ['R90', 'race/providers.mjs', 'if (i) await wait(READY_WAIT);', '', 'a new Worker is ready only after 5'],
+  ['R91', 'race/providers.mjs', 'reply.body?.ok ? good + 1 : 0', 'reply.body?.ok ? good + 1 : good', 'a new Worker is ready only after 5'],
+  ['R92', 'race/providers.mjs', "query({ connection: 'close' })", 'query()', 'a new Worker is ready only after 5'],
+  ['R70', 'store-driver.mjs', ' || /[$@#:]/.test(text)', '', 'a hosted read refuses each statement'],
+  ['R71', 'race/race.mjs', 'if (stored > 0 && !kinds.some(toldOrUnsure)) fault(', 'if (false) fault(', 'the judge of two copies'],
+  ['R72', 'race/race.mjs', 'if (after && !toldOrUnsure(kinds[0])) fault(', 'if (false) fault(', 'the judge of two copies'],
+  ['R43', 'bunny-driver.mjs', 'url.port || url.username || url.password ||', '', 'Bunny driver: the token goes only'],
+  ['R60', 'race/move.mjs', "if (paused) faults.push(", 'if (false) faults.push(', 'move test: the judge reads'],
+  ['R61', 'race/move.mjs', 'if (stale.has(claim)) faults.push(', 'if (false) faults.push(', 'move test: the judge reads'],
+  ['R62', 'race/move.mjs', "kind === 'won' && !stored.has(claimId)", 'false', 'move test: the judge reads'],
+  ['R63', 'race/move.mjs', "kind === 'refused' && stored.has(claimId)", 'false', 'move test: the judge reads'],
+  ['R64', 'race/move.mjs', 'after && value.red.length === WRITE_KINDS', 'after && value.red.length', 'move test: a provider on which'],
+  ['R65', 'race/move.mjs', 'verdict: after && value', 'verdict: value', 'move test: a provider on which'],
+  ['R66', 'race/move.mjs', "report.control?.verdict !== 'red, as expected' ?", 'false ?', 'move test: a provider on which'],
+  ['R67', 'race/move.mjs', 'result.bothOrders >= Math.ceil(plan.pauses * MIN_BOTH)', 'true', 'move test: a pause that no write meets'],
+  ['R68', 'race/move.mjs', 'usage().written + rows > maxRows', 'false', 'move test: a pause that no write meets'],
+  ['R69', 'race/move.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'move test: a case with a lost reply'],
+  ['R86', 'race/race.mjs', "declared: main.driver.work ?? 'no limit is declared', used", 'declared: WORK.any, used', 'race: a transaction that is not whole'],
+  ['R73', 'race/move.mjs', "declared: given.work ?? 'no limit is declared'", 'declared: hosted.work', 'move test: a provider on which'],
+  ['R74', 'race/rehearse.mjs', 'SQLD_CHECKPOINT_INTERVAL_S: CHECKPOINT_INTERVAL,', '', 'the local libSQL server does no automatic checkpoint'],
+  ['R75', 'race/cli.mjs', "if (report.verdict !== 'pass') showLog(first);", '', 'the local libSQL server does no automatic checkpoint'],
+  ['R76', 'race/cli.mjs', "report.verdict = 'fail'; showLog(second);", "report.verdict = 'fail';", 'the local libSQL server does no automatic checkpoint'],
+  ['R104', 'race/cli.mjs', 'if (test.contract) {\n      const second = await target();', 'const second = await target();\n    if (test.contract) {', 'a rehearsal with no contract starts one server'],
+  ['R77', 'race/cli.mjs', " + (first.setting ? ' ' + first.setting : '')", '', 'the local libSQL server does no automatic checkpoint'],
+  ['R87', 'race/flow.mjs', "notRed.length ? 'NOT RED'", "false ? 'NOT RED'", 'passkey test: a broken provider fails'],
+  ['R88', 'race/flow.mjs', "report.failed ? 'fail' :", "false ? 'fail' :", 'passkey test: a broken provider fails'],
+  ['R89', 'race/flow.mjs', 'main.usage().written + CASE_ROWS > maxRows', 'false', 'passkey test: a lost reply'],
+  ['R105', 'race/flow.mjs', '    under.add(found);', '    if (lost) under.add(found);', 'passkey test: a failed case names'],
+  ['R106', 'race/move.mjs', '    under.add(found);', '    if (lost) under.add(found);', 'move test: a failed case names'],
+  ['R107', 'race/race.mjs', '    under.add(found);', '    if (lost) under.add(found);', 'race: a failed case and a run that stopped name'],
+  ['R108', 'race/race.mjs', "sinceStart: Date.now() - started, failures: under.take() };", 'sinceStart: Date.now() - started };', 'race: a failed case and a run that stopped name'],
+  ['R109', 'race/connect.mjs', "if (response.status === 404 && !ours) throw", 'if (false) throw', 'a new address: a 404 without the mark starts'],
+  ['R110', 'race/connect.mjs', 'response.status === 404 && !ours', 'response.status === 404', 'a new address: a 404 with the mark is an answer'],
+  ['R111', 'race/connect.mjs', 'response.status === 404 && !ours', '!response.ok && !ours', 'a new address: only a 404 without the mark'],
+  ['R112', 'race/worker.mjs', "reply.headers.set(MARK, '1');", '', 'the test Worker answers only with its key'],
+  ['R113', 'race/flow.mjs', "if (count >= CHECK_AGAIN) throw new RunStopped('A case got no reply', { cause: caught });", 'if (count >= CHECK_AGAIN) break;', 'a new address: a constant 404 stops'],
+  ['R114', 'race/flow.mjs', 'if (!lostBy(caught)) {', 'if (count) {', 'passkey test: a failed case names'],
+  ['R115', 'race/noreply.mjs', '=== NOT_OURS ? NOT_OURS_WAIT : 0', '=== NOT_OURS ? 0 : 0', 'a new address: a constant 404 stops'],
+  ['R116', 'race/providers.mjs', 'if (used + rows > D1_DAILY_ROWS)', 'if (used > D1_DAILY_ROWS)', 'a D1 run that could pass the daily limit'],
+  ['R141', 'race/providers.mjs', 'used = Math.max(...readings);', 'used = readings[0];', 'the rows written today are read 3 times'],
+  ['R142', 'race/providers.mjs', 'const ROWS_READINGS = 3;', 'const ROWS_READINGS = 1;', 'the rows written today are read 3 times'],
+  ['R117', 'race/providers.mjs', 'status !== 200 || body?.errors?.length || !rows', 'status !== 200 || !rows', 'a D1 run that could pass the daily limit'],
+  ['R118', 'race/cli.mjs', "maxRows, verdict: 'not run'", "maxRows, verdict: 'fail'", 'a D1 run that could pass the daily limit'],
+  ['R119', 'race/operator.mjs', 'if (usage.written + most > limit)', 'if (false)', 'the operator suite stops at its limit'],
+  ['R122', 'race/race.mjs', 'result.refusalsValid && result.rounds', 'result.rounds', 'race: missing refusals make both first-commit verdicts invalid'],
+  ['R123', 'race/race.mjs', 'old.refusalsValid && old.rounds', 'old.rounds', 'race: missing refusals make both first-commit verdicts invalid'],
+  ['R121', 'race/operator.mjs', 'log, scrub, ', 'log, ', 'the live operator suite keeps no database name'],
+  ['R139', 'race/operator.mjs', "left.replaceAll(secret, '<secret>')", 'left', 'the live operator suite keeps no key of the provider'],
+  ['R140', 'race/noreply.mjs', '(?:${PREFIX}|${SUITE_PREFIX})', '(?:${PREFIX})', 'the cause of a failure: a broken connection'],
+  ['R120', 'race/providers.mjs', 'body?.errors?.length', 'body.errors?.length', 'a D1 run that could pass the daily limit'],
+  ['R78', 'race/flow.mjs', 'if (count >= CHECK_AGAIN) throw', 'if (true) throw', 'passkey test: a lost reply'],
+  ['R79', 'race/flow.mjs', 'liftedFor: limited ? liftedCases : []', 'liftedFor: []', 'passkey test: only the named cases'],
+  ['R80', 'race/flow.mjs', 'liftedCases.includes(name) ? { ...one.driver', 'true ? { ...one.driver', 'passkey test: only the named cases'],
+  ['R81', 'race/flow.mjs', '...(limited ? Object.entries(limitCases) : [])', '', 'passkey test: only the named cases'],
+  ['R82', 'fixtures/passkeys-contract.mjs', "name.startsWith('_cf_')", "name.includes('_cf')", 'passkey test: the dump leaves out'],
+  // S85 to S87 are the same edits on the local store.
+  ['R93', 'race/call.mjs', 'LIFTED_FOR.includes(method) ? {', 'true ? {', 'race: only the claim runs'],
+  ['R94', 'race/call.mjs', 'LIFTED_FOR.includes(method) ? {', 'false ? {', 'race: only the claim runs'],
+  ['R95', 'race/connect.mjs', '({ work: driver.work, ...Object', '({ work: WORK.any, ...Object', 'race: only the claim runs'],
+  ['R83', store, 'all(startPermitted, queued, tokenApproves', 'all(queued, tokenApproves', 'Bunny limit: approve refuses other work'],
+  ['R84', store, 'all(startPermitted, tokenApproves', 'all(tokenApproves', 'Bunny limit: claim refuses other work'],
+  ['R85', store, 'conditions.push(startPermitted, ', 'conditions.push(', 'Bunny limit: confirm refuses other work'],
+];
+
+// The operator command suite itself (#3867): it must not pass a run that shows nothing.
+const suiteMutants = [
+  ['OS01', 'fixtures/operator-contract.mjs', "if (state.mode === 'lose') {", "if (state.mode === 'never') {", 'operator suite on local SQLite'],
+  ['OS02', 'fixtures/operator-contract.mjs', "const complete = results.map(row => row.name).join('\\n') === CASE_NAMES.join('\\n');", 'const complete = true;', 'a run is not valid if'],
+  ['OS03', 'fixtures/operator-contract.mjs', 'red = why(error) === SEEDED_RED;', 'red = true;', 'a run is not valid if'],
+  ['OS08', 'fixtures/operator-contract.mjs', 'const all = [await read("SELECT name FROM sqlite_master', 'const all = [], unused = [("SELECT name FROM sqlite_master', 'a refused command that makes a table'],
+  ['OS04', 'fixtures/operator-contract.mjs', '.map(match => match[1]));', ".map(match => match[1]).filter(name => name !== 'approvals'));", 'a refused command that writes to the approvals'],
+  // The grant for the tenant only (#4255): its removal keeps the grant of the site, and list says which is which.
+  ['OS05', 'store.mjs', 'won => [sql`DELETE FROM grants WHERE ${match} AND ${won}`]);',
+    'won => [sql`DELETE FROM grants WHERE tenant = ${tenant} AND principal = ${input.principal} AND action = ${input.action} AND ${won}`]);',
+    'operator suite on local SQLite'],
+  ['OS06', 'install/operator.mjs', "row.site === null ? 'the tenant' : 'this site'", "'this site'", 'operator suite on local SQLite'],
+  // The other direction (#4278): the removal of the grant of a site also takes the grant for the tenant.
+  ['OS07', 'store.mjs', 'won => [sql`DELETE FROM grants WHERE ${match} AND ${won}`]);',
+    'won => [sql`DELETE FROM grants WHERE tenant = ${tenant} AND principal = ${input.principal} AND action = ${input.action} AND (site IS ${site} OR site IS NULL) AND ${won}`]);',
+    'operator suite on local SQLite'],
+];
+// The hosts. The named case of bunny-names_test.mjs must fail.
+const hostMutants = [
+  ['H01', 'hosts/bunny.mjs', '!Array.isArray(environmentNames)', 'environmentNames === null', 'the Bunny host serves only'],
+];
+
+// The install command. The named case of new-key_test.mjs must fail.
+const installMutants = [
+  ['I01', 'install/api.mjs', 'read && newKey && waits', 'newKey && waits', 'a write that gets 401 is sent once'],
+  ['I02', 'install/engine.mjs', 'await provider.awaitKey?.();\n      if (!record) {', 'if (!record) {', 'install waits for a new API token'],
+];
+// The pull zone of the Bunny install. The named case of pull-zone_test.mjs must fail.
+const zoneMutants = [
+  ['Z01', 'install/bunny.mjs', 'if (!ruleProblem(found)) return;', '', 'simulated bunny: install gives the zone one header rule'],
+  ['Z02', 'install/bunny.mjs', '...(mine && { Guid: mine.Guid }), ', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z03', 'install/bunny.mjs', 'rule.Enabled === true && ', '', 'simulated bunny: status names a zone'],
+  ['Z04', 'install/bunny.mjs', 'rule.ActionParameter2 === NO_CACHE && ', '', 'simulated bunny: status names a zone'],
+  ['Z05', 'install/bunny.mjs', "rule.Triggers[0].PatternMatches?.join() === '*'", 'true', 'simulated bunny: status names a zone'],
+  ['Z06', 'install/bunny.mjs', 'if (rule) problems.push', 'if (false) problems.push', 'simulated bunny: status names a zone'],
+  ['Z07', 'install/bunny.mjs', 'if (!await visitorHeader(record, status ? 1 : HEADER_READS)) problems.push', 'if (false) problems.push', 'simulated bunny: install is not done while'],
+  ['Z08', 'install/engine.mjs', 'await provider.keepHeaders?.(record);', '', 'simulated bunny: upgrade adds the header rule'],
+  ['Z09', 'install/bunny.mjs', "zone, { json: { CacheControlMaxAgeOverride: 0, CacheControlPublicMaxAgeOverride: 0 } });", "zone, { json: {} });", 'simulated bunny: install sets both overrides'],
+  ['Z10', 'install/bunny.mjs', 'status ? otherRules(zone) : []', '[]', 'simulated bunny: status names each enabled rule'],
+  ['Z11', 'install/bunny.mjs', '!rule.ExtraActions?.length && ', '', 'simulated bunny: a header rule with one more action'],
+  ['Z12', 'install/bunny.mjs', '!rule.ActionParameter3 && ', '', 'simulated bunny: a header rule with one more action'],
+  ['Z13', 'install/bunny.mjs', '!rule.Triggers?.[0]?.Parameter1 &&', '', 'simulated bunny: a header rule with one more action'],
+  ['Z14', 'install/bunny.mjs', 'response.status === 200 && fromService', 'fromService', 'simulated bunny: only the 200 health reply'],
+  ['Z15', 'install/bunny.mjs', 'fromService(response, null) &&', '', 'simulated bunny: only the 200 health reply'],
+  ['Z16', 'install/bunny.mjs', 'status ? 1 : HEADER_READS', 'HEADER_READS', 'simulated bunny: a failing status reads'],
+];
+const revokeMutants = [
+  ['B01', 'install/record.mjs', 'randomBytes(8)', 'randomBytes(9)', 'a database name has at most 16'],
+  ['B02', 'install/bunny.mjs', "storageRegion = 'us-east-1'", "storageRegion = 'eu-central-1'", 'install makes the database in the default regions'],
+  ['B03', 'install/api.mjs', ".split(value.replace(/^Bearer /, '')).join('[redacted]')", '', 'a refusal text is shown only when asked'],
+  ['B04', 'install/engine.mjs', 'if (!await until(() => store.refuses(access, probe))) return unproven;', 'if (!await store.refuses(access, probe)) return unproven;', 'remove revokes and reads the refusal'],
+  ['B05', 'install/engine.mjs', "if (attempt > 1) await sleep(1000);\n      try { if", "try { if", 'remove revokes and reads the refusal'],
+  ['B06', 'install/engine.mjs', 'else if (ended) await drop', "else if (true) await drop", 'a database that '],
+  ['B08', 'install/engine.mjs', 'response.status === 401 && fromService(response, body) && response.connection;', 'response.status === 401 && response.connection;', 'a rotation is not confirmed by a 401'],
+  ['B07', 'install/engine.mjs', 'return response.status === 401 && fromService(response, body) && response.connection;', 'return true;', 'a rotation is not confirmed when the service'],
+];
+
+// The quiet wait after a change of the service. The named case of quiet_test.mjs must fail.
+const quietMutants = [
+  ['Q01', 'install/quiet.mjs', 'QUIET_READS = 20', 'QUIET_READS = 2', 'quiet wait: 30 s with too few'],
+  ['Q02', 'install/quiet.mjs', '&& span >= QUIET_MS', '', 'quiet wait: slow reads end good'],
+  ['Q03', 'install/quiet.mjs', 'Math.max(at - last, QUIET_GAP_MS)', 'QUIET_GAP_MS', 'quiet wait: slow reads end good'],
+  ['Q04', 'install/quiet.mjs', 'QUIET_GAP_MS) : 0;', 'QUIET_GAP_MS) : span;', 'quiet wait: an old reply at 14 s'],
+  ['Q05', 'install/quiet.mjs', ' && connections.size >= reads', '', 'quiet wait: reads that share a connection'],
+  ['Q06', 'install/quiet.mjs', 'each.every(connection => connection instanceof Socket)', 'each.every(Boolean)', 'quiet wait: only a socket counts'],
+  ['Q07', 'install/quiet.mjs', '[await read()].flat()', '[await read()].flat(Infinity)', 'quiet wait: only a socket counts'],
+];
+
+// The reader of the quiet wait. The named case of fresh-read_test.mjs must fail.
+const freshMutants = [
+  ['F01', 'install/quiet.mjs', 'ca, agent: false }', 'ca, agent: undefined }', 'https: each read is on a connection of its own'],
+  ['F02', 'install/quiet.mjs', 'fetchImpl === fetch ? freshFetch : fetchImpl', 'fetchImpl', 'the real fetch is read through new connections'],
+];
+
+// The write switch of the install command. The named case of write-switch_test.mjs must fail.
+const switchMutants = [
+  ['W90', 'install/engine.mjs', "if (!fromService(response, body)) return 'unknown';", '', 'cloudflare: a reply that the service did not send'],
+  ['W91', 'install/api.mjs', "response.headers.get('x-content-type-options') === 'nosniff' &&", '', 'bunny: a reply that the service did not send'],
+  ['W01', 'install/local.mjs', "record.writes = options.writes === 'on';", 'record.writes = false;', 'local: the write switch adds'],
+  ['W02', 'install/cloudflare.mjs', 'if (switchOn(settings) !== (record.writes === true)) problems.push', 'if (false) problems.push', 'cloudflare: the deployed service gets the write switch'],
+  ['W03', 'install/cloudflare.mjs', 'writes: record.writes === true }', 'writes: false }', 'cloudflare: the deployed service gets the write switch'],
+  ['W04', 'hosts/bunny-config.mjs', 'value: writes === true ? WRITES_ON', 'value: writes ? WRITES_ON', 'only true turns the switch on'],
+  ['W05', 'install/record.mjs', 'write switch: ${record.writes === true', 'write switch: ${record.writes', 'only true turns the switch on'],
+  ['W06', 'install/local.mjs', '(record.writes === true ?', '(record.writes ?', 'only true turns the switch on'],
+  ['W07', 'install/record.mjs', "record.writes !== undefined && typeof record.writes !== 'boolean'", 'false', 'local: a write switch in the record'],
+  ['W08', 'install/engine.mjs', 'if (options.writes === undefined) await sameSwitch(record);', '', 'cloudflare: a repeat and an upgrade stop'],
+  ['W09', 'install/engine.mjs', "await present(record);\n      await sameSwitch(record);", 'await present(record);', 'bunny: a repeat and an upgrade stop'],
+  ['W10', 'install/engine.mjs', 'if (record.writes === true) {\n        try', 'if (false) {\n        try', 'bunny: upgrade does not send'],
+  ['W11', 'install/engine.mjs', "if (options.writes === 'off' && record", "if (options.writes === 'never' && record", 'cloudflare: --writes off works'],
+  ['W12', 'install/engine.mjs', 'if (publish) await provider.publish(record);', 'if (false) await provider.publish(record);', 'bunny: --writes off works'],
+  ['W13', 'install/bunny.mjs', 'await set({ name: gate.name, value: WRITES_OFF });', 'if (!writesEnabled(gate.value)) await set(gate);', 'bunny: off is sent before all other'],
+  ['W14', 'install/bunny.mjs', 'if (!writesEnabled(gate.value)) return;', 'return;', 'bunny: off is sent before all other'],
+  ['W15', 'store.mjs', "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", "AND phase = 'active')", 'bunny: a running service writes nothing'],
+  ['W16', 'install/engine.mjs', 'if (publish) await provider.publish(record);', 'if (true) await provider.publish(record);', 'bunny: --writes off over other code'],
+  ['W17', 'hosts/cloudflare-config.mjs', 'if (databaseId !== undefined && database.id !== databaseId) refuse();', '', 'cloudflare: a binding to another database'],
+  ['W18', 'install/engine.mjs', "for (const problem of problems) out(`not confirmed: ${problem}`);\n    return !stopped ||", 'return !stopped ||', 'cloudflare: --writes off over other code'],
+  ['W20', 'hosts/store.mjs', "if (!await namesStore(driver, { storeId, generation })) throw new Error('wrong_store');", '', 'the service store refuses a read of another store'],
+  ['W19', 'install/engine.mjs', 'await provider.writesOn(record, draft);', '', 'bunny: off is sent before all other'],
+  ['W21', 'install/bunny.mjs', "deployed: record => codeAt(record, 'releases/active'),", "deployed: record => codeAt(record, 'code'),", 'bunny: a publish that takes nothing'],
+  ['W22', 'install/engine.mjs', 'if (publish && !await isRecorded(provider.draft)) {', 'if (false) {', 'bunny: a changed draft is not published'],
+  ['W23', 'install/engine.mjs', 'published = await isRecorded(provider.deployed);', 'published = true;', 'bunny: a draft that changes between'],
+  ['W24', 'install/quiet.mjs', 'QUIET_MS = 30_000', 'QUIET_MS = 2_000', 'cloudflare: an old copy that answers late'],
+  ['W92', 'install/quiet.mjs', 'QUIET_GAP_MS = 500', 'QUIET_GAP_MS = 100', 'cloudflare: an old copy that answers late'],
+  ['W25', 'install/quiet.mjs', 'row = seen ? row + 1 : 0;', 'row = seen ? row + 1 : row;', 'bunny: an old copy that answers late'],
+  ['W93', 'install/engine.mjs', 'const response = await freshImpl(record.origin + SWITCH_PATH', 'const response = await fetchImpl(record.origin + SWITCH_PATH', 'bunny: an old copy that answers late'],
+  ['W26', 'install/engine.mjs', "if (published && !live && (publish || !provider.publish)) stopped = await serves(record, 'off');", 'stopped = !live;', 'cloudflare: a service that goes on taking writes'],
+  ['W27', 'install/engine.mjs', "record.writes === true && !await serves(record, 'on')", 'false', 'bunny: a service that does not show'],
+  ['W28', 'install/engine.mjs', 'await draft();\n      try {', 'try {', 'bunny: "on" is not sent over a draft'],
+  ['W29', 'install/engine.mjs', "if (seen !== (record.writes === true ? 'on' : 'off')) {", 'if (false) {', 'cloudflare: a service that goes on taking writes'],
+  ['W30', 'install/engine.mjs', 'if (published && !live', 'if (!live', 'bunny: a draft that changes between'],
+  ['W31', 'install/engine.mjs', "if (!publish) out('Only", "out('Only", 'bunny: --writes off says'],
+  ['W32', 'install/bunny.mjs', 'await checkDraft();', '', 'bunny: a draft that changes while'],
+  ['W33', 'install/engine.mjs', 'await backToOff(record, draft);', '', 'bunny: a last read of the published code that fails'],
+  ['W34', 'install/engine.mjs', 'inTime: () => clock() < end, clock', 'clock', 'bunny: the wait for the running service ends'],
+  ['W35', 'install/engine.mjs', 'const end = clock() + SWITCH_WAIT_MS;', 'clock = () => Date.parse(now()); const end = clock() + SWITCH_WAIT_MS;', 'bunny: a wall clock that jumps'],
+];
+
+// The operator commands. The named case of operator-commands_test.mjs must fail.
+const commands = 'install/command.mjs';
+const operator = 'install/operator.mjs';
+const operatorMutants = [
+  ['O01', commands, 'if (writesStore(options)) store.ready(options.provider);', '', 'writes off refuses a write before any provider call'],
+  ['O02', commands, "['status', 'list', 'site list', 'tenant list', 'passkey pending']", "['status', 'list', 'tenant list', 'passkey pending']", 'commands that only read work with writes off'],
+  ['O03', commands, 'auditCount === undefined && auditFull === undefined', 'auditCount === undefined || auditFull === undefined', 'a kept pair needs both values'],
+  ['O04', operator, 'return lines.every(line => line.good) ? 0 : 3;', 'return 0;', 'local status is red for a changed pair'],
+  ['O05', operator, 'const rows = await store.sites.list(tenant);', 'const rows = [];', 'the add commands add'],
+  ['O06', operator, ', ...await store.grants.list(tenant, site)]) {', ']) {', 'list shows the grants of the site'],
+  ['O07', operator, 'row.principal === principal && row.action === options.action', 'false', 'grant remove is not confirmed while the grant is there'],
+  // A grant for the tenant only (#4246).
+  ['O29', 'actions.mjs', 'actions.siteRead, ...tenantActions]', 'actions.siteRead]', 'grant with --tenant-only gives a grant'],
+  ['O30', operator, "command === 'grant add' && !options.tenantOnly && tenantActions.includes(options.action)", 'false', 'grant add of a site add action refuses'],
+  ['O21', operator, "if (options.tenantOnly && options.site !== undefined) refuse", 'if (false) refuse', 'grant refuses both and neither of'],
+  ['O22', operator, '!tenantGrants.includes(options.action)', 'false', '--tenant-only takes only the actions'],
+  ['O23', operator, "name !== 'site' || !options.tenantOnly)", 'name)', 'grant with --tenant-only gives a grant'],
+  ['O24', operator, "if (granting && !options.tenantOnly && options.site === undefined) {", 'if (false) {', 'grant refuses both and neither of'],
+  ['O25', operator, '!(await store.grants.list(tenant, on))', "!(await store.grants.list(tenant, 's'))", 'grant remove --tenant-only reads'],
+  ['O26', operator, '!(await store.grants.list(tenant, on))', "![...await store.grants.list(tenant, null), ...await store.grants.list(tenant, 's')]", 'grant remove is confirmed while the other grant stays'],
+  ['O27', 'store.mjs', 'DELETE FROM grants WHERE ${match} AND ${won}', 'DELETE FROM grants WHERE tenant = ${tenant} AND principal = ${input.principal} AND action = ${input.action} AND ${won}', 'grant remove takes only the grant of'],
+  ['O28', 'store.mjs', "event: 'grant.remove', tenant, site, subject", "event: 'grant.remove', tenant, site: site ?? 'all', subject", 'the audit row of a grant for the tenant'],
+  ['O08', commands, 'readOnly: !writesStore(options)', 'readOnly: false', 'an operator command that only reads'],
+  ['O09', operator, 'out(`pending ${row.id}: ${row.principal}, ` +', 'out(`pending ${row.id}: ${row.principal}, ${row.short_code} ` +', 'passkey pending does not print'],
+  ['O10', operator, '!isLinkName(options[made])', 'false', 'a tenant or a site with an id'],
+  ['O11', operator, "try { registerLink(record.origin, options.tenant, options.site, ''); }", 'try {}', 'passkey link writes nothing'],
+  ['O12', operator, "if (current?.state === 'suspended') refuse", 'if (false) refuse', 'a suspended site takes no enroll'],
+  ['O13', 'store.mjs', "(resume ? 'resumed' : state)", 'state', 'a suspended site takes no enroll'],
+  ['O14', operator, 'const out = line => print(line.replace(', 'const out = line => print(line || line.replace(', 'a value from the store cannot'],
+  ['O15', commands, "(target === 'local' ? userInfo().username : 'operator')", 'userInfo().username', 'the audit chain of a hosted store'],
+  ['O16', operator, 'const rows = await store.tenants.list();', 'const rows = [];', 'tenant list and status show'],
+  ['O17', 'install/engine.mjs', 'of await store.tenants(access, record))', 'of [])', 'tenant list and status show'],
+  ['O18', commands, 'actor.search(HIDDEN) >= 0', 'false', 'the audit chain of a hosted store'],
+  ['O19', 'install/engine.mjs', "out(tenantLine(row).replace(HIDDEN, '?'));", 'out(tenantLine(row));', 'a value from the store cannot'],
+  ['O20', commands, "!(name === 'credential' && isPasskeyId(value))", 'true', 'a passkey id that starts with two dashes is a value'],
+  ['LR1', 'install/local.mjs', "if (open) refuse(", "if (false) refuse(", 'local remove refuses while a program answers'],
+  ['LR2', 'install/local.mjs', "db.exec('BEGIN EXCLUSIVE');", "db.exec('BEGIN');", 'local remove refuses a store that another program'],
+  ['LR3', 'install/local.mjs', 'if (!stat.isFile() ||', 'if (false &&', 'local remove refuses a link and a directory'],
+  ['LR4', 'install/local.mjs', 'if (await storeIn(path) !== record.storeId)', 'if (await storeIn(path) === undefined)', 'local remove refuses a store of another install'],
+  ['LR5', 'install/local.mjs', 'if (mark?.storeId !== record.storeId || !Array.isArray(mark.files)) {', 'if (false) {', 'local remove refuses a missing store'],
+  ['LR6', 'install/local.mjs', 'if (!options.deleteStore) {', 'if (false) {', 'local remove keeps the store'],
+  ['LR7', 'install/local.mjs', 'if (other) refuse(', 'if (false) refuse(', 'local remove refuses a missing store'],
+  ['LR8', 'install/local.mjs', 'const files = [path, `${path}-wal`, `${path}-shm`];', 'const files = [`${path}-wal`, `${path}-shm`, path];', 'local remove says what a failed delete left'],
+  ['LR9', 'install/local.mjs', "if (!gone(file)) stopped(file, 'is still there');", '', 'local remove says what a failed delete left'],
+  ['LR10', 'install/local.mjs', 'catch (error) { stopped(file,', 'catch (error) { throw error; stopped(file,', 'local remove says what a failed delete left'],
+  ['LR11', 'install/local.mjs', 'if (!done.length && !gone(path)) {', 'if (false) {', 'local remove says what a failed delete left'],
+  ['LR12', 'install/local.mjs', 'ownFile(file, why => stopped(file, why))', 'ownFile(file)', 'local remove says what was deleted when a side file changes'],
+  ['P01', 'install/provider-reason.mjs', 'for (const value of [...secrets, ...ids.filter(id => String(id).length >= 12)]) {', 'for (const value of []) {', 'a refused store read shows the reason of the provider'],
+  ['P02', 'install/provider-reason.mjs', "if (provider === 'cloudflare' && /daily [a-z ]*limit/i.test(text)) {", 'if (false) {', 'a refused store read shows the reason of the provider'],
+  ['P03', commands, "{ exitCode: known ? (done.length || unread ? 3 : 2) : error.exitCode }", '{ exitCode: error.exitCode }', 'a refused read in install names the steps'],
+  ['P04', operator, '{ exitCode: 2, cause });', '{ exitCode: 2 });', 'a refused store read shows the reason of the provider'],
+  ['P05', 'install/engine.mjs', "bad(why ? `store: not read; ${why.text}` : 'store: not read');", "bad('store: not read');", 'a refused store read shows the reason of the provider'],
+  ['P06', 'http.mjs', 'const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind } });', "const denied = ({ kind }) => json({ unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[kind] ?? 503, { error: { kind, reason: 'D1' } });", 'the running service gives no text of the provider'],
+  ['P07', 'install/store-ops.mjs', 'ids: [access.databaseId, new URL(endpoint).hostname] }) });', 'ids: [access.databaseId] }) });', 'a host name of the store database is not printed'],
+  ['P08', 'install/provider-reason.mjs', ".replace(/[A-Za-z0-9_+/=%-]{24,}/g, long)", '', 'a long run that can be a part of a secret'],
+  ['P09', commands, '} catch { unread = true; }', '} catch (broken) { throw broken; }', 'a damaged record does not hide the store error'],
+];
+
+// The security rules of install, upgrade and remove. The named case of engine-guards_test.mjs must fail.
+const engine = 'install/engine.mjs';
+const engineMutants = [
+  ['E01', 'install/record.mjs', '!/^pf-mgmt-[a-z2-7]{8}$/.test(record.name)', 'false', 'a record with a name that install'],
+  ['E02', engine, '(provider.fits?.(record, kind, step.name) ?? step.name === provider.names(record)[kind]);', 'true;', 'cloudflare: a changed record'],
+  ['E03', 'install/cloudflare.mjs', 'found.service === record.name', 'true', 'cloudflare: a custom domain'],
+  ['E04', 'install/bunny.mjs', 'if (live) return (live.LinkedPullZones', 'if (live) return true || (live.LinkedPullZones', 'bunny: a changed pull zone id is refused'],
+  ['E17', 'install/bunny.mjs', 'return record.steps.pullzone?.link === `${script.id}/${value}`;', 'return true;', 'bunny: after the script is gone'],
+  ['E18', 'install/bunny.mjs', '[a-z0-9]{1,16}$', '.*$', 'bunny: a lost create reply takes only'],
+  ['E19', 'install/bunny.mjs', "kind === 'pullzone'\n      ? new RegExp", "kind !== 'none'\n      ? new RegExp", 'bunny: the looser name rule'],
+  ['E20', engine, "const why = kind === 'script' &&", 'const why = false &&', 'bunny: the script stays while'],
+  ['E21', engine, 'zone.link = provider.linkMark(record);', '', 'bunny: after the script is gone'],
+  ['E22', engine, 'absent = await api.read(step.id) ? 0 : absent + 1;', 'absent = await api.read(step.id) ? 0 : DELETE_READS;', 'bunny: two false 404 reads'],
+  ['E23', engine, 'return !(await api.list()).some(item => item.id === step.id || item.name === step.name);', 'return true;', 'bunny: a resource that a list shows'],
+  ['E24', engine, 'record.steps[key] = step;\n          save(record);', '', 'bunny: two false 404 reads'],
+  ['E25', engine, "if (key === 'database' && record.store.rotation) {", 'if (false) {', 'bunny: a removed database with an unproven'],
+  ['E26', engine, 'if (other && !accepted) {', 'if (false) {', 'bunny: a delete that was sent with another key'],
+  ['E27', 'install/bunny.mjs', 'const live = await readScript(script.id);', "const live = script.state === 'created' ? await readScript(script.id) : null;", 'bunny: a hand-written link'],
+  ['E28', engine, 'confirmed = false;\n          out(`removed by your choice', 'out(`removed by your choice', 'bunny: a delete that was sent with another key'],
+  ['E29', engine, "unproven ? 'recorded as removed, not proven' : 'removed'", "'removed'", 'bunny: a delete that was sent with another key'],
+  ['E30', engine, 'if (!onlyZone) return [', 'if (false) return [', 'bunny: the record is not to be deleted while'],
+  ['E31', engine, "if (record.store.revoked && !record.store.rotation) {", 'if (false) {', 'bunny: after a revoke, status and remove'],
+  ['E32', engine, 'const there = await stillThere(kindOf(kind), step);\n        if (!there) continue;', 'const there = null;\n        if (!there) continue;', 'bunny: a script that is there and that the record'],
+  ['E33', engine, "return seen.script ? 'unlinked' : 'no-script';", "return 'no-script';", 'bunny: status says which pull zone'],
+  ['E34', engine, 'try { neverSent = await isGone(kindOf(kind), step); }', 'try { neverSent = true; }', 'bunny: a pull zone that cannot be shown to be ours'],
+  ['E35', 'install/record.mjs', 'if (!record.store.revoked) return;', 'return;', 'bunny: a store used after a revoke'],
+  ['E36', 'install/command.mjs', 'issuing: () => reopen(recordPath, record) },', 'issuing: () => {} },', 'bunny: after a revoke, each operator command'],
+  ['E37', 'install/command.mjs', 'checkArguments(verb, options, { record, terminal });', '', 'bunny: a command with a missing or wrong argument'],
+  ['E38', engine, '&& !await seesAccount(record)) {', '&& false) {', 'bunny: a pull zone is not accepted when nothing'],
+  ['E40', engine, '(record.keyMark ?? record.account) !== provider.keyMark && ', '', 'bunny: a database that was deleted by hand is accepted'],
+  ['E41', engine, "if (gone && accept.has('database') &&", 'if (false &&', 'bunny: a database that was deleted by hand is accepted'],
+  ['E42', engine, 'try { await provider.kinds[kindOf(kind)].list(); }', 'try {}', 'bunny: nothing is accepted with a key'],
+  ['E43', engine, 'another name. Nothing was changed.`);\n      // The key reads a resource of this record. A replaced key of the same account is kept this way.\n      record.keyMark = provider.keyMark;', 'another name. Nothing was changed.`);', 'bunny: the record holds the digest'],
+  ['E44', 'install/store-ops.mjs', 'access.issuing();\n', '', 'bunny: a store used after a revoke'],
+  ['E45', engine, 'reopen(recordPath, record);\n      probe =', 'probe =', 'bunny: the mark of a revoke is off'],
+  ['E39', engine, 'await linkedScript(record, step)) {', 'false) {', 'bunny: a pull zone is not accepted while the script'],
+  ['E05', engine, "refuse(UNFINISHED);\n      if (unknownSteps(record).length)", "refuse(UNFINISHED);\n      if (false)", 'an unknown step stops'],
+  ['E06', engine, 'if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {', 'if (!found) {', 'resolve takes only'],
+  ['E07', 'install/store-ops.mjs', 'if (response.status === 401 || response.status === 403) return false;', 'if (!response.ok) return false;', 'only 401 or 403'],
+  ['E08', engine, 'store.ready(provider.name);\n      if (options.origin', 'if (!record?.store.setUp) store.ready(provider.name);\n      if (options.origin', 'with hosted writes off, a record'],
+  ['E09', engine, 'if (!earlier) delete record.store.rotation;', 'delete record.store.rotation;', 'a rotation that stops after the revoke'],
+  ['E10', engine, 'record.store.rotation ??= { started: now() };\n    save(record);\n    await', 'save(record);\n    await', 'a token that was made and not placed'],
+  ['E11', engine, 'record, { expiresAt: new Date(Date.parse(now()) + PROBE_TOKEN_MS).toISOString() }', 'record, {}', 'the token that tests a revoke'],
+  ['E12', engine, '} catch { return NOT_SENT; }', "} catch { return 'the database did not refuse the token'; }", 'a revoke that was not sent'],
+  ['E13', 'install/store-ops.mjs', "readOnly ? 'read-only' : 'full-access'", "'full-access'", 'a command that only reads'],
+  ['E14', engine, 'if (step.deleteSent === undefined)', 'if (true)', 'cloudflare: a delete whose last read'],
+  ['E15', engine, 'const other = step.deleteSent !== provider.keyMark;', 'const other = false;', 'bunny: a lost delete'],
+  ['E16', 'install/record.mjs', '(stat.mode & 0o077) !== 0 ||', '', 'a record that is a link'],
+];
+
+// Check the complete lists before filtering by ID.
+const lists = { verbMutants, moveMutants, storeMutants, raceMutants, hostMutants, installMutants,
+  zoneMutants, revokeMutants, operatorMutants, engineMutants, switchMutants, quietMutants, freshMutants, suiteMutants };
+for (const [name, list] of Object.entries(lists)) {
+  if (!list.length) throw new Error('Empty mutation list: ' + name);
+}
 
 const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
+refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,
+  ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants]);
 const read = file => readFileSync(join(source, file), 'utf8');
-const tests = read('state-guards_test.mjs');
-for (const [number, file, from] of mutants) {
-  if (read(file).split(from).length !== 2 || !tests.includes("test('guard " + number + ':')) {
+const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
+const verbTests = read('move-store_test.mjs');
+for (const [number, file, from, , name] of verbMutants) {
+  if (read(file).split(from).length !== 2 || !verbTests.includes(name.replace('simulated \\w+: ', '').split(' at writer.')[0])) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
+for (const [number, file, from, , name] of moveMutants) {
+  if (read(file).split(from).length !== 2 || !moveTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const storeTests = read('store-contract.mjs') + read('store_test.mjs');
+for (const [number, file, from, , name] of storeMutants) {
+  if (read(file).split(from).length !== 2 || !storeTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+// The driver tests have a name for each provider, so the file holds only the end of it.
+const raceTests = read('race_test.mjs');
+for (const [number, file, from, , name] of raceMutants) {
+  if (read(file).split(from).length !== 2 || !(raceTests.includes("'" + name) || raceTests.includes("'" + name.replace(/^\w+/, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const hostTests = read('bunny-names_test.mjs');
+for (const [number, file, from, , name] of hostMutants) {
+  if (read(file).split(from).length !== 2 || !hostTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const installTests = read('new-key_test.mjs');
+for (const [number, file, from, , name] of installMutants) {
+  if (read(file).split(from).length !== 2 || !installTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const zoneTests = read('pull-zone_test.mjs');
+for (const [number, file, from, , name] of zoneMutants) {
+  if (read(file).split(from).length !== 2 || !zoneTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const revokeTests = read('revoke_test.mjs');
+for (const [number, file, from, , name] of revokeMutants) {
+  if (read(file).split(from).length !== 2 || !(revokeTests.includes("'" + name) || revokeTests.includes('`' + name))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const quietTests = read('quiet_test.mjs');
+for (const [number, file, from, , name] of quietMutants) {
+  if (read(file).split(from).length !== 2 || !quietTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const freshTests = read('fresh-read_test.mjs');
+for (const [number, file, from, , name] of freshMutants) {
+  if (read(file).split(from).length !== 2 || !freshTests.includes("'" + name)) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const switchTests = read('write-switch_test.mjs');
+for (const [number, file, from, , name] of switchMutants) {
+  if (read(file).split(from).length !== 2 || !(switchTests.includes("'" + name) || switchTests.includes('`' + name) ||
+    switchTests.includes('`${host}: ' + name.replace(/^\w+: /, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const operatorTests = read('operator-commands_test.mjs');
+for (const [number, file, from, , name] of operatorMutants) {
+  if (read(file).split(from).length !== 2 || !(operatorTests.includes("'" + name) || operatorTests.includes('`' + name))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const engineTests = read('engine-guards_test.mjs');
+for (const [number, file, from, , name] of engineMutants) {
+  if (read(file).split(from).length !== 2 || !(engineTests.includes("'" + name) || engineTests.includes('`' + name) ||
+    engineTests.includes('`${provider}: ' + name.replace(/^\w+: /, '')))) {
+    throw new Error('Invalid mutation anchor or test: ' + number);
+  }
+}
+const all = [...storeMutants, ...raceMutants, ...moveMutants, ...verbMutants, ...hostMutants, ...installMutants, ...zoneMutants,
+  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants];
+const only = oneMutant(all);
+const chosen = list => list.filter(([number]) => !only || number === only);
+refuseUnparsed(chosen(all).map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)]));
 if (process.argv.includes('--check')) {
-  console.log('Verified ' + mutants.length + ' unique mutation anchors and named tests');
+  console.log('Verified ' + all.length + ' unique mutation anchors and named tests');
 } else {
-  function run(directory, number) {
+  // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
+  const ONE_TEST = 60, WHOLE_FILE = 300;
+  // A name is literal text, but for \w+: it stands for the provider of a simulated test.
+  const pattern = name => name.split('\\w+').map(literal).join('\\w+');
+  function runStore(directory, name, file = 'store_test.mjs') {
+    const seconds = name ? ONE_TEST : WHOLE_FILE;
     const args = ['--test', '--test-reporter=tap'];
-    if (number) args.push('--test-name-pattern=^guard ' + number + ':');
-    args.push(join(directory, 'state-guards_test.mjs'));
-    return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60000 });
+    if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + pattern(name));
+    args.push(join(directory, file));
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000 });
+    // A run that did not end by itself is not a red test.
+    if (result.error?.code === 'ETIMEDOUT') throw new Error(`${file}, ${name ?? 'the unmodified file'}: stopped after the limit of ${seconds} s`);
+    if (result.error || result.signal) throw new Error(`${file}, ${name ?? 'the unmodified file'}: did not end by itself: ${result.error?.code ?? result.signal}`);
+    return result;
   }
-  const baseline = run(source);
-  if (baseline.status !== 0 || !/^ok \d+ - guard 15:/m.test(baseline.stdout)) {
-    throw new Error('Unmodified guard tests failed: ' + baseline.stderr + baseline.stdout.slice(-1000));
-  }
-  for (const [number, file, from, to] of mutants) {
-    const scratch = mkdtempSync(join(tmpdir(), 'pf-state-mutant-'));
-    try {
-      const directory = join(scratch, 'management');
-      cpSync(source, directory, { recursive: true });
-      writeFileSync(join(directory, file), read(file).replace(from, to));
-      const result = run(directory, number);
-      if (result.status !== 1 || !new RegExp('^not ok \\d+ - guard ' + number + ':', 'm').test(result.stdout)) {
-        throw new Error('Guard ' + number + ' did not fail its named test: ' + result.stderr + result.stdout.slice(-1000));
+  for (const [testFile, list] of [['store_test.mjs', storeMutants], ['race_test.mjs', raceMutants], ['state-move_test.mjs', moveMutants], ['move-store_test.mjs', verbMutants],
+    ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
+    ['quiet_test.mjs', quietMutants], ['fresh-read_test.mjs', freshMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
+    ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants],
+    ['operator-suite_test.mjs', suiteMutants]]) {
+    if (only && !chosen(list).length) continue;
+    const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
+    refuseFailedBaseline(testFile, storeBaseline);
+    for (const [number, file, from, to, name] of chosen(list)) {
+      if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + pattern(name), 'm').test(storeBaseline.stdout)) {
+        throw new Error('The store test for ' + number + ' did not run');
       }
-      console.log('Guard ' + number + ' failed as expected');
-    } finally { rmSync(scratch, { recursive: true }); }
+      const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
+      try {
+        const directory = join(scratch, 'management');
+        cpSync(source, directory, { recursive: true });
+        // The install command also reads these, outside the management folder.
+        cpSync(join(root, 'deploy'), join(scratch, 'deploy'), { recursive: true });
+        cpSync(join(root, 'package.json'), join(scratch, 'package.json'));
+        writeFileSync(join(directory, file), read(file).split(from).join(to));
+        const result = runStore(directory, name, testFile);
+        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + pattern(name), 'm').test(result.stdout)) {
+          survived('Store rule ' + number, name, result);
+        } else console.log('Store rule ' + number + ' failed as expected');
+      } finally { rmSync(scratch, { recursive: true }); }
+    }
   }
+  refuseSurvivors();
 }

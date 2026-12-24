@@ -62,6 +62,10 @@ Known limit. `pf-purge-budget`, the `wp-` and `site-` prefixes and the media buc
 
 ## Add or remove a site
 
+The CLI command `site remove` needs write access to the state folder for the
+site lock and record. Run it from a writable folder or use `--state <dir>`
+to select your existing state folder. The default is `./.pagefeather`.
+
 ```sh
 ./deploy/wfp/site add news       # one command; refuses if any part of "news" already exists
 ./deploy/wfp/site remove blog    # one command; verifies every part is gone
@@ -93,7 +97,7 @@ It is OFF by default, because the writes are metered and analytics has a privacy
 
 ```sh
 export WP_ANALYTICS=on
-node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather@0.7.1 wfp site add --kind wp news
+node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather@0.7.2 wfp site add --kind wp news
 ```
 
 `deploy/wfp/site` does not read `WP_ANALYTICS`.
@@ -157,7 +161,7 @@ WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy
 To check a WfP custom hostname without changing the site map, use:
 
 ```sh
-npx pagefeather@0.7.1 site hostname my-blog status --edge cloudflare-wfp --read-only
+npx pagefeather@0.7.2 site hostname my-blog status --edge cloudflare-wfp --read-only
 ```
 
 Without `--read-only`, status saves the current provider state when it
@@ -190,11 +194,11 @@ If the shared state holds a SaaS home (the route, record and WAF rulesets), `dow
 Add `--preflight` to the command you plan to run. It reads and stops:
 
 ```sh
-npx pagefeather@0.7.1 site add my-blog --preflight
-npx pagefeather@0.7.1 site list --edge cloudflare-wfp --preflight
+npx pagefeather@0.7.2 site add my-blog --preflight
+npx pagefeather@0.7.2 site list --edge cloudflare-wfp --preflight
 ```
 
-The 0.6.0 spelling, `preflight worker add my-blog` and `preflight wfp site list`, still works in 0.7.1.
+The 0.6.0 spelling, `preflight worker add my-blog` and `preflight wfp site list`, still works in 0.7.2.
 
 Use the same environment and account you plan to deploy to. The JSON
 result names the account, credential source, and target. It also shows
@@ -218,14 +222,14 @@ and resource IDs before it starts deleting. For SQLite, this command
 also removes the database with the Worker.
 
 ```sh
-npx pagefeather@0.7.1 site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
+npx pagefeather@0.7.2 site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
 ```
 
 Exit status 3 means the removal could not confirm all of its work. Use
 the saved report after the Worker is gone:
 
 ```sh
-npx pagefeather@0.7.1 worker remove-status my-blog --report my-blog.remove.json
+npx pagefeather@0.7.2 worker remove-status my-blog --report my-blog.remove.json
 ```
 
 The follow-up reads the Worker, media bucket and cache namespace. It
@@ -268,11 +272,39 @@ Keep the original admin file too. For the example above the three retry files
 are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
 `blog.retry.json.upload` (the upload marker).
 
+A `site add` that stops at once, for example when you stop the process, keeps
+the retry lock `<retry file>.lock`. The next run refuses. Make sure that the
+process in that file does not run, then delete only the lock file. Use the same
+command with the same files. A run that used a retry file takes over its own
+token and admin files. A run deletes a token or admin file only when it made
+that file itself.
+
+With `--json`, a `site add` on `cloudflare` has a top-level list `made`. It
+names each step that can still have something in the account or on the site:
+`probe`, `reservation`, `database`, `bucket`, `kv`, `packs`, `script`,
+`route` and `install`. The list is empty when nothing can remain. It can name
+a step that made nothing, because a lost reply proves nothing.
+
+A rerun adds what the retry files show to be possible from an earlier run, also
+when it stops at once. It reads them from the `--retry-file` words. So an empty
+list from a rerun without `--retry-file`, or with a `--retry-file` that has no
+value or names another file, is not proof that nothing is left.
+
 ### Cancel an empty reservation
 
 A failed upload can leave a reserved name. `worker remove` requires a marked
 deployment, so it cannot release an empty reservation. A missing deployment
 can also be temporary. Never clear the upload marker to force another upload.
+
+**If you started without a retry file**, stop all installers for the name.
+Wait at least three minutes after the last write. Check
+`GET /accounts/{id}/workers/workers`. The scripts list can omit a reservation.
+Match the account, name, Worker ID and creation time to records of your attempt.
+Confirm that the tag list is empty and there are no versions or deployments.
+If you cannot prove ownership or any check fails, stop. Otherwise use the
+verified ID in steps 3 and 4 below. A name alone is insufficient.
+
+**If you used a retry file**, follow all four steps.
 
 1. Stop all installers for this name. Wait at least three minutes after the
    last write. Try `--resume` again if the upload started.
@@ -317,7 +349,7 @@ The order is: the site code, then the Hyperdrive config, then the database. Each
 
 If the removal stops part way (an error from Cloudflare, or a read-back that is not yet gone), the command still names the Hyperdrive config and the database with their hand commands and exits 3; a removal that throws before the data step deletes neither. With no token, no organization, or no confirmation, the database is **kept**, not skipped without a word: the command deletes the Hyperdrive config, prints `LEFT BEHIND: PlanetScale database <name>` with the hand command (`pscale database delete <name> --org <org>`), says the database keeps billing, and exits 3 (PARTIAL). A config that is not on PlanetScale is kept and named. `--keep-database` removes the site and leaves the Hyperdrive config and the database alone (the way out of a refusal). The PlanetScale delete call is unit-tested against a stand-in API and is not measured on a live account; the reads use the contract the repo path measured (pscale 0.360.0, 2026-12-08).
 
-The same commands run with no clone as `npx pagefeather@0.7.1 site ... --edge cloudflare-wfp` (0.6.0 spells it `wfp site ...`; 0.4.x spells it `site ...`; 0.5.x keeps that as an alias), from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
+The same commands run with no clone as `npx pagefeather@0.7.2 site ... --edge cloudflare-wfp` (0.6.0 spells it `wfp site ...`; 0.4.x spells it `site ...`; 0.5.x keeps that as an alias), from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
 
 This CLI path is built and unit-tested, and measured on a live throwaway 2026-11-24 (results.md row "#782 update round-trip"). The reference path's update, with its snapshot and its rollback, stays `deploy/wfp/site update`.
 

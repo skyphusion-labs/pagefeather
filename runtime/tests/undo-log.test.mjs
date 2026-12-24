@@ -3,11 +3,15 @@
 // (exec(sql, ...params) -> a cursor with raw(), one(), toArray(), columnNames, rowsWritten) and
 // ctx.storage.transactionSync. A "new isolate" is a NEW createUndoLog on the SAME database: what the
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
+import { httpOp } from '../index/http-op.mjs';
+import { toPhpObject } from '../index/object-transport.mjs';
+import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createUndoLog, mayWrite, isDdl, pluginStatusWrite } from '../undo-log.mjs';
+import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
+import { dumpTo, importInto, txnRecover } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
 	const d = new DatabaseSync(':memory:');
@@ -60,7 +64,7 @@ function isolate(frames = true) {
 	const logs = [];
 	const optionsDrops = [];
 	const stats = { txnOps: 0, undoRows: 0 };
-	const u = createUndoLog({ stats, objectCacheDrop: (k) => dropped.push(k), dropOptionsCache: () => { optionsDrops.push('options'); return Promise.resolve('gone'); }, log: (o) => logs.push(o), frames });
+	const u = createUndoLog({ stats, objectCacheDrop: (k) => dropped.push(k), dropOptionsCache: () => { optionsDrops.push('options'); }, log: (o) => logs.push(o), frames });
 	return { u, stats, dropped, logs, optionsDrops };
 }
 // What PHP's statements do through index.js sqlStatement: the statement runs inside u.statement(), which
@@ -166,6 +170,73 @@ test('a PHP transaction still open at the end is rolled back (MySQL on close); t
 	assert.deepEqual(ids(db), ['seed', 'A']);
 	assert.equal(a.u.status(db, 'r5').state, 'kept');
 });
+
+for (const method of ['GET', 'POST']) {
+	test(`#3852 checkout reset after outbound ${method}: compare the client answer, order and remote effect`, async (t) => {
+		const { db, storage, raw } = site();
+		t.after(() => raw.close());
+		const url = new URL('https://site.example/wp-json/wc/store/v1/checkout');
+		const remote = 'https://fulfilment.example/reserve?order=42';
+		const effects = [];
+		t.mock.method(globalThis, 'fetch', async (input, init) => {
+			const hop = new URL(input);
+			if (hop.hostname === 'cloudflare-dns.com') return Response.json({ Status: 0, Answer: [] });
+			effects.push([hop.href, init.method]);
+			return new Response('reserved');
+		});
+
+		let requestId;
+		let attempts = 0;
+		let frame;
+		const stub = {
+			async fetch(req) {
+				const path = new URL(req.url);
+				if (path.pathname === '/_frame') {
+					assert.equal(path.searchParams.get('id'), requestId);
+					const next = isolate();
+					next.u.recover(db, storage);
+					frame = next.u.status(db, requestId);
+					return Response.json({ frame });
+				}
+				assert.equal(req.method, 'POST');
+				attempts++;
+				requestId = req.headers.get('x-pf-req');
+				const { u } = isolate();
+				u.arm(db, requestId);
+				run(u, db, "INSERT INTO t (v) VALUES ('order 42')");
+				const result = await httpOp({ url: remote, method }, {
+					bootOrigin: url.origin, env: { HTTP_ALLOW_HOSTS: 'fulfilment.example' },
+					dbState: { undoLog: u, sqlDb: db }, oc: { ocCtx: null }, ovHeld: 0,
+					stats: { httpCalls: 0, httpMs: 0 },
+				});
+				assert.equal(result.status, 200);
+				run(u, db, "INSERT INTO t (v) VALUES ('confirmed')");
+				throw new Error("Durable Object's isolate exceeded its memory limit and was reset.");
+			},
+		};
+		const env = {
+			DB_IN_DO: 'on', REQUEST_FRAMES: 'on', OBJECT_CALL_DEADLINE_S: 'off',
+			PHP_RUNTIME: { idFromName: (name) => name, get: () => stub },
+		};
+		const transport = { siteOrigin: () => url.origin, memIdOf: async () => ({}) };
+		const response = await toPhpObject(transport, new Request(url, { method: 'POST' }), env, url);
+		assert.equal(attempts, 1);
+		assert.deepEqual(effects, [[remote, method]]);
+		assert.equal(frame.state, 'rolled-back');
+		const get = method === 'GET';
+		assert.equal(frame.points, get ? 0 : 1);
+		assert.deepEqual(ids(db), get ? ['seed'] : ['seed', 'order 42']);
+		assert.equal(response.status, 500);
+		assert.equal(response.headers.get('x-write-loss'), get ? 'rolled-back' : 'unknown');
+		const answer = await response.json();
+		assert.equal(answer.message, get ? ROLLED_BACK_MESSAGE : WRITE_LOSS_MESSAGE);
+		assert.equal(answer.data.rolledBack, get ? true : undefined);
+		if (get) {
+			assert.match(answer.message, /in the site database/);
+			assert.match(answer.message, /Check external services before you try again/);
+		}
+	});
+}
 
 test('a COMMIT POINT keeps what came before it: a reset after it rolls back only what came after', () => {
 	const { db, storage } = site();
@@ -613,10 +684,8 @@ test('undo restores the exact pre-request state, newest first (#577)', () => {
 	a.u.arm(db, 'ord');
 	run(a.u, db, "UPDATE t SET v = 'X' WHERE v = 'seed'");
 	run(a.u, db, "UPDATE t SET v = 'Y' WHERE v = 'X'");
-	const logged = [...db.exec('SELECT sql FROM _wp_undo ORDER BY seq DESC').raw()].map((r) => r[0]);
-	assert.equal(logged.length, 2);
-	assert.match(logged[0], /'X'/, 'the newer undo runs first: it puts the intermediate value back');
-	assert.match(logged[1], /'seed'/, 'then the original');
+	const logged = [...db.exec('SELECT v1 FROM _wp_undo ORDER BY seq DESC').raw()].map((r) => r[0]);
+	assert.deepEqual(logged, ['X', 'seed'], 'restore the intermediate value before the original');
 	isolate().u.recover(db, storage);
 	assert.deepEqual(ids(db), ['seed']);
 });
@@ -633,14 +702,13 @@ test('a cleared undo seq is reused, and the new row is what a later undo applies
 	a.u.txnOp(db, storage, { op: 'savepoint', name: 'p' });
 	run(a.u, db, "DELETE FROM t WHERE v = 'in'");
 	const cleared = db.exec('SELECT MAX(seq) AS s FROM _wp_undo').one().s;
-	assert.match(db.exec('SELECT sql FROM _wp_undo WHERE seq = ?', cleared).one().sql, /'in'/);
+	assert.equal(db.exec('SELECT v1 FROM _wp_undo WHERE seq = ?', cleared).one().v1, 'in');
 	assert.deepEqual(a.u.txnOp(db, storage, { op: 'rollback_to', name: 'p' }), { ok: true, undone: 1 });
 	run(a.u, db, "DELETE FROM t WHERE v = 'pre'");
 	const again = db.exec('SELECT MAX(seq) AS s FROM _wp_undo').one().s;
-	const againSql = db.exec('SELECT sql FROM _wp_undo WHERE seq = ?', again).one().sql;
+	const againValue = db.exec('SELECT v1 FROM _wp_undo WHERE seq = ?', again).one().v1;
 	assert.equal(again, cleared, 'plain rowid reuses the cleared seq');
-	assert.match(againSql, /'pre'/);
-	assert.doesNotMatch(againSql, /'in'/);
+	assert.equal(againValue, 'pre');
 	assert.deepEqual(a.u.txnOp(db, storage, { op: 'rollback_to', name: 'p' }), { ok: true, undone: 1 });
 	assert.deepEqual(ids(db), ['seed', 'pre', 'in'], 'the reused seq undid the new delete, not the old one');
 	isolate().u.recover(db, storage);
@@ -1108,7 +1176,6 @@ test('#954 a commit point must not publish an options-cache set taken during a p
 	assert.equal(opt(db, 'active_plugins'), 'inactive', 'write-loss puts the old plugin status back');
 	assert.deepEqual(ran, ['plain'], 'write-loss does not publish the held set');
 	assert.equal(a.optionsDrops.length, 1, 'restore drops the options cache');
-	assert.deepEqual(await a.u.finishCacheDrops(), ['gone']);
 	a.u.end(db, storage);
 	assert.deepEqual(ran, ['plain'], 'end() after restore does not publish the held set');
 	assert.equal(opt(db, 'active_plugins'), 'inactive');
@@ -1129,7 +1196,7 @@ test('#954 a finished activate publishes the held options cache and keeps the pl
 	assert.equal(a.optionsDrops.length, 0, 'a finish does not drop the cache');
 });
 
-test('#954 recovery after a commit point restores the plugin and drops the options cache', async () => {
+test('#954 recovery after a commit point restores the plugin and drops the options cache', () => {
 	const { db, storage } = optionsDb();
 	const a = isolate();
 	a.u.arm(db, 'r954k');
@@ -1140,7 +1207,6 @@ test('#954 recovery after a commit point restores the plugin and drops the optio
 	b.u.recover(db, storage);
 	assert.equal(opt(db, 'active_plugins'), 'inactive');
 	assert.equal(b.optionsDrops.length, 1, 'the next isolate drops the options cache');
-	assert.deepEqual(await b.u.finishCacheDrops(), ['gone']);
 });
 
 test('#954 index.js holds options cache sets and rolls a thrown activate back', () => {
@@ -1153,7 +1219,6 @@ test('#954 index.js holds options cache sets and rolls a thrown activate back', 
 	const ret = src.indexOf("return new Response('internal error'", c);
 	assert.ok(c > 0 && ret > c, 'the thrown-request catch is present');
 	assert.match(src.slice(c, ret), /rollbackFrame/, 'a thrown activate rolls the hold back before end() keeps the frame');
-	assert.match(src.slice(c, ret), /finishCacheDrops/, 'the catch waits for the options-cache drop');
 });
 
 // #1039: a media upload rolled back by its frame kept its R2 files (the file outlived its attachment row, and held its
@@ -1225,4 +1290,327 @@ test('#1039 nothing is recorded unarmed or with frames off; the record table has
 	run(a.u, db, "INSERT INTO t (v) VALUES ('A')");
 	const trig = [...db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '_wp_frame_r2'").raw()];
 	assert.deepEqual(trig, [], 'a rollback never erases its own record');
+});
+
+test('a reset reading the frame marker must block writes until the same isolate retries recovery', () => {
+	const { db, storage } = site();
+	const a = isolate();
+	a.u.arm(db, 'interrupted');
+	run(a.u, db, "UPDATE t SET v = 'partial'");
+	const b = isolate();
+	const broken = { ...db, exec(sql, ...args) {
+		if (sql.startsWith('SELECT active FROM _wp_undo_state')) throw new Error('storage reset');
+		return db.exec(sql, ...args);
+	} };
+	assert.throws(() => b.u.recover(broken, storage), /storage reset/);
+	assert.equal(b.u.stranded(), true);
+	assert.throws(() => run(b.u, db, "INSERT INTO t (v) VALUES ('late')"), /stranded/);
+	assert.equal(b.u.recover(db, storage).undone, 1);
+	assert.equal(b.u.stranded(), false);
+	assert.deepEqual(ids(db), ['seed']);
+	assert.equal(b.u.status(db, 'interrupted').state, 'rolled-back');
+	assert.equal(b.u.recover(db, storage), null);
+});
+
+test('a fresh site can recover and a failed schema check remains retryable', () => {
+	const { db, storage } = site();
+	const { u } = isolate();
+	const unavailable = { exec() { throw new Error('storage offline'); } };
+	assert.throws(() => u.recover(unavailable, storage), /storage offline/);
+	assert.equal(u.stranded(), true);
+	assert.equal(u.recover(db, storage), null);
+	assert.equal(u.stranded(), false);
+	u.arm(db, 'first-write');
+	run(u, db, "UPDATE t SET v = 'new'");
+	assert.equal(u.frameOpen(), true);
+});
+
+test('an existing undo table with a missing state row cannot masquerade as first boot', () => {
+	const { db, storage } = site();
+	const a = isolate();
+	a.u.arm(db, 'missing-marker');
+	run(a.u, db, "UPDATE t SET v = 'partial'");
+	db.exec('DELETE FROM _wp_undo_state');
+	const b = isolate();
+	assert.throws(() => b.u.recover(db, storage));
+	assert.equal(b.u.stranded(), true);
+	assert.equal(db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n, 1);
+});
+
+for (const replace of [false, true]) {
+	test('#3826: restore and restart before the first write, replace=' + replace, async () => {
+		const source = site();
+		const { u } = isolate();
+		u.arm(source.db, 'finished');
+		run(u, source.db, "UPDATE t SET v = 'saved'");
+		u.end(source.db, source.storage);
+		const chunks = [];
+		await dumpTo({ async write(bytes) { chunks.push(bytes); }, async close() {} }, {}, 'object', { sqlDb: source.db });
+		const text = Buffer.concat(chunks).toString();
+		assert.match(text, /_wp_frame/);
+		assert.doesNotMatch(text, /_wp_undo/);
+		const target = replace ? source : objectSql();
+		assert.ok(importInto(target.db, target.storage, text, replace, false).end.end);
+		const next = isolate().u;
+		await txnRecover(target.db, target.storage, () => next);
+		assert.equal(next.stranded(), false);
+		assert.equal(next.status(target.db, 'finished').state, 'kept');
+		assert.deepEqual(ids(target.db), ['saved']);
+		next.arm(target.db, 'after-restore');
+		run(next, target.db, "UPDATE t SET v = 'pending'");
+		assert.equal(next.frameOpen(), true);
+		assert.equal(isolate().u.recover(target.db, target.storage).undone, 1);
+		assert.deepEqual(ids(target.db), ['saved']);
+	});
+}
+
+for (const missing of ['_wp_undo_state', '_wp_undo']) {
+	test('#3826: incomplete undo schema refuses recovery with no marker and missing ' + missing, () => {
+		const { db, storage } = site();
+		const { u } = isolate();
+		u.arm(db, 'partial');
+		run(u, db, "UPDATE t SET v = 'pending'");
+		db.exec('DELETE FROM _wp_undo_state');
+		db.exec('DROP TABLE ' + missing);
+		const next = isolate().u;
+		assert.throws(() => next.recover(db, storage));
+		assert.equal(next.stranded(), true);
+		assert.throws(() => run(next, db, "UPDATE t SET v = 'late'"), /stranded/);
+	});
+}
+
+test('#4162 displacesRows: the statements that delete the rows they displace, and no value or function named replace', () => {
+	for (const q of ["REPLACE INTO t VALUES (1)", ' replace  into `t` (a) values (1)', 'INSERT OR REPLACE INTO t VALUES (1)', 'UPDATE OR REPLACE t SET a = 1', 'WITH x AS (SELECT 1) REPLACE INTO t SELECT * FROM x', 'REPLACE /* c */ INTO t VALUES (1)', "REPLACE INTO t VALUES ('it''s')"]) assert.equal(displacesRows(q), true, q);
+	for (const q of ["UPDATE t SET v = REPLACE(v, 'a', 'b')", "INSERT INTO t VALUES ('replace into t')", "UPDATE t SET v = 'x or replace y'", 'INSERT OR IGNORE INTO t VALUES (1)', 'UPDATE `or replace` SET a = 1', 'INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET v = 1', 'SELECT 1', '', null]) assert.equal(displacesRows(q), false, String(q));
+});
+
+const REPLACES = {
+	'REPLACE INTO, primary key': ['CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT)', "REPLACE INTO r (k, v) VALUES ('a', 'new')"],
+	'INSERT OR REPLACE, unique key': ['CREATE TABLE r (id INTEGER PRIMARY KEY, k TEXT UNIQUE, v TEXT)', "INSERT OR REPLACE INTO r (k, v) VALUES ('a', 'new')"],
+	'one REPLACE that displaces two rows': ['CREATE TABLE r (id INTEGER PRIMARY KEY, k TEXT UNIQUE, v TEXT)', "REPLACE INTO r (id, k, v) VALUES (2, 'a', 'new')"],
+	'REPLACE after an update in the same request': ['CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT)', "UPDATE r SET v = 'mid'", "REPLACE INTO r (k, v) VALUES ('a', 'new')", "REPLACE INTO r (k, v) VALUES ('a', 'newer')"],
+};
+for (const [name, [ddl, ...writes]] of Object.entries(REPLACES)) {
+	const setup = () => { const { db } = site(); db.exec(ddl); db.exec("INSERT INTO r (k, v) VALUES ('a', 'old')"); db.exec("INSERT INTO r (k, v) VALUES ('b', 'other')"); return db; };
+	const all = (db) => [...db.exec('SELECT rowid, * FROM r ORDER BY rowid').raw()].map((r) => [...r]);
+	for (const how of ['the frame rollback', 'recovery in a new isolate', "PHP's ROLLBACK"]) test(`#4162 ${name}: ${how} restores every row that was there before`, () => {
+		const db = setup();
+		const before = all(db);
+		const { u } = isolate();
+		u.recover(db, db.storage);
+		u.arm(db, 'r1');
+		if (how === "PHP's ROLLBACK") assert.equal(u.txnOp(db, db.storage, { op: 'begin' }).ok, true);
+		for (const q of writes) run(u, db, q);
+		assert.notDeepEqual(all(db), before);
+		if (how === 'the frame rollback') u.rollbackFrame(db, db.storage);
+		else if (how === 'recovery in a new isolate') isolate().u.recover(db, db.storage);
+		else assert.equal(u.txnOp(db, db.storage, { op: 'rollback' }).ok, true);
+		assert.deepEqual(all(db), before);
+	});
+}
+
+test('#4162 the setting is on for the REPLACE only: off after it, off after one that fails, and the reply is the same', () => {
+	const { db } = site();
+	db.exec('CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+	db.exec("INSERT INTO r VALUES ('a', 'old')");
+	const on = () => db.exec('PRAGMA recursive_triggers').one().recursive_triggers;
+	const { u } = isolate();
+	u.arm(db, 'r1');
+	const q = "REPLACE INTO r VALUES ('a', 'new')";
+	assert.equal(reply(db, q, run(u, db, q)).changes, 1);
+	assert.equal(on(), 0);
+	assert.throws(() => run(u, db, "REPLACE INTO r VALUES ('a', NULL)"), /NOT NULL/);
+	assert.equal(on(), 0);
+});
+
+test("#4162 a site's own trigger that updates its own table does not call itself, in a request with a REPLACE", () => {
+	const { db } = site();
+	db.exec('CREATE TABLE r (k TEXT PRIMARY KEY, v TEXT, n INTEGER DEFAULT 0)');
+	db.exec('CREATE TRIGGER r_touch AFTER UPDATE ON r BEGIN UPDATE r SET n = n + 1 WHERE k = new.k; END');
+	db.exec("INSERT INTO r (k, v) VALUES ('a', 'old')");
+	const { u } = isolate();
+	u.arm(db, 'r1');
+	run(u, db, "REPLACE INTO r (k, v) VALUES ('a', 'new')");
+	run(u, db, "UPDATE r SET v = 'replace into' WHERE k = 'a'");
+	assert.equal(db.exec("SELECT n FROM r WHERE k = 'a'").one().n, 1);
+});
+
+// #4164. In each: the state before is good, the state after the writes is good, and a state between two rows of the replay is not.
+const FK_PARENT = ['CREATE TABLE p (id INTEGER PRIMARY KEY, v)', 'CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id))', "INSERT INTO p VALUES (1, 'old')", 'INSERT INTO c VALUES (10, 1)'];
+const fkTree = (action = '') => [`CREATE TABLE p (id INTEGER PRIMARY KEY, v INTEGER REFERENCES p(id) ${action})`, 'CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER)'];
+const FKS = {
+	'REPLACE of a referenced parent': [FK_PARENT, "REPLACE INTO p VALUES (1, 'new')"],
+	'REPLACE of a parent, ON DELETE CASCADE': [FK_PARENT.map((q) => q.replace('p(id))', 'p(id) ON DELETE CASCADE)')), "REPLACE INTO p VALUES (1, 'new')"],
+	'REPLACE of a parent, ON DELETE SET NULL': [FK_PARENT.map((q) => q.replace('p(id))', 'p(id) ON DELETE SET NULL)')), "REPLACE INTO p VALUES (1, 'new')"],
+	'one DELETE of a tree that references itself': [[...fkTree(), 'INSERT INTO p VALUES (1, NULL), (2, 1), (3, 2)'], 'DELETE FROM p'],
+	'one INSERT of a tree, child first': [fkTree(), 'INSERT INTO p VALUES (2, 1), (1, NULL)'],
+	'one INSERT of a tree, child first, ON DELETE RESTRICT': [fkTree('ON DELETE RESTRICT'), 'INSERT INTO p VALUES (2, 1), (1, NULL)'],
+};
+const fkRows = (db) => ['p', 'c'].map((t) => [...db.exec(`SELECT * FROM ${t} ORDER BY id`).raw()].map((r) => [...r]));
+const deferred = (db) => db.exec('PRAGMA defer_foreign_keys').one().defer_foreign_keys;
+function fkSite(ddl) {
+	const s = site();
+	for (const q of ddl) s.db.exec(q);
+	const { u } = isolate();
+	u.recover(s.db, s.storage);
+	u.arm(s.db, 'r1');
+	return { ...s, u };
+}
+const FK_HOW = {
+	'the frame rollback': (u, db) => u.rollbackFrame(db, db.storage),
+	'recovery in a new isolate': (u, db) => isolate().u.recover(db, db.storage),
+	"PHP's ROLLBACK": (u, db) => assert.deepEqual(u.txnOp(db, db.storage, { op: 'rollback' }).ok, true),
+	"PHP's ROLLBACK TO": (u, db) => assert.deepEqual(u.txnOp(db, db.storage, { op: 'rollback_to', name: 'p' }).ok, true),
+	'a close with a PHP transaction left open': (u, db) => u.end(db, db.storage),
+};
+for (const [name, [ddl, write]] of Object.entries(FKS)) for (const [how, back] of Object.entries(FK_HOW)) {
+	test(`#4164 ${name}: ${how} restores every row`, () => {
+		const { db, u } = fkSite(ddl);
+		const before = fkRows(db);
+		if (/PHP/.test(how)) assert.equal(u.txnOp(db, db.storage, { op: 'begin' }).ok, true);
+		if (/TO$/.test(how)) assert.equal(u.txnOp(db, db.storage, { op: 'savepoint', name: 'p' }).ok, true);
+		run(u, db, write);
+		assert.notDeepEqual(fkRows(db), before, 'the instrument: the write changed the rows');
+		back(u, db);
+		assert.deepEqual(fkRows(db), before);
+		assert.equal(u.stranded(), false);
+		assert.equal(deferred(db), 0);
+	});
+}
+
+// A Durable Object holds the rollback and the statements after it in ONE outer transaction, where the setting would last.
+test('#4164 the checks wait for the replay only: a bad write after it, in the same outer transaction, is refused at once', () => {
+	const { db, raw, u } = fkSite(FK_PARENT);
+	raw.exec('BEGIN');
+	run(u, db, "REPLACE INTO p VALUES (1, 'new')");
+	u.rollbackFrame(db, db.storage);
+	assert.equal(raw.isTransaction, true, 'the instrument: the outer transaction is still open');
+	assert.throws(() => db.exec('INSERT INTO c VALUES (11, 99)'), /FOREIGN KEY/);
+	raw.exec('COMMIT');
+	assert.deepEqual(fkRows(db), [[[1, 'old']], [[10, 1]]]);
+});
+
+test('#4164 a replay that fails turns the setting off too, and a setting that was on before stays on', () => {
+	const { db, raw, u } = fkSite(FK_PARENT);
+	raw.exec('BEGIN');
+	run(u, db, "REPLACE INTO p VALUES (1, 'new')");
+	db.exec("UPDATE _wp_undo SET sql = 'INSERT INTO nope VALUES (1)' WHERE seq = (SELECT MIN(seq) FROM _wp_undo)");
+	assert.throws(() => u.rollbackFrame(db, db.storage), /nope/);
+	assert.equal(raw.isTransaction, true);
+	assert.equal(deferred(db), 0);
+	raw.exec('ROLLBACK');
+
+	const b = fkSite(FK_PARENT);
+	b.raw.exec('BEGIN');
+	b.db.exec('PRAGMA defer_foreign_keys = 1');
+	b.db.exec('INSERT INTO c VALUES (11, 2)'); // its parent comes later
+	run(b.u, b.db, "REPLACE INTO p VALUES (1, 'new')");
+	b.u.rollbackFrame(b.db, b.storage);
+	assert.equal(deferred(b.db), 1);
+	assert.throws(() => b.raw.exec('COMMIT'), /FOREIGN KEY/, 'the earlier bad row is still counted');
+	b.raw.exec('ROLLBACK');
+});
+
+// #4338. A serialized Action Scheduler simple schedule stores NULs in the
+// private field names. Only the claim changes before the request is lost.
+const schedule = 'O:30:"ActionScheduler_SimpleSchedule":2:{s:22:"\0*\0scheduled_timestamp";i:1798054892;s:41:"\0ActionScheduler_SimpleSchedule\0timestamp";i:1798054892;}';
+for (const write of ['UPDATE actions SET claim = 1 WHERE id = 2', 'DELETE FROM actions WHERE id = 2']) {
+	test(`#4338 restart after ${write} restores the complete schedule and original storage classes`, () => {
+		const { db, storage } = objectSql();
+		db.exec('CREATE TABLE actions (id INTEGER PRIMARY KEY, claim INTEGER, schedule TEXT, args, extra, data, missing, n, price)');
+		for (const id of [1, 2]) {
+			db.exec('INSERT INTO actions VALUES (?, 0, ?, ?, ?, ?, NULL, -37, 1.25)',
+				id, schedule, '["paid"]', "\0中文'\0x\0", new Uint8Array([0, 39, 255, 0]));
+		}
+		// SQLite length(TEXT) stops at the first NUL, even when the rest is still present.
+		const rows = () => db.exec(`SELECT *, length(CAST(schedule AS BLOB)) AS bytes,
+			typeof(schedule), typeof(args), typeof(extra), typeof(data), typeof(missing), typeof(n), typeof(price)
+			FROM actions ORDER BY id`).toArray();
+		const before = rows();
+		assert.equal(before[1].bytes, 147);
+		assert.equal(before[1].schedule.indexOf('\0'), 47);
+		const { u } = isolate();
+		u.arm(db, 'checkout');
+		run(u, db, write);
+		assert.notDeepEqual(rows(), before);
+		const next = isolate().u;
+		assert.equal(next.recover(db, storage).undone, 1);
+		assert.deepEqual(rows(), before);
+		assert.equal(next.recover(db, storage), null);
+		assert.equal(isolate().u.recover(db, storage), null);
+		assert.deepEqual(rows(), before);
+	});
+}
+
+test('#4338 replace old trigger bodies before the first write, including quoted column names', () => {
+	const { db, raw, storage } = objectSql();
+	db.exec('CREATE TABLE t ("quoted""value" TEXT)');
+	db.exec('INSERT INTO t VALUES (?)', "start\0end'");
+	// A pre-upgrade frame with actual old-format UPDATE and DELETE inverses.
+	raw.exec(`CREATE TABLE _wp_undo (seq INTEGER PRIMARY KEY, sql TEXT NOT NULL, req TEXT);
+		CREATE TABLE _wp_undo_state (id INTEGER PRIMARY KEY, active INTEGER NOT NULL, req TEXT);
+		INSERT INTO _wp_undo_state VALUES (1, 0, 'legacy');
+		CREATE TRIGGER _wp_undo_12345678_u AFTER UPDATE ON t
+			WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1 BEGIN
+			INSERT INTO _wp_undo (sql, req) VALUES ('UPDATE "t" SET rowid = ' || old.rowid ||
+				', "quoted""value" = ' || quote(old."quoted""value") || ' WHERE rowid = ' || new.rowid, 'legacy');
+		END;
+		CREATE TRIGGER _wp_undo_12345678_d AFTER DELETE ON t
+			WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1 BEGIN
+			INSERT INTO _wp_undo (sql, req) VALUES ('INSERT INTO "t" (rowid, "quoted""value") VALUES (' ||
+				old.rowid || ', ' || quote(old."quoted""value") || ')', 'legacy');
+		END;
+		INSERT INTO t VALUES ('old''s value');
+		UPDATE _wp_undo_state SET active = 1;
+		UPDATE t SET "quoted""value" = 'intermediate' WHERE rowid = 2;
+		DELETE FROM t WHERE rowid = 2;`);
+	assert.equal(isolate().u.recover(db, storage).undone, 2);
+	assert.equal(db.exec('SELECT * FROM t WHERE rowid = 2').one()['quoted"value'], "old's value");
+	db.exec('DELETE FROM t WHERE rowid = 2');
+	const { u } = isolate();
+	u.arm(db, 'upgrade');
+	run(u, db, 'UPDATE t SET "quoted""value" = ?', 'other\0text');
+	run(u, db, 'DELETE FROM t');
+	assert.equal(triggerCount(raw), 3);
+	assert.ok(triggerSql(raw).every(s => !s.includes('_wp_undo_12345678_')));
+	assert.equal(isolate().u.recover(db, storage).undone, 2);
+	assert.equal(db.exec('SELECT * FROM t').one()['quoted"value'], "start\0end'");
+});
+
+for (const op of ['rollback', 'rollback_to']) {
+	test(`#4338 PHP ${op} restores binary text, invalid UTF-8 and the original rowid`, () => {
+		const { db, storage } = objectSql();
+		db.exec('CREATE TABLE actions (id INTEGER PRIMARY KEY, schedule TEXT, label TEXT)');
+		db.exec("INSERT INTO actions VALUES (1, ?, CAST(X'80FF61' AS TEXT))", schedule);
+		const { u } = isolate();
+		u.arm(db, 'php');
+		u.txnOp(db, storage, { op: 'begin' });
+		if (op === 'rollback_to') u.txnOp(db, storage, { op: 'savepoint', name: 's' });
+		run(u, db, "UPDATE actions SET id = 4, label = 'changed'");
+		run(u, db, 'DELETE FROM actions');
+		assert.equal(db.exec('SELECT count(*) AS n FROM actions').one().n, 0);
+		assert.equal(u.txnOp(db, storage, { op, name: 's' }).undone, 2);
+		const row = db.exec('SELECT id, schedule, hex(label) AS bytes, typeof(label) AS kind FROM actions').one();
+		assert.equal(row.id, 1);
+		assert.equal(row.schedule, schedule);
+		assert.equal(row.bytes, '80FF61');
+		assert.equal(row.kind, 'text');
+	});
+}
+
+test('#4338 untyped undo slots keep leading NUL, bytes, empty values and integer precision', () => {
+	const { db, storage } = objectSql();
+	db.exec('CREATE TABLE exact (t, b BLOB, n, z, e, x)');
+	db.exec("INSERT INTO exact VALUES (CAST(X'00002761' AS TEXT), X'0027FF', 9223372036854775807, X'', '', NULL)");
+	const read = () => db.exec(`SELECT hex(t) AS t, typeof(t) AS tt, hex(b) AS b, typeof(b) AS bt,
+		CAST(n AS TEXT) AS n, typeof(n) AS nt, typeof(z) AS z, typeof(e) AS e, typeof(x) AS x FROM exact`).one();
+	const before = read();
+	assert.equal(before.t, '00002761');
+	assert.equal(before.n, '9223372036854775807');
+	const { u } = isolate();
+	u.arm(db, 'exact');
+	run(u, db, 'UPDATE exact SET t = 0, b = 0, n = 0, z = NULL, e = NULL, x = 0');
+	run(u, db, 'DELETE FROM exact');
+	assert.equal(isolate().u.recover(db, storage).undone, 2);
+	assert.deepEqual(read(), before);
 });

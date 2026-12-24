@@ -33,7 +33,7 @@ jobs:
   # tests/ci/ci_split.py fails with the line to change. Do not edit the job `ci`, its `needs`, or add `if:` to a step.
   ci-doctor:
     # deploy/doctor --check (#1723), alone: 3.7 min (median of 5 successful runs, jobs API, 2026-12-16; the old note said about 10 min).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -88,7 +88,7 @@ jobs:
           bash deploy/doctor-lib/tests/site-check-mutations.sh
   ci-plugins:
     # Gate 2 plugin harness (#426), alone: 8.7 min, one 518 s step (median of 5 successful runs, jobs API, 2026-12-16; the old note said about 30 min).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -158,7 +158,7 @@ jobs:
     # text against each other, and that every step and job key is an exact bare allowlisted key): each calls tests/ci/cibox-run.sh with its number, so the same list and the same diff decide for all of them, and all of them run
     # or all of them skip a pull_request or merge_group whose whole diff touches no path of tests/ci/cibox-paths.txt (#2633). schedule, workflow_dispatch and
     # every other event run every part in full, all mutants included. Every part is in ci.needs, so a part that is missing, red or cancelled is a red ci.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -225,7 +225,7 @@ jobs:
         run: bash tests/ci/cibox-run.sh 1
   ci-box2:
     # Part 2 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -292,7 +292,7 @@ jobs:
         run: bash tests/ci/cibox-run.sh 2
   ci-box3:
     # Part 3 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -359,7 +359,7 @@ jobs:
         run: bash tests/ci/cibox-run.sh 3
   ci-rest-a:
     # Steps 1 to 26 of the old ci-rest-a: the release, deploy-script and engine-guard steps up to /_install (#2635). About 5.8 min (sum of the step medians of 5 successful runs, jobs API, 2026-12-16).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -418,6 +418,10 @@ jobs:
         run: |
           python3 -I tests/ci/ci_split_test.py
           python3 -I tests/ci/ci_balance_test.py
+          python3 -I tests/ci/nightly_test.py
+      - name: Service images come from our GHCR mirror, pinned by digest (#3713)
+        # tests/ci/service_images.py: a service or job container image that is not a line of tests/ci/service-images.txt fails. The test plants each defect.
+        run: python3 -I tests/ci/service_images_test.py
       - name: HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
         # tests/ci/hashicorp-retry-test.sh runs the shipped "Install Terraform" step against a local server that answers 503 twice:
         # a good zip installs after 3 attempts, a zip with the wrong sha256 is refused after the same retries, a dead server stops at 6.
@@ -504,6 +508,7 @@ jobs:
           bash deploy/tests/pdf-invoice-wiring-test.sh
           bash deploy/tests/frames-default-test.sh
           bash deploy/tests/a-render-test.sh
+          bash deploy/tests/mysql-stage-test.sh
           bash deploy/tests/pack-store-test.sh
           bash deploy/tests/page-cache-product-test.sh
           bash deploy/tests/observability-test.sh
@@ -545,7 +550,7 @@ jobs:
         run: bash deploy/tests/install-retry-test.sh
   ci-rest-a2:
     # Steps 27 to 84: the engine as code (the inline npm ci steps), the import steps, the conformance content step and the box job test (#2635). About 5.8 min (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -637,6 +642,7 @@ jobs:
       - name: WP-CLI operator endpoint (issue #1258)
         # Off unless WP_CLI_ENDPOINT=on. Access JWT plus the spike token. 404 on a miss.
         run: |
+          npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/wp-cli-endpoint.test.mjs
           bash deploy/tests/wp-cli-endpoint-test.sh
           bash runtime/tests/wp-cli-bundle-test.sh
@@ -683,6 +689,7 @@ jobs:
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/pure.test.mjs
           node --test runtime/tests/entrypoints.test.mjs
+          node --test runtime/tests/cron-tick-places.test.mjs
           node --test runtime/tests/runtime-support.test.mjs
           node --test runtime/tests/lazy-fs.test.mjs
           node --test runtime/tests/packs.test.mjs
@@ -701,11 +708,13 @@ jobs:
       - name: The object cache of the engine, run as code, and the ocCtx lines that stay in index.js (#2011)
         # object-cache.mjs is imported under node and each export is called with a fake oc state, env (KV) and undo log.
         # The test also pins httpHop's read of oc.ocCtx, the self-fetch recursion guard. It imports pure.mjs (fflate), so the
-        # Worker's locked dependencies are installed first (no scripts).
+        # Worker's locked dependencies are installed first (no scripts). The oversize-option test (#1595) runs the runner's
+        # php with the real drop-in against the real cache ops.
         run: |
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/object-cache.test.mjs
           node --test runtime/tests/object-cache-namespace.test.mjs
+          node --test runtime/tests/object-cache-oversize-option.test.mjs
       - name: The database bridge of the engine, run as code on an in-memory fake (#1999)
         # db-bridge.mjs is imported under node: sqlStatement, sqlRun, the txn closes, dumpTo and importInto run on node:sqlite behind
         # the Durable Object's sql shape, with a fake undo log, a fault object and a stats object. The test also pins the index.js call sites by count.
@@ -901,7 +910,7 @@ jobs:
         run: bash tests/conformance/box-job-test.sh
   ci-rest-a3:
     # Steps 85 to 92: the conformance runner, matrix, gaps, seed, routes and broker, then the probes and traces up to the memory trace hooks (#2635). About 4.5 min (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1046,7 +1055,7 @@ jobs:
           WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
   ci-rest-a4:
     # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1138,6 +1147,12 @@ jobs:
         run: |
           node --test runtime/tests/object-error.test.mjs
           node --test runtime/tests/opcache-size.test.mjs
+      - name: a read with a method override is not sent twice and gets no retry advice (pagefeather#4037)
+        # object-error.mjs mayWrite: `_method` (as PHP reads the name) or X-HTTP-Method-Override. Compares with the host PHP.
+        # Then 17 mutants, each must make its NAMED test not ok.
+        run: |
+          node --test runtime/tests/method-override.test.mjs
+          bash runtime/tests/method-override-mutations.sh
       - name: a memory-reset retry re-sends the request body (issue #1352)
         # retry-body.mjs: new Request(req) disturbs the body, so the second attempt
         # threw before fetch. The bytes are read once and sent on every attempt.
@@ -1161,6 +1176,8 @@ jobs:
         run: node --test runtime/tests/file-trace.test.mjs
       - name: b-dosql file-trace.sh bounds every request and names a hung URL (issue #1316)
         run: bash runtime/tests/file-trace-bound-test.sh
+      - name: a build step whose local server hangs runs once more on a fresh server (issue #4132)
+        run: bash runtime/tests/build-hang-retry-test.sh
       - name: b-dosql OPcache split into warm and boot (issue #394 L1)
         run: python3 -I runtime/tests/opcache-split-test.py
       - name: b-dosql every OPcache file to packs in cold-boot read order, opcache.zip empty, no boot pack (issue #563)
@@ -1287,7 +1304,11 @@ jobs:
       - name: Approach A error answers and their log lines carry the call id, x-pf-call (#1101)
         run: node --test runtime/tests/call-id-a.test.mjs
       - name: "Approach A's default lean bridge: connect retried once, connect and end bounded, a dead socket destroyed (#1101)"
-        run: node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+        run: |
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+          node --test runtime/tests/mysql-entry.test.mjs
+          node --test runtime/tests/mysql-direct-connections.test.mjs
+          node runtime/tests/mysql-direct-mutations.mjs
       - name: The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
         run: node --test runtime/tests/php-lock.test.mjs
       - name: A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)
@@ -1460,7 +1481,7 @@ jobs:
         run: runtime/tests/build-fetch-retry-test.sh
   ci-rest-a5:
     # Steps 218 to 232: WfP slice 5, the c1 steps and the Terraform locks (#2635). About 6.3 min (step medians, as above). The old ci-rest-a took 27 to 28 min.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1600,6 +1621,21 @@ jobs:
           node --test research/lat1221/direct.test.mjs
           python3 research/lat1221/render_test.py
           python3 research/lat1221/window_test.py
+          python3 -IB research/path-a/compare_test.py
+      - name: research/repeat-4380 harness (#4380)
+        # The observer on Node and workerd, the Python tools, and the entry bundled against both arms of the repeat.
+        run: |
+          set -euo pipefail
+          [ -x deploy/tools/node_modules/.bin/esbuild ] || (cd deploy/tools && npm ci --silent)
+          node --test research/repeat-4380/tests/observer.test.mjs research/repeat-4380/tests/gate.test.mjs research/repeat-4380/tests/workerd.test.mjs research/repeat-4380/tests/bundle.test.mjs
+          python3 -B research/repeat-4380/tests/tools_test.py
+          python3 -B research/repeat-4380/tests/ledger-controls.py
+          old=c2280e456bcb7ff006221cc9be126195d5f612db
+          git fetch --quiet --depth 1 origin "$old"
+          arm=$(mktemp -d)
+          git archive "$old" runtime deploy | tar -x -C "$arm"
+          mkdir -p "$arm/research" && cp -R research/repeat-4380 "$arm/research/"
+          ARM_ROOT="$arm" node --test research/repeat-4380/tests/bundle.test.mjs
       - name: research/bunny-edge tests (#1867)
         # Each test is named, not globbed: tests/ci/tests_wired.py counts a name, so a new test file turns it red until it is added here.
         # Node 26, set just above: the tests use Uint8Array.toHex, which Node 22 lacks (seen in the first run of this PR; the Bunny runtime is Deno, which has it). The part
@@ -1630,12 +1666,20 @@ jobs:
           python3 research/wasi-edge/site-deploy.test.py
       - name: Azion staging guard tests
         run: |
+          node --test research/azion-edge/conformance-assets.test.mjs
+          node --test research/azion-edge/conformance-auth.test.cjs
+          python3 -I research/azion-edge/wp-conformance.test.py
           node --test research/azion-edge/staging-worker.test.mjs
           python3 -I research/azion-edge/azure-bootstrap.test.py
           python3 -I research/azion-edge/staging-lifecycle.test.py
+          node --test research/azion-edge/probe.test.mjs
+          python3 -I research/azion-edge/probe.test.py
+      - name: research/repeat-4380 client tests (#4380)
+        # Offline: fake Vultr and R2, and the job against a local server. Named here for tests/ci/tests_wired.py.
+        run: python3 -IB research/repeat-4380/client/test_client.py
   ci-rest-a6:
     # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
@@ -1689,11 +1733,12 @@ jobs:
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     services:
       mysql:
-        image: public.ecr.aws/docker/library/mysql:8.4
+        # Our mirror, by digest: an anonymous pull from ECR Public hits its data limit (#3713). The list is tests/ci/service-images.txt.
+        image: ghcr.io/skyphusion-labs/pagefeather-ci-mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
         env:
           # Public fixture password for this disposable service.
           MYSQL_ROOT_PASSWORD: isolation-fixture
@@ -1824,6 +1869,8 @@ jobs:
         run: |
           # Wrangler is installed here, once. deploy/wr installs it on first use, and two scripts that do that at once would corrupt each other (#2634).
           [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
+          # Exercise the SQLite limits with the workerd pinned by Wrangler (#4339).
+          node runtime/tests/undo-workerd-test.cjs
           # #2634: the scripts run in parallel (tests/ci/par_run.py), each in its own checkout and its own TMPDIR: one line per script,
           # every failure named, a failed script's log printed in full. The installed Wrangler is linked into each checkout.
           python3 -I tests/ci/par_run.py --private-tree --link deploy/tools/node_modules <<'LIST'
@@ -1968,6 +2015,7 @@ jobs:
           node deploy/provision/tests/descriptor-table-test.mjs
           node deploy/provision/tests/a-site-config-test.mjs
           node deploy/provision/tests/hyperdrive-gate-test.mjs
+          node deploy/provision/tests/mysql-transport-test.mjs
           node deploy/provision/tests/measurement-flags-test.mjs
           node deploy/provision/tests/demo-test.mjs
           node deploy/provision/tests/custom-hostname-test.mjs
@@ -2002,16 +2050,18 @@ jobs:
           # Each of these holds one fixed local port on purpose (9230, 8797, 8798): a port is one machine, not one checkout, so they run alone, after the rest.
           runtime/tests/inspector-port-test.sh
           runtime/tests/free-port-test.sh
+          runtime/tests/port-retry-test.sh
           runtime/tests/opcache-a-port-test.sh
           LIST
   ci-rest-b2:
     # Steps 21 to 57 of the old ci-rest-b: the MySQL 8.4 isolation test, the deploy checks, and, on Node 24 and then Python 3.12 (switched on inside this part only), the engine and package steps (#2635).
     # About 6.2 min plus 26 s for the MySQL service container (step medians, as above).
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     services:
       mysql:
-        image: public.ecr.aws/docker/library/mysql:8.4
+        # Our mirror, by digest: an anonymous pull from ECR Public hits its data limit (#3713). The list is tests/ci/service-images.txt.
+        image: ghcr.io/skyphusion-labs/pagefeather-ci-mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
         env:
           # Public fixture password for this disposable service.
           MYSQL_ROOT_PASSWORD: isolation-fixture
@@ -2327,7 +2377,12 @@ jobs:
         # A new isolate is a new createUndoLog on the same database: lazy open, rollback by recovery, PHP
         # savepoints, commit points, the miss guard, deferred L2 work, row-id reuse, and frames off = #60.
         working-directory: runtime
-        run: node --test tests/undo-log.test.mjs
+        run: node --test tests/undo-log.test.mjs tests/undo-legacy.test.mjs
+      - name: A failed frame close is rolled back by the next request in the same object (#3990)
+        # Real node:sqlite: the close fails at the seam and at three writes inside it. The next request must read the value
+        # before the failed write, and its own good close must not keep that write.
+        working-directory: runtime
+        run: node --test tests/frame-close-recovery.test.mjs
       - name: The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
         working-directory: runtime
         run: node --test tests/fault-inject.test.mjs
@@ -2345,6 +2400,8 @@ jobs:
           node tests/package/shell-test.mjs
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
+          node tests/package/site-add-made-test.mjs
+          node --test tests/package/site-add-kill-test.mjs
           node tests/package/mutants-static-check.mjs
           node tests/package/mutants-static-check-test.mjs
           node --test tests/package/mutants-anchors-test.mjs
@@ -2405,11 +2462,40 @@ jobs:
           unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
           export PATH="$deno_dir:$PATH"
           bash management/run-tests.sh
+          # The installed command runs on Node, so the reader of its quiet wait is tested there too (#4045).
+          node --test management/fresh-read_test.mjs
       - name: Controller state transfer guards, named mutants (#3592)
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node --test tests/management/survivors-test.mjs
           node tests/management/state-mutations.mjs --check
-          node tests/management/state-mutations.mjs
+          # Keep the state result until the route runner has printed its findings (#3951).
+          if
+            node tests/management/state-mutations.mjs
+          then
+            echo passed > "$RUNNER_TEMP/state-mutations.result"
+          else
+            echo failed > "$RUNNER_TEMP/state-mutations.result"
+          fi
+      - name: Management write routes, named mutants (#3234)
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node tests/management/route-mutations.mjs --check
+          node tests/management/route-mutations.mjs
+          # The command table and the preflight (#3232).
+          node tests/management/command-mutations.mjs --check
+          node tests/management/command-mutations.mjs
+          grep -qx passed "$RUNNER_TEMP/state-mutations.result" || { echo "State mutations failed"; exit 1; }
+      - name: Management passkeys, named mutants (#3865)
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node tests/management/passkey-mutations.mjs --check
+          node tests/management/passkey-mutations.mjs
+          node tests/management/page-mutations.mjs --check
+          node tests/management/page-mutations.mjs
       - name: Independent integration checks on merged components
         run: |
           set -euo pipefail
@@ -2422,8 +2508,9 @@ jobs:
           python3 -I tests/integration/package-identity-test.py
           node --test tests/integration/approval-identity-test.mjs
           node --test tests/integration/controller-portability-test.mjs
-          node --test tests/integration/migration-portability-test.mjs tests/integration/backup-portability-test.mjs
+          node --test tests/integration/backup-portability-test.mjs
           deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
+          deno test --no-remote --no-lock -A tests/integration/preflight-client_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
@@ -2431,7 +2518,7 @@ jobs:
     # Any change to this job or its `needs` is a security review (ernst, TM-CI1207).
     needs: [ci-doctor, ci-plugins, ci-box, ci-box2, ci-box3, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-a6, ci-rest-b, ci-rest-b2]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     env:
@@ -2471,7 +2558,7 @@ jobs:
   coverage:
     # The coverage gate (#2636, ernst TM-CT1216-14..16): no `if:`, no `continue-on-error`, no `name:` (the job id is the required
     # context), a timeout, no path filter. tests/ci/ci_split.py fails on each. The floors live in tests/ci/coverage-floor.txt, not here.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

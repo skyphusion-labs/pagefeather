@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { qstashConfig, qstashJob, wakeCron } from './qstash.mjs';
+import { qstashConfig, qstashJob } from './qstash.mjs';
 import { createRedisObjectCache, redisCacheConfig } from './redis-cache.mjs';
 
 const redis = { endpoint: 'https://test-cache.upstash.io', token: 'test-token' };
@@ -81,25 +81,14 @@ test('Redis faults become misses and a later PHP invocation can use Redis again'
 	assert.deepEqual(await start()(operation), { v: ['YQ=='] });
 });
 
-test('QStash wake requires signing keys and sends only a job name', async () => {
-	const env = new Map([['QSTASH_WAKE_TOKEN', 'fixture-wake-token']]);
-	assert.throws(() => qstashConfig(env, false), /both QStash signing keys/);
+test('QStash jobs need both signing keys and never read an account token (GHSA-qrp2-f3g6-rjc8)', () => {
+	const env = new Map([['QSTASH_WAKE_TOKEN', 'sentinel-account-token']]);
+	assert.deepEqual(qstashConfig(env, false), { cron: null });
 	env.set('QSTASH_CURRENT_SIGNING_KEY', 'current');
+	assert.throws(() => qstashConfig(env, false), /both QStash signing keys/);
 	env.set('QSTASH_NEXT_SIGNING_KEY', 'next');
 	env.set('QSTASH_REGION', 'eu-central-1');
-	const settings = { origin, ...qstashConfig(env, false) };
-	const seen = [];
-	const publish = async (url, request) => {
-		assert.equal(url, `https://qstash-eu-central-1.upstash.io/v2/publish/${origin}/_jobs/tick`);
-		assert.equal(request.headers.Authorization, 'Bearer fixture-wake-token');
-		assert.equal(request.redirect, 'error');
-		assert.deepEqual(JSON.parse(request.body), { job: 'wp-cron' });
-		seen.push(request.headers['Upstash-Deduplication-Id']);
-		return new Response(null, { status: 202 });
-	};
-	assert.equal(await wakeCron(settings, publish, 5000), true);
-	assert.equal(await wakeCron(settings, publish, 9999), true);
-	assert.equal(seen[0], seen[1]);
+	assert.deepEqual(qstashConfig(env, false), { cron: { currentSigningKey: 'current', nextSigningKey: 'next' } });
 });
 
 test('QStash verifies the original body and destination before dispatching a named job', async () => {

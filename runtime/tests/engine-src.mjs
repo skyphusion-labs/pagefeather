@@ -30,3 +30,7 @@ export function engineSrc(runtimeDir = join(HERE, '..')) {
 export function engineModuleSrc(name) {
 	return readFileSync(join(HERE, '..', 'index', name + '.mjs'), 'utf8');
 }
+
+// Constructor tests execute the entry module with its real imports. The
+// concatenated text from engineSrc() is only suitable for source checks.
+export const engineEntryUrl = new URL('../index.js', import.meta.url).href;

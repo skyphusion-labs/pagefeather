@@ -12,7 +12,11 @@ function validEnvironment(env, cwd) {
     providerEnv.has(key) && typeof value === 'string' && !value.includes('\0'));
 }
 
-// Internal executor. Only a server-owned command compiler may supply args.
+// The number of CLI processes this module has started. Deno.Command is called in this module only.
+let started = 0;
+export const spawnCount = () => started;
+
+// Internal executor. Only commands.mjs may import this module (#3232).
 export function validateResult(text, exitCode) {
   let result;
   try { result = JSON.parse(text); } catch { return { kind: 'invalid_result' }; }
@@ -25,8 +29,45 @@ export function validateResult(text, exitCode) {
   return { kind: 'result', result };
 }
 
+// The version of the Node executable (#4248). The host reads it one time at its start.
+// No argument comes from a caller. Undefined when the answer is not a version, and when
+// the file does not end inside the limit. SIGKILL ends it, so a file that traps SIGTERM
+// cannot hold the start. A process that it left can hold the pipe, so the read is cancelled.
+const VERSION_BYTES = 64;
+export async function nodeVersion(node, limit = 5000) {
+  let child, reader, timer;
+  try {
+    child = new Deno.Command(node, {
+      args: ['--version'], clearEnv: true, stdin: 'null', stdout: 'piped', stderr: 'null',
+    }).spawn();
+    reader = child.stdout.getReader();
+    const late = new Promise(resolve => { timer = setTimeout(resolve, limit); });
+    const answer = async () => {
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+        if (text.length > VERSION_BYTES) return undefined;
+      }
+      const { success } = await child.status;
+      return success ? /^v([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})\n$/.exec(text)?.[1] : undefined;
+    };
+    return await Promise.race([answer(), late]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (child) {
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      await reader?.cancel().catch(() => {});
+      await child.status;
+    }
+  }
+}
+
 export async function execute(config) {
-  const { node, entry, args, cwd, env: inputEnv, timeout = 30000, maxBytes = 1048576, signal } = config ?? {};
+  const { node, entry, args, cwd, env: inputEnv, timeout = 30000, maxBytes = 1048576, signal, keep } = config ?? {};
   if (!inputEnv || typeof inputEnv !== 'object' || Array.isArray(inputEnv)) {
     return { kind: 'invalid_configuration' };
   }
@@ -34,6 +75,7 @@ export async function execute(config) {
   if (![node, entry, cwd].every(path => typeof path === 'string' && isAbsolute(path)) ||
       !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
       !validEnvironment(env, cwd) ||
+      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\0')) ||
       !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
     return { kind: 'invalid_configuration' };
@@ -44,8 +86,10 @@ export async function execute(config) {
     if (!(await Deno.stat(entry)).isFile) return { kind: 'spawn_failed' };
     if (signal?.aborted) return { kind: 'unknown' };
     const runner = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
+    started++;
     child = new Deno.Command(node, {
-      args: [runner, String(timeout), entry, ...args], cwd, clearEnv: true, env,
+      // With keep, the supervisor writes the reply of the CLI to that new file, also when this process is gone.
+      args: [runner, ...(keep === undefined ? [] : ['--keep', keep]), String(timeout), entry, ...args], cwd, clearEnv: true, env,
       stdin: 'null', stdout: 'piped', stderr: 'piped',
     }).spawn();
   } catch {

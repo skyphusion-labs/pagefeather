@@ -41,3 +41,13 @@ test('a matched edit that produces invalid JavaScript fails parsing', () => fixt
   assert.match(result.problems[0], /duplicate declaration/);
   assert.equal(anchorsPassed(result), false);
 }));
+
+test('a JSON edit is parsed, and a file of another type is named as not parsed', () => fixture(root => {
+  writeFileSync(join(root, 'sample.json'), '{"a": 1}');
+  writeFileSync(join(root, 'sample.txt'), 'a');
+  const result = checkAnchors([mutant('good JSON', [['sample.json', '1', '2']]), mutant('bad JSON', [['sample.json', '1}', '1']]),
+    mutant('text', [['sample.txt', 'a', 'b']])], root);
+  assert.deepEqual([result.loads, result.failed, result.unchecked], [1, 1, ['text | sample.txt']]);
+  assert.match(result.problems[0], /bad JSON/);
+  assert.equal(anchorsPassed(result), false);
+}));

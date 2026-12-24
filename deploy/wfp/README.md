@@ -365,7 +365,7 @@ If the build probe or the home page check cannot resolve or connect to the site,
 
 **The rollback re-deploys the recorded settings, not this run's (#1385).** Before it, the rollback uploaded the old code with this run's config, so a setting that broke the update stayed live while the record went back, and the next `DROP_SETTINGS` update saw "nothing to do" (cf759a, 2026-11-23). Now each setting this run changed, and each measurement flag it set, goes back to its recorded value in the rollback config's `[vars]`, or its line is removed when the record has none; the log names each one (`rollback: <NAME> restored to the recorded value`). The remote-pack and opcache-split settings follow the saved build instead, because the old build was built with them. A setting that has no `[vars]` line of its own cannot be put back there: the log says `ROLLBACK LEFT A SETTING LIVE: <NAMES>`, and you set it back by hand, or run `site update` with the recorded values and `FORCE_UPLOAD=1`. The same line names this run's settings when the site has no recorded settings at all.
 
-The only interruption is the cold boot of the next request after the new code loads (about 1 s); the hostname always resolves. `/_evict` (an object reset via `ctx.abort()`) is a best-effort fast-path for a busy object that has not flipped; whether `abort()` resets the object on our compatibility date is unproven (the happy path flipped before it was needed). Since #3294, `/_evict` keeps the PHP runtime (the reset is of the object, not the isolate), answers 200 at once and drains: new page requests answer a retryable 503 until the abort, which runs when no PHP run is queued or running, or at a 10 s bound. It answers 200, not 500. It does not reset the object under a live run, except a run that is still running at the 10 s bound. No cron leg starts during the drain; an operator `/_*` run is waited for, up to the bound.
+The normal interruption is the cold boot of the next request after the new code loads (about 1 s); the hostname always resolves. Each `/_evict` adds one more: a drain with retryable 503 answers (at most 10 s) and then a cold boot. With the default times each wait calls it at most 8 times; an update that fails and rolls back waits twice. `/_evict` (an object reset via `ctx.abort()`) restarts an object that still runs the old build. The object can come back on the old build while the new version still spreads (measured 2026-12-22), so the update calls it again every `BUILD_EVICT_AFTER` seconds (default 20) while the old build answers, for up to `BUILD_WAIT` seconds (default 180, #4105). Since #3294, `/_evict` keeps the PHP runtime (the reset is of the object, not the isolate), answers 200 at once and drains: new page requests answer a retryable 503 until the abort, which runs when no PHP run is queued or running, or at a 10 s bound. It answers 200, not 500. It does not reset the object under a live run, except a run that is still running at the 10 s bound. No cron leg starts during the drain; an operator `/_*` run is waited for, up to the bound.
 
 ### When an update uploads (#421)
 
@@ -622,3 +622,17 @@ python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py   # #1889: no Skyphus
 python3 -I deploy/wfp/tests/saas-cf-test.py   # #1975: the Cloudflare for SaaS preflight (on, off, auth refused, malformed) and the zone fallback origin plan
 python3 -I deploy/wfp/tests/saas-zone-test.py   # #1889: the SaaS zone gate, five moved blocks, the no-delete plan guard, phase B checks (needs terraform; the provider downloads)
 ```
+
+### Search index ownership (#2833)
+
+Before an upload, setup reads the index description. A missing, null or
+empty description can use the legacy check. The live Worker must already
+bind that exact index. A marker for another site fails even with a binding.
+
+If the read fails or the description has the wrong type, setup exits 1
+before replacing or binding the index. Check the API response and read
+permission before you retry.
+
+`deploy/wfp/tests/search-index-test.sh` checks the return code and API
+writes with a local server. It checks the order of the ownership check
+and the Wrangler upload in both callers. It does not run a full upload.

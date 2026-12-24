@@ -6,7 +6,7 @@
 // --secrets-file), so a site never runs a request without its secrets.
 import {
   createR2Bucket, deployNamespaceScript, uploadDispatchAssets, ensureProxiedHostname, scriptExists,
-  installWordPress, freshKVNamespace,
+  installWordPress, installCacheWarning, PASSWORD_UNCONFIRMED_NOTE, freshKVNamespace,
   ensureCacheVersions,
   deleteNamespaceScript, deleteR2Bucket, deleteProxiedHostname, deleteCustomHostname,
   deleteKVNamespaceByTitle, deleteQueueByName, deleteVectorizeIndex,
@@ -275,7 +275,7 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
   // right after a deploy (#215 deploy-gate). The node CLI has no binding, so it
   // falls back to public HTTP with retries. BEST-EFFORT: a failed install does NOT
   // fail the provision; a deployed-but-uninstalled site beats a hard failure.
-  let install = null, installError = null;
+  let install = null, installError = null, lostReply = false;
   try {
     cfg.onInstallStart?.();
     install = await installWordPress({
@@ -287,9 +287,13 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
       ...(cfg.installLog ? { log: cfg.installLog } : {}), ...(cfg.installNoSiteWaitMs !== undefined ? { noSiteWaitMs: cfg.installNoSiteWaitMs } : {}), ...(cfg.installBudgetMs !== undefined ? { budgetMs: cfg.installBudgetMs } : {}), ...(cfg.installClock ? { clock: cfg.installClock } : {}),
       siteName: cfg.name, title: cfg.siteTitle,
     });
-  } catch (e) { installError = (e && e.message) || String(e); }
+  } catch (e) { installError = (e && e.message) || String(e); lostReply = Boolean(e && e.earlierReplyUncertain); }
   const installed = Boolean(install && install.installed);
-  steps.push(installed ? { installed: true, already: install.already, via: install.via } : { installed: false, error: installError });
+  const cacheWarning = installCacheWarning(install); // pagefeather#4024
+  const uncertain = Boolean(install && install.already && install.earlierReplyUncertain);
+  // pagefeather#4031: a password that may be set is returned under its own name, so no caller shows it as a good one.
+  const unconfirmed = uncertain || lostReply;
+  steps.push(installed ? { installed: true, already: install.already, via: install.via, ...(cacheWarning ? { cacheWarning } : {}) } : { installed: false, error: installError });
   // #734: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table now, checked. Best-effort like the
   // install (a provision never fails on it), but never hidden: a table that is not complete is surfaced in the result.
   let ocVersionsNote = null;
@@ -312,9 +316,13 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
     // installed before and this run's password was never set, so showing it would hand over one that does not work.
     // A deferred install returns the url + user and a note.
     admin: installed && !(install && install.already)
-      ? { url: adminUrl, user: 'admin', password: adminPassword } : { url: adminUrl, user: 'admin' },
-    ...(installed && install && install.already ? { installNote: 'already installed, password unchanged' } : {}),
-    ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}` } : {}),
+      ? { url: adminUrl, user: 'admin', password: adminPassword }
+      : { url: adminUrl, user: 'admin', ...(unconfirmed ? { unconfirmedPassword: adminPassword } : {}) },
+    // pagefeather#4024: an earlier try with no clear answer may have set this run's password, so "unchanged" is not claimed then.
+    ...(installed && install && install.already ? { installNote: uncertain ? `already installed; an earlier try had no clear answer. ${PASSWORD_UNCONFIRMED_NOTE}` : 'already installed, password unchanged' } : {}),
+    ...(uncertain ? { earlierReplyUncertain: true } : {}),
+    ...(cacheWarning ? { cacheWarning } : {}),
+    ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}${lostReply ? `. ${PASSWORD_UNCONFIRMED_NOTE}` : ''}` } : {}),
     ...(ocVersionsNote ? { ocVersionsNote } : {}),
   };
 }

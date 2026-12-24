@@ -110,7 +110,11 @@ test('#1098 SITE_TITLE toml line escapes a quote and refuses a control character
 
 // Exercise the shipped installer on both branches without touching host /tmp.
 for (const existing of [false, true]) {
-	for (const [label, prefix, mode, partial, accepted] of [
+	for (const [label, prefix, mode, partial, accepted, failure] of [
+		// Only an empty difference proves completeness. A failed read gives null.
+		['#3806 no required tables', 'shop_', null, false, false, 'empty'],
+		['#3806 null table list', 'shop_', null, false, false, 'null'],
+		['#3806 false table list', 'shop_', null, false, false, 'false'],
 		['#3798 complete', 'shop_', null, false, true],
 		['#3798 incomplete', 'shop_', '1', true, false],
 		['#3804 folded names', 'Shop_', '1', false, true],
@@ -119,19 +123,22 @@ for (const existing of [false, true]) {
 		['#3804 unreadable mode', 'Shop_', null, false, false],
 		['#3804 incomplete despite folding', 'Shop_', '1', true, false],
 	]) {
-		test(`${label} existing=${existing}`, () => {
+		for (const matches of existing ? [true] : [true, false]) test(`${label} existing=${existing} passwordMatches=${matches}`, () => {
 			const php = install.replace(/^require.*$/gm, '')
 				.replaceAll('@file_get_contents', 'fixture_input')
 				.replaceAll('@unlink', 'fixture_unlink');
 			const fixture = `<?php
 class Hyperdrive_WPDB {
-	function tables() { return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
+	function tables() {
+		${failure === 'empty' ? 'return array();' : ''}
+		return array('posts'=>'${prefix}posts', 'users'=>'${prefix}users', 'options'=>'${prefix}options'); }
 	function get_var($sql) {
 		if ($sql !== 'SELECT @@lower_case_table_names') exit(13);
 		return ${JSON.stringify(mode)};
 	}
 	function get_col($sql) {
 		if ($sql !== 'SHOW TABLES') exit(11);
+		${failure === 'null' || failure === 'false' ? 'return ' + failure + ';' : ''}
 		return ${partial ? "array('shop_options','wp_posts','wp_users')" : "array('shop_options','shop_posts','shop_users')"};
 	}
 }
@@ -143,10 +150,14 @@ function fixture_unlink($file) {}
 function is_email($email) { return false; }
 function update_option(...$args) {}
 function get_option($name) { return 'America/Detroit'; }
+function get_userdata($id) { return (object) array('ID'=>$id, 'user_pass'=>'stored'); }
+function wp_check_password($pw, $hash, $id) { return ${matches}; }
 ?>`;
 			const run = spawnSync('php', [], { input: fixture + php, encoding: 'utf8' });
 			assert.equal(run.status, 0, run.stderr);
 			const result = JSON.parse(run.stdout);
+			// pagefeather#4032: the answer says if the stored admin password is this request's.
+			if (result.installed === true) assert.equal(result.password_set, matches);
 			assert.equal(result.installed, !accepted ? false : existing ? 'already' : true);
 			if (!accepted) assert.match(result.error, /incomplete/i);
 		});

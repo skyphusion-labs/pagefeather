@@ -170,13 +170,13 @@ test('DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2', () =
 test('DEFAULT PATH: index-a-lean.js registers mysql-lean-bridge.js, which uses connector.mjs (the #1101 fix is on the loaded bridge)', () => {
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
 	assert.match(entry, /from '\.\/mysql-lean-bridge\.js';/);
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
 	assert.doesNotMatch(entry, /mysql-bridge\.js/, 'not the mysql2 bridge');
 	const bridge = readFileSync(new URL('../mysql-lean-bridge.js', import.meta.url), 'utf8');
-	assert.match(bridge, /import \{ createConnector(, [A-Za-z, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
+	assert.match(bridge, /import \{ createConnector(, [A-Za-z_, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
 	assert.match(bridge, /const connector = createConnector\(/);
 	assert.match(bridge, /const one = createConnector\(openLean\(env\), \{ log \}\);/, 'oneShot is bounded too');
-	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx|unknownTempTable) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
+	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx|directFailed|unknownTempTable) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
 });
 
 // #1101 arm 4 instruments (strummer, the lead): the counts of connect-timeout and db-end-timeout mean something only if a
@@ -391,7 +391,7 @@ live('#1169 the lean bridge counts its connects (n and ms) for the perf line; in
 	assert.ok(s1.ms - s0.ms >= 0);
 	await bridge.mysqlEnd();
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux \}\);/);
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux \}\);/);
 });
 
 // #1359 (a): a query is bounded. mysqlQuery awaited c.query() with no timeout (connect and end were bounded, #1101). A query
@@ -715,4 +715,454 @@ live('#2201 mysqlOpenAux does not use or change the run connection: the run keep
 	assert.deepEqual(st.queries.map(([n, q]) => [n, q]), [[0, 'SELECT 1'], [1, 'SELECT 2'], [0, 'SELECT 3']]);
 	await aux.end();
 	await bridge.mysqlEnd();
+});
+
+const directSite = {
+	MYSQL_TRANSPORT: 'direct', MYSQL_DIRECT_HOST: 'sample.mysql.database.azure.com',
+	MYSQL_DIRECT_USER: 'synthetic-user', MYSQL_DIRECT_PASSWORD: 'synthetic-marker:%',
+	MYSQL_DIRECT_DATABASE: 'synthetic-db',
+};
+
+live('#3748 only one complete transport, with the exact DNS suffix', async () => {
+	const { mysqlTransport, guardMysql } = await import('../mysql-transport.mjs');
+	for (const mode of [undefined, null, '', 'direct', 'hyperdrive', 'Direct']) {
+		for (let mask = 0; mask < 32; mask++) {
+			const env = mode === undefined ? {} : { MYSQL_TRANSPORT: mode };
+			Object.keys(directSite).slice(1).forEach((key, i) => {
+				if (mask & (1 << i)) env[key] = directSite[key];
+			});
+			if (mask & 16) Object.assign(env, ENV);
+			const want = mode === 'direct' && mask === 15 ? 'direct' :
+				(mode === undefined || mode === 'hyperdrive') && mask === 16 ? 'hyperdrive' : null;
+			assert.equal(mysqlTransport(env), want);
+			const response = await guardMysql(env, () => new Response('ok'));
+			assert.equal(response.status, want ? 200 : 503);
+		}
+	}
+	for (const name of Object.keys(directSite).slice(1)) {
+		assert.equal(mysqlTransport({ ...directSite, [name]: '' }), null);
+		assert.equal(mysqlTransport({ ...ENV, [name]: '' }), null);
+	}
+	for (const host of ['127.0.0.1', '::1', '[::1]', '2130706433', 'Sample.mysql.database.azure.com', 'sample.mysql.database.azure.com.', 'sample.mysql.database.azure.com.evil', 'a.b.mysql.database.azure.com', '-a.mysql.database.azure.com', 'a.mysql.database.azure.com\n']) {
+		assert.equal(mysqlTransport({ ...directSite, MYSQL_DIRECT_HOST: host }), null);
+	}
+});
+
+function wire(payload, seq = 0) {
+	return Buffer.concat([Buffer.from([payload.length, 0, 0, seq]), Buffer.from(payload)]);
+}
+function hello(plugin = 'caching_sha2_password', capabilities = 0x8a) {
+	return wire(Buffer.concat([Buffer.from('\x0a8.0.0\x00'), Buffer.alloc(4), Buffer.from('abcdefgh\x00'),
+		Buffer.from([9, capabilities, 45, 2, 0, 8, 0, 21]), Buffer.alloc(10),
+		Buffer.from('123456789012\0' + plugin + '\0')]));
+}
+function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFailure) {
+	const plain = [], secure = [], attempts = [];
+	let closed = 0;
+	function socket(parts, sink) {
+		return {
+			readable: new ReadableStream({ start(ctrl) { for (const part of parts) ctrl.enqueue(part); ctrl.close(); } }),
+			writable: new WritableStream({ write(packet) {
+				if (sink === secure && loginFailure) throw loginFailure;
+				sink.push(Buffer.from(packet));
+			} }),
+			close() { closed++; },
+		};
+	}
+	globalThis.__leanSocket = (destination, options) => {
+		attempts.push({destination, options});
+		return { ...socket([greeting], plain), startTls: () => ({ ...socket(replies, secure), opened: opened() }) };
+	};
+	return { plain, secure, attempts, closed: () => closed };
+}
+
+live('#3748 refuse downgrade, extra bytes, unsupported plugins, failed TLS and saturation before login', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	for (const [greeting, ssl, cap] of [
+		[hello(undefined, 0x82)], [wire([9])], [Buffer.concat([hello(), wire([0])])],
+		[hello('unknown')], [hello('mysql_clear_password')], [hello(), true],
+		...[1040,1203,1226].map(n => [wire([255,n & 255,n >> 8,...Buffer.from('marker\n::error::')]), false, true]),
+	]) {
+		const rec = fakeDirect(greeting, [], async () => { throw new Error('marker'); });
+		try {
+			const res = await guardMysql(directSite, async () => {
+				for (let n = 0; n < 2; n++) {
+					const reply = await real.mysqlQuery(directSite,{ mysql:'SELECT 1' });
+					assert.equal(reply.ok,false);
+					assert.doesNotMatch(JSON.stringify(reply),/marker|synthetic/);
+				}
+				return new Response('unexpected');
+			});
+			assert.equal(res.status,503);
+			assert.equal(res.headers.get('retry-after'),cap ? '5' : null);
+			assert.doesNotMatch(await res.text(), /marker|synthetic/);
+			assert.equal(rec.attempts.length,1);
+			assert.equal(rec.closed(),1);
+			assert.deepEqual(rec.secure,[]);
+			assert.deepEqual(rec.plain,ssl ? [wire([13,170,8,0,0,0,0,1,45,...Array(23).fill(0)],1)] : []);
+		} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+	}
+});
+
+live('#3748 authenticated socket only, no key exchange or repeated auth switch', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const ok = wire([0,1,0,2,0,0,0],3);
+	const change = wire([254,...Buffer.from('mysql_native_password\0abcdefghijklmnopqrst\0')],3);
+	for (const [replies, count, allowed] of [
+		[[ok,ok],2,true], [[wire([1,4]),ok,ok],3,true], [[wire([1, ...Buffer.from('PUBLIC KEY')])],1,false],
+		[[change,change],2,false], [[wire([254,...Buffer.from('unknown\0')])],1,false],
+	]) {
+		const rec = fakeDirect(hello(),replies);
+		try {
+			const res = await guardMysql(directSite,async () => {
+				const answer = await real.mysqlQuery(directSite,{mysql:'SELECT 1',host:'ignored'});
+				assert.equal(answer.ok,allowed);
+				return new Response('ok');
+			});
+			assert.equal(res.status,allowed ? 200 : 503);
+			assert.deepEqual(rec.attempts,[{destination:{hostname:directSite.MYSQL_DIRECT_HOST,port:3306},options:{secureTransport:'starttls'}}]);
+			assert.equal(rec.plain.length,1);
+			assert.equal(rec.secure.length,count);
+			assert.equal(rec.secure.some(packet => packet.includes(directSite.MYSQL_DIRECT_PASSWORD)),allowed && count===3);
+		} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+	}
+});
+
+live('#3748 a login cannot be written on an unverified connection, even with an upgrade callback', async () => {
+	const rec = fakeDirect(hello());
+	const c = new RealLean(globalThis.__leanSocket());
+	c.direct = true;
+	try {
+		await assert.rejects(c.handshake('synthetic-user','synthetic-marker','synthetic-db',async () => {}), /MYSQL_DIRECT_UNVERIFIED/);
+		assert.equal(rec.plain.length,1);
+		assert.equal(rec.plain[0].length,36);
+	} finally { c.destroy(); delete globalThis.__leanSocket; }
+});
+
+live('#3748 late TLS cannot send a login and direct has no auxiliary socket', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const opened = Promise.withResolvers();
+	const rec = fakeDirect(hello(), [], () => opened.promise);
+	try {
+		await assert.rejects(real.mysqlOpenAux(directSite),/MYSQL_AUX_UNAVAILABLE/);
+		const { r: response, out } = await captureLog(() => guardMysql(directSite, async () => {
+			await real.mysqlOneShot(directSite,'SELECT 1');
+			return new Response('unexpected');
+		}));
+		assert.deepEqual(out, [{ '@event':'mysql-direct-failure', reason:'connect_timeout', errno:0 }]);
+		assert.equal(response.status,503);
+		assert.equal(rec.closed(),1);
+		opened.resolve({});
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(rec.attempts.length,1);
+		assert.equal(rec.secure.length,0);
+	} finally { delete globalThis.__leanSocket; }
+});
+
+live('#3748 mixed bindings refuse each bridge call without a socket', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const env = {...directSite,...ENV};
+	const rec = fakeDirect(hello());
+	try {
+		assert.equal((await real.mysqlOneShot(env,'SELECT 1')).ok,false);
+		assert.equal((await real.mysqlQuery(env,{mysql:'SELECT 1'})).ok,false);
+		await assert.rejects(real.mysqlOpenAux(env),/MYSQL_AUX_UNAVAILABLE/);
+		assert.equal(rec.attempts.length,0);
+	} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+});
+
+test('#3748 direct transport has no TLS bypass or diagnostic peer bytes', () => {
+	const src = readFileSync(new URL('../mysql-transport.mjs',import.meta.url),'utf8');
+	assert.doesNotMatch(src,/LAT_PREFLIGHT|expectedServerHostname|rejectUnauthorized|env\.\w*(?:SSL|TLS)|console\.|e\.message/);
+	assert.match(src,/secureTransport: 'starttls'/);
+});
+
+live('#3748 peer and login markers stay out of errors, responses and logs', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const marker = 'fake-peer-marker\n::error::';
+	const bytes = Buffer.from(marker + directSite.MYSQL_DIRECT_USER + directSite.MYSQL_DIRECT_PASSWORD);
+	const rec = fakeDirect(hello(),[wire([0,1,0],3),wire([255,16,4,...bytes],1)]);
+	const output = [];
+	const log = console.log;
+	console.log = (...args) => output.push(args);
+	try {
+		const response = await guardMysql(directSite,async () => {
+			const r = await real.mysqlQuery(directSite,{mysql:'SELECT 1'});
+			assert.equal(r.errno,1040);
+			output.push(r);
+			return new Response('unexpected');
+		});
+		assert.equal(response.status,503);
+		assert.equal(response.headers.get('retry-after'),'5');
+		output.push(await response.text());
+		assert.equal(rec.attempts.length,1);
+		for (const value of ['fake-peer-marker',directSite.MYSQL_DIRECT_USER,directSite.MYSQL_DIRECT_PASSWORD]) {
+			for (const form of [value,encodeURIComponent(value),Buffer.from(value).toString('base64')]) {
+				assert.equal(JSON.stringify(output).includes(form),false);
+			}
+		}
+	} finally {
+		console.log = log;
+		await real.mysqlEnd();
+		delete globalThis.__leanSocket;
+	}
+});
+
+function directErr(errno, state = '42S02') {
+	return wire([255, errno & 255, errno >> 8, ...Buffer.from('#' + state + 'fake-peer-marker\n::error::')], 1);
+}
+const directOk = wire([0, 1, 0, 2, 0, 0, 0], 1);
+
+live('#4323 DESCRIBE returns a safe errno and the next query uses the same connection', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	for (const transaction of [false, true]) {
+		const rec = fakeDirect(hello(), [directOk, ...(transaction ? [directOk] : []), directErr(1146), directOk, directOk]);
+		const sql = mysql => real.mysqlQuery(directSite, { mysql });
+		try {
+			const response = await guardMysql(directSite, async () => {
+				if (transaction) assert.equal((await sql('START TRANSACTION')).ok, true);
+				assert.deepEqual(await sql('DESCRIBE wp_options'), { ok: false, error: 'MYSQL_STATEMENT_ERROR (errno 1146)', errno: 1146 });
+				assert.equal((await sql('SELECT 1')).ok, true);
+				if (transaction) assert.equal((await sql('ROLLBACK')).ok, true);
+				return new Response('ok');
+			});
+			assert.equal(response.status, 200);
+			assert.equal(rec.attempts.length, 1);
+			assert.equal(rec.closed(), 0);
+		} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+	}
+});
+
+live('#4323 a one-shot missing table is recognizable by cron without leaking peer text', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const rec = fakeDirect(hello(), [directOk, directErr(1146)]);
+	try {
+		const response = await guardMysql(directSite, async () => {
+			const answer = await real.mysqlOneShot(directSite, 'SELECT 1 FROM wp_actionscheduler_actions');
+			assert.deepEqual(answer, { ok: false, error: 'MYSQL_STATEMENT_ERROR (errno 1146)', errno: 1146 });
+			return new Response('ok');
+		});
+		assert.equal(response.status, 200);
+		assert.equal(rec.closed(), 1);
+	} finally { delete globalThis.__leanSocket; }
+});
+
+live('#4323 login, lost connection, capacity and broken packets still refuse the whole request', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	for (const replies of [[directErr(1146)], [directOk], [directOk, wire([255])], [directOk, directErr(2013)],
+		[directOk, directErr(1040)], [directOk, directErr(1203)], [directOk, directErr(1226)], [directOk, directErr(1159, '08S01')]]) {
+		const rec = fakeDirect(hello(), replies);
+		try {
+			const response = await guardMysql(directSite, async () => {
+				for (let i = 0; i < 2; i++) {
+					const result = await real.mysqlQuery(directSite, { mysql:'SELECT 1' });
+					assert.equal(result.error, 'MYSQL_DIRECT_UNAVAILABLE');
+				}
+				return new Response('unexpected');
+			});
+			assert.equal(response.status, 503);
+			assert.equal(rec.attempts.length, 1);
+			assert.equal(rec.closed(), 1);
+			assert.ok(!rec.secure.some(packet => packet.equals(wire([1]))));
+		} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+	}
+});
+
+live('#4316 a clean direct run sends COM_QUIT exactly once, before closing', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const rec = fakeDirect(hello(), [directOk, directOk]);
+	try {
+		assert.equal((await real.mysqlQuery(directSite, { mysql:'SELECT 1' })).ok, true);
+		await real.mysqlEnd();
+		await real.mysqlEnd();
+		assert.deepEqual(rec.secure.slice(2), [wire([1])]);
+		assert.equal(rec.closed(), 1);
+	} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+});
+
+live('#4316 no duplicate quit or late writes, even during a stalled shutdown', async () => {
+	const pending = Promise.withResolvers();
+	const sent = [];
+	let closed = 0;
+	const c = new RealLean({
+		writable: new WritableStream({ write(packet) { sent.push(Buffer.from(packet)); return pending.promise; } }),
+		readable: new ReadableStream(),
+		close() { closed++; },
+	});
+	c.direct = true;
+	c.verified = true;
+	const end = c.end();
+	await c.end();
+	await assert.rejects(c.query('SELECT 1'), /MYSQL_DIRECT_UNVERIFIED/);
+	c.destroy();
+	pending.resolve();
+	await end;
+	await assert.rejects(c.query('SELECT 1'), /MYSQL_DIRECT_UNVERIFIED/);
+	assert.deepEqual(sent, [wire([1])]);
+	assert.equal(closed, 1);
+});
+
+live('#4323 a query timeout still destroys the direct connection and refuses the response', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const rec = fakeDirect(hello(), [directOk]);
+	const open = globalThis.__leanSocket;
+	globalThis.__leanSocket = (...args) => {
+		const tcp = open(...args);
+		const secure = tcp.startTls();
+		secure.readable = new ReadableStream({ start(ctrl) { ctrl.enqueue(directOk); } });
+		return { ...tcp, startTls: () => secure };
+	};
+	const env = { ...directSite, DB_QUERY_TIMEOUT_MS: '20' };
+	try {
+		for (const oneShot of [false, true]) {
+			const { r: response, out } = await captureLog(() => guardMysql(env, async () => {
+				const r = oneShot ? await real.mysqlOneShot(env,'SELECT 1') : await real.mysqlQuery(env, {mysql:'SELECT 1'});
+				assert.deepEqual(r, {ok:false, error:'MYSQL_DIRECT_UNAVAILABLE', errno:2013});
+				return new Response('unexpected');
+			}));
+			assert.equal(response.status, 503);
+			assert.deepEqual(out, [{ '@event':'mysql-direct-failure', reason:'query_timeout', errno:2013 }]);
+		}
+		assert.equal(rec.closed(), 2);
+		assert.equal(rec.attempts.length, 2);
+	} finally { await real.mysqlEnd(); delete globalThis.__leanSocket; }
+});
+
+live('#4322 direct failures emit one closed event and the probe gets only a C18 code', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql, connectDirect, directProbeCode, directFailure } = await import('../mysql-transport.mjs');
+	const marker = 'peer-marker\n::error::synthetic-user';
+	const refused = (code) => Object.assign(new Error(marker), { code, reason: marker, ms: marker });
+	const greetErr = n => wire([255, n & 255, n >> 8, ...Buffer.from(marker)]);
+	const tcp = 'db_tcp_refused_or_timeout';
+	for (const [reason, errno, code, install] of [
+		['name_not_found', 0, 'db_name_not_found', () => { globalThis.__leanSocket = () => { throw refused('ENOTFOUND'); }; }],
+		['name_not_found', 0, 'db_name_not_found', () => {
+			globalThis.__leanSocket = () => ({
+				readable:new ReadableStream(), writable:new WritableStream(), close() {},
+				opened:Promise.reject(refused('ENOTFOUND')),
+			});
+		}],
+		['tcp_refused', 0, tcp, () => { globalThis.__leanSocket = () => { throw refused(marker); }; }],
+		['greeting_invalid', 1045, tcp, () => fakeDirect(directErr(1045))], // wrong sequence
+		['greeting_refused', 1130, tcp, () => fakeDirect(greetErr(1130))],
+		['greeting_refused', 1045, tcp, () => fakeDirect(greetErr(1045))],
+		['no_tls_offered', 0, 'db_no_tls_offered', () => fakeDirect(hello(undefined, 0x82))],
+		['plugin_refused', 0, tcp, () => fakeDirect(hello(marker))],
+		['plugin_refused', 0, 'db_auth_refused', () => fakeDirect(hello(), [wire([254, ...Buffer.from(marker), 0])])],
+		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [], undefined, refused('ENOTFOUND'))], // login write failed
+		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [])], // TLS opened, no login answer
+		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [wire([255])])], // incomplete login ERR
+		['tls_refused', 0, 'db_tls_refused', () => fakeDirect(hello(), [], async () => { throw refused('ENOTFOUND'); })],
+		['auth_refused', 1045, 'db_auth_refused', () => fakeDirect(hello(), [directErr(1045)])],
+		['query_failed', 2013, tcp, () => fakeDirect(hello(), [directOk, directErr(2013)])],
+	]) {
+		const output = [];
+		const saved = console.log;
+		console.log = (...args) => output.push(args);
+		try {
+			const rec = install();
+			const response = await guardMysql(directSite, async () => {
+				const reply = await real.mysqlQuery(directSite, { mysql:'SELECT 1' });
+				assert.deepEqual(reply, { ok:false, error:'MYSQL_DIRECT_UNAVAILABLE', errno });
+				await real.mysqlOneShot(directSite,'SELECT 2'); // the same failed request
+				return new Response('unexpected');
+			});
+			assert.equal(response.status, 503);
+			assert.equal(await response.text(), 'Database unavailable');
+			assert.deepEqual(output, [[JSON.stringify({ '@event':'mysql-direct-failure', reason, errno })]]);
+			if (['greeting_refused', 'plugin_refused', 'auth_refused'].includes(reason)) {
+				assert.equal(rec.secure.length, code === 'db_auth_refused' ? 1 : 0);
+			}
+			if (reason !== 'query_failed') {
+				await assert.rejects(connectDirect(directSite, RealLean, globalThis.__leanSocket), e => {
+					assert.equal(e.message, 'MYSQL_DIRECT_UNAVAILABLE');
+					assert.equal(e.reason, reason);
+					assert.equal(directProbeCode(e), code);
+					return true;
+				});
+			}
+			assert.equal(output.length, 1);
+		} finally {
+			console.log = saved;
+			await real.mysqlEnd();
+			delete globalThis.__leanSocket;
+		}
+	}
+	for (const reason of ['greeting_refused', 'no_tls_offered', 'tls_refused', 'name_not_found']) {
+		assert.equal(directProbeCode({ reason, errno:1045 }), tcp);
+	}
+	for (const reason of ['plugin_refused', 'auth_refused']) {
+		assert.equal(directProbeCode(directFailure({ errno:1045 }, reason)), tcp);
+	}
+});
+
+live('#4322 configuration and closed reason set use the generic probe code', async () => {
+	const { connectDirect, directFailure, directProbeCode } = await import('../mysql-transport.mjs');
+	const unavailable = 'db_tcp_refused_or_timeout';
+	let opened = false;
+	await assert.rejects(connectDirect({ ...directSite, MYSQL_DIRECT_HOST:'' }, RealLean, () => { opened = true; }), e => {
+		assert.equal(e.reason, 'config_invalid');
+		assert.equal(directProbeCode(e), unavailable);
+		return true;
+	});
+	assert.equal(opened, false);
+	const unknown = directFailure(null, 'peer-marker\n::error::');
+	assert.equal(unknown.reason, 'tcp_refused');
+	assert.equal(directProbeCode(unknown), unavailable);
+});
+
+// #1359: the lock ended a run while its COMMIT was in flight. The result of that COMMIT is unknown: it is not sent again and
+// not reported as done, its connection is destroyed, and the next run's connection and transaction state are not touched.
+live('#1359: a run ended during COMMIT: sent once, not retried, and only its own connection is destroyed', async () => {
+	const sent = [];
+	const destroyed = [];
+	let failCommit;
+	let n = 0;
+	lean.connect = async () => {
+		const id = ++n;
+		return okConn({
+			query: (sql) => {
+				sent.push(id + ':' + sql);
+				if (sql === 'COMMIT') return new Promise((ok, no) => { failCommit = () => no(new Error('mysql: socket closed mid-packet')); });
+				return Promise.resolve({ kind: 'ok', affectedRows: 1, insertId: 0 });
+			},
+			destroy: () => { destroyed.push(id); },
+		});
+	};
+	bridge.mysqlReset();
+	await bridge.mysqlQuery(ENV, { mysql: 'START TRANSACTION' });
+	const commit = bridge.mysqlQuery(ENV, { mysql: 'COMMIT' });
+	await new Promise((r) => setTimeout(r, 10));
+	bridge.mysqlAbandon();
+	assert.deepEqual(destroyed, [1]);
+	bridge.mysqlReset(); // the next run
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 2' })).ok, true);
+	failCommit();
+	assert.equal((await commit).ok, false, 'never reported as done');
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 3' })).ok, true);
+	assert.deepEqual(sent, ['1:START TRANSACTION', '1:COMMIT', '2:SELECT 2', '2:SELECT 3']);
+	assert.deepEqual(destroyed, [1]);
+	await bridge.mysqlEnd();
+});
+
+live('#1359: a statement of a run ended while its connect was pending is never sent', async () => {
+	const sent = [];
+	let land;
+	lean.connect = () => new Promise((r) => { land = () => r(okConn({ query: async (sql) => { sent.push(sql); return { kind: 'ok' }; } })); });
+	bridge.mysqlReset();
+	const late = bridge.mysqlQuery(ENV, { mysql: 'UPDATE t SET a = 1' });
+	await new Promise((r) => setTimeout(r, 10));
+	bridge.mysqlAbandon();
+	land();
+	assert.equal((await late).ok, false);
+	assert.deepEqual(sent, []);
 });

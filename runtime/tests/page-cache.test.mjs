@@ -163,7 +163,7 @@ test('index.js: every call of the moved functions passes ENV and the purge objec
 	assert.equal(sp.filter((a) => /^ctx, ENV, purge\)/.test(a)).length, 1);
 	assert.equal(sp.filter((a) => /^ctx, workerState\.ENV, purge\)/.test(a)).length, 1);
 	assert.equal(sp.filter((a) => /^oc\.ocCtx, ctx\.env, ctx\.purge\)/.test(a)).length, 1);
-	assert.deepEqual(calls('kickPurge').map((a) => a.replace(/\).*$/, '')), ['ctx, ENV, purge']);
+	assert.deepEqual(calls('kickPurge').map((a) => a.replace(/\).*$/, '')), ['ctx, worker.ENV, worker.purge']);
 	const vp = calls('versionedPagesRequest');
 	assert.equal(vp.length, 2);
 	assert.equal(vp.filter((a) => /^req, h, env, dbHandler\)/.test(a)).length, 1);

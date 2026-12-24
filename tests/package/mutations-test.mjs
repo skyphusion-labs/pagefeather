@@ -15,7 +15,11 @@ const ANCHORS_ONLY = process.argv.includes('--anchors-only');
 const STATIC = ANCHORS_ONLY || process.env.PF_MUTANTS_STATIC === '1';
 export const mutants = [];
 const T = (f) => join(repoRoot, 'tests', 'package', f);
-const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
+// site-add-kill-test.mjs uses node:test. Only its test of the step list runs here, with TAP output.
+const KILL = 'site-add-kill-test.mjs';
+const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', '--test-name-pattern=each write step'] : []);
+const testRun = (file, copy, args = []) => spawnSync(process.execPath, [...nodeOptions(file), T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
+const failed = (file) => (file === KILL ? /^not ok \d+ - /m : /^FAIL /m);
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra, expectedFailures = []) {
@@ -32,7 +36,7 @@ function mutant(label, file, edits, extra, expectedFailures = []) {
     }
     if (extra) extra(copy);
     const r = testRun(file, copy, file === 'standalone-test.mjs' ? ['--fail-fast'] : []);
-    ok(`${label}: ${file} goes RED`, r.status !== 0 && /^FAIL /m.test(r.stdout)
+    ok(`${label}: ${file} goes RED`, r.status !== 0 && failed(file).test(r.stdout)
       && expectedFailures.every((name) => r.stdout.split('\n').some((line) => line.startsWith('FAIL ' + name + ' '))), `status ${r.status}; ${(r.stdout + r.stderr).slice(-300)}`);
   } finally { rmSync(copy, { recursive: true, force: true }); }
 }
@@ -40,7 +44,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -119,6 +123,7 @@ mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [[
 // pagefeather#2230: each gate of `pagefeather worker` has a test, and the test goes RED when the gate is removed.
 const SA = 'standalone-test.mjs';
 const SF = 'deploy/provision/standalone.mjs';
+const WC = 'deploy/provision/wp-site-config.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
 mutant('worker preview skips the R2 ownership read', SA, [[SF, "call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`)", "Promise.resolve({ ok: false, status: 404, errors: [{ code: 10006 }] })"]]);
 mutant('worker preview writes while checking R2', SA, [[SF, "call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`)", "call(ctx, 'DELETE', `${accountPath}/r2/buckets/${bucket}`)"]]);
@@ -143,7 +148,7 @@ mutant('worker status passes Cloudflare credentials to the homepage', SA, [[SF, 
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
 mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, false, retry);"]]);
-mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const retryTags", "\n  const retryTags"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
+mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const nonce", "\n  const nonce"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const live", "  const live"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
 mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
@@ -155,17 +160,29 @@ mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOU
 mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRuntime class (R4, ernst F1)', SA, [[SF, "  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;", "  return a ? 'a' : wp ? 'wp' : null;"]]);
 mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
 mutant('worker add wp: the Free branch is dropped, the object cache stays on (pagefeather#3201)', SA, [[SF, "const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off');", "const cache = set('OBJECT_CACHE');"]]);
-mutant('worker add wp: L2 defaults on whatever the plan (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
+mutant('worker add wp: L2 defaults on (pagefeather#2648)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? 'off';", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
 mutant('worker add wp: an unknown plan defaults the object cache ON (pagefeather#3201)', SA, [[SF, "const paid = state === 'paid';", "const paid = state !== 'free';"]]);
-mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');", "const l2 = (paid ? 'on' : 'off');"]]);
+mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? 'off';", "const l2 = 'off';"]]);
+mutant('worker update: a recorded L2 choice does not stop the default (pagefeather#2648)', SA, [[WC, "textOf(OC_L2_RECORD) === undefined && ", '']]);
+mutant('worker update: a Redis site is turned off (pagefeather#2648)', SA, [[WC, "const turnOff = chosen === undefined && !redis && ", 'const turnOff = chosen === undefined && ']]);
+mutant('worker update: OBJECT_CACHE_L2 in the environment is not recorded (pagefeather#2648)', SA, [[WC, "if (chosen) bindings.push({ type: 'plain_text', name: OC_L2_RECORD, text: chosen });", '']]);
+mutant('worker update: the L2 rule is not applied (pagefeather#2648)', SA, [[SF, 'const { bindings } = splitLiveBindings(oc.bindings);', 'const { bindings } = splitLiveBindings(live);']]);
+mutant('worker add wp: the L2 choice is not recorded (pagefeather#2648)', SA, [[SF, "if (l2Set) vars.push({ type: 'plain_text', name: OC_L2_RECORD, text: l2Set });", '']]);
 mutant('worker add wp: the OBJECT_CACHE environment value is ignored (pagefeather#3201)', SA, [[SF, "set('OBJECT_CACHE') ?? (paid ? undefined : 'off')", "(paid ? undefined : 'off')"]]);
 mutant('worker add wp: the OC_KV namespace is made when L2 is off (pagefeather#3201)', SA, [[SF, "if (ocDefaults.l2 === 'on') {", 'if (true) {']]);
-mutant('worker add wp: the OC_KV binding stays when L2 is off (pagefeather#3201)', SA, [[SF, "if (l2 === 'off') out = out.filter(", 'if (false) out = out.filter(']]);
 mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if (a.kind === 'wp') { // pagefeather#3201", "if (a.kind === 'wpx') { // pagefeather#3201"]]);
 mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)) refuse(`${name}', 'false) refuse(`${name}']]); // the OBJECT_CACHE guard, not the PACK_STORE one of packStoreDefault (the first match is mutated)
-mutant('worker preview wp: the KV namespace is not said to be Paid only (pagefeather#3211)', SA, [[SF, "kvRow.action = 'create on Workers Paid only';", "kvRow.action = 'create';"]]);
-mutant('worker preview wp: OBJECT_CACHE_L2=off still lists the KV namespace (pagefeather#3211)', SA, [[SF, "const kvWanted = l2Env !== 'off';", 'const kvWanted = true;']]);
-mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const l2Env", 'const l2Env']]);
+mutant('worker preview wp: a default add still lists the KV namespace (pagefeather#2648)', SA, [[SF, "const kvWanted = a.kind !== 'wp' || env.OBJECT_CACHE_L2 === 'on';", 'const kvWanted = true;']]);
+mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const kvWanted", 'const kvWanted']]);
+mutant('worker update: no namespace is made for L2=on (pagefeather#2648)', SA, [[SF, "if (needsKv) { // #2648", 'if (false) { // #2648']]);
+mutant('worker update: a namespace of that title is adopted (pagefeather#2648)', SA, [[SF, "if (kv.created !== true && !nonce) refuse(`worker update:", "if (false) refuse(`worker update:"]]);
+mutant('worker update: a failed upload leaves the new namespace (pagefeather#2648)', SA, [[SF, "if (madeKv) await releaseUpdateKv(", "if (false) await releaseUpdateKv("]]);
+mutant('worker update: an unknown upload result deletes the namespace (pagefeather#2648)', SA, [[SF, "if (!up || (up.status >= 400 && up.status < 500)) {", "if (true) {"]]);
+mutant('worker update: OBJECT_CACHE=on is ignored (pagefeather#2648)', SA, [['deploy/provision/wp-site-config.mjs', "if (env.OBJECT_CACHE === 'on') {", "if (false) {"]]);
+mutant('worker preview update: the namespace to create is not listed (pagefeather#2648)', SA, [[SF, "if (update.needsKv) resources.push(", 'if (false) resources.push(']]);
+mutant('worker update: a secret Redis backend setting is not seen (pagefeather#2648)', SA, [[WC, "b.type === 'secret_text' || ", '']]);
+mutant('worker update: an unrecorded on stays on (pagefeather#2648)', SA, [[WC, "const to = chosen ?? (turnOff ? 'off' : undefined);", 'const to = chosen;']]);
+mutant('worker update: the turn-off line does not say how to keep the cache on (pagefeather#2648)', SA, [[WC, 'To keep it on, run: OBJECT_CACHE_L2=on ${command}', '']]);
 mutant('worker remove: a dispatch list refused as entitlement is not read as no namespaces (pagefeather#3208)', SA, [[SF, "if (seen.size === 1 && !r.ok && noneWhen && noneWhen(r)) return [];", "if (false) return [];"]]);
 mutant('worker remove: any 403 of the dispatch list reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE)", "r.status === 403"]]);
 mutant('worker remove: any failure of the dispatch list reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE)", "true"]]);
@@ -178,7 +195,7 @@ mutant('worker add --kind a: an existing KV namespace is adopted (R2)', SA, [[SF
 mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
 mutant('worker: the list filter disagreement is not a refusal (settings cross-check)', SA, [[SF, ".some((s) => s && s.id === name) !== tags.includes(TAG)) {", ".some((s) => s && s.id === name) !== tags.includes(TAG) && false) {"]]);
 mutant('worker update: the other tags are dropped (ernst note 5)', SA, [[SF, "const keepTags = [...new Set([...own1.tags, TAG])];", "const keepTags = [TAG];"]]);
-mutant('worker add: the token file of a refused add is left (ernst note 4)', SA, [[SF, "if (!uploadStarted) { try { unlinkSync(a.tokenFile); }", "if (false) { try { unlinkSync(a.tokenFile); }"]]);
+mutant('worker add: the token file of a refused add is left (ernst note 4)', SA, [[SF, "if (!uploadStarted && madeToken) { try { unlinkSync(a.tokenFile); }", "if (false) { try { unlinkSync(a.tokenFile); }"]]);
 mutant('worker add: the finish hint is the site group text (ernst note 3)', SA, [[SF, ": siteFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile);", ": siteFinishHint(a.name, `${a.name}.${sub}.workers.dev`, '');"]]);
 mutant('worker: ownership asks the plain-script /tags route again', SA, [[SF, "const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/settings`;", "const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/tags`;"]]);
 mutant('worker T1: any 404 of the settings read counts as absent', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e?.code === 10007);", "const isAbsentRead = (r) => r.status === 404;"]]);
@@ -224,7 +241,7 @@ mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, 
 mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, ...expected])], exports }", "{ tags: [...new Set([...cur, ...expected])] }"]]);
 mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
 mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!patch.ok) throw new Error(`tagWorker', '    if (!patch.ok) return; if (false) throw new Error(`tagWorker']]);
-mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain", "    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain"]]);
+mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    if (!a.recovery || a.kind === 'wp') {", "    if (!a.recovery || a.kind === 'wp') {"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
 // pagefeather#2576: the admin login probe and the already-installed gate
@@ -237,10 +254,14 @@ mutant('worker add: the admin password is named in the stderr hint', SA, [[SF, "
 mutant('worker add: the admin file is not mode 600', SA, [[SF, "fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_NOFOLLOW || 0), 0o644)"]]);
 mutant('worker add: an existing admin file is written over (no O_EXCL, no O_NOFOLLOW)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC, 0o600)"]]);
 mutant('worker add: a symlink admin file is followed (O_EXCL and O_NOFOLLOW off, existing files still refused)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (existsSync(path) && !lstatSync(path).isSymbolicLink() ? fsConstants.O_EXCL : 0), 0o600)"]]);
-mutant('worker add: the admin file is made only after the first request (not first)', SA, [[SF, "  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,", "  await ownership(ctx, a.name);\n  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,"]]);
+mutant('worker add: the admin file is made only after the first request (not first)', SA, [[SF, "(retry) => {\n      const admin = adminPasswordFor(a, retry);", "async (retry) => {\n      await ownership(ctx, a.name);\n      const admin = adminPasswordFor(a, retry);"]]);
 mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
-mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
+mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else if (ours) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
 mutant('worker add: an uncertain install deletes its admin file', SA, [[SF, "    if (installStarted) io.err(", "    if (false) io.err("]]);
+// pagefeather#4024: the object cache warning is shown
+mutant('worker add: the object cache warning is not printed', SA, [[SF, "  if (installed?.cacheNotDropped) err(", "  if (false) err("]]);
+mutant('worker add: the report does not carry the object cache warning', SA, [[SF, "...(installed?.cacheNotDropped ? { cacheWarning: installCacheWarning(installed) } : {}),", ""]]);
+mutant('worker add: the report drops why the last try got no answer', SA, [[SF, "{ cacheWarning: installCacheWarning(installed) }", "{ cacheWarning: installCacheWarning({ cacheNotDropped: true }) }"]]);
 mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '          io.err(`worker add: the site is installed. Remove these retry files', "          throw new Error('cleanup failed');\n          io.err(`worker add: the site is installed. Remove these retry files"]]);
 mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
 
@@ -563,6 +584,30 @@ const OB = 'deploy/onboard/onboard.mjs';
 mutant('onboard azure with no host exits 1 again (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 1 }); // a refusal: nothing was run (pagefeather#3402)"]]);
 mutant('onboard azure with a host that has the wrong suffix exits 1 again (pagefeather#3402)', XG, [[OB, "(exact suffix); refused'), { exitCode: 2 });", "(exact suffix); refused'), { exitCode: 1 });"]]);
 mutant('the db create azure no-host envelope loses its usage kind (pagefeather#3402)', XG, [[OB, "{ exitCode: 2 }); // a refusal: nothing was run (pagefeather#3402)", "{ exitCode: 3 }); // a refusal: nothing was run (pagefeather#3402)"]]);
+
+// pagefeather#4326: the made list of `site add`, and a rerun that takes over the files of a killed run (site-add-made-test.mjs).
+const MD = 'site-add-made-test.mjs';
+const SF4 = 'deploy/provision/standalone.mjs';
+mutant('site add does not list the probe before its upload (pagefeather#4326)', MD, [[SF4, "  mayExist(io, 'probe');\n", '']]);
+mutant('the probe name does not hold the nonce of the attempt (pagefeather#4326)', MD, [[SF4, '${nonce || randomBytes(6)', '${randomBytes(6)']]);
+mutant('site add does not list the reservation before its request (pagefeather#4326)', MD, [[SF4, "        mayExist(io, 'reservation');\n", '']]);
+mutant('site add does not list the bucket before its request (pagefeather#4326)', MD, [[SF4, "    mayExist(io, 'bucket');\n", '']]);
+mutant('a refused rerun does not list what an earlier run left (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'for (const path of retryFiles) noteEarlierRun(cio, env, path, name);', '']]);
+mutant('a new retry record is written beside a private file that is already there (pagefeather#4326)', MD, [[SF4, 'open(file); // refuses', '; // refuses']]);
+mutant('a rerun does not take over its empty admin file (pagefeather#4326)', MD, [[SF4, 'heldAdmin: () => (earlier && ', 'heldAdmin: () => (false && ']]);
+mutant('a rerun does not take over its empty token file (pagefeather#4326)', MD, [[SF4, 'heldToken: () => (earlier && ', 'heldToken: () => (false && ']]);
+mutant('a rerun takes over any secret at its token path (pagefeather#4326)', MD, [[SF4, 'const SITE_TOKEN = /^[0-9a-f]{48}$/;', 'const SITE_TOKEN = /^\\S{16,}$/;']]);
+mutant('the made list is lost on the --profile path (pagefeather#4326)', MD, [['bin/cloudflare-auth.mjs', '{ ...streams, made: io.made }', 'streams']]);
+mutant('the list of a claim file has no probe (pagefeather#4326)', MD, [[SF4, "mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');", "mayExist(io, 'reservation', 'bucket', ...kv, 'packs');"]]);
+mutant('a refused run deletes an admin file that it took over (pagefeather#4326)', MD, [[SF4, 'ours = admin.made;', 'ours = true;']]);
+mutant('a refused run deletes a token file that it took over (pagefeather#4326)', MD, [[SF4, 'if (!uploadStarted && madeToken) {', 'if (!uploadStarted) {']]);
+mutant('a taken over admin file is removed when WordPress was already there (pagefeather#4326)', MD, [[SF4, 'if (already && !adminMade) fileLeft = true;', 'if (false) fileLeft = true;']]);
+mutant('an admin file of another site is taken over (pagefeather#4326)', MD, [[SF4, 'saved.site === a.name && ', '']]);
+mutant('the site add envelope has no made list (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'const made = ctx.made ? { made: ctx.made } : {};', 'const made = {};']]);
+// pagefeather#4421: the site lock, and a kill case for each step.
+mutant('site add runs under a held site lock (pagefeather#4421)', MD, [['deploy/provision/site-command.mjs', '!shell.preflight ? withLock(dir, target, exec) : exec();', '!shell.preflight ? exec() : exec();']],
+  undefined, ['a held site lock: exit 2, made [], no non-GET request, no secret file']);
+mutant('the CLI has a step with no kill case (pagefeather#4421)', KILL, [[SF4, "'route', 'install']);", "'route', 'install', 'queue']);"]]);
 
 if (ANCHORS_ONLY) {
   const { checkAnchors, anchorsPassed, reportAnchors } = await import('./mutants-anchors.mjs');

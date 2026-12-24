@@ -273,10 +273,11 @@ deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; th
     tier_env
     plain_guard "$SITE" "$BUILD" || exit 43
     BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID   # #1670 M1: BUILD=0 names the build it deploys, and `site update` refuses a name that is not the staged id
+    PC_ROOT="$PFD" PC_FIXTURE=1 SITE="$SITE" tests/plugins/pc-fixture.sh --check-build "$TIER" "$BUILD_ID" "$APP/build" || exit 43
     pg_guard_wfp || exit 23   # #2067: in this subshell, in its environment, before the write
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
   [ "$rc" != 23 ] || { log "CHECK: the harness guard refused the account or the site map ($slug, $SITE): STOP"; exit 23; }
-  [ "$rc" != 43 ] || { log "CHECK: the ALLOW_PLAIN_BUILD guard refused ($slug, $SITE): STOP"; exit 43; }
+  [ "$rc" != 43 ] || { log "CHECK: the plain build or fixture guard refused ($slug, $SITE): STOP"; exit 43; }
   fetch_absent_ok "$O/deploy-$slug.log" || { log "CHECK: a fetch.sh line after the creds arrived, or no real deploy log ($slug)"; exit 41; }
   return $rc
 }
@@ -366,11 +367,11 @@ http_allow_ok() {  # http_allow_ok <value read from the site> <default list>: 0 
 # What a binding read can PROVE. An empty, truncated or error reply reads as "no HTTP_ALLOW_HOSTS" and "no MAIL_FROM" exactly like a healthy site, so each absence is
 # trusted only after the reply is shown to be a real one. The reply of GET .../dispatch/namespaces/wp-wfp/scripts/site-<s>/bindings is {"result":[{"name","type","text"?}...]}
 # (deploy/wfp/bindings.py listed(), line 204); both tiers bind SPIKE_TOKEN as secret_text (measured s2e, 2026-12-03).
-bindings_read_ok() { jq -e '(.result | type == "array") and ([.result[] | select(.name == "SPIKE_TOKEN")] | length == 1)' "$1" > /dev/null 2>&1; }
+bindings_read_ok() { jq -e -s 'length == 1 and (.[0] | (.result | type == "array") and ([.result[] | select(.name == "SPIKE_TOKEN")] | length == 1))' "$1" > /dev/null 2>&1; }
 http_allow_read() {  # the value of HTTP_ALLOW_HOSTS, "absent (engine default)", or a marker when it is set without a text value or more than once
   jq -r '[.result[] | select(.name == "HTTP_ALLOW_HOSTS")] | if length == 0 then "absent (engine default)" elif length == 1 then (.[0].text // "set, no text value") else "set more than once" end' "$1"
 }
-mail_from_absent() { jq -e '[.result[] | select(.name == "MAIL_FROM")] | length == 0' "$1" > /dev/null 2>&1; }
+mail_from_absent() { jq -e -s 'length == 1 and (.[0] | (.result | type == "array" and length > 0) and ([.result[] | select(.name == "MAIL_FROM")] | length == 0))' "$1" > /dev/null 2>&1; }
 # forbidden_ok <bindings.py output>: no forbidden type, AND the file is a real read (both tiers bind the PHP_RUNTIME Durable Object; a file that lacks it proves nothing)
 forbidden_ok() {
   grep -aq '"durable_object_namespace PHP_RUNTIME"' "$1" || return 1

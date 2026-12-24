@@ -12,7 +12,7 @@ import { isConnectionFault, isWriteSql } from './mysql-fault.mjs'; // #1178
 // written first survived, the one written after did not). So the state may be partly saved, and a
 // blind retry can repeat what was saved (a second order). The answer is therefore a 500 that says
 // so, with no Retry-After and no Set-Cookie: never a 503 "try again", never PHP's own answer.
-import { MEMORY_RESET, classifyObjectError } from './object-error.mjs';
+import { MEMORY_RESET, classifyObjectError, mayWrite } from './object-error.mjs';
 
 /** How many of a run's statement failures are the isolate memory reset. */
 export function resetFailures(failures) {
@@ -25,8 +25,8 @@ export const WRITE_LOSS_MESSAGE = 'The request did not complete, and some change
 export const WRITE_LOSS_BODY = WRITE_LOSS_MESSAGE + '\n';
 export const WRITE_LOSS_CODE = 'skyphusion_write_loss';
 // #352: the request frame was rolled back, PROVEN by the object's /_frame probe (state rolled-back, no
-// commit point passed): nothing of the request was kept, so a retry is safe. Never sent without the proof.
-export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was saved. You can try again.';
+// commit point passed). This says nothing about an external effect of an outbound GET (#3852).
+export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was saved in the site database. Check external services before you try again.';
 // kind 'memory' and 'storage' are isolate resets (#398). kind 'internal' is a platform
 // fault (#976, #1004): the same marker objectErrorHeaders uses, and no x-isolate-reset.
 // A false x-isolate-reset: memory would be counted with the real memory resets.
@@ -48,7 +48,7 @@ export function lossKindOf(headers) {
 }
 /**
  * #1631 (RV-1622 N1): whether the front Worker asks the new isolate if the object's answer was rolled back (#352) and may then
- * rewrite it as "Nothing was saved. You can try again". That is only for a 500 write-loss answer the object left open. A refused
+ * rewrite it as a rollback. That is only for a 500 write-loss answer the object left open. A refused
  * write or read (x-sql-refused, #1579, #836) is the object's own final answer: the same statement is refused again, so a retry
  * label is wrong and the header is dropped by the rewrite. It passes through unchanged.
  * @param {number} status
@@ -105,7 +105,7 @@ export function platformFailures(failures) {
  * statement error (DETERMINISTIC_FAILURE); any other text is a platform fault nobody has classed, and the request fails
  * instead of answering PHP's 2xx. A failure PHP reported itself (a dialect miss, src unset) keeps wpdb's path.
  */
-export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
+export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|reserved recovery table|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
 export function isPlatformFailure(f) {
 	const e = String((f && f.error) || '');
 	if (PLATFORM_FAILURE.test(e)) return true;
@@ -115,20 +115,24 @@ export function isPlatformFailure(f) {
  * #795: the answer to a request in which a SQL statement failed by the PLATFORM's hand, other than the isolate memory reset
  * (resetFailures counts those). Never a plausible wrong answer: PHP saw a failed read as an empty result, so its own
  * 200 or 404 would look like the truth. saved says whether the request may have kept a write:
- *   false (it wrote nothing, or its frame is proven rolled back): 503 with Retry-After, "Nothing was saved. You can try
- *         again." A retry is safe, and it gets the truth.
+ *   false (no database write kept): 503. Omit the request only for the stranded-frame refusal before PHP runs.
+ *         After PHP runs, an outbound call may already have taken effect (#3852). Only GET, HEAD and OPTIONS
+ *         without a method override receive retry advice (#3969, #4019).
  *   true  (a write may have been kept): 500 with no Retry-After, as writeLossResponse: "check before you try again".
  * Both are no-store, carry x-sql-failure (the count), and claim no isolate reset (there was none).
  */
-export function statementFailureResponse(n, json = false, saved = false) {
+export function statementFailureResponse(n, json = false, saved = false, request = null) {
 	const headers = {
 		'content-type': json ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
 		'cache-control': 'no-store',
 		'x-sql-failure': String(n),
 		'x-write-loss': saved ? 'unknown' : 'none',
 	};
-	if (!saved) headers['retry-after'] = '5';
-	const message = saved ? WRITE_LOSS_MESSAGE : ROLLED_BACK_MESSAGE;
+	const retry = !saved && (request === null || !mayWrite(request)); // #4037: the same test as the gateway retry
+	if (retry) headers['retry-after'] = '5';
+	const message = saved ? WRITE_LOSS_MESSAGE : retry
+		? 'The request did not complete. Nothing was saved in the site database. Please try again in a few seconds.'
+		: ROLLED_BACK_MESSAGE;
 	const status = saved ? 500 : 503;
 	const body = json ? JSON.stringify({ code: WRITE_LOSS_CODE, message, data: { status, statementFailure: true } }) : message + '\n';
 	return { status, headers, body };
@@ -269,11 +273,11 @@ export function heldRequestMail(pending, lostWrites, req = {}) {
  * error text, which can carry a value. At most max entries, so one event stays small; the caller logs the
  * full count beside it.
  */
-export function failedStatements(failures, max = 8) {
+export function failedStatements(failures, max = 8, tables = tableProvider) {
 	const out = [];
 	for (const f of failures || []) {
 		if (out.length >= max) break;
-		out.push({ s: sqlShape(f && f.sql), c: classifyObjectError({ message: String((f && f.error) || '') }) || 'other' });
+		out.push({ s: sqlShape(f && f.sql, tables), c: classifyObjectError({ message: String((f && f.error) || '') }) || 'other' });
 	}
 	return out;
 }
@@ -327,7 +331,7 @@ function sqlTokens(s) {
  * the two dialects read differently (a backslash before a quote, a -- with no space after it) is "VERB ?" too.
  * "OTHER" when the verb is not SELECT, INSERT, UPDATE, DELETE or REPLACE (the binary form, an empty string).
  */
-export function sqlShape(sql) {
+export function sqlShape(sql, tables = tableProvider) {
 	const text = String(sql || '').slice(0, SHAPE_MAX);
 	const tok = sqlTokens(text);
 	const first = tok[0];
@@ -336,7 +340,7 @@ export function sqlShape(sql) {
 	if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE'].includes(verb)) return 'OTHER';
 	if (/\\['"]/.test(text) || /--[^\s]/.test(text)) return verb + ' ?';
 	let names = null;
-	try { names = tableProvider(); } catch { names = null; }
+	try { names = tables(); } catch { names = null; }
 	if (!names || typeof names.get !== 'function') return verb + ' ?';
 	const key = verb === 'UPDATE' ? 'UPDATE' : verb === 'INSERT' || verb === 'REPLACE' ? 'INTO' : 'FROM';
 	let depth = 0;

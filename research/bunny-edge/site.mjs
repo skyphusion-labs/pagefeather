@@ -28,7 +28,7 @@ import { pluginSmtp, smtpPluginRelay } from '../../runtime/plugin-smtp.mjs';
 import { createDenoSmtpDial } from '../../runtime/deno/smtp.mjs';
 import { deadMailCount, drainMail, enqueueMail, mailConfig, prepareOutbox, siteMailId } from './mail-outbox.mjs';
 import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
-import { qstashConfig, qstashJob, wakeCron } from './qstash.mjs';
+import { qstashConfig, qstashJob } from './qstash.mjs';
 import { createRedisObjectCache, redisCacheConfig } from './redis-cache.mjs';
 import { allowGuestResponse, guestCache, guestHeaders, guestRequest, guestResponse, stripGuestMarker } from './guest-cache.mjs';
 
@@ -72,7 +72,7 @@ export function config() {
 	const accessKey = Deno.env.get('BUNNY_STORAGE_ACCESS_KEY');
 	const media = endpoint || accessKey ? createBunnyStorage(endpoint, accessKey) : null;
 	const engineOnly = Deno.env.get('PROBE_ENGINE_ONLY') === '1';
-	const { cron, wake } = qstashConfig(Deno.env, engineOnly);
+	const { cron } = qstashConfig(Deno.env, engineOnly);
 	const redis = redisCacheConfig(Deno.env);
 	if (redis && engineOnly) throw new Error('Bunny Redis cache requires a WordPress site');
 	const cachePages = Deno.env.get('BUNNY_GUEST_CACHE') === '1';
@@ -97,7 +97,7 @@ export function config() {
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
 		publicAssets: release?.publicAssets ?? Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
-		cron, wake, redis, cachePages, cacheRelease: release?.id ?? Deno.env.get('SITE_ZIP_SHA256'), mail, smtpEnv,
+		cron, redis, cachePages, cacheRelease: release?.id ?? Deno.env.get('SITE_ZIP_SHA256'), mail, smtpEnv,
 		backup: snapshots ? createBunnyStorage(endpoint, accessKey, fetch, '_snapshots') : null,
 	};
 }
@@ -154,7 +154,7 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 		try { await prepareOutbox(sql, backend); }
 		finally { await sql.endRequest(); }
 	}
-	const jobs = { due: false, cronPhase: 'boot', pageDirty: false };
+	const jobs = { cronPhase: 'boot', pageDirty: false };
 	const smtpDial = smtpPluginRelay(smtpEnv) ? createDenoSmtpDial() : null;
 	const mediaState = { dbState: {}, env: { MEDIA: media }, stats: newStats() };
 	const beginRedisRequest = redis ? await createRedisObjectCache(redis, [origin, siteHash, salt]) : null;
@@ -179,13 +179,12 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 			jobs.cronPhase = parsed.m.bunnyCronPhase;
 			return '{}';
 		}
-		if (cron && parsed.ok && parsed.m.emailDue) { jobs.due = true; return '{"ok":true}'; }
+		// The next scheduled tick runs due work. The site holds no credential to ask for an earlier one.
+		if (cron && parsed.ok && parsed.m.emailDue) return '{"ok":true}';
 		if (mail && parsed.ok && parsed.m.email) {
 			const email = parsed.m.email;
 			try {
-				const result = await enqueueMail(sql, backend, mail, email, await siteMailId(origin, email));
-				jobs.due ||= Boolean(result.queued);
-				return JSON.stringify(result);
+				return JSON.stringify(await enqueueMail(sql, backend, mail, email, await siteMailId(origin, email)));
 			} catch { return '{"ok":false,"error":"Outbox write failed"}'; }
 		}
 		if (mail && parsed.ok && parsed.m.mailDead) return JSON.stringify({ ok: true, count: await deadMailCount(sql, backend) });
@@ -337,7 +336,6 @@ async function handleCron(request, url, settings) {
 					const requests = { assets: 0 };
 					runtime ??= await boot(settings, requests);
 					const { php, jobs, sql: phpSql, beginCacheRequest } = runtime;
-					jobs.due = false;
 					jobs.pageDirty = false;
 					jobs.cronPhase = 'boot';
 					phpSql.beginRequest('POST');
@@ -392,7 +390,7 @@ async function handleCron(request, url, settings) {
 	return tick === PHP_SHED ? responseJson({ error: 'busy' }, 503) : tick;
 }
 
-export async function handle(request, waitUntil) {
+export async function handle(request) {
 	const url = new URL(request.url);
 	if (url.pathname === '/_jobs/tick' || url.pathname === '/_jobs/snapshot') return handleCron(request, url, config());
 	const token = Deno.env.get('PROBE_TOKEN');
@@ -454,7 +452,6 @@ export async function handle(request, waitUntil) {
 			}
 			let page;
 			let calls;
-			jobs.due = false;
 			jobs.pageDirty = false;
 			try {
 				const headers = pageCache ? guestHeaders(request.headers) : Object.fromEntries(request.headers);
@@ -476,10 +473,6 @@ export async function handle(request, waitUntil) {
 			if (dialFailure) {
 				console.log(JSON.stringify({ event: 'bunny-mysql-unavailable', ...dialFailure }));
 				return responseJson({ error: 'mysql-unavailable', ...(operator ? dialFailure : {}) }, 503);
-			}
-			if (jobs.due && settings.wake && page.httpStatusCode < 500 && waitUntil) {
-				try { waitUntil(wakeCron(settings)); }
-				catch { console.log(JSON.stringify({ event: 'cron-wake-unavailable' })); }
 			}
 			const headers = new Headers();
 			for (const [name, values] of Object.entries(page.headers)) {

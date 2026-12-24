@@ -22,6 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 
+component_kind = import_module("component_kind")
 check = import_module("terraform-check")
 lifecycle = import_module("terraform-lifecycle")
 live = check.live
@@ -78,14 +79,23 @@ def bridge_settings(path, kind):
     return config
 
 
-def store_artifact(run, artifact, build):
+def component_digest(artifact, build, kind):
     if not re.fullmatch(r"[a-f0-9]{12}", build):
         raise ValueError("Supply the 12 hexadecimal digits embedded as WASI_BUILD_ID")
     with artifact.open("rb") as stream:
-        if not 8 <= os.fstat(stream.fileno()).st_size <= 100_000_000 or stream.read(8) != b"\0asm\r\0\x01\0":
+        size = os.fstat(stream.fileno()).st_size
+        if not 8 <= size <= 100_000_000 or stream.read(8) != b"\0asm\r\0\x01\0":
             raise ValueError("Supply a WebAssembly component of at most 100 MB")
+        expected = component_kind.section(kind, build)
+        stream.seek(max(8, size - len(expected)))
+        if stream.read() != expected:
+            raise ValueError(f"Expected component kind {kind} and build {build}. Rebuild with WASI_BUILD_ID")
         stream.seek(0)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def store_artifact(run, artifact, build, kind):
+    digest = component_digest(artifact, build, kind)
     destination = run / f"{digest}.wasm"
     if not destination.exists():
         with destination.open("xb") as output, artifact.open("rb") as stream:
@@ -165,11 +175,22 @@ def health(run, api, state, *, wait=False):
         checks = {
             "component": root["status"] == 200 and root["build"] == expected
                          and check.body_object(data).get("sqlite_result") == 323,
-            "private_gate": bare["status"] == 404,
+            **({"public_rehearsal": bare["status"] == 200} if state.get("wp_rehearsal")
+               else {"private_gate": bare["status"] == 404}),
             "wordpress": page["status"] == 200 and page["build"] == expected
                          and page["no_store"] and html.rstrip().endswith(b"</html>"),
         }
         checks = {name: {"passed": passed} for name, passed in checks.items()}
+    if state.get("split_assets"):
+        asset = asset_origin(run / "assets", api, expected)
+        bound = api.call(f"/apps/{deployment['app_id']}")["env"].get("PF_WASI_ASSET_ORIGIN")
+        if bound != asset:
+            raise ValueError("FastEdge asset binding differs from the owned deployment")
+        for path in ("wp-includes/js/dist/editor.min.js", "wp-admin/css/common.min.css",
+                     "wp-content/themes/twentytwentyone/style.css"):
+            response, data = check.request(origin, "/site/" + path)
+            checks[path] = {"passed": response["status"] == 200 and response.get("build") == expected
+                            and response.get("no_store") and bool(data)}
     result = {"origin": origin, "kind": state["kind"], "build": version["build"], **deployment, "checks": checks}
     print(json.dumps(result))
     if not all(item["passed"] for item in checks.values()):
@@ -237,16 +258,7 @@ def find_pending_secret(api, name):
     raise ValueError("Cannot verify the complete FastEdge secret search")
 
 
-def add(run, api, token, args):
-    config = bridge_settings(args.bridge_config, args.kind)
-    if args.kind == "sqlite":
-        probe = Request(config["origin"] + "/fixture", headers={"Authorization": "Bearer " + config["secret"],
-                                 "User-Agent": "Pagefeather-WASI-fixture/1.0"})
-        with live.HTTP.open(probe, timeout=12) as response:
-            if response.status != 204 or response.headers.get("ETag") != '"0"':
-                raise ValueError("SQLite add needs a fresh, dedicated snapshot relay")
-    version = store_artifact(run, args.artifact, args.build)
-    (run / "probe").write_text(secrets.token_hex(32) + "\n")
+def init_scope(run):
     scope = run / "terraform"
     scope.mkdir(mode=0o700)
     for filename in ("main.tf", "versions.tf", ".terraform.lock.hcl"):
@@ -254,8 +266,68 @@ def add(run, api, token, args):
     with (run / "terraform.log").open("a") as stream:
         subprocess.run(["terraform", "init", "-input=false", "-lockfile=readonly"], cwd=scope,
                        stdout=stream, stderr=stream, check=True)
+    return scope
+
+
+def asset_origin(run, api, build, *, wait=False):
+    state = json.loads((run / "site.json").read_text())
+    origin, deployment, version = deployed(run, api, state)
+    if version["build"] != build:
+        raise ValueError("Asset and PHP builds must match")
+    state["deployment"] = {key: deployment[key] for key in lifecycle.IDENTITIES.values()}
+    write_json(run / "site.json", state)
+    if wait:
+        live.wait_for_served_build(origin, build)
+    root, _ = check.request(origin, "/")
+    direct, _ = check.request(origin, "/site/wp-includes/js/dist/editor.min.js")
+    if root.get("build") != build or root["status"] != 200 or direct["status"] != 404:
+        raise ValueError("Expected the matching private FastEdge asset build")
+    return origin
+
+
+def add_assets(run, api, token, artifact, build, durable_id):
+    with workspace(run, True) as assets:
+        version = store_artifact(assets, artifact, build, "assets")
+        scope = init_scope(assets)
+        # The parent owns the shared secret. Destroy both apps before that secret.
+        state = {"kind": "assets", "name": "pagefeather-wasi-" + secrets.token_hex(6),
+                 "versions": [version], "secret_ids": {}, "previous": None}
+        write_json(assets / "site.json", state)
+        write_json(scope / "deployment.auto.tfvars.json", {
+            "name": state["name"], "artifact": str(assets / version["path"]),
+            "secret_ids": {"PF_DURABLE_SECRET": durable_id},
+            "environment": {"PF_WASI_SITE": "1", "PF_WASI_ASSETS_ONLY": "1"},
+        })
+        terraform_apply(assets, token, version)
+        return asset_origin(assets, api, build, wait=True)
+
+
+def add(run, api, token, args):
+    rehearsal = getattr(args, "wp_rehearsal", False) is True
+    if rehearsal and (os.getenv("CONFORMANCE") != "on" or os.getenv("THROWAWAY") != "1"
+                      or args.kind != "sqlite" or not args.wordpress
+                      or not (args.wordpress / "wp-content/mu-plugins/pf-conformance-throwaway.php").is_file()):
+        raise ValueError("A public rehearsal requires the isolated conformance build and a fresh SQLite relay")
+    assets = getattr(args, "assets_artifact", None)
+    if assets and not rehearsal:
+        raise ValueError("Split assets require a WordPress rehearsal")
+    version = store_artifact(run, args.artifact, args.build, "rehearsal" if rehearsal else "normal")
+    if assets:
+        # Reject a swapped pair before provisioning shared secrets. Verify again when staging.
+        component_digest(assets, args.build, "assets")
+    config = bridge_settings(args.bridge_config, args.kind)
+    if args.kind == "sqlite":
+        probe = Request(config["origin"] + "/fixture", headers={"Authorization": "Bearer " + config["secret"],
+                                 "User-Agent": "Pagefeather-WASI-fixture/1.0"})
+        with live.HTTP.open(probe, timeout=12) as response:
+            if response.status != 204 or response.headers.get("ETag") != '"0"':
+                raise ValueError("SQLite add needs a fresh, dedicated snapshot relay")
+    (run / "probe").write_text(secrets.token_hex(32) + "\n")
+    scope = init_scope(run)
     state = {"kind": args.kind, "name": "pagefeather-wasi-" + secrets.token_hex(6),
              "versions": [version], "secret_ids": {}, "previous": None}
+    if rehearsal:
+        state["wp_rehearsal"] = True
     if args.kind == "mysql":
         state["mysql"] = {field: config[field] for field in ("database", "marker", "title")}
     write_json(run / "site.json", state)
@@ -268,9 +340,17 @@ def add(run, api, token, args):
         write_json(run / "site.json", state)
     mode = "PF_WASI_SITE" if args.kind == "sqlite" else "PF_WASI_MYSQL"
     origin_env = "PF_DURABLE_ORIGIN" if worker_origin.fullmatch(config["origin"]) else "PF_MYSQL_ORIGIN"
+    environment = {mode: "1", "PF_WASI_BINARY_SEED": "1", origin_env: config["origin"]}
+    if rehearsal:
+        environment.update(PF_WASI_PUBLIC_SITE="1", USE_ZEND_ALLOC="0")
+    if assets:
+        state["split_assets"] = True
+        write_json(run / "site.json", state)
+        environment["PF_WASI_ASSET_ORIGIN"] = add_assets(
+            run / "assets", api, token, assets, args.build, state["secret_ids"]["PF_DURABLE_SECRET"])
     write_json(scope / "deployment.auto.tfvars.json", {
         "name": state["name"], "artifact": str(run / version["path"]), "secret_ids": state["secret_ids"],
-        "environment": {mode: "1", "PF_WASI_BINARY_SEED": "1", origin_env: config["origin"]},
+        "environment": environment,
     })
     terraform_apply(run, token, version)
     origin = health(run, api, state, wait=True)
@@ -296,6 +376,12 @@ def remove(run, api, token, state):
         for collection, field in (("apps", "app_id"), ("binaries", "binary_id")):
             if api.call(f"/{collection}/{int(deployment[field])}", absent=True) is not None:
                 raise ValueError("A resource recorded in site.json still exists after removal")
+    if state.get("split_assets") and (run / "assets/site.json").is_file():
+        with workspace(run / "assets", False) as assets:
+            child = json.loads((assets / "site.json").read_text())
+            if child["kind"] != "assets" or child["secret_ids"] or child.get("split_assets"):
+                raise ValueError("Unexpected asset deployment receipt")
+            remove(assets, api, token, child)
     for key, secret in tuple(state["secret_ids"].items()):
         name = secret_name(state, key)
         secret = find_pending_secret(api, name) if secret is None else secret
@@ -324,7 +410,13 @@ def main():
     parser.add_argument("--artifact", type=Path)
     parser.add_argument("--build")
     parser.add_argument("--wordpress", type=Path)
+    parser.add_argument("--assets-artifact", type=Path, help="Matching WordPress rehearsal asset component")
+    parser.add_argument("--wp-rehearsal", action="store_true", help="Publish a disposable WordPress conformance site")
     args = parser.parse_args()
+    if args.assets_artifact and not args.wp_rehearsal:
+        parser.error("--assets-artifact requires --wp-rehearsal")
+    if args.wp_rehearsal and args.command != "add":
+        parser.error("--wp-rehearsal applies only to add")
     if args.command in ("add", "update") and (not args.artifact or not args.build):
         parser.error("Add and update need --artifact and --build")
     if args.command == "add" and (not args.kind or not args.bridge_config
@@ -337,6 +429,8 @@ def main():
             if args.command == "add":
                 return add(run, api, args.gcore_token_file, args)
             state = json.loads((run / "site.json").read_text())
+            if state["kind"] == "assets":
+                raise ValueError("Operate the asset component through its parent run")
             if args.command == "check":
                 return health(run, api, state)
             if args.command == "setup":
@@ -345,11 +439,19 @@ def main():
                 return setup_sqlite(run, health(run, api, state), args.wordpress)
             if args.command == "remove":
                 return remove(run, api, args.gcore_token_file, state)
+            if state.get("split_assets"):
+                raise ValueError("Recreate the disposable pair to change its build")
+            kind = "rehearsal" if state.get("wp_rehearsal") is True else "normal"
+            if args.command == "update":
+                version = store_artifact(run, args.artifact, args.build, kind)
             _, _, current = deployed(run, api, state)
-            pending = state.get("pending")
-            previous = pending["prior"] if pending and current == pending["candidate"] else state["previous"]
-            version = (store_artifact(run, args.artifact, args.build) if args.command == "update"
-                       else previous)
+            if args.command == "rollback":
+                pending = state.get("pending")
+                version = pending["prior"] if pending and current == pending["candidate"] else state["previous"]
+                if version is not None:
+                    digest = component_digest(run / version["path"], version["build"], kind)
+                    if version["path"] != f"{digest}.wasm":
+                        raise ValueError("The rollback component differs from the recorded version")
             if version is not None:
                 version = recorded_version(state["versions"], version)
             if version is None or version["path"] == current["path"] or version["build"] == current["build"]:

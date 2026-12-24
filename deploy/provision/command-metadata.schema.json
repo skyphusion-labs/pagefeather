@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Pagefeather command metadata version 1",
+  "title": "Pagefeather command metadata version 2",
   "type": "object",
   "properties": {
     "metadataVersion": {
-      "const": 1
+      "const": 2
     },
     "argvRule": {
       "type": "string"
@@ -24,6 +24,7 @@
             "enum": [
               "read",
               "write",
+              "local-write",
               "destructive",
               "unknown"
             ]
@@ -258,6 +259,12 @@
                             "shared",
                             "unclassified"
                           ]
+                        },
+                        "preflightExposure": {
+                          "const": "remote-preflight"
+                        },
+                        "addExposure": {
+                          "const": "remote-add"
                         }
                       },
                       "required": [

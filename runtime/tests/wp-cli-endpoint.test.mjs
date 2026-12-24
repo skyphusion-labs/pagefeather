@@ -587,3 +587,32 @@ function fakePhp(files, cli) {
 	};
 	return php;
 }
+
+test('#3876 operator paths refuse an unrecovered writer inside the PHP lock', async (t) => {
+	const { fetchRuntimeObject } = await import('../index/object-request.mjs');
+	const keys = await testKeys();
+	const jwt = await signJwt(keys.privateKey, payload({ exp: Math.floor(Date.now() / 1000) + 600 }));
+	for (const path of ['/_pf/wp-cli', '/_dbsnapshot', '/_dbexport', '/_dbimport?replace=1']) {
+		await t.test(path, async () => {
+			let locked = false, recoveries = 0, effects = 0;
+			const effect = () => { effects++; throw new Error('unexpected operator work'); };
+			const storage = { sql: { exec: effect }, getAlarm: async () => Date.now() + 10000, get: async () => null, put: effect, transactionSync: effect };
+			const obj = { env: env({ DB_IN_DO: 'on', SPIKE_TOKEN: 'local-spike-token', DEV_LOCAL: '1',
+				WP_CLI_DEV_KEYS_B64: btoa(JSON.stringify([keys.pub])), SNAPSHOT_TOKEN: TOKEN, MEDIA: { put: effect } }),
+				ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
+			const log = { recover() { if (locked) recoveries++; throw new Error('marker unavailable'); },
+				stranded: () => true };
+			const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, phpLock: { configure() {} }, undo: () => log,
+				siteOrigin: () => 'https://shop.example.com', wpCliRuntime: { boot: effect, dropRuntimeIdle: effect },
+				async withPhp(fn) { locked = true; try { return await fn(); } finally { locked = false; } } };
+			const headers = { 'x-spike-token': 'local-spike-token', 'x-snapshot-token': TOKEN, 'x-wp-public-origin': 'https://shop.example.com', 'Cf-Access-Jwt-Assertion': jwt };
+			const req = new Request('https://shop.example.com' + path, { headers, ...(path === '/_dbexport' ? {} :
+				{ method: 'POST', body: '{"argv":["option","get","siteurl"]}' }) });
+			const response = await fetchRuntimeObject.call(obj, state, req);
+			assert.equal(response.status, 503);
+			assert.equal(response.headers.get('retry-after'), '1');
+			assert.equal(recoveries, 1);
+			assert.equal(effects, 0);
+		});
+	}
+});

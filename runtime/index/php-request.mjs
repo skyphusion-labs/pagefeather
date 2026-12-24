@@ -12,12 +12,12 @@ import { phpSourcePath } from '../php-source-guard.mjs';
 import { adminPathRefusal, handoffUrl } from '../access-gate.mjs';
 import { perfHeadersAllowed } from '../perf-headers.mjs';
 import { createTrace as createQueryTrace } from '../qtrace.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader } from '../write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape as defaultShape, failedStatements as defaultFailures, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader } from '../write-loss.mjs';
 import { failedAnswerCount } from '../mail-gate.mjs';
 import { ledgerOn } from '../mem-ledger.mjs';
 import { recycleLine, recycleDecision } from '../recycle-line.mjs';
-import { runCron } from './cron.mjs';
-import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget } from './object-cache.mjs';
+import { cronLostWrites, runCron } from './cron.mjs';
+import { OBJECT_CACHE_BYTES, objectCacheBulkChange, ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { dbConnStats, shapeTableNames } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending, emailDueToCron } from './email.mjs';
 import { routeClass } from '../file-trace.mjs';
@@ -40,6 +40,7 @@ import { memfsHeld, fsSampleWhy } from '../memfs-held.mjs';
 
 export async function handleInner(workerState, req, env, url, spikeOk, maxBody, ctx) {
 	const {
+		sqlShape = defaultShape, failedStatements = defaultFailures,
 		ENGINE_RECYCLE_MIB, BUNDLE_BUFFERS, OPCACHE_BOOT, OPCACHE_REMOTE, SITE_REMOTE, dbState, oc,
 		versionsGuard, stats, rt, reuseActive, dropRuntime, dropRuntimeIdle, memIdOf, sqlMeter,
 		heapSnap, HEAP_PHP_PROBE, ledgerSnapshot, ledgerLog, ISOLATE_ID, siteOrigin, callTag,
@@ -111,7 +112,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				if (res === TIMED_OUT) sendBounded = true;
 				else sent = res;
 			}
-			return new Response(JSON.stringify({ ...r, drained, sent, mail: mail.counts, lostWrites: mail.lostWritesSeen(), ...(sendBounded ? { sendBounded: true } : {}) }), { headers: { 'content-type': 'application/json' } });
+			return new Response(JSON.stringify({ ...r, drained, sent, mail: mail.counts, lostWrites: cronLostWrites(r, mail), ...(sendBounded ? { sendBounded: true } : {}) }), { headers: { 'content-type': 'application/json' } });
 		}
 		if (url.pathname === '/_activate') {
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
@@ -419,6 +420,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					host: hostFromOrigin(env.SITE_ORIGIN) || hostFromOrigin(url.origin),
 				}));
 				let out, errors;
+				// #3851: the installer must not read an older database's values. #4016: it does not run when the token stays.
+				if (!(await objectCacheBulkChange(oc))) return Response.json({ errors: 'The object cache token could not be changed, so the install did not run.', out: '', bootMs, ms: Date.now() - t0, d1: delta() }, { status: 503 });
 				try {
 					const r = await php.run({ code: INSTALL });
 					out = r.text;
@@ -434,9 +437,11 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// runtime ran the previous php.run's code) was
 				// internal/eval.php in OPcache, fixed by its blacklist (#294). A runtime over the recycle line
 				// is still recycled by the next request's run, as any other one is.
-				objectCacheClear(oc); // the database changed outside WordPress's cache
+				const moved = await objectCacheBulkChange(oc); // the database changed outside WordPress's cache
 				const tail = out.length > 6000 ? out.slice(-6000) : out;
-				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: String(errors).slice(0, 4000), d1: delta() });
+				// #4016: a 503 makes the caller ask again, and that request changes the token before it answers "already".
+				const notMoved = moved ? '' : 'The install ran, but the object cache token could not be changed afterwards. Run it again.\n';
+				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: (notMoved + String(errors)).slice(0, 4000), d1: delta() }, { status: moved ? 200 : 503 });
 			}
 			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
 			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
@@ -544,7 +549,6 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// is the platform's, so the frame is rolled back now, as the next isolate's recover() would (undo-log.mjs).
 				let rb = null;
 				try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-				try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 				if (rb) console.log(JSON.stringify({ m: 'frame-rolled-back', at: 'reset-failure', req: rb.req, undone: rb.undone, points: rb.points, path: url.pathname, ...(await memIdOf(req, env)) }));
 				const json = wantsJson(url.pathname, url.search, req.headers.get('accept'));
 				// "Nothing was saved" only on the proof, the frame's own row as /_frame reads it (#352).
@@ -583,7 +587,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// #795, by FAILURE CLASS (write-loss.mjs PLATFORM_FAILURE). A PLATFORM failure other than the reset (busy, out of
 			// memory, disk full, a timeout...) is never answered as a success: PHP saw an empty or unapplied result that was
 			// not the truth. What the request cached is not kept (#766); a failed READ rolls the frame back (#794's
-			// boundary); the answer is the visible failure, retryable when nothing was saved. A DETERMINISTIC error (the
+			// boundary). Only read methods get retry advice when no database write survived (#3969). A DETERMINISTIC error (the
 			// statement itself is wrong: no such table, syntax, the LIKE cap) goes back to WordPress through wpdb's error
 			// path, as MySQL's does: no 5xx (a retry would fail forever), its cache writes from a failed read dropped, and
 			// the answer never edge-cached (pageCacheHeaders below). Every failed statement is logged, its shape only.
@@ -597,12 +601,11 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					let rb = null;
 					if (readFailed(d.failures)) {
 						try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-						try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 					}
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true; // #1039
 					const saved = (rb ? !(filesGone && frameProvesRollback(fr)) : wrote) || writeOutcomeUnknown(d.failures); // #1178
-					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved);
+					const sf = statementFailureResponse(d.failures.length, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
 					console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'platform', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					if (purgeRetry && saved) purgeRetry(); // #1007: a saved write changed pages, so their purge is asked again
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });
@@ -628,7 +631,6 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					let rb = null;
 					try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-					try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
 					const saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote;
@@ -806,7 +808,9 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
-			try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (err) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((err && err.message) || err).slice(0, 160) })); }
+			// #3819: say with fixed values that a PHP run threw, and whether its memory had been refused a growth.
+			const failed = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null;
+			console.error(JSON.stringify({ m: 'php-run-threw', wasmMiB: failed ? Math.round(failed.HEAPU8.length / 1048576) : null, refusedMiB: Math.round(((failed && failed.pfGrowRefused) || 0) / 1048576), rtServed: rt.runtimeServed, ...callTag(ctx) }));
 			if (rt.bootPromise) workerState.runtimeDrops++;
 			dropRuntime(); // a failed runtime is not reused
 			// The stack names internal paths. It goes to the tail log for every caller, never to the body,

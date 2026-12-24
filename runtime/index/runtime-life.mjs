@@ -1,6 +1,15 @@
 // Retire and reuse the Worker runtime using its caller-owned state.
 import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
+import { objectCacheBulkChange } from './object-cache.mjs';
+
+// #3819: PHP can hold 4,096 files open (the loader's FS.MAX_OPEN_FDS). The rest is room for the files one run opens itself.
+export const OPEN_FILES_LINE = 3072;
+function openFiles(M) {
+	const streams = M.FS?.streams;
+	if (!streams || streams.length < OPEN_FILES_LINE) return 0; // the usual case, without a count
+	return streams.reduce((n, s) => (s ? n + 1 : n), 0);
+}
 
 export function createRuntimeLife(rt, ctx) {
 	// #1177: a runtime is booted or booting in this isolate, so a local run adds no boot.
@@ -22,15 +31,15 @@ export function createRuntimeLife(rt, ctx) {
 		// call in flight, then one macrotask so the settled calls' JS continuations are done with the heap, then pfDead,
 		// after which the loader refuses it every new call. The retirer calls this only on a clean reap (no PHP run
 		// executing). The offer is the spare's pending offer, so the next boot waits for it (bounded).
-		// With reuse off nothing here changes what the runtime does: the loader installed no guards (#598 condition 2).
-		const on = reuseActive();
+		// A SQLite reset also has loader guards even with ordinary recycle reuse off.
+		const on = reuseActive() || (rt.resetting && rt.resetReuse?.());
 		if (M && on) {
 			const mem = rt.memOf.get(php);
 			// current (#705 finding 1): a runtime was instantiated AFTER this one was dropped. It runs on a memory of
 			// its own, so this one would be held beside it for its whole life: never kept. (A runtime with no drop
 			// recorded, an orphan boot, counts as current: fail safe.)
 			const droppedAt = rt.droppedAtSerial.get(php);
-			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.runtimeSerial }).then((why) => {
+			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.memoryPool ? rt.memoryPool.serial : rt.runtimeSerial }).then((why) => {
 				rt.lastSpareOffer = why;
 				console.log(JSON.stringify({ m: 'mem-reuse', offer: why, spareMiB: rt.spare.mib }));
 			}));
@@ -55,6 +64,28 @@ export function createRuntimeLife(rt, ctx) {
 		rt.bootPromise = null;
 		rt.retirer.retire(held);
 	}
+	// #3819: at the end of every PHP run (withPhp). The loader notes a memory growth it was refused (vendor loader,
+	// prepare.sh). A malloc in PHP then failed and PHP can be left damaged: the next request on it died with "null
+	// function". A step retried smaller can still succeed; the memory is at its limit either way. So this runtime serves
+	// nothing more, whatever the answer was, for a request, a cron leg or a command, and with PHP_RECYCLE=off too.
+	// The same place replaces a runtime that is running out of files: an engine without the php_wasm.c fix (engine/README.md)
+	// leaves two open per run, and at 4,096 every later run on it answers 500.
+	// True when this call dropped the runtime; false when it is fine, or was dropped already.
+	function dropSpent(tag) {
+		const held = rt.lastBootedPhp;
+		const M = held ? held[__private__dont__use] : null; // exit() deletes it
+		if (!M) return false;
+		const refused = M.pfGrowRefused || 0;
+		if (refused) console.error(JSON.stringify({ m: 'php-grow-refused', wasmMiB: Math.round(M.HEAPU8.length / 1048576), wantedMiB: Math.round(refused / 1048576), rtServed: rt.runtimeServed, tag }));
+		if (rt.droppedAtSerial.has(held)) return false;
+		if (!refused) {
+			const files = openFiles(M);
+			if (files < OPEN_FILES_LINE) return false;
+			console.log(JSON.stringify({ m: 'php-files-recycle', openFiles: files, rtServed: rt.runtimeServed, tag }));
+		}
+		dropRuntime();
+		return true;
+	}
 	// #705 (findings 1, 2): a drop at the START of a request, before it has run anything on that runtime. When this
 	// request's own run is the only one executing, nothing can be using the runtime, so it is released NOW: its memory
 	// can be the spare of the boot that follows in this request, and is not left alive beside it until the request ends.
@@ -64,21 +95,31 @@ export function createRuntimeLife(rt, ctx) {
 		dropRuntime();
 		if (held && reuseActive()) rt.retirer.releaseNow(held); // #724 review, finding 3: with reuse off, queued as main
 	}
-	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRuntimeIdle };
+	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropSpent, dropRuntimeIdle };
 }
 
 // One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
 // The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
-export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle }) {
+export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc }) {
 	const { runWpCli } = await import('../wp-cli-run.mjs');
 	return withPhp(async () => {
-		dropRuntimeIdle();
-		const booted = await boot(origin);
+		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
+		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
+		let result, moved;
 		try {
-			return await runWpCli(booted.php, argv, ctl || {});
+			dropRuntimeIdle();
+			const booted = await boot(origin);
+			try {
+				result = await runWpCli(booted.php, argv, ctl || {});
+			} finally {
+				dropRuntime();
+			}
 		} finally {
-			dropRuntime();
+			moved = await objectCacheBulkChange(oc);
 		}
+		if (moved) return result;
+		// #4016: the command ran, so its output stays, and the answer says what did not happen.
+		return { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The command ran, but the object cache token could not be changed afterwards, so old cached values can be read. Run wp cache flush.\n` };
 	});
 }

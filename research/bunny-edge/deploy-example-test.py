@@ -21,6 +21,28 @@ example = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(example)
 
 
+class FakeScriptEnv:
+    """The variables and secrets of one Edge Script, as the Bunny API serves them."""
+    def __init__(self, secrets=None):
+        self.secrets = dict(secrets or {})
+        self.variables = {}
+        self.calls = []
+        self.failure = None
+
+    def __call__(self, method, path, *, body=None, statuses=(200,)):
+        self.calls.append((method, path))
+        if method == 'DELETE':
+            if self.failure == 'delete-fails':
+                raise RuntimeError('DELETE api.bunny.net returned HTTP 500')
+            if self.failure != 'delete-ignored':
+                kind, identifier = path.split('/')[-2:]
+                del getattr(self, kind)[int(identifier)]
+            return 204, None
+        if path.endswith('/secrets'):
+            return 200, {'Secrets': [{'Id': key, 'Name': name} for key, name in self.secrets.items()]}
+        return 200, {'EdgeScriptVariables': [{'Id': key, 'Name': name} for key, name in self.variables.items()]}
+
+
 class ExampleTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -120,7 +142,8 @@ class ExampleTest(unittest.TestCase):
         example.private_write(self.directory / 'site.env', 'PROBE_TOKEN=local-test-token\n')
         with (patch.object(self.run, 'prepare_site') as prepare,
               patch.object(self.run, 'install_database') as database,
-              patch.object(self.run, 'publish_initial') as publish):
+              patch.object(self.run, 'publish_initial') as publish,
+              patch.object(self.run, 'bunny_api', FakeScriptEnv())):
             self.run.up(SimpleNamespace(resume=True, font=None), [])
         prepare.assert_not_called()
         database.assert_not_called()
@@ -271,7 +294,111 @@ class ExampleTest(unittest.TestCase):
         def build(directory, metadata):
             (directory / 'wordpress.mjs').write_text(metadata)
 
+        self.api = FakeScriptEnv()
+        self.run.bunny_api = self.api
         return candidate, build
+
+    # GHSA-qrp2-f3g6-rjc8: the site never holds the operator's QStash API token.
+    def install_with_token(self, *, resume=False, stale=False, api=None):
+        token = 'sentinel-qstash-account-token'
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).write_bytes(b'fixture')
+        ca = self.directory / 'ca.pem'
+        ca.write_text('-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n')
+        run_dir = self.directory / 'run'
+        run_dir.mkdir()
+        self.run.directory = run_dir
+        args = SimpleNamespace(assets=self.directory, azure_ca=ca, workstation_ip='192.0.2.8', font=None,
+                               public_assets=None, wordpress_only=True, qstash_token=token,
+                               qstash_region='eu-central-1', qstash_external_schedules=False, snapshot=False,
+                               cron='*/2 * * * *', resume=resume,
+                               qstash_keys={'current': 'current-test-key', 'next': 'next-test-key'})
+        credentials = {'host': 'db.mysql.database.azure.com', 'port': 3306, 'user': 'pfwp',
+                       'database': 'wordpress', 'password': 'test-only-password'}
+        if stale:
+            # What an interrupted install by an older release leaves behind.
+            self.run.state.update(install_prepared=True, install_database_ready=True, script_id=7,
+                                  origin='https://test.bunny.run')
+            example.private_write(run_dir / 'site.env', f'PROBE_TOKEN=probe\nQSTASH_WAKE_TOKEN={token}\n'
+                                  'QSTASH_CURRENT_SIGNING_KEY=current-test-key\n')
+        pushed = []
+
+        def bunny(*call):
+            if call[:3] == ('scripts', 'env', 'push'):
+                pushed.append((Path(call[3]).read_text(), call[-1].split(',')))
+
+        script = {'id': 7, 'hostname': 'https://test.bunny.run'}
+        asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
+        media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
+        with (patch.object(self.run, 'provision_azure', return_value=credentials),
+              patch.object(self.run, 'provision_bunny', return_value=(script, asset, media)),
+              patch.object(self.run, 'bunny', side_effect=bunny),
+              patch.object(self.run, 'bunny_api', api or FakeScriptEnv()),
+              patch.object(example, 'command'),
+              patch.object(example, 'http', return_value=(200, b'Pagefeather Bunny research')),
+              patch.object(self.run, 'jobs') as jobs, patch('sys.stdout', io.StringIO())):
+            self.run.up(args, [])
+        jobs.assert_called_once_with('start', token, 'eu-central-1', cron='*/2 * * * *', snapshot=False)
+        return token, run_dir, pushed
+
+    def assert_token_absent(self, token, run_dir, pushed):
+        encoded = base64.b64encode(token.encode()).decode()
+        (content, secret_names), = pushed
+        for text in (content, *(path.read_text(errors='replace') for path in run_dir.rglob('*') if path.is_file())):
+            self.assertNotIn(token, text)
+            self.assertNotIn(encoded, text)
+        self.assertNotIn('QSTASH_WAKE_TOKEN', secret_names)
+        self.assertIn('QSTASH_CURRENT_SIGNING_KEY=current-test-key', content)
+
+    def test_no_site_variable_secret_or_run_file_holds_the_qstash_api_token(self):
+        self.assert_token_absent(*self.install_with_token())
+
+    def test_resume_of_an_older_install_neither_pushes_nor_keeps_the_token(self):
+        api = FakeScriptEnv(secrets={11: 'QSTASH_WAKE_TOKEN', 12: 'PROBE_TOKEN'})
+        self.assert_token_absent(*self.install_with_token(resume=True, stale=True, api=api))
+        self.assertEqual(api.secrets, {12: 'PROBE_TOKEN'})
+
+    def test_update_removes_the_old_token_secret_reads_it_back_and_repeats_safely(self):
+        candidate, build = self.release_fixture()
+        self.api.secrets.update({11: 'QSTASH_WAKE_TOKEN', 12: 'QSTASH_CURRENT_SIGNING_KEY'})
+        self.api.variables.update({21: 'QSTASH_WAKE_TOKEN', 22: 'PROBE_DB'})
+        example.private_write(self.directory / 'site.env', 'PROBE_DB=mysql\nQSTASH_WAKE_TOKEN=sentinel\n')
+        with patch('sys.stdout', io.StringIO()) as out:
+            example.SiteReleases(self.run, build).update(candidate, None)
+        self.assertEqual(self.api.secrets, {12: 'QSTASH_CURRENT_SIGNING_KEY'})
+        self.assertEqual(self.api.variables, {22: 'PROBE_DB'})
+        self.assertEqual(self.api.calls[-2:], [('GET', '/compute/script/7/secrets'), ('GET', '/compute/script/7')])
+        self.assertEqual((self.directory / 'site.env').read_text(), 'PROBE_DB=mysql\n')
+        self.assertEqual((self.directory / 'site.env').stat().st_mode & 0o777, 0o600)
+        self.assertIn('rotate the QStash token', out.getvalue())
+        # A second run, and a site that never had it: no delete and no message.
+        self.api.calls.clear()
+        with patch('sys.stdout', io.StringIO()) as out:
+            example.SiteReleases(self.run, build).update(candidate, None)
+        self.assertNotIn('DELETE', [method for method, _ in self.api.calls])
+        self.assertNotIn('rotate', out.getvalue())
+
+    def test_update_does_not_switch_or_succeed_when_the_token_secret_stays(self):
+        candidate, build = self.release_fixture()
+        for failure in ('delete-fails', 'delete-ignored'):
+            with self.subTest(failure):
+                self.api.secrets.clear()
+                self.api.secrets[11] = 'QSTASH_WAKE_TOKEN'
+                self.api.failure = failure
+                with self.assertRaisesRegex(RuntimeError, 'Could not remove QSTASH_WAKE_TOKEN.*Run this command again'):
+                    example.SiteReleases(self.run, build).update(candidate, None)
+                self.run.bunny.assert_not_called()
+                self.assertEqual(self.run.state['current_release'], 'initial')
+                self.assertIsNone(self.run.state.get('pending_release'))
+
+    def test_keep_data_removal_stops_jobs_with_the_operator_token_and_scrubs_the_run_directory(self):
+        self.run.state['jobs'] = {'region': 'us-east-1'}
+        example.private_write(self.directory / 'site.env', 'PROBE_DB=mysql\nQSTASH_WAKE_TOKEN=sentinel\n')
+        with (patch.object(self.run, 'jobs') as jobs, patch.object(self.run, 'down_bunny'),
+              patch('sys.stdout', io.StringIO())):
+            self.run.down('operator-token', keep_data=True)
+        jobs.assert_called_once_with('stop', 'operator-token', 'us-east-1')
+        self.assertEqual((self.directory / 'site.env').read_text(), 'PROBE_DB=mysql\n')
 
     def test_release_update_and_rollback_preserve_the_previous_bundle(self):
         candidate, build = self.release_fixture()
@@ -679,6 +806,24 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(calls.count(('POST', '/shield/shield-zone')), 1)
         self.assertEqual(calls.count(('POST', '/shield/rate-limit')), 1)
 
+    def test_old_sqlite_refused_before_run_creation(self):
+        key = self.directory / 'key'
+        example.private_write(key, 'fixture-key')
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).write_bytes(b'fixture')
+        run = self.directory / 'fresh'
+        argv = ['deploy-example.py', 'up', str(run), '--assets', str(self.directory), '--sqlite',
+                '--bunny-key-file', str(key)]
+        with (patch.object(sys, 'argv', argv), patch('sqlite3.sqlite_version_info', (3, 34, 1)),
+              patch.object(example.shutil, 'which', return_value='fixture'),
+              patch.object(example, 'http') as http, patch.object(example.Deployment, 'up') as up,
+              patch('sys.stderr', io.StringIO()) as err):
+            self.assertNotEqual(example.main(), 0)
+        self.assertIn('SQLite 3.37.0', err.getvalue())
+        self.assertFalse(run.exists())
+        http.assert_not_called()
+        up.assert_not_called()
+
     def test_qstash_region_checked_before_run_creation(self):
         key, token = self.directory / 'key', self.directory / 'token'
         example.private_write(key, 'fixture-key')
@@ -695,6 +840,7 @@ class ExampleTest(unittest.TestCase):
         for responses in ([RuntimeError('HTTP 404 fixture-token')], [OSError('fixture-token')],
                           [schedules, RuntimeError('HTTP 403')], [schedules, (200, b'{}')], [schedules, keys]):
             with (self.subTest(responses=len(responses)), patch.object(sys, 'argv', argv),
+                  patch("sqlite3.sqlite_version_info", (3, 37, 0)),
                   patch.object(example.shutil, 'which', return_value='fixture'),
                   patch.object(example, 'http', side_effect=responses) as read,
                   patch.object(example.Deployment, 'up') as up, patch('sys.stderr', io.StringIO()) as err):

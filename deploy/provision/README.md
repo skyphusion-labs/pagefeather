@@ -133,7 +133,10 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   The registry entry recorded at add does not store them. They are not taken from
   `WFP_COMPAT` or from a file in the bundle directory. `--compat-date <YYYY-MM-DD>`
   and `--compat-flags <a,b>` change them on purpose and the command prints the old
-  and new values. A settings read (`GET .../settings`) is not used for this: it can
+  and new values. One flag is added to the live ones (#4408): `enable_request_signal`, when the
+  script lacks it and its compatibility date is before 2026-11-17, the date from which it is the
+  default. A `--compat-flags` list and a `disable_request_signal` flag are sent as given, and the
+  command warns that the site never learns that a client left. A settings read (`GET .../settings`) is not used for this: it can
   answer an older version (#1063). Measured on a live throwaway 2026-11-24 (docs/results.md row "#782 update round-trip").
 - `provision.mjs`: `removeNamespaceSite(ctx, opts)` is the ONE removal (#782). The CLI's `remove`, the demo
   reaper (`demo.mjs` `teardownDemoSite`) and the one-click undo (`deploy/oneclick/sites.mjs` `undoStore`, with
@@ -262,12 +265,12 @@ bucket (see `HARDENING.md`, bundle source).
 
 ## The `pagefeather` command (npm package shell)
 
-The same code runs as one command, with no clone: `npx pagefeather <command>`. Run it from the repository folder as `node bin/pagefeather.mjs <command>`.
+To list the commands without a clone, run `npx pagefeather@0.7.2 --help`. From a checkout, run `node bin/pagefeather.mjs --help`.
 
-- The standalone browser sign-in pilot uses the installed Wrangler CLI. Run `pagefeather auth login --profile work` in a terminal,
-  then `pagefeather auth status --profile work` to check the selected account. If the session can see several accounts,
+- The standalone browser sign-in pilot uses the installed Wrangler CLI. Run `pagefeather auth cloudflare login --profile work` in a terminal,
+  then `pagefeather auth cloudflare status --profile work` to check the selected account. If the session can see several accounts,
   set `CLOUDFLARE_ACCOUNT_ID` to the one you want. The status command only reads account information.
-- Run `pagefeather worker --profile work list` or `pagefeather worker --profile work add --kind wp <name>` to use that session.
+- Run `pagefeather site list --profile work` or `pagefeather site add <name> --profile work` to use that session.
   Use a Wrangler version with named profiles, the `auth token` command and OS credential storage, such as 4.107.0.
   Pagefeather requires that storage for interactive login and disables Wrangler telemetry and disk logs for these commands.
   The profile lives in Wrangler on your machine. Pagefeather reads the access token into memory for each run.
@@ -278,7 +281,7 @@ The same code runs as one command, with no clone: `npx pagefeather <command>`. R
   It requires `WFP_SAAS_ZONE_ID` and a Cloudflare API token with Workers KV Storage Read.
   Set `WFP_KV_ID` to select the map, or the CLI looks up `wp-wfp-sites` by title.
   For a Terraform-managed reference deployment, run `./deploy/wfp/site list` in the clone using the deployment's state backend.
-- `pagefeather onboard azure|external|planetscale ...` is `deploy/onboard/onboard.mjs`. `azure` needs an explicit host and placement. `vultr` is refused through the package: it runs Terraform from a folder the package does not ship. Use a clone for it.
+- `pagefeather db create azure|planetscale ...` or `pagefeather db attach external|aws|gcp ...` is `deploy/onboard/onboard.mjs`. `azure` needs an explicit host and placement. `vultr` is refused through the package: it runs Terraform from a folder the package does not ship. Use a clone for it.
 - `pagefeather --version` and `--help`.
 
 Rules:

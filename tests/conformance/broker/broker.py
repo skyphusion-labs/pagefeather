@@ -72,7 +72,7 @@ PS_ALLOWED_ACCESS = ("create_databases",)          # never delete_databases (TM-
 SLEEP = time.sleep
 CLOCK = time.time   # injectable, like SLEEP: the inventory deadline reads it
 RUN_RE = par.STEM_RE                                                # the PlanetScale helpers (unused this sprint) read these two names
-RUN_TOKEN_NAME = re.compile(par.TAG_PAT + r"[a-z]-b\d\d-(?:cf|ps)")
+RUN_TOKEN_NAME = re.compile(par.TAG_PAT + r"[a-z]-b[0-9]{2}-(?:cf|ps)")
 
 
 class _PerBox:
@@ -149,6 +149,15 @@ class _PerBox:
     def all(self):
         with self._lock:
             return list(self._by.values()) + [self._main]
+
+    def scan_values(self):
+        """Snapshot the credentials still held here, one box lock at a time."""
+        values, ids = [], []
+        for state in self.all():
+            with state["lock"]:
+                values.extend(state["tokvals"])
+                ids.extend(state["tokids"])
+        return values, ids
 
     def stems_live(self):
         with self._lock:
@@ -1196,6 +1205,8 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
     rot = load_rotation()
     inv = inventory(tok, mint, lb)
     rep = compare(inv, lb, scope=scope, rotation=rot)
+    for kind, entries in sorted(rep["declared"].items()):
+        log(stem or PREFIX, "class (b)", kind, "count", len(entries))
     g0 = hyperdrive_guard(inv)
     rep["deleted"] = {}
     rep["r2_not_empty"], rep["r2_list_refused"] = [], []
@@ -1314,7 +1325,7 @@ def parse_iso(s):
 def check_token_body(body, now):
     """The body the broker is about to POST: named for the sprint, ends in 24 h or less, in the future."""
     nm = str(body.get("name", ""))
-    m = re.fullmatch(r"(" + par.TAG_PAT + r"[a-z]-b\d\d)-cf", nm)
+    m = re.fullmatch(r"(" + par.TAG_PAT + r"[a-z]-b[0-9]{2})-cf", nm)
     if not m or not PREFIX or not m.group(1).startswith(PREFIX):
         raise Refused("token name %r is not <stem>-cf of a box of this lane" % nm)
     exp = body.get("expires_on")
@@ -2319,16 +2330,14 @@ def _s3():
     return e["BOX_R2_ENDPOINT"].rstrip("/"), e["BOX_R2_BUCKET"], e["BOX_R2_KEY_ID"], e["BOX_R2_SECRET"]
 
 
-def _sign(method, path, query, ep, kid, sec):
+def _sign(method, path, query, ep, kid, sec, *, stem):
     assert_split()   # before EVERY presign: the results account is not the job account
     if path != "/" + RESULTS_BUCKET and not path.startswith("/" + RESULTS_BUCKET + "/"):
         raise Refused("refused to presign a path outside the results bucket")
-    keypfx = "box/" + (PREFIX or "?")
-    if path == "/" + RESULTS_BUCKET:
-        if not str(query.get("prefix", "")).startswith(keypfx):
-            raise Refused("refused to presign a bucket list outside box/%s* (MUST 8)" % PREFIX)
-    elif not path.startswith("/" + RESULTS_BUCKET + "/" + keypfx):
-        raise Refused("refused to presign a key outside box/%s* (MUST 8)" % PREFIX)
+    keypfx = "box/" + _stem_of_lane(stem) + "/"
+    key = query.get("prefix", "") if path == "/" + RESULTS_BUCKET else path[len(RESULTS_BUCKET) + 2:]
+    if not isinstance(key, str) or not key.startswith(keypfx) or any(part in (".", "..") for part in key.split("/")):
+        raise Refused("refused to presign outside this box (MUST 8)")
     t = datetime.datetime.now(datetime.timezone.utc)
     amz, day = t.strftime("%Y%m%dT%H%M%SZ"), t.strftime("%Y%m%d")
     host = urllib.parse.urlsplit(ep).netloc
@@ -2345,10 +2354,10 @@ def _sign(method, path, query, ep, kid, sec):
     return "%s%s?%s&X-Amz-Signature=%s" % (ep, cpath, cq, sig)
 
 
-def s3(method, key=None, query=None):
+def s3(method, key=None, query=None, *, stem):
     ep, bucket, kid, sec = _s3()
     path = "/" + bucket + ("/" + key if key else "")
-    r = urllib.request.Request(_sign(method, path, query or {}, ep, kid, sec), method=method, headers={"User-Agent": UA})
+    r = urllib.request.Request(_sign(method, path, query or {}, ep, kid, sec, stem=stem), method=method, headers={"User-Agent": UA})
     try:
         with urllib.request.urlopen(r, timeout=60) as x:
             return x.status, x.read()
@@ -2358,8 +2367,8 @@ def s3(method, key=None, query=None):
         return 0, b""
 
 
-def s3_list(prefix):
-    c, body = s3("GET", None, {"list-type": "2", "prefix": prefix})
+def s3_list(prefix, stem):
+    c, body = s3("GET", None, {"list-type": "2", "prefix": prefix}, stem=stem)
     if c != 200:
         return None
     return re.findall(r"<Key>([^<]+)</Key>", body.decode("utf-8", "replace"))
@@ -2368,12 +2377,12 @@ def s3_list(prefix):
 def purge_prefix(prefix):
     if not isinstance(prefix, str) or not prefix.startswith("box/") or not prefix.endswith("/"):
         raise Refused("refused to purge a prefix outside the owned grammar")
-    _delete_stem_of_lane(prefix[4:-1])
-    keys = s3_list(prefix)
+    stem = _delete_stem_of_lane(prefix[4:-1])
+    keys = s3_list(prefix, stem)
     if keys is None or any(not k.startswith(prefix) for k in keys):
         return {"ok": False, "why": "list unreadable or outside the owned prefix"}
-    dels = {k: s3("DELETE", k)[0] for k in keys}
-    left = s3_list(prefix)
+    dels = {k: s3("DELETE", k, stem=stem)[0] for k in keys}
+    left = s3_list(prefix, stem)
     return {"ok": left == [], "deleted": len(dels), "left": left}
 
 
@@ -2668,6 +2677,8 @@ def preflight():
     global OWN_IDS, GROUPS, ALLOW, BASE_TOKEN_IDS
     assert_split()
     par.check_not_halted(RUN_ROOT, JOB_ACCT)
+    if "azure-admin.env" in INPUTS:
+        raise Refused("retired input azure-admin.env: use azure-admin-<server>.env for each planned server", code="inputs")
     for nm in REQUIRED_INPUTS:
         if not inp_has(nm):
             raise Refused("missing or empty input: %s" % nm, code="inputs")
@@ -2688,6 +2699,10 @@ def preflight():
         if isinstance(cfg_, dict) and cfg_.get("azure") is True:
             with _coded("azure-host"):
                 par.host_for_box(rin, stem_)   # Refused: an azure job with no sprint host
+                # Format 3 binds the Azure provider through the host map
+                # (preflight.host_problems). The receipt kind is SITE_KIND.
+                if rin["kinds"].get(j_) not in ("a", "approach-a"):
+                    raise Refused("job %s (box %s) needs a MySQL tier for Azure" % (j_, stem_), code="azure-host")
         elif j_ in (rin.get("hosts") or {}):
             raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, kind_), code="azure-host")
     if any(c.get("azure") for c in kinds.values()):
@@ -2881,7 +2896,7 @@ def release_creds(stem, keep_values=False):
         refuse_if_halted("release")
         cp = os.path.join(S, "creds", stem + ".env")
         rc, _out = box(stem, "release", stem, cp, timeout=4000)
-        c, _b = s3("GET", "box/%s/creds.env" % stem)
+        c, _b = s3("GET", "box/%s/creds.env" % stem, stem=stem)
         log(stem, "release rc", rc, "creds key read", c)
         try:
             os.unlink(cp)
@@ -2944,7 +2959,9 @@ def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None, *, azure_h
     _stem_of_lane(stem)
     rec = rec if rec is not None else {}
     with LIVE.using(LIVE.state(stem)):
-        sec, ids = secrets(list(extra_secrets) + list(LIVE["tokvals"]), LIVE["tokids"])
+        values, token_ids = LIVE.scan_values()
+        values.extend(extra_secrets)
+        sec, ids = secrets(values, token_ids)
         nd = needles(sec, ids)
         az = None
         if azure:
@@ -2953,7 +2970,7 @@ def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None, *, azure_h
                     raise Refused("Azure output scan needs a host or a verified receipt")
                 azure_host = par.host_for_box(RECEIPT["inner"], stem)
             az = load_azure_admin(azure_host)[AZ_SECRET_KEY]
-        req = required_secrets(list(extra_secrets) + list(LIVE["tokvals"]), LIVE["tokids"], az)
+        req = required_secrets(values, token_ids, az)
         if not control_ok(sec, nd, ids, required=req):
             halt_all("scan control failed")
             log(stem, "SCAN CONTROL FAILED")
@@ -3558,7 +3575,7 @@ def selftest(quiet=False):
             finally:
                 configure_lane(_lanes, "p")
         red("results: the lane's own bucket passes (the control for the three above)", assert_split() is True)
-        raises("results: _sign with the accounts equal", lambda: (globals().__setitem__("RESULTS_ACCT", JOB_ACCT), _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/mr1214p-b01/"}, "https://x.r2.cloudflarestorage.com", "k", "s"))[1])
+        raises("results: _sign with the accounts equal", lambda: (globals().__setitem__("RESULTS_ACCT", JOB_ACCT), _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/mr1214p-b01/"}, "https://x.r2.cloudflarestorage.com", "k", "s", stem="mr1214p-b01"))[1])
         configure_lane(_lanes, "p")
         raises("results: a declared user on the results account is refused at parse", lambda: par.parse_lanes(dict(synthetic_lanes_obj(os.path.join(tmp, "run")), declared={"l": {"account": SYN_LEAD["res"], "prefix": "mr1214l-", "parallel": 1, "owner": "#2549"}})))
         configure_lane(_lanes, "p")
@@ -3568,10 +3585,10 @@ def selftest(quiet=False):
         raises("results: the wrong bucket", lambda: check_results_target(ep, "mr1214w-results"))
         raises("results: the old bucket name", lambda: check_results_target(ep, "rc1212-box-results"))
         raises("results: http", lambda: check_results_target(ep.replace("https", "http"), RESULTS_BUCKET))
-        raises("results: _sign outside the bucket", lambda: _sign("GET", "/other-bucket/x", {}, ep, "k", "s"))
-        raises("results: _sign of a list outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/mr1214w-"}, ep, "k", "s"))
-        raises("results: _sign of a key outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET + "/box/mr1214w-b01/x", {}, ep, "k", "s"))
-        red("results: _sign of this lane's own key passes", _sign("GET", "/" + RESULTS_BUCKET + "/box/mr1214p-b01/x", {}, ep, "k", "s").startswith(ep))
+        raises("results: _sign outside the bucket", lambda: _sign("GET", "/other-bucket/x", {}, ep, "k", "s", stem="mr1214p-b01"))
+        raises("results: _sign of a list outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/mr1214w-"}, ep, "k", "s", stem="mr1214p-b01"))
+        raises("results: _sign of a key outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET + "/box/mr1214w-b01/x", {}, ep, "k", "s", stem="mr1214p-b01"))
+        red("results: _sign of this lane's own key passes", _sign("GET", "/" + RESULTS_BUCKET + "/box/mr1214p-b01/x", {}, ep, "k", "s", stem="mr1214p-b01").startswith(ep))
         pol_r = {"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.account.%s" % RESULTS_ACCT: "*"}, "permission_groups": [{"id": "g2"}]}]}
         raises("results: a policy names the results account", lambda: check_scopes(pol_r, gg, al, False))
         now = 1.8e9
@@ -3739,7 +3756,7 @@ def selftest(quiet=False):
                     b'"password": 123', b"mysql+pymysql://u:p@h", b"mysql -h h -pS3cret"):
             _, h_, p_ = release(None, {"a.txt": b"x " + lit + b" y\n"})
             red("password form %s" % lit.decode(), bool(p_) and h_ == 0)
-        # SHOULD 12: live_server_ref, one decoder at a time (direct calls on literal encodings); azure-admin.env; a binary member
+        # SHOULD 12: live_server_ref, one decoder at a time (direct calls on literal encodings); azure-admin-<server>.env; a binary member
         for label, enc in (("plain", "rg-pf-mysql-test"), ("percent-encoded", "%70f-mysql-test"), ("percent-encoded dashes", "pf%2Dmysql%2Dtest"), ("hex", "70662d6d7973716c2d74657374"),
                            ("base64", "cGYtbXlzcWwtdGVzdA=="), ("base64 url-safe, no padding", "cGYtbXlzcWwtdGVzdA")):
             red("live_server_ref sees the %s name" % label, live_server_ref(enc))

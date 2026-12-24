@@ -4,9 +4,10 @@
 // The moved functions take their state as parameters (dbState, fault, stats, callbacks), so each test builds
 // its own state and reads it back; nothing reaches index.js. The call sites in index.js are pinned by the
 // count tests at the bottom (the undef check cannot see a dropped argument).
-import { engineSrc } from './engine-src.mjs';
+import { engineSrc, engineEntryUrl } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isPlatformFailure } from '../write-loss.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import {
 	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
@@ -141,7 +142,7 @@ test('sqlStatement and sqlRun: dbState.undoLog is read live, at each statement, 
 
 test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they are given', async () => {
 	const calls = [];
-	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), finishCacheDrops: async () => calls.push(['finish']), end: () => calls.push(['end']) };
+	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), end: () => calls.push(['end']) };
 	const undo = () => u;
 	assert.deepEqual(txnOp('db', 'st', { op: 'begin' }, undo), { ok: true });
 	const deleted = [];
@@ -155,20 +156,21 @@ test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they 
 });
 
 test('txnRecover: a failing recovery is logged and answers null; no files deleted without a request frame', async () => {
-	const boom = { recover: () => { throw new Error('recover blew'); }, finishCacheDrops: async () => {} };
+	const boom = { recover: () => { throw new Error('recover blew'); } };
 	const err = console.error; const lines = [];
 	console.error = (s) => lines.push(s);
 	try {
 		assert.equal(await txnRecover('db', 'st', () => boom, async () => assert.fail('no delete')), null);
 	} finally { console.error = err; }
 	assert.match(lines[0], /recoverFailed.*recover blew/);
-	const none = { recover: () => ({ req: 'r', r2: [] }), finishCacheDrops: async () => {} };
+	const none = { recover: () => ({ req: 'r', r2: [] }) };
 	assert.deepEqual(await txnRecover('db', 'st', () => none, async () => assert.fail('no delete')), { req: 'r', r2: [] });
 });
 
 test('txnEndStrict and txnEnd: fault.endFailOn is read live, at the close; strict returns the text, plain logs it', () => {
 	const ends = [];
-	const undo = () => ({ end: () => ends.push('end') });
+	const failed = [];
+	const undo = () => ({ end: () => ends.push('end'), closeFailed: (e) => failed.push(e.message) });
 	const fault = createFaultState();
 	assert.equal(txnEndStrict('db', 'st', undo, fault), null);
 	fault.endFailOn = true;
@@ -179,6 +181,7 @@ test('txnEndStrict and txnEnd: fault.endFailOn is read live, at the close; stric
 		assert.equal(txnEnd('db', 'st', undo, fault), undefined, 'plain: logged, never thrown');
 	} finally { console.error = err; }
 	assert.equal(ends.length, 1, 'neither close ran while the seam was on');
+	assert.deepEqual(failed, [END_FAIL_MESSAGE, END_FAIL_MESSAGE], '#3990: each failed close is handed to the undo log');
 	assert.equal(lines.length, 2); assert.match(lines[1], /endFailed/);
 	fault.endFailOn = false;
 	txnEnd('db', 'st', undo, fault);
@@ -341,8 +344,9 @@ test('dbping refuses the object probe without a database', async () => {
 const src = engineSrc();
 const count = (re) => (src.match(re) || []).length;
 test('#1999 index.js call sites pass the state and callbacks the moved functions now take', () => {
-	assert.equal(count(/(?<!function )\btxnRecover\(/g), 4, 'the constructor, the fetch recovery, the alarm, the /_frame route');
-	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 4);
+	assert.equal(count(/(?<!function )\btxnRecover\(/g), 6, 'constructor, request, alarm, frame probe, operator and the cron leg inside its lock (#3990)');
+	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 5);
+	assert.equal(count(/await txnRecover\(frame\.sql, frame\.storage, x\.undo, x\.deleteFrameR2\)/g), 1, 'the cron leg');
 	assert.equal(count(/\btxnEndStrict\(sql, this\.ctx\.storage, undo, fault\)/g), 1);
 	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 1);
 	assert.equal(count(/txnOp\(dbState\.sqlDb, dbState\.sqlStorage, m\.txn, undo\)/g), 1);
@@ -351,7 +355,7 @@ test('#1999 index.js call sites pass the state and callbacks the moved functions
 	assert.equal(count(/(?<!function )dbConnStats\(workerState\.dbHandler\)/g), 2);
 	assert.equal(count(/(?<!function )shapeTableNames\(dbState\)/g), 2, 'the provider and the warm read');
 	assert.equal(count(/countTable\(String\(m\.mysql\), stats\)/g), 1);
-	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState\)/g), 2, 'the snapshot and the /_dump route');
+	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState, progress\)/g), 2, 'the snapshot and the /_dump route');
 	assert.equal(count(/\(\) => dbState\.undoLog,/g), 1, 'object-cache reads the undo log through an accessor, live');
 	assert.ok(src.includes('return undoFor(dbState, stats, oc, () => ENV, env);'), 'undo() keeps its env = ENV default');
 	assert.ok(src.includes('function undo(env = ENV) {'));
@@ -371,4 +375,196 @@ test('#1999 no bare old state name is left in the engine: every read and write i
 		const bare = (code.match(new RegExp('(?<![\\w$.])' + n + '\\b(?!:)', 'g')) || []).length;
 		assert.equal(bare, 0, 'a bare ' + n + ' is left');
 	}
+});
+
+test('#3876 SQLite literals and comments are data, reserved names are deterministic refusals', () => {
+	const { db } = fakeSql();
+	const failures = [];
+	const run = (sql) => sqlStatement(db, { sql }, createDbState(), createFaultState(), newStats(), (f) => failures.push(f));
+	db.exec('CREATE TABLE sample(v TEXT)');
+	db.exec('CREATE TABLE _wp_undo(v TEXT)');
+	for (const sql of [
+		"INSERT INTO sample VALUES ('How do I read _wp_frame in Pagefeather?')",
+		"UPDATE sample SET v = 'it''s _wp_undo'",
+		"SELECT * FROM sample WHERE v = '_wp_frame'",
+		"SELECT '_wp_undo', '_wp_frame' FROM sample /* _wp_undo */ -- _wp_frame",
+		"SELECT '/*', '--', 'a''_wp_undo' FROM sample",
+	]) assert.equal(run(sql).ok, true, sql);
+	assert.equal(failures.length, 0);
+	for (const sql of [
+		"SELECT 'ordinary' FROM /* test */ _wp_undo",
+		"SELECT v FROM '_wp_undo'",
+		 "UPDATE OR IGNORE '_wp_undo' SET v = 1",
+		"CREATE INDEX test_idx ON '_wp_undo'(v)",
+		"DROP TABLE IF EXISTS '_wp_undo'",
+		"DROP TABLE main.'_wp_undo'",
+		"DROP TABLE '_wp_undo'",
+	]) {
+		assert.equal(run(sql).error, 'reserved recovery table', sql);
+		assert.equal(isPlatformFailure(failures.at(-1)), false);
+	}
+	assert.equal(db.exec('SELECT count(*) AS n FROM _wp_undo').one().n, 0);
+});
+
+test('#3876: PHP cannot change or query the private recovery tables', () => {
+	const { db, storage } = fakeSql();
+	const state = { ...createDbState(), sqlStorage: storage };
+	const run = (sql, params) => sqlStatement(db, { sql, params }, state, createFaultState(), newStats(), () => {});
+	for (const name of ['_wp_undo', '_WP_UNDO_STATE', '_wp_frame', '_wp_frame_r2', '_wp_plugin_hold']) {
+		db.exec('CREATE TABLE "' + name + '" (id INTEGER)');
+		for (const sql of ['SELECT * FROM "' + name + '"', 'DROP TABLE main.[' + name + ']', 'DELETE FROM `' + name + '`']) {
+			assert.match(run(sql).error, /reserved recovery table/);
+		}
+		assert.equal(db.exec('SELECT * FROM "' + name + '"').toArray().length, 0);
+	}
+	assert.equal(run('SELECT ? AS v', ['_wp_undo']).ok, true);
+});
+
+test('#3876 losing the run while a client reads aborts the export before another line', async () => {
+	const { db } = fakeSql();
+	db.exec('CREATE TABLE sample(v TEXT)');
+	db.exec("INSERT INTO sample VALUES ('one'),('two')");
+	let owns = true, aborted = false, writes = 0;
+	await dumpTo({
+		async write() { writes++; owns = false; },
+		async abort() { aborted = true; },
+		async close() { assert.fail('stale export closed as successful'); },
+	}, {}, 'object', { sqlDb: db }, () => owns);
+	assert.equal(writes, 1);
+	assert.equal(aborted, true);
+});
+
+test('#3874 a second database cannot clear an open frame or a stranded first database', () => {
+	const a = fakeSql(), b = fakeSql();
+	const make = () => undoFor(createDbState(), { txnOps: 0, undoRows: 0 }, { objectCache: new Map() }, () => ({ REQUEST_FRAMES: 'on' }));
+	const first = make();
+	a.db.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY, v TEXT)');
+	a.db.exec("INSERT INTO sample VALUES(1, 'seed')");
+	first.recover(a.db, a.storage);
+	first.arm(a.db, 'a-1');
+	const sql = "UPDATE sample SET v='partial' WHERE id=1";
+	first.statement(a.db, a.storage, sql, () => {
+		a.db.exec(sql);
+		first.afterStatement(a.db, sql, 1);
+		return { reply: { ok: true, changes: 1 }, rowsWritten: 1 };
+	}, []);
+	const row = () => a.db.exec('SELECT v FROM sample').one().v;
+	assert.equal(row(), 'partial');
+	make().recover(b.db, b.storage);
+	assert.equal(first.frameOpen(), true);
+	const rebuilt = make();
+	const unreadable = { exec(q, ...args) {
+		if (q.startsWith('SELECT active FROM _wp_undo_state')) throw new Error('read failed');
+		return a.db.exec(q, ...args);
+	} };
+	assert.throws(() => rebuilt.recover(unreadable, a.storage), /read failed/);
+	const peer = make();
+	peer.recover(b.db, b.storage);
+	assert.equal(peer.stranded(), false);
+	assert.equal(rebuilt.stranded(), true);
+	assert.equal(row(), 'partial');
+	rebuilt.recover(a.db, a.storage);
+	assert.equal(rebuilt.stranded(), false);
+	assert.equal(row(), 'seed');
+});
+
+// Run the production constructor in one module. Replace only platform imports
+// and generated assets, and expose private state in this test module alone.
+test('#3875 PhpRuntime rebuild and a peer in the same module start with clean state', async () => {
+	const { registerHooks } = await import('node:module');
+	const entry = engineEntryUrl;
+	const hook = registerHooks({
+		resolve(specifier, context, next) {
+			if (context.parentURL === entry && /^(cloudflare:|\.\/(build|vendor)\/)/.test(specifier)) {
+				const source = 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } ' +
+					'export class WorkerEntrypoint {} export const connect = null, PHP_ENGINE = "test", ENGINE_RECYCLE_MIB = 100; export default null;';
+				return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
+			}
+			return next(specifier, context);
+		},
+		load(url, context, next) {
+			const mod = next(url, url === entry || url === new URL('./sql-import.js', entry).href ? { ...context, format: 'module' } : context);
+			if (url !== entry) return mod;
+			const source = Buffer.from(mod.source).toString().replace('#engine;', '#engine; inspect() { return this.#engine; }');
+			return { ...mod, source };
+		},
+	});
+	try {
+		const { PhpRuntime } = await import(entry);
+		async function construct(storage) {
+			let ready;
+			const obj = new PhpRuntime({ storage, blockConcurrencyWhile(fn) { ready = fn(); } }, { DB_IN_DO: 'on', REQUEST_FRAMES: 'on' });
+			assert.ok(ready);
+			await ready;
+			return obj.inspect();
+		}
+		const fixture = () => {
+			const { db, storage } = fakeSql();
+			return Object.assign(storage, { sql: db });
+		};
+		const a = fixture();
+		a.sql.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY, v TEXT)');
+		const old = await construct(a);
+		const ctx = old.objectRequestContext;
+		const log = old.undo();
+		log.arm(a.sql, 'unfinished');
+		const sql = "INSERT INTO sample VALUES(1,'partial')";
+		log.statement(a.sql, a, sql, () => {
+			a.sql.exec(sql);
+			log.afterStatement(a.sql, sql, 1);
+			return { reply: { ok: true, changes: 1 }, rowsWritten: 1 };
+		}, []);
+		assert.equal(log.frameOpen(), true);
+		ctx.oc.objectCache.set('sample', 'partial');
+		ctx.phpPending = 7;
+		ctx.dbState.undoFailOn = true;
+		ctx.dbState.shapeTables = new Map();
+		ctx.dbState.sqlStorage = a;
+		ctx.dbState.sqlDb = a.sql;
+		ctx.fault.sqlFailAt = 'fake';
+		old.purge.gatewayPurger = {};
+		old.runtimeAlarmContext.rt.bootPromise = Promise.resolve('old');
+		const oldRt = old.runtimeAlarmContext.rt;
+		const memory = new WebAssembly.Memory({ initial: 1 });
+		const offer = { on: true, current: false, guarded: true, inFlight: 0 };
+		oldRt.lastBootedPhp = {};
+		oldRt.memOf.set(oldRt.lastBootedPhp, memory);
+		assert.equal(oldRt.spare.offer(memory, { ...offer, inFlight: 1 }), 'in-flight');
+		const peer = await construct(fixture());
+		assert.equal(peer.runtimeAlarmContext.rt.spare.take(), null);
+		oldRt.lastBootedPhp = null;
+		assert.equal(oldRt.spare.offer(memory, offer), 'kept');
+		assert.equal(old.undo(), log);
+		assert.equal(old.undo().frameOpen(), true);
+		assert.equal(a.sql.exec('SELECT v FROM sample').one().v, 'partial');
+		const rebuilt = await construct(a);
+		assert.equal(rebuilt.runtimeAlarmContext.rt.spare.take(), memory);
+		assert.equal(peer.runtimeAlarmContext.rt.spare.take(), null);
+		assert.equal(a.sql.exec('SELECT count(*) AS n FROM sample').one().n, 0);
+		for (const current of [peer, rebuilt]) {
+			const live = current.objectRequestContext;
+			const rt = current.runtimeAlarmContext.rt;
+			assert.notEqual(rt, oldRt);
+			assert.equal(rt.lastBootedPhp, null);
+			assert.equal(rt.memoryPool, oldRt.memoryPool);
+			assert.equal(rt.gateClock, oldRt.gateClock);
+			assert.equal(rt.memOf, oldRt.memOf);
+			assert.notEqual(rt.retirer, oldRt.retirer);
+			for (const key of ['oc', 'fault', 'turnstileSlot', 'phpLock', 'mailState', 'dbState', 'packs', 'r2State', 'evictDrain']) {
+				assert.notEqual(live[key], ctx[key], key);
+			}
+			assert.equal(live.dbState, current.runtimeAlarmContext.dbState);
+			assert.equal(current.undo(), live.dbState.undoLog);
+			assert.notEqual(current.undo(), log);
+			assert.equal(current.undo().stranded(), false);
+			assert.equal(current.undo().frameOpen(), false);
+			assert.deepEqual({ ...live.dbState, undoLog: null }, createDbState());
+			assert.deepEqual(live.fault, createFaultState());
+			assert.equal(live.oc.objectCache.size, 0);
+			assert.equal(live.phpPending, 0);
+			assert.equal(live.runEpoch, 0);
+			assert.equal(current.runtimeAlarmContext.rt.bootPromise, undefined);
+			assert.equal(current.purge.gatewayPurger, null);
+		}
+	} finally { hook.deregister(); }
 });

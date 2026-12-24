@@ -64,7 +64,26 @@ def text_of(path):
     return data.decode("utf-8", "replace")
 
 
-def md_lines(text):
+def table_rows(text):
+    """GFM allows optional outer pipes. A delimiter row identifies the header above it."""
+    previous = 0
+    header = None
+    inside = False
+    for n, raw in md_lines(text, keep_code=True):
+        if n != previous + 1 or not raw.strip():
+            inside = False
+            header = None
+        previous = n
+        if header and re.fullmatch(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*", raw):
+            inside = True
+            if not header[1].lstrip().startswith("|"):
+                yield header
+        if inside or raw.lstrip().startswith("|"):
+            yield n, raw
+        header = (n, raw) if not inside and "|" in raw else None
+
+
+def md_lines(text, keep_code=False):
     """(line number, line with inline code blanked) for each line outside fenced code."""
     fence = None
     for n, line in enumerate(text.splitlines(), 1):
@@ -76,7 +95,7 @@ def md_lines(text):
         if m:
             fence = m.group(1)
             continue
-        yield n, CODESPAN.sub(lambda c: " " * len(c.group(0)), line)
+        yield n, line if keep_code else CODESPAN.sub(lambda c: " " * len(c.group(0)), line)
 
 
 def slug(text):
@@ -169,6 +188,11 @@ def check(root):
         if rel.endswith(".md"):
             n_md += 1
             stub = any(STUB.match(l) for _, l in md_lines(text))
+            # GFM splits table cells even inside code spans (#4090).
+            for n, raw in table_rows(text):
+                if any(
+                        re.search(r"(?<!\\)\|", span.group(2)) for span in CODESPAN.finditer(raw)):
+                    fails.append("%s:%d: unescaped pipe in table code" % (rel, n))
             stub_links = 0
             for n, line in md_lines(text):
                 targets = [m.group(1) for m in INLINE.finditer(line)]

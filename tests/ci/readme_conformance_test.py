@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tests/ci/readme_conformance.py (#1541): the README block is generated from docs/results.md rows, a hand edit
 or a changed row makes --check fail, a STOP row reads "not measured", and a missing row or marker exits 2."""
+import re
 import os
 import subprocess
 import sys
@@ -262,6 +263,116 @@ with tempfile.TemporaryDirectory() as d:
     os.symlink("/etc/hostname", os.path.join(fd, "cq7k2m.md"))
     rc, out = run(d)
     ok("3215: a symlink is not a failing-test file", rc == 0 and "failing tests" not in open(os.path.join(d, "R.md")).read())
+
+# #4079: a failed box never replaces an earlier result; the block says so. #4218: a release build is named.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp = os.path.join(d, "R.md"), os.path.join(d, "res.md")
+    fx = "| #9 T1 wp | Paid (t1) | 2026-02-0%d | n/a | %s `%s`, box `cq%sp-b01` | %s |\n"
+    good = fx % (1, "Release v0.7.2", "11111111", "aaaa", "**7 expected, 1 unexpected of 8**, skipped 0.")
+    bad = fx % (2, "Main", "22222222", "bbbb", "**STOP, box failed: JOB_FAILED; 1 expected, 0 unexpected of 1 seen.**")
+    def block_of(rows, tags="#9"):
+        open(rp, "w").write("<!-- conformance:begin run=%s -->\nx\n<!-- conformance:end -->\n" % tags)
+        open(sp, "w").write("| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n" + rows)
+        rc, out = run(d)
+        return open(rp).read() if rc == 0 else "rc %d %s" % (rc, out)
+    said = "T1, Paid (t1): a later run did not end cleanly, so these results are from an earlier run: WordPress (box failed: JOB_FAILED; 1 expected, 0 unexpected of 1 seen)."
+    b = block_of(good + bad)
+    ok("4079: a later failed box keeps the earlier result and says so", "| 7 of 8 |" in b and said in b and "22222222" not in b)
+    ok("4079: the same across two run tags", "| 7 of 8 |" in block_of(good + bad.replace("#9 ", "#10 "), "#9,#10") and said in open(rp).read())
+    b = block_of(bad + good)
+    ok("4079: a good run after a failed one has no such line", "| 7 of 8 |" in b and "a later run did not end cleanly" not in b)
+    b = block_of(bad)
+    ok("4079: a box that only ever failed reads not measured", "| T1 | Paid (t1) | not measured |" in b and "a later run did not end cleanly" not in b)
+    b = block_of(bad + bad.replace("22222222", "33333333").replace("02-02", "02-03"))
+    ok("4225: when every run failed, the footer names the newest", "33333333" in b and "22222222" not in b)
+    b = block_of(good.replace("v0.7.2", "v\uff10.7.2")) + block_of(good.replace("v0.7.2", "v" + "9" * 60 + ".7.2"))
+    ok("4225: an odd release number is not copied", "\uff10" not in b and "9" * 60 not in b)
+    b = block_of(good + bad.replace("JOB_FAILED; 1 expected", "X [click](https://example.invalid) <img src=x>; 1 expected"))
+    ok("4227: free text in a failed cell is not copied to the README", b and "example.invalid" not in b and "<img" not in b)
+    main1 = fx % (1, "Main", "44444444", "dddd", "**5 expected, 3 unexpected of 8**, skipped 0.")
+    rel2 = good.replace("02-01", "02-02")
+    for name, b in (("one run tag", block_of(main1 + rel2)), ("two run tags", block_of(main1 + rel2.replace("#9 ", "#10 "), "#9,#10"))):
+        ok("a later release never replaces main, " + name, "| 5 of 8 |" in b and "44444444" in b and "v0.7.2" not in b)
+    b = block_of(main1 + rel2.replace("**7 expected, 1 unexpected of 8**, skipped 0.", "**STOP, box failed: JOB_FAILED.**"))
+    ok("a failed release says nothing about main", "| 5 of 8 |" in b and "a later run did not end cleanly" not in b)
+    norun = main1.replace("**5 expected, 3 unexpected of 8**, skipped 0.", "**NOT RUN, no box.**")
+    ok("4272: a main row that did not run hides no release, either order", all("| 7 of 8 |" in block_of(x) for x in (norun + rel2, rel2 + norun)))
+    ok("4272: alone it reads not measured", "| T1 | Paid (t1) | not measured |" in block_of(norun))
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "conformance", "round"))
+    import results as RR
+    ok_cell = "**5 expected, 3 unexpected of 8**, skipped 0."
+    for res, word in (("**NOT RUN, deadline: the box was removed at its deadline without being read.**", "deadline"),
+                      ("**NOT RUN, arm cut by the 14400 s time cap.**", "arm cut by the 14400 s time cap"),
+                      ("**NOT RUN, arm cut by the 14400 s time cap; 2 expected, 6 unexpected of 8 seen.**", "arm cut by the 14400 s time cap; 2 expected, 6 unexpected of 8 seen"),
+                      ("**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED.**", "aborted: cqaaaap-b01 JOB_FAILED")):
+        ok("4273: a form COLLECT writes: " + word, any(re.fullmatch(f, res) for f in RR._RESULT))
+        late = main1.replace("44444444", "55555555").replace("02-01", "02-03").replace(ok_cell, res)
+        want = "a later run did not end cleanly, so these results are from an earlier run: WordPress (%s)." % word
+        for name, b in (("", block_of(main1 + late)), (", a release between", block_of(main1 + rel2 + late)), (", two run tags", block_of(main1 + late.replace("#9 ", "#10 "), "#9,#10"))):
+            ok("4273: %s keeps the earlier result and says so%s" % (word, name), "| 5 of 8 |" in b and want in b and "55555555" not in b)
+        ok("4273: %s alone reads not measured" % word, "| T1 | Paid (t1) | not measured |" in block_of(late))
+        b = block_of(late.replace("02-03", "01-01") + main1)
+        ok("4273: %s before a good run leaves no line" % word, "| 5 of 8 |" in b and "did not end cleanly" not in b)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import readme_conformance as RC
+    ok("4281: the forms are the STOP and NOT RUN forms of results.py, no more and no fewer", sorted(RC.UNCLEAN) == sorted(f for f in RR._RESULT if re.match(r"\\\*\\\*(STOP|NOT RUN)", f)))
+    for res in ("**STOP, deadline: the box was removed at its deadline without being read.**", "**NOT RUN, box failed: JOB_FAILED.**", "**STOP, aborted: cqaaaap-b01 X.**",
+                "**STOP, box failed: JOB_FAILED: some lower words.**", "**NOT RUN, arm cut by the 9000 s time cap: it was slow.**",
+                "**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED: the canary stopped.**", "**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED.** [x](https://example.invalid)"):
+        b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, res))
+        ok("4281: other words blank the cell: " + res, "| T1 | Paid (t1) | not measured |" in b and "did not end cleanly" not in b and "example.invalid" not in b)
+    b = block_of(main1 + "".join(main1.replace("02-01", d).replace(ok_cell, r) for d, r in (
+        ("02-02", "**NOT RUN, no box.**"), ("02-03", "**NOT RUN, deadline: the box was removed at its deadline without being read.**"))))
+    ok("4281: no line under a cell that has no count", "| T1 | Paid (t1) | not measured |" in b and "did not end cleanly" not in b)
+    b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, "**NOT RUN, no result.** The seed refused."))
+    ok("4273: a hand-written NOT RUN row still blanks the cell", "| T1 | Paid (t1) | not measured |" in b)
+    b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, "**NOT RUN, aborted: <img src=x> [a](https://example.invalid).**"))
+    ok("4273: free text in such a cell is not copied", "<img" not in b and "example.invalid" not in b)
+    b = block_of(main1 + rel2 + bad.replace("02-02", "02-03"))
+    ok("a later failed main is still named", "| 5 of 8 |" in b and "a later run did not end cleanly" in b)
+    ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
+
+# Canary cells come from one round, never from the comparison or another canary.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp = os.path.join(d, "R.md"), os.path.join(d, "res.md")
+    old = "| ca1216-cqaaaa x wc | Paid (x) | 2026-02-01 | n/a | Main `12345678`, box `cqaaaap-b01`, mode canary, SITE_KIND a, ARMS wc | **5 expected, 0 unexpected of 5**, skipped 0. |\n"
+    new = old.replace("cqaaaa", "cqbbbb").replace("2026-02-01", "2026-02-02").replace(" wc", " wp")
+    def write(rows):
+        with open(sp, "w") as f:
+            f.write(RES + rows)
+    open(rp, "w").write(README + "<!-- canary:begin latest -->\nold\n<!-- canary:end -->\n")
+    write(new + old)
+    rc, out = run(d)
+    text = open(rp).read()
+    block = text.split("<!-- canary:begin latest -->")[1]
+    ok("latest suite canary only, with no backfill or stock", rc == 0 and "cqbbbb" in block and "cqaaaa" not in block
+       and "stock" not in block and "| 5 of 5 | not measured | not measured |" in block)
+    ok("baseline unchanged", "4 of 5" in text and run(d, "--check")[0] == 0)
+    write(new + old.replace("02-01", "02-02").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
+    ok("4079: a later canary that measured nothing leaves the block as it is", run(d, "--check")[0] == 0 and open(rp).read() == text)
+    part = old.replace("02-01", "02-03")
+    write(new + part + part.replace(" wc ", " wp ").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**STOP, box failed: JOB_FAILED.**"))
+    rc, out = run(d)
+    block = open(rp).read().split("<!-- canary:begin latest -->")[1]
+    ok("a later canary with one measured suite wins, with no backfill", rc == 0 and "cqaaaa" in block and "cqbbbb" not in block and "| not measured | 5 of 5 | not measured |" in block)
+    write(old.replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
+    rc, out = run(d)
+    ok("only unmeasured canaries read not measured", rc == 0 and "5 of 5" not in open(rp).read().split("<!-- canary:begin latest -->")[1])
+    write(new.replace("Main `12345678`", "Release v0.7.2 `12345678`"))
+    rc, out = run(d)
+    ok("4218: a release canary names its release", rc == 0 and "build `12345678` (v0.7.2)." in open(rp).read())
+    write(new + new)
+    ok("duplicate canary suite is refused", run(d)[0] == 2)
+    write(new.replace("cqbbbbp", "cqaaaap"))
+    ok("a mismatched canary box is refused", run(d)[0] == 2)
+    write(new + new.replace(" wp ", " wc ").replace("12345678", "deadbeef"))
+    ok("mixed builds are refused", run(d)[0] == 2)
+    write("")
+    ok("no suite canary cannot preserve stale figures", run(d)[0] == 2)
+
+    write(new)
+    open(rp, "w").write(text.replace("<!-- canary:end -->", ""))
+    ok("a missing canary end marker is refused", run(d)[0] == 2)
 
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

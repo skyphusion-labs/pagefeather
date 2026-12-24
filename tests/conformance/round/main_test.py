@@ -130,6 +130,15 @@ class Cloud(unittest.TestCase):
         self.assertEqual(line, M.CO.C.safe_line(line))
         self.assertFalse(line.endswith(" "))
 
+    def test_a_stop_on_an_unread_record_names_the_http_status_as_a_number(self):   # pagefeather#3843
+        def stops(sec):
+            raise CO.RecordBad("RECORD_UNREADABLE", 503)
+        rc, out, log = self.run_cloud(make_store=stops)
+        self.assertEqual((rc, out["status"], out["codes"]), (1, "stopped", ["RECORD_UNREADABLE"]))
+        self.assertIn("COLLECT STOPPED RECORD_UNREADABLE http_status=503\n", log)
+        self.assertIn("code RECORD_UNREADABLE, HTTP status 503.", out["issues"][0]["body"])
+        R.validate_out(out)
+
     def test_a_refused_state_names_the_check_and_the_box_in_the_log_and_the_issue(self):   # pagefeather#3256
         stem = "cq7k2mp-b01"
         st, ops, rec = F.build()
@@ -207,6 +216,34 @@ class Pr(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual([c[1].rsplit("/", 1)[1] for c in api.calls if c[0] == "POST"], ["issues", "refs", "pulls"])
         self.assertIn("pr 4242", log)
+
+    def test_the_pr_job_names_the_build_from_the_tag_list_and_never_from_the_artifact(self):   # #4218, #4225: the call in pr(), not only release_label
+        import base64
+        from results_test import FakeApi
+        p = os.path.join(self.d, "in", "out.json")
+        with open(p) as f:
+            out = json.load(f)
+        sha8 = out["rows"][0].split("`")[1]
+        with open(p, "w") as f:
+            json.dump(dict(out, rows=[r.replace("Main `", "Release v9.9.9 `") for r in out["rows"]]), f)
+        for tags, want in (([], "Main `%s`" % sha8), ([{"name": "v0.7.2", "commit": {"sha": sha8 * 5}}], "Release v0.7.2 `%s`" % sha8)):
+            class Tagged(FakeApi):
+                def __call__(self, method, path, body=None):
+                    return (200, tags) if "/tags?" in path else super().__call__(method, path, body)
+            api = Tagged()
+            self.assertEqual(self.go(api=api)[0], 0)
+            put = next(c[2] for c in api.calls if c[0] == "PUT" and c[1].endswith("/docs/results.md"))
+            text = base64.b64decode(put["content"]).decode()
+            self.assertIn("| %s, box " % want, text)
+            self.assertNotIn("v9.9.9", text)
+
+        class NoTags(FakeApi):   # #4227: the tag list cannot be read, so nothing is published
+            def __call__(self, method, path, body=None):
+                return (500, {}) if "/tags?" in path else super().__call__(method, path, body)
+        api = NoTags()
+        with self.assertRaisesRegex(ValueError, "API_TAGS"):
+            self.go(api=api)
+        self.assertEqual([c for c in api.calls if c[0] == "PUT" or c[1].endswith(("/refs", "/pulls"))], [])
 
     def test_lock_recovery_does_not_publish_the_rows_twice(self):
         from results_test import FakeApi
@@ -318,6 +355,138 @@ class FakeR2:
 
     def list(self, p):
         return sorted(k for k in self.o if k.startswith(p))
+
+
+class FakeS3:
+    """An opener for r2.R2 over a dict: GET, PUT, DELETE and LIST. `fail[(method, key)]` is a list of statuses answered first, one per call; `calls` records every (method, key)."""
+
+    def __init__(self):
+        self.o, self.fail, self.calls = {}, {}, []
+
+    def __call__(self, req):
+        u = urllib.parse.urlsplit(req.full_url)
+        method, key = req.get_method(), u.path.split("/", 2)[2] if u.path.count("/") >= 2 else ""
+        q = urllib.parse.parse_qs(u.query)
+        if "list-type" in q:
+            key = ""
+        self.calls.append((method, key))
+        if self.fail.get((method, key)):
+            return self.fail[(method, key)].pop(0), b""
+        if "list-type" in q:
+            keys = sorted(k for k in self.o if k.startswith(q["prefix"][0]))
+            return 200, ("<R>" + "".join("<Key>%s</Key>" % k for k in keys) + "<IsTruncated>false</IsTruncated></R>").encode()
+        if method == "GET":
+            return (200, self.o[key]) if key in self.o else (404, b"")
+        if method == "DELETE":
+            self.o.pop(key, None)
+            return 204, b""
+        self.o[key] = req.data
+        return 200, b""
+
+
+H1 = REC.history_key(F.RUN, 1)
+
+
+class Retry(unittest.TestCase):
+    """pagefeather#3843: a record GET is repeated on 0, 429 and 5xx only, within a per-pass budget. Nothing sleeps: the wait is injected."""
+
+    def seeded(self, retry=None):
+        st0, _, _ = F.build()
+        s3, waits = FakeS3(), []
+        s3.o[H1] = st0.rec_bytes
+        s3.o[REC.LOCK_KEY] = F.RUN.encode()
+        r = R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=s3, retry=retry or R2.GetRetry(sleep=waits.append, clock=lambda: 0.0))
+        return IO.RoundStore(r, F.KEY), s3, waits
+
+    def gets(self, s3, key):
+        return s3.calls.count(("GET", key))
+
+    def test_one_transient_failure_of_a_history_read_passes(self):
+        for status in (0, 429, 500, 503, 599):
+            st, s3, waits = self.seeded()
+            s3.fail[("GET", H1)] = [status]
+            self.assertEqual(st.load()[0]["run_id"], F.RUN, status)
+            self.assertEqual((self.gets(s3, H1), waits), (2, [1.0]), status)
+
+    def test_a_failure_that_stays_refuses_with_the_status(self):
+        for status in (0, 429, 503):
+            st, s3, waits = self.seeded()
+            s3.fail[("GET", H1)] = [status] * 9
+            with self.assertRaises(CO.RecordBad) as c:
+                st.load()
+            self.assertEqual((c.exception.code, c.exception.status), ("RECORD_UNREADABLE", status))
+            self.assertEqual((self.gets(s3, H1), waits), (3, [1.0, 3.0]), status)
+
+    def test_a_final_status_is_read_once(self):
+        for status in (403, 404, 400, 412):
+            st, s3, waits = self.seeded()
+            s3.fail[("GET", H1)] = [status] * 9
+            with self.assertRaises(CO.RecordBad) as c:
+                st.load()
+            self.assertEqual((c.exception.code, c.exception.status), ("RECORD_UNREADABLE", status))
+            self.assertEqual((self.gets(s3, H1), waits), (1, []), status)
+
+    def test_a_bad_mac_is_read_once(self):
+        st, s3, waits = self.seeded()
+        st.key = b"z" * 32
+        with self.assertRaises(CO.RecordBad) as c:
+            st.load()
+        self.assertEqual((c.exception.code, c.exception.status, self.gets(s3, H1), waits), ("RECORD_MAC", None, 1, []))
+
+    def test_a_write_is_sent_once(self):
+        st, s3, waits = self.seeded()
+        for m in ("PUT", "DELETE"):
+            s3.fail[(m, H1)] = [503] * 9
+        self.assertEqual(st.r2.put(H1, b"x"), 503)
+        self.assertIsNone(st.r2.put_if_absent(H1, b"x"))
+        self.assertEqual(st.r2.delete(H1), 503)
+        self.assertEqual((s3.calls, waits), ([("PUT", H1), ("PUT", H1), ("DELETE", H1)], []))
+
+    def test_after_one_object_stays_unread_no_later_read_is_repeated(self):
+        st, s3, waits = self.seeded()
+        s3.fail[("GET", H1)] = [503] * 9
+        s3.fail[("GET", REC.LOCK_KEY)] = [503]
+        self.assertEqual((st.r2.get(H1)[0], st.r2.get(REC.LOCK_KEY)[0]), (503, 503))
+        self.assertEqual((len(s3.calls), waits), (4, [1.0, 3.0]))
+
+    def test_the_time_a_pass_may_add_is_bounded(self):
+        now = [0.0]
+        retry = R2.GetRetry(sleep=lambda w: now.__setitem__(0, now[0] + w), clock=lambda: now[0])
+        calls = []
+
+        def slow_then_ok():   # each attempt takes the 60 s timeout; the first of each pair fails
+            calls.append(1)
+            now[0] += 60.0
+            return (0, b"") if len(calls) % 2 else (200, b"x")
+        results = [retry(slow_then_ok)[0] for _ in range(5)]
+        self.assertEqual(results, [200, 200, 0, 200, 0])   # two repeats fit (61 s each); the third object is not repeated, and no later one is
+        self.assertEqual(len(calls), 7)
+        self.assertLessEqual(retry.added, R2.GET_BUDGET_S + 60.0)
+        self.assertTrue(retry.gave_up)
+
+    def test_the_lock_and_the_state_refusals_carry_the_status(self):
+        for key, code in ((REC.LOCK_KEY, "LOCK_UNREADABLE"), ("run/%s/collect.json" % F.RUN, "CSTATE_UNREADABLE")):
+            st, s3, _ = self.seeded()
+            if key == REC.LOCK_KEY:
+                closed = F.build()[2]
+                closed.update(state="closed", counter=2)
+                for e in closed["stems"]:
+                    e["state"] = "torn_down"
+                s3.o[REC.history_key(F.RUN, 2)] = REC.seal(closed, F.KEY)
+            s3.fail[("GET", key)] = [502] * 9
+            with self.assertRaises(CO.RecordBad) as c:
+                st.load()
+            self.assertEqual((c.exception.code, c.exception.status), (code, 502))
+
+    def test_a_pass_that_cannot_read_prints_the_status_and_puts_it_in_the_issue(self):
+        st, s3, _ = self.seeded()
+        s3.fail[("GET", H1)] = [503] * 9
+        lines = []
+        out = CO.run_collect(st, None, F.NOW, log_kept=lines.append)
+        self.assertEqual((out["status"], out["codes"]), ("record_bad", ["RECORD_UNREADABLE"]))
+        self.assertIn("HTTP status 503.", out["issues"][0]["body"])
+        self.assertEqual(lines, ["COLLECT read refused RECORD_UNREADABLE http_status=503"])
+        R.validate_out(out)
 
 
 class Store(unittest.TestCase):
@@ -653,7 +822,7 @@ class FakeBroker:
         self.calls.append((m, p))
         return 200, {"result": {"name": "cq7k2mp-b01-cf"}}
 
-    def s3(self, m, key=None, q=None):
+    def s3(self, m, key=None, q=None, *, stem):
         return 404, b""
 
     def purge_prefix(self, p):
@@ -698,9 +867,9 @@ class Ops(unittest.TestCase):
             self.require_lane(prefix.split("/")[1])
             return super().purge_prefix(prefix)
 
-        def s3(self, method, key=None, query=None):
+        def s3(self, method, key=None, query=None, *, stem):
             self.require_lane(key.split("/")[1])
-            return super().s3(method, key, query)
+            return super().s3(method, key, query, stem=stem)
 
         def boxlog_unregister(self, stem):
             self.require_lane(stem)
@@ -881,6 +1050,27 @@ class Ops(unittest.TestCase):
     def test_a_stop_txt_named_held_is_a_hold_even_when_the_stub_releases(self):
         r = self._stub_fetch(None, {"held_back_binary": ["STOP.txt"]}, ["STOP.txt"])
         self.assertEqual((r["decision"], r["files"]), ("hold", {}))
+
+    def test_latency_member_release_and_size(self):
+        self.assertEqual(IO.LAT.MAX_FILE, 4096)
+        for size in (100, 4096, 4097):
+            data = b"x" * size
+            with tempfile.TemporaryDirectory() as d:
+                with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                    member = tarfile.TarInfo("latency.txt")
+                    member.size = size
+                    t.addfile(member, io.BytesIO(data))
+                for released in (set(), {"results/latency.txt"}):
+                    with self.subTest(size=size, released=released):
+                        expected = {}
+                        if released:
+                            expected = {"latency.txt": data} if size <= IO.LAT.MAX_FILE else {"latency.big": b"1"}
+                        guard = contextlib.nullcontext()
+                        if "latency.txt" not in expected:
+                            guard = patch.object(tarfile.TarFile, "extractfile", side_effect=AssertionError("unexpected read"))
+                        with guard:
+                            got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, released)
+                        self.assertEqual(got, expected)
 
     def test_read_members_refuses_a_repeated_member_name_on_its_own(self):
         for names in (("job.log", "job.log"), ("./job.log", "job.log"), (".//job.log", "job.log")):

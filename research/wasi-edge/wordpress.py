@@ -3,11 +3,13 @@
 import argparse
 import base64
 from contextlib import closing
+import gzip
 import hashlib
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import sys
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -62,7 +64,7 @@ def stage_mysql_bridge(output):
 
 
 def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, browser_site=False,
-          mysql_bridge=False, woo_hpos=False):
+          mysql_bridge=False, woo_hpos=False, rehearsal_theme=None):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
 
@@ -146,6 +148,22 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
         raise ValueError('The SQLite seed connection patch did not apply')
     seeded = (fixture / 'seed-connection.php').read_text().removeprefix('<?php\n')
     driver.write_text(text.replace(normal, seeded + normal, 1))
+    if rehearsal_theme:
+        sys.path.insert(0, str(HERE.parent))
+        from conformance_content import stage_content
+        stage_content(content, rehearsal_theme)
+    if rehearsal_theme and browser_site:
+        # This component only serves static files. Keep both debug and minified
+        # versions, including the editor and image processing worker.
+        for path in list(output.rglob('*')):
+            if not path.is_file():
+                continue
+            if path.suffix in {'.js', '.css', '.svg', '.png', '.jpg', '.gif', '.webp', '.woff', '.woff2'}:
+                path.write_bytes(gzip.compress(path.read_bytes(), compresslevel=6, mtime=0))
+            else:
+                path.unlink()
+        (output / 'wp-assets-only').touch()
+        return
     if not browser_site:
         subprocess.run(['bash', str(RUNTIME / 'prune-php-tree.sh'), str(site)], check=True)
     if woo_archive and not browser_site:
@@ -172,6 +190,7 @@ def main():
     stage_site.add_argument('--woocommerce-hpos', action='store_true',
                             help='Use dedicated WooCommerce order tables in the fresh SQLite fixture')
     stage_site.add_argument('--browser-site', action='store_true', help='Keep browser assets in the site fixture')
+    stage_site.add_argument('--wp-rehearsal-theme', type=Path, help='Pinned theme ZIP for a disposable WP conformance fixture')
     stage_site.add_argument('--binary-seed', action='store_true', help='Also stage the binary SQLite seed for the WASI fixture')
     stage_site.add_argument('--mysql-bridge', action='store_true', help='Use the Pagefeather MySQL bridge for the hosted database experiment')
     stage_site.add_argument('--sqlite-checkout', type=Path, required=True)
@@ -184,7 +203,7 @@ def main():
             if args.woocommerce_hpos and not args.woocommerce:
                 parser.error('--woocommerce-hpos requires --woocommerce')
             stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed,
-                  args.browser_site, args.mysql_bridge, args.woocommerce_hpos)
+                  args.browser_site, args.mysql_bridge, args.woocommerce_hpos, args.wp_rehearsal_theme)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

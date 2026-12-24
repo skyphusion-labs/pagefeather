@@ -6,7 +6,7 @@ out=${1:?usage: build.sh OUTPUT_DIRECTORY [--embed WORDPRESS_FIXTURE]}
 shift
 fixture=
 if [ "$#" -ne 0 ]; then
-    if [ "$#" -ne 2 ] || [ "$1" != --embed ] || [ ! -f "$2/boot.php" ]; then
+    if [ "$#" -ne 2 ] || [ "$1" != --embed ] || { [ ! -f "$2/boot.php" ] && [ ! -f "$2/wp-assets-only" ]; }; then
         echo "usage: build.sh OUTPUT_DIRECTORY [--embed WORDPRESS_FIXTURE]" >&2
         exit 2
     fi
@@ -26,6 +26,18 @@ fi
 mkdir -p "$out"
 http_wit=$WASI_HTTP_WIT
 host_options=()
+component_kind=normal
+if [ -n "$fixture" ] && { [ -f "$fixture/wordpress/wp-content/mu-plugins/pf-conformance-throwaway.php" ] || [ -f "$fixture/wp-assets-only" ]; }; then
+    if [ "${CONFORMANCE:-}" != on ] || [ "${THROWAWAY:-}" != 1 ]; then
+        echo "Refusing a throwaway marker outside a conformance build" >&2
+        exit 2
+    fi
+    host_options+=(-DPF_WASI_CONFORMANCE)
+    component_kind=rehearsal
+    if [ -f "$fixture/wp-assets-only" ]; then
+        component_kind=assets
+    fi
+fi
 if [ "${WASI_SQLITE_SEED_PAGE_DIGESTS:-0}" = 1 ]; then
     if [ -z "$fixture" ]; then
         echo "WASI_SQLITE_SEED_PAGE_DIGESTS requires an embedded SQLite seed" >&2
@@ -151,5 +163,8 @@ if [ -n "$fixture" ]; then
         -o "$out/pagefeather-packed-core.wasm"
     "$WASM_TOOLS" component new "$out/pagefeather-packed-core.wasm" \
         --adapt "$WASI_REACTOR_ADAPTER" -o "$out/pagefeather-wordpress.wasm"
+    if [ -n "${WASI_BUILD_ID:-}" ]; then
+        python3 -I "$here/component_kind.py" "$out/pagefeather-wordpress.wasm" "$component_kind" "$WASI_BUILD_ID"
+    fi
     "$WASM_TOOLS" validate "$out/pagefeather-wordpress.wasm"
 fi

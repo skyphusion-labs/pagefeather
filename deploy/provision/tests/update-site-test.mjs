@@ -44,6 +44,7 @@ function bundleDir() {
 // flag list that are not WFP_COMPAT and not the bundle's wrangler.toml.
 const LIVE_DATE = '2024-03-01';
 const LIVE_FLAGS = ['nodejs_compat'];
+const ADDED_FLAGS = [...LIVE_FLAGS, 'enable_request_signal']; // #4408
 const DISK_DATE = '2025-01-15';
 const DEFAULT_SCRIPT = { script: { id: 'site-acme', compatibility_date: LIVE_DATE, compatibility_flags: LIVE_FLAGS } };
 
@@ -62,6 +63,7 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
     // The key list, as the real API answers it (#1806: the remove read-back judges absence from the value GET and this list).
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
+    if (m === 'POST' && p.endsWith('/storage/kv/namespaces')) return okJ({ id: 'NEWKV' });
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => st.entry } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { st.entry = null; return okJ({}); }
@@ -167,6 +169,40 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
   ok('update: every secret name is kept by that type, and no secret value is in the payload',
     meta && ['WP_SALT', 'SPIKE_TOKEN', 'INVOICE_TOKEN'].every((n) => (r.secrets || []).includes(n)) && !metaText.includes(SECRET_VALUE) && !sent.some((b) => b.type === 'secret_text'));
   ok('update: the upload is the new bundle module', body && typeof body.get === 'function' && /new/.test(await body.get('index.js').text()));
+}
+
+// 4b. pagefeather#2648: update turns off an L2 `on` that nobody chose, keeps OC_KV, and says how to keep it on.
+// The Redis case is in tests/package/standalone-test.mjs: no file under deploy/ may name the backend (N9).
+for (const [label, extra, env, want, line] of [
+  ['an unrecorded on', [], {}, 'off', /turns the persistent object cache off.*OBJECT_CACHE_L2=on pagefeather site update acme --edge cloudflare-wfp/],
+  ['a recorded on', [{ type: 'plain_text', name: 'OBJECT_CACHE_L2_SET', text: 'on' }], {}, 'on', null],
+  ['OBJECT_CACHE_L2=on in the environment', [], { OBJECT_CACHE_L2: 'on' }, 'on', /OBJECT_CACHE_L2=on \(from your environment\)/],
+]) {
+  const dir = bundleDir();
+  const A = account({ bindings: [...LIVE, { type: 'plain_text', name: 'OBJECT_CACHE_L2', text: 'on' }, ...extra] });
+  const errs = [];
+  let meta = null;
+  try {
+    await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, ...env, BDOSQL_BUNDLE_DIR: dir }, { out: () => {}, err: (x) => errs.push(String(x)) });
+    meta = JSON.parse(await A.uploaded().get('metadata').text());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const l2 = meta.bindings.find((b) => b.name === 'OBJECT_CACHE_L2')?.text;
+  const said = errs.filter((x) => x.includes('OBJECT_CACHE_L2'));
+  ok(`#2648 update of ${label}: L2 ${want}, OC_KV kept`, l2 === want && meta.bindings.some((b) => b.name === 'OC_KV'));
+  ok(`#2648 update of ${label}: ${line ? 'one line says why' : 'no line'}`, line ? said.length === 1 && line.test(said[0]) : said.length === 0);
+}
+
+// 4c. pagefeather#2648: a site added with L2 off has no namespace. Update with OBJECT_CACHE_L2=on makes it and binds it.
+{
+  const dir = bundleDir();
+  const A = account({ bindings: LIVE.filter((b) => b.name !== 'OC_KV') });
+  let meta = null;
+  try {
+    await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, OBJECT_CACHE_L2: 'on', BDOSQL_BUNDLE_DIR: dir }, { out: () => {}, err: () => {} });
+    meta = JSON.parse(await A.uploaded().get('metadata').text());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  ok('#2648 update with L2=on and no OC_KV makes the namespace and binds it',
+    A.calls.includes('POST /accounts/ACCT/storage/kv/namespaces') && meta.bindings.find((b) => b.name === 'OC_KV')?.namespace_id === 'NEWKV');
 }
 
 // 5. update refuses when the live script is missing, before any upload.
@@ -316,7 +352,7 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
 //    --compat-date and --compat-flags change them on purpose and print old and new.
 function compatBundle() {
   const dir = bundleDir();
-  writeFileSync(join(dir, 'wrangler.toml'), `compatibility_date = "${DISK_DATE}"\ncompatibility_flags = ["nodejs_compat", "enable_request_signal"]\n`);
+  writeFileSync(join(dir, 'wrangler.toml'), `compatibility_date = "${DISK_DATE}"\ncompatibility_flags = ["nodejs_compat", "disk_only_flag"]\n`);
   writeFileSync(join(dir, 'index-a-lean.js'), 'export default { fetch() { return new Response("a"); } }\n');
   return dir;
 }
@@ -337,14 +373,14 @@ async function metaOf(uploaded) {
   const meta = await metaOf(A.uploaded);
   const txt = lines.join('\n');
   ok('update: compatibility_date and compatibility_flags come from the live script, not from WFP_COMPAT or the bundle',
-    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS)
+    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(ADDED_FLAGS)
     && meta.compatibility_date !== ENV.WFP_COMPAT && meta.compatibility_date !== DISK_DATE
-    && !JSON.stringify(meta.compatibility_flags).includes('enable_request_signal'));
+    && !JSON.stringify(meta.compatibility_flags).includes('disk_only_flag'));
   ok('#1778 update: the re-upload carries the Workers Cache config again (a PUT replaces the script)', meta && meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false);
   ok('update: the output names the live script as the source',
     threw === null && txt.includes(`compatibility_date: ${LIVE_DATE} (from the live script)`)
-    && txt.includes('compatibility_flags: nodejs_compat (from the live script)')
-    && !txt.includes(ENV.WFP_COMPAT) && !txt.includes(DISK_DATE) && !txt.includes('->'));
+    && txt.includes('compatibility_flags: nodejs_compat -> nodejs_compat enable_request_signal (enable_request_signal added, #721)')
+    && !txt.includes(ENV.WFP_COMPAT) && !txt.includes(DISK_DATE) && !txt.includes('warning:'));
 }
 {
   const dir = compatBundle();
@@ -358,9 +394,9 @@ async function metaOf(uploaded) {
   const meta = await metaOf(A.uploaded);
   const txt = lines.join('\n');
   ok('update: --compat-date changes the date and prints the old and new values',
-    threw === null && meta && meta.compatibility_date === '2025-11-02' && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS)
+    threw === null && meta && meta.compatibility_date === '2025-11-02' && JSON.stringify(meta.compatibility_flags) === JSON.stringify(ADDED_FLAGS)
     && txt.includes(`compatibility_date: ${LIVE_DATE} -> 2025-11-02 (--compat-date)`)
-    && txt.includes('compatibility_flags: nodejs_compat (from the live script)'));
+    && txt.includes('compatibility_flags: nodejs_compat -> nodejs_compat enable_request_signal'));
 }
 {
   const dir = compatBundle();
@@ -389,8 +425,23 @@ async function metaOf(uploaded) {
   } catch (e) { threw = e; }
   finally { rmSync(dir, { recursive: true, force: true }); }
   const meta = await metaOf(A.uploaded);
-  ok('update kind a: compatibility_date and compatibility_flags come from the live script',
-    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS));
+  ok('update kind a: compatibility_date and compatibility_flags come from the live script, plus enable_request_signal (#4408)',
+    threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(ADDED_FLAGS));
+}
+// #4408: when enable_request_signal is not added.
+for (const [what, args, flags, warns] of [
+  ['a live script that has it gets it once', [], ['nodejs_compat', 'enable_request_signal'], false],
+  ['disable_request_signal is kept, and warned about', ['--compat-flags', 'nodejs_compat,disable_request_signal'], ['nodejs_compat', 'disable_request_signal'], true],
+  ['a --compat-flags list without it is sent as given, and warned about', ['--compat-flags', 'nodejs_compat'], ['nodejs_compat'], true],
+  ['a date that has it by default needs nothing', ['--compat-date', '2026-11-17'], ['nodejs_compat'], false],
+]) {
+  const dir = compatBundle();
+  const A = account(what.startsWith('a live script') ? { scriptResult: { script: { ...DEFAULT_SCRIPT.script, compatibility_flags: flags } } } : {});
+  const lines = [];
+  await updateCommand(A.ctx, parseArgs(['update', 'acme', ...args]), { ...ENV, BDOSQL_BUNDLE_DIR: dir }, { out: (x) => lines.push(String(x)) });
+  rmSync(dir, { recursive: true, force: true });
+  const meta = await metaOf(A.uploaded);
+  ok(`update #4408: ${what}`, JSON.stringify(meta?.compatibility_flags) === JSON.stringify(flags) && lines.join('\n').includes('warning: without enable_request_signal') === warns);
 }
 {
   const dir = compatBundle();

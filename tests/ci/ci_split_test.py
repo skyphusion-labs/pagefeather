@@ -157,8 +157,11 @@ for label, mut, want in (
     ("the query regaining the status filter", chk.replace("&per_page=10", "&status=completed&per_page=10", 1), "sha256"),
     ("the jq dropping the event and branch select", chk.replace(" and .event == \"schedule\" and .head_branch == \"main\"", "", 1), "sha256"),
     ("the jq no longer selecting a completed run", chk.replace("select(.status == \"completed\" and", "select(true and", 1), "sha256"),
+    ("a different nightly issue owner", chk.replace("--assignee skyphusion-mackaye", "--assignee someone-else", 1), "sha256"),
+    ("a human issue with the same title", chk.replace("--author app/github-actions", "--author someone-else", 1), "sha256"),
     ("the issue lookup losing the author filter", chk.replace(" --author app/github-actions", "", 1), "sha256"),
 ):
+    check("%s changes the nightly workflow" % label, mut != chk)
     check("%s -> red (%s)" % (label, want), any(want in e for e in cs.nightly_errs(mut)))
 # ---- #2635: more parts, the Terraform zip cache, a step in one part only (ernst TM-CT1216-13, TM-CT1216-18)
 def part_text(name):
@@ -271,6 +274,15 @@ with tempfile.TemporaryDirectory() as tmp_:
     for what_, body_ in (("no PART_PLAN line", "x = 1\n"), ("a PART_PLAN that is not a literal", "PART_PLAN = {k: 1 for k in range(3)}\n"), ("a PART_PLAN over two lines", "PART_PLAN = {\n'1': ()}\n")):
         open(os.path.join(tmp_, cs.BOX_TEST), "w").write(body_)
         check("PLANTED %s: the plan reads as no parts (so ci_split is red)" % what_, cs.box_plan_parts(tmp_) == [])
+# Coverage inherits these settings even when its job text is unchanged (#2843).
+for key in ("BASE_SHA", "NODE_OPTIONS", "GIT_CONFIG_GLOBAL"):
+    red("workflow env sets " + key, ci.replace("\nenv:\n", "\nenv:\n  " + key + ": override\n", 1),
+        want="workflow env")
+red("inline workflow env", re.sub(r"(?ms)^env:.*?^jobs:", "env: {NODE_OPTIONS: override}\njobs:", ci, count=1),
+    want="workflow env")
+red("checkout loses read permission", ci.replace("  contents: read", "  contents: none", 1),
+    want="workflow permissions")
+
 # ---- #2636: the coverage job is under the gate (ernst TM-CT1216-16); each defect is planted in the coverage job only
 cov_at = ci.index("\n  coverage:\n")
 def cov_red(label, old, new, want):
@@ -278,9 +290,9 @@ def cov_red(label, old, new, want):
     check("%s: the planted text is in the coverage job" % label, old in seg)
     red(label, ci[:cov_at] + seg.replace(old, new, 1), want=want)
 COV_RUN = "        run: python3 -I tests/ci/coverage_gate.py\n"
-cov_red("a job-level if on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    if: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `if:`")
-cov_red("a job-level continue-on-error on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    continue-on-error: true\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `continue-on-error:`")
-cov_red("a name on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    name: cov\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `name:`")
+cov_red("a job-level if on coverage", "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    if: false\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "the coverage job has `if:`")
+cov_red("a job-level continue-on-error on coverage", "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    continue-on-error: true\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "the coverage job has `continue-on-error:`")
+cov_red("a name on coverage", "    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    name: cov\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "the coverage job has `name:`")
 cov_red("coverage without a timeout", "    timeout-minutes: 30\n", "", "the coverage job has no timeout-minutes")
 cov_red("a step-level if in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        if: false\n", "a coverage step has")
 cov_red("a step-level continue-on-error in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        continue-on-error: true\n", "a coverage step has")
@@ -293,7 +305,7 @@ cov_red("the gate step without BASE_SHA", "          BASE_SHA: ${{ github.event.
 cov_red("the old literal floor back on coverage.php", COV_RUN, COV_RUN + "      - name: old\n        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0\n", "passes a floor")
 cov_red("the gate step removed", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors, renamed\n", "gate steps, not 1")
 cov_red("the self-test step removed", "run: python3 -I tests/ci/coverage_gate_test.py", "run: true", "does not run tests/ci/coverage_gate_test.py")
-red("coverage with a needs", ci[:cov_at] + ci[cov_at:].replace("    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    needs: [ci-doctor]\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", 1), want="the coverage job has `needs:`")
+red("coverage with a needs", ci[:cov_at] + ci[cov_at:].replace("    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", "    needs: [ci-doctor]\n    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}\n    timeout-minutes: 30\n", 1), want="the coverage job has `needs:`")
 red("no coverage job", ci.replace("\n  coverage:\n", "\n  coverage-renamed:\n", 1), want="no job with id coverage")
 # ernst's plants against the key denylist (pr 2694 review, c01 to c10): each is one edit of the coverage job and must fail the exact pin
 PIN = "is not the pinned text"

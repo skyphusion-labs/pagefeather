@@ -65,7 +65,8 @@ export async function machine(command, argv, env, io, body) {
     // A command that printed ONE JSON object as a report (worker preview, preflight) has it in result.report, not as a text line (pagefeather#3304).
     const at = lines.findIndex((l) => { try { const v = JSON.parse(l); return v !== null && typeof v === 'object' && !Array.isArray(v); } catch { return false; } });
     const result = at === -1 ? { output: lines } : { output: lines.filter((_, i) => i !== at), report: JSON.parse(lines[at]) };
-    io.out(JSON.stringify({ schema: 1, ok: code === 0, code, command: ctx.command ?? command, site: ctx.site, result, error }));
+    const made = ctx.made ? { made: ctx.made } : {}; // pagefeather#4326
+    io.out(JSON.stringify({ schema: 1, ok: code === 0, code, command: ctx.command ?? command, site: ctx.site, result, error, ...made }));
   }
   return code;
 }
@@ -173,6 +174,20 @@ const loadEdge = async (command, options) => {
 // `pagefeather site <verb> ...`
 export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
   return machine(`site ${argv.find((a) => !a.startsWith('-')) ?? ''}`.trim(), argv, env, io, async (cio, ctx) => {
+    // pagefeather#4326: a real `site add` on cloudflare always answers with `made`, also when the words are refused.
+    const otherEdge = argv.some((a, i) => (a === '--edge' && argv[i + 1] !== 'cloudflare') || (a.startsWith('--edge=') && a !== '--edge=cloudflare'));
+    // What an earlier run left is read from its retry file here, before anything can stop this run.
+    const retryFiles = argv.flatMap((a, i) => (a === '--retry-file' ? [argv[i + 1]] : a.startsWith('--retry-file=') ? [a.slice('--retry-file='.length)] : []))
+      .filter((path) => path && !path.startsWith('-'));
+    const noteEarlier = async (name) => {
+      if (!retryFiles.length) return;
+      const { noteEarlierRun } = await import('./standalone.mjs');
+      for (const path of retryFiles) noteEarlierRun(cio, env, path, name);
+    };
+    if (argv[0] === 'add' && !argv.includes('--preflight') && !otherEdge) {
+      cio.made = ctx.made = [];
+      await noteEarlier(argv[1]?.startsWith('-') ? null : argv[1]);
+    }
     const p = parseSite(argv);
     const { shell, verb, sub, site } = p;
     ctx.command = `site ${verb}${sub ? ` ${sub}` : ''}`;
@@ -192,6 +207,11 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       edge ??= rec?.edge;
     }
     edge ??= DEFAULT_EDGE;
+    // The record or the flag order can name another edge than the words above did.
+    if (verb === 'add' && edge === 'cloudflare' && !shell.preflight) {
+      cio.made = ctx.made ??= [];
+      await noteEarlier(site); // flags before the verb skip the read above
+    } else delete ctx.made;
     if (verb === 'add' || verb === 'update') {
       const managed = edge === 'bunny' && verb === 'add';
       const unsupported = p.rest.find(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)
@@ -238,6 +258,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       let code;
       if (shell.preflight) {
         const pre = await import('./preflight-command.mjs');
+        cio.rebuildRecords = edge === 'cloudflare' && verb === 'list';
         code = await pre.main([edge === 'cloudflare' ? 'worker' : 'wfp', ...legacy], cenv, { ...cio, summary: true });
       } else {
         const runner = await load(command, { siteCommand: true });

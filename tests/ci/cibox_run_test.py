@@ -39,6 +39,9 @@ n_case = 0
 REQUIRED = (
     "tools/box/",
     "tests/conformance/",
+    "tests/ci/latency_rows.py",
+    "tests/ci/failure_rows.py",
+    "tests/fixtures/sample-store.env",
     "tests/load/attrib.py",
     "tests/plugins/pc1202-s2/",
     "tests/plugins/pc_lib.py",
@@ -644,6 +647,13 @@ def main():
     # S1: the floor of the list, and the type of each entry on the real tree
     real = [l.strip() for l in LIST.splitlines() if l.strip() and not l.startswith("#")]
     say(floor_errs(real) == [], "the real list keeps every entry of the floor %s" % floor_errs(real)[:3])
+    for required in REQUIRED:
+        missing = [e for e in real if e != required]
+        say(floor_errs(missing) == ["the list dropped %r" % required],
+            "PLANTED dropping %s names that entry" % required)
+        if required.endswith("/"):
+            say(type_errs([required.rstrip("/")], ROOT) != [],
+                "PLANTED removing the slash from %s is red" % required)
     say(floor_errs([e for e in real if e != "deploy/wfp/lib.sh"]) != [], "PLANTED the list without deploy/wfp/lib.sh is red")
     say(floor_errs([e for e in real if e != "runtime/package-lock.json"]) != [], "PLANTED the list without runtime/package-lock.json is red")
     say(type_errs(real, ROOT) == [], "every entry of the real list is the right type in the tree %s" % type_errs(real, ROOT)[:3])

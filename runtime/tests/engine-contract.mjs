@@ -71,6 +71,8 @@ async function jrun(php, code) {
 // The wasm's sections are read by the ONE parser (engine/tools/wasm-sections.mjs, #603).
 export { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
 import { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
+import { createHeapReader } from '../heap-reading.mjs';
+import { OPEN_FILES_LINE } from '../index/runtime-life.mjs';
 // The initial memory (pages) of the wasm, defined or imported.
 export function initialPages(bytes) {
 	const m = memoryShape(bytes);
@@ -90,6 +92,9 @@ export async function asyncTableEntries(e) {
 	for (let i = 1; i < tab.length; i++) { const f = tab.get(i); if (f && h.isAsync(f)) n++; }
 	return n;
 }
+
+// Only the unpatched npm engine is a negative control. All lean pins must pass (#4275).
+const leaksObjects = (e) => e.expect.static?.dylink === true;
 
 export const checks = {
 	// workerd has no import.meta.url; the Worker passes the module through instantiateWasm, so the
@@ -195,6 +200,15 @@ trait Pf582T {
 		assert.equal(await run(a.php, '<?php echo 6 * 7;'), '42');
 		assert.equal(a.php[PRIV].HEAPU8.buffer, a.exports.memory.buffer, 'the runtime is not on the memory it imported');
 		assert.notEqual(a.php[PRIV].HEAPU8.buffer, b.php[PRIV].HEAPU8.buffer, 'two boots share a memory');
+	},
+	// #3819: a memory with a low maximum refuses the growth as a full isolate does. The loader must say so.
+	async 'memory: a refused growth is recorded'(e) {
+		const { php } = await boot(e, { memory: new WebAssembly.Memory({ initial: initialPages(e.bytes), maximum: 1024 }), reuse: true });
+		const M = php[PRIV];
+		assert.equal(await run(php, '<?php echo strlen(str_repeat("x", 8 << 20));'), String(8 << 20));
+		assert.equal(M.pfGrowRefused, undefined, 'a growth that worked was recorded as refused');
+		try { await php.run({ code: '<?php echo strlen(str_repeat("x", 100 << 20));' }); } catch { /* PHP may die here: that is the case under test */ }
+		assert.ok(M.pfGrowRefused > 100 << 20, 'the refused growth left no record: ' + M.pfGrowRefused);
 	},
 	// #603: a reuse runtime takes a memory handed to it (pagefeatherMemory) as its own, by identity.
 	async 'memory: a reuse runtime runs on a memory handed to it'(e) {
@@ -430,6 +444,55 @@ trait Pf582T {
 			assert.equal(text, 's:ar:b', 'the fiber probe did not run and did not throw: ' + String(text).slice(0, 200));
 		}
 		assert.equal(await run(php, '<?php echo 6*7;'), '42', 'the next php.run() after Fiber::start failed');
+	},
+	// #3819: with USE_ZEND_ALLOC=0 nothing drops the request heap, so an object that is still referenced when the request
+	// ends (a cycle) stayed in memory for good: 26 KB for each trial write, 139 KB for a product read. engine/patches/request-objects.patch
+	// frees it. The raw npm engine lacks this patch. The strict check on those bytes proves
+	// that the test detects a leak.
+	async 'files: the open-file line is below the limit of the engine, and the count sees an open file'(e, { line = OPEN_FILES_LINE } = {}) {
+		const max = Number(/MAX_OPEN_FDS: (\d+)/.exec(e.js)?.[1]);
+		assert.ok(max >= line + 512, 'the engine allows ' + max + ' open files, the line is ' + line);
+		// runtime-life.mjs counts FS.streams: an engine that hides it would turn the guard off with no sign.
+		const { php } = await boot(e);
+		const { FS } = php[PRIV];
+		const open = () => FS.streams.filter(Boolean).length;
+		const before = open();
+		const f = FS.open('/tmp/n3819line', 'w');
+		assert.equal(open(), before + 1, 'an open file is counted');
+		FS.close(f);
+		assert.equal(open(), before, 'a closed file is not');
+	},
+	async 'files: a run leaves no file open'(e, { strict = false } = {}) {
+		const { php } = await boot(e);
+		const open = () => php[PRIV].FS.streams.filter(Boolean).map((s) => s.path);
+		const code = '<?php file_put_contents("/tmp/n3819", "x"); $f = fopen("/tmp/n3819", "r"); error_log("n3819"); echo "end";';
+		await run(php, code);
+		const before = open().length, runs = 20;
+		for (let i = 0; i < runs; i++) assert.equal(await run(php, code), 'end');
+		const left = open().length - before;
+		if (!strict && leaksObjects(e)) assert.equal(left, 2 * runs, 'expected two leaked files per run on the raw npm engine');
+		else assert.equal(left, 0, left + ' files left open: ' + [...new Set(open().slice(before))].join(', '));
+	},
+	async 'memory: a request leaves no objects behind'(e, { strict = false } = {}) {
+		const { php } = await boot(e);
+		const reader = createHeapReader();
+		const inUse = () => { const r = reader.read(php[PRIV].HEAPU8); assert.ok(r.ok, 'no heap reading: ' + r.reason); return r.inUseBytes; };
+		const objects = 500, runs = 20;
+		const code = '<?php class N3819 { public $peer; public $fn; } class D3819 extends DateTime { public $me; } for ($i = 0; $i < ' + objects + '; $i++) { $a = new N3819; $a->peer = $a; $a->fn = function () use ($a) {}; } '
+			// Built-in classes that keep their own data in front of the object (a non-zero offset), each in a cycle.
+			+ 'for ($i = 0; $i < 50; $i++) { $o = new ArrayObject; $o[] = $o; $d = new D3819; $d->me = $d; $s = new SplObjectStorage; $s[$s] = 1; } ';
+		// Every way a request ends without a bailout: the last line, exit, and an uncaught exception.
+		for (const [how, end, want] of [['the last line', 'echo "end";', /^end$/], ['exit', 'echo "end"; exit;', /^end$/], ['an uncaught exception', 'throw new Exception("end");', /Uncaught Exception: end/]]) {
+			const once = async () => { let out; try { out = await run(php, code + end); } catch (err) { out = String((err && err.message) || err); } assert.match(out, want, how); };
+			for (let i = 0; i < 5; i++) await once();
+			const before = inUse();
+			for (let i = 0; i < runs; i++) await once();
+			const kept = Math.round((inUse() - before) / runs);
+			console.log('@event request-objects ' + JSON.stringify({ engine: e.name, how, keptBytes: kept }));
+			if (!strict && leaksObjects(e)) assert.ok(kept > objects * 50, how + ': the raw npm engine kept only ' + kept + ' bytes a request');
+			else assert.ok(kept < 512, how + ': a request left ' + kept + ' bytes behind');
+		}
+		assert.equal(await run(php, '<?php echo 6*7;'), '42', 'the next php.run() failed');
 	},
 };
 

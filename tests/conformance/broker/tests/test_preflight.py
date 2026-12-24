@@ -17,7 +17,7 @@ class Preflight(B4Case):
         self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
         self.routes[("GET", b.token_path(b.JOB_TOKEN_SHAPE, "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
         b.vultr_leftovers = lambda stem=None: {"instances": [], "firewall_groups": []}
-        self.arm_kinds(self.kinds)   # kinds.json and a receipt that hashes its bytes (receipt_format 2)
+        self.arm_kinds(self.kinds)   # kinds.json and a receipt that hashes its bytes (receipt_format 3)
         b.RECEIPT["lanes_bytes"] = json.dumps(self.lanes_obj).encode()
         # a lane-run root that is not halted
         os.makedirs(b.RUN_ROOT, exist_ok=True)
@@ -159,7 +159,7 @@ class Preflight(B4Case):
         self.kinds["k2"] = {"cf": self.kinds["k1"]["cf"], "doc": "kind-doc:2"}
         jk = job_kinds or {j: "k1" for j in jobs}
         # assign: the lead's kind name per job (assign.json); site_kinds: the receipt's SITE_KIND per job, which is NOT a kinds.json key (several kinds share one SITE_KIND)
-        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=site_kinds or jk, assign=jk if assign is None else assign)
+        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=site_kinds or {j: "a" if k == "k1" else "b-dosql" for j, k in jk.items()}, assign=jk if assign is None else assign)
         for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):   # a re-arm starts from no server file
             if ("azure-admin-%s.env" % n in b.INPUTS):
                 b.INPUTS.pop("azure-admin-%s.env" % n, None)
@@ -170,6 +170,16 @@ class Preflight(B4Case):
         """The control of the four tests below: the good world passes, so a refusal there is the defect under test and nothing else."""
         self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
+
+    def test_retired_shared_input_refuses_even_with_a_valid_server_input(self):
+        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
+        b.INPUTS["azure-admin.env"] = b.INPUTS["azure-admin-mr1214p-mysql-1.env"]
+        self.assertIn("azure-admin.env", self.refuses("retired shared input"))
+
+    def test_a_server_from_the_other_lane_refuses_at_start(self):
+        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214w-mysql-1" + self.AZ},
+                       files=("mr1214w-mysql-1",))
+        self.assertIn("lane", self.refuses("lane p with a lane w server"))
 
     def test_a_host_bound_in_the_receipt_with_no_server_file_refuses_the_start(self):
         """ernst #2665 SHOULD 3 (mutant M9, the loop that loads the server files replaced by pass): every host of the lane needs its own file, the second one too."""
@@ -202,6 +212,16 @@ class Preflight(B4Case):
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1", "a2": "k1"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
         self.assertIn("mr1214p-b02", self.refuses("an ASSIGNED azure kind with no host"))
 
+    def test_azure_assignment_requires_a_mysql_site_kind(self):
+        for tier in ("b-dosql", "paid-dosql", "unknown", "a", "approach-a"):
+            with self.subTest(tier=tier):
+                self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ},
+                               site_kinds={"a1": tier})
+                if tier in ("a", "approach-a"):
+                    self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
+                else:
+                    self.assertIn("MySQL tier", self.refuses("Azure on " + tier))
+
     def test_a_job_of_this_lane_with_no_usable_assign_entry_refuses_the_start(self):
         """Fail closed: no assign entry, or an assigned kind that kinds.json does not define, is refused at the start (never a skipped check)."""
         jobs = {"a1": ("mr1214p-b01", JOB_BODY)}
@@ -228,7 +248,7 @@ class Preflight(B4Case):
     def test_each_precondition_refuses(self):
         self.arm(); b.INPUTS.pop("baseline.json", None); self.refuses("no baseline")
         self.arm(); self.lead("baseline_%s.json" % PAID[:8], dict(state()[1], account=FREE)); self.refuses("baseline of another account")
-        self.arm(); self.kinds["k1"]["azure"] = True; self.arm_kinds(self.kinds); self.refuses("azure kind with no azure-admin.env")   # re-armed: the receipt matches, so the azure rule is the refusal
+        self.arm(); self.kinds["k1"]["azure"] = True; self.arm_kinds(self.kinds); self.refuses("azure kind with no assigned host")   # re-armed: the receipt matches, so the azure rule is the refusal
         self.arm(); self.arm_kinds({"k1": dict(self.kinds["k1"], doc="uses pf-mysql-test")}); self.refuses("live server named in kinds.json")
         self.arm(); b.INPUTS["box.env"] = ("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=k\nBOX_R2_SECRET=s\n" % (b.JOB_ACCT, b.RESULTS_BUCKET))
         self.refuses("the results endpoint is the job account")

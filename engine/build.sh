@@ -126,6 +126,54 @@ if n != 1:
 open(p, 'w', encoding='utf-8').write(s.replace(anchor, insert, 1))
 print('no-fibers: patch wired into the Dockerfile')
 PYFIBER
+  # #3819: production runs PHP with USE_ZEND_ALLOC=0, where nothing drops the request heap. Without this patch every
+  # object still referenced when a request ends (a cycle) stays in memory until the runtime cannot grow and a request fails.
+  cp "$here/patches/request-objects.patch" "$compile/php/pagefeather-request-objects.patch"
+  python3 -I - "$compile/php/Dockerfile" <<'PYOBJECTS'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+anchor = "# Install Mysql support if needed\n"
+insert = (
+    "COPY ./compile/php/pagefeather-request-objects.patch /root/pagefeather-request-objects.patch\n"
+    "RUN cd /root/php-src && git apply --check /root/pagefeather-request-objects.patch && git apply /root/pagefeather-request-objects.patch && test \"$(cat main/main.c Zend/zend_objects_API.c | grep -c '^void zend_objects_store_release(\\|zend_objects_store_release(&EG(objects_store), ')\" = 2\n\n"
+)
+n = s.count(anchor)
+if n != 1:
+    sys.exit('request-objects: the Dockerfile anchor matched %d times, not once' % n)
+open(p, 'w', encoding='utf-8').write(s.replace(anchor, insert + anchor, 1))
+print('request-objects: patch wired into the Dockerfile')
+PYOBJECTS
+  # #3819: the SAPI opens /request/stdout and /request/stderr for each run and copies them onto the real streams, but
+  # upstream does not close the first descriptor. Two stay open per run, and at 4,096 every later run answers 500.
+  python3 -I - "$compile/php/php_wasm.c" <<'PYFILES'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+old = """	if (-1 == dup2(out, fileno(stream)))
+	{
+		perror("cannot redirect stdout");
+		return -1;
+	}
+
+	return replacement_stream;
+"""
+new = """	int redirected = dup2(out, fileno(stream));
+	close(out); /* pagefeather #3819: the copy stays open, this one must not */
+	if (-1 == redirected)
+	{
+		perror("cannot redirect stdout");
+		return -1;
+	}
+
+	return replacement_stream;
+"""
+n = s.count(old)
+if n != 1:
+    sys.exit('request-files: the redirect_stream_to_file anchor matched %d times, not once' % n)
+open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+print('request-files: php_wasm.c closes the redirected descriptor')
+PYFILES
 fi
 
 # 3. PHP, as build.js runs it (context packages/php-wasm).
