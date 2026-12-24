@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mysqlTransport, connectionBudget, siteConnections } from '../mysql-transport.mjs';
+import { mysqlTransport, connectionBudget, siteConnections, DIRECT_CONNECTIONS } from '../mysql-transport.mjs';
 
 const hd = { name: 'HYPERDRIVE', type: 'hyperdrive' };
 const select = text => ({ name: 'MYSQL_TRANSPORT', type: 'plain_text', text });
@@ -23,6 +23,11 @@ for (const bad of [
   ...direct.map((_, i) => direct.filter((_, j) => i !== j)),
   ...direct.map((_, i) => direct.map((b, j) => i === j ? { ...b, type: 'json' } : b)),
 ]) assert.equal(mysqlTransport(bad), null);
+
+// #4445: `worker update` and `worker rollback` do not check the connection limit, so a new number must be said.
+assert.deepEqual({ ...DIRECT_CONNECTIONS }, { isolate: 2, cronObject: 4, poolObject: 1 },
+  'DIRECT_CONNECTIONS changed: put a line in the release notes that tells the operator of a direct site to run '
+  + 'the stage check again before `worker update`');
 
 // #4438: what one site needs, the number the stage command prints.
 assert.equal(siteConnections({ isolates: 1, cronObject: false, poolObjects: 0 }), 2);
