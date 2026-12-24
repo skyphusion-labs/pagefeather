@@ -13,6 +13,11 @@ when expired drafts are already present.
    class `WooLedger`, migration `new_sqlite_classes` and binding `LEDGER`.
    Bind a temporary secret `WOO_KEY`. Allow the store's HTTP bridge to call
    the sink host. Include no other test origin in that exception.
+   For a sink on the same workers.dev account, add
+   `global_fetch_strictly_public` to the store Worker compatibility flags
+   before deployment. Keep the existing flags. Without this flag the fetch
+   can fail with [error 1042](https://developers.cloudflare.com/workers/observability/errors/).
+   This changes routing for all global fetch calls on the test Worker.
 2. Install only `woo-fixture.php` from this directory as an MU plugin before
    building the private site. Supply PHP constants `PF_WOO_TEST=true`,
    `PF_WOO_ORIGIN` (store HTTPS origin), `PF_WOO_SINK` (sink HTTPS origin)
