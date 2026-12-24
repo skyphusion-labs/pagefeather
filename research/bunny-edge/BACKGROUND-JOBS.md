@@ -59,6 +59,10 @@ again. Then rotate the QStash token in Upstash, because the old site held it.
 Give the new token to your later commands. If you replace the signing keys too,
 the site's copies of the old keys no longer verify a tick.
 
+If `bunny update` cannot run on that site, or it is refused, rotate the QStash
+token in Upstash now. Do not wait for the update. The site keeps the old entry
+until an update removes it, but the old token no longer works.
+
 The packaged CLI can reconcile schedules on an installed example using its
 private `run.json` ledger. Set `QSTASH_TOKEN` through your local secret store.
 Set `BUNNY_PROBE_TOKEN` to the site's probe secret for `check`. Run that check
