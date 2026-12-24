@@ -66,6 +66,24 @@ roughly one-second intervals through drain. Missing CPU data or a peak of
 95% or above disqualifies the window. The first invalid response stops new
 admissions and drains active requests.
 
+`sent` is `valid` plus `failed`. A failed request is not repeated. A row with
+`error: transport` also has `phase` (`connect`, `tls`, `send`, `headers` or
+`body`), `reason`, and `ms`. No text of the error, address or URL is written.
+The reasons are:
+
+| `reason` | What the client saw |
+| --- | --- |
+| `timeout` | A socket operation passed the client's own limit (`timeout_s` in the plan line, 30) |
+| `connect` | No TCP connection: name, refusal, unreachable or the system's own time limit |
+| `tls` | The TLS handshake failed |
+| `reset` | The connection was reset or the pipe broke |
+| `closed_early` | The connection closed before the reply, or before the body was whole |
+| `bad_http` | A reply that is not valid HTTP |
+| `other` | Anything else. It is counted the same way |
+
+The limit is for each socket operation, so `ms` of a `timeout` row is at
+least that long. A reason says what the client saw, not which side caused it.
+
 In the prefetch profile, `boot_hits` and `nonboot_hits` count valid requests
 that served at least one prefetched query in each phase. Any hit fails the
 base arm. On either enabled arm, if a window contains PHP boots, at least
@@ -74,6 +92,36 @@ must have at least one if it serves any non-boot requests. A cold arm with
 no boots and no hits stays usable with `prefetch_unobserved`. Keep that
 window, but do not claim a speedup from an unobserved operation. Exit 1
 stops further windows. Never pool a partial block with full repetitions.
+
+### Stage times (#4353)
+
+`stage.py` adds these to `x-trial`, on every arm, and `compare.py` saves one
+record per valid request in `requests` of each window line. Times are in ms.
+
+| Field | What it is |
+| --- | --- |
+| `depth` | Runs in the isolate at arrival, waiting or running |
+| `lockMs` | Wait in the PHP queue |
+| `bootMs` | PHP boot wait |
+| `phpMs` | PHP, database waits included |
+| `dbMs`, `dbConnMs` | Statements, and the connects to Hyperdrive |
+| `dbWaitMax` | The slowest statement |
+| `wallMs` | The run from its grant, boot included |
+| `iso` | Isolate id |
+
+`ms - lockMs - wallMs` is the time outside the queue and the run: network,
+dispatch, isolate start and the reply. The clock of a Worker moves only at
+I/O, so these are wait times and not CPU times. A wait for a pooled origin
+connection has no field of its own.
+
+Staging sets `DB_CLOCK_TICK=on` and keeps Worker logs at sample rate 1. A
+request that fails or reaches the client limit returns no stage times, so
+read its Worker log lines. The added code is in the staged copy only.
+
+The harness gives the runtime a new `Request`, so the runtime does not see
+the signal of the client's request. The log lines for a client that left do
+not appear in this trial. This is left as it is, so that the arms stay
+comparable with earlier runs.
 
 ## Anonymous store replay (#3746)
 
