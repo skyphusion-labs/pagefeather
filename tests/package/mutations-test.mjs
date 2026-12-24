@@ -405,6 +405,7 @@ const SG_T = 'site-grammar-test.mjs';
 mutant('a recorded database is ignored before the adapter runs (pagefeather#3513)', 'recorded-db-test.mjs', [['deploy/provision/grammar.mjs', "if (verb !== 'add' && verb !== 'list' && db) {", 'if (false) {']]);
 const SS = 'deploy/provision/site-state.mjs';
 const SC = 'deploy/provision/site-command.mjs';
+mutant('an azion record takes its engine from --db, not the run (pagefeather#4536)', 'recorded-db-test.mjs', [[SC, "const db = edge === 'azion' ? runBackend(runDir) : shell.db ?? DEFAULT_DB;", 'const db = shell.db ?? DEFAULT_DB;']]);
 const GR = 'deploy/provision/grammar.mjs';
 mutant('MySQL with no database choice gets a default', SG_T, [[GR, "if ((attach === undefined) === (create === undefined)) fail(", "if (false) fail("]]);
 mutant('the record accepts a credential value', SG_T, [[SS, "if (!CREDENTIAL_REF.test(ref)) throw", "if (false) throw"]]);
