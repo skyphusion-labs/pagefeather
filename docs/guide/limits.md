@@ -570,12 +570,6 @@ The same can happen while one site's Durable Object moves between the two versio
 
 A stored row whose values total more than 1,950,000 bytes cannot be updated or deleted while a request frame or a PHP transaction is open. The statement fails with `undo row too large: SQLITE_TOOBIG`, because the old values do not fit in one undo log row.
 
-## A request can wait behind a run that has to be ended (#4407)
-
-A site's PHP runs one request at a time in each isolate. When a client leaves and its run does not release the lock by itself, the runtime ends that run 25 s after the cancel, and the queue then goes on.
-
-Requests behind it wait for that time. In our test (100 clients, Workers for Platforms with Azure Database for MySQL) the longest wait was 48 s, and no request from a client that stayed failed. A proxy or client with a shorter time limit can still report a timeout. This was one load window on the uncached route: see the [test record](https://github.com/skyphusion-labs/pagefeather/issues/4380#issuecomment-8023214261).
-
 ## The persistent object cache is off by default (#2648)
 
 This is about the built-in database. The persistent object cache is the second level of the object cache, in KV or Redis (`OBJECT_CACHE_L2`). It is off unless you turn it on.
