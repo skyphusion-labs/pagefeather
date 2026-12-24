@@ -207,11 +207,19 @@ class RealOps(unittest.TestCase):
         az_calls = []
         fb = types.SimpleNamespace(
             LIVE=lv, _stem_of_lane=lambda stem: None, configure_round=lambda *a: None, load_round_state=lambda: None, OWN_IDS=(), BASE_TOKEN_IDS=(),
-            secrets=lambda extra=(), ids=(): ([KNOWN, "AzAdminPw-" + "q9" * 9], []), needles=BR.needles, scan=BR.scan, scan_patterns=BR.scan_patterns,
+            secrets=lambda extra=(), ids=(): ([KNOWN, "AzAdminPw-" + "q9" * 9, *extra], list(ids)), needles=BR.needles, scan=BR.scan, scan_patterns=BR.scan_patterns,
             load_azure_admin=lambda h: az_calls.append(h) or {"pw": "AzAdminPw-" + "q9" * 9}, AZ_SECRET_KEY="pw", required_secrets=lambda tv, ti, az: [az] if az else [],
             control_ok=lambda sec, nd, ids=(), required=(): control and all(r.encode() in nd for r in required), cf=cf)
         ops = IO.BrokerOps(fb, "cq7k2m", {}, "/nonexistent", None)
         return ops, az_calls
+
+    def test_log_scan_finds_a_value_from_another_live_box(self):
+        ops, _ = self._ops()
+        value = "second-box-fixture-value"
+        data = ("line " + value).encode()
+        self.assertEqual(ops.boxlog_scan(STEM, None, data), (True, 0, 0))
+        ops.b.LIVE.state(STEM + "-other")["tokvals"].append(value)
+        self.assertEqual(ops.boxlog_scan(STEM, None, data)[:2], (True, 1))
 
     def test_the_azure_admin_password_and_a_known_value_are_hits_and_a_clean_blob_is_not(self):
         ops, az = self._ops()
