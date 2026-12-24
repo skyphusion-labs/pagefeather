@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mysqlTransport, connectionBudget } from '../mysql-transport.mjs';
+import { mysqlTransport, connectionBudget, siteConnections } from '../mysql-transport.mjs';
 
 const hd = { name: 'HYPERDRIVE', type: 'hyperdrive' };
 const select = text => ({ name: 'MYSQL_TRANSPORT', type: 'plain_text', text });
@@ -24,6 +24,9 @@ for (const bad of [
   ...direct.map((_, i) => direct.map((b, j) => i === j ? { ...b, type: 'json' } : b)),
 ]) assert.equal(mysqlTransport(bad), null);
 
+// #4438: what one site needs, the number the stage command prints.
+assert.equal(siteConnections({ isolates: 1, cronObject: false, poolObjects: 0 }), 2);
+assert.equal(siteConnections({ isolates: 1, cronObject: true, poolObjects: 32 }), 38);
 // #4428: 40 isolates, the cron object and 16 pool objects fill the site limit of 100 exactly.
 const budget = { maximum: 683, reserve: 10, otherCaps: [500, 73], siteCap: 100, isolates: 40, cronObject: true, poolObjects: 16 };
 assert.equal(connectionBudget(budget), true);

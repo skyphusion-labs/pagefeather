@@ -6,7 +6,9 @@ and the remove door send. Anything else is an error, so a new statement shows up
 decision path, never the server's own behaviour; deploy/azure-mysql/tests/live-isolation-test.py does that against a real
 MySQL 8. Knobs (environment): FAKE_FAIL_ON=<text> fails any statement containing the text (exit 1); FAKE_DROP_STICKS=1 makes
 DROP DATABASE do nothing; FAKE_CAP_STICKS=1 makes ALTER USER ... WITH MAX_USER_CONNECTIONS do nothing; FAKE_COUNT_ODD=1 answers a count that is not a number; FAKE_MAX_CONNECTIONS=<n> is the server's
-max_connections (default 171, the Azure B1ms default) and FAKE_USED_CONNECTIONS=<n> adds caps of users made elsewhere. Every statement is appended to sql.log and
+max_connections (default 171, the Azure B1ms default) and FAKE_USED_CONNECTIONS=<n> adds caps of users made elsewhere.
+For the account list of #4438: FAKE_ACCOUNTS=user@host:cap[:Y],... adds accounts (Y is locked) and FAKE_ROWS_SHORT=1 leaves
+the last row out. Every statement is appended to sql.log and
 every call (argv, whether MYSQL_PWD was set) to calls.log.
 """
 import json
@@ -57,6 +59,22 @@ if sql == "SELECT @@GLOBAL.max_connections":
     sys.exit(0)
 if sql == "SELECT COALESCE(SUM(max_user_connections), 0) FROM mysql.user WHERE max_user_connections > 0":
     print(int(os.environ.get("FAKE_USED_CONNECTIONS", "0")) + sum(u.get("max", 0) for u in S["users"].values()))
+    sys.exit(0)
+def accounts():
+    rows = [(n, "%", u.get("max", 0), "N") for n, u in S["users"].items()]
+    for item in [x for x in os.environ.get("FAKE_ACCOUNTS", "").split(",") if x]:
+        name, rest = item.split("@")
+        host, cap, locked = (rest.split(":") + ["N"])[:3]
+        rows.append((name, host, int(cap), locked))
+    return rows
+
+
+if sql == "SELECT COUNT(*) FROM mysql.user":
+    print("x" if os.environ.get("FAKE_COUNT_ODD") else len(accounts()))
+    sys.exit(0)
+if sql == "SELECT User, Host, max_user_connections, account_locked FROM mysql.user":
+    for row in accounts()[: -1 if os.environ.get("FAKE_ROWS_SHORT") else None]:
+        print("%s\t%s\t%d\t%s" % row)
     sys.exit(0)
 m = re.fullmatch(r"SELECT schema_name FROM information_schema\.schemata WHERE schema_name REGEXP '(.+)'", sql)   # pagefeather#3457: the sweep's list; FAKE_LIST_EXTRA adds raw names the server lists whatever the pattern (a stub of a looser server regexp)
 if m:
