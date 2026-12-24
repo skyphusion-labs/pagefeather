@@ -70,7 +70,12 @@ in_dir() { local d=$1; shift; echo "+ (cd $d && $*)"; [ "${DRY:-0}" = 1 ] || (cd
 # and ALRM ends the filter even when a descendant still holds the pipe, so the cap stays a bound. Lines after that are lost,
 # never written unmasked.
 redact_auth() { perl -pe 'BEGIN { $| = 1; $SIG{INT} = $SIG{TERM} = sub { alarm(3) unless $cut++ } } s/(authorization["'"'"']?\s*[:=]\s*["'"'"']?)(basic|bearer)\s+[A-Za-z0-9+\/=._~-]+/$1$2 <redacted>/gi'; }
-pw() { "$@" 2>&1 | redact_auth; return "${PIPESTATUS[0]}"; }
+pw() { [ -z "${PF_CUT:-}" ] || return 130; "$@" 2>&1 | redact_auth; return "${PIPESTATUS[0]}"; }
+# The shell that timeout runs must trap the cap's INT (#3696). timeout signals that shell and then its process group, and
+# without a trap bash sometimes ends on that pair while the Playwright pipeline is still running: box-job.sh then collects
+# before report.json exists. A handler, never an ignore: an ignored INT would be inherited by Playwright. The flag keeps a
+# cut run from starting another Playwright command, because the cap signals only once.
+cut_trap() { PF_CUT=; trap 'PF_CUT=1' INT; }
 need_run_dir() { run=${1:?run-dir}; x mkdir -p "$run"; }
 # run and baseline refuse a checkout whose HEAD is not the pin. install checks it once; this closes the drift after
 # install (a checkout moved by hand, or a stale clone): every arm must run the one pinned suite (#1158, #1201).
@@ -247,6 +252,7 @@ case "$act" in
     # The env file holds the passwords: it is sourced, never printed.
     if [ "${DRY:-0}" = 1 ]; then echo "+ . $run/env"; else . "$run/env"; fi
     [ "${DRY:-0}" = 1 ] || [ "${PF_CONFORMANCE_SUITE:-}" = "$suite" ] || { echo "vps-run: $run/env is for suite '${PF_CONFORMANCE_SUITE:-}', not '$suite'" >&2; exit 2; }
+    cut_trap
     playwright "$src"
     ;;
   collect)
