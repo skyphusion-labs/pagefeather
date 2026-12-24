@@ -348,7 +348,7 @@ Each command starts with `pagefeather manage add` and takes
 | Evidence | States | The command checks |
 | --- | --- | --- |
 | `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. The site name is free again. |
-| `site_answers` | `completed` | The site answers at its `workers.dev` address, the Worker has the Pagefeather mark, and the Worker is shown to be of this add (see Limits). |
+| `site_answers` | `completed` | The Worker has the Pagefeather mark and is shown to be of this add (see Limits). Then the site takes the saved administrator login: `wp-login.php` at its `workers.dev` address answers with a redirect and a login cookie. The home page is not read. |
 | `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
 
 If a run was killed:
@@ -359,10 +359,12 @@ If a run was killed:
    configuration first. No operator command changes a `running` add.
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
-   `add settle --state completed --evidence site_answers`.
+   `add settle --state completed --evidence site_answers`. It logs in to the
+   site as `admin` with the saved password.
 4. If `finish` says that the install is shown as finished, run
-   `add settle --state completed --evidence site_answers` first. It checks the
-   site, and it changes nothing when it refuses. Only when `add inspect` lists no
+   `add settle --state completed --evidence site_answers` first. It checks that
+   the site takes the saved login, and it changes nothing when it refuses.
+   Only when `add inspect` lists no
    Worker with the site name, run `add remove --yes`, then
    `add settle --state failed --evidence nothing_left`. When `inspect` lists a
    bucket or a KV namespace of this add, `remove` also needs `--delete-site`: add
@@ -378,9 +380,17 @@ If a run was killed:
    open the site. Then use one of these:
    - It is the finished site: run
      `add settle --state completed --evidence site_answers`.
-   - The site does not answer: do not delete it. Try again later, or keep it with
-     `add settle --state partial --evidence left_as_named`. `finish` can then run
-     again.
+   - `settle` says that the site did not accept the login: the install is not
+     finished, or the password was changed. Do not delete it for this reason.
+     Set the saved password again and run `settle` again, or keep the site with
+     `add settle --state failed --evidence left_as_named`.
+   - `settle` says that the site did not confirm the login, for example because
+     it does not answer. Do not delete it. Run `add finish --yes` when all of
+     these are true: the add is `unknown` or `partial`, the retry file and its
+     upload record are there, and the install is not shown as finished. It can
+     install WordPress and turn on the route. Then run `settle` again. In each
+     other case, try again later. To keep the add for later, run
+     `add settle --state partial --evidence left_as_named`.
    - You are sure that the site and its data are not needed: run
      `add remove --delete-site --yes`, then
      `add settle --state failed --evidence nothing_left`.
@@ -397,7 +407,19 @@ Limits:
   the start of the run, and one attempt tag on the Worker.
 - With no record of the nonce, `inspect` and `settle` say that the owner is not
   shown, also after a finish that was good. This does not say that a resource
-  is of another add.
+  is of another add. When `settle` then accepts `site_answers`, it says what it
+  took as proof: the CLI mark, one attempt tag, the reply of the last child and
+  the accepted login.
+- `site_answers` needs the saved administrator password to still work. After a
+  change of that password, set it again first. The file with the login is
+  `<write root>/<operation id>/admin.json`.
+- A login that needs more than the password, or that is not at `wp-login.php`,
+  makes `site_answers` refuse.
+- An install that stopped before the administrator user was made is refused,
+  because no login works. An install that stopped after that can be accepted, as
+  the resume of the CLI accepts it. When the site does not accept the login,
+  `finish` does not repair it: keep it with `left_as_named`, or remove it with
+  `remove --delete-site --yes` when its data is not needed.
 - If the machine stops after the CLI removed the records and before the reply was
   saved, `site_answers` is refused. Settle the add with `left_as_named`, or
   remove what is left by hand and then settle it with `nothing_left`. `add
@@ -427,8 +449,8 @@ Limits:
   there, or a saved reply says completed.
 - `inspect` and `finish` take an install as finished when a `.claim` or
   `.upload` file is there with no retry file, or when a saved reply says
-  completed. `finish` then refuses. If the site does not answer, `site_answers`
-  is refused: end the add with `left_as_named`, which keeps what is there.
+  completed. `finish` then refuses. If the site does not answer, or does not
+  accept the saved login, `site_answers` is refused: end the add with `left_as_named`, which keeps what is there.
   `remove --delete-site --yes` works only while a record of the nonce is there.
 - `remove` needs a record of the nonce in the private folder. With no record, it
   deletes nothing. Delete by hand what `inspect` names, after you check it. A

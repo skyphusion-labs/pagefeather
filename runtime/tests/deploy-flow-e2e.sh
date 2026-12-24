@@ -43,6 +43,38 @@ c=$(curl -q -s --path-as-is -o "$A" -w '%{http_code}' --max-time 120 -X POST --d
 case "$c" in 2??) echo "deploy-flow: FAIL: POST $u answered $c, a 2xx"; G=1 ;; esac
 grep -qiE 'WordPress.{0,12}Installation|already installed|Success' "$A" && { echo "deploy-flow: FAIL: POST $u shows the installer"; G=1; }
 [ "$G" = 0 ] || exit 1
+# #4488: what a site answers before its install, with no token. "add settle --evidence site_answers" of the management
+# command takes only a login (verifyAdminLogin of the CLI). The answers are printed. The login POST must answer 302 to
+# the installer with no login cookie, and verifyAdminLogin must refuse.
+# A change of deploy/provision/standalone.mjs alone does not run this job (the paths filter of opcache-build.yml).
+ask() { # <label> <path> [curl arguments]
+  local label=$1 u=$2 c; shift 2
+  c=$(curl -q -s --path-as-is -o /dev/null -D "$H" -w '%{http_code}' --max-time 120 "$@" "$B$u")
+  echo "deploy-flow: empty database: $label answered $c, Location: $(sed -n 's/^[Ll]ocation: *//p' "$H" | tr -d '\r')"
+  case "$c" in 000|5??) echo "deploy-flow: FAIL: empty database: $label answered $c, so nothing was measured"; exit 1 ;; esac
+}
+saved_login() { # prints what the check of the CLI says about the operator login
+  PW="$PW" ORIGIN="$B" node --input-type=module -e "import { verifyAdminLogin } from '../deploy/provision/standalone.mjs';
+    const login = await verifyAdminLogin({ origin: process.env.ORIGIN, password: process.env.PW });
+    console.log(login.ok ? 'accepted' : 'refused: ' + login.reason);"
+}
+ask 'GET /' /
+ask 'GET /wp-login.php' /wp-login.php
+ask 'the login POST' /wp-login.php -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' -A pagefeather-site-check/1 \
+  --data-urlencode 'log=admin' --data-urlencode "pwd=$PW" --data-urlencode "redirect_to=$B/wp-admin/" --data 'wp-submit=Log+In&testcookie=1'
+# The login POST goes to the installer. A check that takes each status from 200 to 399 would accept this answer.
+c=$(awk '/^HTTP\//{s=$2} END{print s}' "$H")
+l=$(sed -n 's/^[Ll]ocation: *//p' "$H" | tr -d '\r'); l=${l%%\?*}
+case "$l" in http://*|https://*) l=${l#*://}; l=/${l#*/} ;; esac
+[ "$c $l" = '302 /wp-admin/install.php' ] || { echo "deploy-flow: FAIL: the login POST on an empty database answered $c, Location path $l, not 302 /wp-admin/install.php"; exit 1; }
+# A cookie that is cleared has a space or nothing as its value, or Max-Age=0.
+grep -iE '^set-cookie:[[:space:]]*wordpress_logged_in_[^=;]*=[^;[:space:]]' "$H" \
+  | grep -qivE 'wordpress_logged_in_[^=;]*=(%20|\+|deleted)(;|[[:space:]]|$)|max-age=0' \
+  && { echo "deploy-flow: FAIL: the login POST on an empty database sets a login cookie"; exit 1; }
+v=$(saved_login) || { echo "deploy-flow: FAIL: verifyAdminLogin did not run"; exit 1; }
+echo "deploy-flow: empty database: verifyAdminLogin $v"
+case "$v" in *'no answer'*) echo "deploy-flow: FAIL: verifyAdminLogin got no answer on the empty database"; exit 1 ;; esac
+case "$v" in refused:*) ;; *) echo "deploy-flow: FAIL: verifyAdminLogin accepts a login on an empty database"; exit 1 ;; esac
 # The operator's install, right after those refusals, must be the FIRST install: "already" here means a stranger got in.
 curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" -o "$A" || { echo "deploy-flow: /_install failed"; exit 1; }
 python3 -I -c 'import json, sys; out = json.load(open(sys.argv[1])).get("out") or ""; sys.exit(0 if out.rstrip().endswith("}") and json.loads(out[out.rindex("{\"installed\""):]).get("installed") is True else 1)' "$A" \
@@ -51,6 +83,8 @@ c=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H 'Cookie:
 [ "$c" = 200 ] || { echo "deploy-flow: FAIL: the stranger account can log in (wp-login answered $c, not 200)"; exit 1; }
 c=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' --data-urlencode 'log=admin' --data-urlencode "pwd=$PW" --data 'wp-submit=Log+In&testcookie=1' "$B/wp-login.php")
 [ "$c" = 302 ] || { echo "deploy-flow: FAIL: the operator admin cannot log in after /_install (wp-login answered $c, not 302)"; exit 1; }
+v=$(saved_login) || { echo "deploy-flow: FAIL: verifyAdminLogin did not run"; exit 1; }
+[ "$v" = accepted ] || { echo "deploy-flow: FAIL: verifyAdminLogin does not accept the login after /_install: $v"; exit 1; }
 echo "deploy-flow: the browser installer is refused on an empty database; /_install installed; the operator admin logs in"
 ledger() { # prints: <status> <booted> <memLive> <retiredMemMiB>
   local c; c=$(curl -q -s "${ST[@]}" -H 'x-mem-ledger: 1' -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
