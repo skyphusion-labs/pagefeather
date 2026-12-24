@@ -2,13 +2,15 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
-let scratch, entry, grammar, stateApi, shell, env, networkLog;
+// tests/package/mutations-test.mjs points PACK_ROOT at its changed copy.
+const root = process.env.PACK_ROOT || fileURLToPath(new URL('../../', import.meta.url));
+let scratch, entry, grammar, stateApi, shell, env, networkLog, archive, packed;
 
 before(async () => {
   scratch = mkdtempSync(join(tmpdir(), 'pf-packed-machine-'));
@@ -31,8 +33,9 @@ globalThis.fetch = deny;
 `);
   const npmEnv = { HOME: home, PATH: process.env.PATH, npm_config_cache: join(scratch, 'cache'),
     npm_config_offline: 'true', npm_config_userconfig: join(home, '.npmrc') };
-  const packed = JSON.parse(execFileSync('npm', ['pack', '--offline', '--ignore-scripts', '--json',
+  packed = JSON.parse(execFileSync('npm', ['pack', '--offline', '--ignore-scripts', '--json',
     '--pack-destination', scratch], { cwd: root, env: npmEnv, encoding: 'utf8' }))[0];
+  archive = join(scratch, packed.filename);
   execFileSync('npm', ['install', '--prefix', install, '--offline', '--ignore-scripts', '--no-audit',
     '--no-fund', join(scratch, packed.filename)], { cwd: scratch, env: npmEnv, stdio: 'pipe' });
   const pkg = join(install, 'node_modules/pagefeather');
@@ -53,9 +56,9 @@ after(() => {
   }
 });
 
-function run(args, extraEnv = {}) {
+function run(args, extraEnv = {}, cwd = scratch) {
   const result = spawnSync(process.execPath, [entry, ...args, '--json'], {
-    cwd: scratch, env: { ...env, ...extraEnv }, encoding: 'utf8',
+    cwd, env: { ...env, ...extraEnv }, encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000,
   });
   assert.ifError(result.error);
@@ -514,4 +517,107 @@ test('packed Azure onboarding refuses an empty or malformed HYPERDRIVE_ID before
     assert.equal(reuse.result.report.reuse_hyperdrive_id, id);
     assert.equal(reuse.result.report.database, undefined);
   }
+});
+
+// pagefeather#3829: the database routes of `site add`. These names are written here and not read from the package, so a
+// changed resolver is seen.
+const ROUTE_EDGES = ['azion', 'bunny', 'cloudflare', 'cloudflare-wfp', 'fastedge', 'wasmer'];
+const PROVIDERS = ['planetscale', 'wasmer', 'no-such-provider'];
+const ALLOWED_ROUTES = [
+  'bunny --attach',
+  'cloudflare --attach',
+  'cloudflare --create planetscale',
+  'cloudflare-wfp --attach',
+  'fastedge --attach',
+  'wasmer --attach',
+  'wasmer --create wasmer',
+];
+const REF = 'a'.repeat(32);
+const routeFlags = (mode, provider) => (mode === 'attach' ? ['--attach', REF] : ['--create', provider]);
+
+// One `site add` in folders of its own. left lists what is there afterwards, apart from the three folders it began with.
+function addInBox(edge, flags) {
+  const box = mkdtempSync(join(scratch, 'route-'));
+  for (const name of ['cwd', 'home', 'tmp']) mkdirSync(join(box, name));
+  const { envelope } = run(['site', 'add', 'fixture-route', '--edge', edge, ...flags, '--state', join(box, 'state')],
+    { HOME: join(box, 'home'), TMPDIR: join(box, 'tmp') }, join(box, 'cwd'));
+  const left = readdirSync(box, { recursive: true }).filter(path => !['cwd', 'home', 'tmp'].includes(path));
+  rmSync(box, { recursive: true, force: true });
+  return { envelope, left };
+}
+
+function refusedWithNothingWritten(edge, flags, kind, reason) {
+  const label = [edge, ...flags].join(' ');
+  const { envelope, left } = addInBox(edge, flags);
+  assert.equal(envelope.code, 2, label);
+  assert.equal(envelope.error?.kind, kind, label + ': ' + envelope.error?.message);
+  assert.match(envelope.error.message, reason, label);
+  assert.deepEqual(left, [], label + ' left files behind');
+}
+
+test('packed database route decisions are the pinned allowed routes and no other', async () => {
+  const capabilities = await import(pathToFileURL(join(scratch,
+    'install/node_modules/pagefeather/deploy/provision/capabilities.mjs')).href);
+  assert.deepEqual([...capabilities.CAPABILITY_EDGES].sort(), ROUTE_EDGES);
+  for (const edge of ROUTE_EDGES) {
+    for (const choice of capabilities.databaseChoicesFor(edge)) {
+      for (const provider of choice.create) assert.ok(PROVIDERS.includes(provider), edge + ' offers ' + provider);
+    }
+  }
+  const allowed = [];
+  let decisions = 0;
+  for (const edge of ROUTE_EDGES) {
+    for (const db of ['sqlite', 'mysql']) {
+      for (const [mode, provider] of [['attach'], ...PROVIDERS.map(p => ['create', p])]) {
+        const decision = capabilities.databaseRouteFor(edge, db, mode, provider);
+        decisions += 1;
+        if (!decision.allowed) assert.ok(decision.reason, [edge, db, mode, provider].join(' '));
+        else allowed.push([db === 'mysql' ? '' : db + ' ', edge, ' --' + mode, provider ? ' ' + provider : ''].join(''));
+      }
+    }
+  }
+  assert.equal(decisions, 48);
+  assert.deepEqual(allowed.sort(), ALLOWED_ROUTES);
+});
+
+test('packed database route commands follow the pinned routes, and a refused route writes nothing', () => {
+  for (const edge of ROUTE_EDGES) {
+    for (const [mode, provider] of [['attach'], ...PROVIDERS.map(p => ['create', p])]) {
+      const flags = ['--db', 'mysql', ...routeFlags(mode, provider)];
+      const route = [edge, ' --' + mode, provider ? ' ' + provider : ''].join('');
+      if (!ALLOWED_ROUTES.includes(route)) {
+        // A provider that the edge does not have is a refused --create too.
+        refusedWithNothingWritten(edge, flags, 'unsupported', /does not support/);
+        continue;
+      }
+      // With no credential an allowed route stops later. It must not stop as a route that is not there.
+      const { envelope } = addInBox(edge, flags);
+      assert.notEqual(envelope.code, 0, route);
+      assert.ok(!['unsupported', 'usage'].includes(envelope.error.kind), route + ': ' + envelope.error.message);
+    }
+  }
+});
+
+test('packed database route words: both flags, neither flag and SQLite with a flag write nothing', () => {
+  const both = ['--attach', REF, '--create', 'planetscale'];
+  for (const edge of ROUTE_EDGES) {
+    refusedWithNothingWritten(edge, ['--db', 'mysql', ...both], 'usage', /exactly one of --attach/);
+    refusedWithNothingWritten(edge, ['--db', 'mysql'], 'usage', /exactly one of --attach/);
+    for (const flags of [['--attach', REF], ['--create', 'planetscale'], ['--create', 'no-such-provider']]) {
+      refusedWithNothingWritten(edge, ['--db', 'sqlite', ...flags], 'usage', /belong to --db mysql/);
+      refusedWithNothingWritten(edge, flags, 'usage', /belong to --db mysql/); // sqlite is the default
+    }
+  }
+});
+
+test('packed archive SHA-256 is printed with its version and commit', () => {
+  const bytes = readFileSync(archive);
+  // npm states the integrity of what it packed: the file that is hashed here is that file.
+  assert.equal('sha512-' + createHash('sha512').update(bytes).digest('base64'), packed.integrity);
+  let commit = 'unknown';
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    commit = git('rev-parse', 'HEAD') + (git('status', '--porcelain', '--untracked-files=no') ? ' with local changes' : '');
+  } catch { /* a copy with no git folder */ }
+  console.log(`packed archive ${packed.filename} version ${packed.version} commit ${commit} sha256 ${createHash('sha256').update(bytes).digest('hex')}`);
 });
