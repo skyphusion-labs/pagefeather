@@ -205,6 +205,10 @@ python3 -I tests/live/cli_matrix.py scan --in matrix.md /path/run.jsonl /path/ru
 
 It exits 1 when a staged value, or its base64, or a 32-hex string (the shape of an account id) is in a file. It prints the file and the needle number, never the value. A scan with no needle exits 2, because it proves nothing.
 
+## Request trace of one run
+
+`request-trace.mjs` is a preload for a live run that must show what each answer of a new site looked like (#4524). Set `PF_TRACE_HOST` to the host of the test site and `PF_TRACE_FILE` to a new file, and load it with `NODE_OPTIONS="--import <absolute path of request-trace.mjs>"`. It writes one JSON line for each `fetch` request to that host: time, method, path without the query, status, duration, body length, the `rest_no_route` answer, the names of the mark headers, the REST link and the `cf-ray` location. It writes no request header, body, cookie or token. If a setting is missing, the run stops. It sees `fetch` only, not requests that a child program makes by other means. `request-trace.test.mjs` is its local proof and runs in CI.
+
 ## Limits
 
 The driver cannot see what the CLI does inside a case; it sees the exit status, the envelope and the read-back. A scrub finds only the values it was given and their base64 forms; a derived form (a hash, a slice) passes. The account check proves the token reaches one expected account at the start of a group, not at every later case.
