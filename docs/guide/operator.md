@@ -272,8 +272,12 @@ Keep the original admin file too. For the example above the three retry files
 are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
 `blog.retry.json.upload` (the upload marker).
 
+The folder of the token file and of the admin file must be there and writable.
+The first run checks this before it writes the retry file.
+
 The retry file records the paths of the token file and of the admin file. A
-rerun with another path stops before any request and names the recorded paths.
+rerun with another path stops, names the recorded paths and changes nothing. When
+a recorded folder is not there, make it first.
 This also stops a run from another folder, because a default path depends on the
 current folder. A record from an earlier release can have no token path. Then
 that path is not compared.
@@ -338,9 +342,11 @@ A successful add removes its records in this order: the retry file, the
 `.claim` file, the `.upload` file. So when the retry file is absent and one of
 the other two is there, an earlier run finished the install and stopped while it
 removed its records, or somebody removed the retry file. The run and
-`worker preview add` then stop, with or without `--resume`. They send no request
-and write nothing. Do not add the site again. Check the site, then remove the
-files that the message names.
+`worker preview add` then stop, with or without `--resume`, and change nothing.
+Do not add with this retry file again. Check whether the site is there. If it is,
+remove the files that the message names. If there is no site, keep the files and
+follow [Cancel an empty reservation](#cancel-an-empty-reservation): the `.claim`
+file holds the Worker ID and the nonce that prove which reservation is yours.
 
 When a run stopped after it removed all the records, only the lock can be left.
 The refusal says that no record file is beside the lock. Check whether the site
@@ -373,18 +379,24 @@ Wait at least three minutes after the last write. Check
 `GET /accounts/{id}/workers/workers`. The scripts list can omit a reservation.
 Match the account, name, Worker ID and creation time to records of your attempt.
 Confirm that the tag list is empty and there are no versions or deployments.
+(With only an `.upload` file the tag list holds one tag, as step 2 below says.)
 If you cannot prove ownership or any check fails, stop. Otherwise use the
 verified ID in steps 3 and 4 below. A name alone is insufficient.
 
 **If you used a retry file**, follow all four steps.
 
 1. Stop all installers for this name. Wait at least three minutes after the
-   last write. Try `--resume` again if the upload started.
+   last write. Try `--resume` again if the upload started and the retry file is
+   there.
 2. If the reservation still appears empty, check the account and name against
-   the retry file. In Cloudflare, confirm the Worker ID matches the `.claim`
-   file and the only tag is `pagefeather-add-<nonce>` with the retry file's
-   nonce. Verify that the Worker has **no versions and no deployments**.
-   Stop if any check fails or you cannot read the records.
+   the retry file. When the retry file is gone, check them against your own
+   records of the attempt. In Cloudflare, confirm the Worker ID matches the
+   `.claim` file and the only tag is `pagefeather-add-<nonce>` with the nonce of
+   the retry file, or of the `.claim` file when the retry file is gone. Verify
+   that the Worker has **no versions and no deployments**. Stop if any check
+   fails or you cannot read the records. With only an `.upload` file, you have no
+   saved ID: use the steps for an add without a retry file, and confirm that the
+   one tag holds the nonce in that file.
 3. To abandon the attempt, [delete the empty Worker](https://developers.cloudflare.com/api/tooling/workers/delete/)
    by its saved ID with `cf workers delete <worker_id>` in that account.
    Check the confirmation before you accept it. Do not force deletion.

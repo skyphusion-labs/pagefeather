@@ -360,9 +360,12 @@ If a run was killed:
 2. Run `add inspect`. Wait while it shows `child: can still run`.
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`.
-4. If `finish` says that an earlier run finished the install, do not run
-   `add remove`: it deletes the site with its data. Check the site, then run
-   `add settle --state completed --evidence site_answers`.
+4. If `finish` says that an earlier run finished the install, check whether the
+   site is there. If it is, run
+   `add settle --state completed --evidence site_answers`, and do not run
+   `add remove`: it deletes the site with its data. If there is no site, run
+   `add remove --yes`, then
+   `add settle --state failed --evidence nothing_left`.
 5. If `finish` is refused for another reason or does not complete, run
    `add remove --yes`. Then run
    `add settle --state failed --evidence nothing_left`.
@@ -400,8 +403,8 @@ Limits:
   CLI itself started.
 - `finish` needs the retry file and its upload record. A run that stopped
   before the upload cannot be finished: use `remove`. A `.claim` or `.upload`
-  file with no retry file is what a finished install leaves. `remove` does not
-  detect this state and deletes the site: use `settle`.
+  file with no retry file can be what a finished install leaves. `remove` does
+  not detect this state and deletes a site that is there: then use `settle`.
 - `remove` needs a record of the nonce in the private folder. With no record, it
   deletes nothing. Delete by hand what `inspect` names, after you check it.
 - With no record of the nonce, a preflight probe Worker of another add also

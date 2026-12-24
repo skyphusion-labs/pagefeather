@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, chmodSync, symlinkSync, unlinkSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -414,6 +414,7 @@ test('#4350 the folder of the upload record is synced before the upload request'
 // pagefeather#4459: the clean-up of a good add removes the retry file, the claim, then the upload record.
 const REMOVED = ['retry.json', 'retry.json.claim', 'retry.json.upload'];
 const FINISHED = ['reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'];
+const UNFINISHED = ['probe', ...FINISHED]; // no upload mark: the probe can be there too
 const preview = (c) => {
   const r = spawnSync(process.execPath, [entry, 'worker', 'preview', 'add', '--kind', 'wp', 'blog', '--retry-file', c.retry,
     '--token-file', c.token, '--admin-file', c.admin, '--json'], { cwd: c.dir, env: { ...baseEnv, PF_FIXTURE_STATE: c.provider }, encoding: 'utf8', timeout: 30000 });
@@ -422,20 +423,23 @@ const preview = (c) => {
 };
 // Both runs of add and preview refuse, send nothing, write nothing, and name the marks that are there.
 function refusesFinished(c, marks) {
+  const made = marks.includes('retry.json.upload') ? FINISHED : UNFINISHED;
   const paths = marks.map((name) => join(c.dir, name));
-  const sent = c.cloud().log.length, files = readdirSync(c.dir).sort();
+  const requests = () => (existsSync(c.provider) ? c.cloud().log.length : 0); // no file: no request yet
+  const sent = requests(), files = readdirSync(c.dir).sort();
   for (const extra of [[], ['--resume']]) {
     const run = c.run(extra);
     assert.equal(run.status, 2, `${extra}: ${run.stdout}`);
     const said = run.envelope.error.message;
     assert.ok(said.includes(`the retry file ${c.retry} is not there, and ${paths.join(' and ')} `), said);
-    assert.ok(said.includes(`Do not add the site again. Check the site, then remove ${paths.join(' and ')}.`), said);
-    assert.deepEqual(run.envelope.made, FINISHED, said);
+    assert.ok(said.includes(`Check whether the site is there. If it is, remove ${paths.join(' and ')}. If there is no site, keep ${paths.join(' and ')} and follow "Cancel an empty reservation"`), said);
+    assert.ok(said.endsWith('Nothing was changed.'), said);
+    assert.deepEqual(run.envelope.made, made, said);
   }
   const seen = preview(c);
   assert.equal(seen.status, 2, seen.stdout);
-  assert.ok((seen.stdout + seen.stderr).includes(`Check the site, then remove ${paths.join(' and ')}.`), seen.stdout + seen.stderr);
-  assert.equal(c.cloud().log.length, sent, 'no request');
+  assert.ok((seen.stdout + seen.stderr).includes(`If it is, remove ${paths.join(' and ')}.`), seen.stdout + seen.stderr);
+  assert.equal(requests(), sent, 'no request');
   assert.deepEqual(readdirSync(c.dir).sort(), files, 'no file is written or removed');
   return paths;
 }
@@ -460,7 +464,7 @@ test('#4459 killed after each removal of the clean-up: the next run sends nothin
     assert.equal(locked.status, 2, locked.stdout);
     assert.match(locked.envelope.error.message, /is locked/);
     assert.equal(/No record file is beside the lock/.test(locked.envelope.error.message), marks.length === 0, locked.envelope.error.message);
-    assert.deepEqual(locked.envelope.made, FINISHED, name);
+    assert.deepEqual(locked.envelope.made, marks.includes('retry.json.upload') ? FINISHED : UNFINISHED, name);
     unlock(c);
     if (marks.length) afterTheStep(c, refusesFinished(c, marks));
     else afterTheStep(c, []); // no file shows the earlier run: the documented limit
@@ -479,8 +483,19 @@ test('#4459 the claim alone, as an older release left it, and a mark that cannot
   }
 });
 
+test('#4459 a claim with no admin file and no token file: refused, and no retry file is written', () => {
+  const c = attempt();
+  writeFileSync(c.retry + '.claim', '{"id":"' + 'a'.repeat(32) + '","nonce":"' + 'b'.repeat(20) + '"}\n', { mode: 0o600 });
+  const run = c.run();
+  assert.equal(existsSync(c.retry), false, 'no retry file is written');
+  assert.equal(run.status, 2, run.stdout);
+  assert.deepEqual(run.envelope.made, UNFINISHED);
+  refusesFinished(c, ['retry.json.claim']);
+  assert.deepEqual([existsSync(c.retry), existsSync(c.admin), existsSync(c.token)], [false, false, false]);
+});
+
 // pagefeather#4460: the credential files are on disk before the upload record is.
-const SYNCED = 'credential-synced admin.json\ncredential-synced site.token\nfolder-synced\nfolder-synced\nlinked retry.json.upload\n';
+const synced = (c) => `credential-synced admin.json\ncredential-synced site.token\nfolder-synced ${dirname(c.admin)}\nfolder-synced ${dirname(c.token)}\nlinked retry.json.upload\n`;
 const uploaded = (c) => c.cloud().log.some((line) => line.startsWith('PUT ') && line.endsWith('/workers/scripts/blog'));
 // A run that stopped before the upload, so that a later run takes over its files. empty: it left them empty.
 function stopped(empty) {
@@ -497,8 +512,21 @@ test('#4460 the admin file, the token file and their folders are synced before t
     const run = c.run([], undefined, { PF_ORDER_LOG: log });
     assert.equal(run.status, 0, `${what}: ${run.stdout}`);
     const lines = readFileSync(log, 'utf8');
-    assert.ok(lines.includes(SYNCED), `${what}: ${lines}`);
+    assert.ok(lines.includes(synced(c)), `${what}: ${lines}`);
   }
+});
+
+test('#4460 the folder of each credential file is synced when they are two folders', () => {
+  const c = attempt();
+  for (const [key, folder, name] of [['admin', 'admins', 'admin.json'], ['token', 'tokens', 'site.token']]) {
+    mkdirSync(join(c.dir, folder));
+    c[key] = join(c.dir, folder, name);
+  }
+  const log = join(c.dir, 'order');
+  const run = c.run([], undefined, { PF_ORDER_LOG: log });
+  assert.equal(run.status, 0, run.stdout);
+  const lines = readFileSync(log, 'utf8');
+  assert.ok(lines.includes(synced(c)), lines);
 });
 
 for (const [which, error] of [['admin file', 'EIO fsync admin.json'], ['token file', 'EIO fsync site.token'], ['folder', 'EIO sync credentials']]) {

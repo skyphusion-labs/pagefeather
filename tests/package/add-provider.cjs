@@ -152,6 +152,7 @@ function fileSteps() {
   const { openSync, writeSync, writeFileSync, fsyncSync, linkSync, unlinkSync, fstatSync } = fs;
   const die = () => process.kill(process.pid, 'SIGKILL');
   const made = new Set(), linked = new Set();
+  const folders = new Map(); // the folders that are open for a sync
   const [linkCode, linkRecord] = (process.env.PF_LINK_ERROR || '').split(' ');
   const [syncCode, syncCall, syncRecord] = (process.env.PF_SYNC_ERROR || '').split(' ');
   const fail = (code) => { throw Object.assign(new Error(code), { code }); };
@@ -166,8 +167,10 @@ function fileSteps() {
   fs.openSync = (p, flags, ...rest) => {
     const creates = flags === 'wx' || (typeof flags === 'number' && flags & fs.constants.O_CREAT);
     if (creates && basename(String(p)).replace(/\.\d+\.[0-9a-f]{12}(?=\.pagefeather-new$)/, '') === process.env.PF_RACE_CREATE) plant(p);
-    if (flags === fs.constants.O_RDONLY && fs.existsSync(p) && fs.statSync(p).isDirectory()) folderSync('open');
+    const folder = flags === fs.constants.O_RDONLY && fs.existsSync(p) && fs.statSync(p).isDirectory();
+    if (folder) folderSync('open');
     const fd = openSync(p, flags, ...rest);
+    if (folder) folders.set(fd, String(p)); else folders.delete(fd);
     made.delete(fd);
     full.delete(fd);
     if (typeof flags === 'number' && flags & fs.constants.O_CREAT && recordOf(p) === process.env.PF_WRITE_ERROR) full.add(fd);
@@ -188,7 +191,8 @@ function fileSteps() {
       order(`credential-synced ${credential}`);
     }
     fsyncSync(fd);
-    if (fstatSync(fd).isDirectory()) order('folder-synced');
+    // After the sync of a credential file the folder is named: it holds a credential file (pagefeather#4460).
+    if (fstatSync(fd).isDirectory()) order(last === 'credentials' ? `folder-synced ${folders.get(fd)}` : 'folder-synced');
     if (hit('full', fd)) die();
   };
   fs.linkSync = (from, to) => {

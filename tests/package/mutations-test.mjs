@@ -650,13 +650,17 @@ killMutant('the files to remove by hand have no temporary names (pagefeather#435
 // pagefeather#4459, #4460, #4461, #4464: the retry records, the credential files and a rerun of them.
 const A = '#4459 ', B = '#4460 ', D = '#4464 ';
 killMutant('the upload record is removed before the claim (pagefeather#4459)', A + 'killed after each', 'const files = [path, claim, submitted];', 'const files = [path, submitted, claim];');
-killMutant('add writes a new retry file beside a mark of a finished install (pagefeather#4459)', A + 'the claim alone', "    refuseFinished(path, 'worker add');", "    //");
+killMutant('add writes a new retry file beside a mark of a finished install (pagefeather#4459)', A + 'a claim with no admin file', "    refuseFinished(path, 'worker add');", "    //");
 killMutant('preview reads a mark with no retry file as a run to resume (pagefeather#4459)', A + 'the claim alone', "    refuseFinished(path, 'worker preview');\n", '');
 killMutant('an absent retry file lists nothing from an earlier run (pagefeather#4459)', A + 'killed after each', "catch (e) { absent = e.code === 'ENOENT'; }", "catch (e) { if (e.code === 'ENOENT') return; }");
 killMutant('with no record the list has no KV namespace (pagefeather#4459)', A + 'killed after each', "const kv = !record || record.kind === 'a' ||", "const kv = record?.kind === 'a' ||");
+killMutant('a claim alone lists no probe (pagefeather#4459)', A + 'a claim with no admin file', "else if (absent) mayExist(io, 'probe', ...done);", "else if (absent) mayExist(io, ...done);");
+mutant('add writes the retry record before it checks the credential folders (pagefeather#4461)', 'standalone-test.mjs', [[SF4, "      checkFolder(a.adminFile, '--admin-file', 'worker add');\n      checkFolder(a.tokenFile, '--token-file', 'worker add');\n", '']]);
 killMutant('the admin file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.tokenFile]);');
 killMutant('the token file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.adminFile]);');
-killMutant('the folders of the credential files are not synced (pagefeather#4460)', B + 'the admin file, the token file', '      syncFolder(resolve(file));\n', '');
+const FOLDERS = '    for (const file of files) {\n      at = `the folder of ${file}`;';
+killMutant('the folder of the admin file is not synced (pagefeather#4460)', B + 'the folder of each', FOLDERS, FOLDERS.replace('of files)', 'of files.slice(1))'));
+killMutant('the folder of the token file is not synced (pagefeather#4460)', B + 'the folder of each', FOLDERS, FOLDERS.replace('of files)', 'of files.slice(0, 1))'));
 const EVERY = 'recorded.every(([key]) => state[key] === resolve(a[key]))';
 mutant('a rerun may name another admin file (pagefeather#4461)', 'standalone-test.mjs', [[SF4, EVERY, "recorded.every(([key]) => key === 'adminFile' || state[key] === resolve(a[key]))"]]);
 mutant('a rerun may name another token file (pagefeather#4461)', 'standalone-test.mjs', [[SF4, EVERY, "recorded.every(([key]) => key === 'tokenFile' || state[key] === resolve(a[key]))"]]);
