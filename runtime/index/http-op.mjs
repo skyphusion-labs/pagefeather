@@ -110,13 +110,14 @@ function selfHeaders(headers) {
 	for (const k of Array.from(h.keys())) if (k.startsWith('x-pf-') || WORKER_ONLY_HEADERS.includes(k)) h.delete(k);
 	return h;
 }
-async function selfFetchOnPool(url, method, headers, body, signal, ctx) {
+async function selfFetchOnPool(url, method, headers, body, signal, ctx, beforeSend) {
 	const { oc } = ctx;
 	const refused = selfRefusal(url, ctx.env);
 	if (refused) {
 		console.log(JSON.stringify({ m: 'self-fetch-refused', method, path: url.pathname, iso: ctx.isolateId, parent: ctx.runCallId }));
 		return refused;
 	}
+	beforeSend(); // #4549: the hop leaves here
 	const ovs = overflowSettings(ctx.env);
 	const callId = crypto.randomUUID();
 	const t0 = Date.now();
@@ -192,7 +193,21 @@ async function httpOpRun(op, ctx) {
 	const { stats, dbState } = ctx;
 	stats.httpCalls++;
 	// #352: an outbound call that is not a read is seen by others: a commit point (keep what came before).
-	if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb && !/^(GET|HEAD|OPTIONS)$/i.test(String(op.method || 'GET'))) dbState.undoLog.commitPoint(dbState.sqlDb, 'http');
+	// #4549: made once, just before the first hop that is really sent. A request refused or failed before that sends nothing,
+	// so it splits nothing. A redirect only ever turns a POST into a GET, so the first hop carries the method that decides.
+	let pointOwed = !/^(GET|HEAD|OPTIONS)$/i.test(String(op.method || 'GET'));
+	let pointFailed = false;
+	const beforeSend = () => {
+		if (!pointOwed) return;
+		pointOwed = false;
+		if (!dbState.undoLog || !dbState.sqlDb) return;
+		try {
+			dbState.undoLog.commitPoint(dbState.sqlDb, 'http');
+		} catch (e) {
+			pointFailed = true; // nothing is sent, and the storage error is not turned into an HTTP error for PHP
+			throw e;
+		}
+	};
 	const t0 = Date.now();
 	let url;
 	let out;
@@ -223,7 +238,8 @@ async function httpOpRun(op, ctx) {
 			// lookup refuses). A literal address was judged by httpRefusal. DNS cannot pin what fetch() connects to (docs/limits).
 			// A throw, not a second exit: the refusal exit above is pinned to one (self-fetch.test.mjs, #1226); the catch builds the reply.
 			if (op.safe && self.route === 'out' && literalAddress(url.hostname) === null && !(await hostIsPublic(url.hostname))) throw new Error(REFUSE_PRIVATE_HOST);
-			res = self.route === 'pool' ? (await selfFetchFromCache(url, method, headers, signal, ctx)) || (await selfFetchOnPool(url, method, headers, body, signal, ctx)) : self.route === 'cache' ? await selfFetchCacheOrRefuse(url, method, headers, signal, self.missWhy, ctx) : await fetch(url, { method, headers, body, redirect: 'manual', signal });
+			if (self.route === 'out') beforeSend(); // #4549: the hop leaves here (a pool hop: in selfFetchOnPool)
+			res = self.route === 'pool' ? (await selfFetchFromCache(url, method, headers, signal, ctx)) || (await selfFetchOnPool(url, method, headers, body, signal, ctx, beforeSend)) : self.route === 'cache' ? await selfFetchCacheOrRefuse(url, method, headers, signal, self.missWhy, ctx) : await fetch(url, { method, headers, body, redirect: 'manual', signal });
 			const loc = res.headers.get('location');
 			if ([301, 302, 303, 307, 308].includes(res.status) && loc && (op.redirection || 0) > 0) {
 				// As Requests does: redirection 0 returns the redirect itself; past the count is an error.
@@ -294,6 +310,7 @@ async function httpOpRun(op, ctx) {
 		out = { status: res.status, statusText: res.statusText, headers: hdrs, body: b64encode(bytes), redirects, url: url.href, truncated };
 		return out;
 	} catch (e) {
+		if (pointFailed) throw e;
 		const name = e && e.name;
 		out = httpErrorReply(name === 'TimeoutError' || name === 'AbortError' ? `Operation timed out after ${Math.round(Number(op.timeout) * 1000) || 5000} milliseconds` : String((e && e.message) || e));
 		return out;
