@@ -228,8 +228,8 @@ service with the same host name. The old database is kept. Writes stop during th
 
 The account needs room for one more database. The Workers Free plan allows
 [10 databases for each account](https://developers.cloudflare.com/d1/platform/limits/) (read
-2026-12-24). If the provider refuses to make the database, the command prints the text of the
-provider, and nothing is made.
+2026-12-24). If the provider refuses to make the database, the command prints the error code and
+message of the provider, and nothing is made.
 
 1. It makes a new database with the schema and no other row.
 2. It pauses the old store. Work that is still queued is cancelled by the move.

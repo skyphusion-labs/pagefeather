@@ -10,6 +10,15 @@ import { switchDiffers } from './record.mjs';
 
 const COMPATIBILITY_DATE = '2025-09-01';
 
+// Why a create was refused: the code and the message of the reply, never the rest of the body.
+function refusal(text, status, access) {
+  let error;
+  try { error = JSON.parse(text)?.errors?.[0]; } catch { /* Not the JSON that is expected. */ }
+  if (typeof error?.message !== 'string') return `no error code or message in its reply (HTTP ${status})`;
+  const code = error.code === undefined ? '' : `code ${error.code}: `;
+  return safeText(code + error.message, access);
+}
+
 export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
   const call = apiClient({ base: 'https://api.cloudflare.com/client/v4',
     headers: { authorization: `Bearer ${token}` }, fetchImpl, sleep });
@@ -33,9 +42,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
 
   const kinds = {
     database: {
-      // The body holds a name only, so the refusal text can be shown, without the account id.
+      // The body holds a name only, so the reason can be shown, without the account id.
       create: async name => required((await call('POST', `${root}/d1/database`, {
-        reason: text => safeText(text, { secrets: [token], ids: [account] }), json: { name } })).result?.uuid),
+        reason: (text, status) => refusal(text, status, { secrets: [token], ids: [account] }), json: { name } })).result?.uuid),
       read: async value => {
         const found = await call('GET', `${root}/d1/database/${id(value)}`, { absent: true });
         return found && { name: found.result?.name };

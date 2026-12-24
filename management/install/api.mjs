@@ -66,7 +66,7 @@ export function apiClient({ base, headers, fetchImpl = fetch, sleep = ms => new 
         let said = '';
         if (reason && kind === 'refused') {
           const text = await response.text().catch(() => '');
-          said = typeof reason === 'function' ? reason(text) : plain(text, headers);
+          said = typeof reason === 'function' ? reason(text, response.status) : plain(text, headers);
         } else await response.body?.cancel();
         throw new ProviderError(kind, response.status, said);
       }
