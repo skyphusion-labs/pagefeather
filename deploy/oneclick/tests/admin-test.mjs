@@ -879,10 +879,10 @@ await ok('disconnect: refused while a site uses the database; allowed when none 
   assert(ok2.ok && ![...cf2.kv.keys()].some((k) => k.includes('/_db/')), JSON.stringify(ok2));
 });
 
-await ok('the add form: store questions, the recommendation, and the database select; no password field', async () => {
+await ok('the add form: the store type, and the database select; no password field', async () => {
   const { cf, env } = await connectedEnv();
   const body = await (await call(get('/add'), env, access(), cf)).text();
-  for (const s of ['name="busy" value="more"', 'name="tier" value="a"', `<option value="${HD}">shopdb`, 'how many people check out at the same moment']) assert(body.includes(s), `missing ${s}`);
+  for (const s of ['name="tier" value="a" checked', `<option value="${HD}">shopdb`]) assert(body.includes(s), `missing ${s}`);
   assert(!/type="password"/.test(body), 'a password field');
   const cf2 = fakeCloudflare();
   const empty = await (await call(get('/add'), makeEnv(), access(), cf2)).text();
@@ -920,9 +920,44 @@ await ok('the bundle download: the a. bundle is fetched only with its pin, check
   assert(/a\.manifest\.json sha256 .* not the pinned/.test(msg) && !env3.BUNDLES.store.size, `wrong pin: ${msg} ${env3.BUNDLES.store.size}`);
 });
 
-await ok('the recommendation: more than 5 recommends the Hyperdrive store; 1 to 5 and I do not know do not', async () => {
-  const { recommendTier, CONCURRENT_CHECKOUT_CUT } = await import('../sites.mjs');
-  assert(recommendTier('more') === 'a' && recommendTier('few') === 'wp' && recommendTier('unknown') === 'wp' && CONCURRENT_CHECKOUT_CUT === 5, 'wrong');
+await ok('#4548 the add form recommends and preselects the MySQL store; the built-in database is never preselected for a store', async () => {
+  const cf = fakeCloudflare();
+  const body = await (await call(get('/add'), makeEnv(), access(), cf)).text();
+  const radios = [...body.matchAll(/<input type="radio" name="tier" value="(\w+)"( checked)?>([^<]*)<\/label>\s*<p class="([^"]*)">([\s\S]*?)<\/p>/g)]
+    .map((m) => ({ value: m[1], checked: !!m[2], label: m[3], help: m[5] }));
+  const mysql = radios.find((r) => r.value === 'a'); const builtIn = radios.find((r) => r.value === 'wp');
+  assert(mysql && builtIn && radios.length === 2, `tier radios: ${JSON.stringify(radios)}`);
+  assert(mysql.checked && !builtIn.checked, 'the built-in database is preselected for a store');
+  assert(/recommended/.test(mysql.label) && !/recommended/.test(builtIn.label), 'the recommendation is on the wrong store type');
+  assert(/Not recommended for a store/.test(builtIn.help) && /second order and a second payment/.test(builtIn.help) && /docs\/guide\/limits\.md/.test(builtIn.help), `built-in warning: ${builtIn.help}`);
+  assert(!/name="busy"|Good for most stores|A standard store is right|Start with a standard store/.test(body + JS), 'old advice is still on the page');
+});
+
+// Runs the page script with a small form, so the request it sends is read from the script itself.
+function addFormRun({ store, tier, database }) {
+  const nodes = new Map();
+  const node = () => ({ value: '', checked: false, hidden: false, disabled: false, textContent: '', listeners: {}, p: { textContent: '' },
+    addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute() {}, getAttribute: () => null, querySelector() { return this.p; } });
+  const el = (id) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
+  const posted = [];
+  el('add-site').getAttribute = (a) => (a === 'data-rule' ? JSON.stringify(reservedRule()) : a === 'data-subdomain' ? 'acme' : null);
+  el('add-site').querySelector = () => ({ value: tier });
+  el('add-site').querySelectorAll = () => [];
+  el('name').value = 'myshop'; el('store').checked = store;
+  if (database) el('database').value = database;
+  vm.runInNewContext(JS, { window: {}, fetch: (url, init) => { posted.push(JSON.parse(init.body)); return new Promise(() => {}); },
+    document: { getElementById: (id) => (id === 'database' && !database ? null : id === 'db-connect' || id === 'get-files' ? null : el(id)) } });
+  el('add-site').listeners.submit({ preventDefault() {} });
+  return { posted, error: el('error').p.textContent, el };
+}
+
+await ok('#4548 the page script always sends the tier, and a MySQL store with no database makes nothing', async () => {
+  const none = addFormRun({ store: true, tier: 'a' });
+  assert(!none.posted.length && /Connect a database/.test(none.error) && none.el('row-db').hidden === false, `no database: ${JSON.stringify(none.posted)} ${none.error}`);
+  const sent = (o) => JSON.stringify(addFormRun(o).posted);
+  assert(sent({ store: true, tier: 'a', database: HD }) === JSON.stringify([{ name: 'myshop', store: true, tier: 'a', database: HD }]), sent({ store: true, tier: 'a', database: HD }));
+  assert(sent({ store: true, tier: 'wp' }) === JSON.stringify([{ name: 'myshop', store: true, tier: 'wp' }]), sent({ store: true, tier: 'wp' }));
+  assert(sent({ store: false, tier: 'a' }) === JSON.stringify([{ name: 'myshop', store: false, tier: 'wp' }]), sent({ store: false, tier: 'a' }));
 });
 
 // ---- the core change: a workers.dev base ---------------------------------------

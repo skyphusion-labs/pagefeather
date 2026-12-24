@@ -283,6 +283,10 @@ case "$WOO_ACTIVE" in
   0|1) ;;
   *) echo "WOO_ACTIVE must be 0 or 1, not ${WOO_ACTIVE}" >&2; exit 2 ;;
 esac
+# #4548: a store on the built-in database is allowed and not recommended.
+if [ "$VARIANT" = b-dosql ] && [ "$WOO_ACTIVE" = 1 ]; then
+  echo "warning: WOO_ACTIVE=1 with VARIANT=b-dosql makes a store on the built-in database. We do not recommend it: a checkout that fails and is tried again can make a second order and a second payment. Use VARIANT=a (MySQL) for a store. See docs/guide/limits.md." >&2
+fi
 # PAGE_CACHE_PRODUCT_TTL (#706): unset, or an integer from 5 to 600. The rendered
 # line is render-conf.sh (a store gets 30 when this is unset). A bad value is
 # refused here, before Terraform, the build or a deploy. The same bounds as
@@ -346,7 +350,7 @@ if [ "$VARIANT" = b-dosql ]; then
     . "$ROOT/deploy/lib/plan-check.sh"
     plan_state=$(plan_state_b) || exit 1
     case "$plan_state" in
-      free) PACK_STORE_DEFAULT=on; echo "PACK_STORE default: on, because the plan is Workers Free (the store lets WooCommerce activate under the fetch cap of 50; PACK_STORE=off turns it off)" ;;
+      free) PACK_STORE_DEFAULT=on; echo "PACK_STORE default: on, because the plan is Workers Free (the store lets WooCommerce activate under the fetch cap of 50; this does not make Workers Free a place for a store, see docs/guide/limits.md; PACK_STORE=off turns it off)" ;;
       paid) echo "PACK_STORE default: off, because the plan is Workers Paid (PACK_STORE=on turns it on)" ;;
       *) PACK_STORE_DEFAULT=on; echo "PACK_STORE default: on, because the plan could not be read (the Free side; PACK_STORE=off turns it off)" ;;
     esac

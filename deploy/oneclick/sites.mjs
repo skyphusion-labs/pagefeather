@@ -197,14 +197,6 @@ export function tablePrefixFor(name) {
   return p;
 }
 
-// The store recommendation (#431): "more than 5" people checking out at the same
-// moment recommends the Hyperdrive store. The cut comes from docs/results.md
-// (2026-11-09): 5 concurrent, p50 4.3 s on the standard store; 25, 28.1 s.
-export const CONCURRENT_CHECKOUT_CUT = 5;
-export function recommendTier(concurrency) {
-  return concurrency === 'more' ? 'a' : 'wp';
-}
-
 // The account id: ADMIN config CF_ACCOUNT_ID when set, else the ONE account the key
 // reaches (an account API token reaches one). More than one, or none: refuse.
 export async function accountId(env, fetchImpl) {

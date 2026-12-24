@@ -99,7 +99,7 @@ export WFP_KV_ID=<the wp-wfp-sites map id>
 export WFP_SAAS_ZONE_ID=<the SaaS zone id>      # required: without it the CLI refuses
 export WP_HOSTNAME=<name>.<your SaaS zone>
 
-# a WordPress site (a blog, or a WooCommerce store: same command)
+# a WordPress site on the built-in database, for example a blog. For a store, use MySQL: see limits.md
 export BDOSQL_BUNDLE_DIR=<the built b-dosql bundle dir>
 node deploy/provision/cli.mjs add --kind wp blog      # `wp` is the b-dosql kind; deploy/wfp/site add has no --kind flag
 ```

@@ -72,17 +72,11 @@ export function addScreen({ subdomain, databases = [] }) {
 <p id="name-warning" class="description warning" role="alert" hidden></p></td></tr>
 <tr><th>Site address</th><td><code id="address">https://wp-&hellip;${subdomain ? '.' + esc(subdomain) : ''}.workers.dev</code><p class="description">Use your own domain: coming later.</p></td></tr>
 <tr><th>Store</th><td><label><input id="store" name="store" type="checkbox"> This site is a store (WooCommerce)</label></td></tr>
-<tr id="row-busy" hidden><th>Busy times</th><td><fieldset><legend class="screen-reader-text">At your busiest, how many people check out at the same moment?</legend>
-<p>At your busiest, how many people check out at the same moment?</p>
-<label><input type="radio" name="busy" value="few" checked> 1 to 5</label><br>
-<label><input type="radio" name="busy" value="more"> More than 5</label><br>
-<label><input type="radio" name="busy" value="unknown"> I do not know</label></fieldset>
-<p id="busy-advice" class="description"></p></td></tr>
 <tr id="row-tier" hidden><th>Store type</th><td><fieldset><legend class="screen-reader-text">Store type</legend>
-<label><input type="radio" name="tier" value="wp" checked> Standard store</label>
-<p class="description">Everything is in Cloudflare. Nothing else to set up. Good for most stores.</p>
-<label><input type="radio" name="tier" value="a"> Hyperdrive store</label>
-<p class="description">Uses your own MySQL database, through Cloudflare Hyperdrive. For stores where many people check out at once.</p></fieldset></td></tr>
+<label><input type="radio" name="tier" value="a" checked> Hyperdrive store (MySQL), recommended</label>
+<p class="description">Uses your own MySQL database, through Cloudflare Hyperdrive. Choose this for every store. It needs a <a href="/databases">connected database</a>.</p>
+<label><input type="radio" name="tier" value="wp"> Standard store (built-in database)</label>
+<p class="description warning">Not recommended for a store. If a checkout fails and the shopper tries again, the store can get a second order and a second payment. Read the <a href="https://github.com/skyphusion-labs/pagefeather/blob/main/docs/guide/limits.md">limits</a>.</p></fieldset></td></tr>
 <tr id="row-db" hidden><th><label for="database">Database</label></th><td>${dbOptions
     ? `<select id="database" name="database">${dbOptions}</select><p class="description">The store's tables go in this database, under a prefix named for the site. We recommend a separate database for each store. If the database already holds a WordPress site under that prefix, the store is not made.</p>`
     : '<p>No database is connected yet. <a href="/databases">Connect a database</a>, then come back here.</p>'}</td></tr>
@@ -244,22 +238,13 @@ export const JS = `(function () {
     check();
     var storeBox = document.getElementById('store');
     var radio = function (n) { var c = form.querySelector('input[name=' + n + ']:checked'); return c ? c.value : ''; };
-    var advice = document.getElementById('busy-advice');
     var storeRows = function () {
       var on = storeBox.checked;
-      document.getElementById('row-busy').hidden = !on;
       document.getElementById('row-tier').hidden = !on;
-      var busy = radio('busy');
-      advice.textContent = busy === 'more' ? 'We recommend the Hyperdrive store. With more than 5 at once, a standard store gets slow at checkout.'
-        : busy === 'unknown' ? 'Start with a standard store. If checkout gets slow at busy times, move to a Hyperdrive store.'
-        : 'A standard store is right for this.';
-      var t = form.querySelector('input[name=tier][value=' + (busy === 'more' ? 'a' : 'wp') + ']');
-      if (t && !form.getAttribute('data-tier-chosen')) t.checked = true;
       document.getElementById('row-db').hidden = !(on && radio('tier') === 'a');
     };
     storeBox.addEventListener('change', storeRows);
-    Array.prototype.forEach.call(form.querySelectorAll('input[name=busy]'), function (b) { b.addEventListener('change', storeRows); });
-    Array.prototype.forEach.call(form.querySelectorAll('input[name=tier]'), function (b) { b.addEventListener('change', function () { form.setAttribute('data-tier-chosen', '1'); storeRows(); }); });
+    Array.prototype.forEach.call(form.querySelectorAll('input[name=tier]'), function (b) { b.addEventListener('change', storeRows); });
     storeRows();
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
@@ -277,7 +262,7 @@ export const JS = `(function () {
       form.hidden = true;
       document.getElementById('step-woo').hidden = !store;
       document.getElementById('creating').hidden = false;
-      post('/api/sites', tier === 'a' ? { name: name, store: true, tier: 'a', database: database } : { name: name, store: store }).then(function (r) {
+      post('/api/sites', tier === 'a' ? { name: name, store: true, tier: 'a', database: database } : { name: name, store: store, tier: 'wp' }).then(function (r) {
         document.getElementById('creating').hidden = true;
         if (!r || !r.ok) {
           err.querySelector('p').textContent = (r && r.error) || 'The site was not made.';
