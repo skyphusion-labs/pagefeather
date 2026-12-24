@@ -699,7 +699,7 @@ function refuseOtherPaths(a, state, command) {
 // throws. site-command.mjs calls it before anything can stop the run. name is null when the words do not say it.
 // With a claim file each run that is not --resume sends the probe again. A run writes the upload marker only after its
 // own probe read back gone, and no run sends a probe after that.
-export function noteEarlierRun(io, env, path, name) {
+export function noteEarlierRun(io, path, name) {
   let record = null; let absent = false;
   try { record = readRetryRecord(path); }
   catch (e) { absent = e.code === 'ENOENT'; } // a record that cannot be read proves nothing: the markers below decide
@@ -708,14 +708,14 @@ export function noteEarlierRun(io, env, path, name) {
     try { return isThere(`${path}${suffix}`); } catch { return false; }
   });
   if (absent && !lock && !claim && !upload) return;
-  // With no record the kind of the site is not known, so the list names the KV namespace.
-  const kv = !record || record.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
+  // The list always names the KV namespace (#4358): a wp site makes one only with OBJECT_CACHE_L2=on, and no file says
+  // whether the earlier run had it. The list may name too much, never too little.
   // Without the retry file, a mark or a lock can be what a finished install left (#4459). Only the upload mark shows
   // that the probe read back gone.
-  const done = ['reservation', 'bucket', ...kv, 'packs', 'script', 'route', 'install'];
+  const done = ['reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'];
   if (upload) mayExist(io, ...done);
   else if (absent) mayExist(io, 'probe', ...done);
-  else if (claim) mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');
+  else if (claim) mayExist(io, 'probe', 'reservation', 'bucket', 'kv', 'packs');
   else mayExist(io, 'probe', 'reservation');
 }
 
@@ -1747,12 +1747,14 @@ async function removeStatus(ctx, a, io) {
 function retainedMysql(bindings) {
   const configs = bindings.filter(b => b.type === 'hyperdrive');
   const warning = 'The Hyperdrive config and the MySQL database are retained. A PlanetScale database keeps billing until deleted.';
-  const id = configs[0]?.id;
-  if (configs.length !== 1 || configs[0].name !== 'HYPERDRIVE' || typeof id !== 'string' || !HYPERDRIVE_ID_RE.test(id)) {
+  const named = configs.filter(b => b.name === 'HYPERDRIVE');
+  const id = named[0]?.id;
+  if (named.length !== 1 || typeof id !== 'string' || !HYPERDRIVE_ID_RE.test(id)) {
     return warning + ' The binding does not identify one valid Hyperdrive ID. Stop and verify ownership and sharing before cleanup.';
   }
   return [
     warning,
+    ...(configs.length > 1 ? [`This Worker has ${configs.length - 1} other Hyperdrive binding(s). The config and database behind each one are retained too. The steps below are for the binding named HYPERDRIVE only.`] : []),
     `Bound Hyperdrive ID ${id}. Verify the Cloudflare account, ownership and backups. Stop if shared or uncertain.`,
     'For PlanetScale only, verify the exact organization and database from the original create record and the config origin. Never infer them from the site name.',
     'After the Worker is gone, if retiring these resources, set HD_TO_REMOVE to the verified ID and PS_DATABASE and PS_ORG to the verified names.',

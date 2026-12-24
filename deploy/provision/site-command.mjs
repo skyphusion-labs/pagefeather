@@ -182,7 +182,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     const noteEarlier = async (name) => {
       if (!retryFiles.length) return;
       const { noteEarlierRun } = await import('./standalone.mjs');
-      for (const path of retryFiles) noteEarlierRun(cio, env, path, name);
+      for (const path of retryFiles) noteEarlierRun(cio, path, name);
     };
     if (argv[0] === 'add' && !argv.includes('--preflight') && !otherEdge) {
       cio.made = ctx.made = [];

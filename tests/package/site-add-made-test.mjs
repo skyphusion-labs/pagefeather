@@ -82,6 +82,12 @@ const my = fresh(); let atOnboard = null; let ioMade = null;
   ok('--db mysql: the word database is in the list before the database is made, and kv is covered', atOnboard?.includes('database') && covered(r) && r.envelope.made.includes('kv'), `${JSON.stringify(atOnboard)} ${why(r)} ${uncovered(r)}`);
 }
 
+// pagefeather#4358 item 1: the first run made the namespace; the rerun has no OBJECT_CACHE_L2 and still says kv.
+const oc = fresh();
+const ocFirst = await run(oc, addArgs(oc), { extraEnv: { OBJECT_CACHE_L2: 'on' }, fail: (method, url) => method === 'PUT' && url.endsWith('/workers/scripts/blog') ? json(403, 10000) : null });
+const ocRerun = await run(oc, addArgs(oc));
+ok('a rerun without OBJECT_CACHE_L2 still lists kv', ocFirst.envelope.made.includes('kv') && ocRerun.code !== 0 && ocRerun.envelope.made.includes('kv'), `${why(ocFirst)} ${why(ocRerun)}`);
+
 // Exit 2 with nothing left.
 const foreign = fresh(); foreign.state.scripts.blog = { tags: [], bindings: [] };
 const refused = await run(foreign, addArgs(foreign));
@@ -167,7 +173,7 @@ const claimed = fresh();
 await run(claimed, addArgs(claimed), { fail: (method, url) => method === 'POST' && url.endsWith('/r2/buckets') ? json(403, 10000) : null });
 writeFileSync(paths(claimed).retry + '.lock', '{"pid":999999}\n', { mode: 0o600 });
 const behindLock = await run(claimed, addArgs(claimed));
-ok('with a claim file, a rerun that is refused lists probe, reservation, bucket and packs', existsSync(paths(claimed).retry + '.claim') && behindLock.code === 2 && same(behindLock, ['probe', 'reservation', 'bucket', 'packs']), why(behindLock));
+ok('with a claim file, a rerun that is refused lists probe, reservation, bucket, kv and packs', existsSync(paths(claimed).retry + '.claim') && behindLock.code === 2 && same(behindLock, ['probe', 'reservation', 'bucket', 'kv', 'packs']), why(behindLock));
 rmSync(paths(claimed).retry + '.lock');
 
 // A rerun that stops before the retry record is used still lists what the earlier run can have left.
