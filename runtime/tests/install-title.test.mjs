@@ -2,6 +2,7 @@
 // An installed site is not touched: blogname stays whatever the owner set in WordPress.
 //   node --test runtime/tests/install-title.test.mjs
 import { INSTALL as install } from '../install-wordpress.mjs';
+import { WP_SQL_MODE } from '../../deploy/provision/provider-caps.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -159,7 +160,12 @@ function wp_check_password($pw, $hash, $id) { return ${matches}; }
 			// pagefeather#4032: the answer says if the stored admin password is this request's.
 			if (result.installed === true) assert.equal(result.password_set, matches);
 			assert.equal(result.installed, !accepted ? false : existing ? 'already' : true);
-			if (!accepted) assert.match(result.error, /incomplete/i);
+			if (!accepted) {
+				assert.match(result.error, /incomplete/i);
+				// pagefeather#4514: the text names the likely cause and the fix, inside the deploy's 200 character limit.
+				assert.ok(result.error.includes(`can be the cause: set HYPERDRIVE_SQL_MODE=${WP_SQL_MODE}; use a new database.`), result.error);
+				assert.ok(result.error.length <= 200, `${result.error.length} characters`);
+			}
 		});
 	}
 }

@@ -15,7 +15,9 @@ function pagefeather_check_install_schema() {
 		}
 	}
 	if ( array() !== $missing ) {
-		echo json_encode( array( 'installed' => false, 'error' => 'WordPress core tables are incomplete or could not be read.' ) );
+		// pagefeather#4514: the deploy shows at most 200 characters of this text (cleanInstallError in deploy/provision/ops.mjs).
+		// A partly made database stays partly made: a second install answers 'already' and fails here again.
+		echo json_encode( array( 'installed' => false, 'error' => 'WordPress core tables are incomplete or could not be read. A strict sql_mode can be the cause: set HYPERDRIVE_SQL_MODE=ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; use a new database.' ) );
 		exit;
 	}
 }
