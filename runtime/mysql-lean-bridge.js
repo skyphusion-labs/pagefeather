@@ -86,10 +86,20 @@ function reportFailure(e) {
 	return error;
 }
 
+// #1359: moves at every reset, so a statement knows that the run that sent it is over: it is then not sent, not retried,
+// and it touches no state and no connection of the run that followed.
+let generation = 0;
+const RUN_OVER = 'mysql: this PHP run was ended';
+
 async function runOnce(env, sql) {
 	let c = null;
+	const gen = generation;
 	try {
 		c = await connection(env);
+		if (gen !== generation) {
+			try { c.destroy?.(); } catch { /* already closed */ }
+			return { ok: false, error: RUN_OVER, errno: 2013, statement: true };
+		}
 		const res = await boundedQuery(c.query(sql), queryTimeoutMs(env)); // #1359 (a)
 		return replyOf(res);
 	} catch (e) {
@@ -137,13 +147,15 @@ export async function mysqlQuery(env, m) {
 	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
 	if (!mysqlTransport(env)) return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
 	if (directFailed) return { ok: false, error: 'MYSQL_DIRECT_UNAVAILABLE' };
+	const gen = generation;
 	const first = await runOnce(env, sql);
 	if (first.ok) {
-		recordSessionState(sql);
+		if (gen === generation) recordSessionState(sql);
 		return first;
 	}
 	const { conn, timedOut, ms, unsent, statement, ...reply } = first;
 	if (statement) return reply;
+	if (gen !== generation) return reply; // #1359: an ended run's COMMIT stays of unknown result
 	// #1359 (a): a query past the bound. Its connection is destroyed and never reused; the statement is never retried (it
 	// could wait the bound again); inside a transaction the run fails, as for a lost connection.
 	if (env.MYSQL_TRANSPORT === 'direct') {
@@ -179,9 +191,9 @@ export async function mysqlQuery(env, m) {
 		return reply;
 	}
 	const second = await runOnce(env, sql);
-	if (second.ok) recordSessionState(sql);
+	if (second.ok && gen === generation) recordSessionState(sql);
 	const { conn: conn2, unsent: _unsent2, ...reply2 } = second;
-	if (!reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
+	if (gen === generation && !reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
 	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120) });
 	return reply2;
 }
@@ -254,6 +266,7 @@ export async function mysqlOpenAux(env) {
 
 // Forget a connection another request opened (a Worker request cannot touch another request's I/O). Not closed here.
 export function mysqlReset() {
+	generation++;
 	connector.reset();
 	inTx = false;
 	manualCommit = false;
@@ -261,6 +274,12 @@ export function mysqlReset() {
 	directFailed = false;
 	tempTables.clear();
 	unknownTempTable = false;
+}
+
+// #1359: the run was ended: its connection is destroyed, so the server rolls back what it had not committed.
+export function mysqlAbandon() {
+	connector.abandon();
+	mysqlReset();
 }
 
 // The end of a PHP run: references cleared first, then a bounded close (destroy() past the bound).

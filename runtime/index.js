@@ -46,6 +46,7 @@ import { createSpare, moduleImportsMemory } from './memory-reuse.mjs'; // #598 /
 import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
 import { createEvictDrain } from './evict.mjs'; // #3294
 import { withDbRun } from './db-lifecycle.mjs';
+import { endDbRun, runBound } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
 import { createDbClock } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
 import { tokensEqual } from './token-equal.mjs';
@@ -318,6 +319,7 @@ async function abandonRun(info = {}) {
 	holdEndedRunMail();
 	liveRuns = 0; // #3294 F4: the ended run no longer counts as running
 	if (runRelease) { const release = runRelease; runRelease = null; release(); } // #3294 F4: nor its request as pending
+	endDbRun(dbHandler); // #1359: its connection is destroyed; before any await
 	let rb = null;
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
@@ -330,7 +332,7 @@ async function abandonRun(info = {}) {
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
 	phpLock.forceRelease({ epoch: runEpoch });
 }
-function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, staleAction = 'wait' } = {}) {
+function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, ctx = null, endOnCancel = false, staleAction = 'wait' } = {}) {
 	if (held) return fn();
 	return phpLock.run(
 		async () => {
@@ -356,6 +358,8 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			shedWhy,
 			recheck,
 			signal, // #721: the caller's request.signal (a disconnect sheds a waiter)
+			ctx, // #1359: a Worker request's context; its run is held with waitUntil
+			endOnCancel, // #1359: the platform cancels this caller when its client leaves (php-lock.mjs)
 			priority, // #962: a templates list GET runs before other queued boot calls
 			staleAction, // #1060: shed (request paths) or wait (everything else); never take over a live runtime
 			onStuck: abandonRun, // bd1201 (#1571): a stuck head is ended, not only shed around
@@ -365,6 +369,13 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			},
 		},
 	);
+}
+// #1359: a waiter whose caller left answers PHP_SHED on every route; nobody reads it, but the platform needs a Response.
+const shedAsResponse = (r) => (r === PHP_SHED ? phpShedResponse() : r);
+
+// #1359: withPhp for one Worker request. Every run and waiter it starts is held with that request's ctx.waitUntil.
+function withRequestPhp(ctx, signal, fn, o = {}) {
+	return withPhp(fn, { ...o, ctx, signal, endOnCancel: true });
 }
 // Every statement failure goes through here. resetFailTotal counts the isolate memory resets among
 // them and only grows, so a cron tick can read how many writes it has lost so far (#362) even when
@@ -500,6 +511,9 @@ const site = {
 	},
 	async serve(req, env, ctx) {
 		ENV = env;
+		// #1359: on this request path every withPhp holds its run with this request's ctx (it shadows the module's withPhp).
+		const clientSignal = req.signal; // taken before req is rebuilt below
+		const withPhp = (fn, o) => withRequestPhp(ctx, clientSignal, fn, o);
 		// #708 review 8: only this Worker sets the start-by and the call id. A client copy is dropped on EVERY path
 		// (the object path, and this Worker's own PHP, where WordPress would see HTTP_X_PF_*).
 		if (req.headers.has(START_BY_HEADER) || req.headers.has(CALL_HEADER)) {
@@ -517,7 +531,7 @@ const site = {
 			const { serveWpCli } = await import('./wp-cli-endpoint.mjs');
 			return serveWpCli(req, env, {
 				forward: (r) => toPhpObject(r, env, url, ctx),
-				runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), wpCliRuntime),
+				runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), { ...wpCliRuntime, withPhp }).then((r) => (r === PHP_SHED ? { exit: 1, stdout: '', stderr: 'busy' } : r)), // #1359: the caller left while this waited
 			});
 		}
 		// #394 L1: the OPcache boot packs live under /_pf/ in the static assets. They hold compiled PHP of
@@ -629,8 +643,10 @@ const site = {
 			const op = url.searchParams.get('op') || 'status';
 			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
-			const q = (sql) => dbHandler.query(env, { mysql: sql });
+			const db = runBound(dbHandler); // #1359
+			const q = (sql) => db.query(env, { mysql: sql });
 			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			if (out === PHP_SHED) return phpShedResponse(); // #1359: the caller left while this waited
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
 			// #1840: the site's own flag, so deploy/doctor --check judges a no-table answer against the site, not a default.
 			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off' }, { status: out.ok ? 200 : 500 });
@@ -644,8 +660,10 @@ const site = {
 			const op = url.searchParams.get('op') || 'status';
 			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
-			const q = (sql) => dbHandler.query(env, { mysql: sql });
+			const db = runBound(dbHandler); // #1359
+			const q = (sql) => db.query(env, { mysql: sql });
 			const out = await withPhp(() => pageVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			if (out === PHP_SHED) return phpShedResponse(); // #1359: the caller left while this waited
 			return Response.json(out, { status: out.ok ? 200 : 500 });
 		}
 		// PHP in a Durable Object (PHP_IN_DO=on, issue #28): every request that
@@ -662,7 +680,7 @@ const site = {
 			return toPhpObject(req, env, url, ctx);
 		}
 		// Spike: time N sequential D1 statements from where this Worker runs.
-		if (url.pathname === '/_d1ping') return d1ping(req, env, url, ctx, dbHandler, withPhp);
+		if (url.pathname === '/_d1ping') return shedAsResponse(await d1ping(req, env, url, ctx, dbHandler, withPhp));
 		// #296 (3): a request that would WAIT here (this isolate busy, the queue at the depth) runs on a pool
 		// object instead, before it has run. Wherever PHP runs in this Worker with the database outside the
 		// object (approach A; also a D1 Worker, which is how it is tested locally), with the binding.

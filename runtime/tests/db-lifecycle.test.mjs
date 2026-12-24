@@ -9,7 +9,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDbRun } from '../db-lifecycle.mjs';
+import { withDbRun, endDbRun, runBound } from '../db-lifecycle.mjs';
 
 // A fake mysql-bridge with workerd's rule: a socket belongs to the I/O context that opened it.
 function fakeBridge() {
@@ -74,4 +74,35 @@ test('#2307: setDbHandler wraps the handler with the boot prefetch only; no seql
 	assert.equal((src.match(/dbHandler = h\b/g) || []).length, 1, 'the only assignment is the wrapped one');
 	assert.doesNotMatch(src, /seqlock|JS_OBJECT_CACHE_SEQLOCK|OBJECT_CACHE_SEQLOCK|seqWrote|seqPoison|forgetAbsent/i, 'no seqlock hook is left');
 	assert.match(src, /'install and remove need POST'/, 'the 405 text of the versions ops');
+});
+
+// #1359: a run the lock ended may settle long after, with the next run on its own connection.
+function abandonable() {
+	const log = { ended: 0, abandoned: 0, sent: [] };
+	return { log, reset() {}, async end() { log.ended++; }, abandon() { log.abandoned++; }, async query(env, m) { log.sent.push(m.mysql); return { ok: true }; } };
+}
+
+test('#1359: the late end of an ended run does not close the connection of the run that followed', async () => {
+	const db = abandonable();
+	let finishOld, finishNew;
+	const old = withDbRun(db, () => new Promise((r) => { finishOld = r; }));
+	endDbRun(db);
+	assert.equal(db.log.abandoned, 1);
+	const next = withDbRun(db, () => new Promise((r) => { finishNew = r; }));
+	finishOld();
+	await old;
+	assert.equal(db.log.ended, 0, 'the old run ends nothing');
+	finishNew();
+	await next;
+	assert.equal(db.log.ended, 1);
+});
+
+test('#1359: a statement an ended run sends later is refused, not sent', async () => {
+	const db = abandonable();
+	const bound = runBound(db);
+	assert.equal((await bound.query({}, { mysql: 'one' })).ok, true);
+	endDbRun(db);
+	assert.equal((await bound.query({}, { mysql: 'late' })).ok, false);
+	assert.deepEqual(db.log.sent, ['one']);
+	assert.equal(runBound(null), null);
 });

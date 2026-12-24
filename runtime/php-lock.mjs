@@ -39,9 +39,13 @@ const GRANT_LOG_MS = 1000;
 // #1116: a grant whose continuation has not started within this is abandoned (the slot freed, the next waiter pumped).
 // The cross-context hop that runs a granted continuation on workerd measures milliseconds.
 export const GRANT_START_MS = 5000;
+// #1359: a run whose caller left is ended this long after the abort, inside the 30 s that waitUntil gives it. A next
+// arrival does it CANCEL_SLACK_MS later when that timer did not fire.
+export const CANCEL_END_MS = 25000;
+const CANCEL_SLACK_MS = 5000;
 
 // deliverGrant (tests): how a grant reaches its waiter; a test drops one to model a continuation that never runs.
-export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: defaultStaleAction = 'take', now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {}, deliverGrant = (go) => go() } = {}) {
+export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: defaultStaleAction = 'take', now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {}, deliverGrant = (go) => go(), cancelMs = CANCEL_END_MS } = {}) {
 	let lastProgress = null; // #1060: the head's last bridge message (or its start)
 	let waiting = 0;
 	let running = 0;
@@ -80,6 +84,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 	// #1116 review: a reserved grant whose continuation never started (dropped cross-context, or its request cancelled) is
 	// abandoned past GRANT_START_MS, so a ghost never keeps the slot. Called from every waiter's tick and every arrival.
 	function reap() {
+		if (headState && headState.cancelledAt !== undefined && now() - headState.cancelledAt >= cancelMs + CANCEL_SLACK_MS) headState.end(); // #1359
 		if (!reservedFor || now() - reservedAt < GRANT_START_MS) return;
 		const g = reservedFor;
 		reservedFor = null;
@@ -88,6 +93,18 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		blocking = Math.max(0, blocking - 1);
 		log({ event: 'grant-abandoned', waitMs: now() - reservedAt, depth: waiting + running });
 		pump();
+	}
+	// END the head (see forceRelease below).
+	function forceRelease(info = {}) {
+		if (headSince === null || headState === null) return false;
+		headState.superseded = true;
+		blocking = Math.max(0, blocking - 1);
+		log({ event: 'stuck-released', headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress, ...info });
+		headState = null;
+		headSince = null;
+		lastProgress = null;
+		pump();
+		return true;
 	}
 	function drop(item) {
 		const i = waiters.indexOf(item);
@@ -139,17 +156,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		 * the lock: the head no longer owns the queue (superseded, so its own end does not decrement again) and the next waiter
 		 * is granted. false when there is no head. The ended run is still counted as running until its promise settles.
 		 */
-		forceRelease(info = {}) {
-			if (headSince === null || headState === null) return false;
-			headState.superseded = true;
-			blocking = Math.max(0, blocking - 1);
-			log({ event: 'stuck-released', headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress, ...info });
-			headState = null;
-			headSince = null;
-			lastProgress = null;
-			pump();
-			return true;
-		},
+		forceRelease,
 		get waiting() { return waiting; },
 		get running() { return running; },
 		/** #1060: the running PHP run made progress (a bridge message): it is slow, not stuck. */
@@ -163,7 +170,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		// signal (#721): the caller's request.signal. A waiter whose caller disconnected sheds (why: disconnect) and never
 		// runs: on arrival, while it waits, or at its grant. A run that has started is never stopped by it.
 		// priority (#962): higher runs before an earlier lower waiter. Default 0 is arrival order.
-		run(fn, { shedMs = 0, onStale = () => {}, onStuck = null, tag = null, shedWhy = null, recheck = null, signal = null, priority = 0, staleAction = defaultStaleAction } = {}) {
+		run(fn, { shedMs = 0, onStale = () => {}, onStuck = null, tag = null, shedWhy = null, recheck = null, signal = null, priority = 0, ctx = null, endOnCancel = false, staleAction = defaultStaleAction } = {}) {
 			const lg = tag ? (e) => log({ ...e, ...tag }) : log;
 			if (signal && signal.aborted) {
 				// Gone before it queued: it takes no place in the order.
@@ -180,14 +187,55 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 			const granted = new Promise((r) => { go = r; });
 			const item = { seq: seq++, priority, go, state };
 			waiters.push(item);
+			// #1359: endOnCancel is for a caller whose invocation the platform cancels when its client leaves. Its abort listener
+			// is code that still runs then. A waiter leaves the queue (or gives its grant back) here, in this call: its
+			// continuation may never run. A run gets cancelMs to end itself and is then ended (onStuck).
+			let endTimer = null;
+			let unwatch = () => {};
+			state.end = async () => {
+				if (state.ending || headState !== state) return;
+				state.ending = true;
+				try { if (onStuck) await onStuck({ why: 'cancelled', headMs: headMs() }); } catch { /* the lock is freed below */ }
+				if (headState === state) forceRelease({ why: 'cancelled' });
+			};
+			const onCallerGone = () => {
+				if (state.running) {
+					if (state.superseded) return;
+					state.cancelledAt = now();
+					lg({ event: 'holder-cancelled', depth: waiting + running, headMs: headMs() });
+					endTimer = setTimer(state.end, cancelMs);
+					return;
+				}
+				if (item.started) return;
+				item.left = true;
+				if (waiters.includes(item)) drop(item);
+				else if (item.reserved) {
+					item.reserved = false;
+					blocking--;
+					if (reservedFor === item) reservedFor = null;
+				}
+				waiting--;
+				lg({ event: 'shed', at: 'wait', waitMs: now() - t0, depth: waiting + running, headMs: headMs(), why: 'disconnect' });
+				pump();
+			};
+			if (signal && endOnCancel) {
+				signal.addEventListener('abort', onCallerGone, { once: true });
+				unwatch = () => {
+					signal.removeEventListener('abort', onCallerGone);
+					if (endTimer !== null) clearTimer(endTimer);
+				};
+			}
 			if (blocking === 0) pump();
 			const took = !waiters.includes(item);
-			return (async () => {
+			return keepRunAlive(ctx, (async () => { // #1359
 				let why = took ? 'turn' : await waitTurn(granted, t0, shedMs, signal, staleAction);
+				if (item.left) return PHP_SHED; // #1359: it left the queue and was counted out when its caller left
+				item.started = true;
 				waiting--;
 				if (reservedFor === item) reservedFor = null; // #1116: this grant started in time
 				// #1116: this grant was abandoned before the continuation ran; the slot is gone (someone else may hold it).
 				if (item.abandoned) {
+					unwatch();
 					lg({ event: 'shed', at: 'grant', waitMs: now() - t0, depth: waiting + running, headMs: headMs(), why: 'grant-lost' });
 					return PHP_SHED;
 				}
@@ -195,6 +243,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 				// #1060: a stale head on a shed path: answer at once, never take over (a second runtime beside a live one).
 				if (why === 'stale' && staleAction === 'shed' && waiters.includes(item)) {
 					drop(item);
+					unwatch();
 					lg({ event: 'shed', at: 'stale', waitMs, depth: waiting + running, headMs: headMs(), why: 'stuck', sinceProgressMs: lastProgress === null ? null : now() - lastProgress });
 					// bd1201 (#1571): a head with no progress for stallMs (and staleMs old) is ENDED, not only shed around: onStuck fences
 					// it and calls forceRelease, so the next request runs on a fresh runtime instead of finding the lock taken for minutes.
@@ -204,6 +253,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 				// Still in the queue: the timer shed, or the caller left, before a grant.
 				if ((why === 'shed' || why === 'gone') && waiters.includes(item)) {
 					drop(item);
+					unwatch();
 					const whyShed = why === 'gone' ? 'disconnect' : shedWhy;
 					lg({ event: 'shed', at: 'wait', waitMs, depth: waiting + running, headMs: headMs(), ...(whyShed ? { why: whyShed } : {}) });
 					return PHP_SHED;
@@ -248,6 +298,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 				if (why === 'shed') {
 					const whyShed = disconnect ? 'disconnect' : at === 'clock' ? (clock.why || 'start-by') : shedWhy; // #752: tick-failed, disconnect
 					lg({ event: 'shed', at, waitMs, depth: waiting + running, headMs: headMs(), ...(whyShed ? { why: whyShed } : {}), ...(at === 'clock' ? { clockMs: clock.clockMs } : {}) });
+					unwatch();
 					blocking--;
 					if (headState === state) headState = null;
 					if (blocking === 0) headSince = null;
@@ -266,6 +317,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 					lg({ event: 'granted', waitMs, depth: waiting + running });
 				}
 				running++;
+				state.running = true;
 				headSince = now();
 				lastProgress = headSince;
 				const ranFrom = headSince;
@@ -279,12 +331,14 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 					const ranMs = now() - ranFrom;
 					if (contended || ranMs >= GRANT_LOG_MS) lg({ event: 'released', ranMs, outcome, depth: waiting + running - 1 });
 					running--;
+					state.running = false;
+					unwatch(); // #1359: a finished run leaves no listener and no timer
 					if (!state.superseded) blocking--;
 					if (headState === state) headState = null;
 					if (blocking === 0) headSince = null;
 					pump();
 				}
-			})();
+			})());
 		},
 	};
 }
@@ -305,6 +359,15 @@ export function shedMsFor(env, _inObject) {
 	const n = /^[0-9]+$/.test(s) ? Number(s) : NaN;
 	if (n >= 1000 && n <= 120000) return { ms: n, source: 'PHP_QUEUE_SHED_MS' };
 	return { ms: def, source: 'default', refused: 'PHP_QUEUE_SHED_MS must be an integer from 1000 to 120000, or off, not ' + JSON.stringify(s) };
+}
+
+// #1359: the platform cancels a Worker request soon after its client leaves. A run cancelled while it had this lock never
+// reached its finally, so the lock was never freed. waitUntil on the run keeps its context alive (at most 30 s more, the platform's
+// limit), so the run can end and release the lock itself. ctx: the Worker's fetch context (none in a Durable Object, which the
+// platform does not cancel this way). Returns run unchanged.
+export function keepRunAlive(ctx, run) {
+	if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(run.then(() => {}, () => {}));
+	return run;
 }
 
 // bd1201 (#1571, R1584B-ERNST note 5, the lead's ruling): an outbound call in flight is progress, but only for CAP: WordPress's longest core timeout
