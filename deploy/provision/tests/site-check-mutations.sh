@@ -98,7 +98,7 @@ mutate "a 500 with a body is asked again" "if (status === 500 && text !== '') re
 mutate "the REST link is no mark" "if ((h.get('link') || '').includes(WP_REST_REL)) return false;" ""
 mutate "the REST 404 body is no mark" "if (status === 404 && wpNoRoute(text)) return false;" ""
 mutate "any status is asked again" "if (status !== 404 && status !== 500) return false;" ""
-mutate "the readiness request waits on a marked fault" "if (fault || elapsed >=" "if (elapsed >="
+mutate "the readiness request fails a marked 404 or 500 at once" "if (elapsed >= (ns" "if (((r.status === 404 || r.status === 500) && !notReadyAnswer(r)) || elapsed >= (ns"
 node "$HERE/site-check-test.mjs" "$SRC" > "$T/after" 2>&1 && echo "PASS the original is green after the mutations (restored)" || { echo "FAIL the original is not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"

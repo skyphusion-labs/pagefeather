@@ -25,9 +25,10 @@
 // answer is not propagation, so it is never waited on: the check stops at once, runs no other probe (so the operator token is never
 // sent) and returns NOT CHECKED (ok false, notChecked true): not a pass, not a FAIL of the site, "run deploy/doctor --check from outside".
 // pagefeather#4501: in its first seconds a new Worker does not answer evenly: a part of the edge can still answer 404 or 500 for
-// it, after another part answered 200. Such an answer carries no mark of the site (notReadyAnswer below). With waitMs above 0 it
-// is asked again, and only then judged. All re-asks of one run share one limit of waitMs of pauses. Every other answer is judged
-// at once: a wrong status with a mark, a 500 with a body, a redirect, a wrong header.
+// it, after another part answered 200. Such an answer carries no mark of the site (notReadyAnswer below). After the first 200, and
+// with waitMs above 0, it is asked again, and only then judged. All these re-asks of one run share one limit of waitMs of pauses
+// (pauses only: slow answers make the run longer). Every other answer after the first 200 is judged at once: a wrong status with a
+// mark, a 500 with a body, a redirect, a wrong header. Before the first 200 any answer that is not 200 is waited on (#1784).
 // Runs in node and in a Worker (fetch and AbortSignal only). Callers: cli.mjs add, deploy/wfp/site, deploy/doctor, and (through
 // postInstallCheck below) the provisioning Worker Path A and the one-click site manager (pagefeather#1767).
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
@@ -156,10 +157,8 @@ export async function checkSite({
         add('NOTCHECKED', 'not checked: a Worker cannot reach a same-account workers.dev site (the platform answers 404 "error code: 1042", never a wait); run deploy/doctor --check from outside');
         return { ok: false, notChecked: true, results };
       }
-      // pagefeather#4501: a 404 or 500 with a mark is the new Worker's own answer. It is a fault now, not a reason to wait.
-      const fault = (r.status === 404 || r.status === 500) && !notReadyAnswer(r);
       const ns = isNoSite(r);
-      if (fault || elapsed >= (ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)) {
+      if (elapsed >= (ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)) {
         if (ns) {
           add('PENDING', `GET / still answers 404 x-wfp-error no-site after ${Math.round(elapsed / 1000)}s: the site map entry has not reached this edge yet (KV reads can lag a write by about 60 s). The site was not judged. Re-run the check in a minute`);
           return { ok: false, pending: true, results };

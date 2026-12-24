@@ -400,11 +400,13 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
     g = await ready((n, path, op) => (op && path === '/' && n === 1 ? answer : null));
     ok(`4501: ${name} is judged at once, and a good next answer does not count`, g.r.ok === false && g.clock === 0 && g.reads.get('true /') === 1);
   }
-  // The same at the readiness request: a marked fault of the new Worker is not waited on.
-  for (const [name, answer] of [['500 with a body', { status: 500, body: 'error' }], ['404 with a header', { status: 404, headers: { 'x-entrypoint': 'pages' } }]]) {
+  // Before the first 200 the check waits on any answer that is not 200, as before #4501: an early 500 of the edge can have a body.
+  for (const [name, answer] of [['500 with a body and no mark', { status: 500, body: 'error' }], ['500 with a mark', { status: 500, headers: { 'x-d1-failures': '1' } }]]) {
     g = await ready((n, path, op) => (!op && path === '/' && n === 1 ? answer : null));
-    ok(`4501: the readiness request: a ${name} fails at once`, g.r.ok === false && g.clock === 0 && g.seen.length === 1);
+    ok(`4501: the readiness request: a ${name}, then 200, passes`, g.r.ok === true && g.clock === 3000 && g.reads.get('false /') > 1);
   }
+  g = await ready((n, path, op) => (!op && path === '/' ? { status: 500, body: 'error', headers: { 'x-d1-failures': '1' } } : null));
+  ok('4501: the readiness request: a lasting fault fails after waitMs', g.r.ok === false && /site check: FAILED$/.test(g.text) && g.clock === 30000 && g.reads.get('false /') === 11);
 
   g = await ready((n, path, op) => (op && path === '/' && n === 1 ? EMPTY500 : null), { waitMs: 0 });
   ok('4501: waitMs 0 (a later check): nothing is asked again', g.r.ok === false && g.clock === 0 && g.reads.get('true /') === 1);
