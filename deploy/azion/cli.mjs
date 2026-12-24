@@ -36,6 +36,15 @@ const out = { out: { type: 'string' } };
 const toolEnvironment = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy'];
 
+// A MySQL run is backed up and restored by the database, not here. capabilities.mjs shows the same reason.
+const MYSQL_DATA = 'Azion with MySQL has no backup or restore command. Use the Azure database workflow (deploy/azion/README.md).';
+// The run directory says which database it has. A site record cannot: `site add` on this edge has no MySQL flag.
+const refuseMysql = (values, [dir]) => {
+  let backend;
+  try { backend = JSON.parse(readFileSync(join(resolve(dir), 'site.json'), 'utf8')).backend; } catch { return; }
+  if (backend === 'mysql') refuse(MYSQL_DATA);
+};
+
 const needs = (verb, flags) => refuse(`site ${verb} --edge azion needs ${flags}. Nothing was run.`);
 
 // One verb: its parseArgs options, the staging.py action, the options it must carry, and a check that runs before the lookup.
@@ -76,6 +85,7 @@ const edge = defineEdge({
   tier: 'preview',
   siteVerbs: { add: 'add', update: 'update', status: 'status', check: 'check', rollback: 'rollback', backup: 'backup', restore: 'restore', remove: 'remove' },
   siteAddDatabase: { mysql: 'Give Azion its database at edge setup.' },
+  siteDbRefusals: { mysql: { backup: MYSQL_DATA, restore: MYSQL_DATA } },
   needsCheckout: true,
   checkout: {
     script: 'research/azion-edge/staging.py',
@@ -87,7 +97,7 @@ const edge = defineEdge({
   verbs: {
     setup: verb('setup', { ...archives, 'mysql-config': { type: 'string' } }, ['wordpress-archive']),
     restore: verb('setup', { ...archives, snapshot: { type: 'string' }, 'login-file': { type: 'string' } },
-      ['wordpress-archive', 'snapshot', 'login-file']),
+      ['wordpress-archive', 'snapshot', 'login-file'], () => {}, refuseMysql),
     build: verb('build', { ...archives, ...out }, ['wordpress-archive', 'out']),
     add: verb('up', release, Object.keys({ ...azion, ...cloudflare })),
     update: verb('release', release, Object.keys({ ...azion, ...cloudflare })),
@@ -99,7 +109,7 @@ const edge = defineEdge({
     rollback: verb('rollback', { ...source, ...azion }, Object.keys(azion)),
     backup: verb('backup-sqlite', { ...source, ...out, ...archiveDir }, [], (values) => {
       if (Boolean(values.out) === Boolean(values['archive-dir'])) needs('backup', 'exactly one of --out or --archive-dir');
-    }),
+    }, refuseMysql),
     remove: {
       ...verb('remove', { ...source, ...azion, ...cloudflare, 'keep-data': { type: 'boolean' }, 'delete-data': { type: 'boolean' }, confirm: { type: 'string' } },
         [...Object.keys(azion), ...Object.keys(cloudflare)], () => {}, (values, positionals) => {

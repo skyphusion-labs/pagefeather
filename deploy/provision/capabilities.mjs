@@ -27,6 +27,8 @@ export function capabilityFor(edge, db, verb) {
       ? 'This edge does not support site ' + verb + '.'
       : 'This edge does not support site ' + verb + '.');
   }
+  const refusal = adapter.siteDbRefusals?.[db]?.[verb];
+  if (refusal) return result('no', refusal);
   const status = adapter.tier === 'stable' ? 'supported' : adapter.tier;
   return result(status, status === 'supported' ? '' : 'This edge is ' + status + '.');
 }
