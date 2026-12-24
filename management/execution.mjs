@@ -30,7 +30,7 @@ export function validateResult(text, exitCode) {
 }
 
 export async function execute(config) {
-  const { node, entry, args, cwd, env: inputEnv, timeout = 30000, maxBytes = 1048576, signal } = config ?? {};
+  const { node, entry, args, cwd, env: inputEnv, timeout = 30000, maxBytes = 1048576, signal, keep } = config ?? {};
   if (!inputEnv || typeof inputEnv !== 'object' || Array.isArray(inputEnv)) {
     return { kind: 'invalid_configuration' };
   }
@@ -38,6 +38,7 @@ export async function execute(config) {
   if (![node, entry, cwd].every(path => typeof path === 'string' && isAbsolute(path)) ||
       !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
       !validEnvironment(env, cwd) ||
+      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\0')) ||
       !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
     return { kind: 'invalid_configuration' };
@@ -50,7 +51,8 @@ export async function execute(config) {
     const runner = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
     started++;
     child = new Deno.Command(node, {
-      args: [runner, String(timeout), entry, ...args], cwd, clearEnv: true, env,
+      // With keep, the supervisor writes the reply of the CLI to that new file, also when this process is gone.
+      args: [runner, ...(keep === undefined ? [] : ['--keep', keep]), String(timeout), entry, ...args], cwd, clearEnv: true, env,
       stdin: 'null', stdout: 'piped', stderr: 'piped',
     }).spawn();
   } catch {

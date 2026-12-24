@@ -170,11 +170,13 @@ const packageList = sql`(${packageActions[0]}, ${packageActions[1]})`;
 // A bearer token never starts package work. Only a passkey does.
 const tokenApproves = sql`o.required_action IN (${approvalActions[0]}, ${approvalActions[1]},
   ${approvalActions[2]}, ${approvalActions[3]}, ${approvalActions[4]})`;
-// An add starts while its site is pending, and no other add of its tenant runs.
+// An add starts while its site is pending, and no other add of its tenant runs or has
+// an outcome that is not known (#4373). The limit of the store counts running adds only,
+// so an unknown add of one tenant does not stop another tenant.
 // Other work starts only on an active site.
 const siteReady = sql`CASE o.required_action WHEN ${actions.siteAdd}
   THEN ${siteIs(sql`o.tenant`, sql`o.site`, 'pending')}
-    AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state = 'running'
+    AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state IN ('running', 'unknown')
       AND r.required_action = ${actions.siteAdd})
     AND (SELECT count(*) FROM operations r WHERE r.state = 'running'
       AND r.required_action = ${actions.siteAdd}) < ${MAX_RUNNING_SITE_ADDS}
@@ -565,6 +567,11 @@ function parts(driver, { storeId, generation, commands = [] }) {
       const adds = result !== null && typeof result === 'object' && 'steps' in result && !('code' in result);
       const stored = adds ? addResult(site, state, result) : publicResult(result);
       if (adds && !stored) throw new Error('Invalid store input: result');
+      // A state that says that nothing is left names no step, and a state that says that
+      // something was made names at least one (#4374). This is for finish only.
+      if (adds && state !== 'unknown' && (stored.steps.length === 0) !== (state === 'refused' || state === 'failed')) {
+        throw new Error('Invalid store input: result');
+      }
       const sameCommand = adds ? sql`o.required_action = ${actions.siteAdd}`
         : result === null && state === 'unknown' ? sql`1 = 1` : sql`o.required_action <> ${actions.siteAdd}`;
       return write({ claimId, event: 'operation.' + state, tenant, site, subject: operationId, actor },

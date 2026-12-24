@@ -4,7 +4,7 @@ import process from 'node:process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { COMMANDS, PREFLIGHT_COMMAND, STATUS_COMMAND, checkArgv, commandService, liveCommands } from './commands.mjs';
+import { COMMANDS, PREFLIGHT_COMMAND, ADD_COMMAND, STATUS_COMMAND, checkArgv, commandService, liveCommands } from './commands.mjs';
 import { execute, spawnCount } from './execution.mjs';
 import { SITE_NAME_RE } from '../deploy/provision/shared.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
@@ -67,7 +67,7 @@ async function noStart(call, expected) {
 }
 
 Deno.test('P1 an id that is not in the table starts no process', () => setup(async f => {
-  assert.deepEqual(Object.keys(COMMANDS), [STATUS_COMMAND, PREFLIGHT_COMMAND]);
+  assert.deepEqual(Object.keys(COMMANDS), [STATUS_COMMAND, PREFLIGHT_COMMAND, ADD_COMMAND]);
   for (const id of ['site add', 'site remove', 'site list', '__proto__', 'constructor', 'toString', '']) {
     await noStart(() => f.service.run(id, 'a', { name: 'blog' }), { kind: 'unknown_command' });
   }
@@ -104,7 +104,7 @@ Deno.test('P2 the class of the preflight makes no write live', () => {
   assert.deepEqual([...liveCommands(metadata())], [STATUS_COMMAND, PREFLIGHT_COMMAND]);
   assert.deepEqual([...liveCommands(metadata({ preflightExposure: 'remote' }))], [STATUS_COMMAND]);
   assert.deepEqual([...liveCommands(metadata({ exposure: 'remote' }))], [STATUS_COMMAND]);
-  assert.ok(Object.values(COMMANDS).every(row => row.argv[1] !== 'add' || row.argv.includes('--preflight')));
+  assert.ok(Object.values(COMMANDS).every(row => row === COMMANDS[ADD_COMMAND] || row.argv[1] !== 'add' || row.argv.includes('--preflight')));
 });
 
 Deno.test('P3 the argument list of a preflight is the one shape', () => setup(async f => {

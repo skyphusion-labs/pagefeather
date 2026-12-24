@@ -9,8 +9,11 @@ import { SCHEMA_VERSION, verifySchema } from '../schema.mjs';
 import { verifyStore, verifyWriter } from './store.mjs';
 import { managementStore } from '../store.mjs';
 import { WRITES_VAR, guarded, parseOrigin, writesEnabled } from './guard.mjs';
+import { SITE_ADD_SWITCH } from '../site-add.mjs';
 
 export const LOCAL_ADDRESS = '127.0.0.1';
+// The second switch of the site add, beside the write switch (W13). Only this host reads it.
+export const SITE_ADD_VAR = 'PF_MANAGEMENT_SITE_ADD';
 
 // The default is the loopback address and the listening port. A set value must be exact.
 export function localOrigin(value, port) {
@@ -21,9 +24,9 @@ export function localOrigin(value, port) {
   return origin;
 }
 
-export function localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, ready }) {
+export function localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, siteAdd, ready }) {
   // The Host header must be the exact text. URL parsing alone would accept other spellings (N19).
-  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, preflight, writeStore, origin, ready }),
+  return guarded({ origin, handler: managementHandler({ auth, operations, siteStatus, preflight, writeStore, siteAdd, origin, ready }),
     accepts: request => request.headers.get('host') === origin?.host });
 }
 
@@ -48,13 +51,60 @@ export function localWriteStore(db, read = name => Deno.env.get(name)) {
 
 // The keys of the status file that reach the command table. A file gives no
 // clock or log function (#4244). Only the listed token names are read.
-export function localCommands(file, read) {
-  const { packageRoot, version, node, sites, preflight, profiles, workDir } = file;
-  const named = [...sites, ...(preflight === true ? profiles ?? [] : [])];
+export function localCommands(file, read, switches, database) {
+  const { packageRoot, version, node, sites, preflight, profiles, workDir, addProfiles } = file;
+  // The add compares its token with each preflight token, also with the preflight off (W13).
+  const adds = switches !== undefined && writesEnabled(switches.writes) && switches.siteAdd === SITE_ADD_SWITCH;
+  const named = [...sites, ...(preflight === true || adds ? profiles ?? [] : []), ...(adds ? addProfiles ?? [] : [])];
   const environment = Object.fromEntries(named.map(entry => [entry.tokenEnv, read(entry.tokenEnv)]));
-  return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment });
+  const add = adds ? { ...switches, profiles: addProfiles, database } : undefined;
+  return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment, add });
 }
 export const localStatusService = async (file, read) => statusOf(await localCommands(file, read));
+
+// One service for one store, when that service can run an add. The lock is on a file
+// beside the database, and the system drops it when the process ends.
+export async function holdStore(path) {
+  const file = await Deno.open(await Deno.realPath(path) + '.service-lock', { read: true, write: true, create: true, mode: 0o600 });
+  if (!await file.tryLock(true)) {
+    file.close();
+    throw new Error('Another management service holds this store');
+  }
+  return file;
+}
+
+// Before the service listens: take the store, set each add that was left running to
+// unknown (W7), and give the add service. Nothing is started again.
+export async function openSiteAdds({ path, db, identity, commands }) {
+  const lock = await holdStore(path);
+  try {
+    const store = managementStore(sqliteDriver(db), { ...identity, commands: [SITE_ADD_SWITCH] });
+    const recovered = await store.operations.recoverAdds({ actor: 'service' });
+    if (recovered.kind !== 'done' || recovered.left.length) {
+      throw new Error('The site adds that were left running could not be set to unknown');
+    }
+    return { lock, service: commands?.siteAdd(store) };
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+}
+
+// A stop takes no new request and no new run, and waits for each open request and each
+// run. No child gets a signal. A run ends at its time limit. An open request, such as an
+// approve whose store call never returns, has no limit, so the stop has none.
+export function stopService({ server, service, lock, exit = code => Deno.exit(code) }) {
+  let stopping;
+  return () => stopping ??= (async () => {
+    void service?.stop();
+    await server.shutdown();
+    // A request that was open at the stop can start its run after the stop began. No
+    // request is open now, so this wait holds every run.
+    await service?.stop();
+    lock.close();
+    exit(0);
+  })();
+}
 
 export async function startLocal() {
   const path = Deno.env.get('PF_MANAGEMENT_SQLITE');
@@ -73,17 +123,19 @@ export async function startLocal() {
   const port = Number(Deno.env.get('PF_MANAGEMENT_PORT') ?? '8080');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
   const origin = localOrigin(Deno.env.get('PF_MANAGEMENT_ORIGIN'), port);
+  // A launch that gives no access to a variable gives no value.
+  const read = name => { try { return Deno.env.get(name); } catch { return undefined; } };
+  const switches = { writes: read(WRITES_VAR), siteAdd: read(SITE_ADD_VAR) };
+  const adds = writesEnabled(switches.writes) && switches.siteAdd === SITE_ADD_SWITCH;
   const configPath = Deno.env.get('PF_MANAGEMENT_STATUS_CONFIG');
-  let siteStatus, preflight;
+  let siteStatus, preflight, commands;
   if (configPath) {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
-    const commands = await localCommands(config, name => Deno.env.get(name));
+    commands = await localCommands(config, name => Deno.env.get(name), switches, path);
     siteStatus = statusOf(commands);
     preflight = preflightOf(commands);
   }
   // The service starts on the store that it is told, and on no other one.
-  // A launch that gives no access to one of the two variables gives no value.
-  const read = name => { try { return Deno.env.get(name); } catch { return undefined; } };
   let named;
   try { named = storeIdentity(read); }
   catch (error) { auth.close(); throw error; }
@@ -95,5 +147,16 @@ export async function startLocal() {
   const operations = operationStore(auth.db);
   const writeStore = localWriteStore(auth.db);
   const ready = () => verifyWriter(sqliteDriver(auth.db), named);
-  return Deno.serve({ hostname: LOCAL_ADDRESS, port }, localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, ready }));
+  let added;
+  if (adds) {
+    try { added = await openSiteAdds({ path, db: auth.db, identity: named, commands }); }
+    catch (error) { auth.close(); throw error; }
+  }
+  const server = Deno.serve({ hostname: LOCAL_ADDRESS, port },
+    localHandler({ origin, auth, operations, siteStatus, preflight, writeStore, siteAdd: added?.service, ready }));
+  if (added) {
+    const stop = stopService({ server, service: added.service, lock: added.lock });
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) Deno.addSignalListener(signal, stop);
+  }
+  return server;
 }

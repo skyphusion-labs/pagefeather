@@ -88,6 +88,20 @@ Deno.test('N10 the hosted bundles name no provider account API and no account ke
   }
 });
 
+// What runs a CLI command or lets a store name one. Only the local service has it (#4328).
+const executor = /Deno\.Command|node-runner|--retry-file|commandService|siteAddService|\.recoverAdds|SITE_ADD/;
+
+Deno.test('#4328 the hosted bundles have no executor and give no store a command', async () => {
+  const read = host => Deno.readTextFile(directory + '/' + host + '/service.mjs');
+  // The control: the local bundle has these words.
+  assert.match(await read('local'), executor);
+  for (const host of ['cloudflare', 'bunny']) {
+    const source = await read(host);
+    assert.doesNotMatch(source, executor, host);
+    assert.doesNotMatch(source, /commands: \[/, host);
+  }
+});
+
 const origin = 'https://management.example';
 const health = () => new Request(origin + '/api/v1/health');
 const source = async host => 'data:text/javascript;charset=utf-8,' +

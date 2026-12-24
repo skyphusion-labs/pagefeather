@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -105,7 +105,7 @@ const mutants = [
   ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
   ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
   ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
-  ['R115', local, 'preflight, writeStore, origin, ready }),', 'preflight, writeStore, origin }),', writer, 'local: ' + coldCopy],
+  ['R115', local, 'preflight, writeStore, siteAdd, origin, ready }),', 'preflight, writeStore, siteAdd, origin }),', writer, 'local: ' + coldCopy],
   // A host with a store and no check of it is not built (#4076).
   ['R116', guard, "adapters.auth && typeof adapters.ready !== 'function'", 'false', writer, notBuilt],
   ['R117', guard, '? checked(createStore(driver)) : {}', '? createStore(driver) : {}', writer, notBuilt],
@@ -190,7 +190,7 @@ function run(directory, tests, name) {
   args.push(join(directory, tests));
   return spawnSync('deno', args, { encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1' } });
 }
-const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + name, 'm');
+const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + literal(name), 'm');
 if (process.argv.includes('--check')) {
   console.log('Verified ' + mutants.length + ' unique route mutation anchors and named tests');
 } else {

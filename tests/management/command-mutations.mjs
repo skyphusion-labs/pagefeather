@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../..');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -15,6 +15,8 @@ const rate = 'management/preflight-rate.mjs', executor = 'management/execution.m
 const unit = 'management/commands_test.mjs', packed = 'management/preflight-packed_test.mjs';
 const meta = 'deploy/provision/command-metadata_test.mjs';
 const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs', http = 'management/http.mjs';
+const add = 'management/site-add.mjs', runner = 'management/node-runner.mjs', localHost = 'management/hosts/local.mjs';
+const adds = 'management/site-add_test.mjs';
 const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
 const refused = 'P12 each refused caller';
 const projected = 'P16 no text of the CLI', pool = 'P9 one pool of 2', envelope = 'P8 an envelope';
@@ -23,7 +25,7 @@ const countFirst = "      rate.started(tenant);\n      // The disk can change af
 const countLast = "      // The disk can change after the start (#4249). The folder must pass the start checks again\n      // and have the same real path.\n      const current = (await tenantProfiles(profiles, [...targets.values()], () => {})).get(tenant);\n      if (current?.real !== profile.real) {\n        refused('preflight_state_folder_changed');\n        return { kind: 'unavailable' };\n      }\n      rate.started(tenant);\n";
 // [id, file, from, to, test file, part of the test name]
 const mutants = [
-  ['C01', table, "if (!Object.hasOwn(COMMANDS, id)) return { kind: 'unknown_command' };", '', unit, 'P1 an id that is not'],
+  ['C01', table, "if (!Object.hasOwn(COMMANDS, id) || id === ADD_COMMAND) return { kind: 'unknown_command' };", "if (id === ADD_COMMAND) return { kind: 'unknown_command' };", unit, 'P1 an id that is not'],
   ['C02', 'management/site-status.mjs', "import { STATUS_COMMAND, commandService } from './commands.mjs';", "import { STATUS_COMMAND, commandService } from './commands.mjs';\nimport './execution.mjs';", unit, 'P1 only the command table'],
   ['C03', table, 'return Object.freeze(value);', 'return value;', unit, 'P1 the table cannot be changed'],
   ['C04', table, "item.preflightExposure === 'remote-preflight'", "item.exposure === 'local'", unit, 'P2 preflight is unavailable'],
@@ -70,7 +72,7 @@ const mutants = [
   ['C44', table, "if (await overlaps(workDir, path)) throw", 'if (false) throw', unit, '#4243 a work folder '],
   ['C45', table, '!STATE_DIR.test(site.stateDir)', '!isAbsolute(site.stateDir)', unit, 'P14 a state folder with a control character'],
   ['C46', profile, 'STATE_DIR.test(profile.stateDir);', 'isAbsolute(profile.stateDir);', unit, 'P14 a state folder with a control character'],
-  ['C47', 'management/hosts/local.mjs', 'return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment });', 'return commandService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
+  ['C47', 'management/hosts/local.mjs', 'return commandService({ packageRoot, version, node, sites, preflight, profiles, workDir, environment, add });', 'return commandService({ ...file, environment });', unit, '#4244 the local host gives named keys'],
   // The state folders are read again (#4249).
   ['C67', table, 'if (current?.real !== profile.real) {', 'if (false) {', unit, '#4249 the state folder is read again'],
   ['C68', table, 'if (current?.real !== profile.real) {', 'if (!current) {', unit, '#4249 the state folder is read again'],
@@ -98,6 +100,60 @@ const mutants = [
   ['C64', 'management/write-routes.mjs', "from './actions.mjs';", "from './actions.mjs';\nimport './commands.mjs';", writes, 'N20: no executor is reachable'],
   ['C65', client, "import { actions } from './actions.mjs';", "import { actions } from './actions.mjs';\nimport './commands.mjs';", routes, 'P20 the client routes'],
   ['C66', auth, "return one.allowed ? { ...one, grants } : one;", "return { ...one, allowed: true, grants: grants ?? [] };", routes, refused],
+  // The site add (#4328).
+  ['A01', table, "item.addExposure === 'remote-add'", "item.preflightExposure === 'remote-preflight'", adds, 'W9 the preflight class alone'],
+  ['A02', table, " || id === ADD_COMMAND) return { kind: 'unknown_command' };", ") return { kind: 'unknown_command' };", adds, 'W9 the preflight class alone'],
+  ['A03', table, 'return argv.length === exact.length && exact.every((word, index) => argv[index] === word);', 'return true;', adds, 'W11 the second check'],
+  ['A04', add, '!siteName.test(name)', '!name', adds, 'W11 a site name'],
+  ['A05', profile, 'return (await lstat(path)).uid === process.getuid() && await realpath(path) === path;', 'return (await lstat(path)).uid === process.getuid();', adds, 'W12 a write root that is '],
+  ['A06', profile, 'for (const path of kept) inside ||= await overlaps(profile.writeRoot, path);', '', adds, 'W12 a write root that is '],
+  ['A07', profile, 'if (readNames.has(profile.tokenEnv) || ', 'if (', adds, 'add_token_shared: the name of a preflight token with no value'],
+  ['A08', profile, 'if (readValues.has(value) || ', 'if (', adds, 'W13 '],
+  ['A09', profile, 'if (base.accountId.toLowerCase() !== profile.accountId.toLowerCase() || ', 'if (', adds, 'W13 '],
+  ['A10', table, ' && add.siteAdd === SITE_ADD_SWITCH', '', adds, 'W18 one switch off'],
+  ['A11', add, "tag === 'v' + version && hex64.test(pin.sha256Wp ?? '')", "tag === 'v' + version", adds, 'W5 a pin that names no bundle'],
+  ['A12', add, 'JSON.stringify([version, tag, bundle, ', 'JSON.stringify([version, tag, ', adds, 'W5 each input changes'],
+  ['A13', add, 'configRevision: second }));', 'configRevision: revision }));', adds, 'W5 a change of '],
+  ['A14', add, "if (claimed.kind !== 'won') return { kind: claimed.kind };", '', adds, 'W6 a claim that is '],
+  ['A15', add, 'await mkdir(paths.folder, { mode: 0o700 });', "await mkdir(paths.folder, { mode: 0o700, recursive: true });\n      await writeFile(paths.started, '', { mode: 0o600 });\n      await (await import('node:fs/promises')).rm(paths.started);", adds, 'W6 a private folder that is already there'],
+  ['A16', add, 'const some = made.length > 0;', 'const some = false;', adds, 'W15 exit '],
+  ['A17', add, "code === 0 ? (some ? 'completed' : 'unknown')", "code === 0 ? 'completed'", adds, 'W15 exit '],
+  ['A18', add, 'paths.envelope), name);', 'paths.envelope).then(value => (log(value.result?.error?.message), value)), name);', adds, 'W16 no reply'],
+  ['A19', add, 'if (mine >= TENANT_ADDS || total >= HOST_ADDS) return null;', 'if (total >= HOST_ADDS) return null;', adds, 'W19 one add of a tenant'],
+  ['A20', table, 'maxBytes: row.maxBytes, keep });', 'maxBytes: row.maxBytes });', adds, '#4328 an approved add starts'],
+  ['A21', runner, "process.on('SIGINT', () => {});", '', adds, 'W14 SIGINT and SIGHUP'],
+  ['A22', runner, "for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});", '', adds, 'W14 a supervisor with no parent'],
+  ['A23', add, 'while (active.size) await Promise.allSettled([...active]);', '', adds, 'W14 a stop waits'],
+  ['A24', add, 'export const SITE_ADD_TIMEOUT = 2400000;', 'export const SITE_ADD_TIMEOUT = 2399999;', adds, 'W14 the time limit is above'],
+  ['A25', localHost, "const recovered = await store.operations.recoverAdds({ actor: 'service' });", "const recovered = { kind: 'done', left: [] };", adds, 'W7 at a start'],
+  ['A26', localHost, 'if (!await file.tryLock(true)) {', 'if (false) {', adds, 'W7 a second service'],
+  ['A27', localHost, '    await service?.stop();\n    lock.close();', '    lock.close();', adds, 'W14 a stop that begins while the claim'],
+  ['A28', runner, 'const timer = setTimeout(interrupt, Number(duration));', 'const timer = undefined;', adds, 'W14 the supervisor ends a run at its limit'],
+  ['A29', runner, "process.on('SIGTERM', interrupt);", '', adds, 'W14 SIGTERM ends the supervisor'],
+  ['A30', table, 'if (!checkArgv(ADD_COMMAND, args) || !checkAddArgv(args, words))', 'if (!checkAddArgv(args, words))', adds, 'W11 a value that does not match'],
+  ['A31', table, 'if (!checkArgv(ADD_COMMAND, args) || !checkAddArgv(args, words))', 'if (!checkArgv(ADD_COMMAND, args))', adds, 'W11 a changed row'],
+  ['A32', localHost, "for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) Deno.addSignalListener(signal, stop);", '', adds, 'W7 the service takes the store'],
+  ['A33', localHost, 'if (adds) {\n    try', 'if (false) {\n    try', adds, 'W7 a service that cannot take'],
+  ['A34', localHost, 'switches, path);', 'switches);', adds, 'W12 the local host gives the folder'],
+  ['A35', add, ' || !await workFolder()) return null;', ') return null;', adds, 'W12 a file in the work folder before the claim'],
+  ['A36', table, "if (!await emptyFolder(workDir)) return refused('work_folder_refused') ?? { kind: 'work_folder_refused' };", '', adds, 'W12 a file in the work folder after the claim'],
+  ['A37', add, "await record(outcome).catch(() => record({ state: 'unknown', result: null }))", 'await record(outcome)', adds, 'W15 a finish that throws'],
+  ['A38', runner, "process.on('SIGQUIT', () => {});", '', adds, 'W14 SIGQUIT'],
+  ['A39', runner, 'if (room > 0) process.stderr.write(chunk.subarray(0, room));', 'process.stderr.write(chunk);', adds, 'W14 standard error above the limit'],
+  ['A40', table, 'if (add.database !== undefined) apart.push(dirname(await realpath(add.database)));', '', adds, 'W12 a write root that is '],
+  ['A41', table, 'const apart = [workDir, packageRoot, cache];', 'const apart = [workDir, packageRoot];', adds, 'W12 a write root in the cache folder'],
+  ['A42', table, "try { cache = cliCache(add.home); } catch { refused('add_home_unavailable'); }", 'cache = cliCache(add.home);', adds, 'W18 a service user with no home'],
+  ['A43', add, 'home = () => userInfo().homedir)', "home = () => Deno.env.get('HOME'))", adds, 'W12 the cache folder comes from'],
+  ['A44', table, "else if (workDir === undefined) refused('add_work_folder_missing');", '', adds, 'W18 the add needs a work folder'],
+  ['A45', runner, 'if (replyBytes === 0 || replyBytes > KEPT_BYTES) return;', '', adds, 'SHOULD-1 the supervisor keeps no file for '],
+  ['A46', runner, "flag: 'wx', mode: 0o600", 'mode: 0o600', adds, 'SHOULD-1 the supervisor does not replace'],
+  ['A47', profile, '(await lstat(path)).uid === process.getuid() && await realpath(path) === path', 'await realpath(path) === path', adds, 'W12 a write root of another user'],
+  ['A48', profile, '(await lstat(path)).uid === process.getuid() && await realpath(path) === path', '(await lstat(path)).uid === process.getuid()', adds, 'W12 a write root that is '],
+  ['A49', profile, '      list.filter(other => other?.tenant === profile.tenant).length === 1;', '      true;', adds, 'add_profile_invalid: two entries of one tenant'],
+  ['A50', localHost, "if (recovered.kind !== 'done' || recovered.left.length) {", "if (recovered.kind !== 'done') {", adds, 'W7 a recovery that does not succeed'],
+  ['A51', 'management/execution.mjs', "      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\\0')) ||\n", '', adds, 'W14 the executor refuses a reply file'],
+  ['A52', table, 'available: (id, tenant) => id !== ADD_COMMAND && live.has(id) &&', 'available: (id, tenant) => live.has(id) &&', adds, 'W9 available() never gives the add'],
+  ['A53', localHost, '    void service?.stop();\n', '', adds, 'W14 no new run is accepted while the server drains'],
 ];
 
 refuseRepeatedIds(mutants);
@@ -110,11 +166,11 @@ refuseUnparsed(chosen.map(([id, file, from, to]) => ['Command rule ' + id, file,
 
 function run(root, tests, name) {
   const args = tests === meta
-    ? ['node', ['--test', '--test-reporter=tap', ...name ? ['--test-name-pattern=' + name] : [], join(root, tests)]]
+    ? ['node', ['--test', '--test-reporter=tap', ...name ? ['--test-name-pattern=' + literal(name)] : [], join(root, tests)]]
     : ['deno', ['test', '-A', '--reporter=tap', ...name ? ['--filter=' + name] : [], join(root, tests)]];
   return spawnSync(...args, { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1' } });
 }
-const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + name, 'm');
+const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + literal(name), 'm');
 if (process.argv.includes('--check')) {
   console.log('Verified ' + mutants.length + ' unique command mutation anchors and named tests');
 } else {

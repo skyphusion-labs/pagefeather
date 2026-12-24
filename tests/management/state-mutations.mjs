@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const snapshot = 'state-snapshot.mjs';
 const move = 'state-move.mjs';
@@ -204,7 +204,7 @@ const storeMutants = [
   ['S104', store, 'conditions.push(siteIs(tenant, site, \'active\'));', 'conditions.push(sql`1 = 1`);', 'site add: the submission makes'],
   ['S105', store, 'AND o.required_action = ${actions.siteAdd} AND o.run_claim IS NULL)` });', 'AND o.required_action = ${actions.siteAdd} AND 1 = 0)` });', 'site add: a cancelled or expired'],
   ['S106', store, '(o.digest = ${digest} OR (${digest} IS NULL AND o.required_action <> ${actions.siteAdd}))', '1 = 1', 'site add: an approval binds'],
-  ['S107', store, 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state = \'running\'', 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE 1 = 0 AND r.tenant = o.tenant AND r.state = \'running\'', 'site add: one add runs'],
+  ['S107', store, 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state IN', 'AND NOT EXISTS (SELECT 1 FROM operations r WHERE 1 = 0 AND r.tenant = o.tenant AND r.state IN', 'site add: one add runs'],
   ['S108', store, '< ${MAX_RUNNING_SITE_ADDS}', '< 99', 'site add: one add runs'],
   ['S109', store, '...(adds && state === \'completed\' ?', '...(adds ?', 'site add: only completed'],
   ['S110', store, 'if (adds && !stored) throw', 'if (false) throw', 'site add: only completed'],
@@ -215,6 +215,9 @@ const storeMutants = [
   ['S115', store, 'AND (t.principal = o.principal OR EXISTS', 'AND (1 = 1 OR EXISTS', 'site add: the requester and a holder'],
   ['S116', store, 'limits.push([all(inWindow, added), windowWait, MAX_SITE_ADDS],', 'limits.push(', 'site add: a tenant and a person'],
   ['S117', store, '          [all(inWindow, own, added), windowWait, MAX_SITE_ADDS_PER_PERSON]);', '          );', 'site add: a tenant and a person'],
+  ['S118', store, 'r.tenant = o.tenant AND r.state IN (\'running\', \'unknown\')', 'r.tenant = o.tenant AND r.state IN (\'running\')', 'site add: an unknown add holds'],
+  ['S119', store, 'IN (\'unknown\', \'refused\', \'failed\', \'partial\')`, siteIs', 'IN (\'unknown\', \'refused\', \'failed\', \'partial\', \'running\')`, siteIs', 'site add: the operator settles'],
+  ['S120', store, '(stored.steps.length === 0) !== (state === \'refused\' || state === \'failed\')', 'false', 'site add: only completed'],
 ];
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
@@ -666,10 +669,12 @@ if (process.argv.includes('--check')) {
 } else {
   // One named test must end in a minute. The unmodified file runs all of its tests, so it gets more.
   const ONE_TEST = 60, WHOLE_FILE = 300;
+  // A name is literal text, but for \w+: it stands for the provider of a simulated test.
+  const pattern = name => name.split('\\w+').map(literal).join('\\w+');
   function runStore(directory, name, file = 'store_test.mjs') {
     const seconds = name ? ONE_TEST : WHOLE_FILE;
     const args = ['--test', '--test-reporter=tap'];
-    if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + name);
+    if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + pattern(name));
     args.push(join(directory, file));
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000 });
     // A run that did not end by itself is not a red test.
@@ -686,7 +691,7 @@ if (process.argv.includes('--check')) {
     const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
     refuseFailedBaseline(testFile, storeBaseline);
     for (const [number, file, from, to, name] of chosen(list)) {
-      if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(storeBaseline.stdout)) {
+      if (!new RegExp('^ok \\d+ - (local SQLite: |move: )?' + pattern(name), 'm').test(storeBaseline.stdout)) {
         throw new Error('The store test for ' + number + ' did not run');
       }
       const scratch = mkdtempSync(join(tmpdir(), 'pf-store-mutant-'));
@@ -698,7 +703,7 @@ if (process.argv.includes('--check')) {
         cpSync(join(root, 'package.json'), join(scratch, 'package.json'));
         writeFileSync(join(directory, file), read(file).split(from).join(to));
         const result = runStore(directory, name, testFile);
-        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + name, 'm').test(result.stdout)) {
+        if (result.status !== 1 || !new RegExp('^not ok \\d+ - (local SQLite: |move: )?' + pattern(name), 'm').test(result.stdout)) {
           survived('Store rule ' + number, name, result);
         } else console.log('Store rule ' + number + ' failed as expected');
       } finally { rmSync(scratch, { recursive: true }); }

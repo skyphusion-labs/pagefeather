@@ -131,6 +131,8 @@
     "management/schema.mjs",
     "management/schema.sql",
     "management/serve.mjs",
+    "management/site-add-paths.mjs",
+    "management/site-add.mjs",
     "management/site-status.mjs",
     "management/sql-store.mjs",
     "management/sqlite.mjs",

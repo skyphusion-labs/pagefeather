@@ -120,7 +120,9 @@ also at a limit.
 ## Add a site
 
 The store can hold a request for a new site, and its approval and run (#4327).
-No route and no executor use it yet.
+The local service can run it: see
+[site add](../../management/README.md#site-add). No HTTP route submits or
+approves it yet.
 
 A site has a state, `pending` or `active`. A site that `sites.add` or an
 earlier schema made is `active`. A pending site takes no grant, enrollment,
@@ -135,9 +137,9 @@ add, and it does not approve or start one that another host stored.
 | --- | --- |
 | Submit | The grant `sites.add` for the tenant. The request is `{"command":"site-add","name":"<name>"}`, and the name is the site of the operation. The audit row, the pending site and the operation are one transaction. A name that the tenant has is refused |
 | Approve | The grant `sites.add.approve` for the tenant, and another principal. The call names the digest that the approver saw, and the store compares it |
-| Claim | The same configuration revision as the approval. One add runs for a tenant at a time, and two for the store |
+| Claim | The same configuration revision as the approval. One add runs for a tenant at a time, and two for the store. An add in the state `unknown` also holds the place of its tenant, until an operator settles it |
 | Cancel or expiry | If the add never ran, the pending site is removed. The name is free |
-| Finish | `completed`, `refused`, `failed`, `partial` or `unknown`. Only `completed` makes the site `active` |
+| Finish | `completed`, `refused`, `failed`, `partial` or `unknown`. Only `completed` makes the site `active`. `refused` and `failed` name no step. `completed` and `partial` name one step or more |
 | Start of the service | `recoverAdds` sets each running add to `unknown` |
 
 The result of an add has the site name, the state word and a list of step words.
