@@ -367,6 +367,7 @@ class GateForm(unittest.TestCase):
                     (False, 200, [other], True), (True, 200, [other, on], True),
                     (False, 200, [other, on], False), (True, 200, [other], False),
                     (True, 200, [other, dict(on, text='off')], False), (False, 500, [], False), (False, 200, None, False),
+                    (False, 200, [dict(other, name='OTHER')], False), (True, 200, [on], False),
                     # #4425: no bindings of the script, so the absence of the signal binding shows nothing.
                     (False, 200, [], False), (False, 200, {}, False), (False, 200, '', False)):
                 puts = []
