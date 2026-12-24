@@ -111,6 +111,14 @@ On approach A, one request holds one database connection while PHP runs. If the 
 
 **What to do.** Above about 60 concurrent clients, use a database login with a higher connection limit, such as the 100 connection login (c100) that ran clean at 100 clients, and keep the limit at or below your plan's Hyperdrive origin connections ([cost.md](cost.md): about 100 per configuration on Workers Paid). Count `connect-capped` and `connect-timeout` lines in Workers Logs: any count above 0 means the cap is too low for your load. What is not measured: a login between 20 and 100, and more than 100 clients on c100.
 
+### At 100 clients, 12 requests waited more than 30 s with no placement hint, in one run (#4353)
+
+This is one run, on 2026-12-23, so it is not a rate. A test harness (not the released package) served the WordPress home page of a standalone site to 100 clients for 25 s, through Hyperdrive to Azure MySQL in East US. The client was in Chicago and stopped each request at 30 s.
+
+With no placement hint (Cloudflare's default placement), the client sent 1,309 requests. 1,297 answers were valid. 12 requests had no answer within 30 s. For the valid answers the p50 was 0.7 s, the p95 13.7 s, the p99 27.4 s and the slowest 29.6 s.
+
+The other arm set the placement. It has no result at 100 clients, because the run stopped at the failed window. At 50 clients, in two passes, the slowest request was 11.8 s and 16.7 s with no hint, and 4.1 s and 3.9 s with the placement set. Why a request waited so long is not known ([#4353](https://github.com/skyphusion-labs/pagefeather/issues/4353)).
+
 ### Order emails on the MySQL option were late (#1215, fixed)
 
 WooCommerce queues each order email. The approach A cron alarm ran those actions 12 to 122 s later, on `cf759hl` at main `822ab24` (row "wc email wait"). The suite polls for 30 s, so a send could miss that poll. A second miss on that run was the harness (#1216; PR #1217 fixed it, merged 2026-11-21).
