@@ -388,7 +388,7 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
 
 **The escape hatch for a live site:** `OBJECT_START_BY_S=off` on that site's next `deploy/wfp/site` update or `deploy.sh` run restores the behavior before #708: no start-by, with #703's deadline unchanged. `deploy/wfp` records it, so a later update keeps it; `DROP_SETTINGS=OBJECT_START_BY_S` returns to the default. Do not set it in the dashboard: the next deploy writes `[vars]` again and erases it.
 
-**When the client disconnects (#721).** Every site Worker sets the compatibility flag `enable_request_signal` (the specific flag; the compatibility date is unchanged). `deploy/wfp site update` adds it to a site that does not have it (#4408). With it, a client that drops the connection CAN abort the PHP object's `request.signal`. On #721's plain probe Worker it did so in 206 to 298 ms; without the flag it never fires. On a pagefeather site it often does NOT reach the object: see "What it does not catch" below.
+**When the client disconnects (#721).** Every site Worker sets the compatibility flag `enable_request_signal` (the specific flag; the compatibility date is unchanged). `pagefeather site update <name> --edge cloudflare-wfp` adds it to a site that does not have it (#4408). With it, a client that drops the connection CAN abort the PHP object's `request.signal`. On #721's plain probe Worker it did so in 206 to 298 ms; without the flag it never fires. On a pagefeather site it often does NOT reach the object: see "What it does not catch" below.
 
 - **What it adds:** when the abort DOES reach the object while a request is still QUEUED in the PHP lock, that request sheds and never runs. That holds on arrival, while it waits, or at its turn. It logs `php-lock` event `shed` with `why: disconnect`, and never a `granted` line. The request behind it keeps its place and still waits for the run ahead.
 - **What it does not catch (measured on #755, 2026-11-16):**
@@ -396,7 +396,7 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
   - **A guest page through the cached Pages hop:** the Worker sees the hang-up, but the object never does (#823).
   - **A site with logs ON** (`OBSERVABILITY` 1 or full), two measurements with different results:
     - November 2026 (#755), plain Workers on workers.dev: with script-level `[cache] enabled = true` and `redact_query_string = true` the signal did not fire.
-    - 24 December 2026, a Workers for Platforms user Worker behind the dispatcher: with both settings on the signal fired for 72 of 72 requests.
+    - 24 December 2026, a Workers for Platforms user Worker behind the dispatcher: with both settings on the signal fired for 72 of 72 requests on the default route (the cached `Pages` route does not get it, see below).
     - The cause of the difference is not known, so this limit stays: if the signal does not fire, a waiter whose client left stays in the queue. Redaction is set only with logs on, so a live site with logs off (the default) does not have it.
   - **On deploy/wfp, an older dispatcher:** the dispatcher template sets the flag (#807). A dispatcher uploaded from an earlier template does not have it until it is uploaded again.
 - **Approach A sites, where the PHP lock is in the Worker (#1359).** Where the Worker gets the client's signal, a queued request whose client left leaves the queue at once and never runs. The cached page route does not get it:
