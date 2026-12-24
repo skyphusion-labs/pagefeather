@@ -20,7 +20,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, updateNamespaceSite } from './provision.mjs';
+import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, splitLiveBindings, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, objectCacheAtUpdate, OC_L2_RECORD, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat, uploadDispatchAssets } from './ops.mjs';
@@ -803,6 +803,13 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   if (!live) {
     throw new Error(`site update: the bindings of ${script} could not be read. Nothing was uploaded.`);
   }
+  // pagefeather#4472: refused here, before any pack work: the remote-pack variables are added to this list further down, so
+  // an empty one would no longer look empty at the upload, and the upload would drop every other binding.
+  if (!Array.isArray(live) || live.length === 0) {
+    throw refused(`site update: ${script} returned no bindings. Refusing to upload, which would drop them. Nothing was uploaded.`);
+  }
+  try { splitLiveBindings(live); }
+  catch (e) { throw refused(`site update: the bindings of ${script} cannot be kept (${e.message}). Nothing was uploaded.`); }
   let compat;
   try { compat = await namespaceScriptCompat(ctx, { ns, name: script }); }
   catch (e) {
@@ -841,7 +848,7 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   const packBound = kind === 'wp' ? live.filter((b) => b && ((b.type === 'assets' && b.name === 'ASSETS')
     || (b.type === 'plain_text' && (b.name === 'OPCACHE_REMOTE' || b.name === 'SITE_REMOTE') && b.text !== 'off'))).map((b) => b.name) : [];
   if (packBound.length) {
-    throw refused(`site update: ${script} reads remote packs (${packBound.join(', ')}), and this command cannot carry packs for kind wp (pagefeather#4473), so the upload would drop them. Nothing was uploaded.`);
+    throw refused(`site update: ${script} reads remote packs (${packBound.join(', ')}), and this command cannot carry packs for kind wp (pagefeather#4473), so the upload would drop them. No bundle, an OPCACHE_REMOTE=0 build included, can update this site with this command until then, and the site keeps its current build. Nothing was uploaded.`);
   }
   try {
     const problems = useFetched ? [] : await (kind === 'a' ? packProblems(env) : wpPackProblems(dir, { update: true }));

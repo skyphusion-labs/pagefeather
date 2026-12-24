@@ -517,11 +517,13 @@ for (const [what, args, flags, warns] of [
 // pagefeather#4472: update of an approach A bundle with remote packs.
 const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
-async function packBundle({ packs = true, mutate, builtFor = 'BID' } = {}) {
+async function packBundle({ packs = true, mutate, builtFor = 'BID', unbuilt } = {}) {
   const out = mkdtempSync(join(tmpdir(), 'pf4472-'));
   const modules = join(out, 'modules'), release = join(out, 'release');
   mkdirSync(modules); mkdirSync(release);
-  writeFileSync(join(modules, 'index-a-lean.js'), `var build_id_default = "${builtFor}"; export default {}`);
+  const hashOf = (asset) => sha(Buffer.from(`bytes of ${asset}`));
+  const inModule = ['oc-1.zip', 'st-1.zip', 'hot.zip'].filter((a) => a !== unbuilt).map(hashOf);
+  writeFileSync(join(modules, 'index-a-lean.js'), `var build_id_default = "${builtFor}"; var packs = ${JSON.stringify(inModule)}; export default {}`);
   writeFileSync(join(modules, 'site.zip'), EMPTY_ZIP);
   writeFileSync(join(modules, 'opcache.zip'), EMPTY_ZIP);
   const files = [];
@@ -530,7 +532,8 @@ async function packBundle({ packs = true, mutate, builtFor = 'BID' } = {}) {
     files.push({ asset, path: `/_pf/BID/${asset}`, size: bytes.length, sha256: sha(bytes), hash: await assetContentHash(bytes, asset), kind });
     if (packs) writeFileSync(join(release, `a.${asset}`), bytes);
   }
-  const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files };
+  const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID', packs: [{ sha256: hashOf('oc-1.zip') }] },
+    site: { id: 'BID', packs: [{ sha256: hashOf('st-1.zip') }], hot: { sha256: hashOf('hot.zip') } }, files };
   if (mutate) mutate(index);
   if (packs) writeFileSync(join(release, 'a.remote-packs-index.json'), JSON.stringify(index));
   return { out, modules, files };
@@ -583,12 +586,24 @@ for (const [what, opts, env, re] of [
   ['a pack whose size is wrong', { mutate: (i) => { i.files[1].size += 1; } }, {}, /size/],
   ['SITE_REMOTE=0 with packs', {}, { SITE_REMOTE: '0' }, /cannot be turned off/],
   ['packs of another build', { builtFor: 'NEWER' }, {}, /are of build BID/],
+  ['an OPcache pack of another build with the same id', { unbuilt: 'oc-1.zip' }, {}, /a pack hash is not/],
+  ['a site pack of another build with the same id', { unbuilt: 'st-1.zip' }, {}, /a pack hash is not/],
+  ['a hot pack of another build with the same id', { unbuilt: 'hot.zip' }, {}, /a pack hash is not/],
 ]) {
   const b = await packBundle(opts);
   const A = account({ entry: A_ENTRY });
   const { threw } = await run(A, { A_BUNDLE_DIR: b.modules, ...env });
   rmSync(b.out, { recursive: true, force: true });
   ok(`#4472 update with ${what}: refused, nothing written`, threw !== null && threw.exitCode === 2 && re.test(threw.message) && writes(A.calls).length === 0);
+}
+
+// pagefeather#4472: the pack variables must not fill an unreadable binding list before the upload's own refusal looks at it.
+for (const [what, bindings, re] of [['no live bindings', [], /returned no bindings/], ['a live binding with no name', [...LIVE, { type: 'plain_text' }], /cannot be kept/]]) {
+  const b = await packBundle();
+  const A = account({ entry: A_ENTRY, bindings });
+  const { threw } = await run(A, { A_BUNDLE_DIR: b.modules });
+  rmSync(b.out, { recursive: true, force: true });
+  ok(`#4472 update with packs and ${what}: refused, nothing written`, threw !== null && threw.exitCode === 2 && re.test(threw.message) && writes(A.calls).length === 0);
 }
 
 // pagefeather#4472: kind wp takes no remote-packs build. OBJECT_CACHE_L2=on with no OC_KV would write a namespace first.
@@ -608,7 +623,7 @@ for (const bound of [{ type: 'assets', name: 'ASSETS' }, { type: 'plain_text', n
   const { threw } = await run(A, { BDOSQL_BUNDLE_DIR: dir });
   rmSync(dir, { recursive: true, force: true });
   ok(`#4472 update kind wp whose live script binds ${bound.name}: refused, nothing written`,
-    threw !== null && threw.exitCode === 2 && /would drop them/.test(threw.message) && writes(A.calls).length === 0);
+    threw !== null && threw.exitCode === 2 && /would drop them/.test(threw.message) && /OPCACHE_REMOTE=0 build included/.test(threw.message) && writes(A.calls).length === 0);
 }
 {
   const dir = bundleDir();

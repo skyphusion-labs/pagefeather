@@ -28,7 +28,7 @@ before(async () => {
   const { assetContentHash } = await import(pathToFileURL(join(pkg, 'deploy/provision/cf.mjs')).href);
   ({ MADE_STEPS: madeSteps } = await import(pathToFileURL(join(pkg, 'deploy/provision/standalone.mjs')).href));
   const pack = Buffer.from('pack');
-  writeFileSync(join(bundle, 'index.js'), 'export default {}\n');
+  writeFileSync(join(bundle, 'index.js'), 'const built = "b1"; // pagefeather#4472: as a real bundle, the build id of its packs\nexport default {}\n');
   writeFileSync(join(packs, 'oc-1.zip'), pack);
   writeFileSync(join(packs, 'remote-packs-index.json'), JSON.stringify({ schema: 1, buildId: 'b1', opcache: {}, site: null,
     files: [{ asset: 'oc-1.zip', path: '/_pf/b1/oc-1.zip', size: pack.length, sha256: createHash('sha256').update(pack).digest('hex'), hash: await assetContentHash(pack, 'oc-1.zip'), kind: 'opcache' }] }));

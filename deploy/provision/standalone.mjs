@@ -44,7 +44,7 @@ import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
-import { loadLocalPacks, emptyZipModules } from './local-packs.mjs';
+import { loadLocalPacks, emptyZipModules, emptyZipEffect } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { providerFromHost } from './provider-caps.mjs';
@@ -393,7 +393,7 @@ export async function defaultLoadBundle(kind, env, io) {
     const packs = await loadLocalPacks(packsEnv, ['']); // no a. prefix: a folder holding both engines must not give approach A's packs to this site
     if (!packs) {
       const empty = await emptyZipModules(env.BDOSQL_BUNDLE_DIR);
-      if (empty.length) refuse(`${env.BDOSQL_BUNDLE_DIR} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no remote-packs-index.json was found next to it (<bundle>/../release, or BDOSQL_PACKS_DIR). The site would answer 503 no-assets. Point BDOSQL_PACKS_DIR at the release folder of the same build, or rebuild with OPCACHE_REMOTE=0. Nothing was made.`);
+      if (empty.length) refuse(`${env.BDOSQL_BUNDLE_DIR} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no remote-packs-index.json was found next to it (<bundle>/../release, or BDOSQL_PACKS_DIR). The site ${emptyZipEffect(empty).replace('503', '503 no-assets')}. Point BDOSQL_PACKS_DIR at the release folder of the same build, or rebuild with OPCACHE_REMOTE=0. Nothing was made.`);
     }
     return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR), packs };
   }
