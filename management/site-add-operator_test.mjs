@@ -14,7 +14,7 @@ import { runManage } from './install/command.mjs';
 import { childState } from './install/site-add-child.mjs';
 import { withLock } from '../deploy/provision/site-state.mjs';
 import { addPaths } from './site-add-paths.mjs';
-import { SITE_ADD_TIMEOUT } from './site-add.mjs';
+import { SITE_ADD_TIMEOUT, siteAddService } from './site-add.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId as id } from './store.mjs';
 
@@ -70,7 +70,7 @@ function account() {
 }
 
 // A store with one add that ran and was then set to "unknown", and its private folder.
-async function setup(body, { recover = true } = {}) {
+async function setup(body, { recover = true, claim = true, folder = true } = {}) {
   const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-op-' }));
   const children = [];
   let open;
@@ -110,15 +110,17 @@ async function setup(body, { recover = true } = {}) {
     const approvalId = id(), digest = (await store.operations.get('t', 'blog', operationId)).digest;
     await won(store.approvals.issue({ claimId: approvalId, tenant: 't', site: 'blog', operationId, approverDigest: lead.digest,
       configRevision: 'c1', ttl: 60000, digest }));
-    await won(store.operations.claim({ claimId: id(), tenant: 't', site: 'blog', operationId, approvalId, configRevision: 'c1' }));
+    if (claim) {
+      await won(store.operations.claim({ claimId: id(), tenant: 't', site: 'blog', operationId, approvalId, configRevision: 'c1' }));
+    }
     if (recover) await won(store.operations.recover({ claimId: id(), actor: 'service', tenant: 't', site: 'blog', operationId }));
 
     const paths = addPaths(writeRoot, operationId);
-    await Deno.mkdir(paths.folder, { mode: 0o700 });
+    if (folder) await Deno.mkdir(paths.folder, { mode: 0o700 });
     const put = (path, text) => Deno.writeTextFile(path, text, { mode: 0o600 });
-    await put(paths.started, '');
+    if (folder) await put(paths.started, '');
     const flags = ['--tenant', 't', '--site', 'blog', '--operation', operationId];
-    Object.assign(f, { store, paths, operationId, put, flags,
+    Object.assign(f, { store, paths, operationId, put, flags, lead: lead.digest, digest,
       row: () => store.operations.get('t', 'blog', operationId),
       siteRow: async () => (await store.sites.list('t'))[0]?.state ?? 'absent',
       audit: async () => store.audit.list('t'),
@@ -682,3 +684,31 @@ Deno.test('W17 only the operator command and the path builder name the two secre
   // commands.mjs and site-add.mjs give the two paths to the CLI and do not read them.
   assert.deepEqual(found.sort(), ['install/site-add-ops.mjs', 'site-add-paths.mjs', 'site-add.mjs']);
 });
+
+Deno.test('#4393 settle works on an add whose lost claim was set to unknown, with no private folder', () =>
+  setup(async f => {
+    const profile = { tokenEnv: 'WRITE', accountId: ACCOUNT, writeRoot: f.writeRoot, stateDir: f.stateDir,
+      real: f.stateDir };
+    // The reply of the claim is lost.
+    let lost;
+    const service = siteAddService({ store: { ...f.store,
+      resolve: async claimId => claimId === lost ? { kind: 'unknown', claimId } : f.store.resolve(claimId),
+      operations: { ...f.store.operations, claim: async input => {
+        await f.store.operations.claim(input);
+        lost = input.claimId;
+        return { kind: 'unknown', claimId: input.claimId };
+      } } },
+    launch: () => assert.fail('a start'), pool: { take: () => () => {} }, profiles: new Map([['t', profile]]),
+    values: { WRITE: TOKEN }, log: () => {}, workFolder: async () => true, wait: () => sleep(0),
+    // The claim takes the revision of the approval, so the service gives the same one each time.
+    inputs: async () => ({ version: '0.6.0', tag: 'v0.6.0', bundle: 'b', command: 'site add', argv: [], writes: 'w',
+      siteAdd: 's' }) });
+    assert.deepEqual(await service.approve(f.lead, 't', f.operationId, f.digest), { kind: 'unknown' });
+    await until(async () => (await f.row()).state !== 'running');
+    await service.stop();
+    assert.equal((await f.row()).state, 'unknown');
+    assert.equal(existsSync(f.paths.folder), false);
+    const done = await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left']);
+    assert.equal(done.code, 0, done.text);
+    assert.equal(await f.siteRow(), 'absent');
+  }, { recover: false, claim: false, folder: false }));

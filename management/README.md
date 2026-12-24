@@ -230,6 +230,33 @@ A service with the add on takes a lock on `<database>.service-lock`. A second
 service on the same database does not start. At each start, an add that was
 left in the state `running` becomes `unknown`. Nothing starts again.
 
+### An add with a lost result
+
+The store can lose the reply of the claim that starts an add, or fail the write
+that records how a run ended.
+
+- After a lost claim, the approve reply is 503 `unknown` and no run starts, also
+  when the claim was stored.
+- The service looks at the add again after 1 s, 5 s, 30 s, 2 minutes and
+  10 minutes. It never starts a run.
+- A claim that was stored: the add becomes `unknown`. Use the operator commands
+  below. It has no private folder.
+- A run that ended: the service stores its real outcome. The log has
+  `add_finish_not_stored` after the first write that fails, also when a later
+  one succeeds.
+
+Two log words can follow the last try:
+
+| Log word | The add | What to do |
+| --- | --- | --- |
+| `add_claim_not_stored` | It is `queued`. Nothing ran. | Approve it again, before it expires. |
+| `add_row_left_running` | It can be `running` with no run, or it could not be read. | Restart the service one time. |
+
+The service does this for at most 16 adds at one time. For one more, the log
+word comes at once and the add waits for the next start. A stop of the service
+ends the waits with no last try. The next start sets a `running` add to
+`unknown`, only with both the write switch and the site add on.
+
 On `SIGINT`, `SIGTERM` or `SIGHUP` the service takes no new request, waits for
 each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
 `SIGHUP` and `SIGQUIT`. Its standard error above 1 MiB is dropped.
