@@ -383,7 +383,9 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// upload's name is free before this upload picks one. Marking itself is armed later, around handler.request.
 			// Null here so a request that died before its clear cannot collect this request's keys.
 			r2State.uploadRun = null;
-			if (workerState.dbHandler && isMediaUploadRequest(req.method, url.pathname, url.search)) await uploadSweepThrottled(env, r2State);
+			// #4447: never on a pool object. PHP's request to its own host can bring an upload there; the next upload in the
+			// Worker, or a cron tick, sweeps.
+			if (workerState.dbHandler && !(ctx && ctx.overflowed) && isMediaUploadRequest(req.method, url.pathname, url.search)) await uploadSweepThrottled(env, r2State);
 			const start = { dbTables: { ...stats.dbTables }, ocGroups: { ...stats.ocGroups }, r2: r2OpsSnapshot(stats.r2), calls: stats.calls, ms: stats.ms, fail: stats.failures.length, log: stats.log.length, rowsRead: stats.rowsRead, rowsWritten: stats.rowsWritten, inflates: stats.inflates, inflateBytes: stats.inflateBytes, reinflates: stats.reinflates, lazyWrites: stats.lazyWrites, rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry, ocCalls: stats.ocCalls, ocHits: stats.ocHits, l2N: stats.l2N, l2Ms: stats.l2Ms, l2Hits: stats.l2Hits, httpCalls: stats.httpCalls, httpMs: stats.httpMs, txnOps: stats.txnOps, undoRows: stats.undoRows };
 			const delta = () => ({ calls: stats.calls - start.calls, ms: stats.ms - start.ms, failures: stats.failures.slice(start.fail), log: stats.log.slice(start.log) });
 			const t0 = Date.now();
