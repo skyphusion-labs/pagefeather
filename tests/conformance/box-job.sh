@@ -1288,7 +1288,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   log "arm $label BUILD CHECK: live site config for $site read at $(date -u +%FT%TZ)"
   log "arm $label run start"
   echo "arm $label PF_TIER=$arm_tier" >> "$ROOT/arm-tier.txt"   # what this arm was given (BL1681-ANSWER); conditions.txt lists it
-  PF_TIER=$arm_tier PF_KILL_AFTER=$((ARM_SECS + 600)) timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
+  PF_KILL_AFTER=$((ARM_SECS + 600)) PF_TIER=$arm_tier timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
   local rx=$?; log "arm ${label}_run_exit:$rx end"
   # The time cap sends INT, not timeout's default TERM: Playwright writes report.json on INT (a partial report, the tests that ran) and dies with no report on TERM (measured, ca1216 #3024). No --kill-after: uutils timeout (the Ubuntu 26.04 runner has it) sends KILL at once when -k is given, so the INT never lands (rc 137, no report; measured in CI). INT reaches the whole group on GNU and on uutils. Without the report a cut arm has no stats, so the arm cut was read as a defect.
   # A Playwright that does not end on the INT is killed 600 s later from inside the group (kill_after in vps-run.sh, #4435).

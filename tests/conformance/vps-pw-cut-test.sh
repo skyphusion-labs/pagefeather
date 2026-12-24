@@ -134,8 +134,8 @@ pair=$(python3 -I "$t/pair.py" "$shape" "$t/fn.sh" "$t" 2>&1)
 # 7. #4435: a child that ignores the cap's INT is killed after PF_KILL_AFTER, from inside the group timeout made.
 sed -n '/^kill_after() {$/,/^}$/p' "$here/vps-run.sh" > "$t/kill.sh"
 [ -s "$t/kill.sh" ] && ok "kill_after found in vps-run.sh" || bad "kill_after not found in vps-run.sh"
-grep -B1 '^    cut_trap$' "$here/vps-run.sh" | grep -q '^    kill_after$' && ok "the run action sets the second bound before Playwright" || bad "the run action does not call kill_after"
-grep -q 'PF_KILL_AFTER=$((ARM_SECS + 600)) timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && ok "box-job.sh gives the arm cap plus 600 s" || bad "box-job.sh does not set PF_KILL_AFTER on the arm line"
+grep -q '^    kill_after$' <<< "$(grep -B1 '^    cut_trap$' "$here/vps-run.sh")" && ok "the run action sets the second bound before Playwright" || bad "the run action does not call kill_after"
+grep -q 'PF_KILL_AFTER=$((ARM_SECS + 600)) PF_TIER=$arm_tier timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && ok "box-job.sh gives the arm cap plus 600 s" || bad "box-job.sh does not set PF_KILL_AFTER on the arm line"
 bounded='. "$1"; . "$2"; kill_after; cut_trap; rc=0; (pw "$3" "$4") || rc=$?; exit "$rc"'
 cat > "$t/deaf.sh" <<'STUB'
 #!/bin/bash
@@ -148,10 +148,12 @@ SECONDS=0
 PF_KILL_AFTER=5 "$tmo" --signal=INT 2 bash -c "$bounded" _ "$t/fn.sh" "$t/kill.sh" "$t/deaf.sh" x > "$t/deaf.log" 2>&1; rc=$?
 el=$SECONDS
 { [ "$rc" = 137 ] && [ "$el" -le 20 ] && grep -q 'KILL$' "$t/deaf.log"; } && ok "a child that ignores INT is killed at the second bound (exit $rc, ${el}s)" || bad "a child that ignores INT: exit $rc after ${el}s, want 137 within 20 s"
-# A run that ends in time leaves no watcher behind.
-PF_KILL_AFTER=8731 "$tmo" 30 bash -c '. "$1"; kill_after; sleep 0.5' _ "$t/kill.sh" > "$t/quick.log" 2>&1; rc=$?
+# A run that ends in time leaves no watcher behind. The same pattern must see the watcher while the shell lives.
+watcher='^perl -e .*KILL", 0 8731 [0-9]*$'   # anchored: a process that only quotes this file does not count
+PF_KILL_AFTER=8731 "$tmo" 30 bash -c '. "$1"; kill_after; sleep 1; ps -ww -A -o args= > "$2"' _ "$t/kill.sh" "$t/live.ps" > "$t/quick.log" 2>&1; rc=$?
 sleep 2
-{ [ "$rc" = 0 ] && ! ps -A -o args= | grep -q '[K]ILL", 0 8731 '; } && ok "the watcher ends with its shell" || bad "a watcher is left after its shell ended (exit $rc)"
+ps -ww -A -o args= > "$t/after.ps"
+{ [ "$rc" = 0 ] && grep -q "$watcher" "$t/live.ps" && ! grep -q "$watcher" "$t/after.ps"; } && ok "the watcher ends with its shell" || bad "the watcher was not seen while its shell ran, or it is left after it ended (exit $rc)"
 # Without timeout as the parent the group is the caller's: no watcher, and the reason is said.
 PF_KILL_AFTER=1 bash -c 'bash -c ". \"\$1\"; kill_after; sleep 3; echo alive" _ "$1"; exit $?' _ "$t/kill.sh" > "$t/outside.log" 2>&1; rc=$?
 { [ "$rc" = 0 ] && grep -q '^alive$' "$t/outside.log" && grep -q 'no second time bound' "$t/outside.log"; } && ok "outside timeout nothing is killed" || bad "outside timeout: exit $rc"
