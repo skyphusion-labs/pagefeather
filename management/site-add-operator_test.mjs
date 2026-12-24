@@ -33,13 +33,22 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 
 // An account in memory. "broken" names a part of a path that does not answer.
 function account() {
-  const state = { scripts: new Map(), reservations: [], kv: [], buckets: [], broken: null, calls: [], stuck: false, page: 200 };
+  const state = { scripts: new Map(), reservations: [], kv: [], buckets: [], broken: null, calls: [], stuck: false, page: 200,
+    // What wp-login.php answers. null: no answer. The default is an accepted login.
+    login: { status: 302, cookie: 'wordpress_logged_in_x=1; path=/' }, subdomain: 'acct', sent: [] };
   const reply = (result, status = 200, info) => new Response(JSON.stringify(
     { success: status < 300, result, errors: [], ...(info ? { result_info: info } : {}) }), { status });
   state.fetch = (url, options = {}) => {
     const { hostname, pathname } = new URL(url), method = options.method ?? 'GET';
     state.calls.push(method + ' ' + pathname);
-    if (hostname !== 'api.cloudflare.com') return Promise.resolve(new Response('', { status: state.page }));
+    if (hostname !== 'api.cloudflare.com') {
+      state.sent.push({ url, ...options });
+      if (pathname !== '/wp-login.php') return Promise.resolve(new Response('', { status: state.page }));
+      if (state.login === null) return Promise.reject(new TypeError(`fetch failed ${options.body}`));
+      const { status, cookie, location } = state.login;
+      return Promise.resolve(new Response('', { status,
+        headers: { ...(cookie ? { 'set-cookie': cookie } : {}), ...(location ? { location } : {}) } }));
+    }
     const path = pathname.replace(`/client/v4/accounts/${ACCOUNT}`, '');
     if (state.broken && (method + ' ' + path).includes(state.broken)) return Promise.resolve(reply(null, 403));
     const [, first, second, third, fourth] = path.split('/');
@@ -52,7 +61,7 @@ function account() {
       return Promise.resolve(reply(null));
     }
     if (path === '/workers/scripts') return Promise.resolve(reply([...state.scripts.keys()].map(name => ({ id: name }))));
-    if (path === '/workers/subdomain') return Promise.resolve(reply({ subdomain: 'acct' }));
+    if (path === '/workers/subdomain') { state.signal = options.signal; return Promise.resolve(reply({ subdomain: state.subdomain })); }
     if (second === 'scripts') return Promise.resolve(reply({ tags: state.scripts.get(third) }));
     if (path === '/workers/workers') return Promise.resolve(reply(state.reservations));
     if (path === '/storage/kv/namespaces') return Promise.resolve(reply(state.kv));
@@ -347,13 +356,100 @@ Deno.test('W8 site_answers needs the Worker of this add and an answer of the sit
       await refused(settle(), /not shown to be of this add/);
     }
     f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+    await f.secrets();
     for (const status of [404, 500]) {
-      f.provider.page = status;
-      await refused(settle(), /did not answer/);
+      f.provider.login = { status };
+      await refused(settle(), /did not confirm the saved administrator login/);
     }
-    f.provider.page = 302;
+    f.provider.login = { status: 302, cookie: 'wordpress_logged_in_x=1; path=/' };
     assert.equal((await settle()).code, 0);
     assert.equal(await f.siteRow(), 'active');
+  }));
+
+const settled = f => f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+// A refusal of "settle" with this password: nothing changes, and the password is in no output.
+const unsettled = async (f, pattern) => {
+  await assert.rejects(settled(f), error => {
+    assert.equal(error.exitCode, 2, error.message);
+    assert.match(error.message, pattern);
+    assert.match(error.message, /Nothing was changed/);
+    assert.ok(!error.message.includes(PASSWORD));
+    return true;
+  });
+  assert.ok(!f.lines.join('\n').includes(PASSWORD));
+  assert.equal((await f.row()).state, 'unknown');
+  assert.equal(await f.siteRow(), 'pending');
+};
+const ready = async f => {
+  await f.records();
+  await f.secrets();
+  await f.old();
+  f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+};
+
+Deno.test('#4488 only an accepted login settles the add', () =>
+  setup(async f => {
+    await ready(f);
+    const cookie = 'wordpress_logged_in_x=1; path=/';
+    for (const [login, pattern] of [
+      [{ status: 302, location: '/wp-admin/install.php' }, /did not confirm.*HTTP 302.*Try again later/],
+      [{ status: 302, cookie: 'wordpress_logged_in_x=%20; path=/' }, /did not confirm/],
+      [{ status: 302, cookie: 'wordpress_logged_in_x=1; Max-Age=0' }, /did not confirm/],
+      [{ status: 200 }, /did not accept.*not finished, or the password was changed.*left_as_named/],
+      [{ status: 200, cookie }, /did not accept/],
+      [{ status: 404 }, /did not confirm.*HTTP 404/],
+      [{ status: 500 }, /did not confirm.*HTTP 500/],
+      [null, /did not confirm.*no answer/],
+    ]) {
+      f.provider.login = login;
+      await unsettled(f, pattern);
+    }
+    // The home page is not part of the check.
+    f.provider.login = { status: 302, cookie };
+    f.provider.page = 500;
+    f.provider.sent.length = 0;
+    assert.equal((await settled(f)).code, 0);
+    assert.equal(await f.siteRow(), 'active');
+    assert.ok(!f.lines.join('\n').includes(PASSWORD));
+    assert.deepEqual(f.provider.sent.map(call => [call.url, call.method, call.redirect]),
+      [['https://blog.acct.workers.dev/wp-login.php', 'POST', 'manual']]);
+  }));
+
+Deno.test('#4488 a saved login that is not of this site is refused, and no request is sent', () =>
+  setup(async f => {
+    await ready(f);
+    const good = { user: 'admin', password: PASSWORD, site: 'blog' };
+    await Deno.remove(f.paths.admin);
+    await unsettled(f, /is missing, or it is not the administrator login.*left_as_named/);
+    for (const text of ['{', 'null', JSON.stringify({ ...good, site: 'other' }), JSON.stringify({ ...good, user: 'root' }),
+      JSON.stringify({ ...good, password: 'short' }), JSON.stringify({ ...good, password: [PASSWORD] })]) {
+      await f.put(f.paths.admin, text);
+      await unsettled(f, /is missing, or it is not the administrator login/);
+    }
+    assert.deepEqual(f.provider.sent, []);
+  }));
+
+Deno.test('#4488 no password goes to a Worker that is not of this add', () =>
+  setup(async f => {
+    await ready(f);
+    for (const tags of [[], [MARK], [MARK, 'pagefeather-add-' + OTHER], [ATTEMPT]]) {
+      f.provider.scripts.set('blog', tags);
+      await refused(settled(f), /not shown to be of this add/);
+    }
+    f.provider.scripts.clear();
+    await refused(settled(f), /not shown to be of this add/);
+    assert.deepEqual(f.provider.sent, []);
+  }));
+
+Deno.test('#4488 the subdomain read has a time limit, and only a checked name makes the address', () =>
+  setup(async f => {
+    await ready(f);
+    for (const subdomain of [undefined, 'evil.example/#', 'a@evil', ['acct']]) {
+      f.provider.subdomain = subdomain;
+      await unsettled(f, /subdomain of the account was not read/);
+    }
+    assert.ok(f.provider.signal instanceof AbortSignal);
+    assert.deepEqual(f.provider.sent, []);
   }));
 
 const STEPS = ['probe', 'reservation', 'bucket', 'kv', 'script', 'route', 'install'];
@@ -362,6 +458,7 @@ const replyOf = (code, made) => JSON.stringify({ command: 'site add', site: 'blo
 Deno.test('W8 with no record of the nonce, site_answers needs the completed reply and one attempt tag', () =>
   setup(async f => {
     await f.old();
+    await f.secrets();
     const settle = () => f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
     const no = async tags => {
       f.provider.scripts.set('blog', tags);
@@ -508,6 +605,7 @@ Deno.test('#4350 finish gets past an empty retry lock, and inspect and finish ac
 Deno.test('#4459 finish with a mark and no retry file names settle, not remove', () =>
   setup(async f => {
     await f.old();
+    await f.secrets();
     for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
       for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
       await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed --evidence site_answers" first.*Only when "add inspect" lists no Worker.*add remove --yes.*nothing_left.*bucket or a KV namespace.*--delete-site.*do not need the data/);
@@ -539,6 +637,7 @@ Deno.test('#4485 remove refuses a finished install for each set of marks, and se
   for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
     await setup(async f => {
       await f.old();
+      await f.secrets();
       for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
       f.provider.made();
       assert.match((await f.add('inspect')).text, FINISHED_LINE);
@@ -615,6 +714,7 @@ process.exitCode = 2;
 Deno.test('#4485 with all records gone and a completed reply, finish names settle, and settle completes', () =>
   setup(async f => {
     await f.old();
+    await f.secrets();
     await f.put(f.paths.envelope, replyOf(0, STEPS));
     f.provider.made();
     const seen = (await f.add('inspect')).text;
@@ -856,7 +956,7 @@ await withLock(after('--state'), args[2], async () => {
     writeFileSync(retry, JSON.stringify({ account: process.env.CLOUDFLARE_ACCOUNT_ID, name: args[2], nonce: '${NONCE}' }), mode);
     writeFileSync(retry + '.upload', JSON.stringify({ nonce: '${NONCE}' }), mode);
     writeFileSync(after('--token-file'), '${SITE_TOKEN}\\n', mode);
-    writeFileSync(after('--admin-file'), JSON.stringify({ user: 'admin', password: '${PASSWORD}' }), mode);
+    writeFileSync(after('--admin-file'), JSON.stringify({ user: 'admin', password: '${PASSWORD}', site: args[2] }), mode);
     await new Promise(() => setInterval(() => {}, 1000));
   }
   // As the CLI does on success: the retry record, the upload record and the lock go.

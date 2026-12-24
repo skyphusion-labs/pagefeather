@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { isSiteName, readRecord, withLock, writeRecord } from '../../deploy/provision/site-state.mjs';
+import { verifyAdminLogin } from '../../deploy/provision/standalone.mjs';
 import { actions } from '../actions.mjs';
 import { ADD_COMMAND, COMMANDS, checkAddArgv, checkArgv } from '../commands.mjs';
 import { addPaths } from '../site-add-paths.mjs';
@@ -207,7 +208,7 @@ async function finish({ options, profile, paths, out, id }, { row }) {
   if (!['unknown', 'partial'].includes(row.state)) refuse(`Finish is for an add that is unknown or partial, not ${row.state}. Nothing was changed.`);
   // Before the saved reply is removed: "remove" reads it to see a finished install (#4485).
   if (await finished(paths, id)) {
-    refuse('The install is shown as finished: an earlier run finished it, or the retry record was removed by hand. Run "add settle --state completed --evidence site_answers" first: it checks the site, and it changes nothing when it refuses. Only when "add inspect" lists no Worker with the site name, use "add remove --yes", then "add settle --state failed --evidence nothing_left". When "add inspect" lists a bucket or a KV namespace of this add, "remove" also needs --delete-site: add it only when you do not need the data. Nothing was changed.');
+    refuse('The install is shown as finished: an earlier run finished it, or the retry record was removed by hand. Run "add settle --state completed --evidence site_answers" first: it checks that the site takes the saved administrator login, and it changes nothing when it refuses. Only when "add inspect" lists no Worker with the site name, use "add remove --yes", then "add settle --state failed --evidence nothing_left". When "add inspect" lists a bucket or a KV namespace of this add, "remove" also needs --delete-site: add it only when you do not need the data. Nothing was changed.');
   }
   if (!await exists(paths.retry) || !await exists(paths.retry + '.upload')) {
     refuse('There is no retry record with an upload record, so the CLI cannot resume this add. Use "add remove", then "add settle". Nothing was changed.');
@@ -248,17 +249,40 @@ async function finish({ options, profile, paths, out, id }, { row }) {
   return 0;
 }
 
-// The answer of the site at its workers.dev address.
-async function answers(ctx, site) {
+// The saved administrator password of this add, with the form that "resume" of the CLI accepts.
+async function savedPassword(paths, site) {
+  const admin = json(await smallFile(paths.admin, 4096));
+  if (admin?.user !== 'admin' || admin.site !== site || typeof admin.password !== 'string' ||
+      !/^[A-Za-z0-9_-]{12,128}$/.test(admin.password)) {
+    refuse(`${paths.admin} is missing, or it is not the administrator login of this site. The site was not asked. To end the add and keep what is there, use "add settle --state failed --evidence left_as_named". Nothing was changed.`);
+  }
+  return admin.password;
+}
+
+// The workers.dev address of the site, made from the checked subdomain of the account only.
+async function siteOrigin(ctx, site) {
+  let subdomain;
   try {
     const reply = await (ctx.fetchImpl ?? fetch)(`https://api.cloudflare.com/client/v4/accounts/${ctx.acct}/workers/subdomain`,
-      { headers: { authorization: `Bearer ${ctx.token}` }, redirect: 'manual' });
-    const subdomain = (await reply.json())?.result?.subdomain;
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain ?? '')) return false;
-    const page = await (ctx.fetchImpl ?? fetch)(`https://${site}.${subdomain}.workers.dev/`, { redirect: 'manual' });
-    await page.body?.cancel();
-    return page.status >= 200 && page.status < 400;
-  } catch { return false; }
+      { headers: { authorization: `Bearer ${ctx.token}` }, redirect: 'manual', signal: AbortSignal.timeout(30000) });
+    subdomain = (await reply.json())?.result?.subdomain;
+  } catch { /* refused below: an error can hold a header value */ }
+  if (typeof subdomain !== 'string' || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)) {
+    refuse('The workers.dev subdomain of the account was not read. Try again later. Nothing was changed.');
+  }
+  return `https://${site}.${subdomain}.workers.dev`;
+}
+
+// The site must take the saved login. A page that answers does not show a finished install:
+// WordPress writes its options before it makes the administrator user (#4488).
+async function takesLogin(ctx, paths, site) {
+  const password = await savedPassword(paths, site);
+  const login = await verifyAdminLogin({ origin: await siteOrigin(ctx, site), password, fetchImpl: ctx.fetchImpl });
+  if (!login.ok) {
+    refuse(login.rejected
+      ? `The site did not accept the saved administrator login: the install is not finished, or the password was changed. Set the password in ${paths.admin} again for the user admin, or end the add with "add settle --state failed --evidence left_as_named", which keeps what is there. Nothing was changed.`
+      : `The site did not confirm the saved administrator login. ${login.reason}. Try again later. If it stays so, the install can be unfinished: end the add with "add settle --state failed --evidence left_as_named", which keeps what is there. Nothing was changed.`);
+  }
 }
 
 // The saved reply says "completed". The folder is of one add, so for "remove" and "finish" a
@@ -305,7 +329,7 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
     // one attempt tag on the Worker take their place. A nonce that is there must match.
     const ofThisAdd = nonce ? worker?.ours : worker?.attempts === 1 && await saidCompleted(paths, id);
     if (!worker?.mark || !ofThisAdd) refuse('The Worker of this name is not shown to be of this add. Nothing was changed.');
-    if (!await answers(ctx, id)) refuse('The site did not answer at its workers.dev address. Nothing was changed.');
+    await takesLogin(ctx, paths, id);
   } else {
     await read();
     out('What is listed above stays in the account. The site name stays held.');
@@ -332,7 +356,7 @@ async function remove({ options, profile, paths, out, ctx, id, sleep }, { row, s
   const ran = await exists(paths.retry + '.upload') || await finished(paths, id);
   const held = own.some(item => item.kind === 'worker' || (ran && (item.kind === 'kv' || item.kind === 'bucket')));
   if (!options.deleteSite && held) {
-    refuse('A site can be there: what was found is listed above and stays. If the site works, use "add settle --state completed --evidence site_answers". To keep what is listed when the site does not answer or has no Worker, use "add settle --state failed --evidence left_as_named". To delete it with its data, add --delete-site --yes. Nothing was deleted.');
+    refuse('A site can be there: what was found is listed above and stays. If the site works, use "add settle --state completed --evidence site_answers". To keep what is listed when that command is refused or there is no Worker, use "add settle --state failed --evidence left_as_named". To delete it with its data, add --delete-site --yes. Nothing was deleted.');
   }
   if (!options.yes) refuse(`Add --yes to delete the ${own.length} of this add, with their data. Nothing was deleted.`);
   const left = await removeOwn(ctx, id, nonce, reading, sleep);
