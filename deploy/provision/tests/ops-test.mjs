@@ -286,6 +286,31 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('installWordPress: dispatch binding routes to site-<name> with x-spike-token (no public HTTP)', rd.installed === true && rd.userId === 9 && rd.via === 'dispatch' && got === 'site-blog');
 }
 
+// pagefeather#4514: the failure text of the try that ran the install is the one shown, whole, also after PHP error HTML.
+{
+  const clock = { t: 0, now() { return this.t; }, async sleep(ms) { this.t += ms; } };
+  const fresh = `fresh ${'x'.repeat(286)} END`;
+  const failure = (error, newInstall) => '<div id="error">WordPress database error</div>' + JSON.stringify({ installed: false, new_install: newInstall, error });
+  let n = 0, threw = null;
+  try {
+    await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', intervalMs: 2000, clock,
+      fetchImpl: async () => Response.json({ out: ++n === 1 ? failure(fresh, true) : JSON.stringify({ installed: false, new_install: false, error: 'repeat text' }) }) });
+  } catch (e) { threw = e; }
+  ok('4514: the new install failure is shown whole, not the later answer', threw !== null && n > 1 && threw.message.endsWith(`: ${fresh}`) && !threw.message.includes('repeat text'));
+  let lone = null;
+  try {
+    await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', intervalMs: 2000, clock,
+      fetchImpl: async () => Response.json({ out: failure('repeat text', false), errors: 'other' }) });
+  } catch (e) { lone = e; }
+  ok('4514: a failure after PHP error HTML shows the installer text', lone !== null && /: repeat text( \(still failing|$)/.test(lone.message));
+  let warned = null;
+  try {
+    await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', intervalMs: 2000, clock,
+      fetchImpl: async () => Response.json({ out: '<b>Warning</b>' + JSON.stringify({ installed: true, user_id: 1 }) }) });
+  } catch (e) { warned = e; }
+  ok('4514: success still needs the output to be the answer alone', warned !== null);
+}
+
 // pagefeather#1815 (TM-FR1208-ERNST 20, 21): the HTTP install waits at least 90 s ONLY for the dispatcher's own no-site 404 (its exact
 // body and x-wfp-error), because KV caches a miss for about 60 s. 401, 403, another 404 and 5xx keep the short budget. The per-try
 // log line holds the status and a fixed reason, never a header, a body or the token.
@@ -353,7 +378,7 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
     const clock = mkClock(); let threw = null;
     const errs = [{ code: 1, message: 'bad\u0000thing ' + 'x'.repeat(5000) }];
     try { await installWordPress({ ...args, retries: 1, clock, fetchImpl: async () => Response.json({ errors: errs }) }); } catch (e) { threw = e; }
-    ok('1815 F21: body.errors is capped (under 400 chars) and has no control character', threw !== null && threw.message.length < 400 && !/[\u0000-\u001f]/.test(threw.message));
+    ok('1815 F21: body.errors is capped at 300 characters and has no control character', threw !== null && threw.message.includes('x'.repeat(280)) && !threw.message.includes('x'.repeat(300)) && threw.message.length < 450 && !/[\u0000-\u001f]/.test(threw.message));
   }
 }
 
