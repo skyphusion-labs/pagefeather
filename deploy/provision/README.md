@@ -133,7 +133,10 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   The registry entry recorded at add does not store them. They are not taken from
   `WFP_COMPAT` or from a file in the bundle directory. `--compat-date <YYYY-MM-DD>`
   and `--compat-flags <a,b>` change them on purpose and the command prints the old
-  and new values. A settings read (`GET .../settings`) is not used for this: it can
+  and new values. One flag is added to the live ones (#4408): `enable_request_signal`, when the
+  script lacks it and its compatibility date is before 2026-11-17, the date from which it is the
+  default. A `--compat-flags` list and a `disable_request_signal` flag are sent as given, and the
+  command warns that the site never learns that a client left. A settings read (`GET .../settings`) is not used for this: it can
   answer an older version (#1063). Measured on a live throwaway 2026-11-24 (docs/results.md row "#782 update round-trip").
 - `provision.mjs`: `removeNamespaceSite(ctx, opts)` is the ONE removal (#782). The CLI's `remove`, the demo
   reaper (`demo.mjs` `teardownDemoSite`) and the one-click undo (`deploy/oneclick/sites.mjs` `undoStore`, with
