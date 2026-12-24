@@ -15,6 +15,8 @@ const lean = 'runtime/index-a-lean.js';
 const bridge = 'runtime/mysql-bridge.js';
 const counts = 'runtime/tests/mysql-direct-connections.test.mjs';
 const versions = 'runtime/page-versions.mjs';
+const intent = 'runtime/upload-intent.mjs';
+const tickFile = 'runtime/index/object-request.mjs';
 const entries = '#4320 entry fetch guards';
 const matrix = '#3748 only one complete transport';
 const cases = [
@@ -47,6 +49,10 @@ const cases = [
 	[policy, 'if (!failures.has(e)) return unavailable;', '', '#4322 direct failures'],
 	[driver, 'greetingSeq === 0 && ', '', '#4322 direct failures'],
 	[versions, " && env.MYSQL_TRANSPORT !== 'direct'", '', '#4321 page versions are off'],
+	[intent, 'if (held !== null && clock() - held.since < holdMs) return null;', '', '#4321 a second sweep'],
+	[intent, 'if (mine !== null && held === mine) held = null;', '', '#4321 a sweep that throws'],
+	[intent, 'clock() - mine.since < SWEEP_ASK_MS ? query(sql)', 'true ? query(sql)', '#4321 a sweep that never settles'],
+	[tickFile, 'const due = mine !== null && ', 'const due = ', '#4321 the cron tick takes its place'],
 	['runtime/mysql-lean-bridge.js', 'if (!reported.has(error))', 'if (true)', '#4322 direct failures'],
 ];
 function run(name, changed) {
@@ -60,8 +66,9 @@ function run(name, changed) {
 }
 try {
 	mkdirSync(join(root,'runtime/tests'),{ recursive:true });
+	mkdirSync(join(root,'runtime/index'),{ recursive:true });
 	for (const path of ['deploy','runtime/tests/fixtures']) symlinkSync(resolve(path),join(root,path),'dir');
-	for (const path of [test,entryTest,counts,versions,'runtime/upload-intent.mjs',full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
+	for (const path of [test,entryTest,counts,versions,intent,tickFile,full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
 		'runtime/connector.mjs','runtime/mysql-lean-bridge.js','runtime/mysql-fault.mjs','runtime/versions-guard.mjs']) {
 		copyFileSync(path,join(root,path));
 	}

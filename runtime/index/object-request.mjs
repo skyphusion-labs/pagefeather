@@ -2,6 +2,7 @@
 import { runSiteWpCli } from './runtime-life.mjs';
 import { sqlImportRefusal } from '../sqlimport-route.mjs';
 import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, runMediaSweep } from './r2-ops.mjs';
+import { onePlace, TICK_HOLD_MS } from '../upload-intent.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { tickAlarmPlan, rearm, pullIn, ALARM_FATAL_KEY, snapshotRearm, setAlarmRecorded, ALARM_SET_KEY, emailAlarmAt, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
 import { objectShedPlan, startByResponse, recheckStartBy, disconnectSignal, tickFetch, START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
@@ -34,6 +35,8 @@ import { templateQueuePriority, templateLookupYield } from '../template-boot.mjs
 import { objectBusy } from '../overflow.mjs';
 import { selfFetchSameIsolate, SELF_SAME_ISOLATE_HEADER } from '../self-fetch.mjs';
 import { probeArm, traceColo, PROBE_TRACED_HEADER } from '../placement-probe.mjs';
+
+const tickPlace = onePlace(TICK_HOLD_MS); // #4321
 
 export async function fetchRuntimeObject(workerState, raw) {
 	const {
@@ -144,23 +147,31 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// #1059: on A a page request runs in the Worker, so this tick is what pulls a backed-off (#390) alarm back in.
 		// #1164 lever: only when work is due (tickAlarmPlan, the alarm's own idle gate: two SQL reads, no PHP). Before, every
 		// tick pulled it, so an idle store's alarm ran every minute and the backoff never grew.
-		const tickNow = Date.now();
-		const tickIv = Number(env.CRON_INTERVAL_MS || 60000);
-		const tickAlarm = await this.ctx.storage.getAlarm();
-		const idleStreak = Number(((await this.ctx.storage.get(IDLE_KEY)) || {}).n) || 0;
-		const due = idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number(tickAlarm) > tickNow + tickIv ? await this.cronIdle(tickNow).catch(() => null) : null;
-		const plan = tickAlarmPlan({ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due });
+		// #4321: one tick at a time does database work (the idle gate and the sweep), so overlapping ticks of a slow database
+		// do not add connections. A tick that finds the place taken leaves both to a later tick.
+		const mine = tickPlace.claim();
 		let pulled = { pulled: false };
-		if (plan.action === 'pull') pulled = await pullIn(this.ctx.storage, tickNow, tickIv, 'a-cron-tick');
-		else if (plan.action === 'earlier') {
-			await setAlarmRecorded(this.ctx.storage, plan.at, tickNow, 'a-cron-tick-due');
-			pulled = { pulled: true, was: Number(tickAlarm) };
+		try {
+			const tickNow = Date.now();
+			const tickIv = Number(env.CRON_INTERVAL_MS || 60000);
+			const tickAlarm = await this.ctx.storage.getAlarm();
+			const idleStreak = Number(((await this.ctx.storage.get(IDLE_KEY)) || {}).n) || 0;
+			const due = mine !== null && idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number(tickAlarm) > tickNow + tickIv ? await this.cronIdle(tickNow).catch(() => null) : null;
+			// A busy tick did not read the due state: that is not the unreadable state, so an idle backed-off alarm stays.
+			const plan = mine === null && idleStreak > 0 ? { action: 'keep' } : tickAlarmPlan({ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due });
+			if (plan.action === 'pull') pulled = await pullIn(this.ctx.storage, tickNow, tickIv, 'a-cron-tick');
+			else if (plan.action === 'earlier') {
+				await setAlarmRecorded(this.ctx.storage, plan.at, tickNow, 'a-cron-tick-due');
+				pulled = { pulled: true, was: Number(tickAlarm) };
+			}
+			if (pulled.pulled) console.log(JSON.stringify({ m: 'alarm', pulledBy: 'a-cron-tick', plan: plan.action, wasInMs: pulled.was - tickNow }));
+			else if (due) console.log(JSON.stringify({ m: 'alarm', heldBy: 'a-cron-tick', idle: true, streak: idleStreak, inMs: Number(tickAlarm) - tickNow }));
+			// #1039: the A_CRON tick sweeps stale media markers. Bounded. A failure does not fail the tick.
+			if (mine !== null) await runMediaSweep(env, r2State);
+		} finally {
+			tickPlace.release(mine);
 		}
-		if (pulled.pulled) console.log(JSON.stringify({ m: 'alarm', pulledBy: 'a-cron-tick', plan: plan.action, wasInMs: pulled.was - tickNow }));
-		else if (due) console.log(JSON.stringify({ m: 'alarm', heldBy: 'a-cron-tick', idle: true, streak: idleStreak, inMs: Number(tickAlarm) - tickNow }));
-		// #1039: the A_CRON tick sweeps stale media markers. Bounded. A failure does not fail the tick.
-		await runMediaSweep(env, r2State);
-		return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
+		return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}), ...(mine === null ? { busy: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
 	}
 	const origin = raw.headers.get(ORIGIN_HEADER);
 	// Without it, the object does not guess an origin: a wrong one redirects every page.

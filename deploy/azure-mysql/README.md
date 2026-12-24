@@ -41,18 +41,28 @@ The server has a public endpoint, with TLS required, a generated admin password 
 Direct MySQL has no pool. Each connection below is a TCP connect, a TLS
 handshake and a login on your server.
 
-| What connects | Logins | Open at the same time |
-|---|---|---|
-| A PHP run that reads or writes the database | 1 | 1 |
-| The upload sweep at the start of a media upload, at most about once in 10 minutes | 1 for each old upload marker, up to 200, one after the other | 1 |
-| The cron tick: the idle check, then the upload sweep | 2, then up to 200 | 1 |
-| The idle check before a cron leg | 2 | 1 |
+| What connects | Where | Logins | Open at the same time |
+|---|---|---|---|
+| A PHP run that reads or writes the database | Worker | 1 | 1 |
+| The upload sweep at the start of a media upload, at most about once in 10 minutes | Worker | 1 for each old upload marker, up to 200, one after the other | 1 |
+| The cron tick: the idle check, then the upload sweep | cron object | 2, then up to 200 | 1 |
+| The idle check before a cron leg | cron object | 2 | 1 |
 
-So one isolate of a site has at most 4 connections at the same time, with one
-of each row in flight. A run that the site ended and that is still closing is
-not counted. This is from the code; a live direct site has not been measured. Isolates cannot count
-each other, so only the database limits a whole site. Set
-`MAX_USER_CONNECTIONS` for the site user.
+So a site has at most 4 connections at the same time from one Worker isolate
+and its cron object together: 4 is the sum over both. One upload sweep runs at
+a time in an isolate, and one cron tick does database work at a time. A second
+one leaves the work to a later one. After a tick or a sweep that never ends,
+that place is free again after at most 43 minutes. A sweep reads no more markers after 10
+minutes; the next sweep takes the rest.
+
+Not counted: a run that the site ended and that is still closing, and a connect
+that passed its time limit and lands later (it is closed where it lands). The
+number is from the code; a live direct site has not been measured.
+
+Isolates cannot count each other, so only the database limits a whole site. Set
+`MAX_USER_CONNECTIONS` for the site user. At that limit (MySQL errors 1040,
+1203 and 1226) the Worker does not try again, and a page request gets a fixed
+503 answer.
 
 **What a direct site does not have.** It has no page versions:
 `PAGE_CACHE_VERSIONS` is off, and the render refuses any other value. Page

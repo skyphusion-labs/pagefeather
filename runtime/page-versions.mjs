@@ -143,6 +143,11 @@ export function stripPcv(req) {
 // On only with the flag, on approach A's external MySQL, with a handler that can run one query on
 // its own connection (oneShot: the gateway must not share a connection with a request it calls).
 // #4321: never on direct MySQL, which has no pool: the read would be a login for each request, cached ones too.
+let toldDirect = false;
 export function pageVersionsOn(env, handler) {
+	if (env.PAGE_CACHE_VERSIONS === 'on' && env.MYSQL_TRANSPORT === 'direct' && !toldDirect) {
+		toldDirect = true;
+		console.log(JSON.stringify({ m: 'page-versions', off: 'direct MySQL does not use PAGE_CACHE_VERSIONS' }));
+	}
 	return env.PAGE_CACHE_VERSIONS === 'on' && env.DB_IN_DO !== 'on' && env.MYSQL_TRANSPORT !== 'direct' && !!(handler && typeof handler.oneShot === 'function');
 }

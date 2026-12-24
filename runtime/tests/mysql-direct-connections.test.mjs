@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { pageVersionsOn } from '../page-versions.mjs';
-import { sweepUploadOrphans, MARKER_PREFIX, SWEEP_MAX } from '../upload-intent.mjs';
+import { sweepUploadOrphans, sweeper, onePlace, MARKER_PREFIX, SWEEP_MAX, SWEEP_ASK_MS, SWEEP_HOLD_MS } from '../upload-intent.mjs';
 
 const runtime = fileURLToPath(new URL('..', import.meta.url));
 const code = (file) => readFileSync(runtime + file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1');
@@ -92,4 +92,79 @@ test('#4321 the idle gate asks two queries', () => {
 	const text = code('index.js');
 	const gate = text.slice(text.indexOf('async cronIdle('), text.indexOf('idleDecision({', text.indexOf('async cronIdle(')));
 	assert.equal((gate.match(/await q\(/g) || []).length, 2);
+});
+
+const stale = (n) => Array.from({ length: n }, (_, i) => ({ key: `${MARKER_PREFIX}uploads/2026/01/f${i}.jpg`, uploaded: 0 }));
+const bucketOf = (n) => ({ list: async () => ({ objects: stale(n) }), delete: async () => {} });
+const quick = async () => ({ ok: false }); // a probe call never blocks: without the guard these tests fail, they do not hang
+
+test('#4321 a second sweep in the isolate returns at once while one runs', async () => {
+	const sweep = sweeper();
+	let asked = 0, free;
+	const gate = new Promise((r) => { free = r; });
+	const opts = { bucket: bucketOf(2), query: async () => { asked++; await gate; return { ok: false }; } };
+	const first = sweep(opts);
+	assert.deepEqual(await sweep({ ...opts, query: quick }), { ran: false, reason: 'running' });
+	free();
+	assert.equal((await first).ran, true);
+	assert.equal(asked, 2, 'the second sweep asked nothing');
+	assert.equal((await sweep(opts)).ran, true);
+});
+
+test('#4321 a sweep that throws frees the place', async () => {
+	const sweep = sweeper();
+	const opts = { bucket: bucketOf(1), query: async () => ({ ok: false }) };
+	await assert.rejects(sweep({ ...opts, log: () => { throw new Error('log failed'); } }), /log failed/);
+	assert.equal((await sweep(opts)).ran, true);
+});
+
+test('#4321 a sweep that never settles does not block later sweeps, and stops asking', async () => {
+	let now = 0, asked = 0, free;
+	const sweep = sweeper(() => now);
+	const opts = { bucket: bucketOf(3), query: async () => { asked++; await new Promise((r) => { free = r; }); return { ok: false }; } };
+	const hung = sweep(opts);
+	await new Promise((r) => setImmediate(r));
+	now = SWEEP_HOLD_MS - 1;
+	assert.equal((await sweep({ ...opts, query: quick })).ran, false);
+	now = SWEEP_HOLD_MS;
+	assert.equal((await sweep({ ...opts, query: quick })).ran, true);
+	free();
+	assert.equal((await hung).keptError, 3);
+	assert.equal(asked, 1, 'no new question after SWEEP_ASK_MS');
+	assert.ok(SWEEP_HOLD_MS - SWEEP_ASK_MS > 600000 + 2 * 3000 + 2000, 'longer than the longest single read');
+});
+
+test('#4321 the cron tick takes its place before the gate and the sweep, and frees it in finally', () => {
+	const place = onePlace(10, () => 0);
+	const mine = place.claim();
+	assert.equal(place.claim(), null);
+	place.release(null);
+	assert.equal(place.claim(), null);
+	place.release(mine);
+	assert.notEqual(place.claim(), null);
+	const tick = code('index/object-request.mjs');
+	assert.match(tick, /const mine = tickPlace\.claim\(\);[\s\S]*const due = mine !== null &&[\s\S]*this\.cronIdle[\s\S]*if \(mine !== null\) await runMediaSweep[\s\S]*finally \{\s*tickPlace\.release\(mine\);/);
+});
+
+test('#4321 an operator who set page versions on a direct site gets one line', async (t) => {
+	const { pageVersionsOn: fresh } = await import('../page-versions.mjs?fresh');
+	const lines = [];
+	t.mock.method(console, 'log', (s) => lines.push(s));
+	const env = { PAGE_CACHE_VERSIONS: 'on', MYSQL_TRANSPORT: 'direct' };
+	fresh(env, {});
+	fresh(env, {});
+	assert.equal(lines.filter((l) => l.includes('page-versions')).length, 1, 'one line for each isolate, not one for each request');
+});
+
+// By name: a caller that hides a name on purpose (another alias, a computed property) is out of reach.
+test('#4321 every user of the sweep, the gate and the direct connect is listed', () => {
+	assert.deepEqual(Object.fromEntries(['runMediaSweep', 'uploadSweepThrottled', 'sweepUploadOrphans', 'sweepOnce', 'cronIdle', 'connectDirect', 'openLean'].map((w) => [w, uses(new RegExp(`\\b${w}\\b`, 'g'))])), {
+		runMediaSweep: { 'index/object-request.mjs': 2, 'index/r2-ops.mjs': 2 },
+		uploadSweepThrottled: { 'index/php-request.mjs': 2, 'index/r2-ops.mjs': 1 },
+		sweepUploadOrphans: { 'upload-intent.mjs': 2 },
+		sweepOnce: { 'index/r2-ops.mjs': 2, 'upload-intent.mjs': 1 },
+		cronIdle: { 'index.js': 1, 'index/alarm-driver.mjs': 1, 'index/object-request.mjs': 1 },
+		connectDirect: { 'mysql-lean-bridge.js': 2, 'mysql-transport.mjs': 1 },
+		openLean: { 'mysql-lean-bridge.js': 4 },
+	}, 'a new caller: count its connections in CHAINS');
 });
