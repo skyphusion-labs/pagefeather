@@ -233,6 +233,8 @@ const mutants = [
   ['O60', ops, "item.kind === 'worker' || ", "", opsTests, '#4485 a deployed Worker always needs'],
   ['O61', ops, "await exists(paths.retry + '.upload') || await finished(paths, id);", "await finished(paths, id);", opsTests, '#4485 before any upload, data goes'],
   ['O62', ops, "await retryGone(paths) || completedReply(paths, site);", "await retryGone(paths) || saidCompleted(paths, site);", opsTests, '#4485 a completed reply of any age'],
+  ['O63', ops, 'if (!nonce && reading.found.length) out(NO_NONCE);', '', opsTests, '#4419 with no record'],
+  ['O64', ops, 'if (!nonce) out(`the Worker', 'out(`the Worker', opsTests, '#4419 with the record'],
   ['O51', ops, "catch (error) { if (error.code === 'ENOENT') continue; throw error; }", "catch (error) { throw error; }", opsTests, "#4350 finish gets past"],
   // The versions in the capabilities reply (#4248).
   ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],
