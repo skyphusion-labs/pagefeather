@@ -11,6 +11,7 @@ import { edgeHandler } from './edge.mjs';
 import { spawnCount } from './execution.mjs';
 import { fixturePackage, metadata, nodePath } from './fixtures/command-fixture.mjs';
 import { localHandler, localOrigin } from './hosts/local.mjs';
+import { newRecord, saveRecord } from './install/record.mjs';
 import { openapi } from './http.mjs';
 import { operationStore } from './operations.mjs';
 import { migrateStore } from './schema.mjs';
@@ -42,7 +43,8 @@ const people = {
   otherDev: ['b', actions.siteAdd], otherLead: ['b', actions.siteAddApprove],
 };
 
-async function setup(body, { add = switches, document = addMetadata } = {}) {
+// granted: false leaves out each grant, for a test that gives them by the operator command.
+async function setup(body, { add = switches, document = addMetadata, granted = true } = {}) {
   const temp = async prefix => Deno.realPath(await Deno.makeTempDir({ prefix }));
   const dir = await temp('pf-route-'), work = await temp('pf-route-work-'), data = await temp('pf-route-data-');
   const roots = await temp('pf-route-roots-');
@@ -78,7 +80,7 @@ async function setup(body, { add = switches, document = addMetadata } = {}) {
       const token = tokens[principal] = issueToken();
       await won(store.principals.add({ claimId: id(), actor: 'op', tenant, principal }));
       await won(store.tokens.issue({ claimId: id(), actor: 'op', tenant, principal, digest: token.digest, ttl: 3600000 }));
-      for (const action of held) {
+      for (const action of granted ? held : []) {
         await won(store.grants.add({ claimId: id(), actor: 'op', tenant, principal, action, site: null }));
       }
     }
@@ -87,7 +89,17 @@ async function setup(body, { add = switches, document = addMetadata } = {}) {
       siteAdd });
     const handle = handlerFor(service);
     let keys = 0;
-    const f = { dir, data, roots, auth, store, service, tokens, values, commands,
+    // The operator command, as a process of its own, on the store that the routes use.
+    const record = join(data, 'record.json');
+    saveRecord(record, { ...newRecord({ provider: 'local', account: null, origin: origin.origin }),
+      storeId: 'store-1', storePath: path });
+    const operator = async (...args) => {
+      const cli = new URL('../bin/pagefeather.mjs', import.meta.url).pathname;
+      const done = await new Deno.Command(node, { args: [cli, 'manage', ...args, '--provider', 'local', '--record', record],
+        stdout: 'piped', stderr: 'piped' }).output();
+      return { code: done.code, text: new TextDecoder().decode(done.stdout) + new TextDecoder().decode(done.stderr) };
+    };
+    const f = { dir, data, roots, auth, store, service, tokens, values, commands, operator,
       handlerFor,
       async call(who, method, target, { body: sent, headers = {}, use = handle } = {}) {
         const all = { host: origin.host, ...(who && { authorization: 'Bearer ' + tokens[who].token }),
@@ -144,6 +156,29 @@ function clean(f, replies) {
     'workers.dev', 'admin.json', 'site.token', 'retry.json'];
   for (const reply of replies) for (const word of secrets) assert.equal(reply.text.includes(word), false, word);
 }
+
+Deno.test('#4410 the grants of the operator command let one person submit an add and another approve it', () =>
+  setup(async f => {
+    const give = (principal, action, ...where) =>
+      f.operator('grant', 'add', '--tenant', 'a', '--principal', principal, '--action', action, ...where);
+    assert.deepEqual(kind(await f.submit()), [403, 'forbidden']);
+    for (const [principal, , ...held] of ['dev', 'lead', 'both'].map(name => [name, ...people[name]])) {
+      for (const action of held) {
+        const done = await give(principal, action, '--tenant-only');
+        assert.equal(done.code, 0, done.text);
+      }
+    }
+    await f.reply(envelope('blog', 0, ['script', 'route', 'install']));
+    const sent = await f.queued();
+    assert.equal((await f.approve(sent)).status, 202);
+    assert.equal((await f.ended(sent.operationId)).state, 'completed');
+    // One person with both actions cannot approve its own add.
+    const own = await f.queued('mine', 'both');
+    assert.notEqual((await f.approve(own, 'both')).status, 202);
+    assert.equal((await f.look(own.operationId, 'both')).body.state, 'queued');
+    assert.equal((await f.approve(own)).status, 202);
+    await f.ended(own.operationId);
+  }, { granted: false }));
 
 Deno.test('#4330 a site add goes from submit to completed, and no reply holds a path or an account', () =>
   setup(async f => {

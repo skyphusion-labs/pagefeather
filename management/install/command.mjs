@@ -37,7 +37,7 @@ operator:
   grant add       --tenant T (--site S | --tenant-only) --principal P --action ACTION
   grant remove    --tenant T (--site S | --tenant-only) --principal P --action ACTION
                                   --tenant-only: a grant for the tenant and not for a site, with
-                                  sites.preflight or sites.read only
+                                  sites.preflight, sites.read, sites.add or sites.add.approve only
   rotate          --tenant T --principal P [--token-id ID] [--days N]
   revoke          --tenant T --token-id ID
   passkey link    --tenant T --site S --principal P

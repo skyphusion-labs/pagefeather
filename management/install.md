@@ -294,7 +294,7 @@ again to end it. While another command holds the record, a command does not open
 | `suspend` | Stop the site. A queued change cannot start. |
 | `resume` | Start a suspended site again, with the same admin origin. It has its own audit row. |
 | `list` | Show the enrollment, policy, grants, passkeys and tokens of a site. |
-| `grant add`, `grant remove` | Give or take one action for one person on one site. With `--tenant-only` and no `--site`, the grant is for the tenant and not for a site. It takes `sites.preflight` or `sites.read` only, for the routes of a tenant. It never authorizes a site. The preflight of a new site and the site list are such routes, on a host that runs them. |
+| `grant add`, `grant remove` | Give or take one action for one person on one site. With `--tenant-only` and no `--site`, the grant is for the tenant and not for a site. It takes `sites.preflight`, `sites.read`, `sites.add` or `sites.add.approve` only, for the routes of a tenant. It never authorizes a site. The preflight of a new site, the site list and site add are such routes, on a host that runs them. `sites.add` and `sites.add.approve` are given only in this way: `grant add` with `--site` refuses them, and `grant remove` with `--site` still removes an old row. |
 | `rotate` | Make a token. With `--token-id`, revoke that one after the new one is stored. |
 | `revoke` | Revoke a token by its id. The id is not the secret. |
 | `passkey link` | Print a one-time registration link (10 minutes). |

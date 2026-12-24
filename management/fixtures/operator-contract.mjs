@@ -4,7 +4,7 @@
 // ../race/operator.mjs runs it live.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { actions } from '../actions.mjs';
+import { actions, siteAddRequest, tenantActions } from '../actions.mjs';
 import { tokenDigest } from '../auth.mjs';
 import { runManage } from '../install/command.mjs';
 import { LOSS_WINDOW_MS } from '../install/operator.mjs';
@@ -100,7 +100,7 @@ function world(target, pause) {
     const { storeId, generation } = loadRecord(record);
     return managementStore(await target.open(), { storeId, generation });
   };
-  return { provider, record, run, read, rows, store };
+  return { provider, record, run, read, rows, store, driver: target.open };
 }
 
 // No message of a failed case holds the output of a command: it can hold a token or a link.
@@ -220,6 +220,44 @@ export const CASES = Object.freeze([
     waited(w, await done(w, ['grant', 'remove', ...onSite]));
     want(!await listed(w, 'both', ofSite), 'grant of the site: it is still listed after its removal');
     want(await listed(w, 'both', ofTenant), 'grant of the site: its removal took the grant for the tenant');
+  }],
+  // The two actions of a site add (#4410): given by the command, for the tenant only, and then
+  // one person submits an add and another one approves it. These are the store calls of the routes.
+  ['grant for a site add', async w => {
+    await done(w, ['principal', 'add', '--tenant', 't', '--principal', 'lead']);
+    const tokens = {};
+    for (const principal of ['p', 'lead']) {
+      const { text } = await done(w, ['rotate', '--tenant', 't', '--principal', principal]);
+      tokens[principal] = tokenDigest(/valid 30 days\): (\S+)/.exec(text)[1]);
+    }
+    for (const action of tenantActions) {
+      await refused(w, ['grant', 'add', ...at('base'), ...grantOf(action)], /Use --tenant-only/);
+    }
+    const give = (principal, action, change = 'add') =>
+      done(w, ['grant', change, '--tenant', 't', '--tenant-only', '--principal', principal, '--action', action]);
+    await give('p', actions.siteAdd);
+    await give('p', actions.siteAddApprove);
+    await give('lead', actions.siteAddApprove);
+    for (const [principal, action] of [['p', actions.siteAdd], ['p', actions.siteAddApprove], ['lead', actions.siteAddApprove]]) {
+      want(await listed(w, 'base', new RegExp(`grant ${principal} ${action.replaceAll('.', '\\.')}: the tenant`)),
+        'grant for a site add: list does not show ' + action);
+    }
+    const { storeId, generation } = loadRecord(w.record);
+    const store = managementStore(await w.driver(), { storeId, generation, commands: ['site-add'] });
+    const operationId = newClaimId();
+    const { kind } = await store.operations.submit({ claimId: operationId, tenant: 't', site: 'added', key: 'suite-add',
+      request: siteAddRequest('added'), action: actions.siteAdd, requesterDigest: tokens.p, ttl: 600000 });
+    // The Bunny Database driver permits the test change only, so it takes no add.
+    if (w.provider === 'bunny') want(kind === 'unsupported', 'grant for a site add: Bunny Database took an add');
+    else {
+      want(kind === 'won', 'grant for a site add: the add was not stored');
+      const { digest } = await store.operations.getAdd({ tenant: 't', operationId, callerDigest: tokens.p });
+      const approve = async principal => (await store.approvals.issue({ claimId: newClaimId(), tenant: 't', site: 'added',
+        operationId, approverDigest: tokens[principal], configRevision: 'suite', ttl: 60000, digest })).kind;
+      want(await approve('p') === 'refused', 'grant for a site add: a person approved its own add');
+      want(await approve('lead') === 'won', 'grant for a site add: the second person could not approve');
+    }
+    await give('p', actions.siteAdd, 'remove');
   }],
   ['token issue', async w => {
     const { id, secret } = await token(w);
