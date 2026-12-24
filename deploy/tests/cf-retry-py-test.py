@@ -13,6 +13,7 @@ import io
 import json
 import os
 import socket
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -184,6 +185,12 @@ with HTTPServer(("127.0.0.1", 0), Redirect) as server:
         except urllib.error.HTTPError as error:
             status = error.code
         check("default refuses redirect", (status, hits), (307, ["/start"]))
+        hits = []
+        try:
+            status = cf_retry.urlopen(urllib.request.Request(base + "/start", headers={"Authorization": "Bearer fixture"}), timeout=5, context=ssl.create_default_context()).status
+        except urllib.error.HTTPError as error:
+            status = error.code
+        check("TLS context refuses redirect", (status, hits), (307, ["/start"]))
         hits = []
         spec = importlib.util.spec_from_file_location("snapshot", os.path.join(HERE, "..", "wfp", "snapshot.py"))
         snapshot = importlib.util.module_from_spec(spec)
