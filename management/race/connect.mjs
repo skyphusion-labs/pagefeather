@@ -12,7 +12,7 @@ import { answerOrLost, failure, NoReply, NOT_OURS, request, watched } from './no
 const MOST_ENTRIES = 7;
 let entries;
 export function rowsOf(sql, changes) {
-  if (!changes) return 0;
+  if (!changes || !/^\s*(?:INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql)) return 0;
   if (!entries) {
     const db = new DatabaseSync(':memory:');
     db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
