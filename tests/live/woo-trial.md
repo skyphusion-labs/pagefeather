@@ -75,11 +75,23 @@ driver's job status, attempt, effect and kill marker checks. At the end of the
 observation they also require no order, the initial stock, no sink event other
 than the trial job and kill markers, and no failed action except the killed one.
 
+The fixture refuses to start a store that already has a failed action, of any
+hook. The driver prints the hook names, keeps them in the result file as
+`refused_hooks`, and creates nothing. Read the failed actions before you
+destroy the store.
+
 Every run lists each order once, in any status and with any line items. Only
 the two draft controls are left out. An order with no item, or with another
 product, fails the run. Each scheduler job of a graded run has one attempt.
 The queue counts failed actions of every hook as `failed_actions`. The planned
-failure of `retry` attempt 1 is the only one expected.
+failure of `retry` attempt 1 is the only one expected. A draft is expected
+only with one line of one unit of the trial product. Any other draft fails the
+run as an unreconciled order.
+
+The result file also counts `canceled` actions by hook, as `canceled_actions`.
+A canceled action does not fail the run, because normal unscheduling also
+cancels actions. Action Scheduler also cancels an action that it cannot read,
+so look at these counts in a result. A canceled email action does fail the run.
 
 Set `PF_QUOTA_STOP` to the same initially absent marker path for all
 clients on the host. A 402 or 429 stops the run, writes that marker and

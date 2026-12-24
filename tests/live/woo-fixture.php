@@ -191,17 +191,35 @@ function draft_controls( $run ) {
 	return $ids;
 }
 
+// Hook names go into operator messages and result files. Keep them to names.
+function hook_name( $hook ) {
+	return substr( preg_replace( '/[^A-Za-z0-9_.:\/-]/', '?', (string) $hook ), 0, 191 );
+}
+
+// The hooks that already have a failed action. Any one would fail the run at
+// its end, so the start refuses.
+function failed_hooks() {
+	global $wpdb;
+	$table = $wpdb->prefix . 'actionscheduler_actions';
+	$hooks = $wpdb->get_col( "SELECT DISTINCT hook FROM {$table} WHERE status = 'failed' LIMIT 100" );
+	if ( ! is_array( $hooks ) || $wpdb->last_error ) {
+		throw new \RuntimeException( 'Missing queue evidence' );
+	}
+	return array_values( array_unique( array_map( __NAMESPACE__ . '\\hook_name', $hooks ) ) );
+}
+
 // One store per case. Count all due work conservatively, including core
 // tasks competing for a leg. Future recurring actions are reported separately.
 function queue_state() {
 	global $wpdb;
 	$table = $wpdb->prefix . 'actionscheduler_actions';
-	$rows = $wpdb->get_results( "SELECT status, scheduled_date_gmt, last_attempt_gmt, hook FROM {$table} WHERE status IN ('pending','in-progress','failed') OR hook = 'woocommerce_send_queued_transactional_email'" );
+	$rows = $wpdb->get_results( "SELECT status, scheduled_date_gmt, last_attempt_gmt, hook FROM {$table} WHERE status IN ('pending','in-progress','failed','canceled') OR hook = 'woocommerce_send_queued_transactional_email'" );
 	if ( ! is_array( $rows ) || $wpdb->last_error ) {
 		throw new \RuntimeException( 'Missing queue evidence' );
 	}
 	$now = time();
 	$q = array( 'due' => 0, 'running' => 0, 'future' => 0, 'oldest_s' => 0, 'email_wait_s' => 0, 'failed_emails' => 0, 'canceled_emails' => 0, 'failed_actions' => 0 );
+	$canceled = array();
 	foreach ( $rows as $row ) {
 		$when = strtotime( $row->scheduled_date_gmt . ' UTC' );
 		if ( false === $when ) {
@@ -218,6 +236,9 @@ function queue_state() {
 			++$q['running'];
 		} elseif ( 'failed' === $row->status ) {
 			++$q['failed_actions'];
+		} elseif ( 'canceled' === $row->status ) {
+			$name = hook_name( $row->hook );
+			$canceled[ $name ] = ( $canceled[ $name ] ?? 0 ) + 1;
 		}
 		if ( 'woocommerce_send_queued_transactional_email' === $row->hook ) {
 			$end = 'pending' === $row->status ? $now : strtotime( $row->last_attempt_gmt . ' UTC' );
@@ -229,6 +250,8 @@ function queue_state() {
 			}
 		}
 	}
+	// Reported, not graded. An object, so that no entry encodes as {}.
+	$q['canceled_actions'] = (object) $canceled;
 	return $q;
 }
 
@@ -308,8 +331,15 @@ function control( $request ) {
 	if ( 'POST' === $request->get_method() ) {
 		$body = $request->get_json_params();
 		if ( $config || ! is_int( $body['stock'] ?? null ) || $body['stock'] < 1 || $body['stock'] > 100 ||
-			! in_array( $body['mode'] ?? null, array( 'plain', 'contention', 'lost', 'reserve-get', 'reserve-post', 'claimed', 'kill-before', 'kill-after' ), true ) ||
-			! add_option( 'pf_woo_single_trial', $run, '', false ) ) {
+			! in_array( $body['mode'] ?? null, array( 'plain', 'contention', 'lost', 'reserve-get', 'reserve-post', 'claimed', 'kill-before', 'kill-after' ), true ) ) {
+			return new \WP_Error( 'invalid_trial', 'Invalid cohort', array( 'status' => 409 ) );
+		}
+		// Before anything is created, so the planned failure cannot be among them.
+		$failed = failed_hooks();
+		if ( $failed ) {
+			return new \WP_Error( 'failed_actions', 'The store already has failed actions: ' . implode( ', ', $failed ), array( 'status' => 409, 'hooks' => $failed ) );
+		}
+		if ( ! add_option( 'pf_woo_single_trial', $run, '', false ) ) {
 			return new \WP_Error( 'invalid_trial', 'Invalid cohort', array( 'status' => 409 ) );
 		}
 		$product = new \WC_Product_Simple();

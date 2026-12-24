@@ -50,6 +50,11 @@ def plan(mode, clients):
 
 
 STOP = Event()
+HOOK = re.compile(r'[A-Za-z0-9_.:/?-]{1,191}')
+
+
+class Refused(Exception):
+    """The store is unfit to start. The text holds validated hook names only."""
 
 
 class QuotaStop(Exception):
@@ -255,8 +260,9 @@ class Trial:
                 type(state['fresh_present']) is bool, 'unexpected inventory')
         q = state['queue']
         require(set(q) == {'due', 'running', 'future', 'oldest_s', 'email_wait_s', 'failed_emails', 'canceled_emails',
-                           'failed_actions'} and
-                all(type(v) is int and v >= 0 for v in q.values()), 'unexpected queue')
+                           'failed_actions', 'canceled_actions'} and type(q['canceled_actions']) is dict and
+                all(HOOK.fullmatch(k) and type(v) is int and v > 0 for k, v in q['canceled_actions'].items()) and
+                all(type(v) is int and v >= 0 for k, v in q.items() if k != 'canceled_actions'), 'unexpected queue')
         for event in state['events']:
             require(set(event) == {'kind', 'intent', 'order'} and
                     event['kind'] in ('job', 'kill', 'reserve-post', 'reserve-get', 'notification', 'payment') and
@@ -304,7 +310,16 @@ class Trial:
                 request(self.sink, '/v1/' + run['run'], {})[0] == 403, 'public control')
         require(self.read('/v1/' + run['run'], sink=True) == [], 'nonempty sink')
         before = self.read('/identity/primary', {})['id'] if run['mode'] in ABANDON else None
-        start = self.read(self.control, dict(stock=run['initial'], mode=run['mode']))
+        status, _, start, _ = request(self.site, self.control, self.admin,
+                                      dict(stock=run['initial'], mode=run['mode']))
+        if status == 409 and isinstance(start, dict) and start.get('code') == 'failed_actions':
+            data = start.get('data')
+            hooks = data.get('hooks') if isinstance(data, dict) else None
+            require(type(hooks) is list and 0 < len(hooks) <= 100 and
+                    all(type(h) is str and HOOK.fullmatch(h) for h in hooks), 'unexpected refusal')
+            run['refused_hooks'] = hooks
+            raise Refused('the store already has failed actions: ' + ', '.join(hooks))
+        require(status == 200 and start is not None, 'control request failed')
         require(start['run'] == run['run'] and start['stock'] == run['initial'] and
                 start['orders'] == [] and start['mode'] == run['mode'] and
                 type(start['sku']) is int and start['sku'] > 0, 'fixture mismatch')
@@ -352,8 +367,8 @@ class Trial:
             queue = state['queue']
             waiting = max(queue['due'] + queue['running'],
                           sum(j['status'] in ('pending', 'in-progress') for j in state['jobs']))
-            drafts = sum(o['status'] == 'checkout-draft' and o['lines'] > 0 and o['sku'] == run['sku']
-                         for o in state['orders'])
+            drafts = sum(o['status'] == 'checkout-draft' and o['lines'] == 1 and o['quantity'] == 1
+                         and o['sku'] == run['sku'] for o in state['orders'])
             notified = sum(e['kind'] == 'notification' for e in state['events'])
             elapsed = math.ceil(1000 * (time.monotonic() - end))
             run['samples'].append(dict(ms=elapsed, jobs=state['jobs'], drafts=drafts,
@@ -380,7 +395,7 @@ class Trial:
                    expired_present=state['expired_present'], fresh_present=state['fresh_present'],
                    other_orders=len(state['orders']) - len(committed) - drafts, pending=waiting,
                    failed_emails=queue['failed_emails'], canceled_emails=queue['canceled_emails'],
-                   failed_actions=queue['failed_actions'],
+                   failed_actions=queue['failed_actions'], canceled_actions=queue['canceled_actions'],
                    events=state['events'], jobs=state['jobs'])
         for effect in ('payment', 'notification'):
             run[effect + '_events'] = [e['order'] for e in run['events'] if e['kind'] == effect]
@@ -419,7 +434,8 @@ class Trial:
                 break
             time.sleep(5)
         run.update(events=state['events'], final_job=current, effects=effects, orders=state['orders'],
-                   final=state['stock'], failed_actions=state['queue']['failed_actions'])
+                   final=state['stock'], failed_actions=state['queue']['failed_actions'],
+                   canceled_actions=state['queue']['canceled_actions'])
         trial_events = [dict(kind=kind, intent=1, order=1) for kind in (('job',) if claimed else ('job', 'kill'))]
         if (state['orders'] or state['stock'] != run['initial'] or
                 any(e not in trial_events for e in state['events']) or
@@ -488,6 +504,8 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except Refused as exc:
+        sys.exit('Woo trial refused: ' + str(exc))
     except Exception as exc:
         if STOP.is_set():
             print('Woo trial stopped on quota', file=sys.stderr)

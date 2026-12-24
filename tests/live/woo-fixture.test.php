@@ -14,6 +14,9 @@ function add_filter( $hook, $fn ) {
 	add_action( $hook, $fn );
 }
 function get_option( $name ) {
+	if ( 'pf_woo_ffffffffffffffff' === $name ) {
+		return false;
+	}
 	check( 'pf_woo_0123456789abcdef' === $name );
 	return array( 'mode' => $GLOBALS['mode'] );
 }
@@ -96,13 +99,20 @@ $wpdb = new class {
 		return (object) array( 'schedule' => str_repeat( 'x', 147 ), 'args' => 'hash', 'extended_args' => '[]' );
 	}
 	public function get_results( $sql ) {
-		check( false !== strpos( $sql, "IN ('pending','in-progress','failed')" ) );
+		check( false !== strpos( $sql, "IN ('pending','in-progress','failed','canceled')" ) );
 		$other = (object) array( 'hook' => 'other_hook', 'status' => 'failed',
 			'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
-		return array_merge( array( $other ), array_map( static function ( $status ) {
+		$unscheduled = (object) array( 'hook' => 'odd <hook>', 'status' => 'canceled',
+			'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
+		return array_merge( array( $other, $unscheduled, $unscheduled ), array_map( static function ( $status ) {
 			return (object) array( 'hook' => 'woocommerce_send_queued_transactional_email', 'status' => $status,
 				'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
 		}, array( 'failed', 'canceled', 'canceled', 'complete' ) ) );
+	}
+	public $failed = array();
+	public function get_col( $sql ) {
+		check( false !== strpos( $sql, "status = 'failed'" ) );
+		return $this->failed;
 	}
 	public $last_error = '';
 };
@@ -120,6 +130,59 @@ foreach ( array( 9 => 'invalid_schedule', 10 => 'invalid_arguments', 11 => 'mixe
 }
 $q = Pagefeather\WooTrial\queue_state();
 check( 1 === $q['failed_emails'] && 2 === $q['canceled_emails'] && 2 === $q['failed_actions'] );
+check( array( 'odd??hook?' => 2, 'woocommerce_send_queued_transactional_email' => 2 ) === (array) $q['canceled_actions'] );
+
+// A store with a failed action of any hook is refused before anything is made.
+function untrailingslashit( $url ) {
+	return rtrim( $url, '/' );
+}
+function home_url() {
+	return PF_WOO_ORIGIN . '/';
+}
+function add_option() {
+	++$GLOBALS['added'];
+	return false;
+}
+class WP_Error {
+	public function __construct( public $code, public $message, public $data ) {}
+}
+$start = new class implements ArrayAccess {
+	public function get_method() {
+		return 'POST';
+	}
+	public function get_json_params() {
+		return array( 'stock' => 2, 'mode' => 'plain' );
+	}
+	public function offsetExists( $key ): bool {
+		return 'run' === $key;
+	}
+	public function offsetGet( $key ): mixed {
+		return 'ffffffffffffffff';
+	}
+	public function offsetSet( $key, $value ): void {}
+	public function offsetUnset( $key ): void {}
+};
+function wc_get_product() {
+	return new class {
+		public function managing_stock() {
+			return true;
+		}
+		public function backorders_allowed() {
+			return false;
+		}
+		public function get_stock_quantity() {
+			return 1;
+		}
+	};
+}
+$added = 0;
+$wpdb->failed = array( 'other_hook', 'second_hook' );
+$refused = Pagefeather\WooTrial\control( $start );
+check( 'failed_actions' === $refused->code && array( 'other_hook', 'second_hook' ) === $refused->data['hooks'] );
+check( 'The store already has failed actions: other_hook, second_hook' === $refused->message );
+check( 0 === $added );
+$wpdb->failed = array();
+check( 'invalid_trial' === Pagefeather\WooTrial\control( $start )->code && 1 === $added );
 
 // Every order is listed once, whatever its lines. Only the draft controls are not.
 class Stub_Order {
@@ -162,19 +225,6 @@ $stored = array(
 	6 => new Stub_Order( 6, 'trash', array( 23 ) ),
 	7 => new Stub_Order( 7, 'processing', array( 24, 23 ) ),
 );
-function wc_get_product() {
-	return new class {
-		public function managing_stock() {
-			return true;
-		}
-		public function backorders_allowed() {
-			return false;
-		}
-		public function get_stock_quantity() {
-			return 1;
-		}
-	};
-}
 function wc_get_order( $id ) {
 	return $GLOBALS['stored'][ $id ] ?? false;
 }

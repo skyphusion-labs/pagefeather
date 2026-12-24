@@ -192,7 +192,7 @@ class Tests(unittest.TestCase):
             def observe(**change):
                 snapshots = iter([final] if claimed else [dict(final, status='in-progress'), final])
                 trial.snapshot = lambda: dict(dict(events=events, orders=[], stock=run['initial'],
-                                                   queue=dict(failed_actions=0 if claimed else 1)),
+                                                   queue=dict(failed_actions=0 if claimed else 1, canceled_actions={})),
                                               jobs=[next(snapshots)], **change)
             observe()
             with patch.object(woo.time, 'monotonic', side_effect=[0, 1, 1801]), patch.object(woo.time, 'sleep'):
@@ -205,8 +205,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(run['final_job'], final)
             for change in (dict(orders=[dict(order=1)]), dict(stock=run['initial'] - 1),
                            dict(events=events + [event('payment', 1, 1)]), dict(events=events + [event('job', 2, 1)]),
-                           dict(queue=dict(failed_actions=0 if not claimed else 1)),
-                           dict(queue=dict(failed_actions=2))):
+                           dict(queue=dict(failed_actions=0 if not claimed else 1, canceled_actions={})),
+                           dict(queue=dict(failed_actions=2, canceled_actions={}))):
                 run.pop('correctness', None)
                 observe(**change)
                 with self.subTest(mode=mode, change=change), patch.object(woo.time, 'monotonic', side_effect=[0, 1, 1801]), \
@@ -230,7 +230,9 @@ class Tests(unittest.TestCase):
         base = dict(order=61, sku=23, status='processing', quantity=1, lines=1, intent=0, cod=True)
         none = dict(base, sku=0, quantity=0, lines=0)
         strays = [none, dict(none, status='checkout-draft'), dict(base, sku=24),
-                  dict(base, sku=24, status='checkout-draft'), dict(base, status='trash')]
+                  dict(base, sku=24, status='checkout-draft'), dict(base, status='trash'),
+                  dict(base, status='checkout-draft', lines=2), dict(base, status='checkout-draft', quantity=2)]
+        draft = dict(base, order=62, status='checkout-draft')
         for repeat, first, second, stray in [(True, 0, 5, None), (False, 600, 605, None), (False, 601, 606, None),
                                              (False, 894, 899.999, None), (False, 895, 900, None),
                                              (False, 600, 900.001, None)] + [(False, 0, 5, row) for row in strays]:
@@ -238,10 +240,10 @@ class Tests(unittest.TestCase):
             cfg = {k: secrets.token_hex(32) for k in ['woo_key', 'load_key', 'admin_key']}
             trial = woo.Trial(dict(cfg, site='https://store.test.workers.dev', sink='https://sink.test.workers.dev'), run)
             fixture = sample()
-            start = dict(mode='plain', run=run['run'], sku=23, stock=2, orders=[], jobs=[], queue=dict(due=0, running=0, future=3, oldest_s=0, email_wait_s=8, failed_emails=0, canceled_emails=0, failed_actions=0),
+            start = dict(mode='plain', run=run['run'], sku=23, stock=2, orders=[], jobs=[], queue=dict(due=0, running=0, future=3, oldest_s=0, email_wait_s=8, failed_emails=0, canceled_emails=0, failed_actions=0, canceled_actions={}),
                          expired_present=True, fresh_present=True)
-            state = dict(start, stock=1, orders=fixture['orders'] + ([stray] if stray else []), jobs=fixture['jobs'],
-                         expired_present=False, queue=dict(start['queue'], failed_actions=1))
+            state = dict(start, stock=1, orders=fixture['orders'] + [draft] + ([stray] if stray else []), jobs=fixture['jobs'],
+                         expired_present=False, queue=dict(start['queue'], failed_actions=1, canceled_actions={'some_hook': 2}))
             responses = iter([(404, None), (403, None), (200, []), (200, start),
                               (200, {'items': []}), (201, {'items': [{'id': 23, 'quantity': 1}]}),
                               (200, {'order_id': 60, 'payment_result': {'payment_status': 'success'}}),
@@ -276,6 +278,8 @@ class Tests(unittest.TestCase):
                         self.assertRaises(ValueError, woo.check, run, self.fail)
                         continue
                     self.assertNotEqual(run['correctness'], 'incomplete')
+                    self.assertEqual(run['drafts'], 1)
+                    self.assertEqual(run['canceled_actions'], {'some_hook': 2})
                     if stray:
                         self.assertEqual(run['other_orders'], 1)
                         self.assertRaisesRegex(ValueError, 'unreconciled', woo.check, run, self.fail)
@@ -284,6 +288,39 @@ class Tests(unittest.TestCase):
                     self.assertEqual(run['orders'], fixture['orders'])
                     self.assertEqual(list(run['email_diagnostics']),
                                      ['after_submit', 'before_restart', 'after_restart', 'final'])
+
+    def test_start_refused_with_hook_names(self):
+        def run_main(hooks):
+            with tempfile.TemporaryDirectory() as temp:
+                cfg, result = Path(temp) / 'config', Path(temp) / 'result'
+                cfg.touch(mode=0o600)
+                cfg.write_text(json.dumps(dict({k: secrets.token_hex(32) for k in ('admin_key', 'load_key', 'woo_key')},
+                                               site='https://store.test.workers.dev', sink='https://sink.test.workers.dev')))
+                argv = ['woo', '--mode', 'plain', '--clients', '1', '--run', '--config', str(cfg),
+                        '--out', str(result), '--verifier', woo.__file__]
+                refusal = dict(code='failed_actions', message='never copied', data=dict(status=409, hooks=hooks))
+                replies = iter([(404, None), (403, None), (200, []), (409, refusal)])
+
+                def reply(*args):
+                    status, body = next(replies)
+                    return status, {}, body, 1
+
+                with patch.object(woo.platform, 'system', return_value='Linux'), patch.object(woo.sys, 'argv', argv), \
+                        patch.object(woo, 'request', reply):
+                    try:
+                        woo.main()
+                    except Exception as exc:
+                        return exc, json.loads(result.read_text())
+
+        exc, record = run_main(['other_hook', 'second_hook'])
+        self.assertIs(type(exc), woo.Refused)
+        self.assertEqual(str(exc), 'the store already has failed actions: other_hook, second_hook')
+        self.assertEqual(record['refused_hooks'], ['other_hook', 'second_hook'])
+        self.assertFalse(record['verdict'])
+        for hooks in ([], ['free text'], 'other_hook'):
+            exc, record = run_main(hooks)
+            self.assertIs(type(exc), ValueError)
+            self.assertNotIn('refused_hooks', record)
 
 
 if __name__ == '__main__':
