@@ -6,7 +6,8 @@
 #
 # Checks, in order, each one a refusal (exit 1): `npm pack --ignore-scripts`; the golden file list (tests/package, #2003) against
 # `npm pack --dry-run` AND against the file list of the tarball itself; the tarball secret scan (tests/ci/tarball-scan.sh, #2003),
-# which reads the unpacked files; and a pin in the tarball that is not the placeholder, names v<VERSION>, and is a sha256.
+# which reads the unpacked files; and a pin in the tarball that is not the placeholder, names v<VERSION>, and has its three
+# sha256 digests (sha256, sha256Wp, sha256Wasmer).
 # Zero dependencies: nothing is installed. Lifecycle scripts never run.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -39,6 +40,10 @@ echo "$pin" | node -e '
   const v = process.argv[1];
   if (!/^[0-9a-f]{64}$/.test(p.sha256Wasmer || "")) {
     console.error("npm-pack-check: the pin in the tarball has no WASIX operator digest");
+    process.exit(1);
+  }
+  if (!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")) {
+    console.error("npm-pack-check: the pin in the tarball has no sha256Wp of 64 hex digits, which the site add of the management API needs");
     process.exit(1);
   }
   if (p.tag !== "v" + v || !/^[0-9a-f]{64}$/.test(p.sha256 || "")) { console.error("npm-pack-check: the pin in the tarball is a placeholder or names " + p.tag + ", not v" + v); process.exit(1); }

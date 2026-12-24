@@ -70,6 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           bash deploy/release/tests/npm-pin-test.sh
+          bash deploy/release/tests/npm-pack-check-test.sh
           bash deploy/release/tests/npm-publish-workflow-test.sh
           bash deploy/release/tests/upload-assets-test.sh
       - name: Pin with a made-up digest (never attested, never published)
