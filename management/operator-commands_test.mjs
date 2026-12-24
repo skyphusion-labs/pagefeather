@@ -12,7 +12,7 @@ import { parseManage, runManage } from './install/command.mjs';
 import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { actions } from './actions.mjs';
+import { actions, tenantGrants } from './actions.mjs';
 import { managementHandler } from './http.mjs';
 import { loadRecord } from './install/record.mjs';
 import { authStore } from './sql-store.mjs';
@@ -118,19 +118,22 @@ const enrolled = ['enroll', ...where, '--admin-origin', 'https://wp.example.com'
 
 // #4246: a route of the tenant needs a grant with no site.
 const tenantOnly = ['--tenant', 't', '--tenant-only', '--principal', 'p'];
+// The two actions of a site add exist for a tenant only (#4410).
+const tenantWide = [actions.preflight, actions.siteRead, actions.siteAdd, actions.siteAddApprove];
 const grantRows = db => db.prepare('SELECT site, action FROM grants ORDER BY action').all().map(row => ({ ...row }));
 
 test('grant with --tenant-only gives a grant for the tenant only', () => withSite('local', async w => {
   const db = new DatabaseSync(loadRecord(w.record).storePath);
   try {
-    for (const action of [actions.preflight, actions.siteRead]) {
+    assert.deepEqual([...tenantGrants].sort(), [...tenantWide].sort());
+    for (const action of tenantWide) {
       assert.match(ok(await w.run(['grant', 'add', ...tenantOnly, '--action', action])),
         new RegExp(`grant added: p ${action} on the tenant t$`));
     }
-    assert.deepEqual(grantRows(db), [{ site: null, action: actions.preflight }, { site: null, action: actions.siteRead }]);
+    assert.deepEqual(grantRows(db), [...tenantWide].sort().map(action => ({ site: null, action })));
     assert.match(ok(await w.run(['list', ...where])), /grant p sites\.preflight: the tenant/);
     refused(await w.run(['grant', 'add', ...tenantOnly, '--action', actions.preflight]), /there already/);
-    for (const action of [actions.preflight, actions.siteRead]) ok(await w.run(['grant', 'remove', ...tenantOnly, '--action', action]));
+    for (const action of tenantWide) ok(await w.run(['grant', 'remove', ...tenantOnly, '--action', action]));
     assert.deepEqual(grantRows(db), []);
   } finally { db.close(); }
 }));
@@ -148,10 +151,25 @@ test('grant refuses both and neither of --site and --tenant-only', () => withSit
   } finally { db.close(); }
 }));
 
+// #4410: the store adds no such row. The command says why, and it can remove an old one.
+test('grant add of a site add action refuses --site', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    const onSite = action => [...where, '--principal', 'p', '--action', action];
+    for (const action of [actions.siteAdd, actions.siteAddApprove]) {
+      refused(await w.run(['grant', 'add', ...onSite(action)]), /for the tenant only.*Use --tenant-only/);
+      assert.deepEqual(grantRows(db), []);
+      db.prepare('INSERT INTO grants (tenant, principal, site, action) VALUES (?, ?, ?, ?)').run('t', 'p', 's', action);
+      ok(await w.run(['grant', 'remove', ...onSite(action)]));
+      assert.deepEqual(grantRows(db), []);
+    }
+  } finally { db.close(); }
+}));
+
 test('--tenant-only takes only the actions of a route of the tenant', () => withSite('local', async w => {
   const db = new DatabaseSync(loadRecord(w.record).storePath);
   try {
-    const others = Object.values(actions).filter(action => action !== actions.preflight && action !== actions.siteRead);
+    const others = Object.values(actions).filter(action => !tenantWide.includes(action));
     assert.ok(others.length > 5);
     for (const change of ['add', 'remove']) {
       for (const action of others) {

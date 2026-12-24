@@ -1,7 +1,7 @@
 // Operator commands for enrollment, policy, tokens and passkeys (#3867). They work through the store
 // contract only and take the driver as an argument. Each act has its audit row in the same
 // transaction (N12). No command sends a write again after a lost reply.
-import { actions } from '../actions.mjs';
+import { actions, tenantActions, tenantGrants } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
@@ -37,9 +37,6 @@ export async function checkStore(driver, provider) {
 const time = value => value === null || value === undefined ? 'unknown' : new Date(value).toISOString();
 
 const SITE = ['tenant', 'site'];
-// The actions that a route of the tenant checks on a grant with no site (TM-MS1223 P13 and P15). A grant
-// for the tenant with another action would authorize nothing.
-const tenantActions = [actions.preflight, actions.siteRead];
 // The options that each command needs.
 const NEEDS = {
   'tenant add': ['tenant'], 'principal add': ['tenant', 'principal'], 'site add': SITE, 'site list': ['tenant'],
@@ -73,8 +70,13 @@ export function checkArguments(command, options, { record, terminal = false }) {
     const [, field, kind] = OPTIONS[name];
     if (!checks[kind](options[name])) refuse(`A value is not valid: ${field}.`);
   }
-  if (options.tenantOnly && !tenantActions.includes(options.action)) {
-    refuse(`--tenant-only takes only these actions: ${tenantActions.join(', ')}.`);
+  if (options.tenantOnly && !tenantGrants.includes(options.action)) {
+    refuse(`--tenant-only takes only these actions: ${tenantGrants.join(', ')}.`);
+  }
+  // The store adds no grant for a site with one of these, and its refusal does not say why
+  // (#4410). A removal is let through, so that an old row can go.
+  if (command === 'grant add' && !options.tenantOnly && tenantActions.includes(options.action)) {
+    refuse(`${options.action} is given for the tenant only: a grant for a site has no effect. Use --tenant-only and no --site.`);
   }
   const made = { 'tenant add': 'tenant', 'site add': 'site' }[command];
   if (made && !isLinkName(options[made])) {

@@ -472,8 +472,10 @@ const operatorMutants = [
   ['O06', operator, ', ...await store.grants.list(tenant, site)]) {', ']) {', 'list shows the grants of the site'],
   ['O07', operator, 'row.principal === principal && row.action === options.action', 'false', 'grant remove is not confirmed while the grant is there'],
   // A grant for the tenant only (#4246).
+  ['O29', 'actions.mjs', 'actions.siteRead, ...tenantActions]', 'actions.siteRead]', 'grant with --tenant-only gives a grant'],
+  ['O30', operator, "command === 'grant add' && !options.tenantOnly && tenantActions.includes(options.action)", 'false', 'grant add of a site add action refuses'],
   ['O21', operator, "if (options.tenantOnly && options.site !== undefined) refuse", 'if (false) refuse', 'grant refuses both and neither of'],
-  ['O22', operator, '!tenantActions.includes(options.action)', 'false', '--tenant-only takes only the actions'],
+  ['O22', operator, '!tenantGrants.includes(options.action)', 'false', '--tenant-only takes only the actions'],
   ['O23', operator, "name !== 'site' || !options.tenantOnly)", 'name)', 'grant with --tenant-only gives a grant'],
   ['O24', operator, "if (granting && !options.tenantOnly && options.site === undefined) {", 'if (false) {', 'grant refuses both and neither of'],
   ['O25', operator, '!(await store.grants.list(tenant, on))', "!(await store.grants.list(tenant, 's'))", 'grant remove --tenant-only reads'],

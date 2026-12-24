@@ -18,6 +18,10 @@ export const actions = Object.freeze({
 // a tenant gives any other action. The list is closed.
 export const tenantActions = Object.freeze([actions.siteAdd, actions.siteAddApprove]);
 
+// Each action that a grant for a tenant can give: a route of the tenant checks it on
+// a grant with no site (TM-MS1223 P13 and P15).
+export const tenantGrants = Object.freeze([actions.preflight, actions.siteRead, ...tenantActions]);
+
 // Work on a site's packages needs a current enrollment and policy. The test
 // change has its own action, so a grant for it gives no other write.
 export const packageActions = Object.freeze([actions.packagesWrite, actions.testChange]);
