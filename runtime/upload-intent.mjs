@@ -232,9 +232,9 @@ export async function sweepUploadOrphans({ bucket, query, prefix = 'wp_', now = 
 export function onePlace(holdMs, clock = Date.now) {
 	let held = null;
 	return {
-		claim() {
-			if (held !== null && clock() - held.since < holdMs) return null;
-			return (held = { since: clock() });
+		claim(ms = holdMs) {
+			if (held !== null && clock() - held.since < held.ms) return null;
+			return (held = { since: clock(), ms });
 		},
 		release(mine) {
 			if (mine !== null && held === mine) held = null;
@@ -247,8 +247,6 @@ export function onePlace(holdMs, clock = Date.now) {
 // (DB_QUERY_TIMEOUT_MS is at most 10 minutes, plus connect and close), so a second sweep does not overlap the first.
 export const SWEEP_ASK_MS = 10 * 60 * 1000;
 export const SWEEP_HOLD_MS = SWEEP_ASK_MS + 11 * 60 * 1000;
-// A cron tick: the idle check (two reads), then one sweep.
-export const TICK_HOLD_MS = SWEEP_HOLD_MS + 22 * 60 * 1000;
 
 /** One place for the sweeps of this isolate. A caller that finds it taken returns at once: { ran: false, reason: 'running' }. */
 export function sweeper(clock = Date.now) {

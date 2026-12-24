@@ -689,6 +689,7 @@ jobs:
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/pure.test.mjs
           node --test runtime/tests/entrypoints.test.mjs
+          node --test runtime/tests/cron-tick-places.test.mjs
           node --test runtime/tests/runtime-support.test.mjs
           node --test runtime/tests/lazy-fs.test.mjs
           node --test runtime/tests/packs.test.mjs

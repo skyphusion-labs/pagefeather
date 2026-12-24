@@ -49,10 +49,10 @@ const cases = [
 	[policy, 'if (!failures.has(e)) return unavailable;', '', '#4322 direct failures'],
 	[driver, 'greetingSeq === 0 && ', '', '#4322 direct failures'],
 	[versions, " && env.MYSQL_TRANSPORT !== 'direct'", '', '#4321 page versions are off'],
-	[intent, 'if (held !== null && clock() - held.since < holdMs) return null;', '', '#4321 a second sweep'],
+	[intent, 'if (held !== null && clock() - held.since < held.ms) return null;', '', '#4321 a second sweep'],
 	[intent, 'if (mine !== null && held === mine) held = null;', '', '#4321 a sweep that throws'],
 	[intent, 'clock() - mine.since < SWEEP_ASK_MS ? query(sql)', 'true ? query(sql)', '#4321 a sweep that never settles'],
-	[tickFile, 'const due = mine !== null && ', 'const due = ', '#4321 the cron tick takes its place'],
+	[tickFile, 'checkPlace.release(mine);', '', '#4321 the idle check of a tick'],
 	['runtime/mysql-lean-bridge.js', 'if (!reported.has(error))', 'if (true)', '#4322 direct failures'],
 ];
 function run(name, changed) {

@@ -27,16 +27,20 @@ function uses(word) {
 	return found;
 }
 
-// Chains that can be in flight at the same time in one isolate. Each holds at most one connection at a time.
+// Chains that can be in flight at the same time for a site: one Worker isolate and its cron object. Each holds at most one
+// connection at a time.
 const CHAINS = {
-	'the PHP run (PHP lock)': 1,
-	'the upload sweep at the start of a media upload (index/r2-ops.mjs)': 1,
-	'the cron tick: idle gate, then upload sweep (index/object-request.mjs)': 1,
-	'the idle gate of the alarm (index/alarm-driver.mjs)': 1,
+	'Worker: the PHP run (PHP lock)': 1,
+	'Worker: the upload sweep at the start of a media upload (index/r2-ops.mjs)': 1,
+	'cron object: a PHP run, such as a cron leg (PHP lock of that isolate)': 1,
+	'cron object: the upload sweep of a tick (index/object-request.mjs)': 1,
+	'cron object: the idle check of a tick': 1,
+	'cron object: the idle check of the alarm (index/alarm-driver.mjs)': 1,
 	'the page version read (index/page-cache.mjs): off on direct': 0,
 };
-// The written number. It is for one isolate: isolates cannot count each other, so only the database bounds a site (C17).
-const AT_ONCE = 4;
+// The written number. Isolates cannot count each other, so only the database bounds a site (C17). The alarm makes its check
+// before its own leg, so the two last rows of the object need a PHP run that the alarm did not start (an operator action).
+const AT_ONCE = 6;
 
 test('#4321 every place that can open a connection outside the PHP run is listed', () => {
 	assert.deepEqual(uses(/\b(?:oneShot|mysqlOneShot)\b/g), {
@@ -134,16 +138,26 @@ test('#4321 a sweep that never settles does not block later sweeps, and stops as
 	assert.ok(SWEEP_HOLD_MS - SWEEP_ASK_MS > 600000 + 2 * 3000 + 2000, 'longer than the longest single read');
 });
 
-test('#4321 the cron tick takes its place before the gate and the sweep, and frees it in finally', () => {
-	const place = onePlace(10, () => 0);
+test('#4321 one place is held by one caller, for the time that caller asked for', () => {
+	let now = 0;
+	const place = onePlace(10, () => now);
 	const mine = place.claim();
 	assert.equal(place.claim(), null);
 	place.release(null);
 	assert.equal(place.claim(), null);
 	place.release(mine);
+	assert.notEqual(place.claim(100), null);
+	now = 99;
+	assert.equal(place.claim(), null);
+	now = 100;
 	assert.notEqual(place.claim(), null);
+});
+
+test('#4321 the idle check of a tick has its own place, held for that check only', () => {
 	const tick = code('index/object-request.mjs');
-	assert.match(tick, /const mine = tickPlace\.claim\(\);[\s\S]*const due = mine !== null &&[\s\S]*this\.cronIdle[\s\S]*if \(mine !== null\) await runMediaSweep[\s\S]*finally \{\s*tickPlace\.release\(mine\);/);
+	assert.match(tick, /const mine = wanted \? checkPlace\.claim\(checkHoldMs\(env\)\) : null;[\s\S]*this\.cronIdle[\s\S]*finally \{\s*checkPlace\.release\(mine\);/);
+	// The place is given back before the sweep, which keeps only its own.
+	assert.match(tick, /checkPlace\.release\(mine\);[\s\S]*\n\t\tawait runMediaSweep\(env, r2State\);/);
 });
 
 test('#4321 an operator who set page versions on a direct site gets one line', async (t) => {
