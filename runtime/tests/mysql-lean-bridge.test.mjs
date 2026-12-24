@@ -170,7 +170,7 @@ test('DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2', () =
 test('DEFAULT PATH: index-a-lean.js registers mysql-lean-bridge.js, which uses connector.mjs (the #1101 fix is on the loaded bridge)', () => {
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
 	assert.match(entry, /from '\.\/mysql-lean-bridge\.js';/);
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
 	assert.doesNotMatch(entry, /mysql-bridge\.js/, 'not the mysql2 bridge');
 	const bridge = readFileSync(new URL('../mysql-lean-bridge.js', import.meta.url), 'utf8');
 	assert.match(bridge, /import \{ createConnector(, [A-Za-z_, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
@@ -391,7 +391,7 @@ live('#1169 the lean bridge counts its connects (n and ms) for the perf line; in
 	assert.ok(s1.ms - s0.ms >= 0);
 	await bridge.mysqlEnd();
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux \}\);/);
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux \}\);/);
 });
 
 // #1359 (a): a query is bounded. mysqlQuery awaited c.query() with no timeout (connect and end were bounded, #1101). A query
@@ -1118,4 +1118,51 @@ live('#4322 configuration and closed reason set use the generic probe code', asy
 	const unknown = directFailure(null, 'peer-marker\n::error::');
 	assert.equal(unknown.reason, 'tcp_refused');
 	assert.equal(directProbeCode(unknown), unavailable);
+});
+
+// #1359: the lock ended a run while its COMMIT was in flight. The result of that COMMIT is unknown: it is not sent again and
+// not reported as done, its connection is destroyed, and the next run's connection and transaction state are not touched.
+live('#1359: a run ended during COMMIT: sent once, not retried, and only its own connection is destroyed', async () => {
+	const sent = [];
+	const destroyed = [];
+	let failCommit;
+	let n = 0;
+	lean.connect = async () => {
+		const id = ++n;
+		return okConn({
+			query: (sql) => {
+				sent.push(id + ':' + sql);
+				if (sql === 'COMMIT') return new Promise((ok, no) => { failCommit = () => no(new Error('mysql: socket closed mid-packet')); });
+				return Promise.resolve({ kind: 'ok', affectedRows: 1, insertId: 0 });
+			},
+			destroy: () => { destroyed.push(id); },
+		});
+	};
+	bridge.mysqlReset();
+	await bridge.mysqlQuery(ENV, { mysql: 'START TRANSACTION' });
+	const commit = bridge.mysqlQuery(ENV, { mysql: 'COMMIT' });
+	await new Promise((r) => setTimeout(r, 10));
+	bridge.mysqlAbandon();
+	assert.deepEqual(destroyed, [1]);
+	bridge.mysqlReset(); // the next run
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 2' })).ok, true);
+	failCommit();
+	assert.equal((await commit).ok, false, 'never reported as done');
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 3' })).ok, true);
+	assert.deepEqual(sent, ['1:START TRANSACTION', '1:COMMIT', '2:SELECT 2', '2:SELECT 3']);
+	assert.deepEqual(destroyed, [1]);
+	await bridge.mysqlEnd();
+});
+
+live('#1359: a statement of a run ended while its connect was pending is never sent', async () => {
+	const sent = [];
+	let land;
+	lean.connect = () => new Promise((r) => { land = () => r(okConn({ query: async (sql) => { sent.push(sql); return { kind: 'ok' }; } })); });
+	bridge.mysqlReset();
+	const late = bridge.mysqlQuery(ENV, { mysql: 'UPDATE t SET a = 1' });
+	await new Promise((r) => setTimeout(r, 10));
+	bridge.mysqlAbandon();
+	land();
+	assert.equal((await late).ok, false);
+	assert.deepEqual(sent, []);
 });

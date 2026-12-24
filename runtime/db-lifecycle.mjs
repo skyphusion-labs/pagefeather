@@ -7,14 +7,46 @@
 // withDbRun is called inside the PHP lock (index.js withPhp): it drops any connection another context left, runs fn,
 // and ends the connection (awaited) before the lock is released. PHP runs are serialized per isolate, so no two
 // contexts can hold the socket at once. No database handler (b-dosql): fn runs unchanged.
+// #1359: which run a handler serves. A run that was ended (endDbRun) or followed by a newer one owns nothing.
+const generations = new WeakMap();
+const generationOf = (h) => generations.get(h) || 0;
+
+/** The run that used dbHandler was ended while it may still be in a query: destroy its connection, and fence its handle. */
+export function endDbRun(dbHandler) {
+	if (!dbHandler) return;
+	generations.set(dbHandler, generationOf(dbHandler) + 1);
+	try {
+		if (typeof dbHandler.abandon === 'function') dbHandler.abandon();
+	} catch {
+		// the connection is another context's and cannot be closed from here: it is forgotten all the same
+	}
+}
+
+/** dbHandler for one run's own statements: after that run (from its first statement on), a statement is refused, not sent. */
+export function runBound(dbHandler) {
+	if (!dbHandler) return dbHandler;
+	let mine = null;
+	return {
+		...dbHandler,
+		query(env, m) {
+			if (mine === null) mine = generationOf(dbHandler);
+			if (mine !== generationOf(dbHandler)) return Promise.resolve({ ok: false, error: 'mysql: this PHP run was ended', errno: 2013 });
+			return dbHandler.query(env, m);
+		},
+	};
+}
+
 export async function withDbRun(dbHandler, fn) {
 	if (!dbHandler) return fn();
+	const mine = generationOf(dbHandler) + 1;
+	generations.set(dbHandler, mine);
 	dbHandler.reset();
 	try {
 		return await fn();
 	} finally {
 		try {
-			await dbHandler.end();
+			// #1359: the late end of an ended run must not close the connection of the run that followed it.
+			if (generationOf(dbHandler) === mine) await dbHandler.end();
 		} catch {
 			// a close that fails leaves nothing to reuse: end() cleared the references first
 		}

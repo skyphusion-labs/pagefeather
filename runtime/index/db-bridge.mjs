@@ -10,6 +10,7 @@
 //   undo     a function parameter of txnOp, txnRecover, txnEndStrict and txnEnd: index.js's own undo(env = ENV), which calls undoFor here.
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
+import { runBound } from '../db-lifecycle.mjs';
 import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
@@ -77,11 +78,12 @@ export async function d1pingRun(req, env, url, ctx, dbHandler) {
 	const n = Math.min(50, Number(url.searchParams.get('n') || 20));
 	const ms = [];
 	// Approach A: the same 20 reads through Hyperdrive (the first one opens the connection).
+	const db = runBound(dbHandler); // #1359: none is sent after this run was ended
 	let connectMs = null;
 	for (let i = 0; i < n; i++) {
 		const t = Date.now();
 		if (dbHandler) {
-			const r = await dbHandler.query(env, { mysql: "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" });
+			const r = await db.query(env, { mysql: "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" });
 			if (!r.ok) return Response.json({ error: r.error }, { status: 500 });
 		} else await env.DB.prepare('SELECT option_value FROM wp_options WHERE option_name = ?').bind('siteurl').first();
 		if (i === 0 && dbHandler) connectMs = Date.now() - t;

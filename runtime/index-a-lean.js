@@ -6,11 +6,11 @@
 // mysql2 is never imported here, so it is absent from this bundle entirely.
 import { guardMysql } from './mysql-transport.mjs';
 import worker, { setDbHandler, Pages as BasePages, PhpRuntime as BaseRuntime } from './index.js';
-import { mysqlQuery, mysqlEnd, mysqlReset, mysqlOneShot, mysqlConnStats, mysqlOpenAux } from './mysql-lean-bridge.js';
+import { mysqlQuery, mysqlEnd, mysqlReset, mysqlAbandon, mysqlOneShot, mysqlConnStats, mysqlOpenAux } from './mysql-lean-bridge.js';
 
 // oneShot: one query on its own connection (the #296 page version read in the gateway). openAux: a connection of its own for the
 // boot prefetch (skyphusion-labs/pagefeather#2201, boot-prefetch.mjs; off unless BOOT_SQL_PREFETCH=on).
-setDbHandler({ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux });
+setDbHandler({ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux });
 
 // Keep the shared engine, including its site lock and queue handlers. Guard
 // each fetch entrypoint before a cached response or a database call.
