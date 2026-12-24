@@ -20,7 +20,7 @@ let ran = 0;
 const T = (f) => join(repoRoot, 'tests', 'package', f);
 // site-add-kill-test.mjs uses node:test, with TAP output. Each mutant of it names the tests that run (killMutant).
 const KILL = 'site-add-kill-test.mjs';
-let killTests = 'each write step|#4350'; // the control runs all of these
+let killTests = 'each write step|#4350|#4459|#4460|#4464'; // the control runs all of these
 const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', `--test-name-pattern=${killTests}`] : []);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [...nodeOptions(file), T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 const failed = (file) => (file === KILL ? /^not ok \d+ - /m : /^FAIL /m);
@@ -607,7 +607,7 @@ mutant('the list of a claim file has no probe (pagefeather#4326)', MD, [[SF4, "m
 mutant('a refused run deletes an admin file that it took over (pagefeather#4326)', MD, [[SF4, 'ours = admin.made;', 'ours = true;']]);
 mutant('a refused run deletes a token file that it took over (pagefeather#4326)', MD, [[SF4, 'if (!uploadStarted && madeToken) {', 'if (!uploadStarted) {']]);
 mutant('a taken over admin file is removed when WordPress was already there (pagefeather#4326)', MD, [[SF4, 'if (already && !adminMade) fileLeft = true;', 'if (false) fileLeft = true;']]);
-mutant('an admin file of another site is taken over (pagefeather#4326)', MD, [[SF4, 'saved.site === a.name && ', '']]);
+mutant('an admin file of another site is taken over (pagefeather#4326)', MD, [[SF4, 'saved.site === name && ', '']]);
 mutant('the site add envelope has no made list (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'const made = ctx.made ? { made: ctx.made } : {};', 'const made = {};']]);
 // pagefeather#4421: the site lock, and a kill case for each step.
 mutant('site add runs under a held site lock (pagefeather#4421)', MD, [['deploy/provision/site-command.mjs', '!shell.preflight ? withLock(dir, target, exec) : exec();', '!shell.preflight ? exec() : exec();']],
@@ -622,11 +622,11 @@ function killMutant(label, pattern, from, to) {
 const F = '#4350 ';
 killMutant('a record is written at its final name (pagefeather#4350)', F + 'killed at the partial step of retry.json:', "  let whole = true;\n", "  writeNewFile(path, text); return;\n  let whole = true;\n");
 killMutant('a link writes over a name that is there (pagefeather#4350)', F + 'a link does not write over', 'try { linkSync(temp, path); }', 'try { unlinkRetryFile(path); linkSync(temp, path); }');
-killMutant('any link error gives the direct write (pagefeather#4350)', F + 'another link error', '      if (!NO_HARD_LINK.has(e.code)) throw e;\n', '');
+killMutant('any link error gives the direct write (pagefeather#4350)', F + 'another link error', '        if (!NO_HARD_LINK.has(e.code)) throw e;\n', '');
 killMutant('EEXIST gives the direct write (pagefeather#4350)', F + 'another link error', "new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR'])", "new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EEXIST'])");
 killMutant('EISDIR from a link gives no direct write (pagefeather#4350)', F + 'a folder with no hard link', "'ENOSYS', 'EISDIR'])", "'ENOSYS'])");
 killMutant('a removed temporary file is not named (pagefeather#4350)', F + 'another link error', "      if (e.code === 'ENOENT') refuse(", '      if (false) refuse(');
-killMutant('a folder with no hard link fails the add (pagefeather#4350)', F + 'a folder with no hard link', "      writeNewFile(path, text);\n    } finally {", "      throw e;\n    } finally {");
+killMutant('a folder with no hard link fails the add (pagefeather#4350)', F + 'a folder with no hard link', "        writeNewFile(path, text);\n      });", "        throw e;\n      });");
 killMutant('a long retry file name fails the add (pagefeather#4350)', F + 'a folder with no hard link', "if (e.code !== 'ENAMETOOLONG') throw e;", 'throw e;');
 killMutant('a temporary name that cannot be removed fails the add (pagefeather#4350)', F + 'a temporary name that cannot be removed', 'try { unlinkRetryFile(temp); } catch { /* the record is complete; the next run removes this */ }', 'unlinkRetryFile(temp);');
 killMutant('a write error leaves the file (pagefeather#4350)', F + 'a write error', "    try { unlinkSync(path); } catch { /* the next run removes a temporary file, and the guide says what a record is */ }\n", '');
@@ -646,6 +646,28 @@ killMutant('a linked folder hides a record name (pagefeather#4350)', F + 'an adm
 killMutant('another letter case hides a record name (pagefeather#4350)', F + 'an admin path that names', 'basename(path)).toLowerCase();', 'basename(path));');
 killMutant('the admin file is sent to the record section of the guide (pagefeather#4350)', F + 'a damaged admin file', 'readRetryRecord(a.adminFile, false)', 'readRetryRecord(a.adminFile)');
 killMutant('the files to remove by hand have no temporary names (pagefeather#4350)', F + 'the message about files', '      files.push(...files.map((file) => `${file}${RECORD_TEMP}`));\n', '');
+
+// pagefeather#4459, #4460, #4461, #4464: the retry records, the credential files and a rerun of them.
+const A = '#4459 ', B = '#4460 ', D = '#4464 ';
+killMutant('the upload record is removed before the claim (pagefeather#4459)', A + 'killed after each', 'const files = [path, claim, submitted];', 'const files = [path, submitted, claim];');
+killMutant('add writes a new retry file beside a mark of a finished install (pagefeather#4459)', A + 'a claim with no admin file', "    refuseFinished(path, 'worker add');", "    //");
+killMutant('preview reads a mark with no retry file as a run to resume (pagefeather#4459)', A + 'the claim alone', "    refuseFinished(path, 'worker preview');\n", '');
+killMutant('an absent retry file lists nothing from an earlier run (pagefeather#4459)', A + 'killed after each', "catch (e) { absent = e.code === 'ENOENT'; }", "catch (e) { if (e.code === 'ENOENT') return; }");
+killMutant('with no record the list has no KV namespace (pagefeather#4459)', A + 'killed after each', "const kv = !record || record.kind === 'a' ||", "const kv = record?.kind === 'a' ||");
+killMutant('a claim alone lists no probe (pagefeather#4459)', A + 'a claim with no admin file', "else if (absent) mayExist(io, 'probe', ...done);", "else if (absent) mayExist(io, ...done);");
+mutant('add writes the retry record before it checks the credential folders (pagefeather#4461)', 'standalone-test.mjs', [[SF4, "      checkFolder(a.adminFile, '--admin-file', 'worker add');\n      checkFolder(a.tokenFile, '--token-file', 'worker add');\n", '']]);
+killMutant('the admin file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.tokenFile]);');
+killMutant('the token file is not synced before the upload record (pagefeather#4460)', B + 'the admin file, the token file', 'syncCredentials([a.adminFile, a.tokenFile]);', 'syncCredentials([a.adminFile]);');
+const FOLDERS = '    for (const file of files) {\n      at = `the folder of ${file}`;';
+killMutant('the folder of the admin file is not synced (pagefeather#4460)', B + 'the folder of each', FOLDERS, FOLDERS.replace('of files)', 'of files.slice(1))'));
+killMutant('the folder of the token file is not synced (pagefeather#4460)', B + 'the folder of each', FOLDERS, FOLDERS.replace('of files)', 'of files.slice(0, 1))'));
+const EVERY = 'recorded.every(([key]) => state[key] === resolve(a[key]))';
+mutant('a rerun may name another admin file (pagefeather#4461)', 'standalone-test.mjs', [[SF4, EVERY, "recorded.every(([key]) => key === 'adminFile' || state[key] === resolve(a[key]))"]]);
+mutant('a rerun may name another token file (pagefeather#4461)', 'standalone-test.mjs', [[SF4, EVERY, "recorded.every(([key]) => key === 'tokenFile' || state[key] === resolve(a[key]))"]]);
+mutant('preview accepts a recorded file whatever it holds (pagefeather#4461)', 'standalone-test.mjs', [[SF4, 'if (recorded && attemptFile(recorded, accepts) !== null) continue;', 'if (recorded && isThere(recorded)) continue;']]);
+killMutant('a temporary name that is there is a raw error (pagefeather#4464)', D + 'a temporary file', "    if (e.code === 'EEXIST') refuse(`worker add: the temporary file", "    if (e.code === 'NONE') refuse(`worker add: the temporary file");
+killMutant('a record that is there is a raw error (pagefeather#4464)', D + 'a record that is there', "if (e.code !== 'EEXIST' || !durable) throw e;", 'throw e;');
+killMutant('a removed temporary lock is reported as a removed temporary file (pagefeather#4464)', D + 'the temporary lock', "if (e.code === 'ENOENT' && !durable) {", 'if (false) {');
 killTests = 'each write step|#4350';
 mutant('the removal report is sent to the record section of the guide (pagefeather#4350)', SA, [[SF4, 'readRetryRecord(resolve(a.report), false)', 'readRetryRecord(resolve(a.report))']]);
 mutant('preview takes a credential path that the records use (pagefeather#4350)', SA, [[SF4, "|| usesRetryName(a)) refuse('worker preview", "|| false) refuse('worker preview"]]);

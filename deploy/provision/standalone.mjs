@@ -531,19 +531,35 @@ function syncFolder(path) {
 const RECORD_TEMP = '.pagefeather-new';
 function newRetryRecord(path, value, { temp = `${path}${RECORD_TEMP}`, durable = true } = {}) {
   const text = JSON.stringify(value) + '\n';
+  // A final name that is there: the caller of the lock reads the code. Another record is named here (#4464).
+  const atFinal = (write) => {
+    try { write(); }
+    catch (e) {
+      if (e.code !== 'EEXIST' || !durable) throw e;
+      refuse(`worker add: the record ${path} is already there (EEXIST), so it was not written over. Make sure that only one command uses this retry file, then run again.`);
+    }
+  };
   let whole = true;
   try { writeNewFile(temp, text); } // a temporary file that a stopped write leaves is removed by the next run
   catch (e) {
+    if (e.code === 'EEXIST') refuse(`worker add: the temporary file ${temp} is already there, so ${path} was not written. Make sure that no other command uses this retry file, delete ${temp}, then run again.`);
     if (e.code !== 'ENAMETOOLONG') throw e;
     whole = false;
-    writeNewFile(path, text);
+    atFinal(() => writeNewFile(path, text));
   }
   if (whole) {
     try { linkSync(temp, path); }
     catch (e) {
+      // The holder of the lock removes the temporary lock file of a second run (#4464).
+      if (e.code === 'ENOENT' && !durable) {
+        if (isThere(path)) throw Object.assign(new Error('the lock is there'), { code: 'EEXIST' });
+        refuse(`worker add: another run used the lock ${path} while this run made it, and that lock is gone. Run the same command again.`);
+      }
       if (e.code === 'ENOENT') refuse(`worker add: another run removed ${temp}, so ${path} was not written. Make sure that only one command uses this retry file, then run again.`);
-      if (!NO_HARD_LINK.has(e.code)) throw e;
-      writeNewFile(path, text);
+      atFinal(() => {
+        if (!NO_HARD_LINK.has(e.code)) throw e;
+        writeNewFile(path, text);
+      });
     } finally {
       try { unlinkRetryFile(temp); } catch { /* the record is complete; the next run removes this */ }
     }
@@ -642,25 +658,98 @@ function checkRetryTarget(ctx, a, state) {
   }
 }
 
+// A name that is there, a link included. Nothing is read.
+function isThere(path) {
+  try { lstatSync(path); return true; }
+  catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENAMETOOLONG') return false;
+    throw e;
+  }
+}
+
+// A good add removes the retry file first. So a mark without it is what a finished install left (#4459).
+function refuseFinished(path, command) {
+  if (isThere(path)) return;
+  const marks = [`${path}.claim`, `${path}.upload`].filter(isThere);
+  if (!marks.length) return;
+  const named = marks.join(' and ');
+  refuse(`${command}: the retry file ${path} is not there, and ${named} ${marks.length > 1 ? 'are' : 'is'}. An earlier run finished the install and stopped while it removed its records, or the retry file was removed by hand. Do not add with this retry file again. Check whether the site is there. If it is, remove ${named}. If there is no site, keep ${named} and follow "Cancel an empty reservation" in docs/guide/operator.md. Nothing was changed.`);
+}
+
+// A run of this attempt uses the credential files that the retry record names (#4461). A record from before
+// #3040 may name none: a field that the record does not have is not compared.
+function refuseOtherPaths(a, state, command) {
+  const recorded = [['adminFile', 'the admin file'], ['tokenFile', 'the token file']].filter(([key]) => state[key] !== undefined);
+  if (recorded.every(([key]) => state[key] === resolve(a[key]))) return;
+  const gone = [...new Set(recorded.map(([key]) => dirname(state[key])).filter((folder) => !existsSync(folder)))];
+  refuse(`${command}: the retry file ${a.retryFile} records other credential file paths than this run names. It records ${recorded.map(([key, what]) => `${what} ${state[key]}`).join(' and ')}. Run the same command with these paths. A default path depends on the current folder.${gone.length ? ` First make the folder ${gone.join(' and ')}: it is not there.` : ''} Nothing was changed.`);
+}
+
 // What an earlier run of this attempt can have left, read from its files. Nothing is written or sent, and it never
 // throws. site-command.mjs calls it before anything can stop the run. name is null when the words do not say it.
 // With a claim file each run that is not --resume sends the probe again. A run writes the upload marker only after its
 // own probe read back gone, and no run sends a probe after that.
 export function noteEarlierRun(io, env, path, name) {
-  let record = null;
+  let record = null; let absent = false;
   try { record = readRetryRecord(path); }
-  catch (e) { if (e.code === 'ENOENT') return; } // a record that cannot be read proves nothing: the markers below decide
+  catch (e) { absent = e.code === 'ENOENT'; } // a record that cannot be read proves nothing: the markers below decide
   if (record && name && record.name !== name) return;
-  const kv = record?.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
-  if (existsSync(`${path}.upload`)) mayExist(io, 'reservation', 'bucket', ...kv, 'packs', 'script', 'route', 'install');
-  else if (existsSync(`${path}.claim`)) mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');
+  const [lock, claim, upload] = ['.lock', '.claim', '.upload'].map((suffix) => {
+    try { return isThere(`${path}${suffix}`); } catch { return false; }
+  });
+  if (absent && !lock && !claim && !upload) return;
+  // With no record the kind of the site is not known, so the list names the KV namespace.
+  const kv = !record || record.kind === 'a' || env.OBJECT_CACHE_L2 === 'on' ? ['kv'] : [];
+  // Without the retry file, a mark or a lock can be what a finished install left (#4459). Only the upload mark shows
+  // that the probe read back gone.
+  const done = ['reservation', 'bucket', ...kv, 'packs', 'script', 'route', 'install'];
+  if (upload) mayExist(io, ...done);
+  else if (absent) mayExist(io, 'probe', ...done);
+  else if (claim) mayExist(io, 'probe', 'reservation', 'bucket', ...kv, 'packs');
   else mayExist(io, 'probe', 'reservation');
 }
 
-// A private file of this attempt: its text, or null when there is none. Only called for a file that the retry record names.
-function heldFile(path) {
-  try { return readPrivateRetryFile(path); }
-  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+// What add accepts from a credential file that the retry record names. Preview uses the same function (#4461).
+// null: the file is not there. '': an empty file. Another file that is not accepted is refused, never written over.
+function attemptFile(path, accepts) {
+  const notOurs = () => refuse(`worker add: ${path} is not what this add wrote, and it is not written over. Move it away, then run the same command again.`);
+  let text;
+  try { text = readPrivateRetryFile(path); }
+  catch (e) {
+    if (e.code === 'ENOENT') return null;
+    if (e instanceof Refusal || e.code === 'ELOOP') notOurs();
+    throw e;
+  }
+  if (text !== '' && !accepts(text)) notOurs();
+  return text;
+}
+const savedAdmin = (name) => (text) => {
+  let saved;
+  try { saved = JSON.parse(text); } catch { return false; }
+  return saved?.user === 'admin' && saved.site === name && ADMIN_PASSWORD.test(saved.password);
+};
+const savedToken = (text) => SITE_TOKEN.test(text.trim());
+
+// The credential files are on disk before the upload mark is (#4460). The mark stays after a power loss, and the run
+// then needs both files. A killed run may not have synced a file that it wrote or left empty.
+function syncCredentials(files) {
+  let at;
+  try {
+    for (const file of files) {
+      at = file;
+      const fd = openSync(file, fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
+      try {
+        if (!fstatSync(fd).isFile()) throw Object.assign(new Error('not a file'), { code: 'not a regular file' });
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+    }
+    for (const file of files) {
+      at = `the folder of ${file}`;
+      syncFolder(resolve(file));
+    }
+  } catch (e) {
+    refuse(`worker add: ${at} could not be synced to disk (${e.code || 'error'}), so no upload was sent. Correct the disk or the file, then run the same command again.`);
+  }
 }
 
 // An empty file is from a stop between its create and its write. It is filled where it is: this run did not make it, so
@@ -685,30 +774,43 @@ async function withRetryFile(ctx, a, io, fn) {
   const lockTemp = `${lock}.${process.pid}.${randomBytes(6).toString('hex')}${RECORD_TEMP}`;
   try { newRetryRecord(lock, { pid: process.pid }, { temp: lockTemp, durable: false }); }
   catch (e) {
-    if (e.code === 'EEXIST') refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}. For an empty lock file, see "Files of an add that stopped" in docs/guide/operator.md.`);
-    throw e;
+    if (e.code !== 'EEXIST') throw e;
+    const bare = ![path, claim, submitted].some(isThere);
+    refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}.${bare ? ' No record file is beside the lock: its run stopped before it made anything, or after it finished and removed its records, or the retry file was removed by hand. Check whether the site exists before you clear the lock.' : ''} For an empty lock file, see "Files of an add that stopped" in docs/guide/operator.md.`);
   }
   try {
     clearStaleTemps(path);
+    refuseFinished(path, 'worker add'); // first: the refusals below name a step that this state cannot take
     let marker;
     try { marker = readRetryRecord(submitted); }
     catch (e) { if (e.code !== 'ENOENT') throw e; }
-    if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
-
     let state; let earlier = true;
     const target = retryTarget(ctx, a);
-    try {
-      state = readRetryRecord(path);
-      checkRetryTarget(ctx, a, state);
-    } catch (e) {
+    try { state = readRetryRecord(path); }
+    catch (e) {
       if (e.code !== 'ENOENT') throw e;
-      if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
       earlier = false;
+    }
+    if (earlier) {
+      checkRetryTarget(ctx, a, state);
+      refuseOtherPaths(a, state, 'worker add'); // before the answer for the mark: --resume needs these paths too
+    }
+    if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
+    if (earlier && !a.resume) { // before any request: a later refusal would come after the plan probe
+      for (const [file, accepts, flag] of [[state.adminFile, savedAdmin(a.name), '--admin-file'], [state.tokenFile, savedToken, '--token-file']]) {
+        if (file && attemptFile(file, accepts) === null) checkFolder(file, flag, 'worker add');
+      }
+    }
+    if (!earlier) {
+      if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
       // The record is written only when neither private file is there. So a later run can trust that a file at a
       // recorded path is from this attempt, and take it over.
       for (const [file, open] of [[a.adminFile, openAdminFile], [a.tokenFile, openTokenFile]]) {
         if (lstatSync(resolve(file), { throwIfNoEntry: false })) open(file); // refuses
       }
+      // Before the record: it would hold a path that no run can use, and another path is then refused.
+      checkFolder(a.adminFile, '--admin-file', 'worker add');
+      checkFolder(a.tokenFile, '--token-file', 'worker add');
       state = { ...target, nonce: randomBytes(10).toString('hex'),
         adminFile: resolve(a.adminFile), tokenFile: resolve(a.tokenFile) };
       newRetryRecord(path, state);
@@ -727,15 +829,18 @@ async function withRetryFile(ctx, a, io, fn) {
     const code = await fn({
       nonce: state.nonce, workerId,
       // The files of an earlier run of this attempt. null: write a new one.
-      heldAdmin: () => (earlier && state.adminFile === resolve(a.adminFile) ? heldFile(state.adminFile) : null),
-      heldToken: () => (earlier && state.tokenFile === resolve(a.tokenFile) ? heldFile(state.tokenFile) : null),
+      heldAdmin: () => (earlier && state.adminFile ? attemptFile(state.adminFile, savedAdmin(a.name)) : null),
+      heldToken: () => (earlier && state.tokenFile ? attemptFile(state.tokenFile, savedToken) : null),
       reserve: Boolean(state.tokenFile), // a retry record from before #3040 may have no token file: it keeps the path without a reservation
       saveClaim: (id) => newRetryRecord(claim, { id, nonce: state.nonce }),
-      beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
+      beforeUpload: () => {
+        syncCredentials([a.adminFile, a.tokenFile]);
+        newRetryRecord(submitted, { nonce: state.nonce });
+      },
     });
     if (code === 0) {
-      const files = [path, submitted];
-      files.push(claim);
+      // The retry file goes first and the upload mark last (#4459).
+      const files = [path, claim, submitted];
       files.push(...files.map((file) => `${file}${RECORD_TEMP}`));
       for (const [index, file] of files.entries()) {
         try { unlinkRetryFile(file); }
@@ -755,11 +860,7 @@ async function withRetryFile(ctx, a, io, fn) {
 // that this run made the file with the exclusive create, and only such a file may this run delete.
 function adminPasswordFor(a, retry) {
   const held = retry?.heldAdmin() ?? null;
-  if (held) {
-    let saved;
-    try { saved = JSON.parse(held); } catch { saved = null; }
-    if (saved?.user === 'admin' && saved.site === a.name && ADMIN_PASSWORD.test(saved.password)) return { password: saved.password, made: false };
-  }
+  if (held) return { password: JSON.parse(held).password, made: false };
   const adminPassword = genSecret(16);
   const line = `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`;
   if (held === '') { fillEmptyFile(a.adminFile, line); return { password: adminPassword, made: false }; }
@@ -930,7 +1031,7 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
   const held = retry?.heldToken() ?? null;
   let spike = held?.trim();
   let madeToken = false; // as for the admin file: only a file that this run made may this run delete
-  if (!spike || !SITE_TOKEN.test(spike)) {
+  if (!spike) {
     spike = genSecret(24);
     if (held === '') fillEmptyFile(a.tokenFile, `${spike}\n`);
     else {
@@ -1795,6 +1896,13 @@ function refuseExistingTokenOut(path) {
   if (there) refuse(`--site-token-out ${path} already exists. It names the NEW file that receives the site token, and an existing file is never written over. Name a new file. To give your Cloudflare token, use --cloudflare-token-file or CLOUDFLARE_API_TOKEN. Nothing was run.`);
 }
 
+// The folder of a new credential file is there and takes a new file. add and preview use this check.
+function checkFolder(path, flag, command) {
+  const folder = dirname(resolve(path));
+  try { accessSync(folder, fsConstants.W_OK | fsConstants.X_OK); }
+  catch { refuse(`${command}: the directory for ${flag} must exist and be writable (${folder}). Nothing was changed.`); }
+}
+
 function checkNewPath(path, flag) {
   try {
     lstatSync(path);
@@ -1802,8 +1910,7 @@ function checkNewPath(path, flag) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
-  try { accessSync(dirname(path), fsConstants.W_OK | fsConstants.X_OK); }
-  catch { refuse(`worker preview: the directory for ${flag} must exist and be writable.`); }
+  checkFolder(path, flag, 'worker preview');
 }
 
 // Reads the retry records the way withRetryFile does (#2928), without taking the lock or writing anything.
@@ -1812,16 +1919,34 @@ function readOptionalRecord(path) {
   catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
 }
 
-async function previewRetry(ctx, a) {
-  if (!a.retryFile) return { nonce: null, claimed: false };
-  const path = a.retryFile;
-  if (existsSync(`${path}.lock`)) refuse(`worker preview: retry file ${path} is locked. Check that the recorded process has stopped before clearing ${path}.lock.`);
-  if (readOptionalRecord(`${path}.upload`)) {
-    refuse(`worker preview: retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
+// A file that the retry record names is accepted when add accepts it. Another path must be free for a new file.
+function previewCredentials(a, state) {
+  for (const [file, flag, recorded, accepts] of [
+    [a.adminFile, '--admin-file', state?.adminFile, savedAdmin(a.name)],
+    [resolve(a.tokenFile), '--site-token-out', state?.tokenFile, savedToken],
+  ]) {
+    if (recorded && attemptFile(recorded, accepts) !== null) continue;
+    checkNewPath(file, flag);
   }
-  const state = readOptionalRecord(path);
+}
+
+async function previewRetry(ctx, a) {
+  const path = a.retryFile;
+  let state = null;
+  if (path) {
+    if (existsSync(`${path}.lock`)) refuse(`worker preview: retry file ${path} is locked. Check that the recorded process has stopped before clearing ${path}.lock.`);
+    refuseFinished(path, 'worker preview');
+    state = readOptionalRecord(path);
+    if (state) {
+      checkRetryTarget(ctx, a, state);
+      refuseOtherPaths(a, state, 'worker preview');
+    }
+    if (readOptionalRecord(`${path}.upload`)) {
+      refuse(`worker preview: retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
+    }
+  }
+  previewCredentials(a, state);
   if (!state) return { nonce: null, claimed: false };
-  checkRetryTarget(ctx, a, state);
   // A saved reservation of this attempt: add reuses it only after the same reads as withRetryFile and addRun
   // (the claim record, then the Worker inventory), so the name is not required to be absent. All reads, no writes.
   const saved = readOptionalRecord(`${path}.claim`);
@@ -1842,8 +1967,6 @@ async function previewAdd(ctx, a, env, io) {
   }
   const paths = [a.adminFile, a.tokenFile].filter(Boolean).map((file) => resolve(file));
   if (new Set(paths).size !== paths.length || usesRetryName(a)) refuse('worker preview: use separate paths for the admin, token and retry files.');
-  checkNewPath(a.adminFile, '--admin-file');
-  checkNewPath(resolve(a.tokenFile), '--site-token-out');
   // pagefeather#3211: a preview writes nothing. For kind wp the KV namespace (OC_KV, the L2 object cache) is made only with
   // OBJECT_CACHE_L2=on (pagefeather#2648), on every plan; a bad value is refused, as add refuses it.
   if (a.kind === 'wp') objectCacheDefaults('paid', env);
