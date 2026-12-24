@@ -548,10 +548,10 @@ async function supervised(body) {
       stdin: 'null', stdout: 'piped', stderr: 'piped' }).spawn();
     await until(() => existsSync(join(dir, 'started')));
     await body(child);
-    await until(() => existsSync(keep));
+    // The supervisor creates the file and then writes it (#4417): read it only after the supervisor ended.
+    assert.equal((await child.status).code, 0);
     assert.equal(readFileSync(keep, 'utf8'), 'reply\n');
     assert.equal(statSync(keep).mode & 0o777, 0o600);
-    assert.equal((await child.status).code, 0);
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
 
