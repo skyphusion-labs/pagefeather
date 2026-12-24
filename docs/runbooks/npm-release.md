@@ -12,6 +12,18 @@ A release makes three things: a GitHub Release with the bundle assets, an attest
 
 ## 1. The release pull request
 
+For each release, check both direct MySQL assumptions (#4310). Record the
+date and both answers in the release pull request. On 2026-12-24 the
+[Workers TCP socket guide](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/)
+said that outbound `connect()` uses a source prefix outside the published IP
+ranges. The [VPC network guide](https://developers.cloudflare.com/workers-vpc/configuration/vpc-networks/)
+said that the private binding does not support `starttls`.
+
+If either answer changes, review the firewall rules and the private connection
+path with the transport maintainer. Repeat the affected connection tests and
+update the provider guide and support limits before changing the recommendation.
+
+
 1. Change `VERSION` and `version` in `package.json` to the same new value, in one pull request. Before 1.0, a change that adds something is a MINOR bump. A fix is a PATCH bump.
 2. Run `node tests/package/pack-files-test.mjs`. It fails when the two files differ.
 3. Title: `chore(release): vX.Y.Z`. The body says why and lists the files.
