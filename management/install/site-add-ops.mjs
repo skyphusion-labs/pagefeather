@@ -207,7 +207,7 @@ async function finish({ options, profile, paths, out, id }, { row }) {
   if (!['unknown', 'partial'].includes(row.state)) refuse(`Finish is for an add that is unknown or partial, not ${row.state}. Nothing was changed.`);
   // Before the saved reply is removed: "remove" reads it to see a finished install (#4485).
   if (await finished(paths, id)) {
-    refuse('The install is shown as finished: an earlier run finished it, or the retry record was removed by hand. Run "add settle --state completed --evidence site_answers" first: it checks the site, and it changes nothing when it refuses. Only when "add inspect" lists no Worker with the site name, use "add remove --yes", then "add settle --state failed --evidence nothing_left". Nothing was changed.');
+    refuse('The install is shown as finished: an earlier run finished it, or the retry record was removed by hand. Run "add settle --state completed --evidence site_answers" first: it checks the site, and it changes nothing when it refuses. Only when "add inspect" lists no Worker with the site name, use "add remove --yes", then "add settle --state failed --evidence nothing_left". When "add inspect" lists a bucket or a KV namespace of this add, "remove" also needs --delete-site: add it only when you do not need the data. Nothing was changed.');
   }
   if (!await exists(paths.retry) || !await exists(paths.retry + '.upload')) {
     refuse('There is no retry record with an upload record, so the CLI cannot resume this add. Use "add remove", then "add settle". Nothing was changed.');

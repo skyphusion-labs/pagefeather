@@ -510,7 +510,7 @@ Deno.test('#4459 finish with a mark and no retry file names settle, not remove',
     await f.old();
     for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
       for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
-      await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed --evidence site_answers" first.*Only when "add inspect" lists no Worker.*add remove --yes.*nothing_left/);
+      await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed --evidence site_answers" first.*Only when "add inspect" lists no Worker.*add remove --yes.*nothing_left.*bucket or a KV namespace.*--delete-site.*do not need the data/);
       for (const suffix of marks) await Deno.remove(f.paths.retry + suffix);
     }
     await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));

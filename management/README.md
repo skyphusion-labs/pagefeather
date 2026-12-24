@@ -364,17 +364,26 @@ If a run was killed:
    `add settle --state completed --evidence site_answers` first. It checks the
    site, and it changes nothing when it refuses. Only when `add inspect` lists no
    Worker with the site name, run `add remove --yes`, then
-   `add settle --state failed --evidence nothing_left`. When the records of the
+   `add settle --state failed --evidence nothing_left`. When `inspect` lists a
+   bucket or a KV namespace of this add, `remove` also needs `--delete-site`: add
+   it only when you do not need the data. To keep the data, run
+   `add settle --state failed --evidence left_as_named`. When the records of the
    add are gone, `inspect` shows the Worker as
    `worker <site> (not shown to be of this add)`. That Worker still counts.
 5. If `finish` does not complete, run it once more first: a run that was killed
    can have ended the install. If `finish` is refused for another reason, or
    does not complete again, run `add remove --yes`. Then run
-   `add settle --state failed --evidence nothing_left`. When `remove` refuses
-   because a Worker is there, open the site. If it is the finished site, run
-   `add settle --state completed --evidence site_answers`. If it is not, run
-   `add remove --delete-site --yes`, then
-   `add settle --state failed --evidence nothing_left`.
+   `add settle --state failed --evidence nothing_left`. When `remove` refuses, it
+   lists what is left, which can be data with no Worker. If there is a Worker,
+   open the site. Then use one of these:
+   - It is the finished site: run
+     `add settle --state completed --evidence site_answers`.
+   - The site does not answer: do not delete it. Try again later, or keep it with
+     `add settle --state partial --evidence left_as_named`. `finish` can then run
+     again.
+   - You are sure that the site and its data are not needed: run
+     `add remove --delete-site --yes`, then
+     `add settle --state failed --evidence nothing_left`.
 6. Run `add hand-over`.
 
 Limits:
