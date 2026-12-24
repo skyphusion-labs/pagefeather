@@ -112,6 +112,7 @@ export function attachLazyContents(node, size, dataFn, tag, lfs, stats) {
 	// #1022: what this node holds now (the inflated, pinned or written copy, or null), for memfs-held.mjs.
 	// It never inflates: the perf line's fsKiB must not change what it measures.
 	Object.defineProperty(node, 'pfHeld', { configurable: true, value: () => contents });
+	Object.defineProperty(node, 'pfWritten', { configurable: true, value: () => written }); // #4489: PHP wrote this file
 	Object.defineProperty(node, 'usedBytes', {
 		configurable: true,
 		get() {

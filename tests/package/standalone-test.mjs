@@ -1191,8 +1191,15 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       cf.buckets.size === 1 && (keep ? deletes(cf).length === 2 && !cf.scripts.size && !cf.kvs.size : !cf.writes().length) &&
       !cf.calls.some(c => c.includes('/hyperdrive/')), err.join(''));
   }
+  // pagefeather#4363: the binding named HYPERDRIVE is reported; every other Hyperdrive binding is retained too.
+  const second = makeCf(); seed(second, 'mystore', [sa.TAG], [...A, { type: 'hyperdrive', name: 'OTHER', id: 'e'.repeat(32) }]);
+  const two = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], second);
+  ok('a second Hyperdrive binding: the ID of HYPERDRIVE is reported and the other binding is named as retained',
+    two.code === 2 && !second.writes().length && explainsRetention(two.err) && /1 other Hyperdrive binding\(s\).*retained too/.test(two.err) &&
+    !two.err.includes('e'.repeat(32)) && !/does not identify/.test(two.err), two.err);
+  ok('one Hyperdrive binding: no line about other bindings', !/other Hyperdrive binding/.test(ra.err), ra.err);
   for (const bad of [[{ type: 'hyperdrive', name: 'HYPERDRIVE', id: 'unsafe-origin' }],
-    [...A, { type: 'hyperdrive', name: 'OTHER', id: 'e'.repeat(32) }]]) {
+    [{ type: 'hyperdrive', name: 'OTHER', id: HD }, ...A.slice(1)]]) {
     const cf = makeCf();
     seed(cf, 'mystore', [sa.TAG], bad);
     const result = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], cf);

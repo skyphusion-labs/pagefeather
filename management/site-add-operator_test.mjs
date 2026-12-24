@@ -550,6 +550,32 @@ Deno.test('W8 with no record of the nonce, site_answers needs the completed repl
     assert.equal(await f.siteRow(), 'active');
   }));
 
+// pagefeather#4419: a finished install removes the records that hold the nonce. The reading then cannot show the owner,
+// and it must say so; settle says what it took as proof.
+Deno.test('#4419 with no record of the nonce, inspect and settle say why the owner is not shown', () =>
+  setup(async f => {
+    const why = /no record of this add holds its nonce \(a finished install removes the retry records\)/;
+    await f.old();
+    await f.secrets();
+    f.provider.made([MARK, ATTEMPT]);
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    const seen = await f.add('inspect');
+    assert.match(seen.text, why);
+    const done = await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    assert.match(done.text, why);
+    assert.match(done.text, /the Worker blog is taken as of this add: .*mark.*one attempt tag.*reply.*accepted the saved login/);
+  }));
+
+Deno.test('#4419 with the record of the nonce, no such line is printed', () =>
+  setup(async f => {
+    await f.old();
+    await f.secrets();
+    await f.records();
+    f.provider.made([MARK, ATTEMPT]);
+    const done = await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers']);
+    assert.ok(!/holds its nonce|is taken as of this add/.test(done.text));
+  }));
+
 Deno.test('W21 remove deletes only what holds the nonce or the tag, and reads it back', () =>
   setup(async f => {
     await f.old();

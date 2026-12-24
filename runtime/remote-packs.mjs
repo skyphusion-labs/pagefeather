@@ -351,6 +351,12 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			}
 			return started;
 		},
+		// Whether data(name) has the bytes now. It inflates nothing.
+		has(name) {
+			const f = index.files[name];
+			const m = f === undefined ? null : f[0] === -1 ? hot : held.get(f[0]);
+			return !!(m && m.get(name));
+		},
 		// The bytes of a remote file from its held pack, or null when the pack is not held.
 		data(name, out) {
 			const f = index.files[name];

@@ -630,19 +630,30 @@ async function parseInstallResponse(res) {
   try { body = await res.json(); } catch { body = null; }
   let inner = null;
   try { inner = body && typeof body.out === 'string' ? JSON.parse(body.out) : null; } catch { inner = null; }
+  // pagefeather#4514: PHP can print error HTML before the installer's answer. A failure is read from the end of the
+  // output, for its text only; success still needs the output to be the answer alone.
+  const said = inner || lastInstallAnswer(body);
   if (inner && (inner.installed === true || inner.installed === 'already')) {
     // pagefeather#4032: password_set false says the stored admin password is not the one this request sent.
     const notSet = inner.password_set === false;
     return { ok: true, result: { installed: true, already: inner.installed === 'already' || notSet, userId: inner.user_id, ...(notSet ? { notSet } : {}) } };
   }
-  return { ok: false, error: cleanInstallError((inner && inner.error) || (body && body.errors)) || `HTTP ${res && res.status}` };
+  const failed = said && said.installed === false ? said : null;
+  return { ok: false, newInstall: failed?.new_install === true, error: cleanInstallError((failed && failed.error) || (inner && inner.error) || (body && body.errors)) || `HTTP ${res && res.status}` };
 }
 
-// TM-FR1208-ERNST 21: the error a site answers is shown, but capped (200 chars) and without control characters.
+function lastInstallAnswer(body) {
+  const out = body && typeof body.out === 'string' ? body.out : '';
+  const at = out.lastIndexOf('{"installed":');
+  if (at < 0) return null;
+  try { return JSON.parse(out.slice(at)); } catch { return null; }
+}
+
+// TM-FR1208-ERNST 21: the error a site answers is shown, but capped (300 chars, #4514) and without control characters.
 function cleanInstallError(v) {
   if (v === undefined || v === null || v === '') return '';
   const t = Array.isArray(v) ? v.map((e) => (e && typeof e === 'object' ? [e.code, e.message] : [e]).filter((x) => x !== undefined && x !== null).join(' ')).join('; ') : String(v);
-  return t.replace(/[\u0000-\u001F\u007F]/g, ' ').slice(0, 200);
+  return t.replace(/[\u0000-\u001F\u007F]/g, ' ').slice(0, 300);
 }
 
 // #1815 (TM-FR1208-ERNST 20): the dispatcher's OWN no-site answer: 404, x-wfp-error no-site and its exact body
@@ -700,6 +711,8 @@ export async function installWordPress({
   if (titleHeader) headers['x-site-title'] = titleHeader;
   if (nameHeader) headers['x-site-name'] = nameHeader;
   let last = 'no attempt';
+  // pagefeather#4514: what the try that ran the install said. Later tries only see the database it left.
+  let newInstallError = null;
   let earlierReplyUncertain = false;
   // pagefeather#4024: /_install answers 503 with installed true or "already" when it could not change the object cache token. That
   // is asked again. setHere is the answer of a try that installed (so this call set the password); uncached is the last such 503.
@@ -741,7 +754,10 @@ export async function installWordPress({
         answered = true;
         uncached = parsed.result;
         last = `HTTP ${status}, installed, but the object cache entries were not dropped`;
-      } else last = parsed.error;
+      } else {
+        last = parsed.error;
+        if (parsed.newInstall) newInstallError = parsed.error;
+      }
     } catch (e) { last = (e && e.message) || String(e); }
     if (noSite) { if (firstNoSite === null) firstNoSite = clock.now(); } else others++;
     // An install may have committed before it returned an unreadable reply, on either path (pagefeather#4031).
@@ -761,7 +777,7 @@ export async function installWordPress({
     if (!viaDispatch) delay = Math.min(Math.max(delay * 2, intervalMs), Math.max(INSTALL_BACKOFF_CAP_MS, intervalMs));
   }
   if (uncached) return done(uncached, true); // installed: a throw here would lose the password this call set
-  const failed = new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
+  const failed = new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${newInstallError ?? last}`);
   failed.earlierReplyUncertain = earlierReplyUncertain; // pagefeather#4031: the caller must not drop a password that may be set
   throw failed;
 }

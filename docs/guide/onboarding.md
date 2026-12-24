@@ -58,7 +58,7 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 - It uses the database **host name**, not the IP address. By IP, every query measured about 6 times slower.
 - It turns the Hyperdrive **query cache off**. The default cache serves stale WordPress reads.
-- It sets the right `sql_mode` handling for a strict provider (PlanetScale). The Azure server sets its own `sql_mode` ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)). See the [details](../research/approach-a2.md).
+- It sets the right `sql_mode` handling for a strict provider (PlanetScale). It does not change the `sql_mode` of an Azure server. A server made by [deploy/azure-mysql](../../deploy/azure-mysql/README.md) has a `sql_mode` that works. For any other Azure server, set the server parameter `sql_mode` to `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`, or set `HYPERDRIVE_SQL_MODE` to this value when you deploy the site. See the [details](../research/approach-a2.md).
 - For PlanetScale it uses the direct host, not the optimized host.
 - It places the Worker in the region of the database.
 

@@ -405,6 +405,11 @@ Limits:
 - The CLI removes its retry records when an add succeeds. Then `site_answers`
   needs the saved reply of the add, which must say completed and be no older than
   the start of the run, and one attempt tag on the Worker.
+- With no record of the nonce, `inspect` and `settle` say that the owner is not
+  shown, also after a finish that was good. This does not say that a resource
+  is of another add. When `settle` then accepts `site_answers`, it says what it
+  took as proof: the CLI mark, one attempt tag, the reply of the last child and
+  the accepted login.
 - `site_answers` needs the saved administrator password to still work. After a
   change of that password, set it again first. The file with the login is
   `<write root>/<operation id>/admin.json`.

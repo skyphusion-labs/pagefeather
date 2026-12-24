@@ -29,6 +29,11 @@ terraform {
 provider "cloudflare" {}
 
 provider "azurerm" {
-  features {}
+  features {
+    # #4317: a destroyed audit log workspace is otherwise kept for 14 days, with its client addresses.
+    log_analytics_workspace {
+      permanently_delete_on_destroy = true
+    }
+  }
   resource_provider_registrations = "none"
 }
