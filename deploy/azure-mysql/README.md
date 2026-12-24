@@ -144,7 +144,8 @@ staged connection is refused, refresh the feed and review the new plan before
 trying again. Never build a rule from a single observed Worker address.
 
 The #3748 trial uses `pfs4direct1223.tfvars` with its own state key
-`azure-mysql/pfs4direct1223.tfstate`. Keep it separate from the Hyperdrive
+`azure-mysql/pfs4direct1223.tfstate`. It is in `eastus2` (#4317), so its rows
+do not compare directly with older `eastus` rows. Keep it separate from the Hyperdrive
 comparison. Use generated data and remove temporary operator addresses before
 checking repeated Worker connections and a refusal from outside the allowed
 ranges. Destroy the disposable resources and verify their absence.

@@ -1311,6 +1311,11 @@ jobs:
           node runtime/tests/mysql-direct-mutations.mjs
       - name: "The direct MySQL proof: one added row in the build, and an endpoint that counts what the driver sends (#4368)"
         run: node --import ./runtime/tests/fixtures/lean/register.mjs --test tools/mysql-l3/tests/l3.test.mjs
+      - name: "The direct MySQL run tools: the in-place switch refuses on a mock Cloudflare, and each guard fails its test (#4317)"
+        run: |
+          node --test tools/mysql-live/tests/switch.test.mjs
+          bash tools/mysql-live/tests/switch-mutations.sh
+          python3 -I tools/mysql-live/tests/load-job-test.py
       - name: The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
         run: node --test runtime/tests/php-lock.test.mjs
       - name: A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)

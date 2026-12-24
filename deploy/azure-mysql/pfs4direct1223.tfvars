@@ -1,8 +1,10 @@
 # #3748. Use only state key azure-mysql/pfs4direct1223.tfstate.
+# #4317: eastus refused this server type on 22 December 2026 (ProvisionNotSupportedForRegion, #4039), so the
+# server is in eastus2. Its rows do not compare directly with older eastus rows.
 environment           = "sprint"
 resource_group_name   = "rg-pfs4direct1223"
 server_name           = "pfs4direct1223"
-location              = "eastus"
+location              = "eastus2"
 sku_name              = "GP_Standard_D2ds_v4"
 storage_gb            = 128
 io_scaling_enabled    = true

@@ -39,7 +39,7 @@ run "isolated_bootstrap" {
       var.environment == "sprint" && var.tags.arm == "direct" && var.tags.sprint == "r080s4" &&
       azurerm_mysql_flexible_server.this.name == "pfs4direct1223" &&
       azurerm_resource_group.this.name == "rg-pfs4direct1223" &&
-      azurerm_resource_group.this.location == "eastus" &&
+      azurerm_resource_group.this.location == "eastus2" &&
       azurerm_mysql_flexible_server.this.sku_name == "GP_Standard_D2ds_v4" &&
       azurerm_mysql_flexible_server.this.storage[0].size_gb == 128 &&
       azurerm_mysql_flexible_server.this.storage[0].io_scaling_enabled &&
