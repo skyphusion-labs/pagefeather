@@ -13,6 +13,10 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('woo_checkout', Path(__file__).with_name('woo_checkout.py'))
 woo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(woo)
+verifier_spec = importlib.util.spec_from_file_location(
+    'reconcile', Path(__file__).parents[2] / 'research/checkout-reconcile/reconcile.py')
+verifier = importlib.util.module_from_spec(verifier_spec)
+verifier_spec.loader.exec_module(verifier)
 
 
 def job(i, name, attempt=1, status='complete', claim=0):
@@ -115,6 +119,11 @@ class Tests(unittest.TestCase):
                        dict(events=run['events'] + [run['events'][1]]), dict(attempts=[])]:
             with self.assertRaises(ValueError):
                 woo.check({**run, **change}, lambda _: True)
+
+    def test_committed_verifier_reads_the_driver_record(self):
+        self.assertEqual(woo.check(sample(), verifier.reconcile),
+                         dict(orders=1, units=1, lost_with_order=0, lost_without_order=0))
+        self.assertRaisesRegex(ValueError, 'stock mismatch', woo.check, {**sample(), 'final': 0}, verifier.reconcile)
 
     def test_reservation_and_retry(self):
         run = sample()

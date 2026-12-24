@@ -21,14 +21,30 @@ when expired drafts are already present.
 3. Wrap the store fetch handler in `gate(site)` from `woo-gate.mjs`. Export
    the normal bindings including the primary PHP object. The throwaway
    subclass needs `trialIdentity()` returning a UUID unique per instance
-   and `trialAbort()` calling `this.ctx.abort()`, as in the #3833 trial.
-   Preserve scheduled handlers. Disable static asset bypass. Bind
+   and `trialAbort()` calling `this.ctx.abort()`. Make the private entry
+   this way, here as a file beside `woo-gate.mjs` in the staged tree:
+
+   ```js
+   import site, { PhpRuntime as Runtime } from '../../runtime/index.js';
+   import { gate, alarmWithKill } from './woo-gate.mjs';
+   export { Pages } from '../../runtime/index.js';
+
+   export class PhpRuntime extends Runtime {
+   	instance = crypto.randomUUID();
+   	trialIdentity() { return this.instance; }
+   	trialAbort() { this.ctx.abort('trial restart'); }
+   	alarm() { return alarmWithKill(() => this.ctx.abort(), () => super.alarm()); }
+   }
+
+   export default { ...site, ...gate(site) };
+   ```
+
+   This keeps the scheduled handlers. Disable static asset bypass. Bind
    `SPIKE_TOKEN`, `LOAD_KEY` and `WOO_KEY` separately. Both reservation
    controls require `FAULT_INJECT=sql-fail` on this disposable store.
 4. Leave both `CRON_INTERVAL_MS` and `CRON_AS_ACTIONS` unset. Never invoke
-   `/_runcron` during grading. In the trial subclass, run the inherited
-   alarm inside `alarmWithKill(() => this.ctx.abort(), () => super.alarm())`.
-   In the staged HTTP bridge only, call
+   `/_runcron` during grading. The entry above runs the inherited alarm
+   inside `alarmWithKill`. In the staged HTTP bridge only, call
    `afterSinkResponse(url, res, ctx.env.TRIAL_SINK)` immediately after fetch.
    Both functions come from the same `woo-gate.mjs` module. Only the first
    acknowledged kill marker from this sink aborts the active alarm. Retain
@@ -42,15 +58,21 @@ when expired drafts are already present.
 
 ## Run
 
-Supply the unmodified #3832 `research/checkout-reconcile/reconcile.py` as
-the verifier. Start a fresh store for every case and client count. Without
-`--run` this command emits only a workload plan.
+Start a fresh store for every case and client count. Without `--run` this
+command emits only a workload plan.
 
 ```sh
 python3 -IB tests/live/woo_checkout.py --mode plain --clients 1 \
   --config "$PRIVATE_CONFIG" \
-  --verifier "$VERIFIER" --out "$NEW_RESULT" --run
+  --verifier research/checkout-reconcile/reconcile.py --out "$NEW_RESULT" --run
 ```
+
+The driver runs the verifier only in `plain`, `contention`, `lost`,
+`reserve-get` and `reserve-post`, and only when both drain observations are
+in budget. In `claimed`, `kill-before` and `kill-after` it does not run it,
+though `--run` still requires the option. Those three modes are graded by the
+driver's job status, attempt, effect and kill marker checks alone. They
+reconcile no stock, order, payment or notification records.
 
 Set `PF_QUOTA_STOP` to the same initially absent marker path for all
 clients on the host. A 402 or 429 stops the run, writes that marker and
@@ -116,6 +138,7 @@ Record absence and token revocation.
 
 ```sh
 python3 -IB tests/live/woo_checkout_test.py
+python3 -B research/checkout-reconcile/checks.py
 node --test tests/live/woo-gate.test.mjs tests/live/woo-sink.test.mjs
 php tests/live/woo-fixture.test.php
 ```

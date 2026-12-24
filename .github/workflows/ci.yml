@@ -2283,6 +2283,7 @@ jobs:
       - name: WooCommerce checkout and scheduler controls offline (#3828)
         run: |
           python3 -IB tests/live/woo_checkout_test.py
+          python3 -B research/checkout-reconcile/checks.py
           php tests/live/woo-fixture.test.php
           node --test tests/live/woo-gate.test.mjs tests/live/woo-sink.test.mjs
       - name: PHP heap views past the 128 MiB ArrayBuffer limit (issue #518)
