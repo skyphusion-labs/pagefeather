@@ -383,6 +383,19 @@ class RunDirectory(unittest.TestCase):
         finally:
             wfp.api, wfp.wr, wfp.ASSETS = real
 
+    def test_a_script_that_the_namespace_does_not_have_is_absent(self):
+        real = wfp.api
+        path = wfp.readback_paths(Render.a)[2]
+        ghost = b'{"result": {"dispatch_namespace": "ns", "created_on": "t", "modified_on": "t", "script": null}, "success": true}'
+        try:
+            for answer, want in (((200, ghost), None), ((404, b''), None), ((200, ghost.replace(b'null', b'{"id": "site-a"}')), 200),
+                                 ((200, b''), 200), ((200, b'null'), 200), ((200, b'{"result": null}'), 200), ((200, b'{"result": {"script": null}}'), 200),
+                                 ((403, b''), 403), ((500, ghost), 500)):
+                wfp.api = lambda method, p, body=None: answer
+                self.assertEqual(wfp.there(path), want, answer)
+        finally:
+            wfp.api = real
+
     def test_remove_deletes_only_what_the_deploy_recorded(self):
         real = wfp.api
         calls = []
