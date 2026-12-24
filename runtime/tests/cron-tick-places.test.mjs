@@ -17,11 +17,12 @@ function harness({ cronIdle }) {
 	};
 	let freeSweep;
 	const sweepHeld = new Promise((r) => { freeSweep = r; });
+	let reads = 0; // only the first sweep read waits: with a place not held, these tests fail, they do not hang (#4430)
 	const env = { A_CRON: 'on', MEDIA: { list: async () => ({ objects: [{ key: `${MARKER_PREFIX}uploads/2026/01/a.jpg`, uploaded: 0 }] }), delete: async () => {} } };
 	const object = { env, ctx: { storage }, cronIdle };
 	const state = {
 		ORIGIN_HEADER: 'x-wp-public-origin', ORIGIN_KEY: 'origin', mailState: {}, phpLock: { configure() {} },
-		r2State: { dbHandler: { oneShot: async () => { await sweepHeld; return { ok: false }; } }, dbState: {}, env },
+		r2State: { dbHandler: { oneShot: async () => { if (++reads === 1) await sweepHeld; return { ok: false }; } }, dbState: {}, env },
 	};
 	const tick = async () => (await fetchRuntimeObject.call(object, state, new Request('https://do.internal' + CRON_TICK_PATH,
 		{ method: 'POST', headers: { [CRON_TICK_HEADER]: '1', 'x-wp-public-origin': 'https://site.example' } }))).json();
@@ -47,7 +48,8 @@ test('#4321 with a sweep still running, a later tick still makes the idle check 
 
 test('#4321 a tick that finds another idle check running keeps the alarm and says so', async () => {
 	let checks = 0, answer;
-	const h = harness({ cronIdle: () => { checks++; return new Promise((r) => { answer = r; }); } });
+	// Only the first check waits. With the place not held, the second tick ends and the test fails (#4430).
+	const h = harness({ cronIdle: () => (++checks === 1 ? new Promise((r) => { answer = r; }) : Promise.resolve({ idle: false })) });
 	h.freeSweep();
 	const first = h.tick();
 	await settle();

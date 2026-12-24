@@ -49,11 +49,18 @@ handshake and a login on your server.
 | The upload sweep of the cron tick | cron object | 1 for each old upload marker, up to 200, one after the other | 1 |
 | The idle check of the cron tick | cron object | 2 | 1 |
 | The idle check before a cron leg | cron object | 2 | 1 |
+| A PHP run in an overflow pool object, only with `PHP_OVERFLOW=1` or `always` | pool object | 1 | 1 for each pool object |
 
 So a site has at most 6 connections at the same time from one Worker isolate
-and its cron object together: 6 is the sum over both. In normal serving it is
-at most 5, because the alarm makes its idle check before its cron leg. The sixth
-needs an operator action that runs PHP in the cron object during that check.
+and its cron object together: 2 for each Worker isolate, and 4 once for the site
+when the cron object is on. 6 is an upper limit from the code. The alarm makes
+its idle check before its cron leg, and no call from the Worker runs PHP in the
+cron object, so in normal serving it is at most 5.
+
+The overflow pool is off by default. With it on, add 1 for each pool object, up
+to `PHP_OVERFLOW_POOL` (default 32). This number is from the code. The pool has
+not been run on a direct site.
+
 One upload sweep runs at a time in an isolate, and one idle check of the tick
 at a time. A sweep reads no more markers after 10 minutes; the next sweep takes
 the rest. A sweep that never ends gives up its place after 21 minutes.
