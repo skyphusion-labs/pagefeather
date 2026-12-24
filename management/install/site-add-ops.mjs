@@ -156,6 +156,11 @@ export async function addOperator({ verb, options, record, driver, env, out: pri
   });
 }
 
+// The CLI removes the retry file first when an add succeeds, so a mark without it is a finished install (#4459).
+const retryGone = async paths => !await exists(paths.retry) && (await exists(paths.retry + '.claim') || await exists(paths.retry + '.upload'));
+// Also a completed reply: a clean-up that could not remove the retry file leaves it there (#4485).
+const finished = async (paths, site) => await retryGone(paths) || completedReply(paths, site);
+
 async function inspect({ out, paths, profile, ctx, id, operationId, stat }, { row, site }, child) {
   out(`add ${operationId}: state ${row.state}, site ${id}, site row ${site?.state ?? 'none'}`);
   out(child.alive ? `child: can still run: ${child.why}` : `child: none runs: ${child.how}`);
@@ -179,6 +184,7 @@ async function inspect({ out, paths, profile, ctx, id, operationId, stat }, { ro
     const { state, result } = addOutcome({ kind: 'result', result: json(reply) ?? {} }, id);
     out(`reply of the CLI: ${state}${result ? `, made: ${result.steps.join(' ') || 'nothing'}` : ''}`);
   }
+  if (await finished(paths, id)) out('the install is shown as finished, or its retry record was removed by hand');
   out('account:');
   show(out, await readAccount(ctx, id, await nonceOf(paths, id, profile.accountId)));
   return 0;
@@ -199,9 +205,9 @@ export function resumeChild({ node, entry, cwd, args, token, accountId, keep }) 
 
 async function finish({ options, profile, paths, out, id }, { row }) {
   if (!['unknown', 'partial'].includes(row.state)) refuse(`Finish is for an add that is unknown or partial, not ${row.state}. Nothing was changed.`);
-  // The CLI removes the retry file first when an add succeeds, so a mark without it is a finished install (#4459).
-  if (!await exists(paths.retry) && (await exists(paths.retry + '.claim') || await exists(paths.retry + '.upload'))) {
-    refuse('The retry record is gone and a mark of it is there: an earlier run finished the install, or the record was removed by hand. Check whether the site is there. If it is, use "add settle --state completed --evidence site_answers", and do not use "add remove", which deletes the site with its data. If there is no site, use "add remove", then "add settle --state failed --evidence nothing_left". Nothing was changed.');
+  // Before the saved reply is removed: "remove" reads it to see a finished install (#4485).
+  if (await finished(paths, id)) {
+    refuse('The install is shown as finished: an earlier run finished it, or the retry record was removed by hand. Run "add settle --state completed --evidence site_answers" first: it checks the site, and it changes nothing when it refuses. Only when "add inspect" lists no Worker with the site name, use "add remove --yes", then "add settle --state failed --evidence nothing_left". When "add inspect" lists a bucket or a KV namespace of this add, "remove" also needs --delete-site: add it only when you do not need the data. Nothing was changed.');
   }
   if (!await exists(paths.retry) || !await exists(paths.retry + '.upload')) {
     refuse('There is no retry record with an upload record, so the CLI cannot resume this add. Use "add remove", then "add settle". Nothing was changed.');
@@ -255,13 +261,21 @@ async function answers(ctx, site) {
   } catch { return false; }
 }
 
-// The saved reply of the last child of this add says "completed". "finish" removes the
-// reply before it starts a child, and a reply older than the start of the child is not read.
+// The saved reply says "completed". The folder is of one add, so for "remove" and "finish" a
+// reply of any age counts: each of them keeps a site because of it.
+async function completedReply(paths, site) {
+  const text = await smallFile(paths.envelope, 1048576);
+  const reply = text === null ? null : json(text);
+  return reply !== null && addOutcome({ kind: 'result', result: reply }, site).state === 'completed';
+}
+
+// For "settle", which records success because of it: the reply of the last child of this add.
+// "finish" removes the reply before it starts a child, and a reply older than the start of the
+// child is not read.
 async function saidCompleted(paths, site) {
   if (!await exists(paths.envelope) || !await exists(paths.started)) return false;
   if ((await lstat(paths.envelope)).mtimeMs < (await lstat(paths.started)).mtimeMs) return false;
-  const reply = json(await smallFile(paths.envelope, 1048576));
-  return reply !== null && addOutcome({ kind: 'result', result: reply }, site).state === 'completed';
+  return completedReply(paths, site);
 }
 
 async function settle({ options, profile, paths, out, store, actor, sleep, ctx, tenant, id, operationId }, { row, site }) {
@@ -313,6 +327,13 @@ async function remove({ options, profile, paths, out, ctx, id, sleep }, { row, s
   if (!reading.answered) refuse('The account was not read completely. Nothing was deleted.');
   const own = reading.found.filter(item => item.ours);
   if (!own.length) refuse(`Nothing that holds the nonce of this add or the tag ${attemptTag(nonce)} was found. Nothing was deleted.`);
+  // A deployed Worker can be a live site, whatever the files say. Data can be the data of one when
+  // the install can have run: the upload record is there, or the install is shown as finished (#4485).
+  const ran = await exists(paths.retry + '.upload') || await finished(paths, id);
+  const held = own.some(item => item.kind === 'worker' || (ran && (item.kind === 'kv' || item.kind === 'bucket')));
+  if (!options.deleteSite && held) {
+    refuse('A site can be there: what was found is listed above and stays. If the site works, use "add settle --state completed --evidence site_answers". To keep what is listed when the site does not answer or has no Worker, use "add settle --state failed --evidence left_as_named". To delete it with its data, add --delete-site --yes. Nothing was deleted.');
+  }
   if (!options.yes) refuse(`Add --yes to delete the ${own.length} of this add, with their data. Nothing was deleted.`);
   const left = await removeOwn(ctx, id, nonce, reading, sleep);
   if (!left) stop('not confirmed: the account did not answer. Run "add inspect".');

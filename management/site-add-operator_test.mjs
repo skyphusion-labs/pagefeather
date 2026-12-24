@@ -412,9 +412,9 @@ Deno.test('W21 remove deletes only what holds the nonce or the tag, and reads it
     f.provider.buckets.push(BUCKET);
     f.provider.kv.push({ id: 'k1', title: TITLE });
     f.provider.scripts.set('pf-plancheck-' + NONCE, []);
-    await refused(f.add('remove'), /Add --yes/);
+    await refused(f.add('remove', ['--delete-site']), /Add --yes/);
     assert.deepEqual(f.provider.calls.filter(call => call.startsWith('DELETE')), []);
-    const done = await f.add('remove', ['--yes']);
+    const done = await f.add('remove', ['--delete-site', '--yes']);
     assert.equal(done.code, 0);
     assert.deepEqual(f.provider.calls.filter(call => call.startsWith('DELETE')).map(call => call.split(ACCOUNT)[1]), [
       '/workers/scripts/blog', '/storage/kv/namespaces/k1', `/r2/buckets/${BUCKET}`, '/workers/scripts/pf-plancheck-' + NONCE]);
@@ -510,7 +510,7 @@ Deno.test('#4459 finish with a mark and no retry file names settle, not remove',
     await f.old();
     for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
       for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
-      await refused(f.add('finish', ['--yes']), /finished the install.*add settle --state completed --evidence site_answers.*do not use "add remove".*If there is no site, use "add remove", then "add settle --state failed --evidence nothing_left"/);
+      await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed --evidence site_answers" first.*Only when "add inspect" lists no Worker.*add remove --yes.*nothing_left.*bucket or a KV namespace.*--delete-site.*do not need the data/);
       for (const suffix of marks) await Deno.remove(f.paths.retry + suffix);
     }
     await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
@@ -528,6 +528,182 @@ Deno.test('#4459 with a claim alone and no site, remove and then settle end the 
     assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left'])).code, 0);
     assert.equal((await f.row()).state, 'failed');
     assert.equal(await f.siteRow(), 'absent');
+  }));
+
+// pagefeather#4485: "remove" keeps a finished site unless the operator asks for its removal.
+const deletes = f => f.provider.calls.filter(call => call.startsWith('DELETE')).map(call => call.split(ACCOUNT)[1]);
+const KEPT = /A site can be there.*add settle --state completed --evidence site_answers.*left_as_named.*add --delete-site --yes.*Nothing was deleted/;
+const FINISHED_LINE = /the install is shown as finished, or its retry record was removed by hand/;
+
+Deno.test('#4485 remove refuses a finished install for each set of marks, and settle then completes it', async () => {
+  for (const marks of [['.claim'], ['.upload'], ['.claim', '.upload']]) {
+    await setup(async f => {
+      await f.old();
+      for (const suffix of marks) await f.put(f.paths.retry + suffix, JSON.stringify({ nonce: NONCE }));
+      f.provider.made();
+      assert.match((await f.add('inspect')).text, FINISHED_LINE);
+      for (const more of [[], ['--yes']]) await refused(f.add('remove', more), KEPT);
+      assert.deepEqual(deletes(f), []);
+      assert.ok(f.provider.scripts.has('blog') && f.provider.buckets.length === 1 && f.provider.kv.length === 1);
+      assert.equal((await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers'])).code, 0);
+      assert.equal(await f.siteRow(), 'active');
+    });
+  }
+});
+
+Deno.test('#4485 a completed reply of any age keeps the data, also with no started file', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['']);
+    f.provider.buckets.push(BUCKET);
+    assert.doesNotMatch((await f.add('inspect')).text, FINISHED_LINE);
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    for (const spoil of [async () => {}, () => Deno.utime(f.paths.envelope, new Date(1000), new Date(1000)),
+      () => Deno.remove(f.paths.started)]) {
+      await spoil();
+      assert.match((await f.add('inspect')).text, FINISHED_LINE);
+      await refused(f.add('remove', ['--yes']), KEPT);
+    }
+    assert.deepEqual(deletes(f), []);
+  }));
+
+Deno.test('#4485 a deployed Worker always needs the flag', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['']);
+    f.provider.scripts.set('blog', [MARK, ATTEMPT]);
+    await refused(f.add('remove', ['--yes']), KEPT);
+    assert.deepEqual(deletes(f), []);
+    assert.equal((await f.add('remove', ['--delete-site', '--yes'])).code, 0);
+    assert.deepEqual(deletes(f), ['/workers/scripts/blog']);
+  }));
+
+Deno.test('#4485 before any upload, data goes with --yes; after one, it stays', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['']);
+    f.provider.buckets.push(BUCKET);
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+    assert.deepEqual(deletes(f), [`/r2/buckets/${BUCKET}`]);
+    f.provider.calls.length = 0;
+    await f.records();
+    f.provider.buckets.push(BUCKET);
+    f.provider.reservations.push({ id: 'r1', name: 'blog', tags: [ATTEMPT] });
+    await refused(f.add('remove', ['--yes']), KEPT);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+Deno.test('#4485 a live site with its records and no completed reply is kept', () =>
+  setup(async f => {
+    await f.old();
+    await f.records();
+    f.provider.made();
+    f.provider.scripts.set('pf-plancheck-' + NONCE, []);
+    await refused(f.add('remove', ['--yes']), KEPT);
+    // A --resume that ends with code 2 each time, as when the saved admin login is not verified.
+    await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), `
+process.stdout.write(${JSON.stringify(replyOf(2, STEPS))});
+process.exitCode = 2;
+`);
+    for (let i = 0; i < 2; i++) assert.equal((await f.add('finish', ['--yes'])).code, 3);
+    assert.ok(existsSync(f.paths.retry) && existsSync(f.paths.retry + '.upload'));
+    assert.match((await f.add('inspect')).text, /reply of the CLI: /);
+    await refused(f.add('remove', ['--yes']), KEPT);
+    assert.deepEqual(deletes(f), []);
+  }));
+
+Deno.test('#4485 with all records gone and a completed reply, finish names settle, and settle completes', () =>
+  setup(async f => {
+    await f.old();
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    f.provider.made();
+    const seen = (await f.add('inspect')).text;
+    assert.match(seen, FINISHED_LINE);
+    assert.match(seen, /worker blog \(not shown to be of this add\)/);
+    await refused(f.add('finish', ['--yes']), /shown as finished.*site_answers" first.*lists no Worker/);
+    await refused(f.add('remove', ['--delete-site', '--yes']), /holds its nonce/);
+    assert.deepEqual(deletes(f), []);
+    assert.equal((await f.add('settle', ['--state', 'completed', '--evidence', 'site_answers'])).code, 0);
+    assert.equal(await f.siteRow(), 'active');
+  }));
+
+Deno.test('#4485 a bucket or a KV namespace alone is kept, and a probe alone is removed', () =>
+  setup(async f => {
+    await f.old();
+    await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
+    for (const leave of [() => f.provider.buckets.push(BUCKET), () => f.provider.kv.push({ id: 'k1', title: TITLE })]) {
+      f.provider.buckets.length = 0;
+      f.provider.kv.length = 0;
+      leave();
+      await refused(f.add('remove', ['--yes']), KEPT);
+    }
+    assert.deepEqual(deletes(f), []);
+    f.provider.kv.length = 0;
+    f.provider.scripts.set('pf-plancheck-' + NONCE, []);
+    assert.equal((await f.add('remove', ['--yes'])).code, 0);
+    assert.deepEqual(deletes(f), ['/workers/scripts/pf-plancheck-' + NONCE]);
+  }));
+
+Deno.test('#4485 the flag does not replace --yes or a complete reading, and deletes only what holds the nonce', () =>
+  setup(async f => {
+    await f.old();
+    await f.put(f.paths.retry + '.claim', JSON.stringify({ nonce: NONCE }));
+    f.provider.made();
+    f.provider.buckets.push('pf-sa-blog-media');
+    const flag = '--delete-site';
+    await refused(f.add('remove', [flag]), /Add --yes/);
+    f.provider.broken = 'GET /r2/buckets';
+    await refused(f.add('remove', [flag, '--yes']), /not read completely. Nothing was deleted/);
+    f.provider.broken = null;
+    for (const [verb, more] of [['finish', []], ['settle', ['--state', 'failed', '--evidence', 'left_as_named']]]) {
+      await refused(f.add(verb, [...more, flag]), /an argument that it does not take/);
+    }
+    assert.deepEqual(deletes(f), []);
+    assert.equal((await f.add('remove', [flag, '--yes'])).code, 0);
+    assert.deepEqual(deletes(f), ['/workers/scripts/blog', '/storage/kv/namespaces/k1', `/r2/buckets/${BUCKET}`]);
+    assert.deepEqual(f.provider.buckets, ['pf-sa-blog-media']);
+  }));
+
+// The --resume child of "finish" ends the install, removes the retry file and dies before it removes the marks.
+Deno.test('#4485 after a finish whose child was killed in the clean-up, remove refuses and finish names settle', () =>
+  setup(async f => {
+    await f.old();
+    await f.records(['', '.claim', '.upload']);
+    await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), `
+import { unlinkSync } from 'node:fs';
+unlinkSync(${JSON.stringify(f.paths.retry)});
+process.kill(process.pid, 'SIGKILL');
+`);
+    assert.equal((await f.add('finish', ['--yes'])).code, 3);
+    assert.ok(!existsSync(f.paths.retry) && existsSync(f.paths.retry + '.upload'));
+    await f.old(); // no reply shows that the child ended: the commands wait for its time limit
+    f.provider.made();
+    await refused(f.add('remove', ['--yes']), KEPT);
+    assert.deepEqual(deletes(f), []);
+    await refused(f.add('finish', ['--yes']), /shown as finished.*add settle --state completed/);
+  }));
+
+Deno.test('#4485 finish refuses on a completed reply of any age and keeps it', () =>
+  setup(async f => {
+    await f.old();
+    await f.records();
+    const ran = join(f.dir, 'ran');
+    await f.put(join(f.dir, 'package/bin/pagefeather.mjs'), `
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(ran)}, '');
+`);
+    await f.put(f.paths.envelope, replyOf(0, STEPS));
+    for (const more of [[], ['--yes']]) {
+      await refused(f.add('finish', more), /shown as finished.*add settle --state completed --evidence site_answers/);
+    }
+    await Deno.utime(f.paths.envelope, new Date(1000), new Date(1000));
+    await refused(f.add('finish', ['--yes']), /shown as finished/);
+    assert.equal(readFileSync(f.paths.envelope, 'utf8'), replyOf(0, STEPS));
+    assert.ok(!existsSync(ran));
+    // The control: a reply that does not say completed.
+    await f.put(f.paths.envelope, replyOf(3, STEPS));
+    await f.add('finish', ['--yes']);
+    assert.ok(existsSync(ran));
   }));
 
 Deno.test('SHOULD 3 and W21 hand over writes a new file, an audit row with no value, and removes the folder', () =>
