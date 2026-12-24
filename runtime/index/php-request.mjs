@@ -9,6 +9,7 @@ import { askPurgeAfterAnswer } from '../purge-after-php.mjs';
 import { emailDueRoute } from '../a-cron.mjs';
 import { isMediaUploadRequest, clearMarkers } from '../upload-intent.mjs';
 import { phpSourcePath } from '../php-source-guard.mjs';
+import { staticReadAnswer } from '../static-read.mjs';
 import { adminPathRefusal, handoffUrl } from '../access-gate.mjs';
 import { perfHeadersAllowed } from '../perf-headers.mjs';
 import { createTrace as createQueryTrace } from '../qtrace.mjs';
@@ -485,7 +486,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// probe or /_install does not leave markers it never clears.
 			r2State.uploadRun = workerState.dbHandler ? [] : null;
 			workerState.lastMemTrace = null;
-			const r = await handler.request({ url: handoffUrl(url.origin, url.pathname, url.search), method: req.method, headers, body });
+			const r = await handler.request({ url: handoffUrl(url.origin, url.pathname, url.search), method: req.method, headers, body }).catch(staticReadAnswer); // #4489: a failed static read has its own answer
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
 			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/research/perf-dosql.md, "Citing CPU").

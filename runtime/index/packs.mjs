@@ -121,6 +121,8 @@ function remoteSiteNode(FS, node, path, name, size, packs, lfs, stats) {
 		if (!b) throw new FS.ErrnoError(29);
 		return b;
 	}, { src: 'site', path, pin: packs.siteHooks.pinMode(name) }, lfs, stats);
+	// #4489: true while this file has no bytes that a read without open() can give (php-source-guard.mjs).
+	node.pfNotHeld = () => !node.pfWritten() && node.pfHeld() === null && !packs.sitePacks?.has(name);
 }
 export function remoteSegFile(FS, path, name, size, seg, packs, lfs, stats) {
 	FS.writeFile(path, new Uint8Array(0));

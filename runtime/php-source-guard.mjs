@@ -53,18 +53,24 @@ export function phpSourcePath(pathname) {
 // that question: a path is a file only when it is the file's OWN name, as the file system gives it back. So
 // "/wordpress/wp-config.php/" (the file system finds wp-config.php) is not a file, and the handler goes on to its
 // other rules, which run PHP or answer 404; it has no bytes to send. A file whose own name ends in .php in another
-// letter case is not a file here either: the handler would not run it, so it would send it.
+// letter case is not a file here either: the handler would not run it, so it would send it. A node that says
+// pfNotHeld (a file of the read-only site tree whose bytes are not here) has no bytes to send either (#4489). A
+// .php file is never asked: PHP fetches its bytes when it opens it.
 //   php.isFile = strictIsFile(FS, php.isFile.bind(php));   // index.js, before the handler is made
 export function strictIsFile(FS, isFile) {
 	return (path) => {
 		if (!isFile(path)) return false;
+		let node;
 		let own;
 		try {
-			own = FS.getPath(FS.lookupPath(path, { follow: true }).node);
+			node = FS.lookupPath(path, { follow: true }).node;
+			own = FS.getPath(node);
 		} catch {
 			return false;
 		}
 		if (own !== path) return false;
-		return !/\.php$/i.test(own) || own.endsWith('.php');
+		if (own.endsWith('.php')) return true;
+		if (/\.php$/i.test(own)) return false;
+		return !(typeof node?.pfNotHeld === 'function' && node.pfNotHeld());
 	};
 }
