@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-let scratch, entry, baseEnv;
+// The mutation run gives a changed copy of the package.
+const source = process.env.PKG_ROOT ?? root;
+let scratch, entry, baseEnv, madeSteps;
 
 before(async () => {
   scratch = mkdtempSync(join(tmpdir(), 'pf-add-kill-'));
@@ -19,11 +21,12 @@ before(async () => {
   for (const dir of [home, tools, install, bundle, packs]) mkdirSync(dir);
   symlinkSync(process.execPath, join(tools, 'node'));
   const npmEnv = { HOME: home, PATH: process.env.PATH, npm_config_cache: join(scratch, 'cache'), npm_config_offline: 'true', npm_config_userconfig: join(home, '.npmrc') };
-  const packed = JSON.parse(execFileSync('npm', ['pack', '--offline', '--ignore-scripts', '--json', '--pack-destination', scratch], { cwd: root, env: npmEnv, encoding: 'utf8' }))[0];
+  const packed = JSON.parse(execFileSync('npm', ['pack', '--offline', '--ignore-scripts', '--json', '--pack-destination', scratch], { cwd: source, env: npmEnv, encoding: 'utf8' }))[0];
   execFileSync('npm', ['install', '--prefix', install, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(scratch, packed.filename)], { cwd: scratch, env: npmEnv, stdio: 'pipe' });
   const pkg = join(install, 'node_modules/pagefeather');
   entry = join(pkg, 'bin/pagefeather.mjs');
   const { assetContentHash } = await import(pathToFileURL(join(pkg, 'deploy/provision/cf.mjs')).href);
+  ({ MADE_STEPS: madeSteps } = await import(pathToFileURL(join(pkg, 'deploy/provision/standalone.mjs')).href));
   const pack = Buffer.from('pack');
   writeFileSync(join(bundle, 'index.js'), 'export default {}\n');
   writeFileSync(join(packs, 'oc-1.zip'), pack);
@@ -42,10 +45,10 @@ function attempt() {
   const dir = mkdtempSync(join(scratch, 'attempt-'));
   const file = (n) => join(dir, n);
   const c = { dir, state: file('state'), provider: file('provider.json'), retry: file('retry.json'), token: file('site.token'), admin: file('admin.json') };
-  c.run = (extra = [], killAt) => {
+  c.run = (extra = [], killAt, more = {}) => {
     const r = spawnSync(process.execPath, [entry, 'site', 'add', 'blog', '--edge', 'cloudflare', '--state', c.state, '--db', 'sqlite',
       '--retry-file', c.retry, '--token-file', c.token, '--admin-file', c.admin, ...extra, '--json'],
-    { cwd: dir, env: { ...baseEnv, PF_FIXTURE_STATE: c.provider, ...(killAt ? { PF_KILL_AT: killAt } : {}) }, encoding: 'utf8', timeout: 30000 });
+    { cwd: dir, env: { ...baseEnv, PF_FIXTURE_STATE: c.provider, ...more, ...(killAt ? { PF_KILL_AT: killAt } : {}) }, encoding: 'utf8', timeout: 30000 });
     assert.ifError(r.error);
     assert.equal(existsSync(c.provider + '.network'), false, 'a command attempted network access');
     return { ...r, envelope: r.stdout.trim() ? JSON.parse(r.stdout) : null };
@@ -80,6 +83,24 @@ const POINTS = [
   { point: 'route', left: ['bucket', 'packs', 'script', 'route'], files: ['retry.json', 'retry.json.lock', 'retry.json.claim', 'retry.json.upload', 'site.token', 'admin.json'], how: 'resume' },
   { point: 'install', left: ['bucket', 'packs', 'script', 'route', 'install'], files: ['retry.json', 'retry.json.lock', 'retry.json.claim', 'retry.json.upload', 'site.token', 'admin.json'], how: 'resume' },
 ];
+
+// The steps of the list of the CLI that these words of `site add` never send, with the reason.
+const NEVER_SENT = { database: '--db sqlite makes no database', kv: 'the object cache is off' };
+const stepOfPoint = (point) => point.replace(/-(session|upload|delete|lost)$/, '');
+
+test('each write step that the CLI can send has a kill case (#4421)', () => {
+  const c = attempt(), log = join(c.dir, 'points');
+  const done = c.run([], undefined, { PF_POINT_LOG: log });
+  assert.equal(done.status, 0, done.stderr);
+  const killed = POINTS.map((p) => p.point);
+  const sent = [...new Set(readFileSync(log, 'utf8').trim().split('\n'))];
+  assert.ok(sent.length > 0);
+  assert.deepEqual(sent.filter((point) => !killed.includes(point)), [], 'a write request with no kill case');
+  for (const word of madeSteps) {
+    if (Object.hasOwn(NEVER_SENT, word)) assert.ok(!done.envelope.made.includes(word), `${word}: ${NEVER_SENT[word]}`);
+    else assert.ok(killed.map(stepOfPoint).includes(word), `no kill case for the step ${word}`);
+  }
+});
 
 const unlock = (c) => {
   const { pid } = JSON.parse(readFileSync(c.retry + '.lock', 'utf8'));

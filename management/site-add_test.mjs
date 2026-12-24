@@ -938,3 +938,96 @@ Deno.test('W9 available() never gives the add, with the add on or off', async ()
     }, { add });
   }
 });
+
+// #4421: red runs for the guards that the record of the epic could not show.
+for (const [name, second] of [['W3 parallel submissions of one name from two tokens of one person give one start', 'dev'],
+  ['W3 parallel submissions of one name from two persons give one start', 'other']]) {
+  Deno.test(name, () =>
+    setup(async f => {
+      const token = issueToken(), claim = () => ({ claimId: id(), actor: 'op', tenant: 'a' });
+      if (second === 'other') {
+        await f.store.principals.add({ ...claim(), principal: second });
+        await f.store.grants.add({ ...claim(), principal: second, action: actions.siteAdd, site: null });
+      }
+      await f.store.tokens.issue({ ...claim(), principal: second, digest: token.digest, ttl: 3600000 });
+      const sent = await Promise.all([[f.people.a.dev, 'k1'], [token.digest, 'k2']]
+        .map(([digest, key]) => f.service.submit(digest, 'a', 'blog', key)));
+      assert.deepEqual(sent.map(result => result.kind).sort(), ['refused', 'submitted']);
+      assert.deepEqual([f.rows('sites').length, f.rows('operations').length], [1, 1]);
+      await f.reply(envelope('blog', 0, ['install']));
+      const won = sent.find(result => result.kind === 'submitted'), before = spawnCount();
+      assert.equal((await f.approve(won)).kind, 'started');
+      await f.service.stop();
+      assert.equal(spawnCount() - before, 1);
+    }));
+}
+
+// Each case changes the store after the approval and before the claim. Beside each, the same
+// steps with no change start the CLI one time.
+const unusable = {
+  'W2 with no stored approval the count of starts is 0': { issue: () => ({ kind: 'won', claimId: id() }) },
+  'W2 with a used approval the count of starts is 0': { sql: 'UPDATE approvals SET consumed_at = 1' },
+  'W2 with a revoked token of the requester the count of starts is 0': { sql: 'UPDATE tokens SET revoked_at = 1 WHERE digest = ?', who: 'dev' },
+  'W2 with a revoked token of the approver the count of starts is 0': { sql: 'UPDATE tokens SET revoked_at = 1 WHERE digest = ?', who: 'lead' },
+};
+for (const [name, { issue, sql, who }] of Object.entries(unusable)) {
+  Deno.test(name, async () => {
+    // With `on` false nothing is changed: the control.
+    for (const on of [true, false]) {
+      let f;
+      await setup(async fixture => {
+        f = fixture;
+        await f.reply(envelope('blog', 0, ['install']));
+        const sent = await f.submit();
+        const before = spawnCount();
+        const result = await f.approve(sent);
+        await f.service.stop();
+        assert.equal(spawnCount() - before, on ? 0 : 1);
+        assert.deepEqual([result.kind, f.rows('operations')[0].state], on ? ['refused', 'queued'] : ['started', 'completed']);
+      }, { wrap: store => ({ ...store, approvals: { ...store.approvals, issue: async input => {
+        if (on && issue) return issue();
+        const stored = await store.approvals.issue(input);
+        if (on) f.db.prepare(sql).run(...who ? [f.people.a[who]] : []);
+        return stored;
+      } } }) });
+    }
+  });
+}
+
+Deno.test('W13 no variable of a preflight child holds a write token', () => setup(async f => {
+  const writes = ['write-token-a', 'write-token-b', 'write-token-c'];
+  const held = () => JSON.parse(readFileSync(join(f.dir, 'env'), 'utf8')).values;
+  const found = () => writes.filter(token => held().some(value => value.includes(token)));
+  for (const tenant of ['a', 'b', 'c']) {
+    assert.equal(f.service.available(tenant), true);
+    assert.equal((await f.commands.run(PREFLIGHT_COMMAND, tenant, { name: 'blog' })).kind, 'preflight');
+    assert.deepEqual(found(), []);
+    assert.ok(held().includes('read-token-' + tenant), 'the child of this preflight');
+  }
+  // The control: the same check finds the write token in the child of an add.
+  await f.run(0, ['install']);
+  assert.deepEqual(found(), ['write-token-a']);
+}));
+
+Deno.test('W16 no secret and no provider fact leaves the reply of the CLI', () => setup(async f => {
+  const sent = await f.submit();
+  const paths = addPaths(f.addProfiles[0].writeRoot, sent.operationId);
+  const canaries = { 'provider token': 'write-token-a', 'site token': 'canary-site-token-4421',
+    'admin password': 'canary-admin-password-4421', 'account id': account('1'), subdomain: 'canary-subdomain-4421',
+    nonce: 'canary-nonce-4421', 'Worker id': 'canary-worker-id-4421', 'token file': paths.token,
+    'admin file': paths.admin, 'state folder': f.profiles[0].stateDir };
+  const text = JSON.stringify(canaries);
+  const found = seen => Object.keys(canaries).filter(name => seen.includes(canaries[name]));
+  await f.reply(envelope('blog', 1, ['probe'], { error: { kind: 'failed', message: text },
+    result: { output: [text], report: canaries }, account: canaries }));
+  await Deno.writeTextFile(join(f.dir, 'noise'), text);
+  const replies = [sent, await f.approve(sent), await f.ended(sent)];
+  replies.push(await f.service.lookup(f.people.a.lead, 'a', sent.operationId));
+  const tables = f.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+  assert.ok(tables.includes('audit') && tables.includes('operations'));
+  assert.deepEqual(found(JSON.stringify(replies)), [], 'a reply');
+  assert.deepEqual(found(JSON.stringify(tables.map(table => f.rows(table)))), [], 'a row');
+  assert.deepEqual(found(JSON.stringify(f.logged)), [], 'a log line');
+  // The control: before the projector, in the reply of the CLI, the same check finds each one.
+  assert.deepEqual(found(readFileSync(paths.envelope, 'utf8')), Object.keys(canaries));
+}));
