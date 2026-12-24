@@ -64,6 +64,17 @@ service does not start without them, or on another store. The command
 `pagefeather manage install --provider local` sets up a store and prints a
 start command with both values.
 
+That command has the permissions for a service with no status config only. It
+has no `--allow-run` and no `--allow-sys`, and it can write the database folder
+only. Add these:
+
+- For status, set `PF_MANAGEMENT_STATUS_CONFIG` and add `--allow-run=<node>`.
+  `<node>` is the `node` of that file.
+- For the preflight, also add `--allow-sys=uid`.
+- For the site add, also set `PF_MANAGEMENT_SITE_ADD=site-add` and
+  `PF_MANAGEMENT_WRITES=test-change`. Use `--allow-sys=uid,gid,userInfo`, and
+  add each `writeRoot` to the list of `--allow-write`.
+
 The routes that submit and cancel a harmless test change, the passkey routes and
 the two pages are off by default. One switch turns them all on. See
 [the switch](edge.md#the-switch). To turn it on for this local
@@ -149,6 +160,31 @@ a token name or a state folder. Add each `tokenEnv` to `--allow-env`, and
 `workDir` and each `stateDir` to `--allow-read`, and add `--allow-sys=uid`. See
 [client routes](../docs/engineering/management-api.md#client-routes).
 
+### A site that the API added
+
+The service reads `sites` one time, at its start. The add does not change the
+status config. Until you add the site there, the status reply is 404
+`not_found` for a caller with a grant on the site, and 403 without one. To get
+the status:
+
+1. Add an entry to `sites`. Use the tenant id as `tenant`, the site name as
+   `id` and as `name`, and `cloudflare` as `edge`. Use the `stateDir`,
+   `accountId` and `tokenEnv` of the preflight profile of the tenant.
+2. Give the caller a grant on the site:
+   `pagefeather manage grant add --provider local --tenant <id> --principal <id>
+   --site <name> --action sites.read`.
+3. Start the service again.
+
+### After a CLI upgrade
+
+The published 0.7.2 has no `manage` command.
+
+The status config holds the exact package `version`. After an upgrade of the
+CLI, set the new version there, then start the service again. With the old
+version, the service does not start. An add that waits for approval stays, and
+you can approve it after the upgrade, before it expires. The service binds each approval to the
+CLI version, so an approval from before the upgrade starts no run.
+
 A valid CLI result returns HTTP 200 even for CLI refusal or failure.
 The response contains the CLI schema, command, code, ok and error kind.
 It exposes only the recognized site state from the CLI output.
@@ -230,6 +266,27 @@ A service with the add on takes a lock on `<database>.service-lock`. A second
 service on the same database does not start. At each start, an add that was
 left in the state `running` becomes `unknown`. Nothing starts again.
 
+### Work that stays with the CLI
+
+In 0.8.0 the API cannot update, back up, restore or remove a site. Run these
+with the CLI on the service machine, as the user of the service, with the
+account token. Give `--state <stateDir>` of the tenant: the add wrote the record
+of the site there.
+
+The CLI does not change the list of sites of the service. After a
+`pagefeather site remove` of the site of a `completed` add, the list still shows
+the name as `active`, and the API cannot add a site with that name again. No
+operator command takes that name off the list. For an add that is settled as
+`left_as_named`, the list shows `pending`: when the site and each resource of
+the name are gone, `add settle --state failed --evidence nothing_left` makes the
+name free. In each case, remove the entry of the site from `sites` in the status
+config, then start the service again.
+
+Keep the site token. After `add hand-over` the service has no copy of it, and a
+backup of this SQLite site needs it. The `--out` file of `hand-over` is JSON, and
+the token is its `siteToken` value. For `pagefeather site backup` with
+`--token-file`, give a file of mode 600 that holds the token only.
+
 ### An add with a lost result
 
 The store can lose the reply of the claim that starts an add, or fail the write
@@ -273,7 +330,7 @@ each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
   returns holds the stop.
 - A tenant cannot start a second add while one is `running` or `unknown`.
 - A service manager that sends a signal to each process of the unit ends the
-  run too. With systemd, use `KillMode=mixed` and a stop time of more than 40
+  run too. With systemd, use `KillMode=mixed` and a stop time of at least 51
   minutes.
 - After `SIGKILL` of the service, a run can go on until its own time limit. The
   add is `unknown` after the next start, also when the run succeeds.
@@ -416,7 +473,7 @@ Limits:
 - `finish`, `settle`, `remove` and `hand-over` change nothing until something
   shows that no run of the add is alive: its saved reply, a lock of a process
   that is gone, or the end of the time limit. When none of these is there, wait
-  up to 41 minutes from the start of the run.
+  up to 51 minutes from the start of the run.
 - The CLI removes its retry records when an add succeeds. Then `site_answers`
   needs the saved reply of the add, which must say completed and be no older than
   the start of the run, and one attempt tag on the Worker.
@@ -427,7 +484,10 @@ Limits:
   the accepted login.
 - `site_answers` needs the saved administrator password to still work. After a
   change of that password, set it again first. The file with the login is
-  `<write root>/<operation id>/admin.json`.
+  `<write root>/<operation id>/admin.json`. The `password` value in this file
+  must be 12 to 128 characters, and each one a letter `A-Z` or `a-z`, a digit,
+  `_` or `-`. With another character, `settle` says that the file "is missing,
+  or it is not the administrator login of this site".
 - A login that needs more than the password, or that is not at `wp-login.php`,
   makes `site_answers` refuse.
 - An install that stopped before the administrator user was made is refused,
@@ -490,7 +550,10 @@ Limits:
   stops `nothing_left`.
 - `hand-over` is for a `completed` add, or for an add that is settled as
   `nothing_left`. The folder of an add that ended as `left_as_named` stays.
-- These commands were tested with a simulated provider, not with a live account.
+- `inspect`, `finish`, `settle` and `hand-over` ran on a live account on
+  2026-12-24, on macOS, with an older version of these commands. See the
+  [record](../docs/results/runs/4324-management-api-site-add.md). `remove` did
+  not run on a live account. The tests of all five use a simulated provider.
 
 ### A client run of an add
 
