@@ -4,7 +4,9 @@
 Env: TAG, PIN_MANIFEST, PIN_A_MANIFEST (checked again here by pattern) and GH_APP_PRIVATE_KEY.
 It changes only the three lines of deploy/oneclick/wrangler.toml, on a branch of its own, and opens
 one pull request with the GitHub App. It never approves, enables auto-merge, merges or writes to main.
-One pull request per tag, in any state; a run that failed part way is safe to run again.
+One pull request per tag: none is added while one is open, or while a closed one still has its
+branch. Delete the branch release-pins/<tag> to run a closed tag again. A run that failed part
+way is safe to run again.
 
 The App identity and the secret pin are the ones of the conformance results PR (tests/conformance).
 This caller asks the installation token for contents and pull requests only.
@@ -77,19 +79,21 @@ def open_pins_pr(api, tag, sha, a_sha):
         _, d = call("GET", "/contents/%s?ref=%s" % (FILE, ref), (200,), code="API_READ")
         return base64.b64decode(d["content"]).decode(), d["sha"]
 
-    _, prs = call("GET", "/pulls?head=%s:%s&state=all&per_page=1" % (REPO.split("/")[0], branch), (200,), code="API_PULLS")
+    _, prs = call("GET", "/pulls?head=%s:%s&state=all&per_page=100" % (REPO.split("/")[0], branch), (200,), code="API_PULLS")
     if not isinstance(prs, list):
         raise Stop("API_PULLS")
-    if prs:
-        return "a pull request for %s exists already: #%d (%s); nothing to do" % (tag, prs[0]["number"], prs[0]["state"])
+    have_branch, _ = call("GET", "/git/ref/heads/%s" % branch, (200, 404), code="API_BRANCH")
+    # GitHub lists a closed pull request here after its branch is deleted, so the branch decides.
+    for pr in prs:
+        if pr["state"] == "open" or have_branch == 200:
+            return "a pull request for %s exists already: #%d (%s); nothing to do" % (tag, pr["number"], pr["state"])
     _, ref = call("GET", "/git/ref/heads/%s" % BASE, (200,), code="API_BASE_REF")
     head = ref["object"]["sha"]
     text, _ = read(head)
     want = set_pins(text, tag, sha, a_sha)
     if want is None:
         return "%s is not newer than the release pinned on %s; nothing to do" % (tag, BASE)
-    c, _ = call("GET", "/git/ref/heads/%s" % branch, (200, 404), code="API_BRANCH")
-    if c == 404:
+    if have_branch == 404:
         call("POST", "/git/refs", (201,), {"ref": "refs/heads/" + branch, "sha": head}, "API_BRANCH")
     else:   # a run that stopped part way: the branch may hold our one file and nothing else
         _, cmp_ = call("GET", "/compare/%s...%s" % (BASE, branch), (200,), code="API_COMPARE")

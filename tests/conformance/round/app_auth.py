@@ -63,12 +63,15 @@ def _call(method, path, body, token, opener=None):
 
 
 def installation_api(app_id, pem, repo, opener=None, sign=None, perms=None):
+    perms = PERMS if perms is None else perms
+    if not perms:   # an empty set must never become the wider default
+        raise ValueError("APP_PERMS_EMPTY")
     jwt = make_jwt(app_id, pem, sign=sign)
     c, d = _call("GET", "/repos/%s/installation" % repo, None, jwt, opener)
     if c != 200 or not isinstance(d.get("id"), int):
         raise ValueError("APP_NOT_INSTALLED")
     name = repo.split("/")[1]
-    c, d = _call("POST", "/app/installations/%d/access_tokens" % d["id"], {"repositories": [name], "permissions": perms or PERMS}, jwt, opener)
+    c, d = _call("POST", "/app/installations/%d/access_tokens" % d["id"], {"repositories": [name], "permissions": perms}, jwt, opener)
     if c != 201 or not isinstance(d.get("token"), str):
         raise ValueError("APP_TOKEN_FAILED")
     tok = d["token"]

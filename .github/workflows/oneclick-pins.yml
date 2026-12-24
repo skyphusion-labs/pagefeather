@@ -5,7 +5,11 @@
 #
 # The first job holds no secret. The second holds only the app key, in the environment conformance-pr,
 # which admits only the branch main. A pull request of the app starts the required checks; one opened
-# with the job token would not. Safe to run again. Tests: deploy/release/tests/oneclick_pins_test.py.
+# with the job token would not. Safe to run again.
+#
+# The environment conformance-pr is shared with conformance-collect.yml (#4553, Ernst). It keeps
+# "main only" and this one secret, GH_APP_PRIVATE_KEY, and a change to it is a change to both
+# workflows. Tests: deploy/release/tests/oneclick_pins_test.py.
 name: oneclick-pins
 
 on:
@@ -34,7 +38,7 @@ jobs:
       manifest: ${{ steps.plan.outputs.manifest }}
       a_manifest: ${{ steps.plan.outputs.a_manifest }}
     steps:
-      - name: Check out main
+      - name: Check out the ref of the run
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -64,6 +68,7 @@ jobs:
             gh release download "$TAG" --dir "$d" --pattern "$f"
             [ -s "$d/$f" ] || { echo "::error::release $TAG has no $f"; exit 1; }
           done
+          git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" > "$d/refs.txt"
           for f in SHA256SUMS a.SHA256SUMS; do
             gh attestation verify "$d/$f" --repo "$GH_REPO" \
               --signer-workflow "$GH_REPO/.github/workflows/release-bundle.yml" --source-ref "refs/tags/$TAG"
@@ -89,7 +94,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out main
+      - name: Check out the ref of the run
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false

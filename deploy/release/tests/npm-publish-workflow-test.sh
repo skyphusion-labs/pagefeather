@@ -4,7 +4,8 @@
 #   npm-publish.yml: the publish job is on a tag ref only, in environment npm, with id-token; the dry job has no environment and no
 #   id-token and never publishes; no workflow_run, no input, no cache, no install; every action pinned by sha; npm-pin.sh is called
 #   with --attest in publish and --dry in dry; publish packs, then publishes that tarball with provenance and --ignore-scripts.
-#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only;
+#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in two jobs only, publish and pins (#4553);
+#   pins holds that permission and no other, needs publish, and has no if:, no secret and no action (so no checkout);
 #   it compares each file it attests with the build (cmp, in one pinned block at the start of the download step, and the attest
 #   steps follow that step directly; #3855, #3860).
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
@@ -72,7 +73,23 @@ r=$(grep -n '^          \[ "\$GITHUB_REF" = ' "$rb" | head -1 | cut -d: -f1); b=
 [ -n "$r" ] && [ -n "$b" ] && [ "$r" -lt "$b" ]; ok "the ref refusal comes before the first publish-job build" $?
 has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check compares the pin bytes in the tarball to the written pin" $?
 ! has "$(cat "$pc")" '\|\| true'; ok "npm-pack-check has no || true" $?
-[ "$(body "$rb" | grep -c 'actions: write')" = 1 ] && has "$rpub" '^      actions: write$'; ok "actions: write is in the release-bundle publish job only, once" $?
+# two holders, each once: publish (starts npm-publish) and pins (starts oneclick-pins, #4553). The job of each line is printed.
+holders=$(body "$rb" | awk '/^jobs:/{inj=1; next} inj && /^  [A-Za-z0-9_-]+:/{j=$1; sub(/:.*/, "", j)} /actions.*write/{print (inj ? j : "(top)")}')
+[ "$holders" = "publish
+pins" ] && has "$rpub" '^      actions: write$'; ok "actions: write is in the release-bundle jobs publish and pins only, once each" $?
+! has "$(body "$rb")" 'write-all'; ok "release-bundle has no write-all" $?
+rpins=$(job "$rb" pins | grep -vE '^[[:space:]]*(#|$)')
+[ "$(awk '/^    [^ #]/{on=($0 ~ /^    permissions:/)} on' <<< "$rpins")" = "    permissions:
+      actions: write" ]; ok "actions: write is the only permission of pins" $?
+[ "$(grep -E '^    needs:' <<< "$rpins")" = "    needs: publish" ]; ok "pins needs publish" $?
+! grep -qiE "^[[:space:]]*(- )?[\"']?if[\"']?[[:space:]]*:" <<< "$rpins"; ok "pins has no if:, so it never runs after a failed publish" $?
+! grep -qi 'secrets' <<< "$rpins"; ok "pins uses no secret" $?
+! has "$rpins" 'uses:'; ok "pins runs no action, so it checks nothing out" $?
+[ "$(grep -E '^    [^ #]' <<< "$rpins" | sed -e 's/^    //' -e 's/:.*//')" = "needs
+runs-on
+timeout-minutes
+permissions
+steps" ]; ok "pins has no job key but needs, runs-on, timeout-minutes, permissions and steps" $?
 ! has "$(job "$rb" package)" 'write'; ok "the release-bundle pull request job holds no write permission" $?
 a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$u" ] && [ -n "$d" ] && [ "$u" -lt "$a" ] && [ "$a" -lt "$d" ]; ok "order in release-bundle: upload, attest, dispatch" $?
@@ -341,5 +358,28 @@ jobs:
     permissions:
       actions: write
       contents: read"
+  # #4553: the second holder of actions: write
+  pins_top="  pins:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+"
+  mutate pins-second-permission release-bundle.yml "$pins_top" "$pins_top      contents: read
+"
+  mutate pins-if-always release-bundle.yml "$pins_top" "${pins_top/needs: publish/needs: publish
+    if: always()}"
+  mutate pins-no-needs release-bundle.yml "$pins_top" "${pins_top/    needs: publish
+/}"
+  mutate pins-write-all release-bundle.yml "$pins_top" "${pins_top/    permissions:
+      actions: write/    permissions: write-all}"
+  pins_step='      - name: Dispatch oneclick-pins on main
+'
+  mutate pins-secret release-bundle.yml "$pins_step        env:
+          GH_TOKEN: \${{ github.token }}" "$pins_step        env:
+          GH_TOKEN: \${{ secrets.OTHER_TOKEN }}"
+  mutate pins-checkout release-bundle.yml "$pins_step" "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+$pins_step"
 fi
 exit "$fail"

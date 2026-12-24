@@ -4,7 +4,7 @@
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkAgainstSums, isNewer, pinState, pinsFromRelease, readPins, sumOf } from '../oneclick-pins.mjs';
+import { checkAgainstSums, isNewer, pinState, pinsFromRelease, readPins, sumOf, tagCommit } from '../oneclick-pins.mjs';
 
 let failed = 0;
 let run = 0;
@@ -17,7 +17,7 @@ const hash = (b) => createHash('sha256').update(b).digest('hex');
 function release(version, gitSha = 'c'.repeat(40)) {
   const manifest = Buffer.from(JSON.stringify({ version, gitSha, mainModule: 'index.js' }));
   const aManifest = Buffer.from(JSON.stringify({ version, gitSha, mainModule: 'index-a-lean.js' }));
-  return { tag: `v${version}`, manifest, aManifest, sums: `${hash('x')}  index.js\n${hash(manifest)}  manifest.json\n`, aSums: `${hash(aManifest)}  a.manifest.json\n` };
+  return { tag: `v${version}`, manifest, aManifest, sums: `${hash('x')}  index.js\n${hash(manifest)}  manifest.json\n`, aSums: `${hash(aManifest)}  a.manifest.json\n`, commit: gitSha };
 }
 const toml = (pins) => ['BUNDLE_VERSION', 'BUNDLE_MANIFEST_SHA256', 'A_BUNDLE_MANIFEST_SHA256'].map((k) => `${k} = "${pins[k] || ''}"\n`).join('');
 const one = release('0.8.0');
@@ -46,6 +46,14 @@ await ok('a release with a missing, changed or mixed file is refused', () => {
   const rebuilt = release('0.8.0', 'd'.repeat(40));
   assert.throws(() => pinsFromRelease({ ...one, aManifest: rebuilt.aManifest, aSums: rebuilt.aSums }), /not from one commit/);
   assert.throws(() => sumOf(one.sums + one.sums, 'manifest.json'), /2 lines/);
+});
+await ok('a moved tag is refused, and an annotated tag is peeled', () => {
+  assert.throws(() => pinsFromRelease({ ...one, commit: 'd'.repeat(40) }), /not from the commit/);
+  const object = 'e'.repeat(40);
+  assert(tagCommit(`${one.commit}\trefs/tags/v0.8.0\n`, 'v0.8.0') === one.commit);
+  assert(tagCommit(`${object}\trefs/tags/v0.8.0\n${one.commit}\trefs/tags/v0.8.0^{}\n`, 'v0.8.0') === one.commit);
+  assert.throws(() => tagCommit('', 'v0.8.0'), /has no commit/);
+  assert.throws(() => tagCommit(`${object}\trefs/tags/v0.8.01\n`, 'v0.8.0'), /has no commit/);
 });
 await ok('only a newer release is work', () => {
   const at = toml(pinsFromRelease(one));

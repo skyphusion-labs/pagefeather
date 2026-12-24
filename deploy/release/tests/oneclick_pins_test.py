@@ -90,6 +90,20 @@ class PullRequest(unittest.TestCase):
             self.assertIn("exists already", P.open_pins_pr(hub.api, "v0.8.0", SHA, A_SHA))
             self.assertEqual((len(hub.prs), len(hub.writes())), (1, before))
 
+    def test_a_closed_pull_request_with_its_branch_deleted_can_run_again(self):
+        hub = Hub()
+        P.open_pins_pr(hub.api, "v0.8.0", SHA, A_SHA)
+        hub.prs[0]["state"] = "closed"
+        del hub.files["release-pins/v0.8.0"]
+        self.assertEqual(P.open_pins_pr(hub.api, "v0.8.0", SHA, A_SHA), "opened #2")
+
+    def test_a_closed_pull_request_of_an_older_tag_does_not_stop_a_later_one(self):
+        hub = Hub()
+        P.open_pins_pr(hub.api, "v0.7.2", SHA, A_SHA)
+        hub.prs[0]["state"] = "closed"   # closed unmerged: main stays empty, the branch stays
+        self.assertEqual(P.open_pins_pr(hub.api, "v0.8.0", SHA, A_SHA), "opened #2")
+        self.assertIn('BUNDLE_VERSION = "v0.8.0"', hub.files["release-pins/v0.8.0"])
+
     def test_a_run_that_stopped_part_way_can_run_again(self):
         for fail in (("POST", "/git/refs"), ("PUT", "/contents/"), ("POST", "/pulls")):
             hub = Hub()
@@ -152,6 +166,9 @@ class PullRequest(unittest.TestCase):
             with redirect_stdout(StringIO()):
                 app_auth.installation_api(1, "pem", P.REPO, opener=opener, sign=lambda pem, msg: b"s", perms=perms)
         self.assertEqual(asked, [{"contents": "write", "pull_requests": "write"}, app_auth.PERMS])
+        with self.assertRaisesRegex(ValueError, "APP_PERMS_EMPTY"):
+            app_auth.installation_api(1, "pem", P.REPO, opener=opener, sign=lambda pem, msg: b"s", perms={})
+        self.assertEqual(len(asked), 2)
 
 
 WF = os.path.join(ROOT, ".github", "workflows", "oneclick-pins.yml")

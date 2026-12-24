@@ -4,7 +4,8 @@
 // .github/workflows/oneclick-pins.yml runs `plan`; oneclick_pins_pr.py opens the pull request.
 //
 //   oneclick-pins.mjs plan <dir> <vX.Y.Z> <wrangler.toml>
-//     <dir> holds manifest.json, a.manifest.json, SHA256SUMS and a.SHA256SUMS of that release.
+//     <dir> holds manifest.json, a.manifest.json, SHA256SUMS and a.SHA256SUMS of that release, and
+//     refs.txt, the `git ls-remote` lines of the tag.
 //     Prints work=, manifest= and a_manifest= lines. work=no unless the release is newer.
 //   oneclick-pins.mjs require <wrangler.toml>
 //     exit 1 unless all three are set (the deploy of our own site manager).
@@ -53,7 +54,16 @@ export function checkAgainstSums(pins, { sums, aSums }) {
   }
 }
 
-export function pinsFromRelease({ tag, manifest, aManifest, sums, aSums }) {
+// The commit the tag points to now, from `git ls-remote origin refs/tags/T 'refs/tags/T^{}'`.
+// The peeled line (an annotated tag) wins over the tag object.
+export function tagCommit(refs, tag) {
+  const at = new Map(refs.split('\n').filter(Boolean).map((l) => { const [sha, ref] = l.split('\t'); return [ref, sha]; }));
+  const sha = at.get(`refs/tags/${tag}^{}`) || at.get(`refs/tags/${tag}`);
+  if (!/^[0-9a-f]{40}$/.test(sha || '')) throw new Error(`tag ${tag} has no commit`);
+  return sha;
+}
+
+export function pinsFromRelease({ tag, manifest, aManifest, sums, aSums, commit }) {
   if (!TAG_RE.test(tag)) throw new Error(`tag ${tag} is not vX.Y.Z`);
   const hashes = [];
   const builds = [];
@@ -66,6 +76,7 @@ export function pinsFromRelease({ tag, manifest, aManifest, sums, aSums }) {
     builds.push(m.gitSha);
   }
   if (!builds[0] || builds[0] !== builds[1]) throw new Error('the two manifests are not from one commit');
+  if (builds[0] !== commit) throw new Error(`the manifests are not from the commit ${tag} points to`);
   return { BUNDLE_VERSION: tag, BUNDLE_MANIFEST_SHA256: hashes[0], A_BUNDLE_MANIFEST_SHA256: hashes[1] };
 }
 
@@ -86,7 +97,7 @@ function main([cmd, ...args]) {
   if (cmd === 'plan' && args.length === 3) {
     const [dir, tag, file] = args;
     const read = (n) => readFileSync(join(dir, n));
-    const pins = pinsFromRelease({ tag, manifest: read('manifest.json'), aManifest: read('a.manifest.json'), sums: read('SHA256SUMS').toString(), aSums: read('a.SHA256SUMS').toString() });
+    const pins = pinsFromRelease({ tag, manifest: read('manifest.json'), aManifest: read('a.manifest.json'), sums: read('SHA256SUMS').toString(), aSums: read('a.SHA256SUMS').toString(), commit: tagCommit(read('refs.txt').toString(), tag) });
     const work = isNewer(tag, readFileSync(file, 'utf8'));
     if (!work) console.error(`oneclick-pins: ${tag} is not newer than the pinned release; nothing to do`);
     console.log(`work=${work ? 'yes' : 'no'}\nmanifest=${pins.BUNDLE_MANIFEST_SHA256}\na_manifest=${pins.A_BUNDLE_MANIFEST_SHA256}`);
