@@ -90,3 +90,15 @@ test('malformed inverse rows never reach SQLite', () => {
 	]) assert.throws(() => replayLegacyUndo(db, sql), /Invalid legacy undo row/);
 	assert.equal(calls, 0);
 });
+
+test('legacy CAST of an empty blob restores empty text (#4370)', () => {
+	const d = new DatabaseSync(':memory:');
+	try {
+		d.exec('CREATE TABLE t (a TEXT)');
+		const db = { exec: (sql, ...args) => d.prepare(sql).run(...args) };
+		replayLegacyUndo(db, `INSERT INTO "t" (rowid, "a") VALUES (1, CAST(X'' AS TEXT))`);
+		const row = d.prepare('SELECT typeof(a) AS kind, a FROM t').get();
+		assert.equal(row.kind, 'text');
+		assert.equal(row.a, '');
+	} finally { d.close(); }
+});
