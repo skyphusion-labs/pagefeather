@@ -11,8 +11,10 @@ Each request gets two fields.
 The rule for waitedIn, first match:
   1. abort    an abort line with phase query or connect names that phase when it was open for 80% or more of D. A
               connect older than the runtime's connect limit (3 s) is not named: the runtime gave up on it. An abort
-              with no open phase is queue if the lock lines show the run waiting then, else other.
-  2. lock     lockWaitMs of 80% or more of D, or a granted line later than D: queue. An abort line with an open
+              with no open phase is queue if the lock lines show the run waiting then. Else rule 2 is applied, and then
+              it is other, or unknown when the wait is not known.
+  2. lock     a wait of 80% or more of D, or a granted line later than D: queue. The wait is lockWaitMs; without
+              the perf line, the time from the queued to the granted line. An abort line with an open
               phase that rule 1 did not name is unknown from here.
   3. totals   without an abort line, when ageMs >= D and lockWaitMs is known: connectMs or queryMs that is 80% or
               more of ageMs names it. lockWaitMs + connectMs + queryMs of 20% or less of ageMs is other. Anything
@@ -89,10 +91,10 @@ def queued_at(lines, ts):
     return 'queued' in seen and not any(x in seen for x in ('granted', 'released', 'shed'))
 
 
-def waited(deadline, obs, lines, perf, joined):
+def waited(deadline, obs, lines, perf):
     """(waitedIn, waitedFrom) at the client's deadline. See the rule in the module text."""
     abort, settle, start = obs.get('abort'), obs.get('settle'), obs.get('start')
-    open_phase = False
+    open_phase = idle = False
     if abort:
         phase, open_ms = abort.get('phase'), abort.get('phaseMs') or 0
         open_phase = phase != 'none'
@@ -102,16 +104,23 @@ def waited(deadline, obs, lines, perf, joined):
         if phase == 'none':
             if queued_at(lines, abort.get('ts')):
                 return 'queue', 'abort'
-            # Without the invocation id the lock lines cannot be found, so no queued line proves nothing.
-            return ('other', 'abort') if joined else ('unknown', None)
+            idle = True  # the run may have had the lock only for the last moment: rule 2 first
     lock = perf.get('lockWaitMs')
+    wait = lock
+    if wait is None:  # the perf line is lost: the two lock lines give the same wait
+        at = {l.get('event'): t for t, l in lines if l.get('m') == 'php-lock' and t is not None}
+        if 'queued' in at and 'granted' in at:
+            wait = at['granted'] - at['queued']
     began = (start or {}).get('ts')
-    if lock is not None and lock >= DOMINANT * deadline:
+    if wait is not None and wait >= DOMINANT * deadline:
         return 'queue', 'lock'
     if began is not None and any(l.get('event') == 'granted' and t is not None and t > began + deadline for t, l in lines):
         return 'queue', 'lock'
     if open_phase:
         return 'unknown', None
+    if idle:
+        # With the wait unknown, a missing queued line proves nothing.
+        return ('other', 'abort') if wait is not None else ('unknown', None)
     if settle and not abort:
         age = settle.get('ageMs') or 0
         if lock is not None and age >= deadline > 0:
@@ -140,7 +149,7 @@ def classify(request, rec, lines, outcomes):
     if not obs:
         return ('never-started' if disp.get('start') else 'unknown'), 'unknown', detail
     perf = next((l for _, l in lines if l.get('m') == 'perf'), {})
-    waited_in, detail['waitedFrom'] = waited(request['ms'], obs, lines, perf, bool(rec['calls']))
+    waited_in, detail['waitedFrom'] = waited(request['ms'], obs, lines, perf)
     if settle:
         return 'finished-late', waited_in, detail
     if abort or 'canceled' in outcomes:

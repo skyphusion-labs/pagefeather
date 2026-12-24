@@ -73,6 +73,30 @@ python3 -B join.py --client $D/client.json --logs $D/site.jsonl --logs $D/dispat
 python3 -B wfp.py remove --run $D ...the same arguments...
 ```
 
+`reconcile` prints `result` and, in every result, the `coverage` list: `no committed write on product N`
+and `no read on product N`. The first result that applies wins:
+
+- `not audited`: a request failed, so the serial order of the window was not checked. The receipts, the stored
+  products and the value of each successful read were still checked: a read may show only a committed value.
+  Whether a read showed an older committed value than it should is not checked.
+- `not strict`: every check passed, with marked reads from the primary (`--allow-primary`).
+- `coverage incomplete`: every check passed, but no commit or no read reached a product.
+- `pass`.
+
+Only `pass` is a pass. A wrong value is an error, not one of these results.
+
+A request whose client left can still commit, and an audit reads receipts and product rows in two statements. So:
+
+1. The result of a window is the reconcile of `final-120.json`.
+2. Keep `final.json`. If its result differs, the record of the window names each write that landed between the two
+   audits.
+3. A fault with `final-120.json` is a data fault, whatever `final.json` shows. A fault only with `final.json` is a
+   late write only when each row that differs has its receipt in `final-120.json`. Else it is a data fault too.
+4. If the receipts of the two audits differ, take one more audit 120 s later and keep it. It can add a fault and
+   cannot remove one.
+
+A write that commits after its client left is counted and named in the result.
+
 `wfp.py deploy` stops unless both scripts read back with every request sampled, invocation logs on and
 query strings redacted. `export.py` saves nothing when an event holds a token of `keys.json`, holds a
 credential header that is not redacted, or has a shape it does not know. It exits 1 when it saw no event.
@@ -118,8 +142,10 @@ The rule for `waitedIn`, first match:
 
 1. An `abort` line with an open `query` or `connect` names it when it was open for 80% or more of D. A
    connect older than the runtime's 3 s limit is not named. An `abort` with no open phase is `queue` if the
-   lock lines show the run waiting, else `other`.
-2. `lockWaitMs` of 80% or more of D, or a `granted` lock line later than D: `queue`. An `abort` line with an
+   lock lines show the run waiting. Else rule 2 is applied first. Then it is `other`, or `unknown` when the
+   wait is not known.
+2. A wait of 80% or more of D, or a `granted` lock line later than D: `queue`. The wait is `lockWaitMs`;
+   without the `perf` line, the time from the `queued` to the `granted` lock line. An `abort` line with an
    open phase that rule 1 did not name is `unknown` from here.
 3. No `abort` line, the request lived D or more and `lockWaitMs` is known: `connectMs` or `queryMs` of 80%
    or more of `ageMs` names it. `lockWaitMs + connectMs + queryMs` of 20% or less is `other`. Anything
