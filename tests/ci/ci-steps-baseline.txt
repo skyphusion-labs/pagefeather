@@ -323,6 +323,7 @@ pagefeather npm package, npx from an empty folder outside the repository (pagefe
 uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 [python-version=3.12]
 deploy/wfp temp tests on Python 3.12 (issue #644)
 The cibox-run mutants, every box path decision proven by a planted defect (#2692, #2812)
+Install Deno 2.9.9 for the management mutants (checksum-verified)
 Management API tests (Deno)
 Controller state transfer guards, named mutants (#3592)
 Management write routes, named mutants (#3234)

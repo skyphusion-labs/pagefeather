@@ -60,6 +60,9 @@ COPY_KEYS = frozenset(SETUP + (
     "b-dosql Worker dependencies, as locked (for the arena test)",
     "uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
     "Warm the Terraform provider cache (bounded retry, #2071)",
+    # The runner switches that ci-rest-b2 makes and the two management parts repeat (#4432).
+    "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]",
+    "uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 [python-version=3.12]",
 ))
 # The two setup steps that carry the Terraform zip (#2635, ernst TM-CT1216-13), pinned line for line (comments and blank lines
 # are skipped). Any edit of them is a change to these constants in the same PR, which is the reviewed act. The cache key holds
