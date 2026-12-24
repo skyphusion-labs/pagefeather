@@ -451,6 +451,16 @@ Deno.test('W16 no reply, row, audit row or log holds a text of the CLI', () => s
   assert.ok(readFileSync(paths.envelope, 'utf8').includes(CANARY));
 }));
 
+Deno.test('#4503 no reply, row or log holds why a run did not complete', () => setup(async f => {
+  const reason = 'WordPress is already installed. Resume could not verify the saved admin login';
+  await f.reply(envelope('blog', 2, ['probe'], { error: { kind: 'refused', message: reason } }));
+  const sent = await f.submit();
+  const replies = [sent, await f.approve(sent), await f.ended(sent)];
+  const tables = f.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+  const seen = JSON.stringify([replies, tables.map(table => f.rows(table)), f.logged]);
+  assert.ok(!seen.includes('already installed'));
+}));
+
 Deno.test('W17 only the path builder names a secret file of a site', () => {
   const management = fileURLToPath(new URL('./', import.meta.url));
   const found = [];

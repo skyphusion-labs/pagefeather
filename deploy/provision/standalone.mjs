@@ -920,7 +920,8 @@ async function readClaim(ctx, name) {
   return matches[0];
 }
 
-function isEmptyReservation(settings) {
+// The only settings answer that shows a reserved name with no deployment. "manage add remove" uses it too (pagefeather#4505).
+export function isEmptyReservation(settings) {
   return settings.status === 404 && settings.errors.some((e) => e.code === 10222);
 }
 
